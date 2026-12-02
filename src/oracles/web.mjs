@@ -48,15 +48,36 @@ function checkLandmarks(expected, actualList) {
   return failures;
 }
 
+function checkStatus(expectedStatus, actualStatus) {
+  if (typeof expectedStatus === "number") {
+    return actualStatus === expectedStatus ? null : `status expected ${expectedStatus}, got ${actualStatus}`;
+  }
+  if (Array.isArray(expectedStatus) && expectedStatus.length > 0) {
+    return expectedStatus.includes(actualStatus)
+      ? null
+      : `status expected ${JSON.stringify(expectedStatus)}, got ${actualStatus}`;
+  }
+  return null;
+}
+
 async function verifyRouteWithFetch(invariant, ctx, deps) {
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   const url = buildUrl(ctx.target, input.path || "/");
-  const obs = await (deps.fetchRoute || fetchRoute)(url, input.timeoutMs || 15000);
-  const failures = [];
-  if (typeof expected.status === "number" && obs.status !== expected.status) {
-    failures.push(`status expected ${expected.status}, got ${obs.status}`);
+  let obs;
+  try {
+    obs = await (deps.fetchRoute || fetchRoute)(url, input.timeoutMs || 15000);
+  } catch (err) {
+    return {
+      status: "fail",
+      score: 0,
+      failures: [`request failed: ${err?.message || String(err)}`],
+      metrics: { backend: "fetch", url }
+    };
   }
+  const failures = [];
+  const statusErr = checkStatus(expected.status, obs.status);
+  if (statusErr) failures.push(statusErr);
   if (expected.titleContains && !String(obs.title).includes(expected.titleContains)) {
     failures.push(`title missing ${JSON.stringify(expected.titleContains)} (got ${JSON.stringify(obs.title)})`);
   }
@@ -97,9 +118,8 @@ async function verifyRouteWithPlaywright(invariant, ctx, deps, pw) {
     }
     const failures = [];
     const status = response?.status?.() ?? 200;
-    if (typeof expected.status === "number" && status !== expected.status) {
-      failures.push(`status expected ${expected.status}, got ${status}`);
-    }
+    const statusErr = checkStatus(expected.status, status);
+    if (statusErr) failures.push(statusErr);
     const title = await page.title();
     if (expected.titleContains && !String(title).includes(expected.titleContains)) {
       failures.push(`title missing ${JSON.stringify(expected.titleContains)} (got ${JSON.stringify(title)})`);
@@ -107,15 +127,7 @@ async function verifyRouteWithPlaywright(invariant, ctx, deps, pw) {
     const found = await page.$$eval("header,nav,main,footer,h1,h2,form,table,ul", (nodes) =>
       nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 120) }))
     ).catch(() => []);
-    const have = new Set(found.map((l) => l.tag));
-    for (const lm of expected.landmarks || []) {
-      if (!lm?.tag || lm.required === false) continue;
-      if (!have.has(String(lm.tag).toLowerCase())) { failures.push(`missing landmark <${lm.tag}>`); continue; }
-      if (lm.textContains) {
-        const ok = found.some((f) => f.tag === lm.tag && f.text.includes(lm.textContains));
-        if (!ok) failures.push(`landmark <${lm.tag}> missing text ${JSON.stringify(lm.textContains)}`);
-      }
-    }
+    failures.push(...checkLandmarks(expected.landmarks, found));
     const metrics = { backend: "playwright", status, title, landmarkCount: found.length };
     if (Array.isArray(expected.boundingBoxes) && expected.boundingBoxes.length) {
       const actualBoxes = [];

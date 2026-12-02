@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError } from "../core/errors.mjs";
 import { artifactPath } from "../core/store.mjs";
+import { readImageDimensions } from "../core/png.mjs";
 import { decodeImage, computeSSIM, computeDHash, hammingDistanceHex, comparePalettes, bboxIoU } from "../core/visual.mjs";
 import {
   VIDEO_EXTS,
@@ -47,7 +48,18 @@ export async function loadCandidateFrames(target, ctx, deps = {}) {
   });
 }
 
+function assertValidPngHeaderIfPng(filePath) {
+  if (path.extname(filePath).toLowerCase() !== ".png") return;
+  const dims = readImageDimensions(fs.readFileSync(filePath));
+  if (!dims || dims.format !== "png" || !(dims.width > 0 && dims.height > 0)) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Corrupt or invalid PNG frame: ${path.basename(filePath)}`);
+  }
+}
+
 function resolveReferenceState(state, ctx) {
+  if (!state || !state.keyframeArtifact) {
+    throw new VibecodeError("CONTRACT_INVALID", "Video state missing keyframeArtifact");
+  }
   const files = ctx.contract?.artifacts?.files || {};
   const rel = files[state.keyframeArtifact];
   if (!rel) {
@@ -57,7 +69,9 @@ function resolveReferenceState(state, ctx) {
     );
   }
   const abs = artifactPath(rel, ctx.cwd);
-  if (!fs.existsSync(abs)) throw new VibecodeError("CONTRACT_NOT_FOUND", `Keyframe artifact missing on disk: ${rel}`);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    throw new VibecodeError("CONTRACT_NOT_FOUND", `Keyframe artifact missing on disk: ${rel}`);
+  }
   return abs;
 }
 
@@ -72,10 +86,12 @@ function dHashSimilarity(a, b) {
  * @returns {{ score: number, alignment: Array<{ stateIndex: number, candidateIndex: number, similarity: number }>, complete: boolean }}
  */
 export function alignMonotone(similarity, floor = 0.7) {
+  if (!Array.isArray(similarity) || similarity.length === 0) {
+    return { score: 0, alignment: [], complete: true };
+  }
   const K = similarity.length;
-  const M = K > 0 ? similarity[0].length : 0;
-  if (K === 0) return { score: 0, alignment: [], complete: true };
-  if (M === 0) return { score: 0, alignment: [], complete: false };
+  const M = Array.isArray(similarity[0]) ? similarity[0].length : 0;
+  if (M === 0 || K > M) return { score: 0, alignment: [], complete: false };
 
   const NEG = -Infinity;
   let prev = new Array(M).fill(NEG);
@@ -86,10 +102,12 @@ export function alignMonotone(similarity, floor = 0.7) {
     const parentsK = new Array(M).fill(-1);
     let bestPrefix = k === 0 ? 0 : NEG; // score of best alignment ending before j
     let bestPrefixIdx = -1;
+    const row = Array.isArray(similarity[k]) ? similarity[k] : [];
 
     for (let j = 0; j < M; j++) {
-      if (similarity[k][j] >= floor && bestPrefix > NEG) {
-        cur[j] = bestPrefix + similarity[k][j];
+      const sim = row[j];
+      if (typeof sim === "number" && sim >= floor && bestPrefix > NEG) {
+        cur[j] = bestPrefix + sim;
         parentsK[j] = bestPrefixIdx;
       }
       if (prev[j] > bestPrefix) {
@@ -126,38 +144,57 @@ export function alignMonotone(similarity, floor = 0.7) {
 
 /** First required state that cannot be reached after the greedy prefix (diagnostics only). */
 function describeBlockedState(similarity, floor) {
-  const K = similarity.length;
-  const M = K > 0 ? similarity[0].length : 0;
+  const K = Array.isArray(similarity) ? similarity.length : 0;
+  const M = K > 0 && Array.isArray(similarity[0]) ? similarity[0].length : 0;
   let last = -1;
   for (let k = 0; k < K; k++) {
+    const row = Array.isArray(similarity[k]) ? similarity[k] : [];
     let found = -1;
     for (let j = last + 1; j < M; j++) {
-      if (similarity[k][j] >= floor) {
+      if (row[j] >= floor) {
         found = j;
         break;
       }
     }
     if (found < 0) {
-      let bestSim = 0;
+      let bestSim = -Infinity;
       let bestAt = -1;
       for (let j = 0; j < M; j++) {
-        if (similarity[k][j] > bestSim) {
-          bestSim = similarity[k][j];
+        if (typeof row[j] === "number" && row[j] > bestSim) {
+          bestSim = row[j];
           bestAt = j;
         }
       }
-      return { stateIndex: k, bestSimilarity: bestSim, bestCandidateIndex: bestAt, afterCandidateIndex: last };
+      return {
+        stateIndex: k,
+        bestSimilarity: bestAt >= 0 ? bestSim : 0,
+        bestCandidateIndex: bestAt,
+        afterCandidateIndex: last
+      };
     }
     last = found;
   }
   return null;
 }
 
+async function decodeCached(filePath, ctx, deps) {
+  if (!ctx?.runtimeCache || Object.keys(deps || {}).length > 0) {
+    return decodeImage(filePath, deps);
+  }
+  const st = fs.statSync(filePath);
+  const key = `vidimg:${filePath}:${st.size}:${st.mtimeMs}`;
+  if (!ctx.runtimeCache[key]) {
+    ctx.runtimeCache[key] = await decodeImage(filePath, deps);
+  }
+  return ctx.runtimeCache[key];
+}
+
 async function buildReferenceStates(invariant, ctx, deps) {
   const states = [];
   for (const state of invariant.expected?.states || []) {
     const file = resolveReferenceState(state, ctx);
-    states.push({ ...state, abs: file, img: await decodeImage(file, deps) });
+    assertValidPngHeaderIfPng(file);
+    states.push({ ...state, abs: file, img: await decodeCached(file, ctx, deps) });
   }
   return states;
 }
@@ -193,6 +230,7 @@ async function verifyTimeline(invariant, ctx, deps) {
     candStates = ctx.runtimeCache[cacheKey];
   } else {
     const frames = await loadCandidateFrames(ctx.target, { ...ctx, currentInvariantId: invariant.id }, deps);
+    for (const f of frames) assertValidPngHeaderIfPng(f.path);
     const extracted = await extractStates(frames, { deps });
     candStates = extracted.states;
     if (ctx.runtimeCache && cacheKey) ctx.runtimeCache[cacheKey] = candStates;
@@ -207,7 +245,17 @@ async function verifyTimeline(invariant, ctx, deps) {
     };
   }
 
-  const similarity = await computeSimilarityMatrix(refStates, candStates);
+  const simCacheKey =
+    ctx.runtimeCache && cacheKey && Object.keys(deps || {}).length === 0
+      ? `vidsim:${refStates.map((s) => s.abs).join("|")}:${cacheKey}`
+      : null;
+  let similarity;
+  if (simCacheKey && Array.isArray(ctx.runtimeCache[simCacheKey])) {
+    similarity = ctx.runtimeCache[simCacheKey];
+  } else {
+    similarity = await computeSimilarityMatrix(refStates, candStates);
+    if (simCacheKey) ctx.runtimeCache[simCacheKey] = similarity;
+  }
   const result = alignMonotone(similarity, floor);
   const failures = [];
   const metrics = {
@@ -226,9 +274,10 @@ async function verifyTimeline(invariant, ctx, deps) {
     metrics.hardParity = result.alignment.length / refStates.length;
     if (blocked) {
       const ref = refStates[blocked.stateIndex];
+      const where = blocked.bestCandidateIndex >= 0 ? `at candidate #${blocked.bestCandidateIndex}` : "no candidate frames";
       failures.push(
         `state ${ref.id} not reachable in monotonic order (best similarity ${blocked.bestSimilarity.toFixed(3)} ` +
-          `at candidate #${blocked.bestCandidateIndex}, floor ${floor})`
+          `${where}, floor ${floor})`
       );
     } else {
       failures.push("state sequence is not a strictly monotonic subsequence of the candidate timeline");

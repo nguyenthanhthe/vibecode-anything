@@ -1,3 +1,4 @@
+import path from "node:path";
 import { splitCommand, runCommand } from "../core/exec.mjs";
 import { normalizeText, diffLines } from "../core/diff.mjs";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.mjs";
@@ -15,7 +16,7 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
   const modes = Array.isArray(expected.normalize) ? expected.normalize : [];
   const args = [...baseArgs, ...(Array.isArray(input.args) ? input.args : [])];
 
-  const cwd = input.cwd && input.cwd !== "." ? (ctx.cwd ? `${ctx.cwd}/${input.cwd}` : input.cwd) : ctx.cwd;
+  const cwd = input.cwd && input.cwd !== "." ? path.resolve(ctx.cwd || process.cwd(), input.cwd) : ctx.cwd;
   const run = runCommand(target, args, {
     stdin: input.stdin,
     env: input.env,
@@ -62,7 +63,7 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
   }
 
   // stderr assertions
-  if (expected.stderrExact !== undefined) {
+  if (expected.stderrExact !== undefined && expected.stderrExact !== null) {
     const want = normalizeText(expected.stderrExact, modes);
     if (want !== stderr) failures.push("stderrExact mismatch");
   }
@@ -107,13 +108,25 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
       (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: undefined });
       continue;
     }
-    let ok;
-    if (Object.prototype.hasOwnProperty.call(assertion, "equals")) ok = JSON.stringify(q.value) === JSON.stringify(assertion.equals);
-    else if (Object.prototype.hasOwnProperty.call(assertion, "matches")) ok = new RegExp(assertion.matches).test(String(q.value));
-    else ok = true;
-    if (!ok) {
-      failures.push(`jsonPath ${assertion.path}: expected ${JSON.stringify(assertion.equals)}, got ${JSON.stringify(q.value)}`);
-      (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: q.value });
+    if (Object.prototype.hasOwnProperty.call(assertion, "equals")) {
+      const ok = JSON.stringify(q.value) === JSON.stringify(assertion.equals);
+      if (!ok) {
+        failures.push(`jsonPath ${assertion.path}: expected ${JSON.stringify(assertion.equals)}, got ${JSON.stringify(q.value)}`);
+        (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: q.value });
+      }
+    } else if (Object.prototype.hasOwnProperty.call(assertion, "matches")) {
+      let re;
+      try {
+        re = new RegExp(assertion.matches);
+      } catch (err) {
+        failures.push(`jsonPath ${assertion.path}: invalid matches regex: ${err.message}`);
+        (diff.jsonPaths ||= []).push({ path: assertion.path, matches: assertion.matches, actual: q.value });
+        continue;
+      }
+      if (!re.test(String(q.value))) {
+        failures.push(`jsonPath ${assertion.path}: value ${JSON.stringify(q.value)} did not match /${assertion.matches}/`);
+        (diff.jsonPaths ||= []).push({ path: assertion.path, matches: assertion.matches, actual: q.value });
+      }
     }
   }
 

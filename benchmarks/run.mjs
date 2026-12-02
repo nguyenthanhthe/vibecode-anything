@@ -114,11 +114,36 @@ async function naiveVideoCheck(framesDir, expectedCount, expectedW, expectedH) {
   return true;
 }
 
+async function naiveApiCheck(baseUrl) {
+  for (const p of ["/health", "/api/tasks", "/api/tasks?status=done"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* ------------------------------------------------------------------ *
  * Image & video mutation builders (pure Node, deterministic)
  * ------------------------------------------------------------------ */
 
-function paintPricingCard({ accents, cardBg, pageBg, columns = 3 }) {
+function paintPricingCard({
+  accents,
+  cardBg,
+  pageBg,
+  columns = 3,
+  headerH = 96,
+  cardY = 150,
+  cardH = 470,
+  cardW = 250,
+  gap = 35,
+  cardXOffset = 0
+}) {
   const W = 900;
   const H = 700;
   const data = new Uint8Array(W * H * 4);
@@ -136,36 +161,93 @@ function paintPricingCard({ accents, cardBg, pageBg, columns = 3 }) {
   };
 
   fill(0, 0, W, H, pageBg);
-  fill(0, 0, W, 96, [30, 41, 59]);
+  fill(0, 0, W, headerH, [30, 41, 59]);
   fill(48, 34, 280, 16, [148, 163, 184]);
   fill(48, 60, 460, 10, [100, 116, 139]);
 
-  const cardW = 250;
-  const gap = 35;
-  const startX = (W - (cardW * 3 + gap * 2)) / 2;
+  const startX = (W - (cardW * 3 + gap * 2)) / 2 + cardXOffset;
   for (let index = 0; index < columns; index++) {
     const accent = accents[index % accents.length];
     const x = startX + index * (cardW + gap);
-    const y = 150;
-    const h = 470;
+    const y = cardY;
+    const h = cardH;
     fill(x, y, cardW, h, [226, 232, 240]);
     fill(x + 2, y + 2, cardW - 4, h - 4, cardBg);
     fill(x + 2, y + 2, cardW - 4, 8, accent);
     fill(x + 24, y + 34, 110, 12, [100, 116, 139]);
     fill(x + 24, y + 62, 160, 26, [15, 23, 42]);
-    fill(x + 24, y + 100, 200, 8, [203, 213, 225]);
+    fill(x + 24, y + 100, Math.min(200, cardW - 48), 8, [203, 213, 225]);
     for (let row = 0; row < 5; row++) {
-      const lineW = row % 2 === 0 ? 180 : 150;
+      const lineW = Math.min(row % 2 === 0 ? 180 : 150, cardW - 48);
       fill(x + 24, y + 150 + row * 34, lineW, 10, [203, 213, 225]);
       fill(x + 24, y + 148 + row * 34, 12, 12, accent);
     }
     fill(x + 24, y + h - 92, cardW - 48, 44, accent);
-    fill(x + 74, y + h - 74, 100, 10, cardBg);
+    fill(x + 74, y + h - 74, Math.min(100, cardW - 96), 10, cardBg);
   }
 
   fill(0, H - 46, W, 46, [241, 245, 249]);
   fill(48, H - 30, 240, 10, [148, 163, 184]);
   return { width: W, height: H, data };
+}
+
+function washOutImage(img, mix = 0.65, neutral = 225) {
+  const out = new Uint8Array(img.data.length);
+  for (let i = 0; i < img.data.length; i += 4) {
+    out[i] = Math.round(img.data[i] * (1 - mix) + neutral * mix);
+    out[i + 1] = Math.round(img.data[i + 1] * (1 - mix) + neutral * mix);
+    out[i + 2] = Math.round(img.data[i + 2] * (1 - mix) + neutral * mix);
+    out[i + 3] = img.data[i + 3];
+  }
+  return { width: img.width, height: img.height, data: out };
+}
+
+function paintBannerOverlay(img, { x0 = 0, y0 = 354, w = 640, h = 46, color = [220, 38, 38] } = {}) {
+  const out = new Uint8Array(img.data);
+  const xs = Math.max(0, Math.floor(x0));
+  const ys = Math.max(0, Math.floor(y0));
+  const xe = Math.min(img.width, Math.floor(x0 + w));
+  const ye = Math.min(img.height, Math.floor(y0 + h));
+  for (let y = ys; y < ye; y++) {
+    for (let x = xs; x < xe; x++) {
+      const i = (y * img.width + x) * 4;
+      out[i] = color[0];
+      out[i + 1] = color[1];
+      out[i + 2] = color[2];
+      out[i + 3] = 255;
+    }
+  }
+  return { width: img.width, height: img.height, data: out };
+}
+
+function makeTasksApiHandler({ wrongFieldType = false, ignoreQueryFilter = false, dropVersion = false } = {}) {
+  const fixture = [
+    { id: 1, title: "Write spec", status: "todo", priority: 2 },
+    { id: 2, title: "Sketch layout", status: "doing", priority: 1 },
+    { id: 3, title: "Ship v0", status: "done", priority: 1 }
+  ];
+  return (req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    const sendJson = (status, payload) => {
+      const body = JSON.stringify(payload);
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+      res.end(body);
+    };
+    if (req.method === "GET" && u.pathname === "/health") {
+      sendJson(200, { ok: true, service: "tasks-api", ...(dropVersion ? {} : { version: "1.2.0" }) });
+      return;
+    }
+    if (req.method === "GET" && u.pathname === "/api/tasks") {
+      const statusFilter = u.searchParams.get("status");
+      const items = !ignoreQueryFilter && statusFilter ? fixture.filter((t) => t.status === statusFilter) : fixture;
+      sendJson(200, {
+        count: wrongFieldType ? String(items.length) : items.length,
+        items
+      });
+      return;
+    }
+    sendJson(404, { error: "not found" });
+  };
 }
 
 function darkenFrame(img, factor = 0.4) {
@@ -219,7 +301,7 @@ async function runBenchmarks() {
         cleanHardParity: cleanReport.hard.parity
       });
 
-      const refSrc = fs.readFileSync(refPath, "utf8");
+      const refSrc = fs.readFileSync(refPath, "utf8").replace(/\r\n/g, "\n");
       const cliMutants = [
         {
           bugId: "cli-filter-drops-row",
@@ -244,12 +326,27 @@ async function runBenchmarks() {
             'if (!stdin.trim()) {\n    process.stderr.write("json: expected CSV on stdin\\n");\n    process.exit(2);\n  }',
             'if (!stdin.trim()) { process.stdout.write("[]\\n"); process.exit(0); }'
           )
+        },
+        {
+          bugId: "cli-renamed-stats-key",
+          description: "stats JSON renames count key to total (exits 0, valid JSON)",
+          patch: (s) => s.replace("count: numbers.length,", "total: numbers.length,")
+        },
+        {
+          bugId: "cli-unknown-flag-exit0",
+          description: "unknown flag exits 0 instead of non-zero",
+          patch: (s) => s.replace(
+            'process.stderr.write(`csv-tool: unknown command "${command}"\\n`);\nprocess.exit(1);',
+            'process.stderr.write(`csv-tool: unknown command "${command}"\\n`);\nprocess.exit(0);'
+          )
         }
       ];
 
       for (const m of cliMutants) {
+        const patched = m.patch(refSrc);
+        if (patched === refSrc) throw new Error(`CLI mutant patch had no effect: ${m.bugId}`);
         const mutFile = path.join(workDir, `${m.bugId}.mjs`);
-        fs.writeFileSync(mutFile, m.patch(refSrc), "utf8");
+        fs.writeFileSync(mutFile, patched, "utf8");
         const mutTarget = `${quote(process.execPath)} ${quote(mutFile)}`;
         const baselinePassed = naiveCliCheck(mutTarget, workDir);
         const report = await verifyContract(contract, makeCtx(workDir, contract, mutTarget, false));
@@ -296,7 +393,7 @@ async function runBenchmarks() {
           { id: 2, title: "Sketch layout", status: "doing" },
           { id: 3, title: "Ship v0", status: "done" }
         ];
-        const kanbanHtml = (p, { pageTitle = "Mini Kanban", h1 = "Mini Kanban", includeForm = true } = {}) => {
+        const kanbanHtml = (p, { pageTitle = "Mini Kanban", h1 = "Mini Kanban", includeForm = true, includeNav = true } = {}) => {
           const sectionHeading = p === "/board" ? "All tasks" : "Today";
           const cards = tasksFixture.map((t) => `<li data-id="${t.id}" data-status="${t.status}">${t.title}</li>`).join("");
           const cols = ["todo", "doing", "done"]
@@ -308,10 +405,13 @@ async function runBenchmarks() {
                   .join("")}</ul></section>`
             )
             .join("\n    ");
+          const nav = includeNav
+            ? '<nav><a href="/">Board</a> · <a href="/board">Full board</a></nav>'
+            : '<div class="nav"><a href="/">Board</a> · <a href="/board">Full board</a></div>';
           const form = includeForm
             ? '<form method="post" action="/api/tasks"><input name="title" placeholder="New task" aria-label="New task"><button type="submit">Add task</button></form>'
             : "<div><span>Add task</span></div>";
-          return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${pageTitle}</title></head><body><header><h1>${h1}</h1></header><nav><a href="/">Board</a> · <a href="/board">Full board</a></nav><main><h2>${sectionHeading}</h2>${form}<ul id="tasks">${cards}</ul>${cols}</main><footer>vibecode-anything benchmark fixture</footer></body></html>`;
+          return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${pageTitle}</title></head><body><header><h1>${h1}</h1></header>${nav}<main><h2>${sectionHeading}</h2>${form}<ul id="tasks">${cards}</ul>${cols}</main><footer>vibecode-anything benchmark fixture</footer></body></html>`;
         };
 
         const webMutants = [
@@ -329,6 +429,16 @@ async function runBenchmarks() {
             bugId: "web-missing-form-on-board",
             description: "<form> omitted on /board route (HTTP 200)",
             makeHtml: (p) => kanbanHtml(p, { includeForm: p !== "/board" })
+          },
+          {
+            bugId: "web-swapped-routes",
+            description: "/ serves /board HTML and vice versa (HTTP 200)",
+            makeHtml: (p) => kanbanHtml(p === "/board" ? "/" : "/board")
+          },
+          {
+            bugId: "web-div-replaces-nav",
+            description: "<nav> replaced by <div> while <title> and <h1> stay intact (HTTP 200)",
+            makeHtml: (p) => kanbanHtml(p, { includeNav: false })
           }
         ];
 
@@ -400,6 +510,26 @@ async function runBenchmarks() {
           bugId: "img-dark-inversion",
           description: "background & cards inverted to dark slate (900x700 PNG)",
           img: paintPricingCard({ accents: [[59, 130, 246], [16, 185, 129], [139, 92, 246]], cardBg: [30, 41, 59], pageBg: [15, 23, 42] })
+        },
+        {
+          bugId: "img-shifted-column-geometry",
+          description: "altered header/column layout geometry at exact 900x700 dims",
+          img: paintPricingCard({
+            accents: [[59, 130, 246], [16, 185, 129], [139, 92, 246]],
+            cardBg: [255, 255, 255],
+            pageBg: [248, 250, 252],
+            headerH: 180,
+            cardY: 220,
+            cardH: 410,
+            cardW: 210,
+            gap: 18,
+            cardXOffset: -70
+          })
+        },
+        {
+          bugId: "img-washed-low-contrast",
+          description: "low-contrast desaturated render at exact 900x700 dims",
+          img: washOutImage(renderPricingCard())
         }
       ];
 
@@ -476,6 +606,18 @@ async function runBenchmarks() {
           description: "steps 2 & 3 brightness degraded 28% (order intact, 4 valid PNGs)",
           dir: copySeq("mut-dark", [0, 1, 2, 3]),
           strict: true
+        },
+        {
+          bugId: "vid-frozen-final-step",
+          description: "final step frozen repeating step 2 (0 -> 1 -> 2 -> 2, 4 valid PNGs)",
+          dir: copySeq("mut-frozen", [0, 1, 2, 2]),
+          strict: false
+        },
+        {
+          bugId: "vid-corrupted-step-2-banner",
+          description: "localized error banner in step 2 while order remains monotonic",
+          dir: copySeq("mut-banner", [0, 1, 2, 3]),
+          strict: true
         }
       ];
 
@@ -485,6 +627,9 @@ async function runBenchmarks() {
             const decoded = await decodeImage(frameFiles[pos]);
             fs.writeFileSync(path.join(m.dir, `frame-00${pos}.png`), encodePng(darkenFrame(decoded, 0.72)));
           }
+        } else if (m.bugId === "vid-corrupted-step-2-banner") {
+          const decoded = await decodeImage(frameFiles[2]);
+          fs.writeFileSync(path.join(m.dir, "frame-002.png"), encodePng(paintBannerOverlay(decoded)));
         }
         const baselinePassed = await naiveVideoCheck(m.dir, 4, 640, 400);
         const report = await verifyContract(contract, makeCtx(workDir, contract, m.dir, m.strict));
@@ -497,6 +642,86 @@ async function runBenchmarks() {
           gateStatus: report.gate.status,
           sampleDiff: summarizeFailure(report)
         });
+      }
+    }
+
+    /* ---- 5. API (05-api-tasks-rest) ---- */
+    {
+      const workDir = path.join(rootTmp, "api");
+      fs.mkdirSync(workDir, { recursive: true });
+      const endpoints = [
+        { id: "inv-api-health", method: "GET", path: "/health" },
+        { id: "inv-api-tasks-all", method: "GET", path: "/api/tasks" },
+        { id: "inv-api-tasks-done", method: "GET", path: "/api/tasks", query: { status: "done" } }
+      ];
+      let contract;
+      const refSrv = await startEphemeralServer(makeTasksApiHandler());
+      try {
+        const t0 = performance.now();
+        const ing = await ingest({
+          domain: "api",
+          source: refSrv.baseUrl,
+          name: "05-api-tasks-rest",
+          endpoints,
+          cwd: workDir
+        });
+        const ingestMs = performance.now() - t0;
+        contract = makeContractFromIngest("05-api-tasks-rest", refSrv.baseUrl, ing);
+
+        const t1 = performance.now();
+        const cleanReport = await verifyContract(contract, makeCtx(workDir, contract, refSrv.baseUrl, false));
+        const verifyMs = performance.now() - t1;
+
+        coverage.push({
+          task: "05-api-tasks-rest",
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: contract.invariants.length,
+          hard: contract.invariants.filter((i) => i.severity === "hard").length,
+          soft: contract.invariants.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanReport.gate.status,
+          cleanHardParity: cleanReport.hard.parity
+        });
+      } finally {
+        await stopServer(refSrv.server);
+      }
+
+      const apiMutants = [
+        {
+          bugId: "api-wrong-field-type",
+          description: "integer count field returned as numeric string (HTTP 200, valid JSON)",
+          opts: { wrongFieldType: true }
+        },
+        {
+          bugId: "api-ignores-query-filter",
+          description: "?status=done returns unfiltered todo/doing items (HTTP 200, valid JSON)",
+          opts: { ignoreQueryFilter: true }
+        },
+        {
+          bugId: "api-missing-required-field",
+          description: "drops version field from /health response (HTTP 200, valid JSON)",
+          opts: { dropVersion: true }
+        }
+      ];
+
+      for (const m of apiMutants) {
+        const srv = await startEphemeralServer(makeTasksApiHandler(m.opts));
+        try {
+          const baselinePassed = await naiveApiCheck(srv.baseUrl);
+          const report = await verifyContract(contract, makeCtx(workDir, contract, srv.baseUrl, false));
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        } finally {
+          await stopServer(srv.server);
+        }
       }
     }
 
