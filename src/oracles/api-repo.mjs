@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError } from "../core/errors.mjs";
-import { validateJsonSchema } from "../core/schema.mjs";
+import { validateJsonSchema, queryJsonPath } from "../core/schema.mjs";
 import { diffJsonSubset } from "../core/diff.mjs";
 import { scanExportsFromText } from "../ingestors/api-repo.mjs";
 
@@ -109,6 +109,37 @@ async function verifyHttp(invariant, ctx, deps) {
     if (subsetDiff.length) {
       for (const e of subsetDiff.slice(0, 10)) failures.push(`jsonSubset ${e.path}: expected ${JSON.stringify(e.expected)}, got ${JSON.stringify(e.actual)}`);
       diff.jsonSubset = subsetDiff;
+    }
+  }
+
+  for (const assertion of expected.jsonPaths || []) {
+    if (obs.json === null) {
+      failures.push(`jsonPath ${assertion.path}: response is not valid JSON`);
+      (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: undefined });
+      continue;
+    }
+    const q = queryJsonPath(obs.json, assertion.path);
+    if (!q.found) {
+      failures.push(`jsonPath ${assertion.path}: not found`);
+      (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: undefined });
+      continue;
+    }
+    let ok = true;
+    if (Object.prototype.hasOwnProperty.call(assertion, "equals")) {
+      ok = JSON.stringify(q.value) === JSON.stringify(assertion.equals);
+    } else if (Object.prototype.hasOwnProperty.call(assertion, "matches")) {
+      try {
+        ok = new RegExp(assertion.matches).test(String(q.value));
+      } catch (err) {
+        failures.push(`jsonPath ${assertion.path}: invalid regex ${assertion.matches}: ${err.message}`);
+        (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.matches, actual: q.value, error: err.message });
+        continue;
+      }
+    }
+    if (!ok) {
+      const expectedVal = Object.prototype.hasOwnProperty.call(assertion, "equals") ? assertion.equals : assertion.matches;
+      failures.push(`jsonPath ${assertion.path}: expected ${JSON.stringify(expectedVal)}, got ${JSON.stringify(q.value)}`);
+      (diff.jsonPaths ||= []).push({ path: assertion.path, expected: expectedVal, actual: q.value });
     }
   }
 
