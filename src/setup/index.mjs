@@ -62,23 +62,58 @@ function normalizeClients(input) {
   return [...new Set(picked)];
 }
 
+function describeJsonType(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
 function readJsonIfExists(file) {
-  if (!fs.existsSync(file)) return { exists: false, value: null };
-  const text = fs.readFileSync(file, "utf8");
-  if (!text.trim()) return { exists: true, value: null };
-  try {
-    return { exists: true, value: JSON.parse(text) };
-  } catch (err) {
-    throw new VibecodeError("CONFIG_INVALID", `Refusing to overwrite ${file}: existing config is not valid JSON (${err.message})`);
+  if (!fs.existsSync(file)) return { exists: false, value: null, raw: null };
+  if (fs.statSync(file).isDirectory()) {
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Refusing to overwrite ${file}: path is a directory, expected a JSON file. Move or remove the directory and re-run setup.`,
+      { details: { path: file, reason: "is_directory" } }
+    );
   }
+  const text = fs.readFileSync(file, "utf8");
+  if (!text.trim()) return { exists: true, value: {}, raw: text };
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Refusing to overwrite ${file}: existing config is not valid JSON (${err.message}). Fix the JSON syntax or move the file aside, then re-run setup.`,
+      { details: { path: file, reason: "invalid_json", parseError: err.message } }
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const actualType = describeJsonType(parsed);
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Refusing to overwrite ${file}: expected a top-level JSON object, found ${actualType}. Fix or back up the file before re-running setup.`,
+      { details: { path: file, reason: "non_object_root", actualType } }
+    );
+  }
+  return { exists: true, value: parsed, raw: text };
 }
 
 /** Deep-merge only our server entry; every other key/server is preserved verbatim. */
-function mergeMcpConfig(existing, server) {
-  const config = existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {};
-  const servers =
-    config.mcpServers && typeof config.mcpServers === "object" && !Array.isArray(config.mcpServers) ? config.mcpServers : {};
-  return { ...config, mcpServers: { ...servers, [SERVER_ID]: server } };
+function mergeMcpConfig(existing, server, file) {
+  const config = existing || {};
+  if (Object.prototype.hasOwnProperty.call(config, "mcpServers") && config.mcpServers !== undefined) {
+    if (!config.mcpServers || typeof config.mcpServers !== "object" || Array.isArray(config.mcpServers)) {
+      const actualType = describeJsonType(config.mcpServers);
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Refusing to overwrite ${file}: expected "mcpServers" to be a JSON object, found ${actualType}. Fix or back up the file before re-running setup.`,
+        { details: { path: file, reason: "invalid_mcp_servers", actualType } }
+      );
+    }
+  }
+  return { ...config, mcpServers: { ...(config.mcpServers || {}), [SERVER_ID]: server } };
 }
 
 function serialize(value) {
@@ -99,7 +134,10 @@ export async function runSetup({
   antigravityDir
 } = {}) {
   if (!VALID_SCOPES.has(scope)) {
-    throw new VibecodeError("CONTRACT_INVALID", `scope must be one of ${[...VALID_SCOPES].join(", ")} (got "${scope}")`);
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `scope must be one of ${[...VALID_SCOPES].join(", ")} (got "${scope}"). Pass --scope project or --scope global.`
+    );
   }
   if (!fs.existsSync(SKILL_SOURCE)) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", `Bundled SKILL.md is missing at ${SKILL_SOURCE}`);
@@ -114,13 +152,19 @@ export async function runSetup({
 
   const warnings = [];
   const changes = [];
+  const pendingWrites = [];
   const written = [];
   const activeClients = [];
 
   for (const client of requested) {
     const layout = CLIENTS[client];
     if (!layout) {
-      warnings.push({ code: "UNKNOWN_CLIENT", message: `Unknown client "${client}"`, client, supported: SUPPORTED_CLIENTS });
+      warnings.push({
+        code: "UNKNOWN_CLIENT",
+        message: `Unknown client "${client}". Supported clients: ${SUPPORTED_CLIENTS.join(", ")}, or "auto".`,
+        client,
+        supported: SUPPORTED_CLIENTS
+      });
       continue;
     }
     activeClients.push(client);
@@ -128,27 +172,45 @@ export async function runSetup({
 
     // 1) MCP config (merge, never clobber)
     const existing = readJsonIfExists(mcpPath);
-    const merged = mergeMcpConfig(existing.value, server);
+    const merged = mergeMcpConfig(existing.value, server, mcpPath);
     const desired = serialize(merged);
-    const current = existing.exists ? fs.readFileSync(mcpPath, "utf8") : null;
-    const mcpAction = !existing.exists ? "create" : current === desired ? "unchanged" : "update";
+    const mcpAction = !existing.exists ? "create" : existing.raw === desired ? "unchanged" : "update";
     changes.push({ client, kind: "mcp", path: mcpPath, action: mcpAction });
     if (!dryRun && mcpAction !== "unchanged") {
-      fs.mkdirSync(path.dirname(mcpPath), { recursive: true });
-      fs.writeFileSync(mcpPath, desired, "utf8");
-      written.push(mcpPath);
+      pendingWrites.push({ path: mcpPath, content: desired });
     }
 
     // 2) SKILL.md
+    if (fs.existsSync(skillPath) && fs.statSync(skillPath).isDirectory()) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Refusing to overwrite ${skillPath}: path is a directory, expected a file. Move or remove the directory and re-run setup.`,
+        { details: { path: skillPath, reason: "is_directory" } }
+      );
+    }
     const skillCurrent = fs.existsSync(skillPath) ? fs.readFileSync(skillPath, "utf8") : null;
     const skillAction = skillCurrent === null ? "create" : skillCurrent === skillText ? "unchanged" : "update";
     changes.push({ client, kind: "skill", path: skillPath, action: skillAction });
     if (!dryRun && skillAction !== "unchanged") {
-      fs.mkdirSync(path.dirname(skillPath), { recursive: true });
-      fs.writeFileSync(skillPath, skillText, "utf8");
-      written.push(skillPath);
+      pendingWrites.push({ path: skillPath, content: skillText });
     }
   }
+
+  if (!dryRun) {
+    for (const item of pendingWrites) {
+      fs.mkdirSync(path.dirname(item.path), { recursive: true });
+      fs.writeFileSync(item.path, item.content, "utf8");
+      written.push(item.path);
+    }
+  }
+
+  const summary = {
+    created: changes.filter((c) => c.action === "create").length,
+    updated: changes.filter((c) => c.action === "update").length,
+    unchanged: changes.filter((c) => c.action === "unchanged").length,
+    written: written.length,
+    warnings: warnings.length
+  };
 
   return {
     ok: warnings.length === 0 || activeClients.length > 0,
@@ -158,6 +220,7 @@ export async function runSetup({
     clients: activeClients,
     server,
     skillSource: SKILL_SOURCE,
+    summary,
     changes,
     written,
     warnings

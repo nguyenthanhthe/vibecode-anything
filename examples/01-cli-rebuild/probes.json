@@ -1,0 +1,22 @@
+[
+  {
+    "name": "summary-default-tax",
+    "args": ["summary", "--tax", "0.1"],
+    "stdin": "[{\"id\":1,\"item\":\"Hosting\",\"qty\":2,\"unitPrice\":50,\"status\":\"paid\"},{\"id\":2,\"item\":\"Domain\",\"qty\":1,\"unitPrice\":15,\"status\":\"unpaid\"},{\"id\":3,\"item\":\"Support\",\"qty\":3,\"unitPrice\":25,\"status\":\"paid\"}]"
+  },
+  {
+    "name": "filter-paid",
+    "args": ["filter", "--status", "paid"],
+    "stdin": "[{\"id\":1,\"item\":\"Hosting\",\"qty\":2,\"unitPrice\":50,\"status\":\"paid\"},{\"id\":2,\"item\":\"Domain\",\"qty\":1,\"unitPrice\":15,\"status\":\"unpaid\"},{\"id\":3,\"item\":\"Support\",\"qty\":3,\"unitPrice\":25,\"status\":\"paid\"}]"
+  },
+  {
+    "name": "format-table",
+    "args": ["format"],
+    "stdin": "[{\"id\":1,\"item\":\"Hosting\",\"qty\":2,\"unitPrice\":50,\"status\":\"paid\"},{\"id\":2,\"item\":\"Domain\",\"qty\":1,\"unitPrice\":15,\"status\":\"unpaid\"}]"
+  },
+  {
+    "name": "summary-invalid-json",
+    "args": ["summary"],
+    "stdin": "{not-valid-json"
+  }
+]

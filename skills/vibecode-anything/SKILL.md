@@ -5,45 +5,43 @@ description: Differential vibecoding workflow — ingest any reference into .vib
 
 # vibecode-anything
 
-Use this skill whenever the user wants to rebuild, clone, port, or vibecode software against a reference (CLI, URL, API, repo, image, video, or an imported REA/CLI-Anything contract) with **automated differential verification**.
+Use this skill to rebuild, clone, port, or verify software against a reference (`cli`, `script`, `web`, `url`, `api`, `repo`, `image`, `video`, `rea`, `cli-anything`) using **automated differential verification**.
 
 ## Core loop
 
-1. **Ingest / Initialize Contract**
-   - Check for `.vibecode/contract.json`. If missing, ingest the reference before writing application code:
-   - `vibecode-anything ingest --domain <cli|web|image|video|api|repo|rea|cli-anything> --source "<ref>" --force`
-   - CLI probes: add `--probe "<args>"` or `--probes probes.json`. Web: `--route /path`, `--flow flow.json`. API: `--endpoints endpoints.json`, `--base-url ...`. Video: file path or ordered keyframe directory; optional `.srt/.vtt` sidecar.
+1. **Initialize or Ingest Contract**
+   - Starter stub: `vibecode-anything init --domain <cli|web|api> --source "<ref>" [--name <id>] [--force]`
+   - Auto-probed v0.2 contract: `vibecode-anything ingest --source "<ref>" [--domain <domain>] [--name <id>] [--force]`
+   - Domain options: CLI `--probe "<args>"` / `--probes probes.json`; Web `--route /path` / `--flow flow.json`; API `--endpoints endpoints.json` / `--base-url <url>`; Video `--scene-threshold <n>` / `--max-frames <n>` (supports video file or ordered keyframe dir + `.srt/.vtt`).
 
 2. **Build Piece by Piece**
-   - Implement one invariant or flow at a time.
-   - Do not claim "done" based on intuition; the oracle decides.
+   - Implement one invariant or flow at a time; let the oracle verify rather than guessing "done".
 
 3. **Verify Against the Oracle**
-   - `vibecode-anything verify --target "<command-or-url>"` after each slice.
-   - `--strict` turns soft perceptual mismatches into gate failures (exit 1).
-   - `--invariant <id>` focuses on one invariant while debugging.
-   - Inspect `gate`, `hard`, `soft`, `results[].failures`, and `results[].diff`; fix until the gate passes.
+   - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>]`
+   - `--strict` turns soft perceptual/layout mismatches into gate failures (exit `1`).
+   - `--invariant <id>` (repeatable) filters verification to specific invariant IDs.
 
-4. **Inspect / Diff**
-   - `vibecode-anything status` shows contract metadata, adapter availability, and last report summary.
-   - `vibecode-anything diff --invariant <id>` returns the full last result for one invariant.
+4. **Inspect Status & Diffs**
+   - `vibecode-anything status` prints contract metadata, adapter probes, and the last report summary.
+   - `vibecode-anything diff [--invariant <id> | --id <id>]` prints the full last report or one invariant result.
+   - `vibecode-anything help` (or `--help` / `-h` after any subcommand) prints CLI usage without running side effects.
 
-## MCP mode
+## MCP & Setup
 
-- Start server: `vibecode-anything mcp` (newline-delimited JSON-RPC 2.0 over stdio, no stdout noise).
+- Start stdio JSON-RPC 2.0 server: `vibecode-anything mcp` (no stdout log noise).
 - Tools: `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`.
 - Resources: `vibecode://contract`, `vibecode://last-report`.
-- Register for agents: `vibecode-anything setup [--clients auto|claude-code,cursor,antigravity] [--scope project|global] [--local] [--dry-run]`.
+- Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|claude-code,cursor,antigravity] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.
 
-## Gate semantics
+## Exit Codes & Gate Semantics
 
-- **Hard** invariants must pass 100% (exit 1 on failure).
-- **Soft** invariants warn by default; `--strict` or `softGateMode: "fail"` makes them gate failures.
-- **Incomplete** (no evaluated invariants / missing adapters) is exit 2, not success.
-- `ADAPTER_MISSING` makes an invariant `skipped` with an install/fallback hint; add a native fallback (e.g., keyframe dir for video, HTTP fallback for web) when possible.
+- **Exit `0` (`pass` / `pass_with_warnings`):** All evaluated hard invariants pass; soft warnings only fail if `--strict` or `softGateMode: "fail"`.
+- **Exit `1` (`fail`):** Hard parity fails, `--strict` fails a soft check, or setup/init hits a file/config conflict.
+- **Exit `2` (`incomplete` / input error):** All invariants skipped (`ADAPTER_MISSING`), missing `--target`/`--source`/contract, invalid contract, missing `diff` ID, or unknown command.
 
 ## Rules
 
 - Never weaken or delete invariants in `.vibecode/contract.json` to make a failing build pass.
-- Never probe CLI references in the user's workspace; ingestor probes run in a temp sandbox.
-- Keep `.vibecode/contract.json` and `.vibecode/last-report.json` as the shared source of truth; commit the contract, not ephemeral cache diffs unless useful.
+- Never run CLI reference probes in the user's workspace; CLI ingest probes run in a temp sandbox.
+- Keep `.vibecode/contract.json` and `.vibecode/last-report.json` as the source of truth for progress.

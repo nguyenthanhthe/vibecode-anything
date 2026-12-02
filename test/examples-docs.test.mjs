@@ -1,0 +1,272 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { runSetup, SUPPORTED_CLIENTS } from "../src/setup/index.mjs";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CLI_PATH = path.join(ROOT, "src", "cli.mjs");
+
+function tempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function listFilesSorted(dir) {
+  return fs
+    .readdirSync(dir, { recursive: true })
+    .map((entry) => entry.replace(/\\/g, "/"))
+    .sort();
+}
+
+function parseCliSurface() {
+  const src = fs.readFileSync(CLI_PATH, "utf8");
+
+  const valueBlock = src.match(/const VALUE_FLAGS = new Set\(\[([\s\S]*?)\]\);/);
+  assert.ok(valueBlock, "Could not locate VALUE_FLAGS in src/cli.mjs");
+  const boolBlock = src.match(/const BOOL_FLAGS = new Set\(\[([\s\S]*?)\]\);/);
+  assert.ok(boolBlock, "Could not locate BOOL_FLAGS in src/cli.mjs");
+
+  const extractQuoted = (text) => [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const rawFlags = [...extractQuoted(valueBlock[1]), ...extractQuoted(boolBlock[1])];
+  const flags = new Set(rawFlags.map((f) => (f.length === 1 ? `-${f}` : `--${f}`)));
+
+  const commands = new Set([...src.matchAll(/\bcommand === "([a-z][a-z0-9-]+)"/g)].map((m) => m[1]));
+
+  assert.ok(commands.size >= 8, `Expected >= 8 CLI commands in src/cli.mjs, got ${commands.size}`);
+  assert.ok(flags.size >= 23, `Expected >= 23 CLI flags in src/cli.mjs, got ${flags.size}`);
+  return { commands, flags };
+}
+
+function extractVibecodeLines(markdown) {
+  const lines = [];
+  const rawLines = markdown.split(/\r?\n/);
+  for (const line of rawLines) {
+    // Capture lines inside fenced code blocks or inline backticks containing `vibecode-anything `
+    const trimmed = line.trim();
+    if (trimmed.startsWith("vibecode-anything ")) {
+      lines.push(trimmed);
+    }
+    for (const match of line.matchAll(/`(vibecode-anything [^`]+)`/g)) {
+      lines.push(match[1].trim());
+    }
+  }
+  return lines;
+}
+
+function stripQuotedAndComments(cmdLine) {
+  return cmdLine
+    .replace(/\s+#.*$/, "")
+    .replace(/"[^"]*"/g, " \"\"")
+    .replace(/'[^']*'/g, " ''");
+}
+
+function extractFlags(text) {
+  const cleaned = text
+    .replace(/`--([a-z][a-z0-9-]*)[^`]*`/g, " --$1 ")
+    .replace(/`-h`/g, " -h ");
+  const found = new Set();
+  for (const m of cleaned.matchAll(/(?:^|[\s[\("`'|])(--[a-z][a-z0-9-]*|-h)(?=$|[\s\]\)"`,=|.:;])/g)) {
+    found.add(m[1]);
+  }
+  return found;
+}
+
+/* ---------------------------------------------------------------- *
+ * 1. Runnable walkthrough examples (offline, zero npm deps, clean)
+ * ---------------------------------------------------------------- */
+
+test("examples/01-cli-rebuild/run.mjs executes end-to-end without leaving .vibecode/", () => {
+  const exDir = path.join(ROOT, "examples", "01-cli-rebuild");
+  const beforeFiles = listFilesSorted(exDir);
+
+  const res = spawnSync(process.execPath, [path.join(exDir, "run.mjs")], {
+    cwd: ROOT,
+    encoding: "utf8",
+    timeout: 30000
+  });
+  assert.equal(res.status, 0, `01-cli-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /1\. ingest -> ok/);
+  assert.match(res.stdout, /2\. verify broken-cli\.mjs -> exit 1/);
+  assert.match(res.stdout, /3\. diff inv-cli-summary-tax-0-1 ->/);
+  assert.match(res.stdout, /4\. verify fixed-cli\.mjs -> exit 0/);
+  assert.match(res.stdout, /5\. status ->/);
+
+  assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+  assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+});
+
+test("examples/02-web-image-rebuild/run.mjs executes web + image walkthroughs cleanly", () => {
+  const exDir = path.join(ROOT, "examples", "02-web-image-rebuild");
+  const beforeFiles = listFilesSorted(exDir);
+
+  const res = spawnSync(process.execPath, [path.join(exDir, "run.mjs")], {
+    cwd: ROOT,
+    encoding: "utf8",
+    timeout: 30000
+  });
+  assert.equal(res.status, 0, `02-web-image-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /A1\. web ingest -> ok/);
+  assert.match(res.stdout, /A2\. web verify broken -> exit 1/);
+  assert.match(res.stdout, /A4\. web verify fixed -> exit 0/);
+  assert.match(res.stdout, /B2\. image verify broken \(default\) -> exit 0 \(gate=pass_with_warnings/);
+  assert.match(res.stdout, /B3\. image verify broken --strict -> exit 1 \(gate=fail/);
+  assert.match(res.stdout, /B5\. image verify fixed --strict -> exit 0 \(gate=pass/);
+
+  assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+  assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+});
+
+/* ---------------------------------------------------------------- *
+ * 2. Docs-vs-CLI automated parity & drift checks
+ * ---------------------------------------------------------------- */
+
+test("README.md, SKILL.md, and examples READMEs stay 100% aligned with src/cli.mjs", () => {
+  const { commands, flags } = parseCliSurface();
+
+  const docPaths = [
+    path.join(ROOT, "README.md"),
+    path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"),
+    path.join(ROOT, "examples", "README.md"),
+    path.join(ROOT, "examples", "01-cli-rebuild", "README.md"),
+    path.join(ROOT, "examples", "02-web-image-rebuild", "README.md")
+  ];
+
+  for (const file of docPaths) {
+    const text = fs.readFileSync(file, "utf8");
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    for (const cmdLine of extractVibecodeLines(text)) {
+      const sanitized = stripQuotedAndComments(cmdLine);
+      const tokens = sanitized.split(/\s+/);
+      const sub = tokens[1];
+      if (sub && !sub.startsWith("[")) {
+        assert.ok(
+          commands.has(sub) || sub === "--help" || sub === "-h",
+          `${rel}: unknown CLI subcommand "${sub}" in "${cmdLine}"`
+        );
+      }
+      for (const flag of extractFlags(sanitized)) {
+        assert.ok(flags.has(flag), `${rel}: unknown CLI flag "${flag}" in "${cmdLine}"`);
+      }
+    }
+  }
+
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  const cliRefMatch = readme.match(/## CLI Reference([\s\S]*?)\n---/);
+  assert.ok(cliRefMatch, "README.md must contain a '## CLI Reference' section");
+  const cliRefFlags = extractFlags(cliRefMatch[1]);
+  for (const f of cliRefFlags) {
+    assert.ok(flags.has(f), `README.md CLI Reference documents unknown flag "${f}"`);
+  }
+  for (const f of flags) {
+    assert.ok(cliRefFlags.has(f), `README.md CLI Reference is missing src/cli.mjs flag "${f}"`);
+  }
+  for (const cmd of commands) {
+    assert.match(cliRefMatch[1], new RegExp("`" + cmd + "`"), `README.md CLI Reference is missing command "${cmd}"`);
+  }
+
+  // Verify README includes benchmarks/run.mjs alongside benchmarks/runner.mjs and runnable example commands
+  assert.match(readme, /node benchmarks\/run\.mjs/);
+  assert.match(readme, /node benchmarks\/runner\.mjs/);
+  assert.match(readme, /node examples\/01-cli-rebuild\/run\.mjs/);
+  assert.match(readme, /node examples\/02-web-image-rebuild\/run\.mjs/);
+
+  // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.2.0 flags, MCP tools/resources, and setup
+  const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");
+  const skillLines = skill.split(/\r?\n/);
+  assert.ok(skillLines.length < 80, `SKILL.md must be < 80 lines, got ${skillLines.length}`);
+  const skillFlags = extractFlags(skill);
+  for (const f of skillFlags) {
+    assert.ok(flags.has(f), `SKILL.md documents unknown CLI flag "${f}"`);
+  }
+  for (const f of flags) {
+    assert.ok(skillFlags.has(f), `SKILL.md is missing src/cli.mjs flag "${f}"`);
+  }
+  for (const cmd of commands) {
+    assert.match(skill, new RegExp(`vibecode-anything ${cmd}\\b`), `SKILL.md missing command "${cmd}"`);
+  }
+  for (const mcpItem of [
+    "vibecode_ingest",
+    "vibecode_verify",
+    "vibecode_status",
+    "vibecode_diff",
+    "vibecode://contract",
+    "vibecode://last-report"
+  ]) {
+    assert.ok(skill.includes(mcpItem), `SKILL.md missing MCP surface "${mcpItem}"`);
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * 3. src/setup/index.mjs hardening & invariant checks
+ * ---------------------------------------------------------------- */
+
+test("setup rejects non-object JSON roots, invalid mcpServers, and invalid JSON without partial writes", async () => {
+  assert.deepEqual(SUPPORTED_CLIENTS, ["claude-code", "cursor", "antigravity"]);
+
+  for (const payload of ["[1, 2, 3]\n", '"just-a-string"\n', "42\n", "null\n", "{ broken json"]) {
+    const cwd = tempDir("vibecode-setup-nonobj-cwd-");
+    const homeDir = tempDir("vibecode-setup-nonobj-home-");
+    try {
+      fs.mkdirSync(path.join(cwd, ".cursor"), { recursive: true });
+      const cursorMcp = path.join(cwd, ".cursor", "mcp.json");
+      fs.writeFileSync(cursorMcp, payload, "utf8");
+
+      await assert.rejects(
+        () => runSetup({ cwd, homeDir }),
+        (err) => err.code === "CONFIG_INVALID" && /Refusing to overwrite/.test(err.message)
+      );
+
+      // Corrupt file is untouched and earlier claude-code files were not partially written.
+      assert.equal(fs.readFileSync(cursorMcp, "utf8"), payload);
+      assert.equal(fs.existsSync(path.join(cwd, ".mcp.json")), false);
+      assert.equal(fs.existsSync(path.join(cwd, ".claude")), false);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  }
+
+  // Non-object mcpServers property is also rejected safely
+  const cwd = tempDir("vibecode-setup-badservers-cwd-");
+  const homeDir = tempDir("vibecode-setup-badservers-home-");
+  try {
+    const mcpFile = path.join(cwd, ".mcp.json");
+    const badServers = JSON.stringify({ mcpServers: ["not-an-object"] }, null, 2) + "\n";
+    fs.writeFileSync(mcpFile, badServers, "utf8");
+    await assert.rejects(
+      () => runSetup({ cwd, homeDir, clients: ["claude-code"] }),
+      (err) => err.code === "CONFIG_INVALID" && /mcpServers/.test(err.message)
+    );
+    assert.equal(fs.readFileSync(mcpFile, "utf8"), badServers);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("setup handles empty config files cleanly and reports accurate summary counts", async () => {
+  const cwd = tempDir("vibecode-setup-summary-cwd-");
+  const homeDir = tempDir("vibecode-setup-summary-home-");
+  try {
+    fs.writeFileSync(path.join(cwd, ".mcp.json"), "   \n", "utf8");
+
+    const dry = await runSetup({ cwd, homeDir, dryRun: true });
+    assert.deepEqual(dry.summary, { created: 5, updated: 1, unchanged: 0, written: 0, warnings: 0 });
+    assert.deepEqual(dry.written, []);
+
+    const first = await runSetup({ cwd, homeDir });
+    assert.equal(first.written.length, 6);
+    assert.deepEqual(first.summary, { created: 5, updated: 1, unchanged: 0, written: 6, warnings: 0 });
+
+    const second = await runSetup({ cwd, homeDir });
+    assert.equal(second.written.length, 0);
+    assert.deepEqual(second.summary, { created: 0, updated: 0, unchanged: 6, written: 0, warnings: 0 });
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});

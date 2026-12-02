@@ -32,7 +32,7 @@ npm install -g vibecode-anything
 
 # 1. Ingest a reference into a v0.2 contract
 vibecode-anything ingest --domain cli --source "node ./ref-cli.mjs" --force
-vibecode-anything ingest --domain web --source "http://localhost:3000" --route / --route /tasks
+vibecode-anything ingest --domain web --source "http://localhost:3000" --route / --route /tasks --force
 vibecode-anything ingest --domain image --source ./mockup.png --force
 vibecode-anything ingest --domain video --source ./frames/ --force
 
@@ -55,6 +55,37 @@ vibecode-anything setup --dry-run
 
 - **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`
 - **Resources:** `vibecode://contract`, `vibecode://last-report`
+
+---
+
+## Examples
+
+Copy-pasteable, zero-dependency walkthroughs live in [`examples/`](examples/README.md) (each runs in `os.tmpdir()` and cleans up automatically):
+
+```bash
+node examples/01-cli-rebuild/run.mjs        # CLI ingest -> broken build fails (exit 1) -> diff -> fixed passes (exit 0)
+node examples/02-web-image-rebuild/run.mjs  # Web HTTP fallback + pure-Node PNG soft-warn vs --strict + diff PNG
+```
+
+- [Example 01 — CLI Rebuild (`invoice-cli`)](examples/01-cli-rebuild/README.md)
+- [Example 02 — Web & Image Rebuild (`StatusPulse`)](examples/02-web-image-rebuild/README.md)
+
+---
+
+## CLI Reference
+
+| Command | Purpose | Flags & Options |
+| :--- | :--- | :--- |
+| `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
+| `ingest` | Probe a reference and write a v0.2 `.vibecode/contract.json` | `--source`, `--domain`, `--name`, `--force`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>` |
+| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable) |
+| `status` | Show contract metadata, adapter availability, and last report summary | (no required flags) |
+| `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |
+| `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |
+| `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|claude-code,cursor,antigravity>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
+| `help` | Print CLI usage summary (also `--help` / `-h` after any subcommand) | `--help`, `-h` |
+
+**Exit codes:** `0` = command succeeded or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, existing contract without `--force` on `init`, or setup config error; `2` = missing/invalid target or contract, missing required adapter (`incomplete` gate), missing `diff` invariant ID, or unknown command.
 
 ---
 
@@ -83,7 +114,14 @@ Everything core is **zero-dependency** (Node built-ins only). Optional adapters 
 
 ## Benchmarks
 
-The A/B protocol and runner live in [`benchmarks/`](benchmarks/PROTOCOL.md): 4 reference tasks across CLI, web, image, and video, comparing raw prompting against `vibecode-anything` on hard parity, soft score, false-done rate, iterations to gate, and wall-clock/token overhead.
+Run the self-contained offline mutation & coverage suite (generates contracts + injects subtle regressions across CLI, web, image, and video):
+
+```bash
+node benchmarks/run.mjs                         # print Markdown coverage & subtle-bug tables
+node benchmarks/run.mjs --json                  # emit machine-readable benchmark JSON
+```
+
+The A/B agent evaluation protocol and golden/results aggregator live in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md):
 
 ```bash
 node benchmarks/runner.mjs --list
@@ -95,6 +133,7 @@ node benchmarks/runner.mjs --results <dir>      # aggregate runs → benchmarks/
 
 ## Documentation
 
+- [Examples Index](examples/README.md)
 - [Idea One-Pager](docs/ideas/vibecode-anything.md)
 - [System Architecture](docs/architecture.md)
 - [Implementation Plan](docs/implementation-plan.md)
