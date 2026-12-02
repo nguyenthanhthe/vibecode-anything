@@ -1,0 +1,392 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+
+import { runSetup, SUPPORTED_CLIENTS } from "../src/setup/index.mjs";
+
+const CLI = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+const quote = (s) => `"${s}"`;
+
+/* ---------------------------------------------------------------- *
+ * Helpers
+ * ---------------------------------------------------------------- */
+
+function tempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeFixtureCli(dir) {
+  const file = path.join(dir, "ref-cli.mjs");
+  fs.writeFileSync(
+    file,
+    `const args = process.argv.slice(2);
+const has = (f) => args.includes(f);
+if (has("--help") || has("-h")) {
+  process.stdout.write("Usage: ref-cli <command> [options]\\n\\nOptions:\\n  --version  Show version\\n");
+  process.exit(0);
+}
+if (has("--version")) { process.stdout.write("ref-cli 1.0.0\\n"); process.exit(0); }
+if (args[0] === "add") {
+  const a = Number(args[1]);
+  const b = Number(args[2]);
+  if (Number.isNaN(a) || Number.isNaN(b)) { process.stderr.write("ref-cli: add requires two numbers\\n"); process.exit(2); }
+  process.stdout.write(String(a + b) + "\\n");
+  process.exit(0);
+}
+if (args[0] === "json") { process.stdout.write(JSON.stringify({ ok: true, items: [1, 2, 3] }) + "\\n"); process.exit(0); }
+process.stderr.write("ref-cli: unknown command: " + (args.join(" ") || "(none)") + "\\n");
+process.exit(1);
+`,
+    "utf8"
+  );
+  return `${quote(process.execPath)} ${quote(file)}`;
+}
+
+function startMcp({ cwd }) {
+  const child = spawn(process.execPath, [CLI, "mcp"], {
+    cwd,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, VIBECODE_MCP_DEBUG: "" }
+  });
+  const stdoutLines = [];
+  const pending = new Map();
+  let buffer = "";
+  let nextId = 1;
+  let stderr = "";
+
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, index).replace(/\r$/, "");
+      buffer = buffer.slice(index + 1);
+      if (!line.trim()) continue;
+      stdoutLines.push(line);
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg && msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id).resolve(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (d) => (stderr += d));
+
+  function request(method, params) {
+    const id = nextId++;
+    const message = { jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) };
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`timed out waiting for ${method}; stderr=${stderr}`));
+      }, 30000);
+      pending.set(id, {
+        resolve: (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        }
+      });
+      child.stdin.write(JSON.stringify(message) + "\n");
+    });
+  }
+
+  function notify(method, params) {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) }) + "\n");
+  }
+
+  async function close() {
+    try {
+      child.stdin.end();
+    } catch {
+      /* already closed */
+    }
+    child.kill();
+    if (child.exitCode === null) await once(child, "close").catch(() => {});
+  }
+
+  return { request, notify, close, stdoutLines, stderr: () => stderr };
+}
+
+function snapshot(dir) {
+  const out = {};
+  for (const entry of fs.readdirSync(dir, { recursive: true })) {
+    const full = path.join(dir, entry);
+    if (!fs.statSync(full).isFile()) continue;
+    out[path.relative(dir, full).replace(/\\/g, "/")] = fs.readFileSync(full, "utf8");
+  }
+  return out;
+}
+
+/* ---------------------------------------------------------------- *
+ * M5.1 — stdio MCP handshake, all four tools, both resources
+ * ---------------------------------------------------------------- */
+test("M5: stdio MCP server runs initialize → tools → resources with clean JSON-RPC stdout", async () => {
+  const dir = tempDir("vibecode-mcp-");
+  const cmd = writeFixtureCli(dir);
+  const mcp = startMcp({ cwd: dir });
+  try {
+    const init = await mcp.request("initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "node-test", version: "0.0.0" }
+    });
+    assert.equal(init.result.protocolVersion, "2024-11-05");
+    assert.equal(init.result.serverInfo.name, "vibecode-anything");
+    assert.equal(init.result.capabilities.tools.listChanged, false);
+    mcp.notify("notifications/initialized");
+
+    const ping = await mcp.request("ping");
+    assert.deepEqual(ping.result, {});
+
+    const list = await mcp.request("tools/list");
+    assert.deepEqual(
+      list.result.tools.map((t) => t.name).sort(),
+      ["vibecode_diff", "vibecode_ingest", "vibecode_status", "vibecode_verify"]
+    );
+    for (const tool of list.result.tools) {
+      assert.equal(tool.inputSchema.type, "object", `${tool.name} needs an object inputSchema`);
+      assert.equal(typeof tool.description, "string");
+    }
+
+    const ingested = await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        source: cmd,
+        name: "mcp-fixture",
+        force: true,
+        probes: [{ args: ["add", "2", "3"] }, { args: ["json"] }]
+      }
+    });
+    assert.equal(ingested.result.isError, undefined);
+    const ingestPayload = ingested.result.structuredContent;
+    assert.equal(ingestPayload.ok, true);
+    assert.equal(ingestPayload.domain, "cli");
+    assert.ok(ingestPayload.invariants >= 5, `expected >=5 invariants, got ${ingestPayload.invariants}`);
+    assert.ok(fs.existsSync(ingestPayload.contractPath));
+
+    const verified = await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: cmd }
+    });
+    const verifyPayload = verified.result.structuredContent;
+    assert.equal(verifyPayload.gate.passed, true);
+    assert.equal(verifyPayload.hard.failed, 0);
+    assert.equal(verifyPayload.hard.parity, 1);
+    assert.ok(fs.existsSync(path.join(dir, ".vibecode", "last-report.json")));
+
+    const status = await mcp.request("tools/call", { name: "vibecode_status", arguments: {} });
+    const statusPayload = status.result.structuredContent;
+    assert.equal(statusPayload.contract.exists, true);
+    assert.equal(statusPayload.contract.invariants, ingestPayload.invariants);
+    assert.equal(statusPayload.lastReport.gate.passed, true);
+    assert.equal(typeof statusPayload.lastReport.compositeScore, "number");
+    assert.ok(statusPayload.adapters && "playwright" in statusPayload.adapters && "ffmpeg" in statusPayload.adapters && "sharp" in statusPayload.adapters);
+
+    const diff = await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { invariantId: "inv-cli-json" }
+    });
+    const diffPayload = diff.result.structuredContent;
+    assert.equal(diffPayload.id, "inv-cli-json");
+    assert.equal(diffPayload.status, "pass");
+
+    const missing = await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { invariantId: "inv-does-not-exist" }
+    });
+    assert.equal(missing.result.isError, true);
+    assert.equal(missing.result.structuredContent.error.code, "NOT_FOUND");
+
+    const resources = await mcp.request("resources/list");
+    assert.deepEqual(resources.result.resources.map((r) => r.uri).sort(), ["vibecode://contract", "vibecode://last-report"]);
+
+    const contractRes = await mcp.request("resources/read", { uri: "vibecode://contract" });
+    const contractText = contractRes.result.contents[0].text;
+    assert.equal(JSON.parse(contractText).target.name, "mcp-fixture");
+
+    const reportRes = await mcp.request("resources/read", { uri: "vibecode://last-report" });
+    assert.equal(JSON.parse(reportRes.result.contents[0].text).gate.passed, true);
+
+    const unknownMethod = await mcp.request("does/not/exist");
+    assert.equal(unknownMethod.error.code, -32601);
+
+    const unknownResource = await mcp.request("resources/read", { uri: "vibecode://nope" });
+    assert.equal(unknownResource.error.code, -32002);
+
+    // stdout must contain ONLY newline-delimited JSON-RPC 2.0 objects.
+    assert.ok(mcp.stdoutLines.length >= 10);
+    for (const line of mcp.stdoutLines) {
+      const msg = JSON.parse(line);
+      assert.equal(msg.jsonrpc, "2.0", `stray stdout line: ${line}`);
+      assert.ok("id" in msg, `response without id: ${line}`);
+    }
+    assert.equal(mcp.stderr(), "");
+  } finally {
+    await mcp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * M5.2 — setup --dry-run plans without writing
+ * ---------------------------------------------------------------- */
+test("M5: setup dry-run reports every planned change and writes nothing", async () => {
+  const cwd = tempDir("vibecode-setup-dry-cwd-");
+  const homeDir = tempDir("vibecode-setup-dry-home-");
+  try {
+    const report = await runSetup({ cwd, homeDir, dryRun: true });
+    assert.equal(report.dryRun, true);
+    assert.deepEqual(report.clients, SUPPORTED_CLIENTS);
+    assert.equal(report.changes.length, SUPPORTED_CLIENTS.length * 2);
+    assert.deepEqual(report.written, []);
+    for (const change of report.changes) {
+      assert.equal(change.action, "create");
+      assert.equal(fs.existsSync(change.path), false, `dry-run wrote ${change.path}`);
+    }
+    assert.equal(fs.existsSync(path.join(cwd, ".vibecode")), false);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * M5.3 — setup merges without clobbering and installs SKILL.md
+ * ---------------------------------------------------------------- */
+test("M5: setup deep-merges mcpServers, preserves unrelated keys, and copies SKILL.md", async () => {
+  const cwd = tempDir("vibecode-setup-merge-cwd-");
+  const homeDir = tempDir("vibecode-setup-merge-home-");
+  try {
+    fs.mkdirSync(path.join(cwd, ".cursor"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cwd, ".mcp.json"),
+      JSON.stringify({ custom: { keep: true }, mcpServers: { other: { command: "other-bin", args: ["serve"] } } }, null, 2) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(cwd, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { other: { command: "cursor-other" } } }, null, 2) + "\n"
+    );
+    fs.mkdirSync(path.join(homeDir, ".gemini", "antigravity"), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
+      JSON.stringify({ theme: "dark", mcpServers: { other: { command: "antigravity-other" } } }, null, 2) + "\n"
+    );
+
+    const report = await runSetup({ cwd, homeDir });
+    assert.equal(report.ok, true);
+    assert.deepEqual(report.server, { command: "vibecode-anything", args: ["mcp"] });
+    assert.equal(report.written.length, 6);
+
+    const claude = JSON.parse(fs.readFileSync(path.join(cwd, ".mcp.json"), "utf8"));
+    assert.deepEqual(claude.custom, { keep: true });
+    assert.deepEqual(claude.mcpServers.other, { command: "other-bin", args: ["serve"] });
+    assert.deepEqual(claude.mcpServers["vibecode-anything"], { command: "vibecode-anything", args: ["mcp"] });
+
+    const cursor = JSON.parse(fs.readFileSync(path.join(cwd, ".cursor", "mcp.json"), "utf8"));
+    assert.equal(cursor.mcpServers.other.command, "cursor-other");
+    assert.deepEqual(cursor.mcpServers["vibecode-anything"], { command: "vibecode-anything", args: ["mcp"] });
+
+    const antigravity = JSON.parse(fs.readFileSync(path.join(homeDir, ".gemini", "antigravity", "mcp_config.json"), "utf8"));
+    assert.equal(antigravity.theme, "dark");
+    assert.equal(antigravity.mcpServers.other.command, "antigravity-other");
+    assert.deepEqual(antigravity.mcpServers["vibecode-anything"], { command: "vibecode-anything", args: ["mcp"] });
+
+    for (const skill of [
+      path.join(cwd, ".claude", "skills", "vibecode-anything", "SKILL.md"),
+      path.join(cwd, ".cursor", "skills", "vibecode-anything", "SKILL.md"),
+      path.join(cwd, ".agents", "skills", "vibecode-anything", "SKILL.md")
+    ]) {
+      assert.ok(fs.existsSync(skill), `missing skill at ${skill}`);
+      assert.match(fs.readFileSync(skill, "utf8"), /name: vibecode-anything/);
+    }
+
+    // --local registers the checkout, not the published bin name.
+    const localReport = await runSetup({ cwd, homeDir, local: true, dryRun: true });
+    assert.equal(localReport.server.command, process.execPath);
+    assert.equal(path.basename(localReport.server.args[0]), "cli.mjs");
+    assert.deepEqual(localReport.server.args.slice(1), ["mcp"]);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * M5.4 — setup is 100% idempotent
+ * ---------------------------------------------------------------- */
+test("M5: running setup twice is byte-for-byte idempotent", async () => {
+  const cwd = tempDir("vibecode-setup-idem-cwd-");
+  const homeDir = tempDir("vibecode-setup-idem-home-");
+  try {
+    const first = await runSetup({ cwd, homeDir });
+    assert.equal(first.written.length, 6);
+    const before = snapshot(cwd);
+
+    const second = await runSetup({ cwd, homeDir });
+    assert.deepEqual(second.written, []);
+    assert.ok(second.changes.every((c) => c.action === "unchanged"));
+    assert.deepEqual(snapshot(cwd), before);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * M5.5 — invalid input is rejected, unknown clients warn without writing
+ * ---------------------------------------------------------------- */
+test("M5: setup rejects an invalid scope and warns on unknown clients", async () => {
+  const cwd = tempDir("vibecode-setup-bad-cwd-");
+  const homeDir = tempDir("vibecode-setup-bad-home-");
+  try {
+    await assert.rejects(() => runSetup({ cwd, homeDir, scope: "galaxy" }), /scope must be one of/);
+
+    const report = await runSetup({ cwd, homeDir, clients: ["nope"] });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.clients, []);
+    assert.deepEqual(report.written, []);
+    assert.equal(report.warnings[0].code, "UNKNOWN_CLIENT");
+    assert.deepEqual(report.warnings[0].supported, SUPPORTED_CLIENTS);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * M5.6 — `--help` on a subcommand prints help and never executes
+ * ---------------------------------------------------------------- */
+test("M5: setup/mcp --help prints help and writes nothing", () => {
+  const cwd = tempDir("vibecode-help-cwd-");
+  const homeDir = tempDir("vibecode-help-home-");
+  try {
+    for (const args of [["setup", "--help"], ["mcp", "--help"], ["setup", "-h"]]) {
+      const result = spawnSync(process.execPath, [CLI, ...args], {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir }
+      });
+      assert.equal(result.status, 0, `${args.join(" ")} exited ${result.status}: ${result.stderr}`);
+      assert.match(result.stdout, /vibecode-anything v0\.2\.0/);
+      assert.match(result.stdout, /setup \[--clients/);
+      assert.equal(result.stdout.includes('"ok"'), false, `${args.join(" ")} ran setup instead of printing help`);
+      assert.equal(result.stderr, "");
+    }
+    assert.deepEqual(fs.readdirSync(cwd), []);
+    assert.deepEqual(fs.readdirSync(homeDir), []);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});

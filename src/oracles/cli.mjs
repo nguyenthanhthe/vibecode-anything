@@ -1,0 +1,132 @@
+import { splitCommand, runCommand } from "../core/exec.mjs";
+import { normalizeText, diffLines } from "../core/diff.mjs";
+import { validateJsonSchema, queryJsonPath } from "../core/schema.mjs";
+import { VibecodeError } from "../core/errors.mjs";
+
+export async function verifyInvariant(invariant, ctx, deps = {}) {
+  if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command>\" for CLI verification.");
+
+  const tokens = splitCommand(ctx.target);
+  if (tokens.length === 0) throw new VibecodeError("TARGET_MISSING", "Invalid --target command");
+  const [target, ...baseArgs] = tokens;
+
+  const input = invariant.input || {};
+  const expected = invariant.expected || {};
+  const modes = Array.isArray(expected.normalize) ? expected.normalize : [];
+  const args = [...baseArgs, ...(Array.isArray(input.args) ? input.args : [])];
+
+  const cwd = input.cwd && input.cwd !== "." ? (ctx.cwd ? `${ctx.cwd}/${input.cwd}` : input.cwd) : ctx.cwd;
+  const run = runCommand(target, args, {
+    stdin: input.stdin,
+    env: input.env,
+    cwd,
+    timeoutMs: input.timeoutMs || 10000,
+    shell: input.shell === true
+  });
+
+  const failures = [];
+  const diff = {};
+  const stdout = normalizeText(run.stdout, modes);
+  const stderr = normalizeText(run.stderr, modes);
+
+  if (run.timedOut) {
+    failures.push(`TIMEOUT: command exceeded ${input.timeoutMs || 10000}ms`);
+  }
+  if (run.error && run.exitCode === null) {
+    failures.push(`EXEC_ERROR: ${run.error.message}`);
+  }
+
+  // exitCode
+  if (expected.exitCode !== undefined) {
+    const accepted = Array.isArray(expected.exitCode) ? expected.exitCode : [expected.exitCode];
+    if (!accepted.includes(run.exitCode)) failures.push(`exitCode expected ${JSON.stringify(accepted)}, got ${run.exitCode}`);
+  }
+
+  // stdout assertions
+  if (expected.stdoutExact !== undefined && expected.stdoutExact !== null) {
+    const want = normalizeText(expected.stdoutExact, modes);
+    if (want !== stdout) failures.push("stdoutExact mismatch");
+  }
+  for (const needle of expected.stdoutContains || []) {
+    if (!stdout.includes(needle)) failures.push(`stdout missing ${JSON.stringify(needle)}`);
+  }
+  for (const needle of expected.stdoutNotContains || []) {
+    if (stdout.includes(needle)) failures.push(`stdout unexpectedly contains ${JSON.stringify(needle)}`);
+  }
+  for (const pattern of expected.stdoutRegex || []) {
+    try {
+      if (!new RegExp(pattern).test(stdout)) failures.push(`stdout did not match /${pattern}/`);
+    } catch (err) {
+      failures.push(`invalid stdoutRegex: ${err.message}`);
+    }
+  }
+
+  // stderr assertions
+  if (expected.stderrExact !== undefined) {
+    const want = normalizeText(expected.stderrExact, modes);
+    if (want !== stderr) failures.push("stderrExact mismatch");
+  }
+  for (const needle of expected.stderrContains || []) {
+    if (!stderr.includes(needle)) failures.push(`stderr missing ${JSON.stringify(needle)}`);
+  }
+
+  // golden stdout diff
+  if (expected.goldenStdout != null) {
+    const golden = normalizeText(expected.goldenStdout, modes);
+    const d = diffLines(golden, stdout, { context: 2, maxLines: 60 });
+    if (!d.identical) {
+      diff.goldenStdout = d;
+      failures.push(`stdout differs from golden (${d.added} added, ${d.removed} removed)`);
+    }
+  }
+
+  // JSON Schema
+  let parsed = null;
+  let parseOk = false;
+  const parseText = normalizeText(run.stdout, [...new Set([...modes, "ansi"])]);
+  const trimmed = parseText.trim();
+  if (trimmed) {
+    try { parsed = JSON.parse(trimmed); parseOk = true; } catch { /* ignore */ }
+  }
+  if (expected.jsonSchema) {
+    if (!parseOk) {
+      failures.push("stdout is not valid JSON (required by jsonSchema assertion)");
+    } else {
+      const schemaErrors = validateJsonSchema(parsed, expected.jsonSchema, "$");
+      if (schemaErrors.length) {
+        for (const e of schemaErrors.slice(0, 10)) failures.push(`jsonSchema ${e.path}: ${e.message}`);
+        diff.jsonSchema = schemaErrors;
+      }
+    }
+  }
+  for (const assertion of expected.jsonPaths || []) {
+    if (!parseOk) { failures.push(`jsonPath ${assertion.path}: stdout not JSON`); continue; }
+    const q = queryJsonPath(parsed, assertion.path);
+    if (!q.found) {
+      failures.push(`jsonPath ${assertion.path}: not found`);
+      (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: undefined });
+      continue;
+    }
+    let ok;
+    if (Object.prototype.hasOwnProperty.call(assertion, "equals")) ok = JSON.stringify(q.value) === JSON.stringify(assertion.equals);
+    else if (Object.prototype.hasOwnProperty.call(assertion, "matches")) ok = new RegExp(assertion.matches).test(String(q.value));
+    else ok = true;
+    if (!ok) {
+      failures.push(`jsonPath ${assertion.path}: expected ${JSON.stringify(assertion.equals)}, got ${JSON.stringify(q.value)}`);
+      (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: q.value });
+    }
+  }
+
+  return {
+    status: failures.length === 0 ? "pass" : "fail",
+    score: failures.length === 0 ? 1 : 0,
+    failures,
+    ...(Object.keys(diff).length ? { diff } : {}),
+    metrics: {
+      exitCode: run.exitCode,
+      durationMs: run.durationMs,
+      stdoutBytes: (run.stdout || "").length,
+      stderrBytes: (run.stderr || "").length
+    }
+  };
+}

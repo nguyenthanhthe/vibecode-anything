@@ -1,0 +1,254 @@
+import zlib from "node:zlib";
+import { VibecodeError } from "./errors.mjs";
+
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function readUInt32(buf, off) {
+  return ((buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]) >>> 0;
+}
+
+function writeUInt32(buf, off, value) {
+  buf[off] = (value >>> 24) & 0xff;
+  buf[off + 1] = (value >>> 16) & 0xff;
+  buf[off + 2] = (value >>> 8) & 0xff;
+  buf[off + 3] = value & 0xff;
+}
+
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function channelsFor(colorType) {
+  switch (colorType) {
+    case 0: return 1;
+    case 2: return 3;
+    case 3: return 1;
+    case 4: return 2;
+    case 6: return 4;
+    default: throw new VibecodeError("UNSUPPORTED_FORMAT", `Unsupported PNG color type ${colorType}`);
+  }
+}
+
+export function decodePng(buffer) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", "Not a PNG file (bad signature)");
+  }
+  let off = 8;
+  let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
+  let palette = null;
+  let trns = null;
+  const idat = [];
+  while (off + 8 <= buf.length) {
+    const len = readUInt32(buf, off);
+    const type = buf.toString("ascii", off + 4, off + 8);
+    const dataStart = off + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > buf.length) throw new VibecodeError("UNSUPPORTED_FORMAT", "Truncated PNG chunk");
+    const data = buf.subarray(dataStart, dataEnd);
+    if (type === "IHDR") {
+      width = readUInt32(data, 0);
+      height = readUInt32(data, 4);
+      bitDepth = data[8];
+      colorType = data[9];
+      interlace = data[12];
+    } else if (type === "PLTE") {
+      palette = Buffer.from(data);
+    } else if (type === "tRNS") {
+      trns = Buffer.from(data);
+    } else if (type === "IDAT") {
+      idat.push(Buffer.from(data));
+    } else if (type === "IEND") {
+      break;
+    }
+    off = dataEnd + 4; // skip CRC
+  }
+
+  if (!width || !height) throw new VibecodeError("UNSUPPORTED_FORMAT", "PNG missing IHDR");
+  if (bitDepth !== 8) throw new VibecodeError("UNSUPPORTED_FORMAT", `Unsupported PNG bit depth ${bitDepth} (only 8-bit supported)`);
+  if (interlace !== 0) throw new VibecodeError("UNSUPPORTED_FORMAT", "Interlaced PNG is not supported; convert to non-interlaced");
+  const channels = channelsFor(colorType);
+  if (colorType === 3 && !palette) throw new VibecodeError("UNSUPPORTED_FORMAT", "Indexed PNG missing PLTE");
+
+  let raw;
+  try {
+    raw = zlib.inflateSync(Buffer.concat(idat));
+  } catch (err) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Failed to inflate PNG data: ${err.message}`);
+  }
+
+  const rowLen = width * channels;
+  const expected = (rowLen + 1) * height;
+  if (raw.length < expected) throw new VibecodeError("UNSUPPORTED_FORMAT", "PNG pixel data is truncated");
+
+  const pixels = new Uint8Array(height * rowLen);
+  let srcOff = 0;
+  let prev = new Uint8Array(rowLen);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[srcOff++];
+    const rowStart = y * rowLen;
+    for (let i = 0; i < rowLen; i++) {
+      const rawByte = raw[srcOff + i];
+      const left = i >= channels ? pixels[rowStart + i - channels] : 0;
+      const up = prev[i];
+      const upLeft = i >= channels ? prev[i - channels] : 0;
+      let value;
+      switch (filter) {
+        case 0: value = rawByte; break;
+        case 1: value = rawByte + left; break;
+        case 2: value = rawByte + up; break;
+        case 3: value = rawByte + ((left + up) >> 1); break;
+        case 4: value = rawByte + paeth(left, up, upLeft); break;
+        default: throw new VibecodeError("UNSUPPORTED_FORMAT", `Unsupported PNG filter ${filter}`);
+      }
+      pixels[rowStart + i] = value & 0xff;
+    }
+    prev = pixels.subarray(rowStart, rowStart + rowLen);
+    srcOff += rowLen;
+  }
+
+  // Convert to RGBA
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0, p = 0; i < width * height; i++) {
+    const s = i * channels;
+    if (colorType === 0) {
+      const g = pixels[s];
+      data[p++] = g; data[p++] = g; data[p++] = g; data[p++] = 255;
+    } else if (colorType === 2) {
+      data[p++] = pixels[s]; data[p++] = pixels[s + 1]; data[p++] = pixels[s + 2]; data[p++] = 255;
+    } else if (colorType === 3) {
+      const idx = pixels[s];
+      const pr = palette[idx * 3] ?? 0;
+      const pg = palette[idx * 3 + 1] ?? 0;
+      const pb = palette[idx * 3 + 2] ?? 0;
+      data[p++] = pr; data[p++] = pg; data[p++] = pb; data[p++] = trns && idx < trns.length ? trns[idx] : 255;
+    } else if (colorType === 4) {
+      const g = pixels[s];
+      data[p++] = g; data[p++] = g; data[p++] = g; data[p++] = pixels[s + 1];
+    } else {
+      data[p++] = pixels[s]; data[p++] = pixels[s + 1]; data[p++] = pixels[s + 2]; data[p++] = pixels[s + 3];
+    }
+  }
+
+  return { width, height, data };
+}
+
+function buildChunk(type, data) {
+  const typeBuf = Buffer.from(type, "ascii");
+  const out = Buffer.alloc(12 + data.length);
+  writeUInt32(out, 0, data.length);
+  typeBuf.copy(out, 4);
+  Buffer.from(data).copy(out, 8);
+  const crc = crc32(Buffer.concat([typeBuf, Buffer.from(data)]));
+  writeUInt32(out, 8 + data.length, crc);
+  return out;
+}
+
+export function encodePng({ width, height, data }) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", "encodePng requires positive integer width/height");
+  }
+  if (!data || data.length < width * height * 4) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", "encodePng requires RGBA data of width*height*4 bytes");
+  }
+  const rowLen = width * 4;
+  const raw = Buffer.alloc((rowLen + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (rowLen + 1)] = 0;
+    raw.set(data.subarray(y * rowLen, y * rowLen + rowLen), y * (rowLen + 1) + 1);
+  }
+  const ihdr = Buffer.alloc(13);
+  writeUInt32(ihdr, 0, width);
+  writeUInt32(ihdr, 4, height);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const compressed = zlib.deflateSync(raw, { level: 9 });
+  return Buffer.concat([
+    PNG_SIG,
+    buildChunk("IHDR", ihdr),
+    buildChunk("IDAT", compressed),
+    buildChunk("IEND", Buffer.alloc(0))
+  ]);
+}
+
+export function readImageDimensions(buffer) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIG)) {
+    if (buf.length < 24) return null;
+    return { format: "png", width: readUInt32(buf, 16), height: readUInt32(buf, 20) };
+  }
+  // JPEG
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let off = 2;
+    while (off + 4 <= buf.length) {
+      if (buf[off] !== 0xff) { off++; continue; }
+      let marker = buf[off + 1];
+      while (marker === 0xff && off + 2 < buf.length) { off++; marker = buf[off + 1]; }
+      if (marker === 0xff) break;
+      if (marker === 0xd8 || marker === 0xd9) { off += 2; continue; }
+      if (marker >= 0xd0 && marker <= 0xd7) { off += 2; continue; }
+      if (off + 4 > buf.length) break;
+      const len = buf.readUInt16BE(off + 2);
+      if (len < 2) break;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (off + 9 > buf.length) break;
+        const height = buf.readUInt16BE(off + 5);
+        const width = buf.readUInt16BE(off + 7);
+        return { format: "jpeg", width, height };
+      }
+      off += 2 + len;
+    }
+    return null;
+  }
+  // WebP
+  if (buf.length >= 30 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    const kind = buf.toString("ascii", 12, 16);
+    if (kind === "VP8X") {
+      const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return { format: "webp", width, height };
+    }
+    if (kind === "VP8 ") {
+      if (buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) return null;
+      const width = buf.readUInt16LE(26) & 0x3fff;
+      const height = buf.readUInt16LE(28) & 0x3fff;
+      return { format: "webp", width, height };
+    }
+    if (kind === "VP8L") {
+      if (buf[20] !== 0x2f) return null;
+      const bits = buf.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      return { format: "webp", width, height };
+    }
+    return null;
+  }
+  return null;
+}
+
+export { PNG_SIG, crc32 };

@@ -1,0 +1,11 @@
+node_modules/
+.DS_Store
+*.log
+.vibecode/cache/
+dist/
+
+# benchmark generated assets (reference renders, golden contracts, work dirs)
+benchmarks/golden/
+benchmarks/tasks/*/reference.png
+benchmarks/tasks/*/frames/
+benchmarks/summary.json
