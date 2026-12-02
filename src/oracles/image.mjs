@@ -17,6 +17,14 @@ import {
 } from "../core/visual.mjs";
 import { loadPlaywright } from "../core/adapters.mjs";
 
+function assertValidPngHeaderIfPng(filePath) {
+  if (path.extname(filePath).toLowerCase() !== ".png") return;
+  const dims = readImageDimensions(fs.readFileSync(filePath));
+  if (!dims || dims.format !== "png" || !(dims.width > 0 && dims.height > 0)) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Corrupt or invalid PNG image: ${path.basename(filePath)}`);
+  }
+}
+
 function resolveReference(invariant, ctx) {
   const refKey = invariant.input?.referenceArtifact;
   if (!refKey) throw new VibecodeError("CONTRACT_INVALID", `Invariant ${invariant.id} missing input.referenceArtifact`);
@@ -24,7 +32,9 @@ function resolveReference(invariant, ctx) {
   const rel = files[refKey];
   if (!rel) throw new VibecodeError("CONTRACT_INVALID", `Reference artifact ${refKey} not found in contract.artifacts.files`);
   const abs = artifactPath(rel, ctx.cwd);
-  if (!fs.existsSync(abs)) throw new VibecodeError("CONTRACT_NOT_FOUND", `Reference artifact missing on disk: ${rel}`);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    throw new VibecodeError("CONTRACT_NOT_FOUND", `Reference artifact missing on disk: ${rel}`);
+  }
   return { refKey, rel, abs };
 }
 
@@ -47,13 +57,13 @@ async function captureUrlScreenshot(url, ctx, deps) {
     const viewport = ctx.viewport || { width: 1280, height: 720 };
     const page = await browser.newPage({ viewport });
     await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
-    const outDir = path.join(ctx.cacheDir || path.join(ctx.cwd, ".vibecode", "cache"), "captures");
+    const outDir = path.join(ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache"), "captures");
     ensureDir(outDir);
     const outPath = path.join(outDir, `${invariantSafeName(ctx.currentInvariantId || "capture")}.png`);
     await page.screenshot({ path: outPath, fullPage: false });
     return outPath;
   } finally {
-    await browser.close();
+    try { await browser.close(); } catch { /* ignore */ }
   }
 }
 
@@ -69,6 +79,9 @@ async function resolveCandidatePath(invariant, ctx, deps) {
   }
   const abs = path.resolve(ctx.cwd || process.cwd(), target);
   if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target image not found: ${target}`);
+  if (fs.statSync(abs).isDirectory()) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Target image path is a directory: ${target}`);
+  }
   return abs;
 }
 
@@ -81,28 +94,53 @@ function writeDiffArtifact(diffMask, invariant, ctx) {
   return path.relative(ctx.cwd || process.cwd(), file).replace(/\\/g, "/");
 }
 
-function checkDimensions(expectedDims, actualDims, tolerance = 0.01) {
+function checkDimensions(expectedDims, actualDims) {
   if (!expectedDims) return [];
   const failures = [];
+  if (!(actualDims?.width > 0 && actualDims?.height > 0)) {
+    failures.push(`invalid image dimensions ${actualDims?.width}x${actualDims?.height}`);
+    return failures;
+  }
   if (typeof expectedDims.width === "number" && expectedDims.width !== actualDims.width) {
     failures.push(`width expected ${expectedDims.width}, got ${actualDims.width}`);
   }
   if (typeof expectedDims.height === "number" && expectedDims.height !== actualDims.height) {
     failures.push(`height expected ${expectedDims.height}, got ${actualDims.height}`);
   }
-  if (typeof expectedDims.aspectRatioTolerance === "number" && expectedDims.width && expectedDims.height) {
-    const expectedRatio = expectedDims.width / expectedDims.height;
-    const actualRatio = actualDims.width / actualDims.height;
-    if (Math.abs(expectedRatio - actualRatio) > expectedDims.aspectRatioTolerance) {
-      failures.push(`aspectRatio delta ${Math.abs(expectedRatio - actualRatio).toFixed(4)} > ${expectedDims.aspectRatioTolerance}`);
+  if (typeof expectedDims.aspectRatioTolerance === "number") {
+    const expectedRatio =
+      typeof expectedDims.aspectRatio === "number" && expectedDims.aspectRatio > 0
+        ? expectedDims.aspectRatio
+        : expectedDims.width > 0 && expectedDims.height > 0
+          ? expectedDims.width / expectedDims.height
+          : null;
+    if (expectedRatio !== null) {
+      const actualRatio = actualDims.width / actualDims.height;
+      if (Math.abs(expectedRatio - actualRatio) > expectedDims.aspectRatioTolerance) {
+        failures.push(`aspectRatio delta ${Math.abs(expectedRatio - actualRatio).toFixed(4)} > ${expectedDims.aspectRatioTolerance}`);
+      }
     }
   }
   return failures;
 }
 
+async function decodeCached(filePath, ctx, deps) {
+  if (!ctx?.runtimeCache || Object.keys(deps || {}).length > 0) {
+    return decodeImage(filePath, deps);
+  }
+  const st = fs.statSync(filePath);
+  const key = `img:${filePath}:${st.size}:${st.mtimeMs}`;
+  if (!ctx.runtimeCache[key]) {
+    ctx.runtimeCache[key] = await decodeImage(filePath, deps);
+  }
+  return ctx.runtimeCache[key];
+}
+
 async function verifyLayout(invariant, ctx, deps) {
   const { abs: refPath } = resolveReference(invariant, ctx);
   const candPath = await resolveCandidatePath(invariant, ctx, deps);
+  assertValidPngHeaderIfPng(refPath);
+  assertValidPngHeaderIfPng(candPath);
   const expected = invariant.expected || {};
   const tolerance = invariant.tolerance || {};
 
@@ -113,7 +151,7 @@ async function verifyLayout(invariant, ctx, deps) {
   if (!needsPixels) {
     const refDims = readImageDimensions(fs.readFileSync(refPath));
     const candDims = readImageDimensions(fs.readFileSync(candPath));
-    if (refDims && candDims) {
+    if (refDims && candDims && candDims.width > 0 && candDims.height > 0) {
       const failures = checkDimensions(expected.dimensions, { width: candDims.width, height: candDims.height });
       const metrics = {
         reference: { width: refDims.width, height: refDims.height },
@@ -125,8 +163,8 @@ async function verifyLayout(invariant, ctx, deps) {
   }
 
   // Let decode errors (notably ADAPTER_MISSING) propagate so the dispatcher can mark skipped.
-  const refImg = await decodeImage(refPath, deps);
-  const candImg = await decodeImage(candPath, deps);
+  const refImg = await decodeCached(refPath, ctx, deps);
+  const candImg = await decodeCached(candPath, ctx, deps);
 
   const failures = [];
   const metrics = {
@@ -142,13 +180,22 @@ async function verifyLayout(invariant, ctx, deps) {
 
   if (expected.nonBlank === true) {
     const data = candImg.data;
-    let blank = true;
-    const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
-    for (let i = 4; i < data.length; i += 4) {
-      if (data[i] !== r0 || data[i + 1] !== g0 || data[i + 2] !== b0 || data[i + 3] !== a0) { blank = false; break; }
+    if (!data || data.length < 4) {
+      failures.push("candidate image is blank (empty pixel buffer)");
+    } else {
+      let uniform = true;
+      let allTransparent = data[3] === 0;
+      const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
+      for (let i = 4; i < data.length; i += 4) {
+        if (data[i + 3] !== 0) allTransparent = false;
+        if (data[i] !== r0 || data[i + 1] !== g0 || data[i + 2] !== b0 || data[i + 3] !== a0) {
+          uniform = false;
+        }
+        if (!uniform && !allTransparent) break;
+      }
+      if (allTransparent) failures.push("candidate image is blank (fully transparent)");
+      else if (uniform) failures.push("candidate image is blank (uniform color)");
     }
-    if (blank && a0 === 0) failures.push("candidate image is blank (fully transparent)");
-    else if (blank) failures.push("candidate image is blank (uniform color)");
     metrics.nonBlank = !failures.some((f) => f.includes("blank"));
   }
 
@@ -186,11 +233,13 @@ async function verifyLayout(invariant, ctx, deps) {
 async function verifyPerceptual(invariant, ctx, deps) {
   const { abs: refPath } = resolveReference(invariant, ctx);
   const candPath = await resolveCandidatePath(invariant, ctx, deps);
+  assertValidPngHeaderIfPng(refPath);
+  assertValidPngHeaderIfPng(candPath);
   const tolerance = invariant.tolerance || {};
   const expected = invariant.expected || {};
 
-  const refImg = await decodeImage(refPath, deps);
-  const candImg = await decodeImage(candPath, deps);
+  const refImg = await decodeCached(refPath, ctx, deps);
+  const candImg = await decodeCached(candPath, ctx, deps);
 
   const minSSIM = typeof tolerance.minSSIM === "number" ? tolerance.minSSIM : 0.85;
   const maxPixelDiffRatio = typeof tolerance.maxPixelDiffRatio === "number" ? tolerance.maxPixelDiffRatio : 0.1;

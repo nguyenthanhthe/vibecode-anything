@@ -60,6 +60,7 @@ const TOOLS = [
         force: { type: "boolean", description: "Overwrite an existing contract (default false)." },
         probes: PROBES_SCHEMA,
         routes: { type: "array", items: { type: "string" } },
+        flow: { type: "object", description: "Interactive web_flow definition ({ id?, description?, startPath?, viewport?, steps, expected })." },
         endpoints: { type: "array" },
         baseUrl: { type: "string" },
         sceneThreshold: { type: "number" },
@@ -216,6 +217,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
         name,
         probes: Array.isArray(args.probes) ? args.probes : [],
         routes: Array.isArray(args.routes) ? args.routes : [],
+        flow: args.flow !== null && typeof args.flow === "object" && !Array.isArray(args.flow) ? args.flow : undefined,
         endpoints: Array.isArray(args.endpoints) && args.endpoints.length ? args.endpoints : null,
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
@@ -312,29 +314,25 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     throw new VibecodeError("NOT_FOUND", `Unknown resource: ${uri}`);
   }
 
-  async function handleMessage(msg) {
-    if (Array.isArray(msg)) {
-      const out = [];
-      for (const item of msg) {
-        const res = await handleMessage(item);
-        if (!res) continue;
-        if (Array.isArray(res)) out.push(...res);
-        else out.push(res);
-      }
-      return out.length ? out : null;
-    }
-
+  async function handleSingle(msg) {
     const isObject = msg !== null && typeof msg === "object" && !Array.isArray(msg);
-    const hasId = isObject && msg.id !== undefined && msg.id !== null;
+    const rawId = isObject && Object.prototype.hasOwnProperty.call(msg, "id") ? msg.id : undefined;
+    const hasId = rawId !== undefined;
+    const errorId = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+    const invalidRequest = (message) => ({
+      jsonrpc: "2.0",
+      id: errorId,
+      error: { code: INVALID_REQUEST, message }
+    });
     const fail = (code, message, data) =>
-      hasId ? { jsonrpc: "2.0", id: msg.id, error: { code, message, ...(data !== undefined ? { data } : {}) } } : null;
-    const reply = (result) => (hasId ? { jsonrpc: "2.0", id: msg.id, result } : null);
+      hasId ? { jsonrpc: "2.0", id: errorId, error: { code, message, ...(data !== undefined ? { data } : {}) } } : null;
+    const reply = (result) => (hasId ? { jsonrpc: "2.0", id: rawId, result } : null);
 
-    if (!isObject || typeof msg.method !== "string") {
-      return fail(INVALID_REQUEST, "Invalid Request: expected a JSON-RPC 2.0 object with a method");
+    if (!isObject || typeof msg.method !== "string" || msg.method.length === 0) {
+      return invalidRequest("Invalid Request: expected a JSON-RPC 2.0 object with a method");
     }
     if (msg.jsonrpc !== undefined && msg.jsonrpc !== "2.0") {
-      return fail(INVALID_REQUEST, 'Invalid Request: jsonrpc must be "2.0"');
+      return invalidRequest('Invalid Request: jsonrpc must be "2.0"');
     }
 
     switch (msg.method) {
@@ -359,9 +357,17 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
       case "tools/list":
         return reply({ tools: TOOLS });
       case "tools/call": {
-        const name = msg.params && msg.params.name;
+        const params = msg.params;
+        if (params !== undefined && (params === null || typeof params !== "object" || Array.isArray(params))) {
+          return fail(INVALID_PARAMS, "tools/call params must be an object");
+        }
+        const name = params && params.name;
         if (typeof name !== "string" || !name) return fail(INVALID_PARAMS, "tools/call requires params.name");
-        const args = (msg.params && msg.params.arguments) || {};
+        const rawArgs = params.arguments;
+        if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+          return fail(INVALID_PARAMS, "tools/call params.arguments must be a plain object");
+        }
+        const args = rawArgs || {};
         try {
           const payload = await callTool(name, args);
           return reply(textResult(payload));
@@ -374,7 +380,8 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
       case "resources/list":
         return reply({ resources: RESOURCES });
       case "resources/read": {
-        const uri = msg.params && msg.params.uri;
+        const params = msg.params;
+        const uri = params && typeof params === "object" && !Array.isArray(params) ? params.uri : undefined;
         if (typeof uri !== "string" || !uri) return fail(INVALID_PARAMS, "resources/read requires params.uri");
         try {
           return reply({ contents: [readResource(uri)] });
@@ -388,6 +395,21 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     }
   }
 
+  async function handleMessage(msg) {
+    if (Array.isArray(msg)) {
+      if (msg.length === 0) {
+        return { jsonrpc: "2.0", id: null, error: { code: INVALID_REQUEST, message: "Invalid Request: empty batch" } };
+      }
+      const out = [];
+      for (const item of msg) {
+        const res = await handleSingle(item);
+        if (res) out.push(res);
+      }
+      return out.length ? out : null;
+    }
+    return handleSingle(msg);
+  }
+
   async function onLine(line) {
     let msg;
     try {
@@ -396,8 +418,16 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
       write({ jsonrpc: "2.0", id: null, error: { code: PARSE_ERROR, message: `Parse error: ${err.message}` } });
       return;
     }
-    const response = await handleMessage(msg);
-    if (response) write(response);
+    try {
+      const response = await handleMessage(msg);
+      if (response) write(response);
+    } catch (err) {
+      const id =
+        msg && typeof msg === "object" && !Array.isArray(msg) && (typeof msg.id === "string" || typeof msg.id === "number")
+          ? msg.id
+          : null;
+      write({ jsonrpc: "2.0", id, error: { code: INTERNAL_ERROR, message: `Internal error: ${err?.message || String(err)}` } });
+    }
   }
 
   function start() {
@@ -420,7 +450,9 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     stdin.on("end", () => {
       if (buffer.trim()) enqueue(buffer.replace(/\r$/, ""));
       buffer = "";
-      void lineQueue.finally(() => process.exit(process.exitCode || 0));
+      if (stdin === process.stdin) {
+        void lineQueue.finally(() => process.exit(process.exitCode || 0));
+      }
     });
     stdin.on("error", (err) => log(`stdin error: ${err.message}`));
     if (typeof stdin.resume === "function") stdin.resume();
