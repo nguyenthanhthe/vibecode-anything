@@ -52,6 +52,16 @@ export function detectDomain(source) {
     const ext = path.extname(s).toLowerCase();
     if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext)) return "image";
     if (VIDEO_EXTS_EXT.has(ext)) return "video";
+    if (ext === ".json") {
+      try {
+        const doc = JSON.parse(fs.readFileSync(s, "utf8"));
+        if (doc && typeof doc === "object" && !Array.isArray(doc) && (doc.openapi || doc.swagger) && doc.paths) {
+          return "api";
+        }
+      } catch {
+        // fall through
+      }
+    }
   }
   return "cli";
 }
