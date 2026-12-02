@@ -1,17 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError, toDiagnostic } from "../core/errors.mjs";
-import { readImageDimensions } from "../core/png.mjs";
+import { VibecodeError, toDiagnostic } from "../core/errors.js";
+import { readImageDimensions } from "../core/png.js";
 import {
   decodeImage,
   extractPalette,
   extractLayoutRegions,
   estimateTypographyBands,
   computeDHash
-} from "../core/visual.mjs";
-import { saveArtifact, ensureDir, resolveWorkspace } from "../core/store.mjs";
+} from "../core/visual.js";
+import { saveArtifact, ensureDir, resolveWorkspace } from "../core/store.js";
+import type {
+  DecodedImage,
+  Diagnostic,
+  IngestDeps,
+  IngestOptions,
+  IngestResult,
+  Invariant,
+  RgbaImage
+} from "../core/types.js";
 
-function isNonBlank(img) {
+function isNonBlank(img: RgbaImage): boolean {
   const data = img.data;
   if (!data || data.length < 4) return false;
   const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
@@ -21,13 +30,13 @@ function isNonBlank(img) {
   return false;
 }
 
-function artifactRelForSource(source) {
+function artifactRelForSource(source: string): string {
   const base = path.basename(source).replace(/[^A-Za-z0-9._-]+/g, "-") || "reference.png";
   const ext = path.extname(base);
   return ext ? base : `${base}.png`;
 }
 
-export async function ingest(options = {}, deps = {}) {
+export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
   if (!source || typeof source !== "string") {
     throw new VibecodeError("TARGET_MISSING", "Image ingestor requires --source <image-path>");
@@ -41,15 +50,15 @@ export async function ingest(options = {}, deps = {}) {
   const { artifactsDir } = resolveWorkspace(cwd);
   ensureDir(artifactsDir);
 
-  const warnings = [];
+  const warnings: Diagnostic[] = [];
   const buf = fs.readFileSync(absSource);
   const headerDims = readImageDimensions(buf);
 
-  let img = null;
-  let decodeDiagnostic = null;
+  let img: DecodedImage | null = null;
+  let decodeDiagnostic: Diagnostic | null = null;
   try {
     img = await decodeImage(absSource, deps);
-  } catch (err) {
+  } catch (err: unknown) {
     const diag = toDiagnostic(err);
     if (diag.code === "ADAPTER_MISSING") {
       decodeDiagnostic = diag;
@@ -80,7 +89,7 @@ export async function ingest(options = {}, deps = {}) {
   const typography = img ? estimateTypographyBands(img) : [];
   const dHash = img ? computeDHash(img) : null;
 
-  const invariants = [];
+  const invariants: Invariant[] = [];
 
   invariants.push({
     id: "inv-img-dimensions",

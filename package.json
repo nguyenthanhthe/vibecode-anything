@@ -3,12 +3,16 @@
   "version": "0.2.0",
   "description": "Vibecode any app from any reference — piece by piece, differentially verified against an automated oracle at every step.",
   "type": "module",
+  "main": "./dist/cli.js",
   "bin": {
-    "vibecode-anything": "./src/cli.mjs"
+    "vibecode-anything": "./dist/cli.js"
   },
   "scripts": {
-    "start": "node ./src/cli.mjs",
-    "test": "node --test ./test/*.test.mjs"
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "prepare": "npm run build",
+    "start": "node ./dist/cli.js",
+    "test": "npm run build && node --test ./test/*.test.mjs"
   },
   "keywords": [
     "vibecode",
@@ -21,5 +25,10 @@
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   }
 }

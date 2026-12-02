@@ -1,23 +1,34 @@
-import { VibecodeError } from "../core/errors.mjs";
-import { loadPlaywright } from "../core/adapters.mjs";
-import { compareRegionsIoU } from "../core/visual.mjs";
-import { extractTitle, extractAllLandmarks } from "../ingestors/web.mjs";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import { loadPlaywright } from "../core/adapters.js";
+import { compareRegionsIoU } from "../core/visual.js";
+import { extractTitle, extractAllLandmarks } from "../ingestors/web.js";
+import type {
+  FetchRouteObservation,
+  Invariant,
+  LayoutRegion,
+  OracleContext,
+  OracleInvariantOutcome,
+  PlaywrightLike,
+  PlaywrightPageLike,
+  PlaywrightResponseLike,
+  VerifyDeps,
+  WebBoundingBox,
+  WebLandmark
+} from "../core/types.js";
 
-function isObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
-
-async function getPlaywright(deps) {
+async function getPlaywright(deps: VerifyDeps): Promise<PlaywrightLike | null> {
   const explicit = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
   if (explicit === null) return null;
   return explicit || (await loadPlaywright(deps));
 }
 
-function buildUrl(base, routePath) {
+function buildUrl(base: string, routePath: string): string {
   if (/^https?:\/\//i.test(routePath)) return routePath;
   const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
   return new URL(routePath, baseUrl).toString();
 }
 
-async function fetchRoute(url, timeoutMs = 15000) {
+async function fetchRoute(url: string, timeoutMs = 15000): Promise<FetchRouteObservation> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -29,8 +40,11 @@ async function fetchRoute(url, timeoutMs = 15000) {
   }
 }
 
-function checkLandmarks(expected, actualList) {
-  const failures = [];
+function checkLandmarks(
+  expected: readonly WebLandmark[] | undefined,
+  actualList: readonly WebLandmark[] | undefined
+): string[] {
+  const failures: string[] = [];
   const list = actualList || [];
   const have = new Set(list.map((l) => String(l.tag).toLowerCase()));
   for (const lm of expected || []) {
@@ -41,14 +55,16 @@ function checkLandmarks(expected, actualList) {
       continue;
     }
     if (lm.textContains) {
-      const ok = list.some((f) => String(f.tag).toLowerCase() === tag && String(f.text || "").includes(lm.textContains));
+      const ok = list.some(
+        (f) => String(f.tag).toLowerCase() === tag && String((f as { text?: string }).text || "").includes(lm.textContains!)
+      );
       if (!ok) failures.push(`landmark <${lm.tag}> missing text ${JSON.stringify(lm.textContains)}`);
     }
   }
   return failures;
 }
 
-function checkStatus(expectedStatus, actualStatus) {
+function checkStatus(expectedStatus: number | number[] | undefined, actualStatus: number): string | null {
   if (typeof expectedStatus === "number") {
     return actualStatus === expectedStatus ? null : `status expected ${expectedStatus}, got ${actualStatus}`;
   }
@@ -60,22 +76,22 @@ function checkStatus(expectedStatus, actualStatus) {
   return null;
 }
 
-async function verifyRouteWithFetch(invariant, ctx, deps) {
+async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   const url = buildUrl(ctx.target, input.path || "/");
-  let obs;
+  let obs: FetchRouteObservation;
   try {
     obs = await (deps.fetchRoute || fetchRoute)(url, input.timeoutMs || 15000);
-  } catch (err) {
+  } catch (err: unknown) {
     return {
       status: "fail",
       score: 0,
-      failures: [`request failed: ${err?.message || String(err)}`],
+      failures: [`request failed: ${errorMessage(err)}`],
       metrics: { backend: "fetch", url }
     };
   }
-  const failures = [];
+  const failures: string[] = [];
   const statusErr = checkStatus(expected.status, obs.status);
   if (statusErr) failures.push(statusErr);
   if (expected.titleContains && !String(obs.title).includes(expected.titleContains)) {
@@ -90,9 +106,9 @@ async function verifyRouteWithFetch(invariant, ctx, deps) {
   };
 }
 
-function dedupeBoxes(boxes) {
-  const seen = new Set();
-  const out = [];
+function dedupeBoxes(boxes: readonly WebBoundingBox[] | undefined): LayoutRegion[] {
+  const seen = new Set<string>();
+  const out: LayoutRegion[] = [];
   for (const b of boxes || []) {
     const key = b.selector || b.id;
     if (!key || seen.has(key)) continue;
@@ -102,7 +118,12 @@ function dedupeBoxes(boxes) {
   return out;
 }
 
-async function verifyRouteWithPlaywright(invariant, ctx, deps, pw) {
+async function verifyRouteWithPlaywright(
+  invariant: Invariant,
+  ctx: OracleContext,
+  _deps: VerifyDeps,
+  pw: PlaywrightLike
+): Promise<OracleInvariantOutcome> {
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   const url = buildUrl(ctx.target, input.path || "/");
@@ -110,13 +131,13 @@ async function verifyRouteWithPlaywright(invariant, ctx, deps, pw) {
   const browser = await pw.chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport });
-    let response = null;
+    let response: PlaywrightResponseLike | null = null;
     try {
       response = await page.goto(url, { waitUntil: input.waitUntil || "networkidle", timeout: 15000 });
-    } catch (err) {
-      return { status: "fail", score: 0, failures: [`navigation failed: ${err.message}`], metrics: { backend: "playwright" } };
+    } catch (err: unknown) {
+      return { status: "fail", score: 0, failures: [`navigation failed: ${errorMessage(err)}`], metrics: { backend: "playwright" } };
     }
-    const failures = [];
+    const failures: string[] = [];
     const status = response?.status?.() ?? 200;
     const statusErr = checkStatus(expected.status, status);
     if (statusErr) failures.push(statusErr);
@@ -126,11 +147,11 @@ async function verifyRouteWithPlaywright(invariant, ctx, deps, pw) {
     }
     const found = await page.$$eval("header,nav,main,footer,h1,h2,form,table,ul", (nodes) =>
       nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 120) }))
-    ).catch(() => []);
+    ).catch(() => [] as Array<{ tag: string; text: string }>);
     failures.push(...checkLandmarks(expected.landmarks, found));
-    const metrics = { backend: "playwright", status, title, landmarkCount: found.length };
+    const metrics: Record<string, unknown> = { backend: "playwright", status, title, landmarkCount: found.length };
     if (Array.isArray(expected.boundingBoxes) && expected.boundingBoxes.length) {
-      const actualBoxes = [];
+      const actualBoxes: WebBoundingBox[] = [];
       for (const item of expected.boundingBoxes) {
         const sel = item.selector;
         if (!sel) continue;
@@ -155,13 +176,13 @@ async function verifyRouteWithPlaywright(invariant, ctx, deps, pw) {
   }
 }
 
-async function verifyRoute(invariant, ctx, deps) {
+async function verifyRoute(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web verification.");
   const pw = await getPlaywright(deps);
   if (pw) {
     try {
       return await verifyRouteWithPlaywright(invariant, ctx, deps, pw);
-    } catch (err) {
+    } catch (err: unknown) {
       if (err instanceof VibecodeError) throw err;
       // fall through to fetch fallback
     }
@@ -175,10 +196,19 @@ async function verifyRoute(invariant, ctx, deps) {
   return verifyRouteWithFetch(invariant, ctx, deps);
 }
 
-async function attachTelemetry(page) {
-  const network = [];
-  const consoleErrors = [];
-  const pageErrors = [];
+interface NetworkCallRecord {
+  method: string;
+  pathPattern: string;
+  status: number;
+  contentType?: string;
+}
+
+async function attachTelemetry(page: PlaywrightPageLike): Promise<{
+  collect(): { network: NetworkCallRecord[]; consoleErrors: string[]; pageErrors: string[] };
+}> {
+  const network: NetworkCallRecord[] = [];
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
   if (typeof page.on === "function") {
     page.on("response", (res) => {
       try {
@@ -200,7 +230,7 @@ async function attachTelemetry(page) {
   };
 }
 
-async function verifyFlow(invariant, ctx, deps) {
+async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web flow verification.");
   const pw = await getPlaywright(deps);
   if (!pw) {
@@ -218,30 +248,31 @@ async function verifyFlow(invariant, ctx, deps) {
   try {
     const page = await browser.newPage({ viewport });
     const telemetry = await attachTelemetry(page);
-    const failures = [];
+    const failures: string[] = [];
     await page.goto(startUrl, { waitUntil: "networkidle", timeout: 15000 });
 
     for (const step of input.steps || []) {
       try {
-        if (step.action === "fill") await page.fill(step.selector, String(step.value ?? ""));
-        else if (step.action === "click") await page.click(step.selector);
-        else if (step.action === "press") await page.press(step.selector, step.key || "Enter");
+        const selector = step.selector ?? "";
+        if (step.action === "fill") await page.fill(selector, String(step.value ?? ""));
+        else if (step.action === "click") await page.click(selector);
+        else if (step.action === "press") await page.press(selector, step.key || "Enter");
         else if (step.action === "goto") await page.goto(buildUrl(ctx.target, step.url || step.path || "/"), { waitUntil: step.waitUntil || "networkidle", timeout: step.timeoutMs || 15000 });
-        else if (step.action === "select") await page.selectOption(step.selector, step.value);
+        else if (step.action === "select") await page.selectOption(selector, step.value);
         else if (step.action === "waitFor") {
           const timeout = step.timeoutMs || 3000;
           if (typeof page.waitForFunction === "function") {
-            await page.waitForFunction((txt) => document.body && document.body.innerText.includes(txt), step.text || step.value || "", { timeout });
+            await page.waitForFunction((txt) => document.body && document.body.innerText.includes(txt), String(step.text || step.value || ""), { timeout });
           } else if (typeof page.waitForTimeout === "function") {
             await page.waitForTimeout(Math.min(timeout, 50));
           }
         } else if (step.action === "waitForSelector") {
-          await page.waitForSelector(step.selector, { timeout: step.timeoutMs || 3000 });
+          await page.waitForSelector(selector, { timeout: step.timeoutMs || 3000 });
         } else {
           failures.push(`unsupported flow step action: ${step.action}`);
         }
-      } catch (err) {
-        failures.push(`step ${step.action} failed: ${err.message}`);
+      } catch (err: unknown) {
+        failures.push(`step ${step.action} failed: ${errorMessage(err)}`);
       }
     }
 
@@ -262,7 +293,7 @@ async function verifyFlow(invariant, ctx, deps) {
       if (bodyText.includes(text)) failures.push(`hiddenText present ${JSON.stringify(text)}`);
     }
 
-    const domCounts = {};
+    const domCounts: Record<string, number> = {};
     for (const assertion of expected.domAssertions || []) {
       const count = await page.$$eval(assertion.selector, (els) => els.length).catch(() => 0);
       domCounts[assertion.selector] = count;
@@ -277,7 +308,7 @@ async function verifyFlow(invariant, ctx, deps) {
     const networkCalls = telemetryNow.network || [];
     for (const expectedCall of expected.networkCalls || []) {
       const method = String(expectedCall.method || "GET").toUpperCase();
-      let re = null;
+      let re: RegExp | null = null;
       if (expectedCall.pathPattern) {
         try { re = new RegExp(expectedCall.pathPattern); } catch { failures.push(`invalid pathPattern ${expectedCall.pathPattern}`); continue; }
       }
@@ -306,7 +337,7 @@ async function verifyFlow(invariant, ctx, deps) {
   }
 }
 
-async function verifyNetwork(invariant, ctx, deps) {
+async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web network verification.");
   const pw = await getPlaywright(deps);
   if (!pw) {
@@ -324,10 +355,10 @@ async function verifyNetwork(invariant, ctx, deps) {
     const telemetry = await attachTelemetry(page);
     await page.goto(url, { waitUntil: input.waitUntil || "networkidle", timeout: 15000 });
     const collected = telemetry.collect().network;
-    const failures = [];
+    const failures: string[] = [];
     for (const expectedCall of expected.networkCalls || []) {
       const method = String(expectedCall.method || "GET").toUpperCase();
-      let re = null;
+      let re: RegExp | null = null;
       if (expectedCall.pathPattern) {
         try { re = new RegExp(expectedCall.pathPattern); } catch { failures.push(`invalid pathPattern ${expectedCall.pathPattern}`); continue; }
       }
@@ -345,7 +376,11 @@ async function verifyNetwork(invariant, ctx, deps) {
   }
 }
 
-export async function verifyInvariant(invariant, ctx, deps = {}) {
+export async function verifyInvariant(
+  invariant: Invariant,
+  ctx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<OracleInvariantOutcome> {
   if (invariant.type === "web_route") return verifyRoute(invariant, ctx, deps);
   if (invariant.type === "web_flow") return verifyFlow(invariant, ctx, deps);
   if (invariant.type === "web_network") return verifyNetwork(invariant, ctx, deps);

@@ -1,16 +1,28 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { readContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.mjs";
-import { detectDomain, ingest } from "./ingestors/index.mjs";
-import { verifyContract } from "./oracles/index.mjs";
-import { probeAdapters } from "./core/adapters.mjs";
-import { VibecodeError, toDiagnostic } from "./core/errors.mjs";
-import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.mjs";
+import { readContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
+import { detectDomain, ingest } from "./ingestors/index.js";
+import { verifyContract } from "./oracles/index.js";
+import { probeAdapters } from "./core/adapters.js";
+import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
+import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.js";
+import type {
+  ApiEndpointOption,
+  CliProbeSpec,
+  ContractV02,
+  Domain,
+  OracleContext,
+  WebFlowOption,
+  WebRouteOption
+} from "./core/types.js";
 
 const VERSION = "0.2.0";
 const CONTRACT_DIR = ".vibecode";
 const CONTRACT_FILE = path.join(CONTRACT_DIR, "contract.json");
+
+type FlagValue = string | boolean;
+type FlagsMap = Record<string, FlagValue | FlagValue[]>;
 
 const VALUE_FLAGS = new Set([
   "domain",
@@ -33,15 +45,15 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "help", "h"]);
 
-function parseArgs(argv) {
+function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
-  const flags = {};
-  const positionals = [];
+  const flags: FlagsMap = {};
+  const positionals: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
     if (token.startsWith("--")) {
       let key = token.slice(2);
-      let value;
+      let value: FlagValue;
       const eq = key.indexOf("=");
       if (eq >= 0) {
         value = key.slice(eq + 1);
@@ -57,8 +69,9 @@ function parseArgs(argv) {
         else value = true;
       }
       if (Object.prototype.hasOwnProperty.call(flags, key)) {
-        if (Array.isArray(flags[key])) flags[key].push(value);
-        else flags[key] = [flags[key], value];
+        const existing = flags[key];
+        if (Array.isArray(existing)) existing.push(value);
+        else flags[key] = [existing, value];
       } else {
         flags[key] = value;
       }
@@ -69,17 +82,17 @@ function parseArgs(argv) {
   return { command, flags, positionals };
 }
 
-function flagList(flags, key) {
+function flagList(flags: FlagsMap, key: string): FlagValue[] {
   const v = flags[key];
   if (v === undefined) return [];
   return Array.isArray(v) ? v : [v];
 }
 
-function emit(obj) {
+function emit(obj: unknown): void {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
 }
 
-function fail(err, fallbackCode = 1) {
+function fail(err: unknown, fallbackCode = 1): void {
   const diag = toDiagnostic(err);
   const code =
     diag.code === "TARGET_MISSING" ||
@@ -92,10 +105,10 @@ function fail(err, fallbackCode = 1) {
   process.exitCode = code;
 }
 
-function cmdInit(flags) {
-  const domain = flags.domain || "cli";
-  const source = flags.source || "unknown";
-  const name = flags.name || path.basename(process.cwd());
+function cmdInit(flags: FlagsMap): void {
+  const domain = typeof flags.domain === "string" ? flags.domain : "cli";
+  const source = typeof flags.source === "string" ? flags.source : "unknown";
+  const name = typeof flags.name === "string" ? flags.name : path.basename(process.cwd());
 
   const contractPath = path.join(process.cwd(), CONTRACT_FILE);
   if (fs.existsSync(contractPath) && !flags.force) {
@@ -124,31 +137,34 @@ function cmdInit(flags) {
   process.stdout.write(`Initialized ${CONTRACT_FILE} (domain=${domain}, source=${source})\n`);
 }
 
-async function cmdIngest(flags) {
+async function cmdIngest(flags: FlagsMap): Promise<void> {
   const source = flags.source;
-  if (!source || source === true) {
+  if (typeof source !== "string" || !source) {
     throw new VibecodeError("TARGET_MISSING", "ingest requires --source <reference>");
   }
   const domain = typeof flags.domain === "string" ? flags.domain : detectDomain(source);
 
-  const probes = flagList(flags, "probe").filter((p) => typeof p === "string");
+  const probes: Array<string | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
   if (typeof flags.probes === "string") {
     const file = path.resolve(process.cwd(), flags.probes);
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!Array.isArray(parsed)) throw new VibecodeError("CONTRACT_INVALID", "--probes file must contain a JSON array");
-    for (const p of parsed) probes.push(p);
+    for (const p of parsed) probes.push(p as string | CliProbeSpec);
   }
 
-  const routes = flagList(flags, "route").filter((r) => typeof r === "string");
-  let flow = null;
+  const routes: Array<string | WebRouteOption> = flagList(flags, "route").filter((r): r is string => typeof r === "string");
+  let flow: WebFlowOption | null = null;
   if (typeof flags.flow === "string") {
-    flow = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), flags.flow), "utf8"));
+    flow = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), flags.flow), "utf8")) as WebFlowOption;
   }
 
-  let endpoints = null;
+  let endpoints: Array<string | ApiEndpointOption> | null = null;
   if (typeof flags.endpoints === "string") {
-    const parsed = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), flags.endpoints), "utf8"));
-    endpoints = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.endpoints) ? parsed.endpoints : []);
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), flags.endpoints), "utf8"));
+    const parsedObj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    endpoints = Array.isArray(parsed)
+      ? (parsed as Array<string | ApiEndpointOption>)
+      : (parsedObj && Array.isArray(parsedObj.endpoints) ? (parsedObj.endpoints as Array<string | ApiEndpointOption>) : []);
   }
 
   const contractName = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : path.basename(process.cwd());
@@ -171,7 +187,7 @@ async function cmdIngest(flags) {
 
   const contract = makeDefaultContract({ name: contractName, domain: result.domain, source });
   const invDomains = (result.invariants || []).map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
-  contract.target.domains = [...new Set([result.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))];
+  contract.target.domains = [...new Set([result.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))] as Domain[];
   contract.target.sources = result.sources;
   contract.artifacts = result.artifacts;
   contract.invariants = result.invariants;
@@ -187,16 +203,16 @@ async function cmdIngest(flags) {
   });
 }
 
-async function cmdVerify(flags) {
+async function cmdVerify(flags: FlagsMap): Promise<void> {
   const contract = readContract(process.cwd());
   const target = flags.target;
-  if (!target || target === true) {
+  if (typeof target !== "string" || !target) {
     throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command-or-url>\" for verification.");
   }
 
   const { artifactsDir, cacheDir } = resolveWorkspace(process.cwd());
-  const invariantIds = flagList(flags, "invariant").filter((x) => typeof x === "string");
-  const ctx = {
+  const invariantIds = flagList(flags, "invariant").filter((x): x is string => typeof x === "string");
+  const ctx: OracleContext = {
     target,
     cwd: process.cwd(),
     contract,
@@ -213,12 +229,12 @@ async function cmdVerify(flags) {
   process.exitCode = report.gate.exitCode;
 }
 
-async function cmdStatus() {
-  let contract = null;
+async function cmdStatus(): Promise<void> {
+  let contract: ContractV02 | null = null;
   try {
     contract = readContract(process.cwd());
-  } catch (err) {
-    if (err.code !== "CONTRACT_NOT_FOUND") throw err;
+  } catch (err: unknown) {
+    if (errorCode(err) !== "CONTRACT_NOT_FOUND") throw err;
   }
 
   const adapters = await probeAdapters();
@@ -258,7 +274,7 @@ async function cmdStatus() {
   });
 }
 
-function cmdDiff(flags) {
+function cmdDiff(flags: FlagsMap): void {
   const last = readLastReport(process.cwd());
   if (!last) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run 'vibecode-anything verify' first.");
@@ -270,14 +286,14 @@ function cmdDiff(flags) {
   }
   const result = (last.results || []).find((r) => r.id === id);
   if (!result) {
-    process.stderr.write(JSON.stringify({ error: { code: "NOT_FOUND", message: `No result for invariant ${id}` } }, null, 2) + "\n");
+    process.stderr.write(JSON.stringify({ error: { code: "NOT_FOUND", message: `No result for invariant ${String(id)}` } }, null, 2) + "\n");
     process.exitCode = 2;
     return;
   }
   emit(result);
 }
 
-function cmdHelp() {
+function cmdHelp(): void {
   process.stdout.write(`vibecode-anything v${VERSION}
 
 Commands:
@@ -295,7 +311,7 @@ Commands:
 `);
 }
 
-async function main() {
+async function main(): Promise<void> {
   const { command, flags, positionals } = parseArgs(process.argv.slice(2));
   try {
     // `--help` after any subcommand must print help, never execute (e.g. `setup --help`).
@@ -309,14 +325,14 @@ async function main() {
     else if (command === "status") await cmdStatus();
     else if (command === "diff") cmdDiff(flags);
     else if (command === "mcp") {
-      const { createMcpServer } = await import("./mcp/server.mjs");
+      const { createMcpServer } = await import("./mcp/server.js");
       const server = createMcpServer({ cwd: process.cwd() });
       server.start();
       return;
     } else if (command === "setup") {
-      const { runSetup } = await import("./setup/index.mjs");
+      const { runSetup } = await import("./setup/index.js");
       const report = await runSetup({
-        clients: flagList(flags, "clients"),
+        clients: flagList(flags, "clients").filter((c): c is string => typeof c === "string"),
         scope: typeof flags.scope === "string" ? flags.scope : "project",
         local: flags.local === true,
         dryRun: flags["dry-run"] === true,
@@ -329,7 +345,7 @@ async function main() {
       cmdHelp();
       process.exitCode = 2;
     }
-  } catch (err) {
+  } catch (err: unknown) {
     fail(err);
   }
 }

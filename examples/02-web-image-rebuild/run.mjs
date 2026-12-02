@@ -11,7 +11,7 @@ import { createServer as createBrokenServer } from "./broken-app.mjs";
 import { createServer as createFixedServer } from "./fixed-app.mjs";
 import { writeCardPngs } from "./render-card.mjs";
 
-const CLI = fileURLToPath(new URL("../../src/cli.mjs", import.meta.url));
+const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
 function listen(server) {
   return new Promise((resolve, reject) => {

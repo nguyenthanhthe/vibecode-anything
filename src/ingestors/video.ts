@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { VibecodeError } from "../core/errors.mjs";
-import { findFfmpeg } from "../core/adapters.mjs";
+import { VibecodeError } from "../core/errors.js";
+import { findFfmpeg } from "../core/adapters.js";
 import {
   decodeImage,
   computeSSIM,
@@ -11,8 +11,25 @@ import {
   computePixelDiff,
   extractPalette,
   extractLayoutRegions
-} from "../core/visual.mjs";
-import { ensureDir, saveArtifact, resolveWorkspace } from "../core/store.mjs";
+} from "../core/visual.js";
+import { ensureDir, saveArtifact, resolveWorkspace } from "../core/store.js";
+import type {
+  BBox,
+  DecodedImage,
+  Diagnostic,
+  ExtractedVideoState,
+  FfmpegAdapter,
+  FfmpegFrame,
+  IngestDeps,
+  IngestOptions,
+  IngestResult,
+  Invariant,
+  RgbaImage,
+  SubtitleCue,
+  VerifyDeps,
+  VideoStateExpected,
+  VideoTransition
+} from "../core/types.js";
 
 export const VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".mkv", ".gif", ".avi", ".m4v"]);
 export const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
@@ -23,7 +40,7 @@ const DEDUPE_SSIM = 0.985;
  * Subtitle parsing (.srt / .vtt)
  * ------------------------------------------------------------------ */
 
-function parseTimestamp(ts) {
+function parseTimestamp(ts: string): number | null {
   // HH:MM:SS.mmm | HH:MM:SS,mmm | MM:SS.mmm
   const m = String(ts).trim().match(/^(?:(\d{2,}):)?(\d{2}):(\d{2})[,.](\d{1,3})$/);
   if (!m) return null;
@@ -32,12 +49,12 @@ function parseTimestamp(ts) {
   return ((hh * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 + ms;
 }
 
-export function parseCues(text) {
+export function parseCues(text: unknown): SubtitleCue[] {
   const body = String(text)
     .replace(/\r\n/g, "\n")
     .replace(/^\uFEFF/, "")
     .replace(/^WEBVTT[^\n]*\n+/, "");
-  const cues = [];
+  const cues: SubtitleCue[] = [];
   for (const block of body.split(/\n{2,}/)) {
     const lines = block.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
     if (lines.length < 2) continue;
@@ -62,12 +79,12 @@ export function parseCues(text) {
 export const parseSrt = parseCues;
 export const parseVtt = parseCues;
 
-export function readSubtitles(filePath) {
+export function readSubtitles(filePath: string | null | undefined): SubtitleCue[] {
   if (!filePath || !fs.existsSync(filePath)) return [];
   return parseCues(fs.readFileSync(filePath, "utf8"));
 }
 
-function findSidecarSubtitles(sourcePath) {
+function findSidecarSubtitles(sourcePath: string): string | null {
   const base = sourcePath.replace(/\.[^.\\/]+$/, "");
   for (const ext of [".srt", ".vtt"]) {
     if (fs.existsSync(base + ext)) return base + ext;
@@ -75,11 +92,11 @@ function findSidecarSubtitles(sourcePath) {
   return null;
 }
 
-export function cueAt(cues, timestampMs) {
+export function cueAt(cues: readonly SubtitleCue[], timestampMs: number): string | null {
   if (!Array.isArray(cues) || cues.length === 0) return null;
   const hit = cues.find((c) => timestampMs >= c.startMs && timestampMs <= c.endMs);
   if (hit) return hit.text;
-  let best = null;
+  let best: SubtitleCue | null = null;
   let bestDist = Infinity;
   for (const c of cues) {
     const dist = timestampMs < c.startMs ? c.startMs - timestampMs : timestampMs - c.endMs;
@@ -95,17 +112,17 @@ export function cueAt(cues, timestampMs) {
  * ffmpeg adapter (optional, injectable for tests)
  * ------------------------------------------------------------------ */
 
-function spawnCapture(cmd, args) {
+function spawnCapture(cmd: string, args: readonly string[]) {
   const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 120000 });
   if (res.error) throw res.error;
   return res;
 }
 
 /** Parse `showinfo` scene timestamps from ffmpeg stderr/stdout. */
-export function parseSceneTimestamps(logText) {
-  const times = [];
+export function parseSceneTimestamps(logText: unknown): number[] {
+  const times: number[] = [];
   const re = /pts_time:\s*([0-9]+(?:\.[0-9]+)?)/g;
-  let m;
+  let m: RegExpExecArray | null;
   while ((m = re.exec(String(logText)))) {
     const ms = Math.round(Number(m[1]) * 1000);
     if (Number.isFinite(ms)) times.push(ms);
@@ -113,12 +130,13 @@ export function parseSceneTimestamps(logText) {
   return [...new Set(times)].sort((a, b) => a - b);
 }
 
-export function parseFfprobeDurationMs(stdout) {
+export function parseFfprobeDurationMs(stdout: unknown): number | null {
   const text = String(stdout).trim();
   // supports plain "6.400000" and JSON `{"format":{"duration":"6.400000"}}`
   if (text.startsWith("{")) {
     try {
-      const sec = Number(JSON.parse(text)?.format?.duration);
+      const parsed = JSON.parse(text) as { format?: { duration?: unknown } };
+      const sec = Number(parsed?.format?.duration);
       return Number.isFinite(sec) ? Math.round(sec * 1000) : null;
     } catch {
       return null;
@@ -128,7 +146,7 @@ export function parseFfprobeDurationMs(stdout) {
   return Number.isFinite(sec) ? Math.round(sec * 1000) : null;
 }
 
-function periodicTimestamps(durationMs, maxFrames) {
+function periodicTimestamps(durationMs: number, maxFrames: number): number[] {
   const total = durationMs && durationMs > 0 ? durationMs : maxFrames * 1000;
   const count = Math.max(1, maxFrames);
   if (count === 1) return [0];
@@ -141,15 +159,17 @@ function periodicTimestamps(durationMs, maxFrames) {
  * - `deps.ffmpegAdapter` explicitly set (object or `null`) wins — `null` models "absent" in tests.
  * - Otherwise probe the real binaries.
  */
-export function resolveFfmpegAdapter(deps = {}) {
+export function resolveFfmpegAdapter(deps: IngestDeps | VerifyDeps = {}): FfmpegAdapter | null {
   if (Object.prototype.hasOwnProperty.call(deps, "ffmpegAdapter")) return deps.ffmpegAdapter || null;
   const bins = findFfmpeg(deps);
   if (!bins.ffmpeg || !bins.ffprobe) return null;
+  const ffmpegBin = bins.ffmpeg;
+  const ffprobeBin = bins.ffprobe;
   return {
-    ffmpeg: bins.ffmpeg,
-    ffprobe: bins.ffprobe,
-    probeDuration: (src) => {
-      const res = spawnCapture(bins.ffprobe, [
+    ffmpeg: ffmpegBin,
+    ffprobe: ffprobeBin,
+    probeDuration: (src: string) => {
+      const res = spawnCapture(ffprobeBin, [
         "-v", "error",
         "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1",
@@ -157,8 +177,8 @@ export function resolveFfmpegAdapter(deps = {}) {
       ]);
       return res.status === 0 ? parseFfprobeDurationMs(res.stdout) : null;
     },
-    probeScenes: (src, sceneThreshold, maxFrames) => {
-      const res = spawnCapture(bins.ffmpeg, [
+    probeScenes: (src: string, sceneThreshold: number, maxFrames: number) => {
+      const res = spawnCapture(ffmpegBin, [
         "-hide_banner", "-i", src,
         "-vf", `select='gt(scene\\,${sceneThreshold})',showinfo`,
         "-f", "null", "-"
@@ -166,12 +186,12 @@ export function resolveFfmpegAdapter(deps = {}) {
       const times = parseSceneTimestamps(`${res.stderr || ""}\n${res.stdout || ""}`);
       return times.length ? times.slice(0, maxFrames) : null;
     },
-    extractFrames: (src, timestampsMs, outDir) => {
+    extractFrames: (src: string, timestampsMs: number[], outDir: string) => {
       ensureDir(outDir);
-      const out = [];
+      const out: FfmpegFrame[] = [];
       for (let i = 0; i < timestampsMs.length; i++) {
         const file = path.join(outDir, `frame-${String(i).padStart(3, "0")}.png`);
-        const res = spawnCapture(bins.ffmpeg, [
+        const res = spawnCapture(ffmpegBin, [
           "-hide_banner", "-loglevel", "error", "-y",
           "-ss", String(Math.max(0, timestampsMs[i]) / 1000),
           "-i", src, "-frames:v", "1", file
@@ -184,7 +204,7 @@ export function resolveFfmpegAdapter(deps = {}) {
   };
 }
 
-export function ffmpegMissingError() {
+export function ffmpegMissingError(): VibecodeError {
   return new VibecodeError("ADAPTER_MISSING", "ffmpeg/ffprobe are required to ingest video files.", {
     adapter: "ffmpeg",
     installHint:
@@ -194,7 +214,11 @@ export function ffmpegMissingError() {
 }
 
 /** Extract ordered keyframe files + duration from a video file via the adapter. */
-export function extractVideoFrames(absSource, { cwd, sceneThreshold = 0.18, maxFrames = 12, cacheKey = "ingest" }, adapter) {
+export function extractVideoFrames(
+  absSource: string,
+  { cwd, sceneThreshold = 0.18, maxFrames = 12, cacheKey = "ingest" }: { cwd?: string; sceneThreshold?: number; maxFrames?: number; cacheKey?: string },
+  adapter: FfmpegAdapter | null
+): { frames: FfmpegFrame[]; durationMs: number } {
   if (!adapter) throw ffmpegMissingError();
   const durationMs = Number(adapter.probeDuration(absSource)) || 0;
   let timestamps = adapter.probeScenes(absSource, sceneThreshold, maxFrames);
@@ -219,7 +243,7 @@ export function extractVideoFrames(absSource, { cwd, sceneThreshold = 0.18, maxF
  * Frame directory + state extraction
  * ------------------------------------------------------------------ */
 
-export function listFrameFiles(dir) {
+export function listFrameFiles(dir: string): string[] {
   return fs
     .readdirSync(dir)
     .filter((f) => IMAGE_EXTS.has(path.extname(f).toLowerCase()))
@@ -227,7 +251,7 @@ export function listFrameFiles(dir) {
     .map((f) => path.join(dir, f));
 }
 
-export function bboxFromDiffMask(diffMask) {
+export function bboxFromDiffMask(diffMask: RgbaImage): BBox {
   const { width, height, data } = diffMask;
   let minX = width;
   let minY = height;
@@ -254,14 +278,21 @@ export function bboxFromDiffMask(diffMask) {
   };
 }
 
-export function changedRegionBetween(imgA, imgB, { colorDelta = 0.1 } = {}) {
+export function changedRegionBetween(
+  imgA: RgbaImage,
+  imgB: RgbaImage,
+  { colorDelta = 0.1 }: { colorDelta?: number } = {}
+): { changedRegion: BBox; diffRatio: number } {
   const diff = computePixelDiff(imgA, imgB, { colorDelta });
   return { changedRegion: bboxFromDiffMask(diff.diffMask), diffRatio: diff.diffRatio };
 }
 
 /** Decode + dedupe frames (SSIM > 0.985) into an ordered state timeline. */
-export async function extractStates(frames, { cues = [], deps = {}, colorDelta = 0.1 } = {}) {
-  const decoded = [];
+export async function extractStates(
+  frames: readonly FfmpegFrame[],
+  { cues = [], deps = {}, colorDelta = 0.1 }: { cues?: readonly SubtitleCue[]; deps?: IngestDeps | VerifyDeps; colorDelta?: number } = {}
+): Promise<{ states: ExtractedVideoState[]; transitions: VideoTransition[] }> {
+  const decoded: Array<FfmpegFrame & { img: DecodedImage }> = [];
   for (const frame of frames) {
     decoded.push({ ...frame, img: await decodeImage(frame.path, deps) });
   }
@@ -274,7 +305,7 @@ export async function extractStates(frames, { cues = [], deps = {}, colorDelta =
     kept.push(cur);
   }
 
-  const states = kept.map((frame, i) => ({
+  const states: ExtractedVideoState[] = kept.map((frame, i) => ({
     id: `state-${i}`,
     timestampMs: Number.isFinite(frame.timestampMs) ? frame.timestampMs : i * 1000,
     path: frame.path,
@@ -285,7 +316,7 @@ export async function extractStates(frames, { cues = [], deps = {}, colorDelta =
     subtitleCue: cueAt(cues, Number.isFinite(frame.timestampMs) ? frame.timestampMs : i * 1000)
   }));
 
-  const transitions = [];
+  const transitions: VideoTransition[] = [];
   for (let i = 0; i < states.length - 1; i++) {
     const a = states[i];
     const b = states[i + 1];
@@ -309,7 +340,7 @@ export async function extractStates(frames, { cues = [], deps = {}, colorDelta =
  * Ingestor entrypoint
  * ------------------------------------------------------------------ */
 
-export async function ingest(options = {}, deps = {}) {
+export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
   if (!source || typeof source !== "string") {
     throw new VibecodeError("TARGET_MISSING", "Video ingestor requires --source <video-file-or-frames-dir>");
@@ -321,12 +352,15 @@ export async function ingest(options = {}, deps = {}) {
   }
 
   const sceneThreshold = typeof options.sceneThreshold === "number" ? options.sceneThreshold : 0.18;
-  const maxFrames = Number.isFinite(options.maxFrames) && options.maxFrames > 0 ? Math.floor(options.maxFrames) : 12;
+  const maxFrames =
+    typeof options.maxFrames === "number" && Number.isFinite(options.maxFrames) && options.maxFrames > 0
+      ? Math.floor(options.maxFrames)
+      : 12;
 
-  let frames = [];
-  let cues = [];
+  let frames: FfmpegFrame[] = [];
+  let cues: SubtitleCue[] = [];
   let durationMs = 0;
-  const warnings = [];
+  const warnings: Diagnostic[] = [];
 
   if (fs.statSync(absSource).isDirectory()) {
     const files = listFrameFiles(absSource);
@@ -369,8 +403,8 @@ export async function ingest(options = {}, deps = {}) {
 
   const { artifactsDir } = resolveWorkspace(cwd);
   ensureDir(artifactsDir);
-  const artifacts = {};
-  const publicStates = states.map((s, i) => {
+  const artifacts: Record<string, string> = {};
+  const publicStates: VideoStateExpected[] = states.map((s, i) => {
     const artKey = `frame-${String(i).padStart(3, "0")}`;
     const ext = path.extname(s.path).toLowerCase() || ".png";
     artifacts[artKey] = saveArtifact(fs.readFileSync(s.path), `frames/${artKey}${ext}`, cwd);
@@ -409,7 +443,7 @@ export async function ingest(options = {}, deps = {}) {
     minMotionRegionIoU: 0.55
   };
 
-  const invariants = [];
+  const invariants: Invariant[] = [];
   if (publicStates.length > 0) {
     invariants.push({
       id: "inv-vid-timeline",

@@ -1,32 +1,44 @@
-import { scoreReport } from "../core/parity.mjs";
-import { toDiagnostic } from "../core/errors.mjs";
-import { verifyInvariant as verifyCli } from "./cli.mjs";
+import { scoreReport } from "../core/parity.js";
+import { errorMessage, toDiagnostic } from "../core/errors.js";
+import { verifyInvariant as verifyCli } from "./cli.js";
+import type {
+  ContractV02,
+  Invariant,
+  InvariantResult,
+  OracleContext,
+  OracleFn,
+  ParityReport,
+  VerifyDeps
+} from "../core/types.js";
 
-const DIRECT = {
+const DIRECT: Record<string, OracleFn> = {
   command: verifyCli
 };
 
-const LAZY = {
-  image_layout: () => import("./image.mjs"),
-  image_perceptual: () => import("./image.mjs"),
-  web_route: () => import("./web.mjs"),
-  web_flow: () => import("./web.mjs"),
-  web_network: () => import("./web.mjs"),
-  http: () => import("./api-repo.mjs"),
-  repo_exports: () => import("./api-repo.mjs"),
-  video_timeline: () => import("./video.mjs")
+const LAZY: Record<string, () => Promise<OracleFn>> = {
+  image_layout: async () => (await import("./image.js")).verifyInvariant,
+  image_perceptual: async () => (await import("./image.js")).verifyInvariant,
+  web_route: async () => (await import("./web.js")).verifyInvariant,
+  web_flow: async () => (await import("./web.js")).verifyInvariant,
+  web_network: async () => (await import("./web.js")).verifyInvariant,
+  http: async () => (await import("./api-repo.js")).verifyInvariant,
+  repo_exports: async () => (await import("./api-repo.js")).verifyInvariant,
+  video_timeline: async () => (await import("./video.js")).verifyInvariant
 };
 
-export async function getOracle(type) {
+export async function getOracle(type: string): Promise<OracleFn | null> {
   if (DIRECT[type]) return DIRECT[type];
   if (LAZY[type]) {
-    const mod = await LAZY[type]();
-    return mod.verifyInvariant;
+    return LAZY[type]();
   }
   return null;
 }
 
-export async function verifyInvariant(invariant, ctx, deps = {}) {
+export async function verifyInvariant(
+  invariant: Invariant,
+  ctx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<InvariantResult> {
   const started = Date.now();
   const fn = await getOracle(invariant.type);
   if (!fn) {
@@ -55,7 +67,7 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
       ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
       durationMs: Date.now() - started
     };
-  } catch (err) {
+  } catch (err: unknown) {
     const diag = toDiagnostic(err);
     if (diag.code === "ADAPTER_MISSING") {
       return {
@@ -76,15 +88,19 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
       severity: invariant.severity,
       status: "fail",
       score: 0,
-      failures: [err?.message || String(err)],
+      failures: [errorMessage(err)],
       diagnostic: diag,
       durationMs: Date.now() - started
     };
   }
 }
 
-export async function verifyContract(contract, ctx, deps = {}) {
-  const results = [];
+export async function verifyContract(
+  contract: ContractV02,
+  ctx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<ParityReport> {
+  const results: InvariantResult[] = [];
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
   for (const inv of contract.invariants || []) {
     if (ids && !ids.has(inv.id)) continue;

@@ -1,15 +1,35 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { splitCommand, runCommand } from "../core/exec.mjs";
-import { VibecodeError } from "../core/errors.mjs";
+import { splitCommand, runCommand } from "../core/exec.js";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import type {
+  CommandExecResult,
+  Diagnostic,
+  IngestDeps,
+  IngestOptions,
+  IngestResult,
+  Invariant,
+  InvariantExpected,
+  JsonSchema
+} from "../core/types.js";
 
 const DEFAULT_TIMEOUT = 5000;
 const MAX_SUBCOMMANDS = 12;
 
-function parseHelpSubcommands(stdout) {
+interface CliProbeEntry {
+  args: string[];
+  name?: string;
+  stdin?: string;
+  env?: Record<string, string | undefined>;
+  expected?: InvariantExpected;
+  explicit?: boolean;
+  subcommand?: boolean;
+}
+
+function parseHelpSubcommands(stdout: unknown): string[] {
   const lines = String(stdout || "").split(/\r?\n/);
-  const cmds = new Set();
+  const cmds = new Set<string>();
   let inCommands = false;
   for (const line of lines) {
     if (/^\s*(commands?|available commands?)\s*:?\s*$/i.test(line)) { inCommands = true; continue; }
@@ -29,18 +49,19 @@ function parseHelpSubcommands(stdout) {
   return [...cmds].slice(0, MAX_SUBCOMMANDS);
 }
 
-function synthesizeSchema(value) {
+function synthesizeSchema(value: unknown): JsonSchema {
   if (value === null) return { type: "null" };
   if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeSchema(value[0]) : {} };
   if (typeof value === "object") {
-    const properties = {};
-    for (const [k, v] of Object.entries(value)) properties[k] = synthesizeSchema(v);
-    return { type: "object", required: Object.keys(value), properties };
+    const obj = value as Record<string, unknown>;
+    const properties: Record<string, JsonSchema> = {};
+    for (const [k, v] of Object.entries(obj)) properties[k] = synthesizeSchema(v);
+    return { type: "object", required: Object.keys(obj), properties };
   }
   return { type: typeof value };
 }
 
-function slug(args) {
+function slug(args: readonly string[]): string {
   if (!args || args.length === 0) return "noargs";
   return args
     .join("-")
@@ -49,11 +70,11 @@ function slug(args) {
     .slice(0, 80) || "probe";
 }
 
-function probeKey(args, stdin, env) {
+function probeKey(args: readonly string[], stdin: string | undefined, env: Record<string, string | undefined> | undefined): string {
   return JSON.stringify({ args, stdin: stdin ?? null, env: env ?? null });
 }
 
-function resolveCommandTokens(tokens, workspaceCwd) {
+function resolveCommandTokens(tokens: readonly string[], workspaceCwd?: string): string[] {
   const baseCwd = workspaceCwd || process.cwd();
   return tokens.map((tok, idx) => {
     if (!tok) return tok;
@@ -71,13 +92,25 @@ function resolveCommandTokens(tokens, workspaceCwd) {
 }
 
 /** Build expected assertions from observed probe output. */
-function buildExpected({ args, run, subcommands, explicit = false }) {
-  const expected = { exitCode: run.exitCode };
+function buildExpected({
+  args,
+  run,
+  subcommands,
+  explicit = false
+}: {
+  args: string[];
+  run: CommandExecResult;
+  subcommands: string[];
+  explicit?: boolean;
+}): InvariantExpected {
+  const expected: InvariantExpected = {
+    ...(run.exitCode !== null ? { exitCode: run.exitCode } : {})
+  };
   const stdout = run.stdout || "";
   const stderr = run.stderr || "";
   const trimmed = stdout.trim();
 
-  let parsed = null;
+  let parsed: unknown = null;
   if (trimmed && (/^[{[]/.test(trimmed))) {
     try { parsed = JSON.parse(trimmed); } catch { /* ignore */ }
   }
@@ -120,7 +153,7 @@ function buildExpected({ args, run, subcommands, explicit = false }) {
  * Safe sandboxed CLI auto-prober.
  * Runs every probe inside a temporary directory — never the user's workspace.
  */
-export async function ingest(options = {}, deps = {}) {
+export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
   if (!source || typeof source !== "string") {
     throw new VibecodeError("TARGET_MISSING", "CLI ingestor requires --source <command>");
@@ -133,11 +166,11 @@ export async function ingest(options = {}, deps = {}) {
 
   const sandbox = deps.tmpDir || fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-probe-"));
   const ownsSandbox = !deps.tmpDir;
-  const warnings = [];
-  const seen = new Set();
-  const probes = [];
+  const warnings: Diagnostic[] = [];
+  const seen = new Set<string>();
+  const probes: CliProbeEntry[] = [];
 
-  const addProbe = (args, meta = {}) => {
+  const addProbe = (args: string[], meta: Omit<CliProbeEntry, "args"> = {}): void => {
     const key = probeKey(args, meta.stdin, meta.env);
     if (seen.has(key)) return;
     seen.add(key);
@@ -160,7 +193,7 @@ export async function ingest(options = {}, deps = {}) {
     }
   }
 
-  let subcommands = [];
+  let subcommands: string[] = [];
   let helpStderr = "";
   try {
     const helpRun = runCommand(target, [...baseArgs, "--help"], {
@@ -173,12 +206,12 @@ export async function ingest(options = {}, deps = {}) {
     subcommands = parseHelpSubcommands(helpRun.stdout);
     if (subcommands.length === 0) subcommands = parseHelpSubcommands(helpRun.stderr);
     for (const cmd of subcommands) addProbe([cmd, "--help"], { name: `cmd-${cmd}`, subcommand: true });
-  } catch (err) {
-    warnings.push({ code: "EXEC_ERROR", message: `Help probe failed: ${err.message}` });
+  } catch (err: unknown) {
+    warnings.push({ code: "EXEC_ERROR", message: `Help probe failed: ${errorMessage(err)}` });
   }
 
-  const invariants = [];
-  const usedIds = new Set();
+  const invariants: Invariant[] = [];
+  const usedIds = new Set<string>();
   try {
     for (const probe of probes) {
       const run = runCommand(target, [...baseArgs, ...probe.args], {
@@ -195,7 +228,7 @@ export async function ingest(options = {}, deps = {}) {
         warnings.push({ code: "EXEC_ERROR", message: `Probe ${probe.args.join(" ")} failed: ${run.error.message}` });
         continue;
       }
-      const expected = probe.expected
+      const expected: InvariantExpected = probe.expected
         ? { ...probe.expected }
         : buildExpected({ args: probe.args, run, subcommands, explicit: Boolean(probe.explicit) });
       let id = `inv-cli-${slug(probe.args)}`;

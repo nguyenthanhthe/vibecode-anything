@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { encodePng } from "../../../src/core/png.mjs";
+import { encodePng } from "../../../dist/core/png.js";
 
 /**
  * 03 — deterministic 3-tier pricing card mockup (no fonts, blocks only).

@@ -1,5 +1,6 @@
 import zlib from "node:zlib";
-import { VibecodeError } from "./errors.mjs";
+import { VibecodeError, errorMessage } from "./errors.js";
+import type { ImageDimensions, RgbaImage } from "./types.js";
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -13,24 +14,28 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-function crc32(buf) {
+function toBuffer(input: Buffer | Uint8Array): Buffer {
+  return Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+}
+
+function crc32(buf: Buffer | Uint8Array): number {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function readUInt32(buf, off) {
+function readUInt32(buf: Buffer | Uint8Array, off: number): number {
   return ((buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]) >>> 0;
 }
 
-function writeUInt32(buf, off, value) {
+function writeUInt32(buf: Buffer | Uint8Array, off: number, value: number): void {
   buf[off] = (value >>> 24) & 0xff;
   buf[off + 1] = (value >>> 16) & 0xff;
   buf[off + 2] = (value >>> 8) & 0xff;
   buf[off + 3] = value & 0xff;
 }
 
-function paeth(a, b, c) {
+function paeth(a: number, b: number, c: number): number {
   const p = a + b - c;
   const pa = Math.abs(p - a);
   const pb = Math.abs(p - b);
@@ -40,7 +45,7 @@ function paeth(a, b, c) {
   return c;
 }
 
-function channelsFor(colorType) {
+function channelsFor(colorType: number): number {
   switch (colorType) {
     case 0: return 1;
     case 2: return 3;
@@ -51,16 +56,16 @@ function channelsFor(colorType) {
   }
 }
 
-export function decodePng(buffer) {
-  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+export function decodePng(buffer: Buffer | Uint8Array): RgbaImage {
+  const buf = toBuffer(buffer);
   if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIG)) {
     throw new VibecodeError("UNSUPPORTED_FORMAT", "Not a PNG file (bad signature)");
   }
   let off = 8;
   let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
-  let palette = null;
-  let trns = null;
-  const idat = [];
+  let palette: Buffer | null = null;
+  let trns: Buffer | null = null;
+  const idat: Buffer[] = [];
   while (off + 8 <= buf.length) {
     const len = readUInt32(buf, off);
     const type = buf.toString("ascii", off + 4, off + 8);
@@ -92,11 +97,11 @@ export function decodePng(buffer) {
   const channels = channelsFor(colorType);
   if (colorType === 3 && !palette) throw new VibecodeError("UNSUPPORTED_FORMAT", "Indexed PNG missing PLTE");
 
-  let raw;
+  let raw: Buffer;
   try {
     raw = zlib.inflateSync(Buffer.concat(idat));
-  } catch (err) {
-    throw new VibecodeError("UNSUPPORTED_FORMAT", `Failed to inflate PNG data: ${err.message}`);
+  } catch (err: unknown) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Failed to inflate PNG data: ${errorMessage(err)}`);
   }
 
   const rowLen = width * channels;
@@ -114,7 +119,7 @@ export function decodePng(buffer) {
       const left = i >= channels ? pixels[rowStart + i - channels] : 0;
       const up = prev[i];
       const upLeft = i >= channels ? prev[i - channels] : 0;
-      let value;
+      let value: number;
       switch (filter) {
         case 0: value = rawByte; break;
         case 1: value = rawByte + left; break;
@@ -138,7 +143,7 @@ export function decodePng(buffer) {
       data[p++] = g; data[p++] = g; data[p++] = g; data[p++] = 255;
     } else if (colorType === 2) {
       data[p++] = pixels[s]; data[p++] = pixels[s + 1]; data[p++] = pixels[s + 2]; data[p++] = 255;
-    } else if (colorType === 3) {
+    } else if (colorType === 3 && palette) {
       const idx = pixels[s];
       const pr = palette[idx * 3] ?? 0;
       const pg = palette[idx * 3 + 1] ?? 0;
@@ -155,18 +160,19 @@ export function decodePng(buffer) {
   return { width, height, data };
 }
 
-function buildChunk(type, data) {
+function buildChunk(type: string, data: Buffer | Uint8Array): Buffer {
   const typeBuf = Buffer.from(type, "ascii");
-  const out = Buffer.alloc(12 + data.length);
-  writeUInt32(out, 0, data.length);
+  const dataBuf = toBuffer(data);
+  const out = Buffer.alloc(12 + dataBuf.length);
+  writeUInt32(out, 0, dataBuf.length);
   typeBuf.copy(out, 4);
-  Buffer.from(data).copy(out, 8);
-  const crc = crc32(Buffer.concat([typeBuf, Buffer.from(data)]));
-  writeUInt32(out, 8 + data.length, crc);
+  dataBuf.copy(out, 8);
+  const crc = crc32(Buffer.concat([typeBuf, dataBuf]));
+  writeUInt32(out, 8 + dataBuf.length, crc);
   return out;
 }
 
-export function encodePng({ width, height, data }) {
+export function encodePng({ width, height, data }: RgbaImage): Buffer {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
     throw new VibecodeError("UNSUPPORTED_FORMAT", "encodePng requires positive integer width/height");
   }
@@ -196,8 +202,8 @@ export function encodePng({ width, height, data }) {
   ]);
 }
 
-export function readImageDimensions(buffer) {
-  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+export function readImageDimensions(buffer: Buffer | Uint8Array): ImageDimensions | null {
+  const buf = toBuffer(buffer);
   if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIG)) {
     if (buf.length < 24) return null;
     return { format: "png", width: readUInt32(buf, 16), height: readUInt32(buf, 20) };

@@ -7,9 +7,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
-import { runSetup, SUPPORTED_CLIENTS } from "../src/setup/index.mjs";
+import { runSetup, SUPPORTED_CLIENTS } from "../dist/setup/index.js";
 
-const CLI = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const quote = (s) => `"${s}"`;
 
 /* ---------------------------------------------------------------- *
@@ -314,7 +314,7 @@ test("M5: setup deep-merges mcpServers, preserves unrelated keys, and copies SKI
     // --local registers the checkout, not the published bin name.
     const localReport = await runSetup({ cwd, homeDir, local: true, dryRun: true });
     assert.equal(localReport.server.command, process.execPath);
-    assert.equal(path.basename(localReport.server.args[0]), "cli.mjs");
+    assert.equal(path.basename(localReport.server.args[0]), "cli.js");
     assert.deepEqual(localReport.server.args.slice(1), ["mcp"]);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });

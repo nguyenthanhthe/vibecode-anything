@@ -5,13 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 
-import { ingest as ingestWeb } from "../src/ingestors/web.mjs";
-import { verifyInvariant as verifyWebInvariant } from "../src/oracles/web.mjs";
-import { ingestApi, ingestRepo } from "../src/ingestors/api-repo.mjs";
-import { verifyInvariant as verifyApiRepoInvariant } from "../src/oracles/api-repo.mjs";
-import { importRea, importCliAnything } from "../src/ingestors/bridges.mjs";
-import { verifyContract } from "../src/oracles/index.mjs";
-import { validateContract } from "../src/core/schema.mjs";
+import { ingest as ingestWeb } from "../dist/ingestors/web.js";
+import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
+import { ingestApi, ingestRepo } from "../dist/ingestors/api-repo.js";
+import { verifyInvariant as verifyApiRepoInvariant } from "../dist/oracles/api-repo.js";
+import { importRea, importCliAnything } from "../dist/ingestors/bridges.js";
+import { verifyContract } from "../dist/oracles/index.js";
+import { validateContract } from "../dist/core/schema.js";
 
 function startServer(handler) {
   const server = http.createServer(handler);

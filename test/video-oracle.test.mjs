@@ -4,18 +4,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { encodePng } from "../src/core/png.mjs";
-import { resolveWorkspace } from "../src/core/store.mjs";
-import { scoreReport } from "../src/core/parity.mjs";
+import { encodePng } from "../dist/core/png.js";
+import { resolveWorkspace } from "../dist/core/store.js";
+import { scoreReport } from "../dist/core/parity.js";
 import {
   ingest as ingestVideo,
   parseCues,
   parseSceneTimestamps,
   parseFfprobeDurationMs
-} from "../src/ingestors/video.mjs";
-import { verifyInvariant as verifyVideoInvariant, alignMonotone } from "../src/oracles/video.mjs";
-import { verifyContract } from "../src/oracles/index.mjs";
-import { detectDomain } from "../src/ingestors/index.mjs";
+} from "../dist/ingestors/video.js";
+import { verifyInvariant as verifyVideoInvariant, alignMonotone } from "../dist/oracles/video.js";
+import { verifyContract } from "../dist/oracles/index.js";
+import { detectDomain } from "../dist/ingestors/index.js";
 
 /* ---------------------------------------------------------------- *
  * Synthetic frame fixtures (no external binaries, no images on disk)

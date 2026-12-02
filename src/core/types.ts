@@ -1,0 +1,814 @@
+/**
+ * Shared TypeScript types and interfaces for vibecode-anything v0.2.0.
+ */
+
+export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
+
+export type IngestDomain = Domain | "script" | "url" | "rea" | "cli-anything";
+
+export type InvariantSeverity = "hard" | "soft";
+
+export type InvariantType =
+  | "command"
+  | "web_route"
+  | "web_flow"
+  | "web_network"
+  | "image_layout"
+  | "image_perceptual"
+  | "video_timeline"
+  | "http"
+  | "repo_exports";
+
+export type SoftGateMode = "warn" | "fail";
+
+export type NormalizeMode = "crlf" | "ansi" | "timestamps" | "paths" | "trim";
+
+export type InvariantStatus = "pass" | "fail" | "skipped" | "warn" | "error";
+
+export type GateStatus = "pass" | "pass_with_warnings" | "fail" | "incomplete";
+
+export type NextAction =
+  | "none"
+  | "fix_hard_invariants_first"
+  | "add_or_enable_invariants_or_adapters"
+  | "review_soft_warnings";
+
+export type ErrorCode =
+  | "CONTRACT_INVALID"
+  | "CONTRACT_NOT_FOUND"
+  | "ADAPTER_MISSING"
+  | "ADAPTER_DEGRADED"
+  | "TARGET_MISSING"
+  | "EXEC_TIMEOUT"
+  | "UNSUPPORTED_FORMAT"
+  | "BRIDGE_FORMAT_ERROR"
+  | "CONFIG_INVALID"
+  | "NOT_FOUND"
+  | "EXEC_ERROR"
+  | "INTERNAL_ERROR"
+  | "PARSE_WARNING"
+  | "READ_WARNING"
+  | "BRIDGE_FORMAT_WARNING"
+  | "UNKNOWN_CLIENT";
+
+export interface VibecodeErrorOptions {
+  adapter?: string;
+  installHint?: string;
+  fallbackHint?: string;
+  details?: unknown;
+}
+
+/** Structured diagnostic envelope shared across modules, CLI, and MCP. */
+export interface Diagnostic {
+  code: string;
+  message: string;
+  adapter?: string;
+  installHint?: string;
+  fallbackHint?: string;
+  details?: unknown;
+}
+
+export interface ValidationError {
+  path: string;
+  message: string;
+}
+
+export interface ValidationResult {
+  ok: boolean;
+  errors: ValidationError[];
+}
+
+export interface JsonSchema {
+  type?: string | string[];
+  const?: unknown;
+  enum?: unknown[];
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  minItems?: number;
+  items?: JsonSchema | JsonSchema[];
+  required?: string[];
+  properties?: Record<string, JsonSchema>;
+  additionalProperties?: boolean | JsonSchema;
+  allOf?: JsonSchema[];
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+  $ref?: string;
+  example?: unknown;
+  default?: unknown;
+  [key: string]: unknown;
+}
+
+export interface JsonPathAssertion {
+  path: string;
+  equals?: unknown;
+  matches?: string;
+}
+
+export interface JsonPathQueryResult {
+  found: boolean;
+  value: unknown;
+}
+
+export interface RgbaImage {
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+export interface DecodedImage extends RgbaImage {
+  format: string;
+  backend: "png-native" | "sharp";
+}
+
+export interface ImageDimensions {
+  format: "png" | "jpeg" | "webp";
+  width: number;
+  height: number;
+}
+
+export interface PaletteEntry {
+  hex: string;
+  weight: number;
+}
+
+export interface BBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LayoutRegion {
+  id: string;
+  bbox: BBox;
+}
+
+export interface MatchedRegion {
+  refId: string;
+  candId: string;
+  iou: number;
+}
+
+export interface TypographyBand {
+  level: "display" | "heading" | "body" | "caption";
+  estimatedHeightPx: number;
+  bandCount: number;
+}
+
+export interface Viewport {
+  width: number;
+  height: number;
+}
+
+export interface DiffLinesOptions {
+  context?: number;
+  maxLines?: number;
+}
+
+export interface DiffLinesResult {
+  identical: boolean;
+  added: number;
+  removed: number;
+  truncated: boolean;
+  unified: string;
+}
+
+export interface JsonSubsetDiff {
+  path: string;
+  expected: unknown;
+  actual: unknown;
+}
+
+export interface CommandExecOptions {
+  stdin?: string | null;
+  env?: Record<string, string | undefined>;
+  cwd?: string;
+  timeoutMs?: number;
+  shell?: boolean;
+}
+
+export interface CommandExecResult {
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  durationMs: number;
+  error: Error | null;
+}
+
+export interface WorkspacePaths {
+  rootDir: string;
+  contractPath: string;
+  reportPath: string;
+  artifactsDir: string;
+  cacheDir: string;
+}
+
+export interface AdapterProbeEntry {
+  available: boolean;
+  installHint: string;
+  version?: string;
+  path?: string;
+}
+
+export interface AdapterProbeResults {
+  playwright: AdapterProbeEntry;
+  ffmpeg: AdapterProbeEntry;
+  ffprobe: AdapterProbeEntry;
+  sharp: AdapterProbeEntry;
+}
+
+export interface SubtitleCue {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface FfmpegFrame {
+  path: string;
+  timestampMs: number;
+}
+
+export interface FfmpegAdapter {
+  ffmpeg?: string;
+  ffprobe?: string;
+  probeDuration(src: string): number | null;
+  probeScenes(src: string, sceneThreshold: number, maxFrames: number): number[] | null;
+  extractFrames(src: string, timestampsMs: number[], outDir: string): FfmpegFrame[];
+}
+
+export interface ExtractedVideoState {
+  id: string;
+  timestampMs: number;
+  path: string;
+  img: DecodedImage;
+  dHash: string;
+  palette: PaletteEntry[];
+  regions: LayoutRegion[];
+  subtitleCue: string | null;
+}
+
+export interface VideoTransition {
+  from: string;
+  to: string;
+  changedRegion: BBox;
+  minDeltaSSIM: number;
+  eventHint: string;
+  audioCue: string | null;
+  subtitleCue: string | null;
+}
+
+export interface ContractGenerator {
+  name: string;
+  version: string;
+  adapter: string;
+}
+
+export interface ContractSource {
+  id: string;
+  kind: string;
+  ref: string;
+  meta: Record<string, unknown>;
+}
+
+export interface ContractTarget {
+  name: string;
+  domains: Domain[];
+  sources: ContractSource[];
+}
+
+export interface ContractArtifacts {
+  root: string;
+  files: Record<string, string>;
+}
+
+export interface ParityThresholdDefaults {
+  minSSIM: number;
+  maxPixelDiffRatio: number;
+  colorDelta: number;
+  minLayoutIoU: number;
+  minPaletteSimilarity: number;
+  stateMatchFloor: number;
+  minMotionRegionIoU: number;
+}
+
+export interface ParityThresholds {
+  hardBehavioralParity: number;
+  softPerceptualParity: number;
+  softGateMode: SoftGateMode;
+  defaults: ParityThresholdDefaults;
+}
+
+export interface WebLandmark {
+  tag: string;
+  required?: boolean;
+  textContains?: string;
+}
+
+export interface WebBoundingBox {
+  selector?: string;
+  id?: string;
+  bbox: BBox;
+}
+
+export interface WebFlowStep {
+  action: string;
+  selector?: string;
+  value?: unknown;
+  key?: string;
+  url?: string;
+  path?: string;
+  waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit";
+  timeoutMs?: number;
+  text?: string;
+  [key: string]: unknown;
+}
+
+export interface WebDomAssertion {
+  selector: string;
+  count?: number;
+  minCount?: number;
+}
+
+export interface WebNetworkExpectation {
+  method?: string;
+  pathPattern?: string;
+  path?: string;
+  status?: number;
+  contentType?: string;
+  jsonSchema?: JsonSchema;
+}
+
+export interface RepoExportEntry {
+  name: string;
+  kind: string;
+}
+
+export interface VideoStateExpected {
+  id: string;
+  timestampMs?: number;
+  keyframeArtifact: string;
+  dHash?: string;
+  palette?: PaletteEntry[];
+  regions?: LayoutRegion[];
+  subtitleCue?: string | null;
+  required?: boolean;
+}
+
+export interface VideoTransitionExpected {
+  from: string;
+  to: string;
+  changedRegion?: BBox;
+  minDeltaSSIM?: number;
+  eventHint?: string;
+  audioCue?: string | null;
+  subtitleCue?: string | null;
+}
+
+export interface ImageDimensionsExpected {
+  width?: number;
+  height?: number;
+  aspectRatio?: number;
+  aspectRatioTolerance?: number;
+}
+
+export interface InvariantInput {
+  args?: string[];
+  stdin?: string | null;
+  env?: Record<string, string | undefined>;
+  cwd?: string;
+  timeoutMs?: number;
+  shell?: boolean;
+  path?: string;
+  startPath?: string;
+  triggerPath?: string;
+  viewport?: Viewport;
+  waitUntil?: string;
+  steps?: WebFlowStep[];
+  method?: string;
+  headers?: Record<string, string>;
+  query?: Record<string, string | number | boolean>;
+  body?: unknown;
+  modulePath?: string;
+  language?: string;
+  referenceArtifact?: string;
+  orderMode?: string;
+  perceptualOnly?: boolean;
+  dimensions?: ImageDimensionsExpected;
+  [key: string]: unknown;
+}
+
+export interface InvariantExpected {
+  exitCode?: number | number[];
+  stdoutExact?: string | null;
+  stdoutContains?: string[];
+  stdoutNotContains?: string[];
+  stdoutRegex?: string[];
+  stderrExact?: string | null;
+  stderrContains?: string[];
+  goldenStdout?: string | null;
+  normalize?: NormalizeMode[];
+  jsonSchema?: JsonSchema;
+  jsonSubset?: unknown;
+  jsonPaths?: JsonPathAssertion[];
+  status?: number | number[];
+  maxLatencyMs?: number;
+  bodyExact?: string;
+  bodyContains?: string | string[];
+  headers?: Record<string, string>;
+  titleContains?: string;
+  landmarks?: WebLandmark[];
+  boundingBoxes?: WebBoundingBox[];
+  finalUrlIncludes?: string;
+  visibleText?: string[];
+  hiddenText?: string[];
+  domAssertions?: WebDomAssertion[];
+  networkCalls?: WebNetworkExpectation[];
+  noConsoleErrors?: boolean;
+  noUncaughtExceptions?: boolean;
+  dimensions?: ImageDimensionsExpected;
+  nonBlank?: boolean;
+  palette?: PaletteEntry[];
+  regions?: LayoutRegion[];
+  typographyHierarchy?: TypographyBand[];
+  referenceHash?: string | null;
+  durationMs?: number;
+  states?: VideoStateExpected[];
+  transitions?: VideoTransitionExpected[];
+  filesPresent?: string[];
+  exports?: RepoExportEntry[];
+  assertions?: unknown[];
+  [key: string]: unknown;
+}
+
+export interface InvariantTolerance {
+  minSSIM?: number;
+  maxPixelDiffRatio?: number;
+  colorDelta?: number;
+  minLayoutIoU?: number;
+  minPaletteSimilarity?: number;
+  stateMatchFloor?: number;
+  minKeyframeSSIM?: number;
+  maxHammingDistance?: number;
+  minMotionRegionIoU?: number;
+  [key: string]: unknown;
+}
+
+export interface Invariant {
+  id: string;
+  domain: Domain;
+  type: InvariantType;
+  severity: InvariantSeverity;
+  description: string;
+  tags: string[];
+  sourceId?: string;
+  input: InvariantInput;
+  expected: InvariantExpected;
+  tolerance: InvariantTolerance;
+}
+
+export interface ContractV02 {
+  schemaVersion: string;
+  createdAt: string;
+  generator: ContractGenerator;
+  target: ContractTarget;
+  artifacts: ContractArtifacts;
+  thresholds: ParityThresholds;
+  invariants: Invariant[];
+}
+
+export interface InvariantResult {
+  id: string;
+  type: InvariantType | string;
+  severity: InvariantSeverity;
+  status: InvariantStatus;
+  score: number;
+  failures?: string[];
+  reason?: string;
+  diff?: Record<string, unknown>;
+  metrics?: Record<string, unknown>;
+  diagnostic?: Diagnostic;
+  durationMs?: number;
+}
+
+export interface OracleInvariantOutcome {
+  status: InvariantStatus;
+  score: number;
+  failures?: string[];
+  reason?: string;
+  diff?: Record<string, unknown>;
+  metrics?: Record<string, unknown>;
+  diagnostic?: Diagnostic;
+}
+
+export interface ParityReport {
+  schemaVersion: string;
+  timestamp: string;
+  passed: number;
+  total: number;
+  parity: number;
+  compositeScore: number;
+  hard: {
+    passed: number;
+    failed: number;
+    skipped: number;
+    evaluated: number;
+    total: number;
+    parity: number;
+  };
+  soft: {
+    passed: number;
+    warned: number;
+    failed: number;
+    skipped: number;
+    evaluated: number;
+    total: number;
+    meanScore: number;
+    parity: number;
+  };
+  gate: {
+    passed: boolean;
+    status: GateStatus;
+    exitCode: number;
+    reasons: string[];
+  };
+  nextAction: NextAction;
+  results: InvariantResult[];
+}
+
+export interface CliProbeSpec {
+  name?: string;
+  args: string[];
+  stdin?: string;
+  env?: Record<string, string | undefined>;
+  expected?: InvariantExpected;
+}
+
+export interface WebRouteOption {
+  path?: string;
+  viewport?: Viewport;
+  waitUntil?: string;
+  id?: string;
+  titleContains?: string;
+}
+
+export interface WebFlowOption {
+  id?: string;
+  description?: string;
+  startPath?: string;
+  viewport?: Viewport;
+  steps?: WebFlowStep[];
+  expected?: InvariantExpected;
+}
+
+export interface ApiEndpointOption {
+  id?: string;
+  method?: string;
+  path?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  query?: Record<string, string | number | boolean>;
+  body?: unknown;
+  expectedStatus?: number | number[];
+  jsonSchema?: JsonSchema;
+  jsonPaths?: JsonPathAssertion[];
+  timeoutMs?: number;
+}
+
+export interface IngestOptions {
+  domain?: IngestDomain | string;
+  source?: string;
+  name?: string;
+  cwd?: string;
+  probes?: Array<string | CliProbeSpec> | string | CliProbeSpec;
+  routes?: Array<string | WebRouteOption>;
+  flow?: WebFlowOption | null;
+  endpoints?: Array<string | ApiEndpointOption> | null;
+  endpointsFile?: string;
+  baseUrl?: string;
+  includeMutating?: boolean;
+  offline?: boolean;
+  sceneThreshold?: number;
+  maxFrames?: number;
+  defaults?: Record<string, unknown>;
+  forceManifest?: boolean;
+}
+
+export interface IngestResult {
+  domain: Domain;
+  sources: ContractSource[];
+  artifacts: ContractArtifacts;
+  invariants: Invariant[];
+  warnings: Diagnostic[];
+}
+
+export interface HttpResponseObservation {
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+  json: unknown;
+}
+
+export interface FetchRouteObservation {
+  status: number;
+  title: string;
+  landmarks: WebLandmark[];
+  html: string;
+  headers?: Record<string, string>;
+}
+
+export interface PlaywrightResponseLike {
+  url(): string;
+  status(): number;
+  request(): { method(): string };
+  headers(): Record<string, string>;
+}
+
+export interface PlaywrightConsoleMessageLike {
+  type(): string;
+  text(): string;
+}
+
+export interface PlaywrightPageLike {
+  goto(url: string, options?: { waitUntil?: string; timeout?: number }): Promise<PlaywrightResponseLike | null>;
+  title(): Promise<string>;
+  $$eval<R>(selector: string, pageFunction: (elements: Element[]) => R): Promise<R>;
+  $eval<R>(selector: string, pageFunction: (element: Element) => R): Promise<R>;
+  screenshot(options?: { path?: string; fullPage?: boolean }): Promise<Buffer>;
+  close?(): Promise<void>;
+  fill(selector: string, value: string): Promise<void>;
+  click(selector: string): Promise<void>;
+  press(selector: string, key: string): Promise<void>;
+  selectOption(selector: string, value: unknown): Promise<unknown>;
+  waitForFunction?<Arg>(
+    pageFunction: (arg: Arg) => unknown,
+    arg: Arg,
+    options?: { timeout?: number }
+  ): Promise<unknown>;
+  waitForTimeout?(timeout: number): Promise<void>;
+  waitForSelector(selector: string, options?: { timeout?: number }): Promise<unknown>;
+  url?(): string;
+  evaluate<R>(pageFunction: () => R): Promise<R>;
+  on?(event: "response", listener: (res: PlaywrightResponseLike) => void): void;
+  on?(event: "console", listener: (msg: PlaywrightConsoleMessageLike) => void): void;
+  on?(event: "pageerror", listener: (err: Error) => void): void;
+  __networkCalls?: Array<{ method: string; pathPattern: string; status: number; contentType?: string }>;
+  __consoleErrors?: string[];
+  __pageErrors?: string[];
+}
+
+export interface PlaywrightBrowserLike {
+  newPage(options?: { viewport?: Viewport }): Promise<PlaywrightPageLike>;
+  close(): Promise<void>;
+}
+
+export interface PlaywrightLike {
+  version?: string;
+  chromium: {
+    launch(options?: { headless?: boolean }): Promise<PlaywrightBrowserLike>;
+  };
+}
+
+export interface SharpPipelineLike {
+  ensureAlpha(): SharpPipelineLike;
+  raw(): SharpPipelineLike;
+  toBuffer(options: { resolveWithObject: true }): Promise<{
+    data: Buffer | Uint8Array;
+    info: { width: number; height: number };
+  }>;
+}
+
+export type SharpLike = (input: Buffer) => SharpPipelineLike;
+
+export interface IngestDeps {
+  tmpDir?: string;
+  timeoutMs?: number;
+  sharp?: SharpLike | null;
+  playwright?: PlaywrightLike | null;
+  ffmpegAdapter?: FfmpegAdapter | null;
+  fetchRoute?: (url: string, viewport?: Viewport, timeoutMs?: number) => Promise<FetchRouteObservation>;
+  fetchJson?: (
+    url: string,
+    options?: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number }
+  ) => Promise<HttpResponseObservation>;
+}
+
+export type IngestorFn = (options?: IngestOptions, deps?: IngestDeps) => Promise<IngestResult>;
+
+export interface VerifyOptions {
+  target: string;
+  strict?: boolean;
+  invariantIds?: string[];
+  cwd?: string;
+}
+
+export interface OracleContext {
+  target: string;
+  cwd?: string;
+  contract?: ContractV02;
+  artifactsDir?: string;
+  cacheDir?: string;
+  strict?: boolean;
+  invariantIds?: string[];
+  viewport?: Viewport;
+  currentInvariantId?: string;
+  runtimeCache?: Record<string, unknown>;
+}
+
+export interface VerifyDeps {
+  sharp?: SharpLike | null;
+  playwright?: PlaywrightLike | null;
+  ffmpegAdapter?: FfmpegAdapter | null;
+  fetchRoute?: (url: string, timeoutMs?: number) => Promise<FetchRouteObservation>;
+  fetchWithTimeout?: (
+    url: string,
+    options?: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number }
+  ) => Promise<HttpResponseObservation>;
+}
+
+export type OracleFn = (
+  invariant: Invariant,
+  ctx: OracleContext,
+  deps?: VerifyDeps
+) => Promise<OracleInvariantOutcome>;
+
+export interface McpTextContent {
+  type: "text";
+  text: string;
+}
+
+export interface McpToolResult<T = unknown> {
+  content: McpTextContent[];
+  structuredContent: T;
+  isError?: boolean;
+}
+
+export interface McpServerDeps {
+  probeAdapters?: () => Promise<AdapterProbeResults>;
+  ingestDeps?: IngestDeps;
+  verifyDeps?: VerifyDeps;
+}
+
+export interface McpServerOptions {
+  cwd?: string;
+  stdin?: NodeJS.ReadableStream;
+  stdout?: NodeJS.WritableStream;
+  stderr?: NodeJS.WritableStream;
+  deps?: McpServerDeps;
+}
+
+export interface McpServerInstance {
+  start(): void;
+  handleMessage(msg: unknown): Promise<unknown>;
+  rootDir: string;
+}
+
+export type SetupScope = "project" | "global";
+
+export interface SetupOptions {
+  clients?: string | string[];
+  scope?: SetupScope | string;
+  local?: boolean;
+  dryRun?: boolean;
+  cwd?: string;
+  homeDir?: string;
+  antigravityDir?: string;
+}
+
+export interface SetupChange {
+  client: string;
+  kind: "mcp" | "skill";
+  path: string;
+  action: "create" | "update" | "unchanged";
+}
+
+export interface SetupWarning {
+  code: string;
+  message: string;
+  client: string;
+  supported: string[];
+}
+
+export interface SetupReport {
+  ok: boolean;
+  dryRun: boolean;
+  scope: SetupScope;
+  local: boolean;
+  clients: string[];
+  server: { command: string; args: string[] };
+  skillSource: string;
+  summary: {
+    created: number;
+    updated: number;
+    unchanged: number;
+    written: number;
+    warnings: number;
+  };
+  changes: SetupChange[];
+  written: string[];
+  warnings: SetupWarning[];
+}

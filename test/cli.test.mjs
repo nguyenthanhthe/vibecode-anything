@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-const CLI = path.resolve("src/cli.mjs");
+const CLI = path.resolve("dist/cli.js");
 
 test("init creates .vibecode/contract.json and verify passes against self", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-test-"));

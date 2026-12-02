@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError, toDiagnostic } from "../core/errors.mjs";
-import { artifactPath, ensureDir } from "../core/store.mjs";
-import { readImageDimensions } from "../core/png.mjs";
+import { VibecodeError } from "../core/errors.js";
+import { artifactPath, ensureDir } from "../core/store.js";
+import { readImageDimensions } from "../core/png.js";
 import {
   decodeImage,
   computeSSIM,
@@ -14,10 +14,19 @@ import {
   extractLayoutRegions,
   compareRegionsIoU,
   writeDiffPng
-} from "../core/visual.mjs";
-import { loadPlaywright } from "../core/adapters.mjs";
+} from "../core/visual.js";
+import { loadPlaywright } from "../core/adapters.js";
+import type {
+  DecodedImage,
+  ImageDimensionsExpected,
+  Invariant,
+  OracleContext,
+  OracleInvariantOutcome,
+  RgbaImage,
+  VerifyDeps
+} from "../core/types.js";
 
-function assertValidPngHeaderIfPng(filePath) {
+function assertValidPngHeaderIfPng(filePath: string): void {
   if (path.extname(filePath).toLowerCase() !== ".png") return;
   const dims = readImageDimensions(fs.readFileSync(filePath));
   if (!dims || dims.format !== "png" || !(dims.width > 0 && dims.height > 0)) {
@@ -25,7 +34,7 @@ function assertValidPngHeaderIfPng(filePath) {
   }
 }
 
-function resolveReference(invariant, ctx) {
+function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: string; rel: string; abs: string } {
   const refKey = invariant.input?.referenceArtifact;
   if (!refKey) throw new VibecodeError("CONTRACT_INVALID", `Invariant ${invariant.id} missing input.referenceArtifact`);
   const files = ctx.contract?.artifacts?.files || {};
@@ -38,7 +47,7 @@ function resolveReference(invariant, ctx) {
   return { refKey, rel, abs };
 }
 
-async function captureUrlScreenshot(url, ctx, deps) {
+async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: VerifyDeps): Promise<string> {
   const explicitPw = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
   const pw = explicitPw === null ? null : (explicitPw || (await loadPlaywright(deps)));
   if (!pw) {
@@ -67,11 +76,11 @@ async function captureUrlScreenshot(url, ctx, deps) {
   }
 }
 
-function invariantSafeName(id) {
+function invariantSafeName(id: string): string {
   return String(id).replace(/[^A-Za-z0-9_.-]+/g, "-");
 }
 
-async function resolveCandidatePath(invariant, ctx, deps) {
+async function resolveCandidatePath(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<string> {
   const target = ctx.target;
   if (!target) throw new VibecodeError("TARGET_MISSING", "Missing --target <image-path-or-url> for image verification.");
   if (/^https?:\/\//i.test(target)) {
@@ -85,7 +94,7 @@ async function resolveCandidatePath(invariant, ctx, deps) {
   return abs;
 }
 
-function writeDiffArtifact(diffMask, invariant, ctx) {
+function writeDiffArtifact(diffMask: RgbaImage, invariant: Invariant, ctx: OracleContext): string {
   const cacheDir = ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache");
   const diffDir = path.join(cacheDir, "diffs");
   ensureDir(diffDir);
@@ -94,10 +103,13 @@ function writeDiffArtifact(diffMask, invariant, ctx) {
   return path.relative(ctx.cwd || process.cwd(), file).replace(/\\/g, "/");
 }
 
-function checkDimensions(expectedDims, actualDims) {
+function checkDimensions(
+  expectedDims: ImageDimensionsExpected | undefined,
+  actualDims: { width: number; height: number } | null | undefined
+): string[] {
   if (!expectedDims) return [];
-  const failures = [];
-  if (!(actualDims?.width > 0 && actualDims?.height > 0)) {
+  const failures: string[] = [];
+  if (!actualDims || !(actualDims.width > 0 && actualDims.height > 0)) {
     failures.push(`invalid image dimensions ${actualDims?.width}x${actualDims?.height}`);
     return failures;
   }
@@ -111,7 +123,10 @@ function checkDimensions(expectedDims, actualDims) {
     const expectedRatio =
       typeof expectedDims.aspectRatio === "number" && expectedDims.aspectRatio > 0
         ? expectedDims.aspectRatio
-        : expectedDims.width > 0 && expectedDims.height > 0
+        : typeof expectedDims.width === "number" &&
+            expectedDims.width > 0 &&
+            typeof expectedDims.height === "number" &&
+            expectedDims.height > 0
           ? expectedDims.width / expectedDims.height
           : null;
     if (expectedRatio !== null) {
@@ -124,19 +139,22 @@ function checkDimensions(expectedDims, actualDims) {
   return failures;
 }
 
-async function decodeCached(filePath, ctx, deps) {
+async function decodeCached(filePath: string, ctx: OracleContext, deps: VerifyDeps): Promise<DecodedImage> {
   if (!ctx?.runtimeCache || Object.keys(deps || {}).length > 0) {
     return decodeImage(filePath, deps);
   }
   const st = fs.statSync(filePath);
   const key = `img:${filePath}:${st.size}:${st.mtimeMs}`;
-  if (!ctx.runtimeCache[key]) {
-    ctx.runtimeCache[key] = await decodeImage(filePath, deps);
+  const cached = ctx.runtimeCache[key] as DecodedImage | undefined;
+  if (!cached) {
+    const decoded = await decodeImage(filePath, deps);
+    ctx.runtimeCache[key] = decoded;
+    return decoded;
   }
-  return ctx.runtimeCache[key];
+  return cached;
 }
 
-async function verifyLayout(invariant, ctx, deps) {
+async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   const { abs: refPath } = resolveReference(invariant, ctx);
   const candPath = await resolveCandidatePath(invariant, ctx, deps);
   assertValidPngHeaderIfPng(refPath);
@@ -144,8 +162,10 @@ async function verifyLayout(invariant, ctx, deps) {
   const expected = invariant.expected || {};
   const tolerance = invariant.tolerance || {};
 
-  const hasPalette = Array.isArray(expected.palette) && expected.palette.length > 0;
-  const hasRegions = Array.isArray(expected.regions) && expected.regions.length > 0;
+  const expectedPalette = Array.isArray(expected.palette) ? expected.palette : [];
+  const expectedRegions = Array.isArray(expected.regions) ? expected.regions : [];
+  const hasPalette = expectedPalette.length > 0;
+  const hasRegions = expectedRegions.length > 0;
   const needsPixels = Boolean(expected.nonBlank) || hasPalette || hasRegions;
 
   if (!needsPixels) {
@@ -153,7 +173,7 @@ async function verifyLayout(invariant, ctx, deps) {
     const candDims = readImageDimensions(fs.readFileSync(candPath));
     if (refDims && candDims && candDims.width > 0 && candDims.height > 0) {
       const failures = checkDimensions(expected.dimensions, { width: candDims.width, height: candDims.height });
-      const metrics = {
+      const metrics: Record<string, unknown> = {
         reference: { width: refDims.width, height: refDims.height },
         candidate: { width: candDims.width, height: candDims.height },
         ...(failures.length ? { dimensionMismatch: true } : {})
@@ -166,8 +186,8 @@ async function verifyLayout(invariant, ctx, deps) {
   const refImg = await decodeCached(refPath, ctx, deps);
   const candImg = await decodeCached(candPath, ctx, deps);
 
-  const failures = [];
-  const metrics = {
+  const failures: string[] = [];
+  const metrics: Record<string, unknown> = {
     reference: { width: refImg.width, height: refImg.height },
     candidate: { width: candImg.width, height: candImg.height }
   };
@@ -204,15 +224,15 @@ async function verifyLayout(invariant, ctx, deps) {
   let regionIoU = 1;
 
   if (hasPalette) {
-    const candPalette = extractPalette(candImg, expected.palette.length);
-    paletteSimilarity = comparePalettes(expected.palette, candPalette);
+    const candPalette = extractPalette(candImg, expectedPalette.length);
+    paletteSimilarity = comparePalettes(expectedPalette, candPalette);
     metrics.paletteSimilarity = paletteSimilarity;
     const minPalette = typeof tolerance.minPaletteSimilarity === "number" ? tolerance.minPaletteSimilarity : 0.8;
     if (paletteSimilarity < minPalette) failures.push(`paletteSimilarity ${paletteSimilarity.toFixed(3)} < ${minPalette}`);
   }
   if (hasRegions) {
     const candRegions = extractLayoutRegions(candImg, { maxDepth: 3 });
-    const cmp = compareRegionsIoU(expected.regions, candRegions);
+    const cmp = compareRegionsIoU(expectedRegions, candRegions);
     regionIoU = cmp.meanIoU;
     metrics.regionIoU = regionIoU;
     metrics.matchedRegions = cmp.matched;
@@ -230,13 +250,12 @@ async function verifyLayout(invariant, ctx, deps) {
   return { status: "pass", score, failures: [], metrics };
 }
 
-async function verifyPerceptual(invariant, ctx, deps) {
+async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   const { abs: refPath } = resolveReference(invariant, ctx);
   const candPath = await resolveCandidatePath(invariant, ctx, deps);
   assertValidPngHeaderIfPng(refPath);
   assertValidPngHeaderIfPng(candPath);
   const tolerance = invariant.tolerance || {};
-  const expected = invariant.expected || {};
 
   const refImg = await decodeCached(refPath, ctx, deps);
   const candImg = await decodeCached(candPath, ctx, deps);
@@ -251,11 +270,11 @@ async function verifyPerceptual(invariant, ctx, deps) {
   const candHash = computeDHash(candImg);
   const hamming = hammingDistanceHex(refHash, candHash);
 
-  const failures = [];
+  const failures: string[] = [];
   if (ssimRes.ssim < minSSIM) failures.push(`ssim ${ssimRes.ssim.toFixed(4)} < ${minSSIM}`);
   if (diffRes.diffRatio > maxPixelDiffRatio) failures.push(`diffRatio ${diffRes.diffRatio.toFixed(4)} > ${maxPixelDiffRatio}`);
 
-  const metrics = {
+  const metrics: Record<string, unknown> = {
     ssim: ssimRes.ssim,
     diffRatio: diffRes.diffRatio,
     diffPixels: diffRes.diffPixels,
@@ -266,7 +285,7 @@ async function verifyPerceptual(invariant, ctx, deps) {
     dimensionMismatch: ssimRes.dimensionMismatch || diffRes.dimensionMismatch
   };
 
-  let diffArtifact = null;
+  let diffArtifact: string | null = null;
   if (failures.length > 0) {
     try {
       diffArtifact = writeDiffArtifact(diffRes.diffMask, invariant, ctx);
@@ -287,7 +306,11 @@ async function verifyPerceptual(invariant, ctx, deps) {
   };
 }
 
-export async function verifyInvariant(invariant, ctx, deps = {}) {
+export async function verifyInvariant(
+  invariant: Invariant,
+  ctx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<OracleInvariantOutcome> {
   if (invariant.type === "image_layout") return verifyLayout(invariant, ctx, deps);
   if (invariant.type === "image_perceptual") return verifyPerceptual(invariant, ctx, deps);
   throw new VibecodeError("UNSUPPORTED_FORMAT", `Unsupported image invariant type: ${invariant.type}`);

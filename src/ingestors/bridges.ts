@@ -1,27 +1,48 @@
-﻿import fs from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError } from "../core/errors.mjs";
-import { validateContract } from "../core/schema.mjs";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import { validateContract } from "../core/schema.js";
+import type {
+  Diagnostic,
+  Domain,
+  IngestOptions,
+  IngestResult,
+  Invariant,
+  InvariantExpected,
+  InvariantInput,
+  InvariantSeverity,
+  InvariantTolerance,
+  InvariantType,
+  WebFlowStep
+} from "../core/types.js";
 
-function isObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
-function asArray(v) { return Array.isArray(v) ? v : []; }
-function str(v, fallback = "") { return typeof v === "string" && v.trim() ? v : fallback; }
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
 
-function loadJson(filePath) {
-  let raw;
+function asArray(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function str(v: unknown, fallback = ""): string {
+  return typeof v === "string" && v.trim() ? v : fallback;
+}
+
+function loadJson(filePath: string): unknown {
+  let raw: string;
   try {
     raw = fs.readFileSync(filePath, "utf8");
-  } catch (err) {
-    throw new VibecodeError("TARGET_MISSING", `Bridge file not found: ${filePath}`, { details: err.message });
+  } catch (err: unknown) {
+    throw new VibecodeError("TARGET_MISSING", `Bridge file not found: ${filePath}`, { details: errorMessage(err) });
   }
   try {
     return JSON.parse(raw);
-  } catch (err) {
-    throw new VibecodeError("BRIDGE_FORMAT_ERROR", `Invalid JSON in bridge file: ${err.message}`);
+  } catch (err: unknown) {
+    throw new VibecodeError("BRIDGE_FORMAT_ERROR", `Invalid JSON in bridge file: ${errorMessage(err)}`);
   }
 }
 
-function slugify(text, fallback = "item") {
+function slugify(text: unknown, fallback = "item"): string {
   const s = String(text || "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -30,7 +51,7 @@ function slugify(text, fallback = "item") {
   return s || fallback;
 }
 
-function uniqueId(base, used) {
+function uniqueId(base: unknown, used: Set<string>): string {
   let id = slugify(base, "inv");
   if (!id.startsWith("inv-")) id = `inv-${id}`;
   if (!used.has(id)) { used.add(id); return id; }
@@ -41,49 +62,48 @@ function uniqueId(base, used) {
   return out;
 }
 
-function normalizeSeverity(v) { return v === "soft" ? "soft" : "hard"; }
-function normalizeTags(tags, extra = []) {
-  const out = [];
+function normalizeSeverity(v: unknown): InvariantSeverity {
+  return v === "soft" ? "soft" : "hard";
+}
+
+function normalizeTags(tags: unknown, extra: string[] = []): string[] {
+  const out: string[] = [];
   for (const t of [...extra, ...(Array.isArray(tags) ? tags : [])]) {
     if (typeof t === "string" && t.trim() && !out.includes(t)) out.push(t.trim());
   }
   return out.length ? out : extra.length ? extra : ["bridge"];
 }
 
-function pushWarning(warnings, code, message, details) {
+function pushWarning(warnings: Diagnostic[], code: string, message: string, details?: unknown): void {
   warnings.push({ code, message, ...(details !== undefined ? { details } : {}) });
 }
 
-function ensureObject(name, v, warnings, context) {
-  if (v === undefined) return {};
-  if (isObject(v)) return v;
-  pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `${context}: ${name} must be an object; ignored`);
-  return {};
-}
-
-function finalizeInvariant(raw, { kind, fallbackDomain, index, usedIds, warnings }) {
+function finalizeInvariant(
+  raw: unknown,
+  { kind, fallbackDomain, index, usedIds }: { kind: string; fallbackDomain: string; index: number; usedIds: Set<string>; warnings: Diagnostic[] }
+): Invariant {
   if (!isObject(raw)) {
     throw new VibecodeError("BRIDGE_FORMAT_ERROR", `${kind} bridge invariant at index ${index} must be an object`);
   }
   const domain = str(raw.domain, fallbackDomain || "cli");
   const type = str(raw.type, domain === "cli" ? "command" : domain === "api" ? "http" : domain === "web" ? "web_route" : "command");
   const idBase = str(raw.id) || `inv-${kind}-${type}-${index + 1}`;
-  const inv = {
+  const inv: Invariant = {
     id: uniqueId(idBase, usedIds),
-    domain,
-    type,
+    domain: domain as Domain,
+    type: type as InvariantType,
     severity: normalizeSeverity(raw.severity),
     description: str(raw.description, `Imported ${kind} ${type} invariant ${index + 1}`),
     tags: normalizeTags(raw.tags, ["bridge", kind]),
     sourceId: str(raw.sourceId, "src-1"),
-    input: isObject(raw.input) ? raw.input : {},
-    expected: isObject(raw.expected) ? raw.expected : {},
-    tolerance: isObject(raw.tolerance) ? raw.tolerance : {}
+    input: isObject(raw.input) ? (raw.input as InvariantInput) : {},
+    expected: isObject(raw.expected) ? (raw.expected as InvariantExpected) : {},
+    tolerance: isObject(raw.tolerance) ? (raw.tolerance as InvariantTolerance) : {}
   };
   return inv;
 }
 
-function validateInvariantsOrThrow(invariants, kind) {
+function validateInvariantsOrThrow(invariants: Invariant[], kind: string): void {
   const contract = {
     schemaVersion: "0.2.0",
     target: { name: kind, domains: ["cli"], sources: [{ id: "src-1", kind, ref: kind }] },
@@ -98,29 +118,47 @@ function validateInvariantsOrThrow(invariants, kind) {
   }
 }
 
-function normalizePassThroughContract(doc, kind, warnings) {
+function extractArtifactFiles(doc: Record<string, unknown>): Record<string, string> {
+  const files: Record<string, string> = {};
+  if (isObject(doc.artifacts) && isObject(doc.artifacts.files)) {
+    for (const [k, v] of Object.entries(doc.artifacts.files)) {
+      if (typeof v === "string") files[k] = v;
+    }
+  }
+  return files;
+}
+
+function normalizePassThroughContract(doc: Record<string, unknown>, kind: string, warnings: Diagnostic[]): IngestResult {
   const contractDoc = isObject(doc.contract) ? doc.contract : doc;
   const rawInvs = asArray(contractDoc.invariants);
   if (rawInvs.length === 0) {
     throw new VibecodeError("BRIDGE_FORMAT_ERROR", `${kind} bridge file contains no invariants`);
   }
-  const usedIds = new Set();
-  const invariants = rawInvs.map((inv, i) => finalizeInvariant(inv, { kind, fallbackDomain: inv?.domain || "cli", index: i, usedIds, warnings }));
+  const usedIds = new Set<string>();
+  const invariants = rawInvs.map((inv, i) =>
+    finalizeInvariant(inv, {
+      kind,
+      fallbackDomain: (isObject(inv) && typeof inv.domain === "string" ? inv.domain : "") || "cli",
+      index: i,
+      usedIds,
+      warnings
+    })
+  );
   validateInvariantsOrThrow(invariants, kind);
   return {
     domain: invariants[0]?.domain || "cli",
     sources: [{ id: "src-1", kind, ref: "inline", meta: { bridge: kind } }],
-    artifacts: { root: ".vibecode/artifacts", files: isObject(contractDoc?.artifacts?.files) ? contractDoc.artifacts.files : {} },
+    artifacts: { root: ".vibecode/artifacts", files: extractArtifactFiles(contractDoc) },
     invariants,
     warnings
   };
 }
 
-function looksLikeContractDoc(doc) {
+function looksLikeContractDoc(doc: unknown): boolean {
   return isObject(doc) && (Array.isArray(doc.invariants) || isObject(doc.contract));
 }
 
-function firstObject(doc, keys) {
+function firstObject(doc: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> | null {
   for (const k of keys) {
     if (isObject(doc[k])) return doc[k];
     if (Array.isArray(doc[k])) return { [k]: doc[k] };
@@ -128,41 +166,41 @@ function firstObject(doc, keys) {
   return null;
 }
 
-function getReaPayload(doc) {
+function getReaPayload(doc: Record<string, unknown>): Record<string, unknown> | null {
   if (!isObject(doc)) return null;
   const nested = firstObject(doc, ["analysis", "spec", "manifest", "report", "rea", "output"]);
   const base = nested ? { ...nested, ...doc, ...nested } : doc;
   return base;
 }
 
-function getCliAnythingPayload(doc) {
+function getCliAnythingPayload(doc: Record<string, unknown>): Record<string, unknown> | null {
   if (!isObject(doc)) return null;
   const nested = firstObject(doc, ["cli_anything", "cliAnything", "harness", "spec", "manifest", "report", "analysis"]);
   const base = nested ? { ...nested, ...doc, ...nested } : doc;
   return base;
 }
 
-function coerceStringArray(v) {
+function coerceStringArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.map((x) => String(x));
   if (typeof v === "string" && v.trim()) return [v];
   return [];
 }
 
-function convertReaRoutes(items, usedIds, warnings) {
-  const out = [];
+function convertReaRoutes(items: unknown[], usedIds: Set<string>, warnings: Diagnostic[]): Invariant[] {
+  const out: Invariant[] = [];
   items.forEach((item, i) => {
     if (!isObject(item)) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.routes[${i}] is not an object; skipped`); return; }
     const p = str(item.path, str(item.url, str(item.route, "")));
     if (!p) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.routes[${i}] missing path; skipped`); return; }
     const pathVal = p.startsWith("/") ? p : `/${p}`;
-    const expected = isObject(item.expected) ? { ...item.expected } : {};
-    if (item.status !== undefined && expected.status === undefined) expected.status = item.status;
+    const expected: InvariantExpected = isObject(item.expected) ? { ...(item.expected as InvariantExpected) } : {};
+    if (item.status !== undefined && expected.status === undefined) expected.status = item.status as number | number[];
     if (item.title !== undefined && expected.titleContains === undefined) expected.titleContains = String(item.title);
     if (item.titleContains !== undefined && expected.titleContains === undefined) expected.titleContains = String(item.titleContains);
-    if (Array.isArray(item.landmarks) && expected.landmarks === undefined) expected.landmarks = item.landmarks;
-    if (Array.isArray(item.boundingBoxes) && expected.boundingBoxes === undefined) expected.boundingBoxes = item.boundingBoxes;
+    if (Array.isArray(item.landmarks) && expected.landmarks === undefined) expected.landmarks = item.landmarks as InvariantExpected["landmarks"];
+    if (Array.isArray(item.boundingBoxes) && expected.boundingBoxes === undefined) expected.boundingBoxes = item.boundingBoxes as InvariantExpected["boundingBoxes"];
     if (expected.status === undefined) expected.status = 200;
-    const inv = {
+    const inv: Invariant = {
       id: uniqueId(str(item.id, `inv-rea-route-${slugify(pathVal)}`), usedIds),
       domain: "web",
       type: "web_route",
@@ -170,26 +208,26 @@ function convertReaRoutes(items, usedIds, warnings) {
       description: str(item.description, `REA route ${pathVal}`),
       tags: normalizeTags(item.tags, ["bridge", "rea", "web", "route"]),
       sourceId: str(item.sourceId, "src-1"),
-      input: { path: pathVal, ...(isObject(item.input) ? item.input : {}) },
+      input: { path: pathVal, ...(isObject(item.input) ? (item.input as InvariantInput) : {}) },
       expected,
-      tolerance: isObject(item.tolerance) ? item.tolerance : {}
+      tolerance: isObject(item.tolerance) ? (item.tolerance as InvariantTolerance) : {}
     };
     out.push(inv);
   });
   return out;
 }
 
-function convertReaFlows(items, usedIds, warnings) {
-  const out = [];
+function convertReaFlows(items: unknown[], usedIds: Set<string>, warnings: Diagnostic[]): Invariant[] {
+  const out: Invariant[] = [];
   items.forEach((item, i) => {
     if (!isObject(item)) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.flows[${i}] is not an object; skipped`); return; }
     const startPath = str(item.startPath, str(item.start_path, str(item.path, "/")));
-    const steps = Array.isArray(item.steps) ? item.steps : [];
-    const expected = isObject(item.expected) ? { ...item.expected } : {};
+    const steps = Array.isArray(item.steps) ? (item.steps as WebFlowStep[]) : [];
+    const expected: InvariantExpected = isObject(item.expected) ? { ...(item.expected as InvariantExpected) } : {};
     if (Array.isArray(item.assertions) && expected.assertions === undefined) expected.assertions = item.assertions;
-    if (Array.isArray(item.networkCalls) && expected.networkCalls === undefined) expected.networkCalls = item.networkCalls;
-    if (Array.isArray(item.network_calls) && expected.networkCalls === undefined) expected.networkCalls = item.network_calls;
-    const inv = {
+    if (Array.isArray(item.networkCalls) && expected.networkCalls === undefined) expected.networkCalls = item.networkCalls as InvariantExpected["networkCalls"];
+    if (Array.isArray(item.network_calls) && expected.networkCalls === undefined) expected.networkCalls = item.network_calls as InvariantExpected["networkCalls"];
+    const inv: Invariant = {
       id: uniqueId(str(item.id, `inv-rea-flow-${slugify(item.name || startPath)}`), usedIds),
       domain: "web",
       type: "web_flow",
@@ -200,31 +238,31 @@ function convertReaFlows(items, usedIds, warnings) {
       input: {
         startPath: startPath.startsWith("/") ? startPath : `/${startPath}`,
         steps,
-        ...(isObject(item.input) ? item.input : {})
+        ...(isObject(item.input) ? (item.input as InvariantInput) : {})
       },
       expected,
-      tolerance: isObject(item.tolerance) ? item.tolerance : {}
+      tolerance: isObject(item.tolerance) ? (item.tolerance as InvariantTolerance) : {}
     };
     out.push(inv);
   });
   return out;
 }
 
-function convertReaEndpoints(items, usedIds, warnings) {
-  const out = [];
+function convertReaEndpoints(items: unknown[], usedIds: Set<string>, warnings: Diagnostic[]): Invariant[] {
+  const out: Invariant[] = [];
   items.forEach((item, i) => {
     if (!isObject(item)) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.endpoints[${i}] is not an object; skipped`); return; }
     const method = str(item.method, "GET").toUpperCase();
     const p = str(item.path, str(item.url, ""));
     if (!p) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.endpoints[${i}] missing path; skipped`); return; }
     const pathVal = p.startsWith("/") ? p : `/${p}`;
-    const expected = isObject(item.expected) ? { ...item.expected } : {};
-    if (item.status !== undefined && expected.status === undefined) expected.status = item.status;
-    if (item.jsonSchema !== undefined && expected.jsonSchema === undefined) expected.jsonSchema = item.jsonSchema;
+    const expected: InvariantExpected = isObject(item.expected) ? { ...(item.expected as InvariantExpected) } : {};
+    if (item.status !== undefined && expected.status === undefined) expected.status = item.status as number | number[];
+    if (item.jsonSchema !== undefined && expected.jsonSchema === undefined) expected.jsonSchema = item.jsonSchema as InvariantExpected["jsonSchema"];
     if (item.jsonSubset !== undefined && expected.jsonSubset === undefined) expected.jsonSubset = item.jsonSubset;
-    if (item.jsonPaths !== undefined && expected.jsonPaths === undefined) expected.jsonPaths = item.jsonPaths;
+    if (item.jsonPaths !== undefined && expected.jsonPaths === undefined) expected.jsonPaths = item.jsonPaths as InvariantExpected["jsonPaths"];
     if (expected.status === undefined) expected.status = 200;
-    const inv = {
+    const inv: Invariant = {
       id: uniqueId(str(item.id, `inv-rea-http-${method.toLowerCase()}-${slugify(pathVal)}`), usedIds),
       domain: "api",
       type: "http",
@@ -235,29 +273,47 @@ function convertReaEndpoints(items, usedIds, warnings) {
       input: {
         method,
         path: pathVal,
-        ...(isObject(item.headers) ? { headers: item.headers } : {}),
-        ...(isObject(item.query) ? { query: item.query } : {}),
+        ...(isObject(item.headers) ? { headers: item.headers as Record<string, string> } : {}),
+        ...(isObject(item.query) ? { query: item.query as Record<string, string | number | boolean> } : {}),
         ...(item.body !== undefined ? { body: item.body } : {}),
-        ...(isObject(item.input) ? item.input : {})
+        ...(isObject(item.input) ? (item.input as InvariantInput) : {})
       },
       expected,
-      tolerance: isObject(item.tolerance) ? item.tolerance : {}
+      tolerance: isObject(item.tolerance) ? (item.tolerance as InvariantTolerance) : {}
     };
     out.push(inv);
   });
   return out;
 }
 
-function convertReaCommands(items, usedIds, warnings) {
-  const out = [];
+function copyExpectedAliases(
+  source: Record<string, unknown>,
+  expected: InvariantExpected,
+  mapping: ReadonlyArray<readonly [string, keyof InvariantExpected]>
+): void {
+  const target = expected as Record<string, unknown>;
+  for (const [from, to] of mapping) {
+    if (source[from] !== undefined && target[to] === undefined) {
+      target[to] = source[from];
+    }
+  }
+}
+
+function convertReaCommands(items: unknown[], usedIds: Set<string>, warnings: Diagnostic[]): Invariant[] {
+  const out: Invariant[] = [];
   items.forEach((item, i) => {
     if (!isObject(item)) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.commands[${i}] is not an object; skipped`); return; }
     const args = coerceStringArray(item.args ?? item.argv ?? item.command);
-    const expected = isObject(item.expected) ? { ...item.expected } : {};
-    for (const [kFrom, kTo] of [["exitCode", "exitCode"], ["exit_code", "exitCode"], ["stdoutContains", "stdoutContains"], ["stdout_contains", "stdoutContains"], ["stderrContains", "stderrContains"], ["stderr_contains", "stderrContains"], ["goldenStdout", "goldenStdout"], ["golden_stdout", "goldenStdout"], ["jsonSchema", "jsonSchema"], ["json_schema", "jsonSchema"], ["jsonPaths", "jsonPaths"], ["json_paths", "jsonPaths"]]) {
-      if (item[kFrom] !== undefined && expected[kTo] === undefined) expected[kTo] = item[kFrom];
-    }
-    const inv = {
+    const expected: InvariantExpected = isObject(item.expected) ? { ...(item.expected as InvariantExpected) } : {};
+    copyExpectedAliases(item, expected, [
+      ["exitCode", "exitCode"], ["exit_code", "exitCode"],
+      ["stdoutContains", "stdoutContains"], ["stdout_contains", "stdoutContains"],
+      ["stderrContains", "stderrContains"], ["stderr_contains", "stderrContains"],
+      ["goldenStdout", "goldenStdout"], ["golden_stdout", "goldenStdout"],
+      ["jsonSchema", "jsonSchema"], ["json_schema", "jsonSchema"],
+      ["jsonPaths", "jsonPaths"], ["json_paths", "jsonPaths"]
+    ]);
+    const inv: Invariant = {
       id: uniqueId(str(item.id, `inv-rea-cli-${slugify(args.join("-") || item.name || i + 1)}`), usedIds),
       domain: "cli",
       type: "command",
@@ -267,20 +323,20 @@ function convertReaCommands(items, usedIds, warnings) {
       sourceId: str(item.sourceId, "src-1"),
       input: {
         args,
-        ...(item.stdin !== undefined ? { stdin: item.stdin } : {}),
-        ...(isObject(item.env) ? { env: item.env } : {}),
-        ...(isObject(item.input) ? item.input : {})
+        ...(item.stdin !== undefined ? { stdin: item.stdin as string | null } : {}),
+        ...(isObject(item.env) ? { env: item.env as Record<string, string | undefined> } : {}),
+        ...(isObject(item.input) ? (item.input as InvariantInput) : {})
       },
       expected,
-      tolerance: isObject(item.tolerance) ? item.tolerance : {}
+      tolerance: isObject(item.tolerance) ? (item.tolerance as InvariantTolerance) : {}
     };
     out.push(inv);
   });
   return out;
 }
 
-function convertReaScreens(items, usedIds, warnings) {
-  const out = [];
+function convertReaScreens(items: unknown[], usedIds: Set<string>, warnings: Diagnostic[]): Invariant[] {
+  const out: Invariant[] = [];
   items.forEach((item, i) => {
     if (!isObject(item)) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.screens[${i}] is not an object; skipped`); return; }
     const ref = str(item.referenceArtifact, str(item.reference_artifact, str(item.reference, "")));
@@ -290,36 +346,36 @@ function convertReaScreens(items, usedIds, warnings) {
       pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `rea.screens[${i}] missing referenceArtifact/dimensions; skipped`, { id: item.id, referenceArtifact: ref || null });
       return;
     }
-    const expected = isObject(item.expected) ? { ...item.expected } : {};
-    const inv = {
+    const expected: InvariantExpected = isObject(item.expected) ? { ...(item.expected as InvariantExpected) } : {};
+    const inv: Invariant = {
       id: uniqueId(str(item.id, `inv-rea-screen-${slugify(item.name || i + 1)}`), usedIds),
       domain: "image",
-      type: str(item.type, "image_layout"),
+      type: str(item.type, "image_layout") as InvariantType,
       severity: normalizeSeverity(item.severity),
-      description: str(item.description, `REA screen ${str(item.name, i + 1)}`),
+      description: str(item.description, `REA screen ${str(item.name, String(i + 1))}`),
       tags: normalizeTags(item.tags, ["bridge", "rea", "image"]),
       sourceId: str(item.sourceId, "src-1"),
       input: {
         referenceArtifact: ref,
         dimensions: { width: Number(dims.width), height: Number(dims.height) },
-        ...(isObject(item.input) ? item.input : {})
+        ...(isObject(item.input) ? (item.input as InvariantInput) : {})
       },
       expected,
-      tolerance: isObject(item.tolerance) ? item.tolerance : {}
+      tolerance: isObject(item.tolerance) ? (item.tolerance as InvariantTolerance) : {}
     };
     out.push(inv);
   });
   return out;
 }
 
-function convertReaManifest(doc, kind, warnings) {
+function convertReaManifest(doc: Record<string, unknown>, kind: string, warnings: Diagnostic[]): IngestResult {
   const payload = getReaPayload(doc) || doc;
   const routes = asArray(payload.routes || payload.pages);
   const flows = asArray(payload.flows || payload.interactions);
   const endpoints = asArray(payload.endpoints || payload.api || payload.apis);
   const commands = asArray(payload.commands || payload.cli || payload.cliCommands);
   const screens = asArray(payload.screens || payload.images);
-  const usedIds = new Set();
+  const usedIds = new Set<string>();
   const invariants = [
     ...convertReaRoutes(routes, usedIds, warnings),
     ...convertReaFlows(flows, usedIds, warnings),
@@ -337,29 +393,32 @@ function convertReaManifest(doc, kind, warnings) {
   return {
     domain: invariants[0]?.domain || "cli",
     sources: [{ id: "src-1", kind, ref: "inline", meta: { bridge: kind, format: "rea-manifest" } }],
-    artifacts: { root: ".vibecode/artifacts", files: isObject(payload?.artifacts?.files) ? payload.artifacts.files : {} },
+    artifacts: { root: ".vibecode/artifacts", files: extractArtifactFiles(payload) },
     invariants,
     warnings
   };
 }
 
-function extractCliAnythingCommands(payload) {
+function extractCliAnythingCommands(payload: Record<string, unknown>): unknown[] {
   if (Array.isArray(payload?.commands)) return payload.commands;
   if (Array.isArray(payload?.subcommands)) return payload.subcommands;
-  if (Array.isArray(payload?.cli?.commands)) return payload.cli.commands;
-  if (Array.isArray(payload?.cli?.subcommands)) return payload.cli.subcommands;
+  if (isObject(payload?.cli) && Array.isArray(payload.cli.commands)) return payload.cli.commands;
+  if (isObject(payload?.cli) && Array.isArray(payload.cli.subcommands)) return payload.cli.subcommands;
   if (Array.isArray(payload?.commandTree)) return payload.commandTree;
   return [];
 }
 
-function convertCliAnythingTestCases(testCases, { baseArgs, usedIds, warnings, commandName }) {
-  const out = [];
+function convertCliAnythingTestCases(
+  testCases: unknown[],
+  { baseArgs, usedIds, warnings, commandName }: { baseArgs: string[]; usedIds: Set<string>; warnings: Diagnostic[]; commandName: string }
+): Invariant[] {
+  const out: Invariant[] = [];
   testCases.forEach((tc, i) => {
     if (!isObject(tc)) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `cli-anything test case ${commandName}[${i}] not an object; skipped`); return; }
     const tcArgs = coerceStringArray(tc.args ?? tc.argv ?? tc.command);
     const args = [...baseArgs, ...tcArgs];
-    const expected = isObject(tc.expected) ? { ...tc.expected } : {};
-    const mapping = [
+    const expected: InvariantExpected = isObject(tc.expected) ? { ...(tc.expected as InvariantExpected) } : {};
+    copyExpectedAliases(tc, expected, [
       ["exit_code", "exitCode"], ["exitCode", "exitCode"],
       ["stdout_contains", "stdoutContains"], ["stdoutContains", "stdoutContains"],
       ["stderr_contains", "stderrContains"], ["stderrContains", "stderrContains"],
@@ -367,11 +426,8 @@ function convertCliAnythingTestCases(testCases, { baseArgs, usedIds, warnings, c
       ["json_schema", "jsonSchema"], ["jsonSchema", "jsonSchema"],
       ["json_paths", "jsonPaths"], ["jsonPaths", "jsonPaths"],
       ["stdout_regex", "stdoutRegex"], ["stdoutRegex", "stdoutRegex"]
-    ];
-    for (const [from, to] of mapping) {
-      if (tc[from] !== undefined && expected[to] === undefined) expected[to] = tc[from];
-    }
-    const inv = {
+    ]);
+    const inv: Invariant = {
       id: uniqueId(str(tc.id, `inv-cli-anything-${slugify([...baseArgs, tc.name || i + 1].join("-"))}`), usedIds),
       domain: "cli",
       type: "command",
@@ -381,19 +437,26 @@ function convertCliAnythingTestCases(testCases, { baseArgs, usedIds, warnings, c
       sourceId: str(tc.sourceId, "src-1"),
       input: {
         args,
-        ...(tc.stdin !== undefined ? { stdin: tc.stdin } : {}),
-        ...(isObject(tc.env) ? { env: tc.env } : {}),
+        ...(tc.stdin !== undefined ? { stdin: tc.stdin as string | null } : {}),
+        ...(isObject(tc.env) ? { env: tc.env as Record<string, string | undefined> } : {}),
         ...(isObject(tc.input) ? { input: tc.input } : {})
       },
       expected,
-      tolerance: isObject(tc.tolerance) ? tc.tolerance : {}
+      tolerance: isObject(tc.tolerance) ? (tc.tolerance as InvariantTolerance) : {}
     };
     out.push(inv);
   });
   return out;
 }
 
-function walkCliAnythingCommands(commands, prefixArgs, usedIds, warnings, out, parentName = "root") {
+function walkCliAnythingCommands(
+  commands: unknown[],
+  prefixArgs: string[],
+  usedIds: Set<string>,
+  warnings: Diagnostic[],
+  out: Invariant[],
+  parentName = "root"
+): void {
   commands.forEach((cmd, i) => {
     if (!isObject(cmd)) { pushWarning(warnings, "BRIDGE_FORMAT_WARNING", `cli-anything command ${parentName}[${i}] not an object; skipped`); return; }
     const name = str(cmd.name, str(cmd.command, ""));
@@ -417,16 +480,19 @@ function walkCliAnythingCommands(commands, prefixArgs, usedIds, warnings, out, p
   });
 }
 
-function convertCliAnythingManifest(doc, kind, warnings) {
+function convertCliAnythingManifest(doc: Record<string, unknown>, kind: string, warnings: Diagnostic[]): IngestResult {
   const payload = getCliAnythingPayload(doc) || doc;
   const commands = extractCliAnythingCommands(payload);
   const rootTests = asArray(payload.test_cases || payload.tests || payload.probes || payload.examples);
-  const usedIds = new Set();
-  const invariants = [];
+  const usedIds = new Set<string>();
+  const invariants: Invariant[] = [];
 
   // Root-level tests (apply to base command, no subcommand prefix beyond optional cli entrypoint)
-  const entryArgs = coerceStringArray(payload.entrypoint?.args || payload.cli?.args || payload.binary?.args);
-  const baseName = str(payload.entrypoint?.name, str(payload.cli?.name, str(payload.binary?.name, str(payload.name, ""))));
+  const entryObj = isObject(payload.entrypoint) ? payload.entrypoint : undefined;
+  const cliObj = isObject(payload.cli) ? payload.cli : undefined;
+  const binaryObj = isObject(payload.binary) ? payload.binary : undefined;
+  const entryArgs = coerceStringArray(entryObj?.args || cliObj?.args || binaryObj?.args);
+  const baseName = str(entryObj?.name, str(cliObj?.name, str(binaryObj?.name, str(payload.name, ""))));
   const basePrefix = baseName ? [baseName, ...entryArgs] : [...entryArgs];
   if (rootTests.length > 0) {
     invariants.push(...convertCliAnythingTestCases(rootTests, { baseArgs: basePrefix, usedIds, warnings, commandName: baseName || "root" }));
@@ -450,13 +516,13 @@ function convertCliAnythingManifest(doc, kind, warnings) {
   return {
     domain: "cli",
     sources: [{ id: "src-1", kind, ref: "inline", meta: { bridge: kind, format: "cli-anything-manifest" } }],
-    artifacts: { root: ".vibecode/artifacts", files: isObject(payload?.artifacts?.files) ? payload.artifacts.files : {} },
+    artifacts: { root: ".vibecode/artifacts", files: extractArtifactFiles(payload) },
     invariants,
     warnings
   };
 }
 
-async function importBridge(kind, filePath, options = {}) {
+async function importBridge(kind: string, filePath: string, options: IngestOptions = {}): Promise<IngestResult> {
   if (!filePath || typeof filePath !== "string") {
     throw new VibecodeError("TARGET_MISSING", `${kind} bridge requires --source <file.json>`);
   }
@@ -466,12 +532,12 @@ async function importBridge(kind, filePath, options = {}) {
     throw new VibecodeError("BRIDGE_FORMAT_ERROR", `${kind} bridge file must contain a JSON object`);
   }
 
-  const warnings = [];
-  let result;
+  const warnings: Diagnostic[] = [];
+  let result: IngestResult;
   if (looksLikeContractDoc(doc) && !options.forceManifest) {
     try {
       result = normalizePassThroughContract(doc, kind, warnings);
-    } catch (err) {
+    } catch (err: unknown) {
       // If it's contract-shaped but invalid as pass-through, try manifest conversion for rea/cli-anything
       if (kind === "rea") result = convertReaManifest(doc, kind, warnings);
       else if (kind === "cli-anything") result = convertCliAnythingManifest(doc, kind, warnings);
@@ -490,12 +556,10 @@ async function importBridge(kind, filePath, options = {}) {
   return result;
 }
 
-export async function importRea(filePath, options = {}) {
+export async function importRea(filePath: string, options: IngestOptions = {}): Promise<IngestResult> {
   return importBridge("rea", filePath, options);
 }
 
-export async function importCliAnything(filePath, options = {}) {
+export async function importCliAnything(filePath: string, options: IngestOptions = {}): Promise<IngestResult> {
   return importBridge("cli-anything", filePath, options);
 }
-
-

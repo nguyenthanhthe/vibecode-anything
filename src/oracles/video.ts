@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError } from "../core/errors.mjs";
-import { artifactPath } from "../core/store.mjs";
-import { readImageDimensions } from "../core/png.mjs";
-import { decodeImage, computeSSIM, computeDHash, hammingDistanceHex, comparePalettes, bboxIoU } from "../core/visual.mjs";
+import { VibecodeError } from "../core/errors.js";
+import { artifactPath } from "../core/store.js";
+import { readImageDimensions } from "../core/png.js";
+import { decodeImage, computeSSIM, computeDHash, hammingDistanceHex, comparePalettes, bboxIoU } from "../core/visual.js";
 import {
   VIDEO_EXTS,
   IMAGE_EXTS,
@@ -13,14 +13,39 @@ import {
   ffmpegMissingError,
   extractStates,
   changedRegionBetween
-} from "../ingestors/video.mjs";
+} from "../ingestors/video.js";
+import type {
+  DecodedImage,
+  ExtractedVideoState,
+  FfmpegFrame,
+  Invariant,
+  OracleContext,
+  OracleInvariantOutcome,
+  VerifyDeps,
+  VideoStateExpected
+} from "../core/types.js";
 
-function listCandidateFrames(dir) {
+interface DecodedRefState extends VideoStateExpected {
+  abs: string;
+  img: DecodedImage;
+}
+
+interface AlignmentEntry {
+  stateIndex: number;
+  candidateIndex: number;
+  similarity: number;
+}
+
+function listCandidateFrames(dir: string): FfmpegFrame[] {
   return listFrameFiles(dir).map((p, i) => ({ path: p, timestampMs: i * 1000 }));
 }
 
 /** Load ordered candidate frames from a frame directory or a video file. */
-export async function loadCandidateFrames(target, ctx, deps = {}) {
+export async function loadCandidateFrames(
+  target: string,
+  ctx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<FfmpegFrame[]> {
   if (!target) throw new VibecodeError("TARGET_MISSING", "Missing --target <frames-dir-or-video> for video verification.");
   const abs = path.resolve(ctx.cwd || process.cwd(), target);
   if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target not found: ${target}`);
@@ -48,7 +73,7 @@ export async function loadCandidateFrames(target, ctx, deps = {}) {
   });
 }
 
-function assertValidPngHeaderIfPng(filePath) {
+function assertValidPngHeaderIfPng(filePath: string): void {
   if (path.extname(filePath).toLowerCase() !== ".png") return;
   const dims = readImageDimensions(fs.readFileSync(filePath));
   if (!dims || dims.format !== "png" || !(dims.width > 0 && dims.height > 0)) {
@@ -56,7 +81,7 @@ function assertValidPngHeaderIfPng(filePath) {
   }
 }
 
-function resolveReferenceState(state, ctx) {
+function resolveReferenceState(state: VideoStateExpected, ctx: OracleContext): string {
   if (!state || !state.keyframeArtifact) {
     throw new VibecodeError("CONTRACT_INVALID", "Video state missing keyframeArtifact");
   }
@@ -75,7 +100,7 @@ function resolveReferenceState(state, ctx) {
   return abs;
 }
 
-function dHashSimilarity(a, b) {
+function dHashSimilarity(a: string, b: string): number {
   return Math.max(0, 1 - hammingDistanceHex(a, b) / 64);
 }
 
@@ -85,7 +110,10 @@ function dHashSimilarity(a, b) {
  *
  * @returns {{ score: number, alignment: Array<{ stateIndex: number, candidateIndex: number, similarity: number }>, complete: boolean }}
  */
-export function alignMonotone(similarity, floor = 0.7) {
+export function alignMonotone(
+  similarity: readonly (readonly number[])[],
+  floor = 0.7
+): { score: number; alignment: AlignmentEntry[]; complete: boolean } {
   if (!Array.isArray(similarity) || similarity.length === 0) {
     return { score: 0, alignment: [], complete: true };
   }
@@ -94,12 +122,12 @@ export function alignMonotone(similarity, floor = 0.7) {
   if (M === 0 || K > M) return { score: 0, alignment: [], complete: false };
 
   const NEG = -Infinity;
-  let prev = new Array(M).fill(NEG);
-  const parents = [];
+  let prev = new Array<number>(M).fill(NEG);
+  const parents: number[][] = [];
 
   for (let k = 0; k < K; k++) {
-    const cur = new Array(M).fill(NEG);
-    const parentsK = new Array(M).fill(-1);
+    const cur = new Array<number>(M).fill(NEG);
+    const parentsK = new Array<number>(M).fill(-1);
     let bestPrefix = k === 0 ? 0 : NEG; // score of best alignment ending before j
     let bestPrefixIdx = -1;
     const row = Array.isArray(similarity[k]) ? similarity[k] : [];
@@ -132,7 +160,7 @@ export function alignMonotone(similarity, floor = 0.7) {
     return { score: 0, alignment: [], complete: false };
   }
 
-  const alignment = [];
+  const alignment: AlignmentEntry[] = [];
   let j = endIdx;
   for (let k = K - 1; k >= 0; k--) {
     alignment.push({ stateIndex: k, candidateIndex: j, similarity: similarity[k][j] });
@@ -143,7 +171,12 @@ export function alignMonotone(similarity, floor = 0.7) {
 }
 
 /** First required state that cannot be reached after the greedy prefix (diagnostics only). */
-function describeBlockedState(similarity, floor) {
+function describeBlockedState(similarity: readonly (readonly number[])[], floor: number): {
+  stateIndex: number;
+  bestSimilarity: number;
+  bestCandidateIndex: number;
+  afterCandidateIndex: number;
+} | null {
   const K = Array.isArray(similarity) ? similarity.length : 0;
   const M = K > 0 && Array.isArray(similarity[0]) ? similarity[0].length : 0;
   let last = -1;
@@ -177,20 +210,23 @@ function describeBlockedState(similarity, floor) {
   return null;
 }
 
-async function decodeCached(filePath, ctx, deps) {
+async function decodeCached(filePath: string, ctx: OracleContext, deps: VerifyDeps): Promise<DecodedImage> {
   if (!ctx?.runtimeCache || Object.keys(deps || {}).length > 0) {
     return decodeImage(filePath, deps);
   }
   const st = fs.statSync(filePath);
   const key = `vidimg:${filePath}:${st.size}:${st.mtimeMs}`;
-  if (!ctx.runtimeCache[key]) {
-    ctx.runtimeCache[key] = await decodeImage(filePath, deps);
+  const cached = ctx.runtimeCache[key] as DecodedImage | undefined;
+  if (!cached) {
+    const decoded = await decodeImage(filePath, deps);
+    ctx.runtimeCache[key] = decoded;
+    return decoded;
   }
-  return ctx.runtimeCache[key];
+  return cached;
 }
 
-async function buildReferenceStates(invariant, ctx, deps) {
-  const states = [];
+async function buildReferenceStates(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<DecodedRefState[]> {
+  const states: DecodedRefState[] = [];
   for (const state of invariant.expected?.states || []) {
     const file = resolveReferenceState(state, ctx);
     assertValidPngHeaderIfPng(file);
@@ -199,10 +235,10 @@ async function buildReferenceStates(invariant, ctx, deps) {
   return states;
 }
 
-async function computeSimilarityMatrix(refStates, candStates) {
-  const matrix = [];
+async function computeSimilarityMatrix(refStates: readonly DecodedRefState[], candStates: readonly ExtractedVideoState[]): Promise<number[][]> {
+  const matrix: number[][] = [];
   for (const ref of refStates) {
-    const row = [];
+    const row: number[] = [];
     for (const cand of candStates) {
       const ssim = computeSSIM(ref.img, cand.img).ssim;
       const hashSim = dHashSimilarity(ref.dHash || computeDHash(ref.img), cand.dHash);
@@ -213,7 +249,7 @@ async function computeSimilarityMatrix(refStates, candStates) {
   return matrix;
 }
 
-async function verifyTimeline(invariant, ctx, deps) {
+async function verifyTimeline(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   const tolerance = invariant.tolerance || {};
   const floor = typeof tolerance.stateMatchFloor === "number" ? tolerance.stateMatchFloor : 0.7;
   const expected = invariant.expected || {};
@@ -224,10 +260,10 @@ async function verifyTimeline(invariant, ctx, deps) {
     throw new VibecodeError("CONTRACT_INVALID", `Invariant ${invariant.id} has no expected.states`);
   }
 
-  let candStates;
+  let candStates: ExtractedVideoState[];
   const cacheKey = ctx.target ? `video:${path.resolve(ctx.cwd || process.cwd(), ctx.target)}` : null;
   if (ctx.runtimeCache && cacheKey && Array.isArray(ctx.runtimeCache[cacheKey])) {
-    candStates = ctx.runtimeCache[cacheKey];
+    candStates = ctx.runtimeCache[cacheKey] as ExtractedVideoState[];
   } else {
     const frames = await loadCandidateFrames(ctx.target, { ...ctx, currentInvariantId: invariant.id }, deps);
     for (const f of frames) assertValidPngHeaderIfPng(f.path);
@@ -249,16 +285,16 @@ async function verifyTimeline(invariant, ctx, deps) {
     ctx.runtimeCache && cacheKey && Object.keys(deps || {}).length === 0
       ? `vidsim:${refStates.map((s) => s.abs).join("|")}:${cacheKey}`
       : null;
-  let similarity;
-  if (simCacheKey && Array.isArray(ctx.runtimeCache[simCacheKey])) {
-    similarity = ctx.runtimeCache[simCacheKey];
+  let similarity: number[][];
+  if (simCacheKey && Array.isArray(ctx.runtimeCache?.[simCacheKey])) {
+    similarity = ctx.runtimeCache![simCacheKey] as number[][];
   } else {
     similarity = await computeSimilarityMatrix(refStates, candStates);
-    if (simCacheKey) ctx.runtimeCache[simCacheKey] = similarity;
+    if (simCacheKey && ctx.runtimeCache) ctx.runtimeCache[simCacheKey] = similarity;
   }
   const result = alignMonotone(similarity, floor);
-  const failures = [];
-  const metrics = {
+  const failures: string[] = [];
+  const metrics: Record<string, unknown> = {
     referenceStates: refStates.length,
     candidateStates: candStates.length,
     stateMatchFloor: floor,
@@ -271,7 +307,8 @@ async function verifyTimeline(invariant, ctx, deps) {
 
   if (!result.complete) {
     const blocked = describeBlockedState(similarity, floor);
-    metrics.hardParity = result.alignment.length / refStates.length;
+    const hardParity = result.alignment.length / refStates.length;
+    metrics.hardParity = hardParity;
     if (blocked) {
       const ref = refStates[blocked.stateIndex];
       const where = blocked.bestCandidateIndex >= 0 ? `at candidate #${blocked.bestCandidateIndex}` : "no candidate frames";
@@ -289,7 +326,7 @@ async function verifyTimeline(invariant, ctx, deps) {
         : 0;
       return { status: "fail", score: alignedScore, failures, metrics };
     }
-    return { status: "fail", score: metrics.hardParity, failures, metrics };
+    return { status: "fail", score: hardParity, failures, metrics };
   }
 
   metrics.hardParity = 1;
@@ -304,8 +341,14 @@ async function verifyTimeline(invariant, ctx, deps) {
   const minPalette = typeof tolerance.minPaletteSimilarity === "number" ? tolerance.minPaletteSimilarity : 0.8;
   const minMotionIoU = typeof tolerance.minMotionRegionIoU === "number" ? tolerance.minMotionRegionIoU : 0.55;
 
-  const scores = [];
-  const keyframes = [];
+  const scores: number[] = [];
+  const keyframes: Array<{
+    stateId: string;
+    candidateIndex: number;
+    ssim: number;
+    hammingDistance: number;
+    paletteSimilarity: number;
+  }> = [];
   for (const { stateIndex, candidateIndex } of result.alignment) {
     const ref = refStates[stateIndex];
     const cand = candStates[candidateIndex];
@@ -328,7 +371,7 @@ async function verifyTimeline(invariant, ctx, deps) {
 
   // Motion-region IoU across aligned transitions.
   const indexByStateId = new Map(result.alignment.map((a) => [refStates[a.stateIndex].id, a.candidateIndex]));
-  const motion = [];
+  const motion: Array<{ from: string; to: string; iou: number }> = [];
   for (const transition of expected.transitions || []) {
     const fromIdx = indexByStateId.get(transition.from);
     const toIdx = indexByStateId.get(transition.to);
@@ -345,7 +388,11 @@ async function verifyTimeline(invariant, ctx, deps) {
   return { status: failures.length ? "fail" : "pass", score, failures, metrics };
 }
 
-export async function verifyInvariant(invariant, ctx, deps = {}) {
+export async function verifyInvariant(
+  invariant: Invariant,
+  ctx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<OracleInvariantOutcome> {
   if (invariant.type !== "video_timeline") {
     throw new VibecodeError("UNSUPPORTED_FORMAT", `Unsupported video invariant type: ${invariant.type}`);
   }

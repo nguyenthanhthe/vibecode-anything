@@ -5,12 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ingest } from "../src/ingestors/index.mjs";
-import { verifyContract } from "../src/oracles/index.mjs";
-import { makeDefaultContract, VALID_DOMAINS } from "../src/core/schema.mjs";
-import { runCommand, splitCommand } from "../src/core/exec.mjs";
-import { encodePng, readImageDimensions } from "../src/core/png.mjs";
-import { decodeImage } from "../src/core/visual.mjs";
+import { ingest } from "../dist/ingestors/index.js";
+import { verifyContract } from "../dist/oracles/index.js";
+import { makeDefaultContract, VALID_DOMAINS } from "../dist/core/schema.js";
+import { runCommand, splitCommand } from "../dist/core/exec.js";
+import { encodePng, readImageDimensions } from "../dist/core/png.js";
+import { decodeImage } from "../dist/core/visual.js";
 
 import * as task01 from "./tasks/01-cli-csv-tool/task.mjs";
 import * as task02 from "./tasks/02-web-kanban-mini/task.mjs";

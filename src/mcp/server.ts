@@ -1,10 +1,23 @@
 import path from "node:path";
-import { readContract, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.mjs";
-import { detectDomain, ingest } from "../ingestors/index.mjs";
-import { verifyContract } from "../oracles/index.mjs";
-import { probeAdapters } from "../core/adapters.mjs";
-import { toDiagnostic, VibecodeError } from "../core/errors.mjs";
-import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.mjs";
+import { readContract, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
+import { detectDomain, ingest } from "../ingestors/index.js";
+import { verifyContract } from "../oracles/index.js";
+import { probeAdapters } from "../core/adapters.js";
+import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
+import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
+import type {
+  ApiEndpointOption,
+  CliProbeSpec,
+  ContractV02,
+  Diagnostic,
+  Domain,
+  McpServerInstance,
+  McpServerOptions,
+  McpToolResult,
+  ParityReport,
+  WebFlowOption,
+  WebRouteOption
+} from "../core/types.js";
 
 const SERVER_NAME = "vibecode-anything";
 const SERVER_VERSION = "0.2.0";
@@ -117,7 +130,14 @@ const RESOURCES = [
   }
 ];
 
-function textResult(payload, { isError = false } = {}) {
+interface JsonRpcResponse {
+  jsonrpc: "2.0";
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+function textResult<T>(payload: T, { isError = false }: { isError?: boolean } = {}): McpToolResult<T> {
   return {
     content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
     structuredContent: payload,
@@ -125,7 +145,7 @@ function textResult(payload, { isError = false } = {}) {
   };
 }
 
-function compactReport(report) {
+function compactReport(report: ParityReport) {
   return {
     schemaVersion: report.schemaVersion,
     timestamp: report.timestamp,
@@ -150,23 +170,29 @@ function compactReport(report) {
   };
 }
 
-export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, deps = {} } = {}) {
+export function createMcpServer({
+  cwd = process.cwd(),
+  stdin = process.stdin,
+  stdout = process.stdout,
+  stderr = process.stderr,
+  deps = {}
+}: McpServerOptions = {}): McpServerInstance {
   const rootDir = path.resolve(cwd);
-  const log = (msg) => {
+  const log = (msg: string): void => {
     if (process.env.VIBECODE_MCP_DEBUG) stderr.write(`[vibecode-anything mcp] ${msg}\n`);
   };
 
-  const write = (message) => {
+  const write = (message: unknown): void => {
     stdout.write(JSON.stringify(message) + "\n");
   };
 
   async function statusPayload() {
-    let contract = null;
-    let contractError = null;
+    let contract: ContractV02 | null = null;
+    let contractError: Diagnostic | null = null;
     try {
       contract = readContract(rootDir);
-    } catch (err) {
-      if (err.code !== "CONTRACT_NOT_FOUND") contractError = toDiagnostic(err);
+    } catch (err: unknown) {
+      if (errorCode(err) !== "CONTRACT_NOT_FOUND") contractError = toDiagnostic(err);
     }
     const adapters = await (deps.probeAdapters || probeAdapters)();
     const last = readLastReport(rootDir);
@@ -203,7 +229,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     };
   }
 
-  async function toolIngest(args = {}) {
+  async function toolIngest(args: Record<string, unknown> = {}) {
     const source = args.source;
     if (typeof source !== "string" || !source.trim()) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_ingest requires a non-empty source");
@@ -215,10 +241,10 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
         domain,
         source,
         name,
-        probes: Array.isArray(args.probes) ? args.probes : [],
-        routes: Array.isArray(args.routes) ? args.routes : [],
-        flow: args.flow !== null && typeof args.flow === "object" && !Array.isArray(args.flow) ? args.flow : undefined,
-        endpoints: Array.isArray(args.endpoints) && args.endpoints.length ? args.endpoints : null,
+        probes: Array.isArray(args.probes) ? (args.probes as Array<string | CliProbeSpec>) : [],
+        routes: Array.isArray(args.routes) ? (args.routes as Array<string | WebRouteOption>) : [],
+        flow: args.flow !== null && typeof args.flow === "object" && !Array.isArray(args.flow) ? (args.flow as WebFlowOption) : undefined,
+        endpoints: Array.isArray(args.endpoints) && args.endpoints.length ? (args.endpoints as Array<string | ApiEndpointOption>) : null,
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
         maxFrames: typeof args.maxFrames === "number" ? args.maxFrames : undefined,
@@ -229,7 +255,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
 
     const contract = makeDefaultContract({ name, domain: result.domain, source });
     const invDomains = (result.invariants || []).map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
-    contract.target.domains = [...new Set([result.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))];
+    contract.target.domains = [...new Set([result.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))] as Domain[];
     contract.target.sources = result.sources;
     contract.artifacts = result.artifacts;
     contract.invariants = result.invariants;
@@ -245,7 +271,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     };
   }
 
-  async function toolVerify(args = {}) {
+  async function toolVerify(args: Record<string, unknown> = {}) {
     const target = args.target;
     if (typeof target !== "string" || !target.trim()) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL");
@@ -261,7 +287,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
         artifactsDir,
         cacheDir,
         strict: Boolean(args.strict),
-        invariantIds: Array.isArray(args.invariantIds) ? args.invariantIds : [],
+        invariantIds: Array.isArray(args.invariantIds) ? args.invariantIds.map(String) : [],
         runtimeCache: {}
       },
       deps.verifyDeps || {}
@@ -270,7 +296,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     return compactReport(report);
   }
 
-  function toolDiff(args = {}) {
+  function toolDiff(args: Record<string, unknown> = {}) {
     const id = args.invariantId;
     if (typeof id !== "string" || !id) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_diff requires invariantId");
@@ -284,7 +310,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     return result;
   }
 
-  async function callTool(name, args) {
+  async function callTool(name: string, args: Record<string, unknown>) {
     switch (name) {
       case "vibecode_ingest":
         return toolIngest(args);
@@ -299,7 +325,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     }
   }
 
-  function readResource(uri) {
+  function readResource(uri: string) {
     if (uri === "vibecode://contract") {
       const raw = readRawContract(rootDir);
       return { uri, mimeType: "application/json", text: JSON.stringify(raw, null, 2) };
@@ -314,30 +340,35 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     throw new VibecodeError("NOT_FOUND", `Unknown resource: ${uri}`);
   }
 
-  async function handleSingle(msg) {
+  async function handleSingle(msg: unknown): Promise<JsonRpcResponse | null> {
     const isObject = msg !== null && typeof msg === "object" && !Array.isArray(msg);
-    const rawId = isObject && Object.prototype.hasOwnProperty.call(msg, "id") ? msg.id : undefined;
+    const rec = isObject ? (msg as Record<string, unknown>) : null;
+    const rawId = rec && Object.prototype.hasOwnProperty.call(rec, "id") ? rec.id : undefined;
     const hasId = rawId !== undefined;
-    const errorId = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
-    const invalidRequest = (message) => ({
+    const errorId: string | number | null = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+    const invalidRequest = (message: string): JsonRpcResponse => ({
       jsonrpc: "2.0",
       id: errorId,
       error: { code: INVALID_REQUEST, message }
     });
-    const fail = (code, message, data) =>
+    const fail = (code: number, message: string, data?: unknown): JsonRpcResponse | null =>
       hasId ? { jsonrpc: "2.0", id: errorId, error: { code, message, ...(data !== undefined ? { data } : {}) } } : null;
-    const reply = (result) => (hasId ? { jsonrpc: "2.0", id: rawId, result } : null);
+    const reply = (result: unknown): JsonRpcResponse | null =>
+      hasId ? { jsonrpc: "2.0", id: rawId as string | number | null, result } : null;
 
-    if (!isObject || typeof msg.method !== "string" || msg.method.length === 0) {
+    if (!rec || typeof rec.method !== "string" || rec.method.length === 0) {
       return invalidRequest("Invalid Request: expected a JSON-RPC 2.0 object with a method");
     }
-    if (msg.jsonrpc !== undefined && msg.jsonrpc !== "2.0") {
+    if (rec.jsonrpc !== undefined && rec.jsonrpc !== "2.0") {
       return invalidRequest('Invalid Request: jsonrpc must be "2.0"');
     }
 
-    switch (msg.method) {
+    switch (rec.method) {
       case "initialize": {
-        const requested = msg.params && typeof msg.params.protocolVersion === "string" ? msg.params.protocolVersion : null;
+        const params = rec.params && typeof rec.params === "object" && !Array.isArray(rec.params)
+          ? (rec.params as Record<string, unknown>)
+          : null;
+        const requested = params && typeof params.protocolVersion === "string" ? params.protocolVersion : null;
         const protocolVersion = requested && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0];
         return reply({
           protocolVersion,
@@ -357,21 +388,22 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
       case "tools/list":
         return reply({ tools: TOOLS });
       case "tools/call": {
-        const params = msg.params;
+        const params = rec.params;
         if (params !== undefined && (params === null || typeof params !== "object" || Array.isArray(params))) {
           return fail(INVALID_PARAMS, "tools/call params must be an object");
         }
-        const name = params && params.name;
+        const paramsObj = (params as Record<string, unknown> | undefined) || {};
+        const name = paramsObj.name;
         if (typeof name !== "string" || !name) return fail(INVALID_PARAMS, "tools/call requires params.name");
-        const rawArgs = params.arguments;
+        const rawArgs = paramsObj.arguments;
         if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
           return fail(INVALID_PARAMS, "tools/call params.arguments must be a plain object");
         }
-        const args = rawArgs || {};
+        const args = (rawArgs as Record<string, unknown> | undefined) || {};
         try {
           const payload = await callTool(name, args);
           return reply(textResult(payload));
-        } catch (err) {
+        } catch (err: unknown) {
           const diag = toDiagnostic(err);
           log(`tool ${name} failed: ${diag.code} ${diag.message}`);
           return reply(textResult({ ok: false, tool: name, error: diag }, { isError: true }));
@@ -380,27 +412,29 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
       case "resources/list":
         return reply({ resources: RESOURCES });
       case "resources/read": {
-        const params = msg.params;
-        const uri = params && typeof params === "object" && !Array.isArray(params) ? params.uri : undefined;
+        const params = rec.params;
+        const uri = params && typeof params === "object" && !Array.isArray(params)
+          ? (params as Record<string, unknown>).uri
+          : undefined;
         if (typeof uri !== "string" || !uri) return fail(INVALID_PARAMS, "resources/read requires params.uri");
         try {
           return reply({ contents: [readResource(uri)] });
-        } catch (err) {
+        } catch (err: unknown) {
           const diag = toDiagnostic(err);
           return fail(RESOURCE_UNAVAILABLE, diag.message, diag);
         }
       }
       default:
-        return fail(METHOD_NOT_FOUND, `Method not found: ${msg.method}`);
+        return fail(METHOD_NOT_FOUND, `Method not found: ${rec.method}`);
     }
   }
 
-  async function handleMessage(msg) {
+  async function handleMessage(msg: unknown): Promise<JsonRpcResponse | JsonRpcResponse[] | null> {
     if (Array.isArray(msg)) {
       if (msg.length === 0) {
         return { jsonrpc: "2.0", id: null, error: { code: INVALID_REQUEST, message: "Invalid Request: empty batch" } };
       }
-      const out = [];
+      const out: JsonRpcResponse[] = [];
       for (const item of msg) {
         const res = await handleSingle(item);
         if (res) out.push(res);
@@ -410,36 +444,37 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
     return handleSingle(msg);
   }
 
-  async function onLine(line) {
-    let msg;
+  async function onLine(line: string): Promise<void> {
+    let msg: unknown;
     try {
       msg = JSON.parse(line);
-    } catch (err) {
-      write({ jsonrpc: "2.0", id: null, error: { code: PARSE_ERROR, message: `Parse error: ${err.message}` } });
+    } catch (err: unknown) {
+      write({ jsonrpc: "2.0", id: null, error: { code: PARSE_ERROR, message: `Parse error: ${errorMessage(err)}` } });
       return;
     }
     try {
       const response = await handleMessage(msg);
       if (response) write(response);
-    } catch (err) {
+    } catch (err: unknown) {
       const id =
-        msg && typeof msg === "object" && !Array.isArray(msg) && (typeof msg.id === "string" || typeof msg.id === "number")
-          ? msg.id
+        msg && typeof msg === "object" && !Array.isArray(msg) &&
+        (typeof (msg as Record<string, unknown>).id === "string" || typeof (msg as Record<string, unknown>).id === "number")
+          ? (msg as Record<string, unknown>).id
           : null;
-      write({ jsonrpc: "2.0", id, error: { code: INTERNAL_ERROR, message: `Internal error: ${err?.message || String(err)}` } });
+      write({ jsonrpc: "2.0", id, error: { code: INTERNAL_ERROR, message: `Internal error: ${errorMessage(err)}` } });
     }
   }
 
-  function start() {
+  function start(): void {
     let buffer = "";
     let lineQueue = Promise.resolve();
-    const enqueue = (line) => {
-      lineQueue = lineQueue.then(() => onLine(line)).catch((err) => log(`line error: ${err?.message || err}`));
+    const enqueue = (line: string): void => {
+      lineQueue = lineQueue.then(() => onLine(line)).catch((err: unknown) => log(`line error: ${errorMessage(err)}`));
     };
     if (typeof stdin.setEncoding === "function") stdin.setEncoding("utf8");
-    stdin.on("data", (chunk) => {
-      buffer += chunk;
-      let index;
+    stdin.on("data", (chunk: string | Buffer) => {
+      buffer += String(chunk);
+      let index: number;
       while ((index = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, index).replace(/\r$/, "");
         buffer = buffer.slice(index + 1);
@@ -454,7 +489,7 @@ export function createMcpServer({ cwd = process.cwd(), stdin = process.stdin, st
         void lineQueue.finally(() => process.exit(process.exitCode || 0));
       }
     });
-    stdin.on("error", (err) => log(`stdin error: ${err.message}`));
+    stdin.on("error", (err: Error) => log(`stdin error: ${err.message}`));
     if (typeof stdin.resume === "function") stdin.resume();
     log("started (newline-delimited JSON-RPC 2.0 over stdio)");
   }

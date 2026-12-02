@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { ingest } from "../src/ingestors/index.mjs";
-import { verifyContract } from "../src/oracles/index.mjs";
-import { makeDefaultContract } from "../src/core/schema.mjs";
+import { ingest } from "../dist/ingestors/index.js";
+import { verifyContract } from "../dist/oracles/index.js";
+import { makeDefaultContract } from "../dist/core/schema.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");

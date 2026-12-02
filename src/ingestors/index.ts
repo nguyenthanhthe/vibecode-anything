@@ -1,9 +1,10 @@
 import path from "node:path";
 import fs from "node:fs";
-import { VibecodeError } from "../core/errors.mjs";
-import { ingest as ingestCli } from "./cli.mjs";
+import { VibecodeError } from "../core/errors.js";
+import { ingest as ingestCli } from "./cli.js";
+import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
-const INGESTORS = {
+const INGESTORS: Record<string, IngestorFn> = {
   cli: ingestCli,
   script: ingestCli
 };
@@ -14,22 +15,28 @@ const VIDEO_EXTS_EXT = new Set([".mp4", ".mov", ".webm", ".mkv", ".gif", ".avi",
 const FRAMES_SIDECAR_EXTS = new Set([".srt", ".vtt"]);
 
 // Lazy-loaded registries for milestone modules (M2-M4/M3 bridges).
-const LAZY = {
-  image: () => import("./image.mjs"),
-  web: () => import("./web.mjs"),
-  url: () => import("./web.mjs"),
-  api: () => import("./api-repo.mjs"),
-  repo: () => import("./api-repo.mjs"),
-  video: () => import("./video.mjs"),
-  rea: () => import("./bridges.mjs"),
-  "cli-anything": () => import("./bridges.mjs")
+const LAZY: Record<string, () => Promise<IngestorFn>> = {
+  image: async () => (await import("./image.js")).ingest,
+  web: async () => (await import("./web.js")).ingest,
+  url: async () => (await import("./web.js")).ingest,
+  api: async () => (await import("./api-repo.js")).ingestApi,
+  repo: async () => (await import("./api-repo.js")).ingestRepo,
+  video: async () => (await import("./video.js")).ingest,
+  rea: async () => {
+    const mod = await import("./bridges.js");
+    return (options = {}) => mod.importRea(options.source || "", options);
+  },
+  "cli-anything": async () => {
+    const mod = await import("./bridges.js");
+    return (options = {}) => mod.importCliAnything(options.source || "", options);
+  }
 };
 
-export function listDomains() {
+export function listDomains(): string[] {
   return [...new Set([...Object.keys(INGESTORS), ...Object.keys(LAZY)])];
 }
 
-export function detectDomain(source) {
+export function detectDomain(source: unknown): Domain {
   if (typeof source !== "string") return "cli";
   const s = source.trim();
   if (/^https?:\/\//i.test(s)) return "web";
@@ -54,9 +61,10 @@ export function detectDomain(source) {
     if (VIDEO_EXTS_EXT.has(ext)) return "video";
     if (ext === ".json") {
       try {
-        const doc = JSON.parse(fs.readFileSync(s, "utf8"));
-        if (doc && typeof doc === "object" && !Array.isArray(doc) && (doc.openapi || doc.swagger) && doc.paths) {
-          return "api";
+        const doc: unknown = JSON.parse(fs.readFileSync(s, "utf8"));
+        if (doc && typeof doc === "object" && !Array.isArray(doc)) {
+          const rec = doc as Record<string, unknown>;
+          if ((rec.openapi || rec.swagger) && rec.paths) return "api";
         }
       } catch {
         // fall through
@@ -66,25 +74,20 @@ export function detectDomain(source) {
   return "cli";
 }
 
-export async function getIngestor(domain) {
+export async function getIngestor(domain: string): Promise<IngestorFn> {
   if (INGESTORS[domain]) return INGESTORS[domain];
   if (LAZY[domain]) {
-    const mod = await LAZY[domain]();
-    if (domain === "rea") return (options) => mod.importRea(options.source, options);
-    if (domain === "cli-anything") return (options) => mod.importCliAnything(options.source, options);
-    if (domain === "api") return mod.ingestApi;
-    if (domain === "repo") return mod.ingestRepo;
-    return mod.ingest;
+    return LAZY[domain]();
   }
   throw new VibecodeError("UNSUPPORTED_FORMAT", `Unknown ingest domain: ${domain}`);
 }
 
-export async function ingest(options = {}, deps = {}) {
+export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const domain = options.domain || detectDomain(options.source);
   const fn = await getIngestor(domain);
   const result = await fn(options, deps);
   return {
-    domain: result.domain || domain,
+    domain: result.domain || (domain as Domain),
     sources: result.sources || [],
     artifacts: result.artifacts || { root: ".vibecode/artifacts", files: {} },
     invariants: result.invariants || [],

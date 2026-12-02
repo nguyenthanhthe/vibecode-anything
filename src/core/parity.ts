@@ -1,15 +1,20 @@
-import { SCHEMA_VERSION } from "./schema.mjs";
+import { SCHEMA_VERSION } from "./schema.js";
+import type { ContractV02, GateStatus, InvariantResult, NextAction, ParityReport } from "./types.js";
 
 /**
  * Score report from oracle results.
  * results: Array<InvariantResult>
  *   { id, type, severity: 'hard'|'soft', status: 'pass'|'fail'|'skipped'|'warn', score: number, failures?:[], durationMs? }
  */
-export function scoreReport(contract, results, options = {}) {
+export function scoreReport(
+  contract: Partial<ContractV02> | null | undefined,
+  results: InvariantResult[],
+  options: { strict?: boolean } = {}
+): ParityReport {
   const strict = Boolean(options.strict);
-  const hardResults = [];
-  const softResults = [];
-  const otherResults = [];
+  const hardResults: InvariantResult[] = [];
+  const softResults: InvariantResult[] = [];
+  const otherResults: InvariantResult[] = [];
 
   for (const r of results) {
     if (r.severity === "hard") hardResults.push(r);
@@ -27,7 +32,9 @@ export function scoreReport(contract, results, options = {}) {
   const softWarned = softResults.filter((r) => r.status === "warn").length;
   const softSkipped = softResults.filter((r) => r.status === "skipped").length;
   const softEvaluated = softResults.filter((r) => r.status !== "skipped").length;
-  const softScores = softResults.filter((r) => r.status !== "skipped" && typeof r.score === "number").map((r) => r.score);
+  const softScores = softResults
+    .filter((r) => r.status !== "skipped" && typeof r.score === "number")
+    .map((r) => r.score);
 
   const hardParity = hardEvaluated > 0 ? hardPassed / hardEvaluated : 1.0;
   const softParity = softEvaluated > 0 ? (softPassed + softWarned) / softEvaluated : 1.0; // warn counts as non-fail in "parity" sense
@@ -44,13 +51,13 @@ export function scoreReport(contract, results, options = {}) {
     compositeScore = 0.0;
   }
 
-  const thresholds = contract?.thresholds || {};
-  const hardReq = typeof thresholds.hardBehavioralParity === "number" ? thresholds.hardBehavioralParity : 1.0;
-  const softReq = typeof thresholds.softPerceptualParity === "number" ? thresholds.softPerceptualParity : 0.85;
-  const softGateMode = strict ? "fail" : (thresholds.softGateMode || "warn");
+  const thresholds = contract?.thresholds;
+  const hardReq = typeof thresholds?.hardBehavioralParity === "number" ? thresholds.hardBehavioralParity : 1.0;
+  const softReq = typeof thresholds?.softPerceptualParity === "number" ? thresholds.softPerceptualParity : 0.85;
+  const softGateMode = strict ? "fail" : (thresholds?.softGateMode || "warn");
 
-  const reasons = [];
-  let status = "pass";
+  const reasons: string[] = [];
+  let status: GateStatus = "pass";
 
   if (hardEvaluated === 0 && softEvaluated === 0) {
     status = "incomplete";
@@ -84,7 +91,7 @@ export function scoreReport(contract, results, options = {}) {
   else if (status === "incomplete") exitCode = 2;
   else exitCode = 0;
 
-  let nextAction = "none";
+  let nextAction: NextAction = "none";
   if (hardFailed > 0 || (hardEvaluated > 0 && hardParity < hardReq - 1e-12)) nextAction = "fix_hard_invariants_first";
   else if (status === "incomplete") nextAction = "add_or_enable_invariants_or_adapters";
   else if (status === "pass_with_warnings") nextAction = "review_soft_warnings";

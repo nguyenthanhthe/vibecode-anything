@@ -1,8 +1,10 @@
+import type { DiffLinesOptions, DiffLinesResult, JsonSubsetDiff } from "./types.js";
+
 /**
  * Output normalizers and diff utilities.
  */
 
-export function normalizeText(text, modes = []) {
+export function normalizeText(text: unknown, modes: readonly string[] = []): string {
   let out = text == null ? "" : String(text);
   for (const mode of modes) {
     switch (mode) {
@@ -32,10 +34,19 @@ export function normalizeText(text, modes = []) {
   return out;
 }
 
+interface DiffEdit {
+  type: "equal" | "add" | "remove";
+  line: string;
+}
+
 /**
  * Simple LCS-based unified diff.
  */
-export function diffLines(expected, actual, { context = 2, maxLines = 40 } = {}) {
+export function diffLines(
+  expected: unknown,
+  actual: unknown,
+  { context = 2, maxLines = 40 }: DiffLinesOptions = {}
+): DiffLinesResult {
   const exp = String(expected ?? "").replace(/\r\n/g, "\n").split("\n");
   const act = String(actual ?? "").replace(/\r\n/g, "\n").split("\n");
   // Trim trailing empty line caused by final newline for cleaner diffs
@@ -55,7 +66,7 @@ export function diffLines(expected, actual, { context = 2, maxLines = 40 } = {})
   }
 
   // Build hunks with context
-  const changeIndices = [];
+  const changeIndices: number[] = [];
   for (let i = 0; i < edits.length; i++) {
     if (edits[i].type !== "equal") changeIndices.push(i);
   }
@@ -63,7 +74,7 @@ export function diffLines(expected, actual, { context = 2, maxLines = 40 } = {})
     return { identical: true, added: 0, removed: 0, truncated: false, unified: "" };
   }
 
-  const ranges = [];
+  const ranges: Array<[number, number]> = [];
   let start = Math.max(0, changeIndices[0] - context);
   let end = Math.min(edits.length - 1, changeIndices[0] + context);
   for (let k = 1; k < changeIndices.length; k++) {
@@ -94,7 +105,7 @@ export function diffLines(expected, actual, { context = 2, maxLines = 40 } = {})
   return { identical: false, added, removed, truncated, unified: lines.join("\n") };
 }
 
-function lcsEdits(a, b) {
+function lcsEdits(a: string[], b: string[]): DiffEdit[] {
   const n = a.length;
   const m = b.length;
   // Optimize for common case: small inputs; for larger, use Myers-like? N*M is fine for CLI output.
@@ -104,7 +115,7 @@ function lcsEdits(a, b) {
     // Fallback: simple prefix/suffix diff
     return simpleEdits(a, b);
   }
-  const dp = Array(n + 1);
+  const dp: Uint16Array[] = new Array<Uint16Array>(n + 1);
   for (let i = 0; i <= n; i++) {
     dp[i] = new Uint16Array(m + 1);
   }
@@ -114,7 +125,7 @@ function lcsEdits(a, b) {
       else dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
     }
   }
-  const edits = [];
+  const edits: DiffEdit[] = [];
   let i = 0, j = 0;
   while (i < n && j < m) {
     if (a[i] === b[j]) { edits.push({ type: "equal", line: a[i] }); i++; j++; }
@@ -126,8 +137,8 @@ function lcsEdits(a, b) {
   return edits;
 }
 
-function simpleEdits(a, b) {
-  const edits = [];
+function simpleEdits(a: string[], b: string[]): DiffEdit[] {
+  const edits: DiffEdit[] = [];
   let prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
   let suffix = 0;
@@ -139,13 +150,13 @@ function simpleEdits(a, b) {
   return edits;
 }
 
-export function diffJsonSubset(expectedSubset, actual, path = "$") {
-  const diffs = [];
+export function diffJsonSubset(expectedSubset: unknown, actual: unknown, path = "$"): JsonSubsetDiff[] {
+  const diffs: JsonSubsetDiff[] = [];
   walk(expectedSubset, actual, path, diffs);
   return diffs;
 }
 
-function walk(exp, act, p, diffs) {
+function walk(exp: unknown, act: unknown, p: string, diffs: JsonSubsetDiff[]): void {
   if (Array.isArray(exp)) {
     if (!Array.isArray(act)) { diffs.push({ path: p, expected: exp, actual: act }); return; }
     // subset semantics: each expected element must match by index
@@ -157,9 +168,11 @@ function walk(exp, act, p, diffs) {
   }
   if (exp && typeof exp === "object") {
     if (!act || typeof act !== "object" || Array.isArray(act)) { diffs.push({ path: p, expected: exp, actual: act }); return; }
-    for (const k of Object.keys(exp)) {
-      if (!(k in act)) diffs.push({ path: `${p}.${k}`, expected: exp[k], actual: undefined });
-      else walk(exp[k], act[k], `${p}.${k}`, diffs);
+    const expObj = exp as Record<string, unknown>;
+    const actObj = act as Record<string, unknown>;
+    for (const k of Object.keys(expObj)) {
+      if (!(k in actObj)) diffs.push({ path: `${p}.${k}`, expected: expObj[k], actual: undefined });
+      else walk(expObj[k], actObj[k], `${p}.${k}`, diffs);
     }
     return;
   }

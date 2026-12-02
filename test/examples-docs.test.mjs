@@ -6,10 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { runSetup, SUPPORTED_CLIENTS } from "../src/setup/index.mjs";
+import { runSetup, SUPPORTED_CLIENTS } from "../dist/setup/index.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const CLI_PATH = path.join(ROOT, "src", "cli.mjs");
+const CLI_PATH = path.join(ROOT, "dist", "cli.js");
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { verifyInvariant } from "../src/oracles/cli.mjs";
+import { verifyInvariant } from "../dist/oracles/cli.js";
 
-const CLI = path.resolve("src/cli.mjs");
+const CLI = path.resolve("dist/cli.js");
 
 function writeFixture(file, { broken = false } = {}) {
   const jsonPayload = broken
@@ -203,7 +203,7 @@ process.exit(1);
     assert.equal(fs.existsSync(path.join(tmpDir, "probe-marker.txt")), false);
 
     // 2) Duplicate args with different stdin + non-JSON explicit goldenStdout + explicit stderrContains
-    const { ingest } = await import("../src/ingestors/index.mjs");
+    const { ingest } = await import("../dist/ingestors/index.js");
     const ing = await ingest({
       domain: "cli",
       source: `"${process.execPath}" "./csv.mjs"`,

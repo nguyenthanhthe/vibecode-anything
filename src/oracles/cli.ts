@@ -1,10 +1,15 @@
 import path from "node:path";
-import { splitCommand, runCommand } from "../core/exec.mjs";
-import { normalizeText, diffLines } from "../core/diff.mjs";
-import { validateJsonSchema, queryJsonPath } from "../core/schema.mjs";
-import { VibecodeError } from "../core/errors.mjs";
+import { splitCommand, runCommand } from "../core/exec.js";
+import { normalizeText, diffLines } from "../core/diff.js";
+import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import type { Invariant, OracleContext, OracleInvariantOutcome, VerifyDeps } from "../core/types.js";
 
-export async function verifyInvariant(invariant, ctx, deps = {}) {
+export async function verifyInvariant(
+  invariant: Invariant,
+  ctx: OracleContext,
+  _deps: VerifyDeps = {}
+): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command>\" for CLI verification.");
 
   const tokens = splitCommand(ctx.target);
@@ -25,8 +30,8 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
     shell: input.shell === true
   });
 
-  const failures = [];
-  const diff = {};
+  const failures: string[] = [];
+  const diff: Record<string, unknown> = {};
   const stdout = normalizeText(run.stdout, modes);
   const stderr = normalizeText(run.stderr, modes);
 
@@ -39,7 +44,7 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
 
   // exitCode
   if (expected.exitCode !== undefined) {
-    const accepted = Array.isArray(expected.exitCode) ? expected.exitCode : [expected.exitCode];
+    const accepted: Array<number | null> = Array.isArray(expected.exitCode) ? expected.exitCode : [expected.exitCode];
     if (!accepted.includes(run.exitCode)) failures.push(`exitCode expected ${JSON.stringify(accepted)}, got ${run.exitCode}`);
   }
 
@@ -57,8 +62,8 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
   for (const pattern of expected.stdoutRegex || []) {
     try {
       if (!new RegExp(pattern).test(stdout)) failures.push(`stdout did not match /${pattern}/`);
-    } catch (err) {
-      failures.push(`invalid stdoutRegex: ${err.message}`);
+    } catch (err: unknown) {
+      failures.push(`invalid stdoutRegex: ${errorMessage(err)}`);
     }
   }
 
@@ -82,7 +87,7 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
   }
 
   // JSON Schema
-  let parsed = null;
+  let parsed: unknown = null;
   let parseOk = false;
   const parseText = normalizeText(run.stdout, [...new Set([...modes, "ansi"])]);
   const trimmed = parseText.trim();
@@ -100,35 +105,37 @@ export async function verifyInvariant(invariant, ctx, deps = {}) {
       }
     }
   }
+  const jsonPathDiffs: Array<Record<string, unknown>> = [];
   for (const assertion of expected.jsonPaths || []) {
     if (!parseOk) { failures.push(`jsonPath ${assertion.path}: stdout not JSON`); continue; }
     const q = queryJsonPath(parsed, assertion.path);
     if (!q.found) {
       failures.push(`jsonPath ${assertion.path}: not found`);
-      (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: undefined });
+      jsonPathDiffs.push({ path: assertion.path, expected: assertion.equals, actual: undefined });
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(assertion, "equals")) {
       const ok = JSON.stringify(q.value) === JSON.stringify(assertion.equals);
       if (!ok) {
         failures.push(`jsonPath ${assertion.path}: expected ${JSON.stringify(assertion.equals)}, got ${JSON.stringify(q.value)}`);
-        (diff.jsonPaths ||= []).push({ path: assertion.path, expected: assertion.equals, actual: q.value });
+        jsonPathDiffs.push({ path: assertion.path, expected: assertion.equals, actual: q.value });
       }
     } else if (Object.prototype.hasOwnProperty.call(assertion, "matches")) {
-      let re;
+      let re: RegExp;
       try {
-        re = new RegExp(assertion.matches);
-      } catch (err) {
-        failures.push(`jsonPath ${assertion.path}: invalid matches regex: ${err.message}`);
-        (diff.jsonPaths ||= []).push({ path: assertion.path, matches: assertion.matches, actual: q.value });
+        re = new RegExp(assertion.matches ?? "");
+      } catch (err: unknown) {
+        failures.push(`jsonPath ${assertion.path}: invalid matches regex: ${errorMessage(err)}`);
+        jsonPathDiffs.push({ path: assertion.path, matches: assertion.matches, actual: q.value });
         continue;
       }
       if (!re.test(String(q.value))) {
         failures.push(`jsonPath ${assertion.path}: value ${JSON.stringify(q.value)} did not match /${assertion.matches}/`);
-        (diff.jsonPaths ||= []).push({ path: assertion.path, matches: assertion.matches, actual: q.value });
+        jsonPathDiffs.push({ path: assertion.path, matches: assertion.matches, actual: q.value });
       }
     }
   }
+  if (jsonPathDiffs.length > 0) diff.jsonPaths = jsonPathDiffs;
 
   return {
     status: failures.length === 0 ? "pass" : "fail",

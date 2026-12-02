@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CLI = fileURLToPath(new URL("../../src/cli.mjs", import.meta.url));
+const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
 const quote = (value) => `"${value}"`;
 const nodeCmd = (script) => `${quote(process.execPath)} ${quote(path.join(HERE, script))}`;

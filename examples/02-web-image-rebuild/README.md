@@ -6,7 +6,7 @@ Demonstrates multi-modal differential verification with zero optional dependenci
 2. **Image (pure-Node PNG):** compares `360x240` cards and contrasts default soft-warn mode (`exit 0`, `pass_with_warnings`) against `--strict` (`exit 1`, `fail`) plus a generated pixel-diff PNG.
 
 - [reference-app.mjs](reference-app.mjs) / [broken-app.mjs](broken-app.mjs) / [fixed-app.mjs](fixed-app.mjs) — standalone `node:http` apps
-- [render-card.mjs](render-card.mjs) — deterministic pure-Node PNG generator using `encodePng` from `src/core/png.mjs`
+- [render-card.mjs](render-card.mjs) — deterministic pure-Node PNG generator using `encodePng` from `dist/core/png.js`
 - [run.mjs](run.mjs) — runs both parts inside `os.tmpdir()` and cleans up on exit
 
 ## Run the automated walkthrough

@@ -9,18 +9,18 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
-import { createMcpServer } from "../src/mcp/server.mjs";
-import { verifyInvariant as verifyCliInvariant } from "../src/oracles/cli.mjs";
-import { verifyInvariant as verifyWebInvariant } from "../src/oracles/web.mjs";
-import { verifyInvariant as verifyImageInvariant } from "../src/oracles/image.mjs";
-import { verifyInvariant as verifyVideoInvariant, alignMonotone, loadCandidateFrames } from "../src/oracles/video.mjs";
-import { verifyContract } from "../src/oracles/index.mjs";
-import { ingest as ingestImage } from "../src/ingestors/image.mjs";
-import { ingest as ingestVideo } from "../src/ingestors/video.mjs";
-import { makeDefaultContract } from "../src/core/schema.mjs";
-import { encodePng } from "../src/core/png.mjs";
+import { createMcpServer } from "../dist/mcp/server.js";
+import { verifyInvariant as verifyCliInvariant } from "../dist/oracles/cli.js";
+import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
+import { verifyInvariant as verifyImageInvariant } from "../dist/oracles/image.js";
+import { verifyInvariant as verifyVideoInvariant, alignMonotone, loadCandidateFrames } from "../dist/oracles/video.js";
+import { verifyContract } from "../dist/oracles/index.js";
+import { ingest as ingestImage } from "../dist/ingestors/image.js";
+import { ingest as ingestVideo } from "../dist/ingestors/video.js";
+import { makeDefaultContract } from "../dist/core/schema.js";
+import { encodePng } from "../dist/core/png.js";
 
-const CLI = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const quote = (s) => `"${s}"`;
 
 function makeTempDir(prefix = "vibecode-reg-") {

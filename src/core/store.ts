@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError } from "./errors.mjs";
-import { normalizeContract, assertValidContract } from "./schema.mjs";
+import { VibecodeError, errorMessage } from "./errors.js";
+import { normalizeContract, assertValidContract } from "./schema.js";
+import type { ContractV02, ParityReport, WorkspacePaths } from "./types.js";
 
 export const CONTRACT_DIR = ".vibecode";
 export const CONTRACT_FILE = path.join(CONTRACT_DIR, "contract.json");
@@ -9,7 +10,7 @@ export const LAST_REPORT_FILE = path.join(CONTRACT_DIR, "last-report.json");
 export const ARTIFACTS_DIR = path.join(CONTRACT_DIR, "artifacts");
 export const CACHE_DIR = path.join(CONTRACT_DIR, "cache");
 
-export function resolveWorkspace(cwd = process.cwd()) {
+export function resolveWorkspace(cwd = process.cwd()): WorkspacePaths {
   const rootDir = path.resolve(cwd);
   return {
     rootDir,
@@ -20,27 +21,27 @@ export function resolveWorkspace(cwd = process.cwd()) {
   };
 }
 
-export function ensureDir(dir) {
+export function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-export function readContract(cwd = process.cwd()) {
+export function readContract(cwd = process.cwd()): ContractV02 {
   const { contractPath } = resolveWorkspace(cwd);
   if (!fs.existsSync(contractPath)) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything init' first.`);
   }
-  let raw;
+  let raw: unknown;
   try {
     raw = JSON.parse(fs.readFileSync(contractPath, "utf8"));
-  } catch (err) {
-    throw new VibecodeError("CONTRACT_INVALID", `Failed to parse ${CONTRACT_FILE}: ${err.message}`, { details: err });
+  } catch (err: unknown) {
+    throw new VibecodeError("CONTRACT_INVALID", `Failed to parse ${CONTRACT_FILE}: ${errorMessage(err)}`, { details: err });
   }
   const normalized = normalizeContract(raw);
   assertValidContract(normalized);
   return normalized;
 }
 
-export function readRawContract(cwd = process.cwd()) {
+export function readRawContract(cwd = process.cwd()): unknown {
   const { contractPath } = resolveWorkspace(cwd);
   if (!fs.existsSync(contractPath)) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything init' first.`);
@@ -48,7 +49,7 @@ export function readRawContract(cwd = process.cwd()) {
   return JSON.parse(fs.readFileSync(contractPath, "utf8"));
 }
 
-export function writeContract(contract, cwd = process.cwd(), { force = false } = {}) {
+export function writeContract(contract: unknown, cwd = process.cwd(), { force = false }: { force?: boolean } = {}): string {
   const { rootDir, contractPath } = resolveWorkspace(cwd);
   const contractDir = path.join(rootDir, CONTRACT_DIR);
   ensureDir(contractDir);
@@ -63,7 +64,7 @@ export function writeContract(contract, cwd = process.cwd(), { force = false } =
   return contractPath;
 }
 
-export function saveArtifact(bufferOrPath, relName, cwd = process.cwd()) {
+export function saveArtifact(bufferOrPath: Buffer | Uint8Array | string, relName: string, cwd = process.cwd()): string {
   const { artifactsDir } = resolveWorkspace(cwd);
   ensureDir(artifactsDir);
   // sanitize relName to prevent path traversal
@@ -78,7 +79,7 @@ export function saveArtifact(bufferOrPath, relName, cwd = process.cwd()) {
   return safeRel;
 }
 
-export function writeLastReport(report, cwd = process.cwd()) {
+export function writeLastReport(report: ParityReport, cwd = process.cwd()): string {
   const { reportPath } = resolveWorkspace(cwd);
   ensureDir(path.dirname(reportPath));
   const tmp = reportPath + ".tmp";
@@ -87,17 +88,17 @@ export function writeLastReport(report, cwd = process.cwd()) {
   return reportPath;
 }
 
-export function readLastReport(cwd = process.cwd()) {
+export function readLastReport(cwd = process.cwd()): ParityReport | null {
   const { reportPath } = resolveWorkspace(cwd);
   if (!fs.existsSync(reportPath)) return null;
   try {
-    return JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    return JSON.parse(fs.readFileSync(reportPath, "utf8")) as ParityReport;
   } catch {
     return null;
   }
 }
 
-export function artifactPath(relName, cwd = process.cwd()) {
+export function artifactPath(relName: string, cwd = process.cwd()): string {
   const { artifactsDir } = resolveWorkspace(cwd);
   return path.join(artifactsDir, ...relName.replace(/\\/g, "/").split("/"));
 }

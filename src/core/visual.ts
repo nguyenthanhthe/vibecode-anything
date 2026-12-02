@@ -1,19 +1,32 @@
 import fs from "node:fs";
-import { VibecodeError } from "./errors.mjs";
-import { decodePng, readImageDimensions, encodePng } from "./png.mjs";
-import { loadSharp } from "./adapters.mjs";
+import { VibecodeError } from "./errors.js";
+import { decodePng, readImageDimensions, encodePng } from "./png.js";
+import { loadSharp } from "./adapters.js";
+import type {
+  BBox,
+  DecodedImage,
+  LayoutRegion,
+  MatchedRegion,
+  PaletteEntry,
+  RgbaImage,
+  SharpLike,
+  TypographyBand
+} from "./types.js";
 
 const MAX_SSIM_EDGE = 512;
 
-export async function decodeImage(filePath, deps = {}) {
+export async function decodeImage(
+  filePath: string,
+  deps: { sharp?: SharpLike | null } = {}
+): Promise<DecodedImage> {
   const buf = fs.readFileSync(filePath);
   const dims = readImageDimensions(buf);
-  let pngErr = null;
+  let pngErr: unknown = null;
   if (dims && dims.format === "png") {
     try {
       const decoded = decodePng(buf);
       return { ...decoded, format: "png", backend: "png-native" };
-    } catch (err) {
+    } catch (err: unknown) {
       pngErr = err;
     }
   }
@@ -45,7 +58,7 @@ export async function decodeImage(filePath, deps = {}) {
   );
 }
 
-export function resizeRgba(img, targetW, targetH) {
+export function resizeRgba(img: RgbaImage, targetW: number, targetH: number): RgbaImage {
   const w = Math.max(1, Math.round(targetW));
   const h = Math.max(1, Math.round(targetH));
   if (w === img.width && h === img.height) {
@@ -79,7 +92,7 @@ export function resizeRgba(img, targetW, targetH) {
   return { width: w, height: h, data: out };
 }
 
-export function toGray(img) {
+export function toGray(img: RgbaImage): Uint8Array {
   const out = new Uint8Array(img.width * img.height);
   for (let i = 0, p = 0; i < out.length; i++, p += 4) {
     // Composite partially transparent pixels over white for stable luminance.
@@ -92,7 +105,7 @@ export function toGray(img) {
   return out;
 }
 
-export function computeDHash(img) {
+export function computeDHash(img: RgbaImage): string {
   const small = resizeRgba(img, 9, 8);
   const gray = toGray(small);
   let bits = 0n;
@@ -106,7 +119,7 @@ export function computeDHash(img) {
   return bits.toString(16).padStart(16, "0");
 }
 
-export function hammingDistanceHex(a, b) {
+export function hammingDistanceHex(a: string, b: string): number {
   try {
     let x = BigInt("0x" + a) ^ BigInt("0x" + b);
     let count = 0;
@@ -117,7 +130,7 @@ export function hammingDistanceHex(a, b) {
   }
 }
 
-export function computeSSIM(imgA, imgB) {
+export function computeSSIM(imgA: RgbaImage, imgB: RgbaImage): { ssim: number; dimensionMismatch: boolean } {
   const dimensionMismatch = imgA.width !== imgB.width || imgA.height !== imgB.height;
   let a = imgA;
   let b = dimensionMismatch ? resizeRgba(imgB, imgA.width, imgA.height) : imgB;
@@ -163,7 +176,7 @@ export function computeSSIM(imgA, imgB) {
   return { ssim: Math.max(0, Math.min(1, weight > 0 ? total / weight : 1)), dimensionMismatch };
 }
 
-function rgbToYiq(r, g, b) {
+function rgbToYiq(r: number, g: number, b: number): { y: number; i: number; q: number } {
   return {
     y: 0.299 * r + 0.587 * g + 0.114 * b,
     i: 0.596 * r - 0.274 * g - 0.322 * b,
@@ -171,7 +184,18 @@ function rgbToYiq(r, g, b) {
   };
 }
 
-export function computePixelDiff(imgA, imgB, { colorDelta = 0.1 } = {}) {
+export function computePixelDiff(
+  imgA: RgbaImage,
+  imgB: RgbaImage,
+  { colorDelta = 0.1 }: { colorDelta?: number } = {}
+): {
+  diffPixels: number;
+  totalPixels: number;
+  diffRatio: number;
+  matchScore: number;
+  dimensionMismatch: boolean;
+  diffMask: RgbaImage;
+} {
   const dimensionMismatch = imgA.width !== imgB.width || imgA.height !== imgB.height;
   const b = dimensionMismatch ? resizeRgba(imgB, imgA.width, imgA.height) : imgB;
   const totalPixels = imgA.width * imgA.height;
@@ -204,8 +228,8 @@ export function computePixelDiff(imgA, imgB, { colorDelta = 0.1 } = {}) {
   };
 }
 
-export function extractPalette(img, k = 6) {
-  const counts = new Map();
+export function extractPalette(img: RgbaImage, k = 6): PaletteEntry[] {
+  const counts = new Map<number, { count: number; r: number; g: number; b: number }>();
   const total = img.width * img.height;
   for (let i = 0, p = 0; i < total; i++, p += 4) {
     if (img.data[p + 3] === 0) continue;
@@ -227,7 +251,7 @@ export function extractPalette(img, k = 6) {
   });
 }
 
-function hexToRgb(hex) {
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
   if (!m) return { r: 0, g: 0, b: 0 };
   const v = parseInt(m[1], 16);
@@ -236,10 +260,13 @@ function hexToRgb(hex) {
 
 const MAX_COLOR_DIST = Math.sqrt(3 * 255 * 255);
 
-export function comparePalettes(palA, palB) {
+export function comparePalettes(
+  palA: readonly PaletteEntry[] | null | undefined,
+  palB: readonly PaletteEntry[] | null | undefined
+): number {
   if (!palA?.length && !palB?.length) return 1;
   if (!palA?.length || !palB?.length) return 0;
-  const oneWay = (from, to) => {
+  const oneWay = (from: readonly PaletteEntry[], to: readonly PaletteEntry[]): number => {
     let score = 0;
     for (const a of from) {
       const ca = hexToRgb(a.hex);
@@ -256,7 +283,15 @@ export function comparePalettes(palA, palB) {
   return Math.max(0, Math.min(1, (oneWay(palA, palB) + oneWay(palB, palA)) / 2));
 }
 
-function edgeProfiles(gray, W, H, x0, y0, w, h) {
+function edgeProfiles(
+  gray: Uint8Array,
+  W: number,
+  _H: number,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number
+): { v: Float64Array; h: Float64Array } {
   const v = new Float64Array(w);
   const hprof = new Float64Array(h);
   for (let y = y0; y < y0 + h; y++) {
@@ -271,7 +306,7 @@ function edgeProfiles(gray, W, H, x0, y0, w, h) {
   return { v, h: hprof };
 }
 
-function splitByGaps(profile, minSegFrac = 0.06) {
+function splitByGaps(profile: Float64Array, minSegFrac = 0.06): Array<[number, number]> {
   const n = profile.length;
   if (n < 4) return [[0, n]];
   let max = 0;
@@ -280,7 +315,7 @@ function splitByGaps(profile, minSegFrac = 0.06) {
   const threshold = max * 0.08;
   const minGap = Math.max(2, Math.round(n * 0.02));
   const minSeg = Math.max(4, Math.round(n * minSegFrac));
-  const segs = [];
+  const segs: Array<[number, number]> = [];
   let start = 0;
   let i = 0;
   while (i < n) {
@@ -301,21 +336,21 @@ function splitByGaps(profile, minSegFrac = 0.06) {
   return segs.length > 1 ? segs : [[0, n]];
 }
 
-export function extractLayoutRegions(img, { maxDepth = 3 } = {}) {
+export function extractLayoutRegions(img: RgbaImage, { maxDepth = 3 }: { maxDepth?: number } = {}): LayoutRegion[] {
   const maxEdge = 96;
   const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
   const small = scale < 1 ? resizeRgba(img, Math.round(img.width * scale), Math.round(img.height * scale)) : img;
   const gray = toGray(small);
-  const regions = [];
+  const regions: Array<{ bbox: BBox }> = [];
   const W = small.width;
   const H = small.height;
 
-  const push = (x, y, w, h) => {
+  const push = (x: number, y: number, w: number, h: number): void => {
     if (regions.length >= 12) return;
     regions.push({ bbox: { x: x / W, y: y / H, w: w / W, h: h / H } });
   };
 
-  const recurse = (x, y, w, h, depth) => {
+  const recurse = (x: number, y: number, w: number, h: number, depth: number): void => {
     if (regions.length >= 12) return;
     if (depth >= maxDepth || w < W * 0.08 || h < H * 0.08) { push(x, y, w, h); return; }
     const prof = edgeProfiles(gray, W, H, x, y, w, h);
@@ -337,18 +372,21 @@ export function extractLayoutRegions(img, { maxDepth = 3 } = {}) {
   return regions.map((r, i) => ({ id: `r-${i}`, bbox: r.bbox }));
 }
 
-export function compareRegionsIoU(regA, regB) {
+export function compareRegionsIoU(
+  regA: readonly LayoutRegion[] | null | undefined,
+  regB: readonly LayoutRegion[] | null | undefined
+): { meanIoU: number; matched: MatchedRegion[] } {
   const a = regA || [];
   const b = regB || [];
   if (a.length === 0 && b.length === 0) return { meanIoU: 1, matched: [] };
-  const pairs = [];
+  const pairs: Array<{ ra: LayoutRegion; rb: LayoutRegion; iou: number }> = [];
   for (const ra of a) {
     for (const rb of b) pairs.push({ ra, rb, iou: bboxIoU(ra.bbox, rb.bbox) });
   }
   pairs.sort((x, y) => y.iou - x.iou);
-  const usedA = new Set();
-  const usedB = new Set();
-  const matched = [];
+  const usedA = new Set<string>();
+  const usedB = new Set<string>();
+  const matched: MatchedRegion[] = [];
   let sum = 0;
   for (const p of pairs) {
     if (usedA.has(p.ra.id) || usedB.has(p.rb.id)) continue;
@@ -361,7 +399,7 @@ export function compareRegionsIoU(regA, regB) {
   return { meanIoU: denom > 0 ? sum / denom : 1, matched };
 }
 
-export function bboxIoU(a, b) {
+export function bboxIoU(a: BBox | null | undefined, b: BBox | null | undefined): number {
   if (!a || !b) return 0;
   const ax2 = a.x + a.w, ay2 = a.y + a.h;
   const bx2 = b.x + b.w, by2 = b.y + b.h;
@@ -372,7 +410,7 @@ export function bboxIoU(a, b) {
   return union > 0 ? inter / union : 0;
 }
 
-export function estimateTypographyBands(img) {
+export function estimateTypographyBands(img: RgbaImage): TypographyBand[] {
   const maxW = 240;
   const scale = Math.min(1, maxW / img.width);
   const small = scale < 1 ? resizeRgba(img, Math.round(img.width * scale), img.height ? Math.round(img.height * scale) : img.height) : img;
@@ -392,7 +430,7 @@ export function estimateTypographyBands(img) {
   variance /= H || 1;
   const std = Math.sqrt(variance);
   const threshold = mean + std * 0.25;
-  const bands = [];
+  const bands: Array<[number, number]> = [];
   let start = -1;
   for (let y = 0; y < H; y++) {
     const active = energy[y] > threshold;
@@ -403,11 +441,11 @@ export function estimateTypographyBands(img) {
     }
   }
   if (start >= 0 && H - start >= 2) bands.push([start, H]);
-  const groups = new Map();
+  const groups = new Map<TypographyBand["level"], { total: number; count: number }>();
   const pxScale = scale < 1 ? 1 / scale : 1;
   for (const [s, e] of bands) {
     const heightPx = Math.round((e - s) * pxScale);
-    let level;
+    let level: TypographyBand["level"];
     if (heightPx >= 36) level = "display";
     else if (heightPx >= 20) level = "heading";
     else if (heightPx >= 11) level = "body";
@@ -417,16 +455,16 @@ export function estimateTypographyBands(img) {
     g.count++;
     groups.set(level, g);
   }
-  const order = ["display", "heading", "body", "caption"];
+  const order: TypographyBand["level"][] = ["display", "heading", "body", "caption"];
   return order
     .filter((level) => groups.has(level))
     .map((level) => {
-      const g = groups.get(level);
+      const g = groups.get(level)!;
       return { level, estimatedHeightPx: Math.round(g.total / g.count), bandCount: g.count };
     });
 }
 
-export function writeDiffPng(diffMask, filePath) {
+export function writeDiffPng(diffMask: RgbaImage, filePath: string): Buffer {
   const png = encodePng(diffMask);
   fs.writeFileSync(filePath, png);
   return png;

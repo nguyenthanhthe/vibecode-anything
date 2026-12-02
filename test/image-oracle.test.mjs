@@ -6,7 +6,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
 
-import { decodePng, encodePng, readImageDimensions } from "../src/core/png.mjs";
+import { decodePng, encodePng, readImageDimensions } from "../dist/core/png.js";
 import {
   decodeImage,
   computeSSIM,
@@ -15,10 +15,10 @@ import {
   comparePalettes,
   extractLayoutRegions,
   compareRegionsIoU
-} from "../src/core/visual.mjs";
-import { verifyInvariant as verifyImageInvariant } from "../src/oracles/image.mjs";
+} from "../dist/core/visual.js";
+import { verifyInvariant as verifyImageInvariant } from "../dist/oracles/image.js";
 
-const CLI = path.resolve("src/cli.mjs");
+const CLI = path.resolve("dist/cli.js");
 
 function runCli(args, cwd) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8" });

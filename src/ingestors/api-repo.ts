@@ -1,15 +1,49 @@
-﻿import fs from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError } from "../core/errors.mjs";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import type {
+  ApiEndpointOption,
+  Diagnostic,
+  HttpResponseObservation,
+  IngestDeps,
+  IngestOptions,
+  IngestResult,
+  Invariant,
+  InvariantExpected,
+  JsonPathAssertion,
+  JsonSchema,
+  RepoExportEntry
+} from "../core/types.js";
 
-function isObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
-function asArray(v) { return Array.isArray(v) ? v : []; }
+interface NormalizedEndpoint {
+  id?: string;
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  query?: Record<string, string | number | boolean>;
+  body: unknown;
+  expectedStatus?: number | number[];
+  jsonSchema?: JsonSchema;
+  jsonPaths?: JsonPathAssertion[];
+  expectedContentType?: string;
+  timeoutMs?: number;
+  explicit?: boolean;
+  fromSpec?: boolean;
+}
 
-function synthesizeSchema(value) {
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function asArray(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function synthesizeSchema(value: unknown): JsonSchema {
   if (value === null) return { type: "null" };
   if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeSchema(value[0]) : {} };
   if (isObject(value)) {
-    const properties = {};
+    const properties: Record<string, JsonSchema> = {};
     for (const [k, v] of Object.entries(value)) properties[k] = synthesizeSchema(v);
     return { type: "object", required: Object.keys(value), properties };
   }
@@ -17,7 +51,15 @@ function synthesizeSchema(value) {
   return { type: typeof value };
 }
 
-async function fetchJson(url, { method = "GET", headers = {}, body, timeoutMs = 10000 } = {}) {
+async function fetchJson(
+  url: string,
+  { method = "GET", headers = {}, body, timeoutMs = 10000 }: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: unknown;
+    timeoutMs?: number;
+  } = {}
+): Promise<HttpResponseObservation> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -28,9 +70,9 @@ async function fetchJson(url, { method = "GET", headers = {}, body, timeoutMs = 
       signal: ctrl.signal
     });
     const text = await res.text();
-    let json = null;
+    let json: unknown = null;
     try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
-    const headersObj = {};
+    const headersObj: Record<string, string> = {};
     for (const [k, v] of res.headers.entries()) headersObj[k.toLowerCase()] = v;
     return { status: res.status, headers: headersObj, text, json };
   } finally {
@@ -38,30 +80,35 @@ async function fetchJson(url, { method = "GET", headers = {}, body, timeoutMs = 
   }
 }
 
-function normalizeEndpoint(ep) {
+function normalizeEndpoint(ep: string | ApiEndpointOption): NormalizedEndpoint | null {
   if (typeof ep === "string") return { method: "GET", path: ep, headers: {}, body: null, explicit: true };
-  if (!isObject(ep)) return null;
+  if (!ep || typeof ep !== "object" || Array.isArray(ep)) return null;
   const method = String(ep.method || "GET").toUpperCase();
-  const p = ep.path || ep.url || "/";
+  const p = String(ep.path || ep.url || "/");
   const pathOnly = /^https?:\/\//i.test(p) ? new URL(p).pathname + new URL(p).search : p;
+  const headers: Record<string, string> = {};
+  if (isObject(ep.headers)) {
+    for (const [k, v] of Object.entries(ep.headers)) headers[k] = String(v);
+  }
+  const query = isObject(ep.query) ? (ep.query as Record<string, string | number | boolean>) : undefined;
   return {
-    id: ep.id,
+    id: typeof ep.id === "string" ? ep.id : undefined,
     method,
     path: pathOnly.startsWith("/") ? pathOnly : `/${pathOnly}`,
-    headers: isObject(ep.headers) ? ep.headers : {},
-    query: isObject(ep.query) ? ep.query : undefined,
+    headers,
+    query,
     body: ep.body ?? null,
     expectedStatus: ep.expectedStatus,
-    jsonSchema: ep.jsonSchema,
-    jsonPaths: ep.jsonPaths,
+    jsonSchema: isObject(ep.jsonSchema) ? (ep.jsonSchema as JsonSchema) : undefined,
+    jsonPaths: Array.isArray(ep.jsonPaths) ? ep.jsonPaths : undefined,
     explicit: true
   };
 }
 
-function buildApiUrl(base, p, query) {
+function buildApiUrl(base: string, p: string, query?: Record<string, string | number | boolean>): string {
   const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
   const baseObj = new URL(baseUrl);
-  let url;
+  let url: URL;
   if (/^https?:\/\//i.test(p)) {
     url = new URL(p);
   } else {
@@ -83,12 +130,12 @@ function buildApiUrl(base, p, query) {
   return url.toString();
 }
 
-function slugify(text, fallback = "root") {
+function slugify(text: string, fallback = "root"): string {
   const s = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
   return s || fallback;
 }
 
-function uniqueId(base, used) {
+function uniqueId(base: string, used: Set<string>): string {
   let id = base.startsWith("inv-") ? base : `inv-${base}`;
   id = slugify(id.replace(/^inv-/, ""), "api");
   id = `inv-${id}`;
@@ -100,14 +147,14 @@ function uniqueId(base, used) {
   return out;
 }
 
-function decodeJsonPointerSegment(seg) {
+function decodeJsonPointerSegment(seg: string): string {
   return seg.replace(/~1/g, "/").replace(/~0/g, "~");
 }
 
-function resolveJsonPointer(doc, ref) {
+function resolveJsonPointer(doc: Record<string, unknown>, ref: string): unknown {
   if (typeof ref !== "string" || !ref.startsWith("#/")) return undefined;
   const parts = ref.slice(2).split("/").map(decodeJsonPointerSegment);
-  let cur = doc;
+  let cur: unknown = doc;
   for (const p of parts) {
     if (cur === null || cur === undefined) return undefined;
     if (Array.isArray(cur)) {
@@ -124,12 +171,12 @@ function resolveJsonPointer(doc, ref) {
   return cur;
 }
 
-function mergeSchemas(base, extra) {
-  if (!isObject(base)) return extra;
+function mergeSchemas(base: unknown, extra: unknown): Record<string, unknown> {
+  if (!isObject(base)) return isObject(extra) ? extra : {};
   if (!isObject(extra)) return base;
-  const out = { ...base, ...extra };
+  const out: Record<string, unknown> = { ...base, ...extra };
   // merge required
-  const req = [...new Set([...(Array.isArray(base.required) ? base.required : []), ...(Array.isArray(extra.required) ? extra.required : [])])];
+  const req = [...new Set([...(Array.isArray(base.required) ? base.required.map(String) : []), ...(Array.isArray(extra.required) ? extra.required.map(String) : [])])];
   if (req.length) out.required = req;
   // merge properties
   if (isObject(base.properties) || isObject(extra.properties)) {
@@ -140,7 +187,12 @@ function mergeSchemas(base, extra) {
   return out;
 }
 
-function resolveSchema(schema, doc, stack = [], memo = new Map()) {
+function resolveSchema(
+  schema: unknown,
+  doc: Record<string, unknown>,
+  stack: string[] = [],
+  memo = new Map<string, Record<string, unknown> | null>()
+): unknown {
   if (!isObject(schema) && !Array.isArray(schema)) return schema;
   if (Array.isArray(schema)) return schema.map((v) => resolveSchema(v, doc, stack, memo));
   if (typeof schema.$ref === "string") {
@@ -154,29 +206,32 @@ function resolveSchema(schema, doc, stack = [], memo = new Map()) {
     if (target === undefined) return { $ref: ref };
     memo.set(ref, null);
     const resolvedTarget = resolveSchema(target, doc, [...stack, ref], memo);
-    const sibling = { ...schema };
+    const sibling: Record<string, unknown> = { ...schema };
     delete sibling.$ref;
-    const merged = Object.keys(sibling).length ? mergeSchemas(resolvedTarget, resolveSchema(sibling, doc, stack, memo)) : resolvedTarget;
+    const merged = Object.keys(sibling).length
+      ? mergeSchemas(resolvedTarget, resolveSchema(sibling, doc, stack, memo))
+      : (isObject(resolvedTarget) ? resolvedTarget : { value: resolvedTarget });
     memo.set(ref, merged);
     return merged;
   }
 
   if (Array.isArray(schema.allOf)) {
-    let merged = {};
+    let merged: Record<string, unknown> = {};
     for (const part of schema.allOf) {
       merged = mergeSchemas(merged, resolveSchema(part, doc, stack, memo));
     }
-    const rest = { ...schema };
+    const rest: Record<string, unknown> = { ...schema };
     delete rest.allOf;
     const resolvedRest = resolveSchema(rest, doc, stack, memo);
     return mergeSchemas(merged, isObject(resolvedRest) ? resolvedRest : {});
   }
 
-  const out = {};
+  const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
     if (k === "properties" && isObject(v)) {
-      out[k] = {};
-      for (const [pk, pv] of Object.entries(v)) out[k][pk] = resolveSchema(pv, doc, stack, memo);
+      const props: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(v)) props[pk] = resolveSchema(pv, doc, stack, memo);
+      out[k] = props;
     } else if (k === "items") {
       out[k] = resolveSchema(v, doc, stack, memo);
     } else if (k === "additionalProperties" && isObject(v)) {
@@ -190,7 +245,12 @@ function resolveSchema(schema, doc, stack = [], memo = new Map()) {
   return out;
 }
 
-function pickParamValue(param) {
+function resolveSchemaObject(schema: unknown, doc: Record<string, unknown>): JsonSchema | undefined {
+  const resolved = resolveSchema(schema, doc);
+  return isObject(resolved) ? (resolved as JsonSchema) : undefined;
+}
+
+function pickParamValue(param: Record<string, unknown> | undefined): unknown {
   if (!isObject(param)) return undefined;
   if (param.example !== undefined) return param.example;
   if (isObject(param.examples)) {
@@ -209,54 +269,59 @@ function pickParamValue(param) {
   return "sample";
 }
 
-function substitutePathParams(p, params) {
-  return String(p).replace(/\{([^}]+)\}/g, (_, name) => {
+function substitutePathParams(p: string, params: readonly Record<string, unknown>[]): string {
+  return String(p).replace(/\{([^}]+)\}/g, (_, name: string) => {
     const param = params.find((pr) => pr.in === "path" && pr.name === name);
     const val = pickParamValue(param);
     return encodeURIComponent(String(val ?? "sample"));
   });
 }
 
-function collectParams(pathItem, op) {
+function collectParams(pathItem: Record<string, unknown>, op: Record<string, unknown>): Record<string, unknown>[] {
   const all = [...asArray(pathItem?.parameters), ...asArray(op?.parameters)].filter(isObject);
   // op overrides path-level by name+in
-  const map = new Map();
+  const map = new Map<string, Record<string, unknown>>();
   for (const p of all) {
-    const key = `${p.in}:${p.name}`;
+    const key = `${String(p.in)}:${String(p.name)}`;
     map.set(key, p);
   }
   return [...map.values()];
 }
 
-function getResponseSpec(op, doc) {
+function getResponseSpec(op: Record<string, unknown>, doc: Record<string, unknown>): {
+  status: number;
+  schema?: JsonSchema;
+  contentType?: string;
+} {
   const responses = isObject(op?.responses) ? op.responses : {};
   const codes = Object.keys(responses);
   const preferred = ["200", "201", "204", "default", ...codes].find((c) => c in responses);
   if (!preferred) return { status: 200 };
-  const resp = responses[preferred] || {};
+  const rawResp = responses[preferred];
+  const resp = isObject(rawResp) ? rawResp : {};
   const status = preferred === "default" ? 200 : Number(preferred);
-  let schema;
-  let contentType;
+  let schema: JsonSchema | undefined;
+  let contentType: string | undefined;
   if (isObject(resp.content)) {
     const jsonKey = Object.keys(resp.content).find((k) => k.toLowerCase().includes("json")) || Object.keys(resp.content)[0];
     if (jsonKey) {
       contentType = jsonKey;
       const media = resp.content[jsonKey];
-      if (isObject(media?.schema)) schema = resolveSchema(media.schema, doc);
+      if (isObject(media) && isObject(media.schema)) schema = resolveSchemaObject(media.schema, doc);
     }
-  } else if (resp.schema) { // swagger 2.0
-    schema = resolveSchema(resp.schema, doc);
+  } else if (isObject(resp.schema)) { // swagger 2.0
+    schema = resolveSchemaObject(resp.schema, doc);
     contentType = "application/json";
   }
   return { status: Number.isFinite(status) ? status : 200, schema, contentType };
 }
 
-function endpointsFromOpenApiDoc(doc, options = {}) {
-  const eps = [];
+function endpointsFromOpenApiDoc(doc: Record<string, unknown>, options: { includeMutating?: boolean } = {}): NormalizedEndpoint[] {
+  const eps: NormalizedEndpoint[] = [];
   const paths = isObject(doc?.paths) ? doc.paths : {};
   const includeMutating = options.includeMutating === true;
   const globalConsumes = asArray(doc.consumes);
-  const basePath = typeof doc?.basePath === 'string' ? doc.basePath.replace(/\/$/, '') : '';
+  const basePath = typeof doc?.basePath === "string" ? doc.basePath.replace(/\/$/, "") : "";
   for (const [rawPath, pathItem] of Object.entries(paths)) {
     if (!isObject(pathItem)) continue;
     for (const [m, op] of Object.entries(pathItem)) {
@@ -272,23 +337,25 @@ function endpointsFromOpenApiDoc(doc, options = {}) {
       });
       const substituted = substitutePathParams(rawPath, params);
       const resolvedPath = `${basePath}${substituted.startsWith("/") ? substituted : `/${substituted}`}` || substituted;
-      const query = {};
-      const headers = {};
+      const query: Record<string, string | number | boolean> = {};
+      const headers: Record<string, string> = {};
       for (const p of params) {
+        const paramName = typeof p.name === "string" ? p.name : "";
+        if (!paramName) continue;
         if (p.in === "query") {
           const val = pickParamValue(p);
-          if (val !== undefined) query[p.name] = val;
+          if (val !== undefined) query[paramName] = val as string | number | boolean;
         } else if (p.in === "header") {
           const val = pickParamValue(p);
-          if (val !== undefined) headers[p.name] = String(val);
+          if (val !== undefined) headers[paramName] = String(val);
         }
       }
-      let body = null;
+      let body: unknown = null;
       if (isObject(op.requestBody)) {
         const content = isObject(op.requestBody.content) ? op.requestBody.content : {};
         const jsonKey = Object.keys(content).find((k) => k.toLowerCase().includes("json")) || Object.keys(content)[0];
         if (jsonKey && isObject(content[jsonKey])) {
-          const media = content[jsonKey];
+          const media = content[jsonKey] as Record<string, unknown>;
           if (media.example !== undefined) body = media.example;
           else if (isObject(media.schema)) body = exampleFromSchema(resolveSchema(media.schema, doc));
         }
@@ -305,7 +372,7 @@ function endpointsFromOpenApiDoc(doc, options = {}) {
       if (body !== null && !headers["content-type"]) {
         const opConsumes = asArray(op.consumes);
         const ct = opConsumes[0] || globalConsumes[0] || "application/json";
-        headers["content-type"] = ct;
+        headers["content-type"] = String(ct);
       }
       eps.push({
         id: `openapi-${method.toLowerCase()}-${slugify(rawPath)}`,
@@ -324,20 +391,20 @@ function endpointsFromOpenApiDoc(doc, options = {}) {
   return eps;
 }
 
-function exampleFromSchema(schema, depth = 0) {
+function exampleFromSchema(schema: unknown, depth = 0): unknown {
   if (!isObject(schema) || depth > 8) return undefined;
   if (schema.example !== undefined) return schema.example;
   if (schema.default !== undefined) return schema.default;
   if (Array.isArray(schema.enum) && schema.enum.length) return schema.enum[0];
   if (Array.isArray(schema.allOf)) {
-    let merged = {};
+    let merged: Record<string, unknown> = {};
     for (const p of schema.allOf) merged = mergeSchemas(merged, p);
     return exampleFromSchema(merged, depth + 1);
   }
   const t = Array.isArray(schema.type) ? schema.type[0] : schema.type;
   if (t === "object" || isObject(schema.properties)) {
-    const out = {};
-    for (const [k, v] of Object.entries(schema.properties || {})) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(isObject(schema.properties) ? schema.properties : {})) {
       const ex = exampleFromSchema(v, depth + 1);
       if (ex !== undefined) out[k] = ex;
       else if (Array.isArray(schema.required) && schema.required.includes(k)) out[k] = "sample";
@@ -354,24 +421,28 @@ function exampleFromSchema(schema, depth = 0) {
   return "sample";
 }
 
-function pickBaseUrlFromSpec(doc, options) {
+function pickBaseUrlFromSpec(doc: Record<string, unknown>, options: IngestOptions): string {
   if (typeof options.baseUrl === "string" && options.baseUrl) return options.baseUrl;
-  if (Array.isArray(doc?.servers) && doc.servers.length && typeof doc.servers[0]?.url === "string") return doc.servers[0].url;
+  if (Array.isArray(doc?.servers) && doc.servers.length && isObject(doc.servers[0]) && typeof doc.servers[0].url === "string") {
+    return doc.servers[0].url;
+  }
   if (typeof doc?.host === "string") {
     const scheme = asArray(doc.schemes)[0] || "http";
     const basePath = typeof doc.basePath === "string" ? doc.basePath : "";
-    return `${scheme}://${doc.host}${basePath}`;
+    return `${String(scheme)}://${doc.host}${basePath}`;
   }
   return "http://localhost";
 }
 
-function isOpenApiDoc(doc) {
-  return isObject(doc) && (doc.openapi || doc.swagger) && isObject(doc.paths);
+function isOpenApiDoc(doc: unknown): doc is Record<string, unknown> {
+  return isObject(doc) && Boolean(doc.openapi || doc.swagger) && isObject(doc.paths);
 }
 
-function scanExportsFromText(text) {
-  const exports = [];
-  const push = (name, kind) => { if (name && !exports.some((e) => e.name === name)) exports.push({ name, kind }); };
+function scanExportsFromText(text: string): RepoExportEntry[] {
+  const exports: RepoExportEntry[] = [];
+  const push = (name: string | undefined, kind: string): void => {
+    if (name && !exports.some((e) => e.name === name)) exports.push({ name, kind });
+  };
 
   // export function foo / export async function foo
   for (const m of text.matchAll(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) push(m[1], "function");
@@ -403,7 +474,7 @@ function scanExportsFromText(text) {
   return exports;
 }
 
-export async function ingestRepo(options = {}, deps = {}) {
+export async function ingestRepo(options: IngestOptions = {}, _deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
   if (!source || typeof source !== "string") {
     throw new VibecodeError("TARGET_MISSING", "Repo ingestor requires --source <repo-dir>");
@@ -413,14 +484,19 @@ export async function ingestRepo(options = {}, deps = {}) {
     throw new VibecodeError("TARGET_MISSING", `Repo source not found: ${source}`);
   }
 
-  const warnings = [];
+  const warnings: Diagnostic[] = [];
   const pkgPath = path.join(repoDir, "package.json");
-  let pkg = null;
+  let pkg: Record<string, unknown> | null = null;
   if (fs.existsSync(pkgPath)) {
-    try { pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")); } catch { warnings.push({ code: "PARSE_WARNING", message: "Could not parse package.json" }); }
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      if (isObject(parsed)) pkg = parsed;
+    } catch {
+      warnings.push({ code: "PARSE_WARNING", message: "Could not parse package.json" });
+    }
   }
 
-  const entryCandidates = [];
+  const entryCandidates: string[] = [];
   if (pkg?.exports) {
     if (typeof pkg.exports === "string") entryCandidates.push(pkg.exports);
     else if (isObject(pkg.exports)) {
@@ -434,9 +510,9 @@ export async function ingestRepo(options = {}, deps = {}) {
   if (typeof pkg?.main === "string") entryCandidates.push(pkg.main);
   for (const c of ["src/index.mjs", "src/index.js", "index.mjs", "index.js"]) entryCandidates.push(c);
 
-  const seen = new Set();
-  const filesPresent = [];
-  const exports = [];
+  const seen = new Set<string>();
+  const filesPresent: string[] = [];
+  const exports: RepoExportEntry[] = [];
   for (const rel of entryCandidates) {
     const norm = rel.replace(/^\.\//, "");
     if (seen.has(norm)) continue;
@@ -449,8 +525,8 @@ export async function ingestRepo(options = {}, deps = {}) {
       for (const e of scanExportsFromText(text)) {
         if (!exports.some((x) => x.name === e.name)) exports.push(e);
       }
-    } catch (err) {
-      warnings.push({ code: "READ_WARNING", message: `Failed to scan ${norm}: ${err.message}` });
+    } catch (err: unknown) {
+      warnings.push({ code: "READ_WARNING", message: `Failed to scan ${norm}: ${errorMessage(err)}` });
     }
     if (exports.length >= 50) break;
   }
@@ -459,7 +535,7 @@ export async function ingestRepo(options = {}, deps = {}) {
     warnings.push({ code: "ADAPTER_DEGRADED", message: "No exports detected; emitting filesPresent-only invariant." });
   }
 
-  const invariant = {
+  const invariant: Invariant = {
     id: "inv-repo-exports",
     domain: "repo",
     type: "repo_exports",
@@ -486,23 +562,25 @@ export async function ingestRepo(options = {}, deps = {}) {
 
 export { scanExportsFromText };
 
-export async function ingestApi(options = {}, deps = {}) {
+export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
   if (!source || typeof source !== "string") {
     throw new VibecodeError("TARGET_MISSING", "API ingestor requires --source <base-url-or-openapi.json>");
   }
-  const warnings = [];
+  const warnings: Diagnostic[] = [];
   let baseUrl = source;
-  let endpoints = [];
-  let specDoc = null;
+  let endpoints: NormalizedEndpoint[] = [];
+  let specDoc: Record<string, unknown> | null = null;
   let specMode = false;
 
   if (Array.isArray(options.endpoints) && options.endpoints.length) {
-    endpoints = options.endpoints.map((e) => normalizeEndpoint(e)).filter(Boolean);
+    endpoints = options.endpoints.map((e) => normalizeEndpoint(e)).filter((e): e is NormalizedEndpoint => e !== null);
   } else if (typeof options.endpointsFile === "string") {
-    const raw = JSON.parse(fs.readFileSync(path.resolve(options.cwd || process.cwd(), options.endpointsFile), "utf8"));
-    const arr = Array.isArray(raw) ? raw : (Array.isArray(raw?.endpoints) ? raw.endpoints : []);
-    endpoints = arr.map((e) => normalizeEndpoint(e)).filter(Boolean);
+    const raw: unknown = JSON.parse(fs.readFileSync(path.resolve(options.cwd || process.cwd(), options.endpointsFile), "utf8"));
+    const arr = Array.isArray(raw) ? raw : (isObject(raw) && Array.isArray(raw.endpoints) ? raw.endpoints : []);
+    endpoints = arr
+      .map((e) => normalizeEndpoint(e as string | ApiEndpointOption))
+      .filter((e): e is NormalizedEndpoint => e !== null);
   }
 
   const isUrl = /^https?:\/\//i.test(source);
@@ -510,7 +588,7 @@ export async function ingestApi(options = {}, deps = {}) {
     const abs = path.resolve(options.cwd || process.cwd(), source);
     if (fs.existsSync(abs) && abs.toLowerCase().endsWith(".json")) {
       try {
-        const doc = JSON.parse(fs.readFileSync(abs, "utf8"));
+        const doc: unknown = JSON.parse(fs.readFileSync(abs, "utf8"));
         if (isOpenApiDoc(doc)) {
           specDoc = doc;
           baseUrl = pickBaseUrlFromSpec(doc, options);
@@ -519,45 +597,53 @@ export async function ingestApi(options = {}, deps = {}) {
             specMode = true;
           }
         }
-      } catch (err) {
-        warnings.push({ code: "BRIDGE_FORMAT_WARNING", message: `Failed to parse OpenAPI source: ${err.message}` });
+      } catch (err: unknown) {
+        warnings.push({ code: "BRIDGE_FORMAT_WARNING", message: `Failed to parse OpenAPI source: ${errorMessage(err)}` });
       }
     }
   }
 
   if (!specDoc && typeof options.baseUrl === "string" && options.baseUrl) baseUrl = options.baseUrl;
   if (endpoints.length === 0) {
-    endpoints = [{ method: "GET", path: "/health" }, { method: "GET", path: "/" }];
+    endpoints = [
+      { method: "GET", path: "/health", headers: {}, body: null },
+      { method: "GET", path: "/", headers: {}, body: null }
+    ];
   }
 
-  const usedIds = new Set();
-  const invariants = [];
+  const usedIds = new Set<string>();
+  const invariants: Invariant[] = [];
   for (const ep of endpoints.slice(0, 25)) {
     const method = String(ep.method || "GET").toUpperCase();
     const url = buildApiUrl(baseUrl, ep.path, ep.query);
-    let observed = null;
-    let probeFailed = null;
+    let observed: HttpResponseObservation | null = null;
+    let probeFailed: unknown = null;
     const shouldProbe = !(options.offline === true && specMode);
     if (shouldProbe) {
       try {
-        observed = await (deps.fetchJson || fetchJson)(url, { method, headers: ep.headers || {}, body: ep.body ?? null, timeoutMs: ep.timeoutMs || 10000 });
-      } catch (err) {
+        observed = await (deps.fetchJson || fetchJson)(url, {
+          method,
+          headers: ep.headers || {},
+          body: ep.body ?? null,
+          timeoutMs: ep.timeoutMs || 10000
+        });
+      } catch (err: unknown) {
         probeFailed = err;
       }
     }
-    const canUseSpecFallback = specMode && (options.offline === true || !!probeFailed);
+    const canUseSpecFallback = specMode && (options.offline === true || Boolean(probeFailed));
     if (!observed && !canUseSpecFallback) {
-      if (probeFailed) warnings.push({ code: "EXEC_ERROR", message: `Failed to probe ${method} ${ep.path}: ${probeFailed.message}` });
+      if (probeFailed) warnings.push({ code: "EXEC_ERROR", message: `Failed to probe ${method} ${ep.path}: ${errorMessage(probeFailed)}` });
       continue;
     }
     if (!observed && canUseSpecFallback) {
       const msg = options.offline === true
         ? `Offline spec-only mode: emitted ${method} ${ep.path} from OpenAPI spec`
-        : `Live probe failed for ${method} ${ep.path}; fell back to OpenAPI spec: ${probeFailed?.message || "unknown error"}`;
+        : `Live probe failed for ${method} ${ep.path}; fell back to OpenAPI spec: ${probeFailed ? errorMessage(probeFailed) : "unknown error"}`;
       warnings.push({ code: options.offline === true ? "ADAPTER_DEGRADED" : "EXEC_ERROR", message: msg });
     }
 
-    const expected = {};
+    const expected: InvariantExpected = {};
     if (observed) {
       expected.status = ep.expectedStatus ?? observed.status;
       if (ep.jsonSchema) expected.jsonSchema = ep.jsonSchema;
@@ -608,6 +694,3 @@ export async function ingestApi(options = {}, deps = {}) {
     warnings
   };
 }
-
-
-

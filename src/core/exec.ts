@@ -1,13 +1,14 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
+import type { CommandExecOptions, CommandExecResult } from "./types.js";
 
 /**
  * Cross-platform quote-aware command tokenizer.
  * Handles "double quotes", 'single quotes', and Windows paths with spaces.
  * Does NOT invoke a shell.
  */
-export function splitCommand(cmdString) {
+export function splitCommand(cmdString: unknown): string[] {
   const s = String(cmdString ?? "");
-  const args = [];
+  const args: string[] = [];
   let cur = "";
   let hasToken = false;
   let inSingle = false;
@@ -36,7 +37,7 @@ export function splitCommand(cmdString) {
   return args;
 }
 
-function isCmdShim(target) {
+function isCmdShim(target: string): boolean {
   return /\.(cmd|bat)$/i.test(target);
 }
 
@@ -46,7 +47,11 @@ function isCmdShim(target) {
  * and prevent injection; on Windows, falls back to shell: true only for
  * .cmd/.bat shims or explicit shell: true.
  */
-export function runCommand(target, args = [], options = {}) {
+export function runCommand(
+  target: string,
+  args: readonly (string | number | boolean)[] = [],
+  options: CommandExecOptions = {}
+): CommandExecResult {
   const {
     stdin,
     env,
@@ -58,7 +63,7 @@ export function runCommand(target, args = [], options = {}) {
   const started = Date.now();
   const useShell = shell || (process.platform === "win32" && isCmdShim(target));
 
-  const spawnOpts = {
+  const spawnOpts: SpawnSyncOptionsWithStringEncoding = {
     cwd,
     encoding: "utf8",
     timeout: timeoutMs,
@@ -71,22 +76,24 @@ export function runCommand(target, args = [], options = {}) {
     spawnOpts.input = String(stdin);
   }
 
-  let res;
+  let res: SpawnSyncReturns<string>;
   try {
     res = spawnSync(target, args.map(String), spawnOpts);
-  } catch (err) {
+  } catch (err: unknown) {
+    const errObj = err instanceof Error ? err : new Error(String(err));
     return {
       exitCode: null,
       signal: null,
       stdout: "",
-      stderr: String(err?.message || err),
+      stderr: errObj.message,
       timedOut: false,
       durationMs: Date.now() - started,
-      error: err
+      error: errObj
     };
   }
 
-  const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM" && Date.now() - started >= timeoutMs - 10;
+  const errno = res.error as NodeJS.ErrnoException | undefined;
+  const timedOut = errno?.code === "ETIMEDOUT" || (res.signal === "SIGTERM" && Date.now() - started >= timeoutMs - 10);
   return {
     exitCode: res.status,
     signal: res.signal || null,

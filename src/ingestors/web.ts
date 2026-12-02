@@ -1,14 +1,40 @@
-import fs from "node:fs";
-import path from "node:path";
-import { VibecodeError } from "../core/errors.mjs";
-import { loadPlaywright } from "../core/adapters.mjs";
-import { saveArtifact, ensureDir, resolveWorkspace } from "../core/store.mjs";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import { loadPlaywright } from "../core/adapters.js";
+import { saveArtifact, ensureDir, resolveWorkspace } from "../core/store.js";
+import type {
+  ContractArtifacts,
+  Diagnostic,
+  FetchRouteObservation,
+  IngestDeps,
+  IngestOptions,
+  IngestResult,
+  Invariant,
+  JsonSchema,
+  PlaywrightBrowserLike,
+  PlaywrightLike,
+  PlaywrightResponseLike,
+  Viewport,
+  WebBoundingBox,
+  WebLandmark,
+  WebNetworkExpectation,
+  WebRouteOption
+} from "../core/types.js";
 
 const LANDMARK_TAGS = ["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"];
 
-function isObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+interface NormalizedRoute {
+  path: string;
+  viewport?: Viewport;
+  waitUntil: string;
+  id?: string;
+  titleContains?: string;
+}
 
-function stripTags(html) {
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function stripTags(html: unknown): string {
   return String(html)
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -21,16 +47,16 @@ function stripTags(html) {
     .trim();
 }
 
-function extractTitle(html) {
+function extractTitle(html: string): string {
   const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   return m ? stripTags(m[1]) : "";
 }
 
-function extractAllLandmarks(html) {
-  const landmarks = [];
+function extractAllLandmarks(html: string): Array<{ tag: string; text: string }> {
+  const landmarks: Array<{ tag: string; text: string }> = [];
   for (const tag of LANDMARK_TAGS) {
     const re = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "gi");
-    let m;
+    let m: RegExpExecArray | null;
     while ((m = re.exec(html)) !== null) {
       landmarks.push({ tag, text: stripTags(m[1]).slice(0, 120) });
     }
@@ -38,13 +64,13 @@ function extractAllLandmarks(html) {
   return landmarks;
 }
 
-function extractLandmarks(html) {
-  const landmarks = [];
+function extractLandmarks(html: string): WebLandmark[] {
+  const landmarks: WebLandmark[] = [];
   for (const tag of LANDMARK_TAGS) {
     const re = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i");
     const m = re.exec(html);
     if (!m) continue;
-    const entry = { tag, required: true };
+    const entry: WebLandmark = { tag, required: true };
     const text = stripTags(m[1]).slice(0, 80);
     if (text && (tag === "h1" || tag === "h2" || tag === "main")) entry.textContains = text;
     landmarks.push(entry);
@@ -52,25 +78,26 @@ function extractLandmarks(html) {
   return landmarks;
 }
 
-function normalizeRoute(route) {
-  if (typeof route === "string") return { path: route.startsWith("/") ? route : `/${route}` };
-  if (!isObject(route)) return { path: "/" };
+function normalizeRoute(route: string | WebRouteOption): NormalizedRoute {
+  if (typeof route === "string") return { path: route.startsWith("/") ? route : `/${route}`, waitUntil: "networkidle" };
+  if (!route || typeof route !== "object" || Array.isArray(route)) return { path: "/", waitUntil: "networkidle" };
+  const vp = route.viewport;
   return {
     path: route.path || "/",
-    viewport: isObject(route.viewport) ? route.viewport : undefined,
+    viewport: vp && typeof vp === "object" && typeof vp.width === "number" && typeof vp.height === "number" ? vp : undefined,
     waitUntil: route.waitUntil || "networkidle",
     id: route.id,
     titleContains: route.titleContains
   };
 }
 
-function buildUrl(base, routePath) {
+function buildUrl(base: string, routePath: string): string {
   if (/^https?:\/\//i.test(routePath)) return routePath;
   const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
   return new URL(routePath, baseUrl).toString();
 }
 
-async function fetchRoute(url, viewport, timeoutMs = 15000) {
+async function fetchRoute(url: string, _viewport?: Viewport, timeoutMs = 15000): Promise<FetchRouteObservation> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -88,18 +115,25 @@ async function fetchRoute(url, viewport, timeoutMs = 15000) {
   }
 }
 
-function slugify(text) {
+function slugify(text: string): string {
   return String(text).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "route";
 }
 
-async function getPlaywright(deps) {
+async function getPlaywright(deps: IngestDeps): Promise<PlaywrightLike | null> {
   const explicit = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
   if (explicit === null) return null;
   return explicit || (await loadPlaywright(deps));
 }
 
-function normalizeNetworkEntry(entry) {
-  const out = {
+function normalizeNetworkEntry(entry: {
+  method?: string;
+  pathPattern?: string;
+  path?: string;
+  status?: number;
+  contentType?: string;
+  jsonSchema?: JsonSchema;
+}): WebNetworkExpectation {
+  const out: WebNetworkExpectation = {
     method: String(entry.method || "GET").toUpperCase(),
     pathPattern: entry.pathPattern || entry.path || "/",
     status: entry.status
@@ -109,7 +143,7 @@ function normalizeNetworkEntry(entry) {
   return out;
 }
 
-export async function ingest(options = {}, deps = {}) {
+export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
   if (!source || typeof source !== "string") {
     throw new VibecodeError("TARGET_MISSING", "Web ingestor requires --source <url>");
@@ -118,7 +152,7 @@ export async function ingest(options = {}, deps = {}) {
   const { artifactsDir } = resolveWorkspace(cwd);
   ensureDir(artifactsDir);
 
-  const warnings = [];
+  const warnings: Diagnostic[] = [];
   let defaultRoute = "/";
   try {
     const parsed = new URL(/^https?:\/\//i.test(source) ? source : `http://${source}`);
@@ -126,12 +160,11 @@ export async function ingest(options = {}, deps = {}) {
     if (p && p !== "/") defaultRoute = p;
   } catch { /* keep "/" */ }
   const routes = (Array.isArray(options.routes) && options.routes.length ? options.routes : [defaultRoute]).map(normalizeRoute);
-  const defaults = options.defaults || {};
 
   const pw = await getPlaywright(deps);
-  let browser = null;
-  let invariants = [];
-  const artifacts = { root: ".vibecode/artifacts", files: {} };
+  let browser: PlaywrightBrowserLike | null = null;
+  const invariants: Invariant[] = [];
+  const artifacts: ContractArtifacts = { root: ".vibecode/artifacts", files: {} };
 
   try {
     if (pw) {
@@ -140,10 +173,10 @@ export async function ingest(options = {}, deps = {}) {
         const url = buildUrl(source, route.path);
         const viewport = route.viewport || { width: 1280, height: 720 };
         const page = await browser.newPage({ viewport });
-        const network = [];
-        const consoleErrors = [];
-        const pageErrors = [];
-        const onResponse = (res) => {
+        const network: Array<{ method: string; pathPattern: string; status: number; contentType?: string }> = [];
+        const consoleErrors: string[] = [];
+        const pageErrors: string[] = [];
+        const onResponse = (res: PlaywrightResponseLike): void => {
           try {
             const parsed = new URL(res.url());
             network.push({
@@ -159,20 +192,20 @@ export async function ingest(options = {}, deps = {}) {
           page.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
           page.on("pageerror", (err) => pageErrors.push(err.message || String(err)));
         }
-        let response = null;
+        let response: PlaywrightResponseLike | null = null;
         try {
           response = await page.goto(url, { waitUntil: route.waitUntil, timeout: 15000 });
-        } catch (err) {
-          warnings.push({ code: "EXEC_ERROR", message: `Navigation failed for ${url}: ${err.message}` });
+        } catch (err: unknown) {
+          warnings.push({ code: "EXEC_ERROR", message: `Navigation failed for ${url}: ${errorMessage(err)}` });
           await page.close?.();
           continue;
         }
         const title = await page.title();
         const landmarks = await page.$$eval(LANDMARK_TAGS.map((t) => t).join(","), (nodes) =>
           nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
-        ).catch(() => []);
-        const boundingBoxes = [];
-        const seenBoxTags = new Set();
+        ).catch(() => [] as Array<{ tag: string; text: string }>);
+        const boundingBoxes: WebBoundingBox[] = [];
+        const seenBoxTags = new Set<string>();
         for (const lm of landmarks) {
           if (seenBoxTags.has(lm.tag)) continue;
           seenBoxTags.add(lm.tag);
@@ -193,7 +226,7 @@ export async function ingest(options = {}, deps = {}) {
         } catch { /* screenshot optional */ }
 
         const titleVal = route.titleContains || (title ? title : undefined);
-        const routeInv = {
+        const routeInv: Invariant = {
           id: route.id || `inv-web-${slug}`,
           domain: "web",
           type: "web_route",
@@ -205,7 +238,11 @@ export async function ingest(options = {}, deps = {}) {
           expected: {
             status: response?.status() ?? 200,
             ...(titleVal ? { titleContains: titleVal } : {}),
-            landmarks: landmarks.map((lm) => ({ tag: lm.tag, required: true, ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {}) }))
+            landmarks: landmarks.map((lm) => ({
+              tag: lm.tag,
+              required: true,
+              ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
+            }))
           },
           tolerance: {}
         };
@@ -253,11 +290,11 @@ export async function ingest(options = {}, deps = {}) {
       });
       for (const route of routes) {
         const url = buildUrl(source, route.path);
-        let obs;
+        let obs: FetchRouteObservation;
         try {
           obs = await (deps.fetchRoute || fetchRoute)(url, route.viewport);
-        } catch (err) {
-          warnings.push({ code: "EXEC_ERROR", message: `Fetch failed for ${url}: ${err.message}` });
+        } catch (err: unknown) {
+          warnings.push({ code: "EXEC_ERROR", message: `Fetch failed for ${url}: ${errorMessage(err)}` });
           continue;
         }
         const slug = slugify(route.path);
@@ -282,7 +319,7 @@ export async function ingest(options = {}, deps = {}) {
     }
 
     // web flow from CLI --flow <file.json>
-    if (options.flow && isObject(options.flow)) {
+    if (options.flow && typeof options.flow === "object" && !Array.isArray(options.flow)) {
       const flow = options.flow;
       if (!pw) {
         warnings.push({

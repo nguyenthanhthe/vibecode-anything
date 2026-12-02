@@ -6,9 +6,9 @@ import {
   validateJsonSchema,
   queryJsonPath,
   makeDefaultContract
-} from "../src/core/schema.mjs";
-import { scoreReport } from "../src/core/parity.mjs";
-import { normalizeText, diffLines, diffJsonSubset } from "../src/core/diff.mjs";
+} from "../dist/core/schema.js";
+import { scoreReport } from "../dist/core/parity.js";
+import { normalizeText, diffLines, diffJsonSubset } from "../dist/core/diff.js";
 
 function v02Contract() {
   const base = makeDefaultContract({ name: "demo", domain: "cli", source: "node ref.mjs" });

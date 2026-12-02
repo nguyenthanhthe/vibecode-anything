@@ -5,12 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 
-import { importRea, importCliAnything } from "../src/ingestors/bridges.mjs";
-import { ingestApi } from "../src/ingestors/api-repo.mjs";
-import { detectDomain } from "../src/ingestors/index.mjs";
-import { verifyInvariant as verifyApiRepoInvariant } from "../src/oracles/api-repo.mjs";
-import { verifyContract } from "../src/oracles/index.mjs";
-import { validateContract } from "../src/core/schema.mjs";
+import { importRea, importCliAnything } from "../dist/ingestors/bridges.js";
+import { ingestApi } from "../dist/ingestors/api-repo.js";
+import { detectDomain } from "../dist/ingestors/index.js";
+import { verifyInvariant as verifyApiRepoInvariant } from "../dist/oracles/api-repo.js";
+import { verifyContract } from "../dist/oracles/index.js";
+import { validateContract } from "../dist/core/schema.js";
 
 function startServer(handler) {
   const server = http.createServer(handler);
