@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -54,11 +56,11 @@ process.exit(1);
   return `${quote(process.execPath)} ${quote(file)}`;
 }
 
-function startMcp({ cwd }: { cwd: string }) {
+function startMcp({ cwd, env }: { cwd: string; env?: Record<string, string | undefined> }) {
   const child = spawn(process.execPath, [CLI, "mcp"], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, VIBECODE_MCP_DEBUG: "" }
+    env: { ...process.env, ...env, VIBECODE_MCP_DEBUG: "" }
   });
   const stdoutLines: string[] = [];
   const pending = new Map<number, { resolve: (msg: RpcResponse) => void }>();
@@ -426,5 +428,207 @@ test("M5: setup/mcp --help prints help and writes nothing", () => {
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
     fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("WS-3A MCP: exposes new schema properties, writes SPEC.md, supports trace ingest + auth verify, and returns antiCheat/repro safely", async () => {
+  const dir = tempDir("vibecode-mcp-ws3a-");
+  const vaultDir = path.join(dir, "vault");
+  const secretToken = "Bearer MCP_SECRET_TOKEN_XYZ";
+  const server = http.createServer((req, res) => {
+    if ((req.headers.authorization || "") !== secretToken) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, item: "alpha" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const mcp = startMcp({ cwd: dir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "ws3a-test", version: "0.0.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    const listed = (await mcp.request("tools/list")) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema: {
+            additionalProperties?: boolean;
+            required?: string[];
+            properties: Record<string, unknown>;
+          };
+        }>;
+      };
+    };
+    const ingestTool = listed.result.tools.find((t) => t.name === "vibecode_ingest")!;
+    const verifyTool = listed.result.tools.find((t) => t.name === "vibecode_verify")!;
+    assert.equal(ingestTool.inputSchema.additionalProperties, false);
+    assert.deepEqual(ingestTool.inputSchema.required, []);
+    for (const prop of ["crop", "env", "fsDiff", "headers", "storageState", "fromCommands", "fromHar"]) {
+      assert.ok(prop in ingestTool.inputSchema.properties, `vibecode_ingest missing property ${prop}`);
+    }
+    assert.equal(verifyTool.inputSchema.additionalProperties, false);
+    for (const prop of ["headers", "storageState"]) {
+      assert.ok(prop in verifyTool.inputSchema.properties, `vibecode_verify missing property ${prop}`);
+    }
+
+    // 1. fromCommands + fromHar combined -> CONTRACT_INVALID
+    const cmdTrace = path.join(dir, "commands.txt");
+    const harTrace = path.join(dir, "session.har");
+    const refCli = path.join(dir, "ref-cli.mjs");
+    const stubCli = path.join(dir, "stub-cli.mjs");
+    fs.writeFileSync(
+      refCli,
+      `const args = process.argv.slice(2);
+if (args.includes("--help")) { console.log("Usage: app"); process.exit(0); }
+if (args[0] === "one") { console.log(JSON.stringify({ v: 1 })); process.exit(0); }
+if (args[0] === "two") { console.log(JSON.stringify({ v: 2 })); process.exit(0); }
+console.error("SECRET_HOLD_TOKEN: unknown");
+process.exit(2);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      stubCli,
+      `console.log(JSON.stringify({ constant: "SAME_OUTPUT_FOR_ALL" }));
+process.exit(0);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      cmdTrace,
+      `${quote(process.execPath)} ${quote(refCli)} one\n${quote(process.execPath)} ${quote(refCli)} two\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      harTrace,
+      JSON.stringify({
+        log: {
+          entries: [
+            {
+              request: {
+                method: "GET",
+                url: `${baseUrl}/data`,
+                headers: [{ name: "Authorization", value: secretToken }]
+              },
+              response: {
+                status: 200,
+                content: { mimeType: "application/json", text: JSON.stringify({ ok: true, item: "alpha" }) }
+              }
+            }
+          ]
+        }
+      }),
+      "utf8"
+    );
+
+    const combinedErr = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { fromCommands: cmdTrace, fromHar: harTrace, force: true }
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+    assert.equal(combinedErr.result.isError, true);
+    assert.equal(combinedErr.result.structuredContent.error.code, "CONTRACT_INVALID");
+
+    // 2. fromCommands ingest without source -> generates SPEC.md + holdout partition
+    const cmdIngestRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { fromCommands: cmdTrace, force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string; specPath: string } } };
+    assert.equal(cmdIngestRes.result.isError, undefined);
+    assert.equal(cmdIngestRes.result.structuredContent.ok, true);
+    assert.equal(cmdIngestRes.result.structuredContent.domain, "cli");
+    assert.ok(fs.existsSync(cmdIngestRes.result.structuredContent.specPath));
+    const vaultFiles = fs.readdirSync(vaultDir, { recursive: true }).map((entry) => String(entry).replace(/\\/g, "/"));
+    assert.ok(vaultFiles.some((f) => f.endsWith("/holdouts.json") || f === "holdouts.json"));
+    assert.equal(fs.existsSync(path.join(dir, ".vibecode", "holdouts.json")), false);
+    const specText = fs.readFileSync(cmdIngestRes.result.structuredContent.specPath, "utf8");
+    assert.equal(specText.includes(vaultDir), false);
+    assert.equal(specText.includes(".vibecode/holdouts.json"), false);
+
+    // 3. vibecode_verify against stub -> antiCheat suspected, repro only on visible failures
+    const stubTarget = `${quote(process.execPath)} ${quote(stubCli)}`;
+    const verifyRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: stubTarget }
+    })) as {
+      result: {
+        structuredContent: {
+          antiCheat?: { status: string; reasons: string[] };
+          results: Array<{ id: string; status: string; repro?: string }>;
+        };
+      };
+    };
+    const vBody = verifyRes.result.structuredContent;
+    assert.equal(vBody.antiCheat?.status, "suspected");
+
+    const contractRes = (await mcp.request("resources/read", { uri: "vibecode://contract" })) as {
+      result: { contents: Array<{ text: string }> };
+    };
+    const visibleContract = JSON.parse(contractRes.result.contents[0].text) as { invariants: Array<{ id: string }> };
+    const visibleIds = new Set(visibleContract.invariants.map((i) => i.id));
+    const visibleFail = vBody.results.find((r) => visibleIds.has(r.id) && r.status === "fail");
+    const holdoutFail = vBody.results.find((r) => !visibleIds.has(r.id) && r.status === "fail");
+    assert.ok(visibleFail && visibleFail.repro && visibleFail.repro.includes(`--invariant ${visibleFail.id}`));
+    assert.ok(holdoutFail, "Expected failing holdout result");
+    assert.equal(holdoutFail.repro, undefined);
+
+    const diffVis = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { invariantId: visibleFail.id }
+    })) as { result: { structuredContent: { repro?: string } } };
+    assert.equal(diffVis.result.structuredContent.repro, visibleFail.repro);
+
+    const diffHold = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { invariantId: holdoutFail.id }
+    })) as { result: { structuredContent: { repro?: string } } };
+    assert.equal(diffHold.result.structuredContent.repro, undefined);
+
+    const reportRes = (await mcp.request("resources/read", { uri: "vibecode://last-report" })) as {
+      result: { contents: Array<{ text: string }> };
+    };
+    assert.equal(reportRes.result.contents[0].text.includes(vaultDir), false);
+    const parsedReport = JSON.parse(reportRes.result.contents[0].text) as {
+      antiCheat?: { status: string };
+      results: Array<{ id: string; repro?: string }>;
+    };
+    assert.equal(parsedReport.antiCheat?.status, "suspected");
+    const reportHoldout = parsedReport.results.find((r) => r.id === holdoutFail.id);
+    assert.equal(reportHoldout?.repro, undefined);
+
+    // 4. fromHar ingest without source + vibecode_verify with headers (no secret leaks)
+    const harIngestRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { fromHar: harTrace, baseUrl, force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string; specPath: string } } };
+    assert.equal(harIngestRes.result.isError, undefined);
+    assert.equal(harIngestRes.result.structuredContent.domain, "api");
+    assert.equal(fs.readFileSync(harIngestRes.result.structuredContent.specPath, "utf8").includes(secretToken), false);
+
+    const apiContractRes = (await mcp.request("resources/read", { uri: "vibecode://contract" })) as {
+      result: { contents: Array<{ text: string }> };
+    };
+    assert.equal(apiContractRes.result.contents[0].text.includes(secretToken), false);
+
+    const apiVerifyRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: baseUrl, headers: { Authorization: secretToken } }
+    })) as { result: { structuredContent: { gate: { passed: boolean }; antiCheat?: { status: string } } } };
+    assert.equal(apiVerifyRes.result.structuredContent.gate.passed, true);
+    assert.equal(apiVerifyRes.result.structuredContent.antiCheat?.status, "clean");
+    assert.equal(JSON.stringify(apiVerifyRes.result.structuredContent).includes(secretToken), false);
+    assert.equal(fs.readFileSync(path.join(dir, ".vibecode", "last-report.json"), "utf8").includes(secretToken), false);
+  } finally {
+    await mcp.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -179,8 +179,9 @@ test("buildSpecMarkdown renders metadata, sources, Zero-Assumption rules, and or
   assert.ok(md.includes("| Soft Gate Mode | fail |"));
   assert.ok(md.includes("| Visible Invariants | 2 |"));
   assert.ok(md.includes("## Zero-Assumption Contract Rules"));
-  assert.ok(md.includes(".vibecode/contract.json"));
-  assert.ok(md.includes(".vibecode/holdouts.json"));
+  assert.ok(md.includes("- Never edit `.vibecode/contract.json` or attempt to locate holdout tests outside the workspace."));
+  assert.equal(md.includes(".vibecode/holdouts.json"), false);
+  assert.equal(md.includes(".vibecode-vault"), false);
 
   const firstSliceIdx = md.indexOf("| slice-first | CLI Core | (none) | `inv-1` |");
   const secondSliceIdx = md.indexOf("| slice-second | Web Entry | `slice-first` | `inv-2` |");
@@ -409,6 +410,8 @@ test("buildSpecMarkdown renders all 9 InvariantTypes completely", () => {
     "- **Network JSON Schema:**",
     "### inv-http-str (http, hard)",
     "- **Method:** `POST`",
+    "- **Request Headers:**",
+    '"[REDACTED]"',
     "- **Max Latency (ms):** `250`",
     "- **JSON Subset:**",
     "- **Body Contains:** `created`",
@@ -447,6 +450,7 @@ test("buildSpecMarkdown renders all 9 InvariantTypes completely", () => {
   ]) {
     assert.ok(md.includes(snippet), `Expected rendered SPEC.md to include: ${snippet}`);
   }
+  assert.equal(md.includes("Bearer token"), false);
 });
 
 test("buildSpecMarkdown never leaks holdout invariants and reports accurate holdout counts", () => {
@@ -492,9 +496,11 @@ test("buildSpecMarkdown never leaks holdout invariants and reports accurate hold
   }
   assert.ok(mdInline.includes("| Visible Invariants | 1 |"));
   assert.ok(mdInline.includes("| slice-core | Core | (none) | `inv-public-1` |"));
+  assert.equal(mdInline.includes(".vibecode/holdouts.json"), false);
+  assert.equal(mdInline.includes(".vibecode-vault"), false);
   assert.ok(
     mdInline.includes(
-      "> 1 unseen holdout invariants (negative inputs, boundary cases) are stored outside this spec in .vibecode/holdouts.json and verified during `vibecode-anything verify`."
+      "> 1 unseen holdout invariants (negative inputs, boundary cases) are stored in an isolated external vault outside this workspace and verified during `vibecode-anything verify`."
     )
   );
 
@@ -503,9 +509,11 @@ test("buildSpecMarkdown never leaks holdout invariants and reports accurate hold
     invariants: [makeInvariant("inv-public-only", "cli", "command", "hard")]
   });
   const mdPartitioned = buildSpecMarkdown(partitionedContract, 5);
+  assert.equal(mdPartitioned.includes(".vibecode/holdouts.json"), false);
+  assert.equal(mdPartitioned.includes(".vibecode-vault"), false);
   assert.ok(
     mdPartitioned.includes(
-      "> 5 unseen holdout invariants (negative inputs, boundary cases) are stored outside this spec in .vibecode/holdouts.json and verified during `vibecode-anything verify`."
+      "> 5 unseen holdout invariants (negative inputs, boundary cases) are stored in an isolated external vault outside this workspace and verified during `vibecode-anything verify`."
     )
   );
 
@@ -621,4 +629,100 @@ test("writeSpecFile writes .vibecode/SPEC.md atomically and honors custom outPat
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("buildSpecMarkdown redacts sensitive headers across http/web_route and renders fsEffects + SPA runtime checks", () => {
+  const secretValues = [
+    "Bearer TOP_SECRET_JWT",
+    "session=TOP_SECRET_COOKIE",
+    "sid=TOP_SECRET_SET_COOKIE",
+    "TOP_SECRET_API_KEY",
+    "Basic TOP_SECRET_PROXY",
+    "TOP_SECRET_X_AUTH"
+  ];
+  const contract = makeBaseContract({
+    invariants: [
+      makeInvariant("inv-cmd-fs", "cli", "command", "hard", {
+        input: { args: ["generate"] },
+        expected: {
+          exitCode: 0,
+          fsEffects: [
+            {
+              status: "created",
+              path: "dist/out.txt",
+              size: 18,
+              sha256: "abc123def",
+              preview: "hello\n```ts\nworld\n```"
+            },
+            {
+              status: "deleted",
+              path: "tmp/stale.log"
+            }
+          ]
+        }
+      }),
+      makeInvariant("inv-http-redact", "api", "http", "hard", {
+        input: {
+          method: "GET",
+          path: "/private",
+          headers: {
+            Authorization: secretValues[0],
+            Cookie: secretValues[1],
+            "X-Api-Key": secretValues[3],
+            "Proxy-Authorization": secretValues[4],
+            "X-Auth-Token": secretValues[5],
+            "X-Safe-Header": "visible-http-value"
+          }
+        },
+        expected: {
+          status: 200,
+          headers: {
+            "Set-Cookie": secretValues[2],
+            "Content-Type": "application/json"
+          }
+        }
+      }),
+      makeInvariant("inv-web-redact", "web", "web_route", "hard", {
+        input: {
+          path: "/portal",
+          headers: {
+            Authorization: secretValues[0],
+            "X-Client-Id": "portal-ui"
+          }
+        },
+        expected: {
+          status: 200,
+          headers: {
+            "Set-Cookie": secretValues[2],
+            "Cache-Control": "no-store"
+          },
+          interactiveLandmarks: [
+            { role: "button", tag: "button", name: "Submit" },
+            { role: "navigation", tag: "nav" }
+          ],
+          noPageErrors: true,
+          noServerErrors: true
+        }
+      })
+    ]
+  });
+
+  const md = buildSpecMarkdown(contract);
+  for (const secret of secretValues) {
+    assert.equal(md.includes(secret), false, `Sensitive header value leaked into SPEC.md: ${secret}`);
+  }
+  assert.ok(md.includes('"[REDACTED]"'));
+  assert.ok(md.includes('"visible-http-value"'));
+  assert.ok(md.includes('"portal-ui"'));
+  assert.ok(md.includes('"application/json"'));
+  assert.ok(md.includes('"no-store"'));
+  assert.ok(md.includes("- **Filesystem Effects:**"));
+  assert.ok(md.includes("- `created` `dist/out.txt` (size=18, sha256=`abc123def`)"));
+  assert.ok(md.includes("- `deleted` `tmp/stale.log`"));
+  assert.ok(md.includes("` ` `ts"));
+  assert.ok(md.includes("- **Interactive Landmarks:**"));
+  assert.ok(md.includes("- `button` `<button>` (name=`Submit`)"));
+  assert.ok(md.includes("- `navigation` `<nav>`"));
+  assert.ok(md.includes("- **No Page Errors:** `true`"));
+  assert.ok(md.includes("- **No Server Errors:** `true`"));
 });

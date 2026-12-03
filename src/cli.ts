@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readContract, readHoldouts, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
+import { writeSpecFile } from "./core/spec-writer.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
 import { verifyContract } from "./oracles/index.js";
 import { probeAdapters } from "./core/adapters.js";
@@ -15,6 +16,8 @@ import type {
   CliProbeSpec,
   ContractV02,
   Domain,
+  IngestOptions,
+  InvariantResult,
   OracleContext,
   WebFlowOption,
   WebRouteOption
@@ -47,9 +50,15 @@ const VALUE_FLAGS = new Set([
   "id",
   "clients",
   "scope",
-  "antigravity-dir"
+  "antigravity-dir",
+  "crop",
+  "env",
+  "header",
+  "storage-state",
+  "from-commands",
+  "from-har"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -110,6 +119,104 @@ function emit(obj: unknown): void {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
 }
 
+function parseCropArg(flags: FlagsMap): string | undefined {
+  if (flags.crop === undefined) return undefined;
+  if (typeof flags.crop !== "string") {
+    throw new VibecodeError("CONTRACT_INVALID", "Invalid --crop value; expected w:h:x:y with positive width and height.");
+  }
+  const match = flags.crop.match(/^\s*(\d+):(\d+):(\d+):(\d+)\s*$/);
+  if (!match) {
+    throw new VibecodeError("CONTRACT_INVALID", "Invalid --crop value; expected w:h:x:y with positive width and height.");
+  }
+  const w = Number(match[1]);
+  const h = Number(match[2]);
+  const x = Number(match[3]);
+  const y = Number(match[4]);
+  if (
+    !Number.isSafeInteger(w) ||
+    !Number.isSafeInteger(h) ||
+    !Number.isSafeInteger(x) ||
+    !Number.isSafeInteger(y) ||
+    w <= 0 ||
+    h <= 0 ||
+    x < 0 ||
+    y < 0
+  ) {
+    throw new VibecodeError("CONTRACT_INVALID", "Invalid --crop value; expected w:h:x:y with positive width and height.");
+  }
+  return `${w}:${h}:${x}:${y}`;
+}
+
+function parseEnvFlags(flags: FlagsMap): Record<string, string> | undefined {
+  const raw = flagList(flags, "env");
+  if (raw.length === 0) return undefined;
+  const env: Record<string, string> = {};
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "--env requires a \"KEY=VALUE\" string.");
+    }
+    const eq = entry.indexOf("=");
+    if (eq < 0) {
+      throw new VibecodeError("CONTRACT_INVALID", "--env must use \"KEY=VALUE\" format.");
+    }
+    const key = entry.slice(0, eq).trim();
+    if (!key) {
+      throw new VibecodeError("CONTRACT_INVALID", "--env key cannot be empty.");
+    }
+    env[key] = entry.slice(eq + 1);
+  }
+  return env;
+}
+
+function parseHeaderFlags(flags: FlagsMap): Record<string, string> | undefined {
+  const raw = flagList(flags, "header");
+  if (raw.length === 0) return undefined;
+  const headers: Record<string, string> = {};
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "--header requires a \"Name: Value\" string.");
+    }
+    const colon = entry.indexOf(":");
+    if (colon < 0) {
+      throw new VibecodeError("CONTRACT_INVALID", "--header must use \"Name: Value\" format.");
+    }
+    const name = entry.slice(0, colon).trim();
+    if (!name) {
+      throw new VibecodeError("CONTRACT_INVALID", "--header name cannot be empty.");
+    }
+    headers[name] = entry.slice(colon + 1).trim();
+  }
+  return headers;
+}
+
+function parseFileFlag(flags: FlagsMap, flagName: string): string | undefined {
+  const raw = flags[flagName];
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `--${flagName} requires a valid file path.`);
+  }
+  const resolved = path.resolve(process.cwd(), raw.trim());
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    throw new VibecodeError("CONTRACT_INVALID", `--${flagName} file does not exist: ${raw.trim()}`);
+  }
+  if (st.isDirectory()) {
+    throw new VibecodeError("CONTRACT_INVALID", `--${flagName} must point to a file, not a directory: ${raw.trim()}`);
+  }
+  return resolved;
+}
+
+function sanitizeReportResult(result: InvariantResult): InvariantResult {
+  if (result.metrics?.redacted === true && "repro" in result) {
+    const copy = { ...result };
+    delete copy.repro;
+    return copy;
+  }
+  return result;
+}
+
 function fail(err: unknown, fallbackCode = 1): void {
   const diag = toDiagnostic(err);
   const code =
@@ -157,11 +264,23 @@ function cmdInit(flags: FlagsMap): void {
 }
 
 async function cmdIngest(flags: FlagsMap): Promise<void> {
-  const source = flags.source;
-  if (typeof source !== "string" || !source) {
-    throw new VibecodeError("TARGET_MISSING", "ingest requires --source <reference>");
+  const crop = parseCropArg(flags);
+  const env = parseEnvFlags(flags);
+  const fsDiff = flags["fs-diff"] === true;
+  const headers = parseHeaderFlags(flags);
+  const storageState = parseFileFlag(flags, "storage-state");
+  const fromCommands = parseFileFlag(flags, "from-commands");
+  const fromHar = parseFileFlag(flags, "from-har");
+  if (fromCommands && fromHar) {
+    throw new VibecodeError("CONTRACT_INVALID", "Cannot combine --from-commands and --from-har in a single ingest.");
   }
-  const domain = typeof flags.domain === "string" ? flags.domain : detectDomain(source);
+
+  const rawSource = typeof flags.source === "string" ? flags.source.trim() : "";
+  if (!rawSource && !fromCommands && !fromHar) {
+    throw new VibecodeError("TARGET_MISSING", "ingest requires --source <reference>, --from-commands <file>, or --from-har <file>");
+  }
+  const effectiveSource = rawSource || fromCommands || fromHar || "";
+  const explicitDomain = typeof flags.domain === "string" && flags.domain.trim() ? flags.domain.trim() : undefined;
 
   const probes: Array<string | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
   if (typeof flags.probes === "string") {
@@ -186,25 +305,35 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
       : (parsedObj && Array.isArray(parsedObj.endpoints) ? (parsedObj.endpoints as Array<string | ApiEndpointOption>) : []);
   }
 
-  const contractName = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : path.basename(process.cwd());
-  const result = await ingest(
-    {
-      domain,
-      source,
-      name: contractName,
-      probes,
-      routes,
-      flow,
-      endpoints,
-      baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : undefined,
-      sceneThreshold: flags["scene-threshold"] !== undefined ? Number(flags["scene-threshold"]) : undefined,
-      maxFrames: flags["max-frames"] !== undefined ? Number(flags["max-frames"]) : undefined,
-      cwd: process.cwd()
-    },
-    {}
-  );
+  const contractName =
+    typeof flags.name === "string" && flags.name.trim()
+      ? flags.name.trim()
+      : (path.basename(process.cwd()) || path.basename(effectiveSource) || "unknown");
 
-  const contract = makeDefaultContract({ name: contractName, domain: result.domain, source });
+  const ingestOptions: IngestOptions = {
+    ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomain(rawSource) } : {})),
+    ...(rawSource ? { source: rawSource } : {}),
+    name: contractName,
+    probes,
+    routes,
+    flow,
+    endpoints,
+    baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : undefined,
+    sceneThreshold: flags["scene-threshold"] !== undefined ? Number(flags["scene-threshold"]) : undefined,
+    maxFrames: flags["max-frames"] !== undefined ? Number(flags["max-frames"]) : undefined,
+    ...(crop !== undefined ? { crop } : {}),
+    ...(env !== undefined ? { env } : {}),
+    ...(fsDiff ? { fsDiff: true } : {}),
+    ...(headers !== undefined ? { headers } : {}),
+    ...(storageState !== undefined ? { storageState } : {}),
+    ...(fromCommands !== undefined ? { fromCommands } : {}),
+    ...(fromHar !== undefined ? { fromHar } : {}),
+    cwd: process.cwd()
+  };
+
+  const result = await ingest(ingestOptions, {});
+
+  const contract = makeDefaultContract({ name: contractName, domain: result.domain, source: effectiveSource });
   const invDomains = (result.invariants || []).map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
   contract.target.domains = [...new Set([result.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))] as Domain[];
   contract.target.sources = result.sources;
@@ -212,11 +341,14 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   contract.invariants = result.invariants;
 
   const contractPath = writeContract(contract, process.cwd(), { force: Boolean(flags.force), replaceHoldouts: true });
+  const holdoutCount = result.invariants.filter((i) => i.holdout === true).length;
+  const specPath = writeSpecFile(process.cwd(), { contract, holdoutCount });
   emit({
     ok: true,
     command: "ingest",
     domain: result.domain,
     contractPath,
+    specPath,
     invariants: result.invariants.length,
     warnings: result.warnings
   });
@@ -228,6 +360,8 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   if (typeof target !== "string" || !target) {
     throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command-or-url>\" for verification.");
   }
+  const headers = parseHeaderFlags(flags);
+  const storageState = parseFileFlag(flags, "storage-state");
 
   const { artifactsDir, cacheDir } = resolveWorkspace(process.cwd());
   const sliceArgs = splitCsvFlags(flagList(flags, "slice"));
@@ -260,10 +394,23 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     cacheDir,
     strict: flags.strict === true,
     invariantIds,
+    ...(headers !== undefined ? { headers } : {}),
+    ...(storageState !== undefined ? { storageState } : {}),
     runtimeCache: {}
   };
 
   const report = await verifyContract(contract, ctx, {});
+  const holdoutIds = new Set(
+    [...readHoldouts(process.cwd()), ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
+  );
+  const escapedTarget = target.replace(/"/g, '\\"');
+  const strictSuffix = flags.strict === true ? " --strict" : "";
+  for (const r of report.results || []) {
+    if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
+      r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}`;
+    }
+  }
+
   writeLastReport(report, process.cwd());
   if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
     const updated = updateSliceProgress(
@@ -400,7 +547,10 @@ function cmdDiff(flags: FlagsMap): void {
   }
   const id = flags.invariant || flags.id;
   if (!id || id === true) {
-    emit(last);
+    emit({
+      ...last,
+      results: (last.results || []).map(sanitizeReportResult)
+    });
     return;
   }
   const result = (last.results || []).find((r) => r.id === id);
@@ -409,7 +559,7 @@ function cmdDiff(flags: FlagsMap): void {
     process.exitCode = 2;
     return;
   }
-  emit(result);
+  emit(sanitizeReportResult(result));
 }
 
 function cmdHelp(): void {
@@ -418,8 +568,12 @@ function cmdHelp(): void {
 Commands:
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
   ingest --domain <cli|web|image|video|api|repo|rea|cli-anything> --source <ref>
-                                               Probe a reference and write a v0.2 contract
+                                               Probe a reference and write .vibecode/contract.json + SPEC.md
+                                               Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
+                                               --header <Key: Value>, --storage-state <file>,
+                                               --from-commands <file>, --from-har <file>
   verify --target "<command-or-url>" [--strict] [--invariant <id>] [--slice <id>]
+         [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle & parity gate
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
                                                Re-run verification automatically on file changes

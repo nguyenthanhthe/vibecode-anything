@@ -83,9 +83,28 @@ export async function getIngestor(domain: string): Promise<IngestorFn> {
 }
 
 export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
-  const domain = options.domain || detectDomain(options.source);
-  const fn = await getIngestor(domain);
-  const result = await fn(options, deps);
+  const hasFromCommands = typeof options.fromCommands === "string" && options.fromCommands.trim().length > 0;
+  const hasFromHar = typeof options.fromHar === "string" && options.fromHar.trim().length > 0;
+  if (hasFromCommands && hasFromHar) {
+    throw new VibecodeError("CONTRACT_INVALID", "Cannot combine --from-commands and --from-har in a single ingest.");
+  }
+
+  let domain: string;
+  let result: IngestResult;
+  if (hasFromCommands) {
+    domain = "cli";
+    const { ingestFromCommands } = await import("./trace.js");
+    result = await ingestFromCommands(options, deps);
+  } else if (hasFromHar) {
+    domain = "api";
+    const { ingestFromHar } = await import("./trace.js");
+    result = await ingestFromHar(options, deps);
+  } else {
+    domain = options.domain || detectDomain(options.source);
+    const fn = await getIngestor(domain);
+    result = await fn(options, deps);
+  }
+
   return {
     domain: result.domain || (domain as Domain),
     sources: result.sources || [],

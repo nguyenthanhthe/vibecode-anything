@@ -1,6 +1,9 @@
+import fs from "node:fs";
 import path from "node:path";
 import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
+import { writeSpecFile } from "../core/spec-writer.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
+import { redactHeaders } from "../ingestors/trace.js";
 import { verifyContract } from "../oracles/index.js";
 import { probeAdapters } from "../core/adapters.js";
 import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
@@ -13,6 +16,7 @@ import type {
   ContractV02,
   Diagnostic,
   Domain,
+  InvariantResult,
   McpServerInstance,
   McpServerOptions,
   McpToolResult,
@@ -79,9 +83,16 @@ const TOOLS = [
         endpoints: { type: "array" },
         baseUrl: { type: "string" },
         sceneThreshold: { type: "number" },
-        maxFrames: { type: "integer" }
+        maxFrames: { type: "integer" },
+        crop: { type: "string" },
+        env: { type: "object", additionalProperties: { type: "string" } },
+        fsDiff: { type: "boolean" },
+        headers: { type: "object", additionalProperties: { type: "string" } },
+        storageState: { type: "string" },
+        fromCommands: { type: "string" },
+        fromHar: { type: "string" }
       },
-      required: ["source"],
+      required: [],
       additionalProperties: false
     }
   },
@@ -95,7 +106,9 @@ const TOOLS = [
         target: { type: "string", description: "Command or URL of the build under test." },
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
         invariantIds: { type: "array", items: { type: "string" } },
-        sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." }
+        sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." },
+        headers: { type: "object", additionalProperties: { type: "string" } },
+        storageState: { type: "string" }
       },
       required: ["target"],
       additionalProperties: false
@@ -161,6 +174,114 @@ function textResult<T>(payload: T, { isError = false }: { isError?: boolean } = 
   };
 }
 
+function parseMcpCrop(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    throw new VibecodeError("CONTRACT_INVALID", "Invalid crop value; expected w:h:x:y with positive width and height.");
+  }
+  const match = raw.match(/^\s*(\d+):(\d+):(\d+):(\d+)\s*$/);
+  if (!match) {
+    throw new VibecodeError("CONTRACT_INVALID", "Invalid crop value; expected w:h:x:y with positive width and height.");
+  }
+  const w = Number(match[1]);
+  const h = Number(match[2]);
+  const x = Number(match[3]);
+  const y = Number(match[4]);
+  if (
+    !Number.isSafeInteger(w) ||
+    !Number.isSafeInteger(h) ||
+    !Number.isSafeInteger(x) ||
+    !Number.isSafeInteger(y) ||
+    w <= 0 ||
+    h <= 0 ||
+    x < 0 ||
+    y < 0
+  ) {
+    throw new VibecodeError("CONTRACT_INVALID", "Invalid crop value; expected w:h:x:y with positive width and height.");
+  }
+  return `${w}:${h}:${x}:${y}`;
+}
+
+function parseMcpStringRecord(raw: unknown, fieldName: string): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be an object mapping strings to strings.`);
+  }
+  const out: Record<string, string> = {};
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    const key = rawKey.trim();
+    if (!key || typeof rawVal !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} entries must have non-empty string keys and string values.`);
+    }
+    out[key] = rawVal;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseMcpFilePath(rootDir: string, raw: unknown, fieldName: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file path string.`);
+  }
+  const resolved = path.resolve(rootDir, raw.trim());
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} file does not exist: ${raw.trim()}`);
+  }
+  if (st.isDirectory()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${raw.trim()}`);
+  }
+  return resolved;
+}
+
+function parseMcpBoolean(raw: unknown, fieldName: string): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "boolean") {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a boolean.`);
+  }
+  return raw;
+}
+
+function sanitizeResult(result: InvariantResult): InvariantResult {
+  if (result.metrics?.redacted === true && "repro" in result) {
+    const copy = { ...result };
+    delete copy.repro;
+    return copy;
+  }
+  return result;
+}
+
+function sanitizeHeadersRecord(headers: unknown): unknown {
+  if (!headers || typeof headers !== "object" || Array.isArray(headers)) return headers;
+  return redactHeaders(headers as Record<string, string>, "mask");
+}
+
+function sanitizeContractResource(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const rec = raw as Record<string, unknown>;
+  if (!Array.isArray(rec.invariants)) return raw;
+  return {
+    ...rec,
+    invariants: rec.invariants
+      .filter((inv) => !(inv && typeof inv === "object" && !Array.isArray(inv) && (inv as Record<string, unknown>).holdout === true))
+      .map((inv) => {
+        if (!inv || typeof inv !== "object" || Array.isArray(inv)) return inv;
+        const item = { ...(inv as Record<string, unknown>) };
+        if (item.input && typeof item.input === "object" && !Array.isArray(item.input)) {
+          const inp = item.input as Record<string, unknown>;
+          if (inp.headers) item.input = { ...inp, headers: sanitizeHeadersRecord(inp.headers) };
+        }
+        if (item.expected && typeof item.expected === "object" && !Array.isArray(item.expected)) {
+          const exp = item.expected as Record<string, unknown>;
+          if (exp.headers) item.expected = { ...exp, headers: sanitizeHeadersRecord(exp.headers) };
+        }
+        return item;
+      })
+  };
+}
+
 function compactReport(report: ParityReport) {
   return {
     schemaVersion: report.schemaVersion,
@@ -173,6 +294,7 @@ function compactReport(report: ParityReport) {
     soft: report.soft,
     gate: report.gate,
     nextAction: report.nextAction,
+    ...(report.antiCheat ? { antiCheat: report.antiCheat } : {}),
     results: (report.results || []).map((r) => ({
       id: r.id,
       type: r.type,
@@ -181,6 +303,7 @@ function compactReport(report: ParityReport) {
       score: r.score,
       ...(Array.isArray(r.failures) && r.failures.length ? { failures: r.failures.slice(0, 5) } : {}),
       ...(r.reason ? { reason: r.reason } : {}),
+      ...(r.repro && r.metrics?.redacted !== true ? { repro: r.repro } : {}),
       durationMs: r.durationMs
     }))
   };
@@ -250,16 +373,32 @@ export function createMcpServer({
   }
 
   async function toolIngest(args: Record<string, unknown> = {}) {
-    const source = args.source;
-    if (typeof source !== "string" || !source.trim()) {
-      throw new VibecodeError("TARGET_MISSING", "vibecode_ingest requires a non-empty source");
+    if (args.source !== undefined && typeof args.source !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest source must be a string.");
     }
-    const domain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : detectDomain(source);
+    const rawSource = typeof args.source === "string" ? args.source.trim() : "";
+    const fromCommands = parseMcpFilePath(rootDir, args.fromCommands, "fromCommands");
+    const fromHar = parseMcpFilePath(rootDir, args.fromHar, "fromHar");
+    if (fromCommands && fromHar) {
+      throw new VibecodeError("CONTRACT_INVALID", "Cannot combine fromCommands and fromHar in a single vibecode_ingest call.");
+    }
+    if (!rawSource && !fromCommands && !fromHar) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_ingest requires source, fromCommands, or fromHar");
+    }
+
+    const crop = parseMcpCrop(args.crop);
+    const env = parseMcpStringRecord(args.env, "env");
+    const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff");
+    const headers = parseMcpStringRecord(args.headers, "headers");
+    const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+
+    const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+    const effectiveSource = rawSource || fromCommands || fromHar || "";
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : path.basename(rootDir);
     const result = await ingest(
       {
-        domain,
-        source,
+        ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomain(rawSource) } : {})),
+        ...(rawSource ? { source: rawSource } : {}),
         name,
         probes: Array.isArray(args.probes) ? (args.probes as Array<string | CliProbeSpec>) : [],
         routes: Array.isArray(args.routes) ? (args.routes as Array<string | WebRouteOption>) : [],
@@ -268,24 +407,34 @@ export function createMcpServer({
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
         maxFrames: typeof args.maxFrames === "number" ? args.maxFrames : undefined,
+        ...(crop !== undefined ? { crop } : {}),
+        ...(env !== undefined ? { env } : {}),
+        ...(fsDiff !== undefined ? { fsDiff } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(storageState !== undefined ? { storageState } : {}),
+        ...(fromCommands !== undefined ? { fromCommands } : {}),
+        ...(fromHar !== undefined ? { fromHar } : {}),
         cwd: rootDir
       },
       deps.ingestDeps || {}
     );
 
-    const contract = makeDefaultContract({ name, domain: result.domain, source });
+    const contract = makeDefaultContract({ name, domain: result.domain, source: effectiveSource });
     const invDomains = (result.invariants || []).map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
     contract.target.domains = [...new Set([result.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))] as Domain[];
     contract.target.sources = result.sources;
     contract.artifacts = result.artifacts;
     contract.invariants = result.invariants;
     const contractPath = writeContract(contract, rootDir, { force: Boolean(args.force), replaceHoldouts: true });
+    const holdoutCount = result.invariants.filter((i) => i.holdout === true).length;
+    const specPath = writeSpecFile(rootDir, { contract, holdoutCount });
 
     return {
       ok: true,
       command: "ingest",
       domain: result.domain,
       contractPath,
+      specPath,
       invariants: result.invariants.length,
       warnings: result.warnings
     };
@@ -296,6 +445,9 @@ export function createMcpServer({
     if (typeof target !== "string" || !target.trim()) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL");
     }
+    const headers = parseMcpStringRecord(args.headers, "headers");
+    const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+    const strict = Boolean(args.strict);
     const contract = readContract(rootDir);
     const { artifactsDir, cacheDir } = resolveWorkspace(rootDir);
     const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map(String).filter(Boolean) : [];
@@ -328,12 +480,24 @@ export function createMcpServer({
         contract,
         artifactsDir,
         cacheDir,
-        strict: Boolean(args.strict),
+        strict,
         invariantIds,
+        ...(headers !== undefined ? { headers } : {}),
+        ...(storageState !== undefined ? { storageState } : {}),
         runtimeCache: {}
       },
       deps.verifyDeps || {}
     );
+    const holdoutIds = new Set(
+      [...readHoldouts(rootDir), ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
+    );
+    const escapedTarget = target.replace(/"/g, '\\"');
+    const strictSuffix = strict ? " --strict" : "";
+    for (const r of report.results || []) {
+      if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
+        r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}`;
+      }
+    }
     writeLastReport(report, rootDir);
     if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
       const updated = updateSliceProgress(
@@ -367,7 +531,7 @@ export function createMcpServer({
     }
     const result = (last.results || []).find((r) => r.id === id);
     if (!result) throw new VibecodeError("NOT_FOUND", `No result for invariant ${id} in the last report.`);
-    return result;
+    return sanitizeResult(result);
   }
 
   async function callTool(name: string, args: Record<string, unknown>) {
@@ -390,15 +554,7 @@ export function createMcpServer({
   function readResource(uri: string) {
     if (uri === "vibecode://contract") {
       const raw = readRawContract(rootDir);
-      const safe =
-        raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray((raw as Record<string, unknown>).invariants)
-          ? {
-              ...(raw as Record<string, unknown>),
-              invariants: ((raw as Record<string, unknown>).invariants as unknown[]).filter(
-                (inv) => !(inv && typeof inv === "object" && !Array.isArray(inv) && (inv as Record<string, unknown>).holdout === true)
-              )
-            }
-          : raw;
+      const safe = sanitizeContractResource(raw);
       return { uri, mimeType: "application/json", text: JSON.stringify(safe, null, 2) };
     }
     if (uri === "vibecode://last-report") {
@@ -406,7 +562,11 @@ export function createMcpServer({
       if (!report) {
         throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
       }
-      return { uri, mimeType: "application/json", text: JSON.stringify(report, null, 2) };
+      const safeReport: ParityReport = {
+        ...report,
+        results: (report.results || []).map(sanitizeResult)
+      };
+      return { uri, mimeType: "application/json", text: JSON.stringify(safeReport, null, 2) };
     }
     throw new VibecodeError("NOT_FOUND", `Unknown resource: ${uri}`);
   }

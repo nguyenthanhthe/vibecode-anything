@@ -170,8 +170,8 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | Command | Purpose | Flags & Options |
 | :--- | :--- | :--- |
 | `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
-| `ingest` | Probe a reference and write a v0.2 `.vibecode/contract.json` | `--source`, `--domain`, `--name`, `--force`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>` |
-| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable) |
+| `ingest` | Probe a reference and write `.vibecode/contract.json` and `.vibecode/SPEC.md` | `--source`, `--domain`, `--name`, `--force`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>`, `--crop <w:h:x:y>`, `--env <KEY=VAL>` (repeatable), `--fs-diff`, `--header <Key: Value>` (repeatable), `--storage-state <file>`, `--from-commands <file>`, `--from-har <file>` |
+| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | (no required flags) |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |
