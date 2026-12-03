@@ -23,6 +23,7 @@ export const VALID_SLICE_STATUSES: Set<string> = new Set(["pending", "in_progres
 
 const VALID_DOMAINS: Set<string> = new Set(["cli", "web", "image", "video", "api", "repo"]);
 const VALID_SEVERITIES: Set<string> = new Set(["hard", "soft"]);
+const VALID_FS_EFFECT_STATUSES: Set<string> = new Set(["created", "modified", "deleted"]);
 const VALID_TYPES: Set<string> = new Set([
   "command",
   "web_route",
@@ -339,7 +340,39 @@ export function validateContract(contract: unknown): ValidationResult {
         errors.push({ path: `${p}.severity`, message: `Invalid severity: ${String(inv.severity)}` });
       }
       if (!isObject(inv.input)) errors.push({ path: `${p}.input`, message: "input must be an object" });
-      if (!isObject(inv.expected)) errors.push({ path: `${p}.expected`, message: "expected must be an object" });
+      if (!isObject(inv.expected)) {
+        errors.push({ path: `${p}.expected`, message: "expected must be an object" });
+      } else if (inv.expected.fsEffects !== undefined) {
+        if (!Array.isArray(inv.expected.fsEffects)) {
+          errors.push({ path: `${p}.expected.fsEffects`, message: "fsEffects must be an array" });
+        } else {
+          inv.expected.fsEffects.forEach((entry, j) => {
+            const ep = `${p}.expected.fsEffects[${j}]`;
+            if (!isObject(entry)) {
+              errors.push({ path: ep, message: "fsEffects entry must be an object" });
+              return;
+            }
+            if (typeof entry.path !== "string" || !entry.path.trim()) {
+              errors.push({ path: `${ep}.path`, message: "path must be a non-empty string" });
+            }
+            if (typeof entry.status !== "string" || !VALID_FS_EFFECT_STATUSES.has(entry.status)) {
+              errors.push({ path: `${ep}.status`, message: "status must be 'created', 'modified', or 'deleted'" });
+            }
+            if (entry.sha256 !== undefined && typeof entry.sha256 !== "string") {
+              errors.push({ path: `${ep}.sha256`, message: "sha256 must be a string" });
+            }
+            if (
+              entry.size !== undefined &&
+              (typeof entry.size !== "number" || !Number.isFinite(entry.size) || entry.size < 0)
+            ) {
+              errors.push({ path: `${ep}.size`, message: "size must be a finite number >= 0" });
+            }
+            if (entry.preview !== undefined && typeof entry.preview !== "string") {
+              errors.push({ path: `${ep}.preview`, message: "preview must be a string" });
+            }
+          });
+        }
+      }
       if (inv.holdout !== undefined && typeof inv.holdout !== "boolean") {
         errors.push({ path: `${p}.holdout`, message: "holdout must be a boolean" });
       }

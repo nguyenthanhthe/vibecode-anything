@@ -1,4 +1,5 @@
 import { scoreReport, redactHoldoutResult } from "../core/parity.js";
+import { evaluateAntiCheat } from "../core/anti-cheat.js";
 import { readHoldouts } from "../core/store.js";
 import { errorMessage, toDiagnostic } from "../core/errors.js";
 import { verifyInvariant as verifyCli } from "./cli.js";
@@ -35,7 +36,7 @@ export async function getOracle(type: string): Promise<OracleFn | null> {
   return null;
 }
 
-export async function verifyInvariant(
+async function executeInvariantRaw(
   invariant: Invariant,
   ctx: OracleContext,
   deps: VerifyDeps = {}
@@ -56,7 +57,7 @@ export async function verifyInvariant(
   }
   try {
     const result = await fn(invariant, ctx, deps);
-    const rawOutcome: InvariantResult = {
+    return {
       id: invariant.id,
       type: invariant.type,
       severity: invariant.severity,
@@ -69,7 +70,6 @@ export async function verifyInvariant(
       ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
       durationMs: Date.now() - started
     };
-    return redactHoldoutResult(invariant, rawOutcome, Boolean(ctx.revealHoldouts));
   } catch (err: unknown) {
     const diag = toDiagnostic(err);
     if (diag.code === "ADAPTER_MISSING") {
@@ -85,7 +85,7 @@ export async function verifyInvariant(
         durationMs: Date.now() - started
       };
     }
-    const rawFailure: InvariantResult = {
+    return {
       id: invariant.id,
       type: invariant.type,
       severity: invariant.severity,
@@ -95,8 +95,16 @@ export async function verifyInvariant(
       diagnostic: diag,
       durationMs: Date.now() - started
     };
-    return redactHoldoutResult(invariant, rawFailure, Boolean(ctx.revealHoldouts));
   }
+}
+
+export async function verifyInvariant(
+  invariant: Invariant,
+  ctx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<InvariantResult> {
+  const rawOutcome = await executeInvariantRaw(invariant, ctx, deps);
+  return redactHoldoutResult(invariant, rawOutcome, Boolean(ctx.revealHoldouts));
 }
 
 export async function verifyContract(
@@ -114,11 +122,23 @@ export async function verifyContract(
       }
     }
   }
+  const evaluatedInvariants: Invariant[] = [];
   const results: InvariantResult[] = [];
+  const candidateHashes = new Map<string, string>();
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
   for (const inv of mergedInvariants) {
     if (ids && !ids.has(inv.id)) continue;
-    results.push(await verifyInvariant(inv, ctx, deps));
+    evaluatedInvariants.push(inv);
+    const rawOutcome = await executeInvariantRaw(inv, ctx, deps);
+    const rawHash = rawOutcome.metrics?.candidateOutputHash;
+    if (typeof rawHash === "string" && rawHash.length > 0) {
+      candidateHashes.set(inv.id, rawHash);
+    }
+    results.push(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)));
   }
-  return scoreReport({ ...contract, invariants: mergedInvariants }, results, { strict: Boolean(ctx.strict) });
+  const antiCheat = evaluateAntiCheat(evaluatedInvariants, results, candidateHashes);
+  return scoreReport({ ...contract, invariants: mergedInvariants }, results, {
+    strict: Boolean(ctx.strict),
+    antiCheat
+  });
 }

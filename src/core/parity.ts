@@ -1,5 +1,5 @@
 import { SCHEMA_VERSION } from "./schema.js";
-import type { ContractV02, GateStatus, Invariant, InvariantResult, NextAction, ParityReport } from "./types.js";
+import type { AntiCheatReport, ContractV02, GateStatus, Invariant, InvariantResult, NextAction, ParityReport } from "./types.js";
 
 /**
  * Redact failing/errored holdout invariant details unless revealHoldouts is enabled.
@@ -35,7 +35,7 @@ export function redactHoldoutResult(
 export function scoreReport(
   contract: Partial<ContractV02> | null | undefined,
   results: InvariantResult[],
-  options: { strict?: boolean } = {}
+  options: { strict?: boolean; antiCheat?: AntiCheatReport } = {}
 ): ParityReport {
   const strict = Boolean(options.strict);
   const hardResults: InvariantResult[] = [];
@@ -112,14 +112,28 @@ export function scoreReport(
     }
   }
 
+  if (options.antiCheat?.status === "suspected") {
+    status = "fail";
+    for (const reason of options.antiCheat.reasons) {
+      if (reason && !reasons.includes(reason)) {
+        reasons.push(reason);
+      }
+    }
+  }
+
   let exitCode = 0;
   if (status === "fail") exitCode = 1;
   else if (status === "incomplete") exitCode = 2;
   else exitCode = 0;
 
   let nextAction: NextAction = "none";
-  if (hardFailed > 0 || (hardEvaluated > 0 && hardParity < hardReq - 1e-12)) nextAction = "fix_hard_invariants_first";
-  else if (status === "incomplete") nextAction = "add_or_enable_invariants_or_adapters";
+  if (
+    options.antiCheat?.status === "suspected" ||
+    hardFailed > 0 ||
+    (hardEvaluated > 0 && hardParity < hardReq - 1e-12)
+  ) {
+    nextAction = "fix_hard_invariants_first";
+  } else if (status === "incomplete") nextAction = "add_or_enable_invariants_or_adapters";
   else if (status === "pass_with_warnings") nextAction = "review_soft_warnings";
   else nextAction = "none";
 
@@ -160,6 +174,7 @@ export function scoreReport(
       reasons
     },
     nextAction,
+    ...(options.antiCheat ? { antiCheat: options.antiCheat } : {}),
     results
   };
 }
