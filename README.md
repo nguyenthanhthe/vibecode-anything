@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.png" width="92" alt="vibecode-anything logo" />
+
 # vibecode-anything
 
 ### Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated oracle at every step.
@@ -16,6 +18,10 @@
 [Quick Start](#quick-start) · [How It Works](#how-it-works) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
 <code>npx vibecode-anything setup</code>
+
+<br/><br/>
+
+<img src="assets/demo.gif" width="840" alt="vibecode-anything agent session differential verification demo" />
 
 </div>
 
