@@ -39,12 +39,20 @@ vibecode-anything ingest --domain video --source ./frames/ --force
 # 2. Run the differential oracle against your new build
 vibecode-anything verify --target "node ./new-cli.mjs"
 vibecode-anything verify --target "node ./new-cli.mjs" --strict   # soft mismatches fail too
+vibecode-anything verify --target "node ./new-cli.mjs" --slice inv-cli-help   # verify one incremental slice
 
-# 3. Inspect status / one diff
+# 3. Re-verify automatically when a target or its source changes
+vibecode-anything watch --target "node ./new-cli.mjs" --watch-path ./src --debounce 250
+
+# 4. Inspect status / one diff
 vibecode-anything status
 vibecode-anything diff --invariant inv-cli-help
 
-# 4. Register MCP + SKILL.md for Claude Code / Cursor / Antigravity
+# 5. Check the environment (Node, adapters, optional CLIs, MCP registration)
+vibecode-anything doctor
+vibecode-anything doctor --strict   # warnings become exit 1
+
+# 6. Register MCP + SKILL.md for Claude Code / Cursor / Antigravity
 vibecode-anything setup --clients auto --scope project
 vibecode-anything setup --dry-run
 ```
@@ -53,8 +61,9 @@ vibecode-anything setup --dry-run
 
 `vibecode-anything mcp` speaks **newline-delimited JSON-RPC 2.0 over stdio** (never logs to stdout):
 
-- **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`
+- **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
 - **Resources:** `vibecode://contract`, `vibecode://last-report`
+- `vibecode_verify` also accepts `sliceIds` for incremental slice verification; `vibecode_status` reports a slice summary from the contract.
 
 ---
 
@@ -78,9 +87,11 @@ node examples/02-web-image-rebuild/run.mjs  # Web HTTP fallback + pure-Node PNG 
 | :--- | :--- | :--- |
 | `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
 | `ingest` | Probe a reference and write a v0.2 `.vibecode/contract.json` | `--source`, `--domain`, `--name`, `--force`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>` |
-| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable) |
-| `status` | Show contract metadata, adapter availability, and last report summary | (no required flags) |
+| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable) |
+| `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
+| `status` | Show contract metadata, adapter availability, slice summary, and last report summary | (no required flags) |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |
+| `doctor` | Report environment health: Node, optional adapters, optional CLIs, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>` |
 | `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |
 | `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|claude-code,cursor,antigravity>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
 | `help` | Print CLI usage summary (also `--help` / `-h` after any subcommand) | `--help`, `-h` |
@@ -109,6 +120,7 @@ Everything core is **zero-dependency** (Node built-ins only). Optional adapters 
 
 - [x] **v0.1.0-alpha:** Core `.vibecode/contract.json` schema, CLI skeleton, `cli` differential oracle, `SKILL.md`
 - [x] **v0.2.0:** Multi-modal ingest/oracle support (`web`, `api`, `repo`, `image`, `video`), `rea` / `CLI-Anything` adapters, stdio MCP server, idempotent `setup`, and the A/B benchmark harness
+- [x] **v0.3.0:** Incremental slice tracking in .vibecode/contract.json, watch mode, environment doctor, and 100% TypeScript test/benchmark suite
 
 ---
 
@@ -117,16 +129,16 @@ Everything core is **zero-dependency** (Node built-ins only). Optional adapters 
 Run the self-contained offline mutation & coverage suite (generates contracts + injects subtle regressions across CLI, web, image, and video):
 
 ```bash
-node benchmarks/run.mjs                         # print Markdown coverage & subtle-bug tables
-node benchmarks/run.mjs --json                  # emit machine-readable benchmark JSON
+node benchmarks/run.ts                          # print Markdown coverage & subtle-bug tables
+node benchmarks/run.ts --json                   # emit machine-readable benchmark JSON
 ```
 
 The A/B agent evaluation protocol and golden/results aggregator live in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md):
 
 ```bash
-node benchmarks/runner.mjs --list
-node benchmarks/runner.mjs --prepare            # ingest each task's reference into benchmarks/golden/
-node benchmarks/runner.mjs --results <dir>      # aggregate runs → benchmarks/summary.json + Markdown table
+node benchmarks/runner.ts --list
+node benchmarks/runner.ts --prepare             # ingest each task's reference into benchmarks/golden/
+node benchmarks/runner.ts --results <dir>       # aggregate runs → benchmarks/summary.json + Markdown table
 ```
 
 ---
