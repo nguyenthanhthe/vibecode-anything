@@ -16,6 +16,14 @@ import type {
 
 const DEFAULT_TIMEOUT = 5000;
 const MAX_SUBCOMMANDS = 12;
+const MAX_HOLDOUT_PROBES = 12;
+const VALUE_FLAG_RE = /(--[a-z][a-z0-9_-]*)(?:\s+|\s*=\s*)(?:<[a-z0-9_|-]+>|\[[a-z0-9_|-]+\]|[A-Z_]{2,})/gi;
+const STDIN_HELP_RE = /\bstdin\b|\bstandard input\b|\bpipe\b/i;
+
+function firstLineOrToken(text: string, maxLen: number): string {
+  const line = String(text || "").trim().split(/\r?\n/).find((l) => l.trim())?.trim() || "";
+  return line.slice(0, maxLen);
+}
 
 interface CliProbeEntry {
   args: string[];
@@ -194,6 +202,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   }
 
   let subcommands: string[] = [];
+  let helpStdout = "";
   let helpStderr = "";
   try {
     const helpRun = runCommand(target, [...baseArgs, "--help"], {
@@ -202,9 +211,10 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       timeoutMs: deps.timeoutMs || DEFAULT_TIMEOUT,
       env: { NO_COLOR: "1" }
     });
+    helpStdout = helpRun.stdout || "";
     helpStderr = helpRun.stderr || "";
-    subcommands = parseHelpSubcommands(helpRun.stdout);
-    if (subcommands.length === 0) subcommands = parseHelpSubcommands(helpRun.stderr);
+    subcommands = parseHelpSubcommands(helpStdout);
+    if (subcommands.length === 0) subcommands = parseHelpSubcommands(helpStderr);
     for (const cmd of subcommands) addProbe([cmd, "--help"], { name: `cmd-${cmd}`, subcommand: true });
   } catch (err: unknown) {
     warnings.push({ code: "EXEC_ERROR", message: `Help probe failed: ${errorMessage(err)}` });
@@ -212,6 +222,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
 
   const invariants: Invariant[] = [];
   const usedIds = new Set<string>();
+  const subcommandHelpOutputs: Array<{ subcommand: string; stdout: string }> = [];
   try {
     for (const probe of probes) {
       const run = runCommand(target, [...baseArgs, ...probe.args], {
@@ -227,6 +238,9 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       if (run.error && run.exitCode === null) {
         warnings.push({ code: "EXEC_ERROR", message: `Probe ${probe.args.join(" ")} failed: ${run.error.message}` });
         continue;
+      }
+      if (probe.subcommand && probe.args.length === 2 && probe.args[1] === "--help") {
+        subcommandHelpOutputs.push({ subcommand: probe.args[0], stdout: run.stdout || "" });
       }
       const expected: InvariantExpected = probe.expected
         ? { ...probe.expected }
@@ -259,6 +273,120 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         },
         expected,
         tolerance: {}
+      });
+    }
+
+    // Synthesize up to MAX_HOLDOUT_PROBES negative/boundary holdout probes.
+    let holdoutCount = 0;
+    const emitHoldoutProbe = (opts: {
+      baseId: string;
+      args: string[];
+      stdin: string;
+      description: string;
+      holdoutHint: string;
+      tags: string[];
+    }): void => {
+      if (holdoutCount >= MAX_HOLDOUT_PROBES) return;
+      const run = runCommand(target, [...baseArgs, ...opts.args], {
+        stdin: opts.stdin,
+        cwd: sandbox,
+        timeoutMs: deps.timeoutMs || DEFAULT_TIMEOUT,
+        env: { NO_COLOR: "1" }
+      });
+      if (run.timedOut || run.exitCode === null || run.exitCode === 0) return;
+      let id = opts.baseId;
+      if (usedIds.has(id)) {
+        let n = 2;
+        while (usedIds.has(`${id}-${n}`)) n++;
+        id = `${id}-${n}`;
+      }
+      usedIds.add(id);
+      holdoutCount++;
+      const stderrSnippet = firstLineOrToken(run.stderr || "", 64);
+      const expected: InvariantExpected = {
+        exitCode: run.exitCode,
+        ...(stderrSnippet ? { stderrContains: [stderrSnippet] } : {})
+      };
+      invariants.push({
+        id,
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        holdout: true,
+        holdoutHint: opts.holdoutHint,
+        description: opts.description,
+        tags: opts.tags,
+        sourceId: "src-1",
+        input: {
+          args: opts.args,
+          stdin: opts.stdin,
+          env: { NO_COLOR: "1" },
+          cwd: ".",
+          timeoutMs: deps.timeoutMs || DEFAULT_TIMEOUT
+        },
+        expected,
+        tolerance: {}
+      });
+    };
+
+    const valueFlags: Array<{ subcommand: string | null; flag: string }> = [];
+    const seenFlags = new Set<string>();
+    const helpSources: Array<{ subcommand: string | null; stdout: string }> = [
+      { subcommand: null, stdout: helpStdout },
+      ...subcommandHelpOutputs
+    ];
+    for (const hs of helpSources) {
+      VALUE_FLAG_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = VALUE_FLAG_RE.exec(hs.stdout)) !== null) {
+        const flag = m[1];
+        if (seenFlags.has(flag)) continue;
+        seenFlags.add(flag);
+        valueFlags.push({ subcommand: hs.subcommand, flag });
+        if (valueFlags.length >= 6) break;
+      }
+      if (valueFlags.length >= 6) break;
+    }
+
+    for (const { subcommand, flag } of valueFlags) {
+      if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
+      const args = subcommand ? [subcommand, flag] : [flag];
+      emitHoldoutProbe({
+        baseId: `inv-cli-holdout-missing-${slug(args)}`,
+        args,
+        stdin: "",
+        description: `CLI holdout probe: missing value for ${args.join(" ")}`,
+        holdoutHint: `Missing value handling for ${flag}`,
+        tags: ["holdout", "negative", "flag"]
+      });
+    }
+
+    const stdinSubcommands = subcommandHelpOutputs
+      .filter((s) => STDIN_HELP_RE.test(s.stdout))
+      .map((s) => s.subcommand)
+      .slice(0, 4);
+    for (const subcommand of stdinSubcommands) {
+      for (const [kind, stdinVal] of [["empty", ""], ["bad-json", "{bad-json"]] as const) {
+        if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
+        emitHoldoutProbe({
+          baseId: `inv-cli-holdout-stdin-${slug([subcommand, kind])}`,
+          args: [subcommand],
+          stdin: stdinVal,
+          description: `CLI holdout probe: ${kind} stdin for ${subcommand}`,
+          holdoutHint: `Invalid or empty stdin handling for ${subcommand}`,
+          tags: ["holdout", "negative", "stdin"]
+        });
+      }
+    }
+
+    if (holdoutCount < MAX_HOLDOUT_PROBES) {
+      emitHoldoutProbe({
+        baseId: "inv-cli-holdout-unknown-cmd",
+        args: ["__vibecode_unknown_cmd__"],
+        stdin: "",
+        description: "CLI holdout probe: unknown subcommand rejection",
+        holdoutHint: "Unknown subcommand rejection",
+        tags: ["holdout", "negative", "subcommand"]
       });
     }
   } finally {

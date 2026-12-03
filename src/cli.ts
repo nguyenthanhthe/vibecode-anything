@@ -8,6 +8,8 @@ import { probeAdapters } from "./core/adapters.js";
 import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "./core/slices.js";
 import { startWatch, formatWatchEvent } from "./core/watch.js";
 import { runDoctor } from "./core/doctor.js";
+import { writeSpecFile } from "./core/spec-writer.js";
+import { writeHtmlReport } from "./core/html-report.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.js";
 import type {
@@ -20,7 +22,7 @@ import type {
   WebRouteOption
 } from "./core/types.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 const CONTRACT_DIR = ".vibecode";
 const CONTRACT_FILE = path.join(CONTRACT_DIR, "contract.json");
 
@@ -35,6 +37,9 @@ const VALUE_FLAGS = new Set([
   "probe",
   "probes",
   "route",
+  "crawl-depth",
+  "holdout-route",
+  "out",
   "flow",
   "endpoints",
   "base-url",
@@ -49,7 +54,7 @@ const VALUE_FLAGS = new Set([
   "scope",
   "antigravity-dir"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "no-spec", "no-report", "reveal-holdouts", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -116,6 +121,7 @@ function fail(err: unknown, fallbackCode = 1): void {
     diag.code === "TARGET_MISSING" ||
     diag.code === "CONTRACT_INVALID" ||
     diag.code === "CONTRACT_NOT_FOUND" ||
+    diag.code === "CONFIG_INVALID" ||
     diag.code === "ADAPTER_MISSING" ||
     diag.code === "NOT_FOUND"
       ? 2
@@ -172,6 +178,15 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   }
 
   const routes: Array<string | WebRouteOption> = flagList(flags, "route").filter((r): r is string => typeof r === "string");
+  const holdoutRoutes = flagList(flags, "holdout-route").filter((r): r is string => typeof r === "string");
+  let crawlDepth: number | undefined;
+  if (flags["crawl-depth"] !== undefined) {
+    const parsedDepth = Number(flags["crawl-depth"]);
+    if (!Number.isInteger(parsedDepth) || parsedDepth < 1 || parsedDepth > 3) {
+      throw new VibecodeError("CONFIG_INVALID", `Invalid --crawl-depth: ${String(flags["crawl-depth"])}. Expected integer 1..3.`);
+    }
+    crawlDepth = parsedDepth;
+  }
   let flow: WebFlowOption | null = null;
   if (typeof flags.flow === "string") {
     flow = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), flags.flow), "utf8")) as WebFlowOption;
@@ -187,6 +202,7 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   }
 
   const contractName = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : path.basename(process.cwd());
+  const noSpec = flags["no-spec"] === true;
   const result = await ingest(
     {
       domain,
@@ -194,6 +210,9 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
       name: contractName,
       probes,
       routes,
+      ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+      ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
+      noSpec,
       flow,
       endpoints,
       baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : undefined,
@@ -212,11 +231,13 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   contract.invariants = result.invariants;
 
   const contractPath = writeContract(contract, process.cwd(), { force: Boolean(flags.force) });
+  const specPath = noSpec ? undefined : writeSpecFile(process.cwd(), { contract });
   emit({
     ok: true,
     command: "ingest",
     domain: result.domain,
     contractPath,
+    ...(specPath ? { specPath } : {}),
     invariants: result.invariants.length,
     warnings: result.warnings
   });
@@ -259,12 +280,17 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     artifactsDir,
     cacheDir,
     strict: flags.strict === true,
+    revealHoldouts: flags["reveal-holdouts"] === true,
     invariantIds,
     runtimeCache: {}
   };
 
   const report = await verifyContract(contract, ctx, {});
   writeLastReport(report, process.cwd());
+  const htmlReportPath =
+    flags["no-report"] === true
+      ? undefined
+      : writeHtmlReport({ contract, report, workspaceDir: process.cwd() });
   if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
     const updated = updateSliceProgress(
       contract,
@@ -272,11 +298,22 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
       resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
     );
     writeContract(updated, process.cwd(), { force: true });
-    emit({ ...report, slices: summarizeSlices(updated) });
+    emit({ ...report, ...(htmlReportPath ? { htmlReportPath } : {}), slices: summarizeSlices(updated) });
   } else {
-    emit(report);
+    emit({ ...report, ...(htmlReportPath ? { htmlReportPath } : {}) });
   }
   process.exitCode = report.gate.exitCode;
+}
+
+function cmdReport(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  const last = readLastReport(process.cwd());
+  if (!last) {
+    throw new VibecodeError("NOT_FOUND", "No .vibecode/last-report.json yet. Run 'vibecode-anything verify' first.");
+  }
+  const outPath = typeof flags.out === "string" && flags.out.trim() ? path.resolve(process.cwd(), flags.out) : undefined;
+  const htmlReportPath = writeHtmlReport({ contract, report: last, workspaceDir: process.cwd() }, outPath);
+  emit({ ok: true, command: "report", htmlReportPath });
 }
 
 async function cmdWatch(flags: FlagsMap): Promise<void> {
@@ -421,6 +458,7 @@ Commands:
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
                                                Re-run verification automatically on file changes
   status                                       Show contract metadata, adapters, slices, and last report
+  report [--out <file.html>]                   Generate standalone HTML parity report from last verify
   diff --invariant <id>                        Show the last result/diff for one invariant
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>]
                                                Check Node, adapters, optional CLIs, and MCP registration
@@ -444,6 +482,7 @@ async function main(): Promise<void> {
     else if (command === "verify") await cmdVerify(flags);
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus();
+    else if (command === "report") cmdReport(flags);
     else if (command === "diff") cmdDiff(flags);
     else if (command === "doctor") await cmdDoctor(flags);
     else if (command === "mcp") {

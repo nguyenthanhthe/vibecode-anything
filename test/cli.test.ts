@@ -56,7 +56,7 @@ test("doctor, watch --help/missing-target, and verify --slice update status clea
       encoding: "utf8"
     });
     assert.equal(watchHelp.status, 0, watchHelp.stderr);
-    assert.match(watchHelp.stdout, /vibecode-anything v0\.3\.0/);
+    assert.match(watchHelp.stdout, /vibecode-anything v0\.4\.0/);
     assert.match(watchHelp.stdout, /watch --target/);
 
     const watchNoTarget = spawnSync(process.execPath, [CLI, "watch"], {

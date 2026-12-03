@@ -170,10 +170,11 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | Command | Purpose | Flags & Options |
 | :--- | :--- | :--- |
 | `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
-| `ingest` | Probe a reference and write a v0.2 `.vibecode/contract.json` | `--source`, `--domain`, `--name`, `--force`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>` |
-| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable) |
+| `ingest` | Probe a reference and write `.vibecode/contract.json` + `.vibecode/SPEC.md` | `--source`, `--domain`, `--name`, `--force`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--crawl-depth <1..3>`, `--holdout-route` (repeatable), `--no-spec`, `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>` |
+| `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--no-report`, `--reveal-holdouts` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | (no required flags) |
+| `report` | Generate standalone HTML5 parity report from contract + last report | `--out <file.html>` |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |
 | `doctor` | Report environment health: Node, optional adapters, optional CLIs, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>` |
 | `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |

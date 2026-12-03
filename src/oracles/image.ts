@@ -84,7 +84,11 @@ async function resolveCandidatePath(invariant: Invariant, ctx: OracleContext, de
   const target = ctx.target;
   if (!target) throw new VibecodeError("TARGET_MISSING", "Missing --target <image-path-or-url> for image verification.");
   if (/^https?:\/\//i.test(target)) {
-    return captureUrlScreenshot(target, { ...ctx, currentInvariantId: invariant.id }, deps);
+    const resolvedUrl =
+      typeof invariant.input?.urlPath === "string"
+        ? new URL(invariant.input.urlPath, target).toString()
+        : target;
+    return captureUrlScreenshot(resolvedUrl, { ...ctx, currentInvariantId: invariant.id }, deps);
   }
   const abs = path.resolve(ctx.cwd || process.cwd(), target);
   if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target image not found: ${target}`);
@@ -154,9 +158,15 @@ async function decodeCached(filePath: string, ctx: OracleContext, deps: VerifyDe
   return cached;
 }
 
+function toRelativeArtifactPath(filePath: string, ctx: OracleContext): string {
+  return path.relative(ctx.cwd || process.cwd(), filePath).replace(/\\/g, "/");
+}
+
 async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   const { abs: refPath } = resolveReference(invariant, ctx);
   const candPath = await resolveCandidatePath(invariant, ctx, deps);
+  const referencePath = toRelativeArtifactPath(refPath, ctx);
+  const candidatePath = toRelativeArtifactPath(candPath, ctx);
   assertValidPngHeaderIfPng(refPath);
   assertValidPngHeaderIfPng(candPath);
   const expected = invariant.expected || {};
@@ -176,6 +186,8 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
       const metrics: Record<string, unknown> = {
         reference: { width: refDims.width, height: refDims.height },
         candidate: { width: candDims.width, height: candDims.height },
+        referencePath,
+        candidatePath,
         ...(failures.length ? { dimensionMismatch: true } : {})
       };
       return { status: failures.length ? "fail" : "pass", score: failures.length ? 0 : 1, failures, metrics };
@@ -189,7 +201,9 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
   const failures: string[] = [];
   const metrics: Record<string, unknown> = {
     reference: { width: refImg.width, height: refImg.height },
-    candidate: { width: candImg.width, height: candImg.height }
+    candidate: { width: candImg.width, height: candImg.height },
+    referencePath,
+    candidatePath
   };
 
   const dimFailures = checkDimensions(expected.dimensions, { width: candImg.width, height: candImg.height });
@@ -282,7 +296,9 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
     hammingDistance: hamming,
     referenceHash: refHash,
     candidateHash: candHash,
-    dimensionMismatch: ssimRes.dimensionMismatch || diffRes.dimensionMismatch
+    dimensionMismatch: ssimRes.dimensionMismatch || diffRes.dimensionMismatch,
+    referencePath: toRelativeArtifactPath(refPath, ctx),
+    candidatePath: toRelativeArtifactPath(candPath, ctx)
   };
 
   let diffArtifact: string | null = null;

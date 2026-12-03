@@ -7,6 +7,8 @@ import type { ContractV02, ParityReport, WorkspacePaths } from "./types.js";
 export const CONTRACT_DIR = ".vibecode";
 export const CONTRACT_FILE = path.join(CONTRACT_DIR, "contract.json");
 export const LAST_REPORT_FILE = path.join(CONTRACT_DIR, "last-report.json");
+export const SPEC_FILE = path.join(CONTRACT_DIR, "SPEC.md");
+export const HTML_REPORT_FILE = path.join(CONTRACT_DIR, "report.html");
 export const ARTIFACTS_DIR = path.join(CONTRACT_DIR, "artifacts");
 export const CACHE_DIR = path.join(CONTRACT_DIR, "cache");
 
@@ -16,6 +18,8 @@ export function resolveWorkspace(cwd = process.cwd()): WorkspacePaths {
     rootDir,
     contractPath: path.join(rootDir, CONTRACT_FILE),
     reportPath: path.join(rootDir, LAST_REPORT_FILE),
+    specPath: path.join(rootDir, SPEC_FILE),
+    htmlReportPath: path.join(rootDir, HTML_REPORT_FILE),
     artifactsDir: path.join(rootDir, ARTIFACTS_DIR),
     cacheDir: path.join(rootDir, CACHE_DIR)
   };

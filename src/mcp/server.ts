@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { readContract, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
@@ -5,6 +6,8 @@ import { verifyContract } from "../oracles/index.js";
 import { probeAdapters } from "../core/adapters.js";
 import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
 import { runDoctor } from "../core/doctor.js";
+import { writeSpecFile } from "../core/spec-writer.js";
+import { writeHtmlReport } from "../core/html-report.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
 import type {
@@ -22,7 +25,7 @@ import type {
 } from "../core/types.js";
 
 const SERVER_NAME = "vibecode-anything";
-const SERVER_VERSION = "0.3.0";
+const SERVER_VERSION = "0.4.0";
 // Newest first. `initialize` echoes the client's version when we speak it.
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -79,7 +82,10 @@ const TOOLS = [
         endpoints: { type: "array" },
         baseUrl: { type: "string" },
         sceneThreshold: { type: "number" },
-        maxFrames: { type: "integer" }
+        maxFrames: { type: "integer" },
+        noSpec: { type: "boolean" },
+        crawlDepth: { type: "integer", minimum: 1, maximum: 3 },
+        holdoutRoutes: { type: "array", items: { type: "string" } }
       },
       required: ["source"],
       additionalProperties: false
@@ -95,9 +101,21 @@ const TOOLS = [
         target: { type: "string", description: "Command or URL of the build under test." },
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
         invariantIds: { type: "array", items: { type: "string" } },
-        sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." }
+        sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." },
+        noReport: { type: "boolean" }
       },
       required: ["target"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "vibecode_report",
+    description: "Generate standalone HTML parity report (.vibecode/report.html) from contract + last report.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        outPath: { type: "string" }
+      },
       additionalProperties: false
     }
   },
@@ -143,6 +161,18 @@ const RESOURCES = [
     name: "Last parity report",
     description: "The most recent verify report (.vibecode/last-report.json).",
     mimeType: "application/json"
+  },
+  {
+    uri: "vibecode://spec",
+    name: "Specification",
+    description: "Zero-assumption implementation specification (.vibecode/SPEC.md).",
+    mimeType: "text/markdown"
+  },
+  {
+    uri: "vibecode://report-html",
+    name: "HTML Parity Report",
+    description: "Standalone HTML5 visual & behavioral parity report (.vibecode/report.html).",
+    mimeType: "text/html"
   }
 ];
 
@@ -253,6 +283,16 @@ export function createMcpServer({
     }
     const domain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : detectDomain(source);
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : path.basename(rootDir);
+    let crawlDepth: number | undefined;
+    if (args.crawlDepth !== undefined) {
+      const d = Number(args.crawlDepth);
+      if (!Number.isInteger(d) || d < 1 || d > 3) {
+        throw new VibecodeError("CONFIG_INVALID", `Invalid crawlDepth: ${String(args.crawlDepth)}. Expected integer 1..3.`);
+      }
+      crawlDepth = d;
+    }
+    const holdoutRoutes = Array.isArray(args.holdoutRoutes) ? args.holdoutRoutes.map(String).filter(Boolean) : undefined;
+    const noSpec = Boolean(args.noSpec);
     const result = await ingest(
       {
         domain,
@@ -265,6 +305,9 @@ export function createMcpServer({
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
         maxFrames: typeof args.maxFrames === "number" ? args.maxFrames : undefined,
+        ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+        ...(holdoutRoutes && holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
+        noSpec,
         cwd: rootDir
       },
       deps.ingestDeps || {}
@@ -277,12 +320,14 @@ export function createMcpServer({
     contract.artifacts = result.artifacts;
     contract.invariants = result.invariants;
     const contractPath = writeContract(contract, rootDir, { force: Boolean(args.force) });
+    const specPath = noSpec ? undefined : writeSpecFile(rootDir, { contract });
 
     return {
       ok: true,
       command: "ingest",
       domain: result.domain,
       contractPath,
+      ...(specPath ? { specPath } : {}),
       invariants: result.invariants.length,
       warnings: result.warnings
     };
@@ -332,6 +377,10 @@ export function createMcpServer({
       deps.verifyDeps || {}
     );
     writeLastReport(report, rootDir);
+    const htmlReportPath =
+      args.noReport === true
+        ? undefined
+        : writeHtmlReport({ contract, report, workspaceDir: rootDir });
     if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
       const updated = updateSliceProgress(
         contract,
@@ -339,9 +388,20 @@ export function createMcpServer({
         resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
       );
       writeContract(updated, rootDir, { force: true });
-      return { ...compactReport(report), slices: summarizeSlices(updated) };
+      return { ...compactReport(report), ...(htmlReportPath ? { htmlReportPath } : {}), slices: summarizeSlices(updated) };
     }
-    return compactReport(report);
+    return { ...compactReport(report), ...(htmlReportPath ? { htmlReportPath } : {}) };
+  }
+
+  function toolReport(args: Record<string, unknown> = {}) {
+    const contract = readContract(rootDir);
+    const last = readLastReport(rootDir);
+    if (!last) {
+      throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
+    }
+    const outPath = typeof args.outPath === "string" && args.outPath.trim() ? path.resolve(rootDir, args.outPath) : undefined;
+    const htmlReportPath = writeHtmlReport({ contract, report: last, workspaceDir: rootDir }, outPath);
+    return { ok: true, htmlReportPath };
   }
 
   async function toolDoctor(args: Record<string, unknown> = {}) {
@@ -379,6 +439,8 @@ export function createMcpServer({
         return toolDiff(args);
       case "vibecode_doctor":
         return toolDoctor(args);
+      case "vibecode_report":
+        return toolReport(args);
       default:
         throw new VibecodeError("UNSUPPORTED_FORMAT", `Unknown tool: ${name}`);
     }
@@ -395,6 +457,20 @@ export function createMcpServer({
         throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
       }
       return { uri, mimeType: "application/json", text: JSON.stringify(report, null, 2) };
+    }
+    if (uri === "vibecode://spec") {
+      const { specPath } = resolveWorkspace(rootDir);
+      if (!fs.existsSync(specPath)) {
+        throw new VibecodeError("NOT_FOUND", "No .vibecode/SPEC.md yet. Run vibecode_ingest first.");
+      }
+      return { uri, mimeType: "text/markdown", text: fs.readFileSync(specPath, "utf8") };
+    }
+    if (uri === "vibecode://report-html") {
+      const { htmlReportPath } = resolveWorkspace(rootDir);
+      if (!fs.existsSync(htmlReportPath)) {
+        throw new VibecodeError("NOT_FOUND", "No .vibecode/report.html yet. Run vibecode_verify or vibecode_report first.");
+      }
+      return { uri, mimeType: "text/html", text: fs.readFileSync(htmlReportPath, "utf8") };
     }
     throw new VibecodeError("NOT_FOUND", `Unknown resource: ${uri}`);
   }

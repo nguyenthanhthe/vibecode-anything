@@ -95,6 +95,26 @@ export async function verifyInvariant(
   }
 }
 
+function redactHoldoutResult(invariant: Invariant, outcome: InvariantResult, ctx: OracleContext): InvariantResult {
+  if (invariant.holdout !== true || ctx.revealHoldouts) return outcome;
+  if (outcome.status !== "fail" && outcome.status !== "error") return outcome;
+  const metrics: Record<string, unknown> = { redacted: true };
+  if (outcome.metrics && outcome.metrics.exitCode !== undefined) {
+    metrics.exitCode = outcome.metrics.exitCode;
+  }
+  const redacted: InvariantResult = {
+    id: outcome.id,
+    type: outcome.type,
+    severity: outcome.severity,
+    status: "fail",
+    score: 0,
+    failures: [invariant.holdoutHint || "Holdout invariant failed (expected details redacted)"],
+    metrics,
+    durationMs: outcome.durationMs
+  };
+  return redacted;
+}
+
 export async function verifyContract(
   contract: ContractV02,
   ctx: OracleContext,
@@ -104,7 +124,8 @@ export async function verifyContract(
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
   for (const inv of contract.invariants || []) {
     if (ids && !ids.has(inv.id)) continue;
-    results.push(await verifyInvariant(inv, ctx, deps));
+    const outcome = await verifyInvariant(inv, ctx, deps);
+    results.push(redactHoldoutResult(inv, outcome, ctx));
   }
   return scoreReport(contract, results, { strict: Boolean(ctx.strict) });
 }

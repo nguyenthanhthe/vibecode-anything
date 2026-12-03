@@ -159,7 +159,7 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     const list = (await mcp.request("tools/list")) as { result: { tools: Array<{ name: string; description?: string; inputSchema: { type: string } }> } };
     assert.deepEqual(
       list.result.tools.map((t) => t.name).sort(),
-      ["vibecode_diff", "vibecode_doctor", "vibecode_ingest", "vibecode_status", "vibecode_verify"]
+      ["vibecode_diff", "vibecode_doctor", "vibecode_ingest", "vibecode_report", "vibecode_status", "vibecode_verify"]
     );
     for (const tool of list.result.tools) {
       assert.equal(tool.inputSchema.type, "object", `${tool.name} needs an object inputSchema`);
@@ -247,7 +247,10 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     assert.equal(missing.result.structuredContent.error.code, "NOT_FOUND");
 
     const resources = (await mcp.request("resources/list")) as { result: { resources: Array<{ uri: string }> } };
-    assert.deepEqual(resources.result.resources.map((r) => r.uri).sort(), ["vibecode://contract", "vibecode://last-report"]);
+    assert.deepEqual(
+      resources.result.resources.map((r) => r.uri).sort(),
+      ["vibecode://contract", "vibecode://last-report", "vibecode://report-html", "vibecode://spec"]
+    );
 
     const contractRes = (await mcp.request("resources/read", { uri: "vibecode://contract" })) as { result: { contents: Array<{ text: string }> } };
     const contractText = contractRes.result.contents[0].text;
@@ -416,7 +419,7 @@ test("M5: setup/mcp --help prints help and writes nothing", () => {
         env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir }
       });
       assert.equal(result.status, 0, `${args.join(" ")} exited ${result.status}: ${result.stderr}`);
-      assert.match(result.stdout, /vibecode-anything v0\.3\.0/);
+      assert.match(result.stdout, /vibecode-anything v0\.4\.0/);
       assert.match(result.stdout, /setup \[--clients/);
       assert.equal(result.stdout.includes('"ok"'), false, `${args.join(" ")} ran setup instead of printing help`);
       assert.equal(result.stderr, "");

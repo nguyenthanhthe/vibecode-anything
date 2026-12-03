@@ -249,6 +249,8 @@ export function normalizeContract(raw: unknown): ContractV02 {
       description: typeof n.description === "string" ? n.description : "",
       tags: Array.isArray(n.tags) ? n.tags.map(String) : [],
       ...(typeof n.sourceId === "string" && n.sourceId ? { sourceId: n.sourceId } : {}),
+      ...(typeof n.holdout === "boolean" ? { holdout: n.holdout } : {}),
+      ...(typeof n.holdoutHint === "string" ? { holdoutHint: n.holdoutHint } : {}),
       input,
       expected: isObject(n.expected) ? (n.expected as InvariantExpected) : {},
       tolerance: isObject(n.tolerance) ? (n.tolerance as InvariantTolerance) : {}
@@ -336,6 +338,12 @@ export function validateContract(contract: unknown): ValidationResult {
       }
       if (!isObject(inv.input)) errors.push({ path: `${p}.input`, message: "input must be an object" });
       if (!isObject(inv.expected)) errors.push({ path: `${p}.expected`, message: "expected must be an object" });
+      if (inv.holdout !== undefined && typeof inv.holdout !== "boolean") {
+        errors.push({ path: `${p}.holdout`, message: `invariants[${i}].holdout must be a boolean` });
+      }
+      if (inv.holdoutHint !== undefined && typeof inv.holdoutHint !== "string") {
+        errors.push({ path: `${p}.holdoutHint`, message: `invariants[${i}].holdoutHint must be a string` });
+      }
     });
   }
 

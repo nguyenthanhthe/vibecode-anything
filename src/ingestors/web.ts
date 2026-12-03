@@ -1,6 +1,7 @@
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { loadPlaywright } from "../core/adapters.js";
-import { saveArtifact, ensureDir, resolveWorkspace } from "../core/store.js";
+import { artifactPath, saveArtifact, ensureDir, resolveWorkspace } from "../core/store.js";
+import { decodeImage, extractPalette } from "../core/visual.js";
 import type {
   ContractArtifacts,
   Diagnostic,
@@ -22,6 +23,33 @@ import type {
 
 const LANDMARK_TAGS = ["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"];
 const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
+const MAX_CRAWL_ROUTES = 12;
+const ASSET_EXT_RE = /\.(css|js|mjs|png|jpg|jpeg|webp|svg|ico|woff2?|pdf)$/i;
+const NOT_FOUND_PROBE_PATH = "/__vibecode_not_found_probe__";
+
+function extractHtmlHrefs(html: string): string[] {
+  const hrefs: string[] = [];
+  const re = /<a\s+[^>]*href=["']([^"'#]+)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    hrefs.push(m[1]);
+  }
+  return hrefs;
+}
+
+function normalizeSameOriginPath(href: string, baseUrl: string): string | null {
+  try {
+    const base = new URL(/^https?:\/\//i.test(baseUrl) ? baseUrl : `http://${baseUrl}`);
+    const resolved = new URL(href, base);
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
+    if (resolved.origin !== base.origin) return null;
+    const pathname = resolved.pathname || "/";
+    if (pathname === "/favicon.ico" || ASSET_EXT_RE.test(pathname)) return null;
+    return pathname;
+  } catch {
+    return null;
+  }
+}
 
 type WebRouteInput = WebRouteOption & { timeoutMs?: number };
 type WebIngestOptions = Omit<IngestOptions, "routes"> & {
@@ -210,6 +238,13 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
     if (p && p !== "/") defaultRoute = p;
   } catch { /* keep "/" */ }
   const routes = (Array.isArray(options.routes) && options.routes.length ? options.routes : [defaultRoute]).map(normalizeRoute);
+  const crawlDepthRaw = options.crawlDepth ?? 1;
+  if (!Number.isInteger(crawlDepthRaw) || crawlDepthRaw < 1 || crawlDepthRaw > 3) {
+    throw new VibecodeError("CONFIG_INVALID", `Invalid crawlDepth: ${String(crawlDepthRaw)}. Expected integer 1..3.`);
+  }
+  const crawlDepth = crawlDepthRaw;
+  const holdoutRoutePaths = (options.holdoutRoutes ?? []).map((r) => normalizeRoute(r).path);
+  const holdoutRouteSet = new Set<string>(holdoutRoutePaths);
 
   const pw = await getPlaywright(deps);
   let browser: PlaywrightBrowserLike | null = null;
@@ -217,6 +252,20 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
   let launchFailureMessage: string | null = null;
   const invariants: Invariant[] = [];
   const artifacts: ContractArtifacts = { root: ".vibecode/artifacts", files: {} };
+  const visitedPaths = new Set<string>(routes.map((r) => r.path));
+  const ingestedRoutes: NormalizedRoute[] = [];
+
+  const enqueueDiscoveredLinks = (hrefs: string[], currentDepth: number, queue: Array<{ route: NormalizedRoute; depth: number }>): void => {
+    if (currentDepth >= crawlDepth - 1) return;
+    if (visitedPaths.size >= MAX_CRAWL_ROUTES) return;
+    for (const href of hrefs) {
+      if (visitedPaths.size >= MAX_CRAWL_ROUTES) break;
+      const pathname = normalizeSameOriginPath(href, source);
+      if (!pathname || visitedPaths.has(pathname) || holdoutRouteSet.has(pathname)) continue;
+      visitedPaths.add(pathname);
+      queue.push({ route: normalizeRoute(pathname), depth: currentDepth + 1 });
+    }
+  };
 
   try {
     if (pw) {
@@ -230,8 +279,12 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
       }
     }
 
+    const queue: Array<{ route: NormalizedRoute; depth: number }> = routes.map((route) => ({ route, depth: 0 }));
+
     if (browser) {
-      for (const route of routes) {
+      while (queue.length > 0) {
+        const { route, depth } = queue.shift()!;
+        ingestedRoutes.push(route);
         const url = buildUrl(source, route.path);
         const viewport = route.viewport || { width: 1280, height: 720 };
         const timeoutMs = route.timeoutMs ?? defaultTimeoutMs;
@@ -263,6 +316,12 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           } catch (err: unknown) {
             warnings.push({ code: "EXEC_ERROR", message: `Navigation failed for ${url}: ${errorMessage(err)}` });
             continue;
+          }
+          if (depth < crawlDepth - 1 && visitedPaths.size < MAX_CRAWL_ROUTES) {
+            const hrefs = await page.$$eval("a[href]", (els) =>
+              els.map((el) => (el as unknown as { getAttribute?: (k: string) => string | null }).getAttribute?.("href") || "")
+            ).catch(() => [] as string[]);
+            enqueueDiscoveredLinks(hrefs, depth, queue);
           }
           const title = await page.title();
           const landmarks = await page.$$eval(LANDMARK_TAGS.map((t) => t).join(","), (nodes) =>
@@ -312,6 +371,32 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           };
           invariants.push(routeInv);
 
+          if (artifacts.files[`web-${slug}`]) {
+            try {
+              const absFile = artifactPath(artifacts.files[`web-${slug}`], cwd);
+              const img = await decodeImage(absFile, { sharp: deps.sharp });
+              const palette = extractPalette(img);
+              invariants.push({
+                id: `inv-web-visual-${slug}`,
+                domain: "web",
+                type: "image_perceptual",
+                severity: "soft",
+                description: `Route ${route.path} preserves visual appearance`,
+                tags: ["web", "visual", "soft"],
+                sourceId: "src-1",
+                input: { referenceArtifact: `web-${slug}`, urlPath: route.path },
+                expected: {
+                  dimensions: { width: img.width, height: img.height },
+                  nonBlank: true,
+                  palette
+                },
+                tolerance: { minSSIM: 0.85, maxPixelDiffRatio: 0.25 }
+              });
+            } catch {
+              // Mock or non-PNG screenshot buffers skip visual invariant cleanly.
+            }
+          }
+
           if (boundingBoxes.length) {
             invariants.push({
               id: `inv-web-${slug}-layout`,
@@ -355,7 +440,9 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
         adapter: "playwright",
         installHint: PLAYWRIGHT_INSTALL_HINT
       });
-      for (const route of routes) {
+      while (queue.length > 0) {
+        const { route, depth } = queue.shift()!;
+        ingestedRoutes.push(route);
         const url = buildUrl(source, route.path);
         let obs: FetchRouteObservation;
         try {
@@ -363,6 +450,9 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
         } catch (err: unknown) {
           warnings.push({ code: "EXEC_ERROR", message: `Fetch failed for ${url}: ${errorMessage(err)}` });
           continue;
+        }
+        if (depth < crawlDepth - 1 && visitedPaths.size < MAX_CRAWL_ROUTES && obs.html) {
+          enqueueDiscoveredLinks(extractHtmlHrefs(obs.html), depth, queue);
         }
         const slug = slugify(route.path);
         const titleVal = route.titleContains || (obs.title ? obs.title : undefined);
@@ -382,6 +472,96 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           },
           tolerance: {}
         });
+      }
+    }
+
+    // Explicit holdout routes
+    for (const hPath of holdoutRoutePaths) {
+      const url = buildUrl(source, hPath);
+      const slug = slugify(hPath);
+      try {
+        if (browser) {
+          const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+          try {
+            const response = await page.goto(url, { waitUntil: "networkidle", timeout: defaultTimeoutMs });
+            const title = await page.title();
+            const landmarks = await page.$$eval(LANDMARK_TAGS.map((t) => t).join(","), (nodes) =>
+              nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
+            ).catch(() => [] as Array<{ tag: string; text: string }>);
+            invariants.push({
+              id: `inv-web-holdout-${slug}`,
+              domain: "web",
+              type: "web_route",
+              severity: "hard",
+              holdout: true,
+              holdoutHint: `Holdout route ${hPath}`,
+              description: `Holdout route ${hPath} returns expected status and landmarks`,
+              tags: ["web", "route", "holdout"],
+              sourceId: "src-1",
+              input: { path: hPath, viewport: { width: 1280, height: 720 }, waitUntil: "networkidle" },
+              expected: {
+                status: response?.status() ?? 200,
+                ...(title ? { titleContains: title } : {}),
+                landmarks: landmarks.map((lm) => ({
+                  tag: lm.tag,
+                  required: true,
+                  ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
+                }))
+              },
+              tolerance: {}
+            });
+          } finally {
+            try { await page.close?.(); } catch { /* ignore */ }
+          }
+        } else {
+          const obs = await (deps.fetchRoute || fetchRoute)(url, undefined, defaultTimeoutMs);
+          invariants.push({
+            id: `inv-web-holdout-${slug}`,
+            domain: "web",
+            type: "web_route",
+            severity: "hard",
+            holdout: true,
+            holdoutHint: `Holdout route ${hPath}`,
+            description: `Holdout route ${hPath} returns expected status and landmarks`,
+            tags: ["web", "route", "holdout", "fetch-fallback"],
+            sourceId: "src-1",
+            input: { path: hPath, waitUntil: "networkidle" },
+            expected: {
+              status: obs.status,
+              ...(obs.title ? { titleContains: obs.title } : {}),
+              landmarks: obs.landmarks
+            },
+            tolerance: {}
+          });
+        }
+      } catch (err: unknown) {
+        warnings.push({ code: "EXEC_ERROR", message: `Holdout route ${url} failed: ${errorMessage(err)}` });
+      }
+    }
+
+    // Holdout 404 probe (HTTP check to avoid extra Playwright page churn)
+    if (invariants.length > 0 || holdoutRoutePaths.length > 0) {
+      try {
+        const notFoundUrl = buildUrl(source, NOT_FOUND_PROBE_PATH);
+        const obs = await (deps.fetchRoute || fetchRoute)(notFoundUrl, undefined, defaultTimeoutMs);
+        if (obs.status === 404) {
+          invariants.push({
+            id: "inv-web-holdout-404",
+            domain: "web",
+            type: "web_route",
+            severity: "hard",
+            holdout: true,
+            holdoutHint: "404 Not Found status handling",
+            description: "Unknown route returns 404 Not Found",
+            tags: ["web", "holdout", "404"],
+            sourceId: "src-1",
+            input: { path: NOT_FOUND_PROBE_PATH, waitUntil: "networkidle" },
+            expected: { status: 404 },
+            tolerance: {}
+          });
+        }
+      } catch {
+        // Optional 404 probe failures are ignored cleanly.
       }
     }
 
@@ -428,7 +608,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
 
   return {
     domain: "web",
-    sources: [{ id: "src-1", kind: "web", ref: source, meta: { routes: routes.map((r) => r.path), playwright: playwrightActive } }],
+    sources: [{ id: "src-1", kind: "web", ref: source, meta: { routes: ingestedRoutes.map((r) => r.path), playwright: playwrightActive } }],
     artifacts,
     invariants,
     warnings

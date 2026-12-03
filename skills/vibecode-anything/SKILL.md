@@ -11,16 +11,18 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 
 1. **Initialize or Ingest Contract**
    - Starter stub: `vibecode-anything init --domain <cli|web|api> --source "<ref>" [--name <id>] [--force]`
-   - Auto-probed v0.2 contract: `vibecode-anything ingest --source "<ref>" [--domain <domain>] [--name <id>] [--force]`
+   - Auto-probed v0.2 contract: `vibecode-anything ingest --source "<ref>" [--domain <domain>] [--name <id>] [--force] [--crawl-depth <1..3>] [--holdout-route <path>] [--no-spec]`
+   - Generates `.vibecode/contract.json` and `.vibecode/SPEC.md` (unless `--no-spec`).
    - Domain options: CLI `--probe "<args>"` / `--probes probes.json`; Web `--route /path` / `--flow flow.json`; API `--endpoints endpoints.json` / `--base-url <url>`; Video `--scene-threshold <n>` / `--max-frames <n>` (supports video file or ordered keyframe dir + `.srt/.vtt`).
 
 2. **Build Piece by Piece**
    - Implement one invariant or flow at a time; let the oracle verify rather than guessing "done".
 
 3. **Verify Against the Oracle**
-   - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>]`
+   - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--no-report] [--reveal-holdouts]`
    - `--strict` turns soft perceptual/layout mismatches into gate failures (exit `1`).
    - `--invariant <id>` (repeatable) filters specific invariant IDs; `--slice <id>` filters incremental contract slices.
+   - `vibecode-anything report [--out <file.html>]` generates a standalone HTML5 parity report from `.vibecode/last-report.json`.
 
 4. **Watch & Diagnose**
    - `vibecode-anything watch --target "<cmd-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]` re-verifies on changes.
@@ -34,7 +36,8 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 ## MCP & Setup
 
 - Start stdio JSON-RPC 2.0 server: `vibecode-anything mcp` (no stdout log noise).
-- Tools: `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`.
+- Tools: `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, `vibecode_report`, `vibecode_doctor`.
+- Resources: `vibecode://contract`, `vibecode://last-report`, `vibecode://spec`, `vibecode://report-html`.
 - `vibecode_verify` accepts `sliceIds`; `vibecode_status` includes a slice summary.
 - Resources: `vibecode://contract`, `vibecode://last-report`.
 - Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|claude-code,cursor,antigravity] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.
