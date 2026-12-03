@@ -5,8 +5,19 @@
   "type": "module",
   "main": "./dist/cli.js",
   "bin": {
-    "vibecode-anything": "./dist/cli.js"
+    "vibecode-anything": "dist/cli.js"
   },
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nguyenthanhthe/vibecode-anything.git"
+  },
+  "homepage": "https://github.com/nguyenthanhthe/vibecode-anything#readme",
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
