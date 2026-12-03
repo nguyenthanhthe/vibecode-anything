@@ -112,46 +112,139 @@ export function cueAt(cues: readonly SubtitleCue[], timestampMs: number): string
  * ffmpeg adapter (optional, injectable for tests)
  * ------------------------------------------------------------------ */
 
+function quoteWindowsCmdArg(arg: string): string {
+  if (arg.length === 0) return '""';
+  if (!/[\s"&|<>^(),;=%!]/.test(arg)) return arg;
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
+
+function tailDiagnostic(text: unknown, maxLen = 600): string {
+  if (text == null) return "";
+  const lines = String(text)
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const joined = lines.join("\n");
+  return joined.length > maxLen ? joined.slice(-maxLen) : joined;
+}
+
+function cleanStaleFrames(outDir: string): void {
+  ensureDir(outDir);
+  for (const entry of fs.readdirSync(outDir)) {
+    if (/^frame-\d+\.png$/i.test(entry)) {
+      fs.rmSync(path.join(outDir, entry), { force: true });
+    }
+  }
+}
+
 function spawnCapture(cmd: string, args: readonly string[]) {
-  const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 120000 });
-  if (res.error) throw res.error;
+  const opts = {
+    encoding: "utf8" as const,
+    timeout: 120000,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true
+  };
+  const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd);
+  const res = isWinCmd
+    ? spawnSync(
+        process.env.ComSpec || "cmd.exe",
+        ["/d", "/s", "/c", `"${[quoteWindowsCmdArg(cmd), ...args.map(quoteWindowsCmdArg)].join(" ")}"`],
+        { ...opts, windowsVerbatimArguments: true }
+      )
+    : spawnSync(cmd, args, { ...opts, shell: false });
+
+  if (res.error) {
+    const errCode = (res.error as NodeJS.ErrnoException).code;
+    const stderr = tailDiagnostic(res.stderr);
+    throw new VibecodeError(
+      "EXEC_ERROR",
+      `Failed to execute ${path.basename(cmd)}${errCode ? ` (${errCode})` : ""}: ${res.error.message}`,
+      {
+        adapter: "ffmpeg",
+        fallbackHint: "Pass a directory of PNG keyframes with --source ./frames/",
+        details: {
+          command: cmd,
+          args: [...args],
+          errorCode: errCode || null,
+          signal: res.signal || null,
+          stderr
+        }
+      }
+    );
+  }
   return res;
 }
 
 /** Parse `showinfo` scene timestamps from ffmpeg stderr/stdout. */
 export function parseSceneTimestamps(logText: unknown): number[] {
+  if (logText == null) return [];
+  const normalized = String(logText).replace(/\r\n?/g, "\n");
   const times: number[] = [];
-  const re = /pts_time:\s*([0-9]+(?:\.[0-9]+)?)/g;
+  const re = /pts_time:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?=$|[\s,;])/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(String(logText)))) {
-    const ms = Math.round(Number(m[1]) * 1000);
-    if (Number.isFinite(ms)) times.push(ms);
+  while ((m = re.exec(normalized))) {
+    const sec = Number(m[1]);
+    if (!Number.isFinite(sec)) continue;
+    const ms = sec <= 0 ? 0 : Math.round(sec * 1000);
+    times.push(ms);
   }
   return [...new Set(times)].sort((a, b) => a - b);
 }
 
+function parseNonNegativeSecondsMs(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? (value === 0 ? 0 : Math.round(value * 1000)) : null;
+  }
+  if (typeof value !== "string") return null;
+  const s = value.replace(/\r/g, "").trim();
+  if (!s || /^n\/a$/i.test(s)) return null;
+  const sec = Number(s);
+  if (!Number.isFinite(sec) || sec < 0) return null;
+  return sec === 0 ? 0 : Math.round(sec * 1000);
+}
+
 export function parseFfprobeDurationMs(stdout: unknown): number | null {
-  const text = String(stdout).trim();
-  // supports plain "6.400000" and JSON `{"format":{"duration":"6.400000"}}`
+  if (stdout == null) return null;
+  const text = String(stdout).replace(/\r/g, "").trim();
+  if (!text) return null;
+  // supports plain multi-line output and JSON `{"format":{"duration":"6.400000"},"streams":[...]}`
   if (text.startsWith("{")) {
     try {
-      const parsed = JSON.parse(text) as { format?: { duration?: unknown } };
-      const sec = Number(parsed?.format?.duration);
-      return Number.isFinite(sec) ? Math.round(sec * 1000) : null;
+      const parsed = JSON.parse(text) as {
+        format?: { duration?: unknown };
+        streams?: Array<{ duration?: unknown }>;
+      };
+      const formatMs = parseNonNegativeSecondsMs(parsed?.format?.duration);
+      if (formatMs !== null) return formatMs;
+      if (Array.isArray(parsed?.streams)) {
+        for (const stream of parsed.streams) {
+          const streamMs = parseNonNegativeSecondsMs(stream?.duration);
+          if (streamMs !== null) return streamMs;
+        }
+      }
+      return null;
     } catch {
       return null;
     }
   }
-  const sec = Number(text.split("\n")[0]);
-  return Number.isFinite(sec) ? Math.round(sec * 1000) : null;
+  for (const line of text.split("\n")) {
+    const ms = parseNonNegativeSecondsMs(line);
+    if (ms !== null) return ms;
+  }
+  return null;
 }
 
 function periodicTimestamps(durationMs: number, maxFrames: number): number[] {
-  const total = durationMs && durationMs > 0 ? durationMs : maxFrames * 1000;
+  const hasDuration = Number.isFinite(durationMs) && durationMs > 0;
+  const rawTotal = hasDuration ? durationMs : maxFrames * 1000;
   const count = Math.max(1, maxFrames);
   if (count === 1) return [0];
-  const step = total / (count - 1);
-  return Array.from({ length: count }, (_, i) => Math.round(i * step));
+  const endMs = hasDuration && durationMs > 100 ? Math.max(0, durationMs - 50) : rawTotal;
+  const step = endMs / (count - 1);
+  const raw = Array.from({ length: count }, (_, i) => (i === count - 1 ? Math.round(endMs) : Math.round(i * step)));
+  return [...new Set(raw)].sort((a, b) => a - b);
 }
 
 /**
@@ -171,8 +264,8 @@ export function resolveFfmpegAdapter(deps: IngestDeps | VerifyDeps = {}): Ffmpeg
     probeDuration: (src: string) => {
       const res = spawnCapture(ffprobeBin, [
         "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
+        "-show_entries", "format=duration:stream=duration",
+        "-of", "json",
         src
       ]);
       return res.status === 0 ? parseFfprobeDurationMs(res.stdout) : null;
@@ -184,20 +277,77 @@ export function resolveFfmpegAdapter(deps: IngestDeps | VerifyDeps = {}): Ffmpeg
         "-f", "null", "-"
       ]);
       const times = parseSceneTimestamps(`${res.stderr || ""}\n${res.stdout || ""}`);
+      if (res.status !== 0 && times.length === 0) {
+        const stderr = tailDiagnostic(res.stderr);
+        throw new VibecodeError(
+          "EXEC_ERROR",
+          `ffmpeg scene detection failed (exit ${res.status ?? "unknown"})${stderr ? `: ${stderr}` : ""}`,
+          {
+            adapter: "ffmpeg",
+            fallbackHint: "Pass a directory of PNG keyframes with --source ./frames/",
+            details: {
+              exitCode: res.status,
+              signal: res.signal || null,
+              stderr,
+              source: src
+            }
+          }
+        );
+      }
       return times.length ? times.slice(0, maxFrames) : null;
     },
     extractFrames: (src: string, timestampsMs: number[], outDir: string) => {
-      ensureDir(outDir);
+      cleanStaleFrames(outDir);
       const out: FfmpegFrame[] = [];
+      let lastExitCode: number | null = null;
+      let lastStderr = "";
       for (let i = 0; i < timestampsMs.length; i++) {
+        const tsMs = Math.max(0, timestampsMs[i]);
         const file = path.join(outDir, `frame-${String(i).padStart(3, "0")}.png`);
         const res = spawnCapture(ffmpegBin, [
           "-hide_banner", "-loglevel", "error", "-y",
-          "-ss", String(Math.max(0, timestampsMs[i]) / 1000),
+          "-ss", String(tsMs / 1000),
           "-i", src, "-frames:v", "1", file
         ]);
-        if (res.status !== 0) break;
-        if (fs.existsSync(file)) out.push({ path: file, timestampMs: timestampsMs[i] });
+        if (res.status !== 0) {
+          lastExitCode = res.status;
+          const diag = tailDiagnostic(res.stderr);
+          if (diag) lastStderr = diag;
+          break;
+        }
+        if (!fs.existsSync(file) && tsMs > 0) {
+          const retryMs = Math.max(0, tsMs - 150);
+          const retryRes = spawnCapture(ffmpegBin, [
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", String(retryMs / 1000),
+            "-i", src, "-frames:v", "1", file
+          ]);
+          if (retryRes.status !== 0) {
+            lastExitCode = retryRes.status;
+            const diag = tailDiagnostic(retryRes.stderr);
+            if (diag) lastStderr = diag;
+            break;
+          }
+          const retryDiag = tailDiagnostic(retryRes.stderr);
+          if (retryDiag) lastStderr = retryDiag;
+        }
+        if (fs.existsSync(file)) {
+          out.push({ path: file, timestampMs: tsMs });
+        } else {
+          const diag = tailDiagnostic(res.stderr);
+          if (diag) lastStderr = diag;
+        }
+      }
+      if (out.length === 0) {
+        throw new VibecodeError(
+          "EXEC_ERROR",
+          `ffmpeg did not produce any keyframe images${lastExitCode != null ? ` (exit ${lastExitCode})` : ""}${lastStderr ? `: ${lastStderr}` : "."}`,
+          {
+            adapter: "ffmpeg",
+            fallbackHint: "Pass a directory of PNG keyframes with --source ./frames/",
+            details: { exitCode: lastExitCode, stderr: lastStderr, source: src }
+          }
+        );
       }
       return out;
     }
@@ -220,20 +370,34 @@ export function extractVideoFrames(
   adapter: FfmpegAdapter | null
 ): { frames: FfmpegFrame[]; durationMs: number } {
   if (!adapter) throw ffmpegMissingError();
-  const durationMs = Number(adapter.probeDuration(absSource)) || 0;
+  const rawDuration = adapter.probeDuration(absSource);
+  const durationMs = typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
   let timestamps = adapter.probeScenes(absSource, sceneThreshold, maxFrames);
   if (!Array.isArray(timestamps) || timestamps.length === 0) {
     timestamps = periodicTimestamps(durationMs, Math.min(maxFrames, 4));
   }
-  if (!timestamps.includes(0)) timestamps = [0, ...timestamps].sort((a, b) => a - b);
-  timestamps = timestamps.slice(0, maxFrames);
+  if (!timestamps.includes(0)) timestamps = [0, ...timestamps];
+  const maxTs = durationMs > 20 ? Math.max(0, durationMs - 20) : null;
+  timestamps = [
+    ...new Set(
+      timestamps.map((t) => {
+        const nonNeg = Number.isFinite(t) ? Math.max(0, Math.round(t)) : 0;
+        return maxTs !== null ? Math.min(maxTs, nonNeg) : nonNeg;
+      })
+    )
+  ]
+    .sort((a, b) => a - b)
+    .slice(0, maxFrames);
 
   const { cacheDir } = resolveWorkspace(cwd);
   const outDir = path.join(cacheDir, "video-frames", String(cacheKey).replace(/[^A-Za-z0-9_.-]+/g, "-"));
+  cleanStaleFrames(outDir);
   const frames = adapter.extractFrames(absSource, timestamps, outDir) || [];
   if (frames.length === 0) {
     throw new VibecodeError("EXEC_ERROR", "ffmpeg did not produce any keyframe images.", {
-      fallbackHint: "Pass a directory of PNG keyframes with --source ./frames/"
+      adapter: "ffmpeg",
+      fallbackHint: "Pass a directory of PNG keyframes with --source ./frames/",
+      details: { exitCode: null, stderr: "", source: absSource }
     });
   }
   return { frames, durationMs };
