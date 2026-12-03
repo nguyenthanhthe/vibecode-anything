@@ -1,10 +1,10 @@
 # Task 02 — Web: 3-column kanban
 
-**Domain:** `web` · **Reference:** [`server.mjs`](server.mjs)
+**Domain:** `web` · **Reference:** [`server.ts`](server.ts)
 
 ## Reference behavior
 
-`node server.mjs` listens on an ephemeral loopback port and prints `LISTENING <port>`.
+`node server.ts` listens on an ephemeral loopback port and prints `LISTENING <port>`.
 
 | Route | Expected |
 | :--- | :--- |

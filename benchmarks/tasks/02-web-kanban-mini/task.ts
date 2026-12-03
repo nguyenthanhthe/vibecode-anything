@@ -14,7 +14,7 @@ export const title = "Web: 3-column kanban with landmarks + REST API";
 export const domain = "web";
 export const deps = { playwright: null };
 
-export function ingestOptions({ url } = {}) {
+export function ingestOptions({ url }: { url?: string } = {}) {
   if (!url) throw new Error("02-web-kanban-mini needs a live url");
   return {
     domain: "web",
@@ -24,20 +24,23 @@ export function ingestOptions({ url } = {}) {
   };
 }
 
-export function target({ url } = {}) {
+export function target({ url }: { url?: string } = {}): string {
   if (!url) throw new Error("02-web-kanban-mini needs a live url");
   return url;
 }
 
 /** Start the reference server, hand the caller a URL, then always shut it down. */
-export async function withReference({ dir = HERE } = {}, fn) {
-  const serverPath = path.join(dir, "server.mjs");
+export async function withReference(
+  { dir = HERE }: { dir?: string } = {},
+  fn: (ctx: { url: string }) => Promise<unknown>
+): Promise<unknown> {
+  const serverPath = path.join(dir, "server.ts");
   const child = spawn(process.execPath, [serverPath], { stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d) => (stderr += d));
 
-  const url = await new Promise((resolve, reject) => {
+  const url = await new Promise<string>((resolve, reject) => {
     let buffer = "";
     const timer = setTimeout(() => reject(new Error(`kanban server did not start in time: ${stderr}`)), 10000);
     child.stdout.setEncoding("utf8");
@@ -62,6 +65,6 @@ export async function withReference({ dir = HERE } = {}, fn) {
   }
 }
 
-export function prepare() {
-  // Nothing to generate: server.mjs serves the reference directly.
+export function prepare(): void {
+  // Nothing to generate: server.ts serves the reference directly.
 }

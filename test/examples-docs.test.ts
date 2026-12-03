@@ -11,14 +11,14 @@ import { runSetup, SUPPORTED_CLIENTS } from "../dist/setup/index.js";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CLI_PATH = path.join(ROOT, "dist", "cli.js");
 
-function tempDir(prefix) {
+function tempDir(prefix: string) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function listFilesSorted(dir) {
+function listFilesSorted(dir: string) {
   return fs
     .readdirSync(dir, { recursive: true })
-    .map((entry) => entry.replace(/\\/g, "/"))
+    .map((entry) => (entry as string).replace(/\\/g, "/"))
     .sort();
 }
 
@@ -26,22 +26,22 @@ function parseCliSurface() {
   const src = fs.readFileSync(CLI_PATH, "utf8");
 
   const valueBlock = src.match(/const VALUE_FLAGS = new Set\(\[([\s\S]*?)\]\);/);
-  assert.ok(valueBlock, "Could not locate VALUE_FLAGS in src/cli.mjs");
+  assert.ok(valueBlock, "Could not locate VALUE_FLAGS in dist/cli.js");
   const boolBlock = src.match(/const BOOL_FLAGS = new Set\(\[([\s\S]*?)\]\);/);
-  assert.ok(boolBlock, "Could not locate BOOL_FLAGS in src/cli.mjs");
+  assert.ok(boolBlock, "Could not locate BOOL_FLAGS in dist/cli.js");
 
-  const extractQuoted = (text) => [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const extractQuoted = (text: string) => [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   const rawFlags = [...extractQuoted(valueBlock[1]), ...extractQuoted(boolBlock[1])];
   const flags = new Set(rawFlags.map((f) => (f.length === 1 ? `-${f}` : `--${f}`)));
 
   const commands = new Set([...src.matchAll(/\bcommand === "([a-z][a-z0-9-]+)"/g)].map((m) => m[1]));
 
-  assert.ok(commands.size >= 8, `Expected >= 8 CLI commands in src/cli.mjs, got ${commands.size}`);
-  assert.ok(flags.size >= 23, `Expected >= 23 CLI flags in src/cli.mjs, got ${flags.size}`);
+  assert.ok(commands.size >= 8, `Expected >= 8 CLI commands in dist/cli.js, got ${commands.size}`);
+  assert.ok(flags.size >= 23, `Expected >= 23 CLI flags in dist/cli.js, got ${flags.size}`);
   return { commands, flags };
 }
 
-function extractVibecodeLines(markdown) {
+function extractVibecodeLines(markdown: string) {
   const lines = [];
   const rawLines = markdown.split(/\r?\n/);
   for (const line of rawLines) {
@@ -57,18 +57,18 @@ function extractVibecodeLines(markdown) {
   return lines;
 }
 
-function stripQuotedAndComments(cmdLine) {
+function stripQuotedAndComments(cmdLine: string) {
   return cmdLine
     .replace(/\s+#.*$/, "")
     .replace(/"[^"]*"/g, " \"\"")
     .replace(/'[^']*'/g, " ''");
 }
 
-function extractFlags(text) {
+function extractFlags(text: string) {
   const cleaned = text
     .replace(/`--([a-z][a-z0-9-]*)[^`]*`/g, " --$1 ")
     .replace(/`-h`/g, " -h ");
-  const found = new Set();
+  const found = new Set<string>();
   for (const m of cleaned.matchAll(/(?:^|[\s[\("`'|])(--[a-z][a-z0-9-]*|-h)(?=$|[\s\]\)"`,=|.:;])/g)) {
     found.add(m[1]);
   }
@@ -124,7 +124,7 @@ test("examples/02-web-image-rebuild/run.mjs executes web + image walkthroughs cl
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
 
-test("README.md, SKILL.md, and examples READMEs stay 100% aligned with src/cli.mjs", () => {
+test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.js", () => {
   const { commands, flags } = parseCliSurface();
 
   const docPaths = [
@@ -162,15 +162,15 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with src/cli.m
     assert.ok(flags.has(f), `README.md CLI Reference documents unknown flag "${f}"`);
   }
   for (const f of flags) {
-    assert.ok(cliRefFlags.has(f), `README.md CLI Reference is missing src/cli.mjs flag "${f}"`);
+    assert.ok(cliRefFlags.has(f), `README.md CLI Reference is missing dist/cli.js flag "${f}"`);
   }
   for (const cmd of commands) {
     assert.match(cliRefMatch[1], new RegExp("`" + cmd + "`"), `README.md CLI Reference is missing command "${cmd}"`);
   }
 
   // Verify README includes benchmarks/run.mjs alongside benchmarks/runner.mjs and runnable example commands
-  assert.match(readme, /node benchmarks\/run\.mjs/);
-  assert.match(readme, /node benchmarks\/runner\.mjs/);
+  assert.match(readme, /node benchmarks\/run\.(?:mjs|ts)/);
+  assert.match(readme, /node benchmarks\/runner\.(?:mjs|ts)/);
   assert.match(readme, /node examples\/01-cli-rebuild\/run\.mjs/);
   assert.match(readme, /node examples\/02-web-image-rebuild\/run\.mjs/);
 
@@ -183,7 +183,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with src/cli.m
     assert.ok(flags.has(f), `SKILL.md documents unknown CLI flag "${f}"`);
   }
   for (const f of flags) {
-    assert.ok(skillFlags.has(f), `SKILL.md is missing src/cli.mjs flag "${f}"`);
+    assert.ok(skillFlags.has(f), `SKILL.md is missing dist/cli.js flag "${f}"`);
   }
   for (const cmd of commands) {
     assert.match(skill, new RegExp(`vibecode-anything ${cmd}\\b`), `SKILL.md missing command "${cmd}"`);
@@ -201,7 +201,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with src/cli.m
 });
 
 /* ---------------------------------------------------------------- *
- * 3. src/setup/index.mjs hardening & invariant checks
+ * 3. src/setup/index.ts hardening & invariant checks
  * ---------------------------------------------------------------- */
 
 test("setup rejects non-object JSON roots, invalid mcpServers, and invalid JSON without partial writes", async () => {
@@ -217,7 +217,10 @@ test("setup rejects non-object JSON roots, invalid mcpServers, and invalid JSON 
 
       await assert.rejects(
         () => runSetup({ cwd, homeDir }),
-        (err) => err.code === "CONFIG_INVALID" && /Refusing to overwrite/.test(err.message)
+        (err) => {
+          const e = err as { code?: string; message: string };
+          return e.code === "CONFIG_INVALID" && /Refusing to overwrite/.test(e.message);
+        }
       );
 
       // Corrupt file is untouched and earlier claude-code files were not partially written.
@@ -239,7 +242,10 @@ test("setup rejects non-object JSON roots, invalid mcpServers, and invalid JSON 
     fs.writeFileSync(mcpFile, badServers, "utf8");
     await assert.rejects(
       () => runSetup({ cwd, homeDir, clients: ["claude-code"] }),
-      (err) => err.code === "CONFIG_INVALID" && /mcpServers/.test(err.message)
+      (err) => {
+        const e = err as { code?: string; message: string };
+        return e.code === "CONFIG_INVALID" && /mcpServers/.test(e.message);
+      }
     );
     assert.equal(fs.readFileSync(mcpFile, "utf8"), badServers);
   } finally {

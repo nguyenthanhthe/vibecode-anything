@@ -11,18 +11,70 @@ import { makeDefaultContract, VALID_DOMAINS } from "../dist/core/schema.js";
 import { runCommand, splitCommand } from "../dist/core/exec.js";
 import { encodePng, readImageDimensions } from "../dist/core/png.js";
 import { decodeImage } from "../dist/core/visual.js";
+import type { ContractV02, IngestResult, OracleContext, ParityReport, RgbaImage } from "../dist/core/types.js";
 
-import * as task01 from "./tasks/01-cli-csv-tool/task.mjs";
-import * as task02 from "./tasks/02-web-kanban-mini/task.mjs";
-import { renderFrame as renderPricingCard } from "./tasks/03-image-pricing-card/render.mjs";
-import { render as renderWizardFrames } from "./tasks/04-video-modal-wizard/render.mjs";
+import * as task01 from "./tasks/01-cli-csv-tool/task.ts";
+import * as task02 from "./tasks/02-web-kanban-mini/task.ts";
+import { renderFrame as renderPricingCard } from "./tasks/03-image-pricing-card/render.ts";
+import { render as renderWizardFrames } from "./tasks/04-video-modal-wizard/render.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
 
-function makeContractFromIngest(name, source, result) {
+type Rgb = [number, number, number];
+
+interface PricingCardOptions {
+  accents: Rgb[];
+  cardBg: Rgb;
+  pageBg: Rgb;
+  columns?: number;
+  headerH?: number;
+  cardY?: number;
+  cardH?: number;
+  cardW?: number;
+  gap?: number;
+  cardXOffset?: number;
+}
+
+interface TasksApiOptions {
+  wrongFieldType?: boolean;
+  ignoreQueryFilter?: boolean;
+  dropVersion?: boolean;
+}
+
+interface BannerOverlayOptions {
+  x0?: number;
+  y0?: number;
+  w?: number;
+  h?: number;
+  color?: Rgb;
+}
+
+interface CoverageRecord {
+  task: string;
+  domain: string;
+  ingestMs: number;
+  verifyMs: number;
+  invariants: number;
+  hard: number;
+  soft: number;
+  cleanGate: string;
+  cleanHardParity: number;
+}
+
+interface MutationRecord {
+  domain: string;
+  bugId: string;
+  description: string;
+  baselineCaught: boolean;
+  oracleCaught: boolean;
+  gateStatus: string;
+  sampleDiff: string;
+}
+
+function makeContractFromIngest(name: string, source: string, result: IngestResult): ContractV02 {
   const contract = makeDefaultContract({ name, domain: result.domain, source });
-  const invDomains = (result.invariants || []).map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
+  const invDomains = result.invariants.map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
   contract.target.domains = [...new Set([result.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))];
   contract.target.sources = result.sources;
   contract.artifacts = result.artifacts;
@@ -30,7 +82,7 @@ function makeContractFromIngest(name, source, result) {
   return contract;
 }
 
-function makeCtx(workDir, contract, target, strict = false) {
+function makeCtx(workDir: string, contract: ContractV02, target: string, strict = false): OracleContext {
   return {
     target,
     cwd: workDir,
@@ -43,22 +95,23 @@ function makeCtx(workDir, contract, target, strict = false) {
   };
 }
 
-function startEphemeralServer(handler) {
+function startEphemeralServer(handler: http.RequestListener): Promise<{ server: http.Server; baseUrl: string }> {
   const server = http.createServer(handler);
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("expected a TCP address");
+      resolve({ server, baseUrl: `http://127.0.0.1:${address.port}` });
     });
   });
 }
 
-function stopServer(server) {
-  return new Promise((resolve) => server.close(() => resolve()));
+function stopServer(server: http.Server): Promise<void> {
+  return new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
-function summarizeFailure(report) {
-  const failing = (report.results || []).filter((r) => r.status === "fail" || r.status === "error");
+function summarizeFailure(report: ParityReport): string {
+  const failing = report.results.filter((r) => r.status === "fail" || r.status === "error");
   if (failing.length === 0) return "none";
   const first = failing[0];
   const msg = first.failures?.[0] || first.reason || first.status;
@@ -69,7 +122,7 @@ function summarizeFailure(report) {
  * Naive baseline smoke checks (no differential contract / oracle)
  * ------------------------------------------------------------------ */
 
-function naiveCliCheck(targetCmd, cwd) {
+function naiveCliCheck(targetCmd: string, cwd: string): boolean {
   const [bin, ...base] = splitCommand(targetCmd);
   const csv = "id,status,amount\n1,done,5\n2,todo,10\n3,done,15\n";
   const r1 = runCommand(bin, [...base, "filter", "--column", "status", "--equals", "done"], { stdin: csv, cwd });
@@ -82,7 +135,7 @@ function naiveCliCheck(targetCmd, cwd) {
   return r1.exitCode === 0 && r1.stdout.trim().length > 0 && r2.exitCode === 0 && r2Json && r3.exitCode === 0 && r3Json;
 }
 
-async function naiveWebCheck(baseUrl) {
+async function naiveWebCheck(baseUrl: string): Promise<boolean> {
   for (const route of ["/", "/board"]) {
     const res = await fetch(`${baseUrl}${route}`);
     const body = await res.text();
@@ -91,7 +144,7 @@ async function naiveWebCheck(baseUrl) {
   return true;
 }
 
-async function naiveImageCheck(imgPath, expectedW, expectedH) {
+async function naiveImageCheck(imgPath: string, expectedW: number, expectedH: number): Promise<boolean> {
   if (!fs.existsSync(imgPath)) return false;
   const dims = readImageDimensions(fs.readFileSync(imgPath));
   if (!dims || dims.width !== expectedW || dims.height !== expectedH) return false;
@@ -103,7 +156,7 @@ async function naiveImageCheck(imgPath, expectedW, expectedH) {
   return false;
 }
 
-async function naiveVideoCheck(framesDir, expectedCount, expectedW, expectedH) {
+async function naiveVideoCheck(framesDir: string, expectedCount: number, expectedW: number, expectedH: number): Promise<boolean> {
   if (!fs.existsSync(framesDir)) return false;
   const files = fs.readdirSync(framesDir).filter((f) => f.endsWith(".png")).sort();
   if (files.length !== expectedCount) return false;
@@ -114,7 +167,7 @@ async function naiveVideoCheck(framesDir, expectedCount, expectedW, expectedH) {
   return true;
 }
 
-async function naiveApiCheck(baseUrl) {
+async function naiveApiCheck(baseUrl: string): Promise<boolean> {
   for (const p of ["/health", "/api/tasks", "/api/tasks?status=done"]) {
     const res = await fetch(`${baseUrl}${p}`);
     if (res.status !== 200) return false;
@@ -143,11 +196,11 @@ function paintPricingCard({
   cardW = 250,
   gap = 35,
   cardXOffset = 0
-}) {
+}: PricingCardOptions): RgbaImage {
   const W = 900;
   const H = 700;
   const data = new Uint8Array(W * H * 4);
-  const fill = (x0, y0, w, h, [r, g, b, a = 255]) => {
+  const fill = (x0: number, y0: number, w: number, h: number, [r, g, b, a = 255]: [number, number, number, number?]): void => {
     const xs = Math.max(0, Math.floor(x0));
     const ys = Math.max(0, Math.floor(y0));
     const xe = Math.min(W, Math.floor(x0 + w));
@@ -191,7 +244,7 @@ function paintPricingCard({
   return { width: W, height: H, data };
 }
 
-function washOutImage(img, mix = 0.65, neutral = 225) {
+function washOutImage(img: RgbaImage, mix = 0.65, neutral = 225): RgbaImage {
   const out = new Uint8Array(img.data.length);
   for (let i = 0; i < img.data.length; i += 4) {
     out[i] = Math.round(img.data[i] * (1 - mix) + neutral * mix);
@@ -202,7 +255,7 @@ function washOutImage(img, mix = 0.65, neutral = 225) {
   return { width: img.width, height: img.height, data: out };
 }
 
-function paintBannerOverlay(img, { x0 = 0, y0 = 354, w = 640, h = 46, color = [220, 38, 38] } = {}) {
+function paintBannerOverlay(img: RgbaImage, { x0 = 0, y0 = 354, w = 640, h = 46, color = [220, 38, 38] }: BannerOverlayOptions = {}): RgbaImage {
   const out = new Uint8Array(img.data);
   const xs = Math.max(0, Math.floor(x0));
   const ys = Math.max(0, Math.floor(y0));
@@ -220,15 +273,15 @@ function paintBannerOverlay(img, { x0 = 0, y0 = 354, w = 640, h = 46, color = [2
   return { width: img.width, height: img.height, data: out };
 }
 
-function makeTasksApiHandler({ wrongFieldType = false, ignoreQueryFilter = false, dropVersion = false } = {}) {
+function makeTasksApiHandler({ wrongFieldType = false, ignoreQueryFilter = false, dropVersion = false }: TasksApiOptions = {}): http.RequestListener {
   const fixture = [
     { id: 1, title: "Write spec", status: "todo", priority: 2 },
     { id: 2, title: "Sketch layout", status: "doing", priority: 1 },
     { id: 3, title: "Ship v0", status: "done", priority: 1 }
   ];
-  return (req, res) => {
+  return (req: http.IncomingMessage, res: http.ServerResponse) => {
     const u = new URL(req.url || "/", "http://127.0.0.1");
-    const sendJson = (status, payload) => {
+    const sendJson = (status: number, payload: unknown): void => {
       const body = JSON.stringify(payload);
       res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
       res.end(body);
@@ -250,7 +303,7 @@ function makeTasksApiHandler({ wrongFieldType = false, ignoreQueryFilter = false
   };
 }
 
-function darkenFrame(img, factor = 0.4) {
+function darkenFrame(img: RgbaImage, factor = 0.4): RgbaImage {
   const out = new Uint8Array(img.data.length);
   for (let i = 0; i < img.data.length; i += 4) {
     out[i] = Math.round(img.data[i] * factor);
@@ -265,19 +318,19 @@ function darkenFrame(img, factor = 0.4) {
  * Main benchmark execution
  * ------------------------------------------------------------------ */
 
-async function runBenchmarks() {
+async function runBenchmarks(): Promise<void> {
   const rootTmp = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-bench-"));
-  const quote = (s) => `"${s}"`;
+  const quote = (s: string): string => `"${s}"`;
 
   try {
-    const coverage = [];
-    const mutations = [];
+    const coverage: CoverageRecord[] = [];
+    const mutations: MutationRecord[] = [];
 
     /* ---- 1. CLI (01-cli-csv-tool) ---- */
     {
       const workDir = path.join(rootTmp, "cli");
       fs.mkdirSync(workDir, { recursive: true });
-      const refPath = path.join(TASKS_DIR, "01-cli-csv-tool", "reference.mjs");
+      const refPath = path.join(TASKS_DIR, "01-cli-csv-tool", "reference.ts");
       const refTarget = `${quote(process.execPath)} ${quote(refPath)}`;
 
       const t0 = performance.now();
@@ -302,7 +355,7 @@ async function runBenchmarks() {
       });
 
       const refSrc = fs.readFileSync(refPath, "utf8").replace(/\r\n/g, "\n");
-      const cliMutants = [
+      const cliMutants: Array<{ bugId: string; description: string; patch: (source: string) => string }> = [
         {
           bugId: "cli-filter-drops-row",
           description: "filter drops last matching row (exits 0)",
@@ -345,7 +398,7 @@ async function runBenchmarks() {
       for (const m of cliMutants) {
         const patched = m.patch(refSrc);
         if (patched === refSrc) throw new Error(`CLI mutant patch had no effect: ${m.bugId}`);
-        const mutFile = path.join(workDir, `${m.bugId}.mjs`);
+        const mutFile = path.join(workDir, `${m.bugId}.ts`);
         fs.writeFileSync(mutFile, patched, "utf8");
         const mutTarget = `${quote(process.execPath)} ${quote(mutFile)}`;
         const baselinePassed = naiveCliCheck(mutTarget, workDir);
@@ -393,7 +446,15 @@ async function runBenchmarks() {
           { id: 2, title: "Sketch layout", status: "doing" },
           { id: 3, title: "Ship v0", status: "done" }
         ];
-        const kanbanHtml = (p, { pageTitle = "Mini Kanban", h1 = "Mini Kanban", includeForm = true, includeNav = true } = {}) => {
+        const kanbanHtml = (
+          p: string,
+          { pageTitle = "Mini Kanban", h1 = "Mini Kanban", includeForm = true, includeNav = true }: {
+            pageTitle?: string;
+            h1?: string;
+            includeForm?: boolean;
+            includeNav?: boolean;
+          } = {}
+        ): string => {
           const sectionHeading = p === "/board" ? "All tasks" : "Today";
           const cards = tasksFixture.map((t) => `<li data-id="${t.id}" data-status="${t.status}">${t.title}</li>`).join("");
           const cols = ["todo", "doing", "done"]
@@ -414,7 +475,7 @@ async function runBenchmarks() {
           return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${pageTitle}</title></head><body><header><h1>${h1}</h1></header>${nav}<main><h2>${sectionHeading}</h2>${form}<ul id="tasks">${cards}</ul>${cols}</main><footer>vibecode-anything benchmark fixture</footer></body></html>`;
         };
 
-        const webMutants = [
+        const webMutants: Array<{ bugId: string; description: string; makeHtml: (route: string) => string }> = [
           {
             bugId: "web-wrong-title",
             description: "<title> altered to Task App (HTTP 200)",
@@ -495,7 +556,7 @@ async function runBenchmarks() {
         cleanHardParity: cleanReport.hard.parity
       });
 
-      const imgMutants = [
+      const imgMutants: Array<{ bugId: string; description: string; img: RgbaImage }> = [
         {
           bugId: "img-wrong-brand-palette",
           description: "brand colors replaced by crimson/amber theme (900x700 PNG)",
@@ -579,7 +640,7 @@ async function runBenchmarks() {
       });
 
       const frameFiles = [0, 1, 2, 3].map((i) => path.join(refFramesDir, `frame-00${i}.png`));
-      const copySeq = (name, indices) => {
+      const copySeq = (name: string, indices: number[]): string => {
         const dir = path.join(workDir, name);
         fs.mkdirSync(dir, { recursive: true });
         indices.forEach((srcIdx, pos) => {
@@ -588,7 +649,7 @@ async function runBenchmarks() {
         return dir;
       };
 
-      const vidMutants = [
+      const vidMutants: Array<{ bugId: string; description: string; dir: string; strict: boolean }> = [
         {
           bugId: "vid-swapped-order",
           description: "steps 1 and 2 reordered (0 -> 2 -> 1 -> 3, 4 valid PNGs)",
@@ -654,7 +715,7 @@ async function runBenchmarks() {
         { id: "inv-api-tasks-all", method: "GET", path: "/api/tasks" },
         { id: "inv-api-tasks-done", method: "GET", path: "/api/tasks", query: { status: "done" } }
       ];
-      let contract;
+      let contract: ContractV02 | undefined;
       const refSrv = await startEphemeralServer(makeTasksApiHandler());
       try {
         const t0 = performance.now();
@@ -687,7 +748,9 @@ async function runBenchmarks() {
         await stopServer(refSrv.server);
       }
 
-      const apiMutants = [
+      if (!contract) throw new Error("05-api-tasks-rest contract was not generated");
+
+      const apiMutants: Array<{ bugId: string; description: string; opts: TasksApiOptions }> = [
         {
           bugId: "api-wrong-field-type",
           description: "integer count field returned as numeric string (HTTP 200, valid JSON)",
@@ -775,7 +838,8 @@ async function runBenchmarks() {
   }
 }
 
-runBenchmarks().catch((err) => {
-  process.stderr.write(`${err?.stack || err?.message || err}\n`);
+runBenchmarks().catch((err: unknown) => {
+  const detail = err as { stack?: string; message?: string };
+  process.stderr.write(`${detail?.stack || detail?.message || err}\n`);
   process.exitCode = 1;
 });

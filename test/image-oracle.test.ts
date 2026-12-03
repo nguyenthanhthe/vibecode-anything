@@ -17,14 +17,19 @@ import {
   compareRegionsIoU
 } from "../dist/core/visual.js";
 import { verifyInvariant as verifyImageInvariant } from "../dist/oracles/image.js";
+import type { Invariant, RgbaImage } from "../dist/core/types.js";
+import type { VibecodeError } from "../dist/core/errors.js";
+
+type RgbaTuple = [number, number, number, number];
+type RgbTuple = [number, number, number];
 
 const CLI = path.resolve("dist/cli.js");
 
-function runCli(args, cwd) {
+function runCli(args: string[], cwd: string) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8" });
 }
 
-function makeRgbaImage(width, height, paint) {
+function makeRgbaImage(width: number, height: number, paint: (x: number, y: number) => RgbaTuple): RgbaImage {
   const data = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -36,15 +41,15 @@ function makeRgbaImage(width, height, paint) {
   return { width, height, data };
 }
 
-function solid(width, height, rgba) {
+function solid(width: number, height: number, rgba: RgbaTuple): RgbaImage {
   return makeRgbaImage(width, height, () => rgba);
 }
 
-function writePng(file, img) {
+function writePng(file: string, img: RgbaImage) {
   fs.writeFileSync(file, encodePng(img));
 }
 
-function crc32(buf) {
+function crc32(buf: Buffer) {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
     c ^= buf[i];
@@ -52,14 +57,14 @@ function crc32(buf) {
   }
   return (c ^ 0xffffffff) >>> 0;
 }
-function u32(n) { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0, 0); return b; }
-function chunk(type, data) {
+function u32(n: number) { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0, 0); return b; }
+function chunk(type: string, data: Buffer) {
   const t = Buffer.from(type, "ascii");
   const len = u32(data.length);
   const crc = u32(crc32(Buffer.concat([t, data])));
   return Buffer.concat([len, t, data, crc]);
 }
-function makeIndexedPng(width, height, paletteRgb, indexAt) {
+function makeIndexedPng(width: number, height: number, paletteRgb: readonly RgbTuple[], indexAt: (x: number, y: number) => number): Buffer {
   // paletteRgb: [[r,g,b], ...] length <=256
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
@@ -82,7 +87,7 @@ function makeIndexedPng(width, height, paletteRgb, indexAt) {
   ]);
 }
 
-function makeRgbPngBuffer(width, height, paint) {
+function makeRgbPngBuffer(width: number, height: number, paint: (x: number, y: number) => RgbTuple): Buffer {
   // Build RGB (color type 2) manually
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
@@ -174,7 +179,7 @@ test("M2: major break warns (exit 0) by default and strict fails (exit 1) with d
 
     const ingestRes = runCli(["ingest", "--domain", "image", "--source", ref, "--name", "img", "--force"], tmpDir);
     assert.equal(ingestRes.status, 0, ingestRes.stderr + ingestRes.stdout);
-    const contract = JSON.parse(fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8"));
+    const contract = JSON.parse(fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8")) as { invariants: Invariant[] };
     const ids = contract.invariants.map((i) => i.id);
     assert.ok(ids.includes("inv-img-dimensions"));
     assert.ok(ids.includes("inv-img-layout"));
@@ -239,8 +244,8 @@ test("M2: non-PNG without sharp returns exact header dims + ADAPTER_MISSING", as
     await assert.rejects(
       () => decodeImage(file, { sharp: null }),
       (err) => {
-        assert.equal(err.code, "ADAPTER_MISSING");
-        assert.deepEqual(err.details, { format: "jpeg", width: 123, height: 45 });
+        assert.equal((err as VibecodeError).code, "ADAPTER_MISSING");
+        assert.deepEqual((err as VibecodeError).details, { format: "jpeg", width: 123, height: 45 });
         return true;
       }
     );
@@ -250,7 +255,7 @@ test("M2: non-PNG without sharp returns exact header dims + ADAPTER_MISSING", as
 });
 
 test("M2 regression: extractLayoutRegions segments 3-tier pricing card and header-only JPEG verify works without sharp", async () => {
-  const { renderFrame } = await import("../benchmarks/tasks/03-image-pricing-card/render.mjs");
+  const { renderFrame } = await import("../benchmarks/tasks/03-image-pricing-card/render.ts");
   const card = renderFrame();
   const regions = extractLayoutRegions(card, { maxDepth: 3 });
   assert.ok(regions.length >= 3, `expected >= 3 layout regions, got ${regions.length}`);

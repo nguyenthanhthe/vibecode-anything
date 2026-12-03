@@ -9,18 +9,25 @@ import { fileURLToPath } from "node:url";
 
 import { runSetup, SUPPORTED_CLIENTS } from "../dist/setup/index.js";
 
+interface RpcResponse {
+  jsonrpc?: string;
+  id?: number;
+  result?: unknown;
+  error?: { code: number; message?: string; data?: unknown };
+}
+
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const quote = (s) => `"${s}"`;
+const quote = (s: string) => `"${s}"`;
 
 /* ---------------------------------------------------------------- *
  * Helpers
  * ---------------------------------------------------------------- */
 
-function tempDir(prefix) {
+function tempDir(prefix: string) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function writeFixtureCli(dir) {
+function writeFixtureCli(dir: string) {
   const file = path.join(dir, "ref-cli.mjs");
   fs.writeFileSync(
     file,
@@ -47,14 +54,14 @@ process.exit(1);
   return `${quote(process.execPath)} ${quote(file)}`;
 }
 
-function startMcp({ cwd }) {
+function startMcp({ cwd }: { cwd: string }) {
   const child = spawn(process.execPath, [CLI, "mcp"], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, VIBECODE_MCP_DEBUG: "" }
   });
-  const stdoutLines = [];
-  const pending = new Map();
+  const stdoutLines: string[] = [];
+  const pending = new Map<number, { resolve: (msg: RpcResponse) => void }>();
   let buffer = "";
   let nextId = 1;
   let stderr = "";
@@ -62,20 +69,20 @@ function startMcp({ cwd }) {
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
     buffer += chunk;
-    let index;
+    let index: number;
     while ((index = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, index).replace(/\r$/, "");
       buffer = buffer.slice(index + 1);
       if (!line.trim()) continue;
       stdoutLines.push(line);
-      let msg;
+      let msg: RpcResponse;
       try {
-        msg = JSON.parse(line);
+        msg = JSON.parse(line) as RpcResponse;
       } catch {
         continue;
       }
       if (msg && msg.id !== undefined && pending.has(msg.id)) {
-        pending.get(msg.id).resolve(msg);
+        pending.get(msg.id)!.resolve(msg);
         pending.delete(msg.id);
       }
     }
@@ -83,10 +90,10 @@ function startMcp({ cwd }) {
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d) => (stderr += d));
 
-  function request(method, params) {
+  function request(method: string, params?: unknown): Promise<RpcResponse> {
     const id = nextId++;
     const message = { jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) };
-    return new Promise((resolve, reject) => {
+    return new Promise<RpcResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`timed out waiting for ${method}; stderr=${stderr}`));
@@ -101,7 +108,7 @@ function startMcp({ cwd }) {
     });
   }
 
-  function notify(method, params) {
+  function notify(method: string, params?: unknown) {
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) }) + "\n");
   }
 
@@ -118,10 +125,10 @@ function startMcp({ cwd }) {
   return { request, notify, close, stdoutLines, stderr: () => stderr };
 }
 
-function snapshot(dir) {
-  const out = {};
+function snapshot(dir: string) {
+  const out: Record<string, string> = {};
   for (const entry of fs.readdirSync(dir, { recursive: true })) {
-    const full = path.join(dir, entry);
+    const full = path.join(dir, entry as string);
     if (!fs.statSync(full).isFile()) continue;
     out[path.relative(dir, full).replace(/\\/g, "/")] = fs.readFileSync(full, "utf8");
   }
@@ -136,11 +143,11 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
   const cmd = writeFixtureCli(dir);
   const mcp = startMcp({ cwd: dir });
   try {
-    const init = await mcp.request("initialize", {
+    const init = (await mcp.request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
       clientInfo: { name: "node-test", version: "0.0.0" }
-    });
+    })) as { result: { protocolVersion: string; serverInfo: { name: string }; capabilities: { tools: { listChanged: boolean } } } };
     assert.equal(init.result.protocolVersion, "2024-11-05");
     assert.equal(init.result.serverInfo.name, "vibecode-anything");
     assert.equal(init.result.capabilities.tools.listChanged, false);
@@ -149,7 +156,7 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     const ping = await mcp.request("ping");
     assert.deepEqual(ping.result, {});
 
-    const list = await mcp.request("tools/list");
+    const list = (await mcp.request("tools/list")) as { result: { tools: Array<{ name: string; description?: string; inputSchema: { type: string } }> } };
     assert.deepEqual(
       list.result.tools.map((t) => t.name).sort(),
       ["vibecode_diff", "vibecode_ingest", "vibecode_status", "vibecode_verify"]
@@ -159,7 +166,7 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
       assert.equal(typeof tool.description, "string");
     }
 
-    const ingested = await mcp.request("tools/call", {
+    const ingested = (await mcp.request("tools/call", {
       name: "vibecode_ingest",
       arguments: {
         source: cmd,
@@ -167,7 +174,7 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
         force: true,
         probes: [{ args: ["add", "2", "3"] }, { args: ["json"] }]
       }
-    });
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string; invariants: number; contractPath: string } } };
     assert.equal(ingested.result.isError, undefined);
     const ingestPayload = ingested.result.structuredContent;
     assert.equal(ingestPayload.ok, true);
@@ -175,17 +182,17 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     assert.ok(ingestPayload.invariants >= 5, `expected >=5 invariants, got ${ingestPayload.invariants}`);
     assert.ok(fs.existsSync(ingestPayload.contractPath));
 
-    const verified = await mcp.request("tools/call", {
+    const verified = (await mcp.request("tools/call", {
       name: "vibecode_verify",
       arguments: { target: cmd }
-    });
+    })) as { result: { structuredContent: { gate: { passed: boolean }; hard: { failed: number; parity: number } } } };
     const verifyPayload = verified.result.structuredContent;
     assert.equal(verifyPayload.gate.passed, true);
     assert.equal(verifyPayload.hard.failed, 0);
     assert.equal(verifyPayload.hard.parity, 1);
     assert.ok(fs.existsSync(path.join(dir, ".vibecode", "last-report.json")));
 
-    const status = await mcp.request("tools/call", { name: "vibecode_status", arguments: {} });
+    const status = (await mcp.request("tools/call", { name: "vibecode_status", arguments: {} })) as { result: { structuredContent: { contract: { exists: boolean; invariants: number }; lastReport: { gate: { passed: boolean }; compositeScore: number }; adapters?: Record<string, unknown> } } };
     const statusPayload = status.result.structuredContent;
     assert.equal(statusPayload.contract.exists, true);
     assert.equal(statusPayload.contract.invariants, ingestPayload.invariants);
@@ -193,41 +200,41 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     assert.equal(typeof statusPayload.lastReport.compositeScore, "number");
     assert.ok(statusPayload.adapters && "playwright" in statusPayload.adapters && "ffmpeg" in statusPayload.adapters && "sharp" in statusPayload.adapters);
 
-    const diff = await mcp.request("tools/call", {
+    const diff = (await mcp.request("tools/call", {
       name: "vibecode_diff",
       arguments: { invariantId: "inv-cli-json" }
-    });
+    })) as { result: { structuredContent: { id: string; status: string } } };
     const diffPayload = diff.result.structuredContent;
     assert.equal(diffPayload.id, "inv-cli-json");
     assert.equal(diffPayload.status, "pass");
 
-    const missing = await mcp.request("tools/call", {
+    const missing = (await mcp.request("tools/call", {
       name: "vibecode_diff",
       arguments: { invariantId: "inv-does-not-exist" }
-    });
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
     assert.equal(missing.result.isError, true);
     assert.equal(missing.result.structuredContent.error.code, "NOT_FOUND");
 
-    const resources = await mcp.request("resources/list");
+    const resources = (await mcp.request("resources/list")) as { result: { resources: Array<{ uri: string }> } };
     assert.deepEqual(resources.result.resources.map((r) => r.uri).sort(), ["vibecode://contract", "vibecode://last-report"]);
 
-    const contractRes = await mcp.request("resources/read", { uri: "vibecode://contract" });
+    const contractRes = (await mcp.request("resources/read", { uri: "vibecode://contract" })) as { result: { contents: Array<{ text: string }> } };
     const contractText = contractRes.result.contents[0].text;
     assert.equal(JSON.parse(contractText).target.name, "mcp-fixture");
 
-    const reportRes = await mcp.request("resources/read", { uri: "vibecode://last-report" });
+    const reportRes = (await mcp.request("resources/read", { uri: "vibecode://last-report" })) as { result: { contents: Array<{ text: string }> } };
     assert.equal(JSON.parse(reportRes.result.contents[0].text).gate.passed, true);
 
-    const unknownMethod = await mcp.request("does/not/exist");
+    const unknownMethod = (await mcp.request("does/not/exist")) as { error: { code: number } };
     assert.equal(unknownMethod.error.code, -32601);
 
-    const unknownResource = await mcp.request("resources/read", { uri: "vibecode://nope" });
+    const unknownResource = (await mcp.request("resources/read", { uri: "vibecode://nope" })) as { error: { code: number } };
     assert.equal(unknownResource.error.code, -32002);
 
     // stdout must contain ONLY newline-delimited JSON-RPC 2.0 objects.
     assert.ok(mcp.stdoutLines.length >= 10);
     for (const line of mcp.stdoutLines) {
-      const msg = JSON.parse(line);
+      const msg = JSON.parse(line) as { jsonrpc?: string; id?: number };
       assert.equal(msg.jsonrpc, "2.0", `stray stdout line: ${line}`);
       assert.ok("id" in msg, `response without id: ${line}`);
     }

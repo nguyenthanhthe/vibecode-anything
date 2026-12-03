@@ -4,7 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import type { AddressInfo } from "node:net";
 
+import type { ContractV02, PlaywrightLike } from "../dist/core/types.js";
 import { ingest as ingestWeb } from "../dist/ingestors/web.js";
 import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
 import { ingestApi, ingestRepo } from "../dist/ingestors/api-repo.js";
@@ -13,56 +15,103 @@ import { importRea, importCliAnything } from "../dist/ingestors/bridges.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { validateContract } from "../dist/core/schema.js";
 
-function startServer(handler) {
+type PageNetworkCall = { method: string; pathPattern: string; status: number; contentType?: string };
+type PageLandmark = { tag: string; text?: string };
+type PageBox = { x: number; y: number; width: number; height: number };
+type PageBoxes = Record<string, PageBox>;
+type MockPage = {
+  on: (...args: never[]) => void;
+  __networkCalls: PageNetworkCall[];
+  __consoleErrors: string[];
+  __pageErrors: string[];
+  __bodyText?: string;
+  goto: (url: string) => Promise<{ status: () => number }>;
+  title: () => Promise<string>;
+  $$eval: (...args: never[]) => Promise<unknown>;
+  $eval: (...args: never[]) => Promise<unknown>;
+  screenshot: () => Promise<Buffer>;
+  fill: (...args: never[]) => Promise<void>;
+  click: (...args: never[]) => Promise<void>;
+  press: (...args: never[]) => Promise<void>;
+  waitForFunction: (...args: never[]) => Promise<void>;
+  waitForSelector: (...args: never[]) => Promise<unknown>;
+  url: () => string;
+  evaluate: (fn: () => unknown) => Promise<unknown>;
+  close: () => Promise<void>;
+};
+type MockContext = {
+  network: PageNetworkCall[];
+  consoleErrors: string[];
+  pageErrors: string[];
+  title?: string;
+  bodyText?: string;
+  landmarks?: PageLandmark[];
+  boxes?: PageBoxes;
+  filled?: string;
+};
+type MockPlaywright = PlaywrightLike & { _context: MockContext };
+
+function startServer(handler: http.RequestListener) {
   const server = http.createServer(handler);
-  return new Promise((resolve) => {
+  return new Promise<{ server: http.Server; baseUrl: string }>((resolve) => {
     server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
+      const { port } = server.address() as AddressInfo;
       resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
     });
   });
 }
-async function stopServer(server) { await new Promise((r) => server.close(r)); }
+async function stopServer(server: http.Server) { await new Promise<void>((r) => server.close(r as () => void)); }
 
-function createMockPlaywright({ flowNetwork = [], consoleErrors = [], pageErrors = [] } = {}) {
-  function makePage({ url = "http://localhost/", title = "App", bodyText = "", landmarks = [], boxes = {}, network = [] } = {}) {
-    const handlers = {};
-    const on = (ev, fn) => { (handlers[ev] ||= []).push(fn); };
-    const emit = (ev, ...args) => { for (const fn of handlers[ev] || []) fn(...args); };
+function createMockPlaywright({ flowNetwork = [], consoleErrors = [], pageErrors = [] }: {
+  flowNetwork?: PageNetworkCall[];
+  consoleErrors?: string[];
+  pageErrors?: string[];
+} = {}) {
+  function makePage({ url = "http://localhost/", title = "App", bodyText = "", landmarks = [], boxes = {}, network = [] }: {
+    url?: string;
+    title?: string;
+    bodyText?: string;
+    landmarks?: PageLandmark[];
+    boxes?: PageBoxes;
+    network?: PageNetworkCall[];
+  } = {}) {
+    const handlers: Record<string, Array<(...args: unknown[]) => void>> = {};
+    const on = (ev: string, fn: (...args: never[]) => void) => { (handlers[ev] ||= []).push(fn as (...args: unknown[]) => void); };
+    const emit = (ev: string, ...args: unknown[]) => { for (const fn of handlers[ev] || []) fn(...args); };
     const page = {
       on,
       __networkCalls: network,
       __consoleErrors: consoleErrors,
       __pageErrors: pageErrors,
-      async goto(u) { url = u; for (const n of network) emit("response", { url: new URL(n.pathPattern, u).toString(), status: () => n.status, request: () => ({ method: () => n.method }), headers: () => ({ "content-type": n.contentType || "application/json" }) }); return { status: () => 200 }; },
+      async goto(u: string) { url = u; for (const n of network) emit("response", { url: new URL(n.pathPattern, u).toString(), status: () => n.status, request: () => ({ method: () => n.method }), headers: () => ({ "content-type": n.contentType || "application/json" }) }); return { status: () => 200 }; },
       async title() { return title; },
-      async $$eval(_sel, fn) { return fn(landmarks.map((l) => ({ tagName: l.tag.toUpperCase(), textContent: l.text || "" }))); },
-      async $eval(sel, fn) {
+      async $$eval(_sel: string, fn: (els: Array<{ tagName: string; textContent: string }>) => unknown) { return fn(landmarks.map((l) => ({ tagName: l.tag.toUpperCase(), textContent: l.text || "" }))); },
+      async $eval(sel: string, fn: (el: { getBoundingClientRect: () => PageBox }) => unknown) {
         const box = boxes[sel] || { x: 0, y: 0, width: 1280, height: 100 };
         const prevWin = global.window;
-        global.window = { innerWidth: 1280, innerHeight: 720 };
+        global.window = { innerWidth: 1280, innerHeight: 720 } as unknown as Window & typeof globalThis;
         try { return fn({ getBoundingClientRect: () => box }); } finally { global.window = prevWin; }
       },
       async screenshot() { return Buffer.from([137,80,78,71,13,10,26,10]); },
       async fill() {},
       async click() {},
       async press() {},
-      async waitForFunction(_fn, _arg, _opts) { return; },
+      async waitForFunction(_fn: (arg: unknown) => unknown, _arg: unknown, _opts?: { timeout?: number }) { return; },
       async waitForSelector() {},
       url() { return url; },
-      async evaluate(fn) { return fn(); },
+      async evaluate(fn: () => unknown) { return fn(); },
       async close() {}
-    };
+    } as unknown as MockPage;
     // Provide DOM-like globals for evaluate when needed
     const origDoc = global.document;
-    page.evaluate = async (fn) => {
-      global.document = { body: { innerText: bodyText } };
+    page.evaluate = async (fn: () => unknown) => {
+      global.document = { body: { innerText: bodyText } } as unknown as Document;
       try { return fn(); } finally { global.document = origDoc; }
     };
     return page;
   }
 
-  const context = {
+  const context: MockContext = {
     network: flowNetwork,
     consoleErrors,
     pageErrors
@@ -72,7 +121,7 @@ function createMockPlaywright({ flowNetwork = [], consoleErrors = [], pageErrors
     chromium: {
       async launch() {
         return {
-          async newPage({ viewport } = {}) {
+          async newPage({ viewport }: { viewport?: { width: number; height: number } } = {}) {
             // Return a page; tests will configure by scenario via context hooks
             const page = makePage({
               title: context.title || "Dashboard",
@@ -82,21 +131,21 @@ function createMockPlaywright({ flowNetwork = [], consoleErrors = [], pageErrors
               network: context.network || []
             });
             // capture fill/click effects
-            page.fill = async (_sel, val) => { context.filled = val; };
-            page.click = async (_sel) => { context.bodyText = `Tasks\n${context.filled || ""}`; page.__bodyText = context.bodyText; };
-            page.evaluate = async (fn) => {
+            page.fill = async (_sel: string, val: string) => { context.filled = val; };
+            page.click = async (_sel: string) => { context.bodyText = `Tasks\n${context.filled || ""}`; page.__bodyText = context.bodyText; };
+            page.evaluate = async (fn: () => unknown) => {
               const origDoc = global.document;
-              global.document = { body: { innerText: context.bodyText } };
+              global.document = { body: { innerText: context.bodyText } } as unknown as Document;
               try { return fn(); } finally { global.document = origDoc; }
             };
-            page.waitForFunction = async (fn, arg) => {
+            page.waitForFunction = async (fn: (arg: unknown) => unknown, arg: unknown) => {
               const origDoc = global.document;
-              global.document = { body: { innerText: context.bodyText } };
+              global.document = { body: { innerText: context.bodyText } } as unknown as Document;
               try { const ok = fn(arg); if (!ok) throw new Error("waitFor timeout"); } finally { global.document = origDoc; }
             };
-            page.$$eval = async (_sel, fn) => {
+            page.$$eval = async (_sel: string, fn: (els: unknown[]) => unknown) => {
               if (_sel.includes("header,nav")) return fn((context.landmarks || [{ tag: "header", text: "" }, { tag: "nav", text: "" }, { tag: "main", text: "Tasks" }]).map((l) => ({ tagName: l.tag.toUpperCase(), textContent: l.text || "" })));
-              if (_sel === "li.task-item") return fn(context.bodyText.includes("Ship v0.2") ? [{}] : []);
+              if (_sel === "li.task-item") return fn(context.bodyText!.includes("Ship v0.2") ? [{}] : []);
               return fn([]);
             };
             return page;
@@ -106,7 +155,7 @@ function createMockPlaywright({ flowNetwork = [], consoleErrors = [], pageErrors
       }
     },
     _context: context
-  };
+  } as unknown as MockPlaywright;
 }
 
 test("M3: HTTP fallback ingests routes + HTML landmarks without Playwright and verifies matching vs broken target", async () => {
@@ -133,7 +182,7 @@ test("M3: HTTP fallback ingests routes + HTML landmarks without Playwright and v
 
     const fail = await verifyWebInvariant(inv, { target: broken.baseUrl, cwd: process.cwd() }, { playwright: null });
     assert.equal(fail.status, "fail");
-    assert.ok(fail.failures.some((f) => f.includes("missing landmark") || f.includes("title")));
+    assert.ok(fail.failures!.some((f) => f.includes("missing landmark") || f.includes("title")));
   } finally {
     await stopServer(good.server);
     await stopServer(broken.server);
@@ -173,7 +222,7 @@ test("M3: mocked Playwright ingests & replays web_flow, networkCalls, and boundi
   try {
     const result = await ingestWeb({ source: "http://localhost:3000", routes: ["/"], flow, cwd: tmpDir }, { playwright: pw });
     assert.ok(result.invariants.some((i) => i.type === "web_flow"));
-    const flowInv = result.invariants.find((i) => i.type === "web_flow");
+    const flowInv = result.invariants.find((i) => i.type === "web_flow")!;
     const pass = await verifyWebInvariant(flowInv, { target: "http://localhost:3000", cwd: tmpDir }, { playwright: pw });
     assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
 
@@ -185,7 +234,7 @@ test("M3: mocked Playwright ingests & replays web_flow, networkCalls, and boundi
     pwFail._context.boxes = { header: { x: 0, y: 0, width: 1280, height: 64 } };
     const fail = await verifyWebInvariant(flowInv, { target: "http://localhost:3000", cwd: tmpDir }, { playwright: pwFail });
     assert.equal(fail.status, "fail");
-    assert.ok(fail.failures.some((f) => f.includes("console error") || f.includes("missing network call")));
+    assert.ok(fail.failures!.some((f) => f.includes("console error") || f.includes("missing network call")));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -209,12 +258,12 @@ test("M3: missing Playwright skips web_flow with ADAPTER_MISSING and sets incomp
         tolerance: {}
       }
     ]
-  };
+  } as unknown as ContractV02;
   const report = await verifyContract(contract, { target: "http://localhost:3000", cwd: process.cwd(), strict: false }, { playwright: null });
   assert.equal(report.gate.status, "incomplete");
   assert.equal(report.gate.exitCode, 2);
   assert.equal(report.results[0].status, "skipped");
-  assert.equal(report.results[0].diagnostic.code, "ADAPTER_MISSING");
+  assert.equal(report.results[0].diagnostic!.code, "ADAPTER_MISSING");
 });
 
 test("M3: native http API oracle verifies JSON subset/schema", async () => {
@@ -236,7 +285,7 @@ test("M3: native http API oracle verifies JSON subset/schema", async () => {
     const badInv = { ...inv, expected: { ...inv.expected, jsonSubset: { ok: false } } };
     const fail = await verifyApiRepoInvariant(badInv, { target: server.baseUrl, cwd: process.cwd() });
     assert.equal(fail.status, "fail");
-    assert.ok(fail.failures.some((f) => f.includes("jsonSubset")));
+    assert.ok(fail.failures!.some((f) => f.includes("jsonSubset")));
   } finally {
     await stopServer(server.server);
   }
@@ -250,7 +299,7 @@ test("M3: repo_exports catches missing exported function", async () => {
     const ingest = await ingestRepo({ source: tmpDir, cwd: process.cwd() });
     assert.equal(ingest.invariants.length, 1);
     const inv = ingest.invariants[0];
-    assert.ok(inv.expected.exports.some((e) => e.name === "parse"));
+    assert.ok(inv.expected.exports!.some((e) => e.name === "parse"));
 
     const pass = await verifyApiRepoInvariant(inv, { target: tmpDir, cwd: process.cwd() });
     assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
@@ -258,7 +307,7 @@ test("M3: repo_exports catches missing exported function", async () => {
     fs.writeFileSync(path.join(tmpDir, "src", "index.mjs"), "export function parse(){}\n", "utf8");
     const fail = await verifyApiRepoInvariant(inv, { target: tmpDir, cwd: process.cwd() });
     assert.equal(fail.status, "fail");
-    assert.ok(fail.failures.some((f) => f.includes("missing export format")));
+    assert.ok(fail.failures!.some((f) => f.includes("missing export format")));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -299,7 +348,7 @@ test("M3: rea & CLI-Anything bridge fixtures import cleanly into valid v0.2 cont
 
 test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without Playwright skips, http query params forward", async () => {
   const refApp = await startServer((req, res) => {
-    const u = new URL(req.url, "http://127.0.0.1");
+    const u = new URL(req.url!, "http://127.0.0.1");
     if (u.pathname === "/items") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ filter: u.searchParams.get("status") }));
@@ -317,15 +366,15 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
     const ing = await ingestWeb({ source: refApp.baseUrl, routes: ["/"], cwd: process.cwd() }, { playwright: null });
     const inv = ing.invariants[0];
     assert.equal(inv.expected.titleContains, "Real Title");
-    assert.equal(inv.expected.landmarks.find((l) => l.tag === "h1")?.textContains, "Real Heading");
+    assert.equal(inv.expected.landmarks!.find((l) => l.tag === "h1")?.textContains, "Real Heading");
 
     const pass = await verifyWebInvariant(inv, { target: refApp.baseUrl, cwd: process.cwd() }, { playwright: null });
     assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
 
     const fail = await verifyWebInvariant(inv, { target: badTitleAndH1.baseUrl, cwd: process.cwd() }, { playwright: null });
     assert.equal(fail.status, "fail");
-    assert.ok(fail.failures.some((f) => f.includes("title missing")));
-    assert.ok(fail.failures.some((f) => f.includes("landmark <h1> missing text")));
+    assert.ok(fail.failures!.some((f) => f.includes("title missing")));
+    assert.ok(fail.failures!.some((f) => f.includes("landmark <h1> missing text")));
 
     // boundingBoxes without Playwright must skip via dispatcher, NOT falsely pass
     const boxContract = {
@@ -345,7 +394,7 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
           tolerance: { minLayoutIoU: 0.75 }
         }
       ]
-    };
+    } as ContractV02;
     const boxReport = await verifyContract(boxContract, { target: refApp.baseUrl, cwd: process.cwd(), strict: false }, { playwright: null });
     assert.equal(boxReport.results[0].status, "skipped");
     assert.equal(boxReport.results[0].diagnostic?.code, "ADAPTER_MISSING");
@@ -353,7 +402,7 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
 
     // HTTP query params forwarding
     const apiIng = await ingestApi({ source: refApp.baseUrl, endpoints: [{ method: "GET", path: "/items", query: { status: "done" } }] });
-    assert.equal(apiIng.invariants[0].expected.jsonSubset.filter, "done");
+    assert.equal((apiIng.invariants[0].expected.jsonSubset as { filter: string }).filter, "done");
     const apiPass = await verifyApiRepoInvariant(apiIng.invariants[0], { target: refApp.baseUrl, cwd: process.cwd() });
     assert.equal(apiPass.status, "pass");
   } finally {

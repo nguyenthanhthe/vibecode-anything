@@ -8,6 +8,8 @@ import { encodePng } from "../../../dist/core/png.js";
  * Pure-Node PNG output: no ffmpeg required.
  */
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+type Rgb = [number, number, number];
+
 const W = 640;
 const H = 400;
 
@@ -32,7 +34,7 @@ Pick your preferences
 You're all set
 `;
 
-function fill(data, x0, y0, w, h, [r, g, b, a = 255]) {
+function fill(data: Uint8Array, x0: number, y0: number, w: number, h: number, [r, g, b, a = 255]: [number, number, number, number?]): void {
   const xs = Math.max(0, Math.floor(x0));
   const ys = Math.max(0, Math.floor(y0));
   const xe = Math.min(W, Math.floor(x0 + w));
@@ -48,14 +50,14 @@ function fill(data, x0, y0, w, h, [r, g, b, a = 255]) {
   }
 }
 
-function frame(state) {
+function frame(state: number): { width: number; height: number; data: Uint8Array } {
   const data = new Uint8Array(W * H * 4);
-  const BG = [245, 247, 250];
-  const SHEET = [255, 255, 255];
-  const INK = [15, 23, 42];
-  const LINE = [203, 213, 225];
-  const ACCENT = [59, 130, 246];
-  const OK = [16, 185, 129];
+  const BG: Rgb = [245, 247, 250];
+  const SHEET: Rgb = [255, 255, 255];
+  const INK: Rgb = [15, 23, 42];
+  const LINE: Rgb = [203, 213, 225];
+  const ACCENT: Rgb = [59, 130, 246];
+  const OK: Rgb = [16, 185, 129];
 
   fill(data, 0, 0, W, H, BG);
   fill(data, 0, 0, W, 48, [30, 41, 59]);
@@ -86,7 +88,7 @@ function frame(state) {
       const y = 164 + row * 52;
       fill(data, 100, y, 18, 18, ACCENT);
       fill(data, 132, y + 3, 180, 12, LINE);
-      fill(data, 440, y - 2, 76, 26, row === 1 ? ACCENT : [226, 232, 240]);
+      fill(data, 440, y - 2, 76, 26, row === 1 ? ACCENT : ([226, 232, 240] as Rgb));
     }
     fill(data, 340, 300, 160, 34, ACCENT);
   } else {
@@ -100,7 +102,7 @@ function frame(state) {
   return { width: W, height: H, data };
 }
 
-export function render({ dir = path.join(HERE, "frames") } = {}) {
+export function render({ dir = path.join(HERE, "frames") }: { dir?: string } = {}): string {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   for (let state = 0; state < 4; state++) {

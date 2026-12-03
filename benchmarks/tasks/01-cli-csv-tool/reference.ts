@@ -15,7 +15,9 @@ Options:
   --version         Show version
 `;
 
-function parseCsv(text) {
+type CsvRow = Record<string, string>;
+
+function parseCsv(text: string): { header: string[]; rows: CsvRow[] } {
   const lines = String(text)
     .replace(/^\uFEFF/, "")
     .replace(/\r\n?/g, "\n")
@@ -25,7 +27,7 @@ function parseCsv(text) {
   const header = lines[0].split(",").map((h) => h.trim());
   const rows = lines.slice(1).map((line) => {
     const cells = line.split(",");
-    const row = {};
+    const row: CsvRow = {};
     header.forEach((name, i) => {
       row[name] = (cells[i] ?? "").trim();
     });
@@ -34,7 +36,7 @@ function parseCsv(text) {
   return { header, rows };
 }
 
-function readStdin() {
+function readStdin(): string {
   try {
     return fs.readFileSync(0, "utf8");
   } catch {
@@ -42,17 +44,17 @@ function readStdin() {
   }
 }
 
-function flag(args, name) {
+function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
 }
 
-function unknownColumn(command, column, header) {
+function unknownColumn(command: string, column: string, header: string[]): never {
   process.stderr.write(`${command}: unknown column "${column}" (have: ${header.join(", ")})\n`);
   process.exit(2);
 }
 
-function csvCell(value) {
+function csvCell(value: string | undefined): string {
   const text = String(value ?? "");
   return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }

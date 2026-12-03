@@ -8,6 +8,20 @@ import { PassThrough } from "node:stream";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import type { AddressInfo } from "node:net";
+
+import type {
+  AdapterProbeResults,
+  ContractArtifacts,
+  ContractV02,
+  Domain,
+  Invariant,
+  OracleContext,
+  PlaywrightLike,
+  PlaywrightPageLike,
+  PlaywrightResponseLike,
+  RgbaImage,
+} from "../dist/core/types.js";
 
 import { createMcpServer } from "../dist/mcp/server.js";
 import { verifyInvariant as verifyCliInvariant } from "../dist/oracles/cli.js";
@@ -21,13 +35,37 @@ import { makeDefaultContract } from "../dist/core/schema.js";
 import { encodePng } from "../dist/core/png.js";
 
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const quote = (s) => `"${s}"`;
+const quote = (s: string) => `"${s}"`;
+
+type ErrorLike = { code?: unknown; fallbackHint?: string };
+type MockLandmark = { tag: string; text?: string };
+
+interface RpcResponse {
+  jsonrpc: string;
+  id: unknown;
+  error: { code: number; message?: string };
+  result: {
+    tools: Array<{
+      name: string;
+      inputSchema: { properties: Record<string, { type?: unknown }> };
+    }>;
+    isError?: boolean;
+    structuredContent: {
+      error: { code?: unknown };
+      gate: { status?: unknown; exitCode?: unknown; passed?: unknown };
+    };
+  };
+}
 
 function makeTempDir(prefix = "vibecode-reg-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function makeImage(width, height, rgbaFn) {
+function makeImage(
+  width: number,
+  height: number,
+  rgbaFn: (x: number, y: number) => readonly [number, number, number, number?]
+): RgbaImage {
   const data = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -42,14 +80,28 @@ function makeImage(width, height, rgbaFn) {
   return { width, height, data };
 }
 
-function makeContract({ domain = "image", source = "ref", artifacts = { root: ".vibecode/artifacts", files: {} }, invariants = [] }) {
+function makeContract({
+  domain = "image",
+  source = "ref",
+  artifacts = { root: ".vibecode/artifacts", files: {} },
+  invariants = [],
+}: {
+  domain?: Domain | string;
+  source?: string;
+  artifacts?: ContractArtifacts;
+  invariants?: Invariant[];
+}): ContractV02 {
   const c = makeDefaultContract({ name: "reg", domain, source });
   c.artifacts = artifacts;
   c.invariants = invariants;
   return c;
 }
 
-function makeMockPlaywright({ statusCode = 200, title = "App", landmarks = [{ tag: "h1", text: "Hello World" }] } = {}) {
+function makeMockPlaywright({
+  statusCode = 200,
+  title = "App",
+  landmarks = [{ tag: "h1", text: "Hello World" }],
+}: { statusCode?: number; title?: string; landmarks?: MockLandmark[] } = {}): PlaywrightLike {
   return {
     chromium: {
       async launch() {
@@ -58,23 +110,25 @@ function makeMockPlaywright({ statusCode = 200, title = "App", landmarks = [{ ta
             let currentUrl = "http://127.0.0.1/";
             return {
               on() {},
-              async goto(u) {
+              async goto(u: string) {
                 currentUrl = u;
-                return { status: () => statusCode };
+                return { status: () => statusCode } as unknown as PlaywrightResponseLike;
               },
               async title() {
                 return title;
               },
-              async $$eval(_sel, fn) {
-                return fn(landmarks.map((l) => ({ tagName: l.tag.toUpperCase(), textContent: l.text || "" })));
+              async $$eval<R>(_sel: string, fn: (elements: Element[]) => R) {
+                return fn(
+                  landmarks.map((l) => ({ tagName: l.tag.toUpperCase(), textContent: l.text || "" })) as unknown as Element[]
+                );
               },
-              async $eval(_sel, fn) {
+              async $eval<R>(_sel: string, fn: (element: Element) => R) {
                 const prev = global.window;
-                global.window = { innerWidth: 1280, innerHeight: 720 };
+                (global as unknown as { window: unknown }).window = { innerWidth: 1280, innerHeight: 720 };
                 try {
-                  return fn({ getBoundingClientRect: () => ({ x: 0, y: 0, width: 1280, height: 80 }) });
+                  return fn({ getBoundingClientRect: () => ({ x: 0, y: 0, width: 1280, height: 80 }) } as unknown as Element);
                 } finally {
-                  global.window = prev;
+                  (global as unknown as { window: unknown }).window = prev;
                 }
               },
               async screenshot() {
@@ -88,11 +142,11 @@ function makeMockPlaywright({ statusCode = 200, title = "App", landmarks = [{ ta
               url() {
                 return currentUrl;
               },
-              async evaluate() {
-                return "Hello World";
+              async evaluate<R>(_pageFunction: () => R) {
+                return "Hello World" as unknown as R;
               },
               async close() {}
-            };
+            } as unknown as PlaywrightPageLike;
           },
           async close() {}
         };
@@ -111,12 +165,12 @@ test("MCP: empty batch, invalid requests, non-object tools/call args, unknown me
     const server = createMcpServer({
       cwd: dir,
       deps: {
-        probeAdapters: async () => ({ playwright: false, ffmpeg: false, sharp: false })
+        probeAdapters: async () => ({ playwright: false, ffmpeg: false, sharp: false } as unknown as AdapterProbeResults)
       }
     });
 
     // Empty batch [] -> -32600 with id: null
-    const emptyBatch = await server.handleMessage([]);
+    const emptyBatch = (await server.handleMessage([])) as RpcResponse;
     assert.deepEqual(emptyBatch, {
       jsonrpc: "2.0",
       id: null,
@@ -125,14 +179,14 @@ test("MCP: empty batch, invalid requests, non-object tools/call args, unknown me
 
     // Non-object or missing-method requests without id / with id: null -> -32600 with id: null
     for (const bad of [null, 42, "hello", {}, { jsonrpc: "2.0", id: null }, { jsonrpc: "1.0", method: "ping" }]) {
-      const res = await server.handleMessage(bad);
+      const res = (await server.handleMessage(bad)) as RpcResponse;
       assert.equal(res.jsonrpc, "2.0");
       assert.equal(res.id, null);
       assert.equal(res.error.code, -32600);
     }
 
     // Invalid request preserving scalar id
-    const badWithId = await server.handleMessage({ jsonrpc: "2.0", id: 7 });
+    const badWithId = (await server.handleMessage({ jsonrpc: "2.0", id: 7 })) as RpcResponse;
     assert.equal(badWithId.id, 7);
     assert.equal(badWithId.error.code, -32600);
 
@@ -141,58 +195,58 @@ test("MCP: empty batch, invalid requests, non-object tools/call args, unknown me
 
     // Non-object tools/call arguments -> -32602 INVALID_PARAMS
     for (const badArgs of [[], "str", 123, null]) {
-      const res = await server.handleMessage({
+      const res = (await server.handleMessage({
         jsonrpc: "2.0",
         id: 10,
         method: "tools/call",
         params: { name: "vibecode_status", arguments: badArgs }
-      });
+      })) as RpcResponse;
       assert.equal(res.id, 10);
       assert.equal(res.error.code, -32602);
     }
 
     // Unknown method -> -32601
-    const unknownMethod = await server.handleMessage({ jsonrpc: "2.0", id: 11, method: "nope/method" });
+    const unknownMethod = (await server.handleMessage({ jsonrpc: "2.0", id: 11, method: "nope/method" })) as RpcResponse;
     assert.equal(unknownMethod.error.code, -32601);
 
     // Unknown tool -> isError: true
-    const unknownTool = await server.handleMessage({
+    const unknownTool = (await server.handleMessage({
       jsonrpc: "2.0",
       id: 12,
       method: "tools/call",
       params: { name: "no_such_tool", arguments: {} }
-    });
+    })) as RpcResponse;
     assert.equal(unknownTool.result.isError, true);
     assert.equal(unknownTool.result.structuredContent.error.code, "UNSUPPORTED_FORMAT");
 
     // vibecode_verify before contract exists -> CONTRACT_NOT_FOUND
-    const verifyNoContract = await server.handleMessage({
+    const verifyNoContract = (await server.handleMessage({
       jsonrpc: "2.0",
       id: 13,
       method: "tools/call",
       params: { name: "vibecode_verify", arguments: { target: "echo hi" } }
-    });
+    })) as RpcResponse;
     assert.equal(verifyNoContract.result.isError, true);
     assert.equal(verifyNoContract.result.structuredContent.error.code, "CONTRACT_NOT_FOUND");
 
     // vibecode_diff missing report -> CONTRACT_NOT_FOUND
-    const diffNoReport = await server.handleMessage({
+    const diffNoReport = (await server.handleMessage({
       jsonrpc: "2.0",
       id: 14,
       method: "tools/call",
       params: { name: "vibecode_diff", arguments: { invariantId: "inv-1" } }
-    });
+    })) as RpcResponse;
     assert.equal(diffNoReport.result.isError, true);
     assert.equal(diffNoReport.result.structuredContent.error.code, "CONTRACT_NOT_FOUND");
 
     // resources/read missing contract, last-report, and unknown URI -> -32002
     for (const uri of ["vibecode://contract", "vibecode://last-report", "vibecode://unknown"]) {
-      const res = await server.handleMessage({
+      const res = (await server.handleMessage({
         jsonrpc: "2.0",
         id: 15,
         method: "resources/read",
         params: { uri }
-      });
+      })) as RpcResponse;
       assert.equal(res.error.code, -32002, `expected -32002 for ${uri}`);
     }
   } finally {
@@ -206,16 +260,16 @@ test("MCP: chunked/multi-line stdio parse-error recovery + invariantIds incomple
     res.writeHead(200, { "content-type": "text/html" });
     res.end("<html><head><title>Flow App</title></head><body><h1>Hello World</h1></body></html>");
   });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r as unknown as () => void));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   try {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const stderr = new PassThrough();
-    const outChunks = [];
+    const outChunks: string[] = [];
     stdout.setEncoding("utf8");
-    stdout.on("data", (d) => outChunks.push(d));
+    stdout.on("data", (d: string) => outChunks.push(d));
 
     const mockPw = makeMockPlaywright();
     const mcp = createMcpServer({
@@ -224,7 +278,7 @@ test("MCP: chunked/multi-line stdio parse-error recovery + invariantIds incomple
       stdout,
       stderr,
       deps: {
-        probeAdapters: async () => ({ playwright: true, ffmpeg: false, sharp: false }),
+        probeAdapters: async () => ({ playwright: true, ffmpeg: false, sharp: false } as unknown as AdapterProbeResults),
         ingestDeps: { playwright: mockPw },
         verifyDeps: { playwright: mockPw }
       }
@@ -305,14 +359,14 @@ test("MCP: chunked/multi-line stdio parse-error recovery + invariantIds incomple
 
     const lines = outChunks.join("").trim().split("\n").filter(Boolean);
     assert.equal(lines.length, 8, `expected 8 clean JSON-RPC lines, got ${lines.length}: ${lines.join("\n")}`);
-    const parsed = lines.map((l) => JSON.parse(l));
+    const parsed = lines.map((l) => JSON.parse(l) as RpcResponse);
 
     assert.equal(parsed[0].id, 1);
     assert.deepEqual(parsed[0].result, {});
     assert.equal(parsed[1].id, null);
     assert.equal(parsed[1].error.code, -32700);
     assert.equal(parsed[2].id, 2);
-    const ingestTool = parsed[2].result.tools.find((t) => t.name === "vibecode_ingest");
+    const ingestTool = parsed[2].result.tools.find((t) => t.name === "vibecode_ingest")!;
     assert.equal(ingestTool.inputSchema.properties.flow.type, "object");
 
     assert.equal(parsed[3].id, null);
@@ -321,7 +375,7 @@ test("MCP: chunked/multi-line stdio parse-error recovery + invariantIds incomple
     // vibecode_ingest passed flow -> web_flow invariant emitted in contract.json
     assert.equal(parsed[4].id, 3);
     assert.equal(parsed[4].result.isError, undefined);
-    const contract = JSON.parse(fs.readFileSync(path.join(dir, ".vibecode", "contract.json"), "utf8"));
+    const contract = JSON.parse(fs.readFileSync(path.join(dir, ".vibecode", "contract.json"), "utf8")) as ContractV02;
     assert.ok(contract.invariants.some((inv) => inv.id === "inv-custom-flow" && inv.type === "web_flow"));
 
     // invariantIds filter yielding incomplete gate
@@ -404,7 +458,7 @@ if (mode === "sleep") {
             { path: "$.cwd", equals: fs.realpathSync(absSub) }
           ]
         }
-      },
+      } as Invariant,
       { target, cwd: dir }
     );
     assert.equal(res1.status, "pass", `expected pass, got failures: ${JSON.stringify(res1.failures)}`);
@@ -420,11 +474,11 @@ if (mode === "sleep") {
           exitCode: 0,
           jsonPaths: [{ path: "$.status", matches: "[unclosed(" }]
         }
-      },
+      } as Invariant,
       { target, cwd: dir }
     );
     assert.equal(res2.status, "fail");
-    assert.match(res2.failures[0], /invalid matches regex/);
+    assert.match(res2.failures![0], /invalid matches regex/);
 
     // 3. Command timeout produces TIMEOUT failure
     const res3 = await verifyCliInvariant(
@@ -434,11 +488,11 @@ if (mode === "sleep") {
         severity: "hard",
         input: { args: ["sleep"], timeoutMs: 80 },
         expected: {}
-      },
+      } as Invariant,
       { target, cwd: dir }
     );
     assert.equal(res3.status, "fail");
-    assert.ok(res3.failures.some((f) => f.startsWith("TIMEOUT:")));
+    assert.ok(res3.failures!.some((f) => f.startsWith("TIMEOUT:")));
 
     // 4. Missing binary produces EXEC_ERROR failure
     const res4 = await verifyCliInvariant(
@@ -448,11 +502,11 @@ if (mode === "sleep") {
         severity: "hard",
         input: { args: [] },
         expected: {}
-      },
+      } as unknown as Invariant,
       { target: "definitely-missing-vibecode-binary-xyz-123", cwd: dir }
     );
     assert.equal(res4.status, "fail");
-    assert.ok(res4.failures.some((f) => f.startsWith("EXEC_ERROR:")));
+    assert.ok(res4.failures!.some((f) => f.startsWith("EXEC_ERROR:")));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -480,7 +534,7 @@ test("Web oracle: uppercase landmark H1 with textContains, array status [200, 30
         titleContains: "Kanban",
         landmarks: [{ tag: "H1", required: true, textContains: "Mini Kanban" }]
       }
-    },
+    } as Invariant,
     { target: "http://127.0.0.1:1" },
     { playwright: pw304 }
   );
@@ -496,12 +550,12 @@ test("Web oracle: uppercase landmark H1 with textContains, array status [200, 30
         status: [200, 304],
         landmarks: [{ tag: "H1", required: true, textContains: "Wrong Heading" }]
       }
-    },
+    } as Invariant,
     { target: "http://127.0.0.1:1" },
     { playwright: pw304 }
   );
   assert.equal(pwFailText.status, "fail");
-  assert.match(pwFailText.failures[0], /landmark <H1> missing text/);
+  assert.match(pwFailText.failures![0], /landmark <H1> missing text/);
 
   // Fetch path with array status [200, 304]
   const fetchStatusPass = await verifyWebInvariant(
@@ -511,7 +565,7 @@ test("Web oracle: uppercase landmark H1 with textContains, array status [200, 30
       severity: "hard",
       input: { path: "/" },
       expected: { status: [200, 304], titleContains: "Kanban" }
-    },
+    } as Invariant,
     { target: "http://127.0.0.1:1" },
     {
       playwright: null,
@@ -527,7 +581,7 @@ test("Web oracle: uppercase landmark H1 with textContains, array status [200, 30
       severity: "hard",
       input: { path: "/" },
       expected: { status: [200, 304] }
-    },
+    } as Invariant,
     { target: "http://127.0.0.1:1" },
     {
       playwright: null,
@@ -535,7 +589,7 @@ test("Web oracle: uppercase landmark H1 with textContains, array status [200, 30
     }
   );
   assert.equal(fetchStatusFail.status, "fail");
-  assert.match(fetchStatusFail.failures[0], /status expected \[200,304\], got 500/);
+  assert.match(fetchStatusFail.failures![0], /status expected \[200,304\], got 500/);
 
   // Fetch network failure returns clean fail envelope
   const fetchErr = await verifyWebInvariant(
@@ -545,7 +599,7 @@ test("Web oracle: uppercase landmark H1 with textContains, array status [200, 30
       severity: "hard",
       input: { path: "/board" },
       expected: { status: 200 }
-    },
+    } as Invariant,
     { target: "http://127.0.0.1:1" },
     {
       playwright: null,
@@ -556,23 +610,25 @@ test("Web oracle: uppercase landmark H1 with textContains, array status [200, 30
   );
   assert.equal(fetchErr.status, "fail");
   assert.equal(fetchErr.score, 0);
-  assert.equal(fetchErr.metrics.backend, "fetch");
-  assert.equal(fetchErr.metrics.url, "http://127.0.0.1:1/board");
-  assert.match(fetchErr.failures[0], /request failed: connect ECONNREFUSED/);
+  assert.equal(fetchErr.metrics!.backend, "fetch");
+  assert.equal(fetchErr.metrics!.url, "http://127.0.0.1:1/board");
+  assert.match(fetchErr.failures![0], /request failed: connect ECONNREFUSED/);
 
   // web_network without Playwright skips cleanly via verifyContract -> incomplete (exit 2)
   await assert.rejects(
     () =>
       verifyWebInvariant(
-        { id: "web-net", type: "web_network", severity: "hard", input: { triggerPath: "/" }, expected: { networkCalls: [] } },
+        { id: "web-net", type: "web_network", severity: "hard", input: { triggerPath: "/" }, expected: { networkCalls: [] } } as unknown as Invariant,
         { target: "http://127.0.0.1:1" },
         { playwright: null }
       ),
-    (err) => err.code === "ADAPTER_MISSING"
+    (err: unknown) => (err as ErrorLike).code === "ADAPTER_MISSING"
   );
   const netContract = makeContract({
     domain: "web",
-    invariants: [{ id: "web-net", domain: "web", type: "web_network", severity: "hard", input: { triggerPath: "/" }, expected: {} }]
+    invariants: [
+      { id: "web-net", domain: "web", type: "web_network", severity: "hard", input: { triggerPath: "/" }, expected: {} } as Invariant
+    ]
   });
   const netReport = await verifyContract(netContract, { target: "http://127.0.0.1:1", contract: netContract }, { playwright: null });
   assert.equal(netReport.results[0].status, "skipped");
@@ -594,28 +650,32 @@ test("Image oracle: missing ref/target, corrupt PNG, blank white/transparent, as
     );
     const ing = await ingestImage({ source: refPng, cwd: dir });
     const contract = makeContract({ domain: "image", source: refPng, artifacts: ing.artifacts, invariants: ing.invariants });
-    const dimInv = contract.invariants.find((i) => i.id === "inv-img-dimensions");
+    const dimInv = contract.invariants.find((i) => i.id === "inv-img-dimensions")!;
 
     // Missing referenceArtifact key -> CONTRACT_INVALID
     await assert.rejects(
-      () => verifyImageInvariant({ id: "bad-1", type: "image_layout", severity: "hard", input: {}, expected: {} }, { cwd: dir, target: refPng, contract }),
-      (e) => e.code === "CONTRACT_INVALID"
+      () =>
+        verifyImageInvariant(
+          { id: "bad-1", type: "image_layout", severity: "hard", input: {}, expected: {} } as Invariant,
+          { cwd: dir, target: refPng, contract }
+        ),
+      (e: unknown) => (e as ErrorLike).code === "CONTRACT_INVALID"
     );
 
     // Reference key absent from contract.artifacts.files -> CONTRACT_INVALID
     await assert.rejects(
       () =>
         verifyImageInvariant(
-          { id: "bad-2", type: "image_layout", severity: "hard", input: { referenceArtifact: "nope" }, expected: {} },
+          { id: "bad-2", type: "image_layout", severity: "hard", input: { referenceArtifact: "nope" }, expected: {} } as Invariant,
           { cwd: dir, target: refPng, contract }
         ),
-      (e) => e.code === "CONTRACT_INVALID"
+      (e: unknown) => (e as ErrorLike).code === "CONTRACT_INVALID"
     );
 
     // Missing target -> TARGET_MISSING
     await assert.rejects(
       () => verifyImageInvariant(dimInv, { cwd: dir, target: path.join(dir, "missing.png"), contract }),
-      (e) => e.code === "TARGET_MISSING"
+      (e: unknown) => (e as ErrorLike).code === "TARGET_MISSING"
     );
 
     // Blank uniform white & blank fully transparent (with varying RGB behind alpha=0)
@@ -626,7 +686,7 @@ test("Image oracle: missing ref/target, corrupt PNG, blank white/transparent, as
       { cwd: dir, target: whitePng, contract }
     );
     assert.equal(whiteRes.status, "fail");
-    assert.match(whiteRes.failures[0], /uniform color/);
+    assert.match(whiteRes.failures![0], /uniform color/);
 
     const transPng = path.join(dir, "transparent.png");
     fs.writeFileSync(transPng, encodePng(makeImage(40, 20, (x) => [x % 255, 10, 20, 0])));
@@ -635,7 +695,7 @@ test("Image oracle: missing ref/target, corrupt PNG, blank white/transparent, as
       { cwd: dir, target: transPng, contract }
     );
     assert.equal(transRes.status, "fail");
-    assert.match(transRes.failures[0], /fully transparent/);
+    assert.match(transRes.failures![0], /fully transparent/);
 
     // aspectRatioTolerance violation (wrong aspect ratio 20x40 vs 40x20)
     const tallPng = path.join(dir, "tall.png");
@@ -647,18 +707,18 @@ test("Image oracle: missing ref/target, corrupt PNG, blank white/transparent, as
         severity: "hard",
         input: { referenceArtifact: "ref-image" },
         expected: { dimensions: { aspectRatio: 2.0, aspectRatioTolerance: 0.05 } }
-      },
+      } as Invariant,
       { cwd: dir, target: tallPng, contract }
     );
     assert.equal(aspectRes.status, "fail");
-    assert.match(aspectRes.failures[0], /aspectRatio delta/);
+    assert.match(aspectRes.failures![0], /aspectRatio delta/);
 
     // Corrupt .png must throw UNSUPPORTED_FORMAT and fail (NOT skip as ADAPTER_MISSING)
     const corruptPng = path.join(dir, "corrupt.png");
     fs.writeFileSync(corruptPng, Buffer.from("not-a-valid-png"));
     await assert.rejects(
       () => verifyImageInvariant(dimInv, { cwd: dir, target: corruptPng, contract }),
-      (e) => e.code === "UNSUPPORTED_FORMAT"
+      (e: unknown) => (e as ErrorLike).code === "UNSUPPORTED_FORMAT"
     );
     const corruptReport = await verifyContract(
       makeContract({ domain: "image", artifacts: contract.artifacts, invariants: [dimInv] }),
@@ -670,7 +730,7 @@ test("Image oracle: missing ref/target, corrupt PNG, blank white/transparent, as
     // URL target without Playwright -> ADAPTER_MISSING -> skipped in verifyContract
     await assert.rejects(
       () => verifyImageInvariant(dimInv, { cwd: dir, target: "http://127.0.0.1:1/shot", contract }, { playwright: null }),
-      (e) => e.code === "ADAPTER_MISSING"
+      (e: unknown) => (e as ErrorLike).code === "ADAPTER_MISSING"
     );
     const urlReport = await verifyContract(
       makeContract({ domain: "image", artifacts: contract.artifacts, invariants: [dimInv] }),
@@ -685,7 +745,7 @@ test("Image oracle: missing ref/target, corrupt PNG, blank white/transparent, as
     fs.rmSync(artFile);
     await assert.rejects(
       () => verifyImageInvariant(dimInv, { cwd: dir, target: refPng, contract }),
-      (e) => e.code === "CONTRACT_NOT_FOUND"
+      (e: unknown) => (e as ErrorLike).code === "CONTRACT_NOT_FOUND"
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -714,18 +774,22 @@ test("Video oracle: empty dir, unsupported ext, missing target, corrupt PNG, sin
     // loadCandidateFrames errors
     const emptyFramesDir = path.join(dir, "empty-frames");
     fs.mkdirSync(emptyFramesDir);
-    await assert.rejects(() => loadCandidateFrames(emptyFramesDir, { cwd: dir }), (e) => e.code === "UNSUPPORTED_FORMAT");
+    await assert.rejects(
+      () => loadCandidateFrames(emptyFramesDir, { cwd: dir } as OracleContext),
+      (e: unknown) => (e as ErrorLike).code === "UNSUPPORTED_FORMAT"
+    );
 
     const badExt = path.join(dir, "notes.txt");
     fs.writeFileSync(badExt, "hello");
     await assert.rejects(
-      () => loadCandidateFrames(badExt, { cwd: dir }),
-      (e) => e.code === "UNSUPPORTED_FORMAT" && /frames\//.test(e.fallbackHint)
+      () => loadCandidateFrames(badExt, { cwd: dir } as OracleContext),
+      (e: unknown) =>
+        (e as ErrorLike).code === "UNSUPPORTED_FORMAT" && /frames\//.test((e as ErrorLike).fallbackHint as string)
     );
 
     await assert.rejects(
-      () => loadCandidateFrames(path.join(dir, "missing-dir"), { cwd: dir }),
-      (e) => e.code === "TARGET_MISSING"
+      () => loadCandidateFrames(path.join(dir, "missing-dir"), { cwd: dir } as OracleContext),
+      (e: unknown) => (e as ErrorLike).code === "TARGET_MISSING"
     );
 
     // Single-state video ingest & verify
@@ -747,7 +811,7 @@ test("Video oracle: empty dir, unsupported ext, missing target, corrupt PNG, sin
     fs.writeFileSync(path.join(corruptDir, "frame-000.png"), Buffer.from("bad-png-bytes"));
     await assert.rejects(
       () => verifyVideoInvariant(contract.invariants[0], { target: corruptDir, cwd: dir, contract }),
-      (e) => e.code === "UNSUPPORTED_FORMAT"
+      (e: unknown) => (e as ErrorLike).code === "UNSUPPORTED_FORMAT"
     );
     const corruptReport = await verifyContract(contract, { target: corruptDir, cwd: dir, contract, strict: true, runtimeCache: {} });
     assert.equal(corruptReport.results[0].status, "fail");

@@ -9,6 +9,7 @@ import {
 } from "../dist/core/schema.js";
 import { scoreReport } from "../dist/core/parity.js";
 import { normalizeText, diffLines, diffJsonSubset } from "../dist/core/diff.js";
+import type { Invariant, InvariantResult, InvariantStatus } from "../dist/core/types.js";
 
 function v02Contract() {
   const base = makeDefaultContract({ name: "demo", domain: "cli", source: "node ref.mjs" });
@@ -21,7 +22,7 @@ function v02Contract() {
     input: { path: "/" },
     expected: { status: 200 },
     tolerance: {}
-  });
+  } as Invariant);
   base.invariants.push({
     id: "inv-img-soft",
     domain: "image",
@@ -31,7 +32,7 @@ function v02Contract() {
     input: { referenceArtifact: "ref" },
     expected: { dimensions: { width: 10, height: 10 } },
     tolerance: { minSSIM: 0.85 }
-  });
+  } as Invariant);
   base.artifacts.files.ref = "ref.png";
   return base;
 }
@@ -47,7 +48,7 @@ test("M1: valid v0.2 multi-modal contract passes validateContract", () => {
 
 test("M1: invalid severity / duplicate ids / out-of-range thresholds report exact field paths", () => {
   const c = v02Contract();
-  c.invariants[0].severity = "medium";
+  (c.invariants[0] as { severity: string }).severity = "medium";
   c.invariants[1].id = c.invariants[0].id;
   c.thresholds.softPerceptualParity = 1.5;
   const res = validateContract(c);
@@ -123,8 +124,8 @@ test("M1: normalizeText and diff utilities", () => {
 
 test("M1: scoreReport enforces hard=100%, soft warn exit 0, strict soft fail exit 1, all-skipped incomplete exit 2", () => {
   const c = v02Contract();
-  const hard = (id, status, score = status === "pass" ? 1 : 0) => ({ id, type: "command", severity: "hard", status, score, failures: status === "fail" ? ["x"] : [] });
-  const soft = (id, status, score) => ({ id, type: "image_perceptual", severity: "soft", status, score, failures: [] });
+  const hard = (id: string, status: InvariantStatus, score: number = status === "pass" ? 1 : 0): InvariantResult => ({ id, type: "command", severity: "hard", status, score, failures: status === "fail" ? ["x"] : [] });
+  const soft = (id: string, status: InvariantStatus, score: number): InvariantResult => ({ id, type: "image_perceptual", severity: "soft", status, score, failures: [] });
 
   const hardFail = scoreReport(c, [hard("a", "pass"), hard("b", "fail")]);
   assert.equal(hardFail.gate.status, "fail");
@@ -140,7 +141,7 @@ test("M1: scoreReport enforces hard=100%, soft warn exit 0, strict soft fail exi
   assert.equal(strictFail.gate.exitCode, 1);
   assert.equal(strictFail.gate.status, "fail");
 
-  const incomplete = scoreReport(c, [{ id: "x", severity: "soft", status: "skipped", score: 0 }]);
+  const incomplete = scoreReport(c, [{ id: "x", severity: "soft", status: "skipped", score: 0 } as unknown as InvariantResult]);
   assert.equal(incomplete.gate.status, "incomplete");
   assert.equal(incomplete.gate.exitCode, 2);
 

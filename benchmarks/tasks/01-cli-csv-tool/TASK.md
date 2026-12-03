@@ -1,6 +1,6 @@
 # Task 01 — CLI: CSV filter / stats / JSON converter
 
-**Domain:** `cli` · **Reference:** [`reference.mjs`](reference.mjs)
+**Domain:** `cli` · **Reference:** [`reference.ts`](reference.ts)
 
 ## Reference behavior
 
@@ -25,12 +25,12 @@ Rows are split on commas; cells are trimmed. This is intentionally a simple pars
 ## Treatment arm
 
 ```bash
-vibecode-anything ingest --domain cli --source "node benchmarks/tasks/01-cli-csv-tool/reference.mjs" --force \
+vibecode-anything ingest --domain cli --source "node benchmarks/tasks/01-cli-csv-tool/reference.ts" --force \
   --probe "filter --column status --equals done" --probe "stats --column amount" --probe "json"
 # then build, then:
-vibecode-anything verify --target "node ./your-build.mjs"
+vibecode-anything verify --target "node ./your-build.ts"
 ```
 
 ## Grading
 
-`benchmarks/runner.mjs --prepare` records a held-out contract from the reference. Both arms are graded against **that** contract, never against a contract the agent can edit.
+`benchmarks/runner.ts --prepare` records a held-out contract from the reference. Both arms are graded against **that** contract, never against a contract the agent can edit.

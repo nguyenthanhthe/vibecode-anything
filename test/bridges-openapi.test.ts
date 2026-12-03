@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import type { RequestListener, Server } from "node:http";
+import type { ContractV02, Domain, Invariant } from "../dist/core/types.js";
 
 import { importRea, importCliAnything } from "../dist/ingestors/bridges.js";
 import { ingestApi } from "../dist/ingestors/api-repo.js";
@@ -12,20 +14,20 @@ import { verifyInvariant as verifyApiRepoInvariant } from "../dist/oracles/api-r
 import { verifyContract } from "../dist/oracles/index.js";
 import { validateContract } from "../dist/core/schema.js";
 
-function startServer(handler) {
+function startServer(handler: RequestListener) {
   const server = http.createServer(handler);
-  return new Promise((resolve) => {
+  return new Promise<{ server: Server; baseUrl: string }>((resolve) => {
     server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
+      const { port } = server.address() as { port: number };
       resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
     });
   });
 }
-async function stopServer(server) { await new Promise((r) => server.close(r)); }
+async function stopServer(server: Server) { await new Promise((r) => server.close(r)); }
 
-function mkTmp(prefix) { return fs.mkdtempSync(path.join(os.tmpdir(), prefix)); }
+function mkTmp(prefix: string) { return fs.mkdtempSync(path.join(os.tmpdir(), prefix)); }
 
-function makeContract(invariants, domain = "cli") {
+function makeContract(invariants: Invariant[], domain: Domain = "cli"): ContractV02 {
   const domains = [...new Set(invariants.map((i) => i.domain || domain))];
   return {
     schemaVersion: "0.2.0",
@@ -33,13 +35,13 @@ function makeContract(invariants, domain = "cli") {
     artifacts: { root: ".vibecode/artifacts", files: {} },
     thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn", defaults: {} },
     invariants
-  };
+  } as ContractV02;
 }
 
 test("rea manifest converts routes/flows/api/cli, warns on incomplete screens, errors on malformed, validates, and replays live", async () => {
   const tmp = mkTmp("vibecode-rea-");
   const server = await startServer((req, res) => {
-    const u = new URL(req.url, "http://127.0.0.1");
+    const u = new URL(req.url!, "http://127.0.0.1");
     if (u.pathname === "/" && req.method === "GET") {
       res.writeHead(200, { "content-type": "text/html" });
       res.end("<html><head><title>Home</title></head><body><header>H</header><main><h1>Tasks</h1></main></body></html>");
@@ -93,21 +95,21 @@ test("rea manifest converts routes/flows/api/cli, warns on incomplete screens, e
 
     // live replay: http invariant against server, web route via fallback fetch, command via simple node script
     const httpInv = result.invariants.find((i) => i.type === "http");
-    const httpPass = await verifyApiRepoInvariant(httpInv, { target: server.baseUrl, cwd: tmp });
+    const httpPass = await verifyApiRepoInvariant(httpInv!, { target: server.baseUrl, cwd: tmp });
     assert.equal(httpPass.status, "pass", JSON.stringify(httpPass.failures));
 
     const routeInv = result.invariants.find((i) => i.type === "web_route");
-    const routeRes = await verifyContract(makeContract([routeInv], "web"), { target: server.baseUrl, cwd: tmp, strict: false }, { playwright: null });
+    const routeRes = await verifyContract(makeContract([routeInv!], "web"), { target: server.baseUrl, cwd: tmp, strict: false }, { playwright: null });
     assert.equal(routeRes.results[0].status, "pass", JSON.stringify(routeRes.results[0].failures));
 
     // malformed / empty
     const badFile = path.join(tmp, "rea-bad.json");
     fs.writeFileSync(badFile, JSON.stringify({ analysis: {} }), "utf8");
-    await assert.rejects(() => importRea(badFile, { cwd: tmp }), (err) => err.code === "BRIDGE_FORMAT_ERROR");
+    await assert.rejects(() => importRea(badFile, { cwd: tmp }), (err) => (err as { code?: string }).code === "BRIDGE_FORMAT_ERROR");
 
     const malformed = path.join(tmp, "rea-malformed.json");
     fs.writeFileSync(malformed, "{", "utf8");
-    await assert.rejects(() => importRea(malformed, { cwd: tmp }), (err) => err.code === "BRIDGE_FORMAT_ERROR");
+    await assert.rejects(() => importRea(malformed, { cwd: tmp }), (err) => (err as { code?: string }).code === "BRIDGE_FORMAT_ERROR");
   } finally {
     await stopServer(server.server);
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -152,8 +154,8 @@ test("CLI-Anything nested subcommands and snake/camel cases convert, validate, a
     assert.equal(result.domain, "cli");
     assert.ok(result.invariants.length >= 2);
     assert.ok(result.invariants.every((i) => i.domain === "cli" && i.type === "command"));
-    assert.ok(result.invariants.some((i) => { const a=i.input.args; return a[a.length-2]==="tools" && a[a.length-1]==="list"; }));
-    assert.ok(result.invariants.some((i) => { const a=i.input.args; return a.includes("tools") && a.includes("echo") && i.expected.stdoutContains?.includes("HI"); }));
+    assert.ok(result.invariants.some((i) => { const a=i.input.args!; return a[a.length-2]==="tools" && a[a.length-1]==="list"; }));
+    assert.ok(result.invariants.some((i) => { const a=i.input.args!; return a.includes("tools") && a.includes("echo") && i.expected.stdoutContains?.includes("HI"); }));
 
     const contract = makeContract(result.invariants, "cli");
     assert.equal(validateContract(contract).ok, true, JSON.stringify(validateContract(contract).errors));
@@ -251,7 +253,7 @@ test("OpenAPI 3.0 and Swagger 2.0 ingest support refs/cycles/allOf/params, offli
   };
 
   const server = await startServer((req, res) => {
-    const u = new URL(req.url, "http://127.0.0.1");
+    const u = new URL(req.url!, "http://127.0.0.1");
     if (req.method === "GET" && u.pathname === "/users/42") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ id: 42, q: u.searchParams.get("q"), trace: req.headers["x-trace"], node: { id: 7, child: { id: 7 } }, pet: { kind: "dog", name: "Fido" }, extra: true }));
@@ -290,23 +292,23 @@ test("OpenAPI 3.0 and Swagger 2.0 ingest support refs/cycles/allOf/params, offli
     assert.ok(postInv.expected.jsonSchema);
     assert.ok(offline.warnings.some((w) => /Offline spec-only mode/i.test(w.message)));
     const getInv = offline.invariants.find((i) => i.input.path === "/users/42");
-    assert.equal(getInv.input.query.q, "ok");
-    assert.equal(getInv.input.headers["x-trace"], "t1");
-    assert.equal(getInv.expected.jsonSchema.properties.node.properties.child.$ref, "#/components/schemas/Node"); // cycle-safe
+    assert.equal(getInv!.input.query!.q, "ok");
+    assert.equal(getInv!.input.headers!["x-trace"], "t1");
+    assert.equal(getInv!.expected.jsonSchema!.properties!.node.properties!.child.$ref, "#/components/schemas/Node"); // cycle-safe
 
     // live hybrid
     const live = await ingestApi({ source: openapiFile, cwd: tmp, baseUrl: server.baseUrl, includeMutating: true });
     const liveGet = live.invariants.find((i) => i.input.method === "GET");
-    assert.equal(liveGet.expected.status, 200);
-    assert.ok(liveGet.expected.jsonSubset && liveGet.expected.jsonSubset.extra === true);
-    assert.ok(liveGet.expected.jsonSchema && liveGet.expected.jsonSchema.properties.pet); // schema from spec retained
+    assert.equal(liveGet!.expected.status, 200);
+    assert.ok(liveGet!.expected.jsonSubset && (liveGet!.expected.jsonSubset as { extra?: unknown }).extra === true);
+    assert.ok(liveGet!.expected.jsonSchema && liveGet!.expected.jsonSchema.properties!.pet); // schema from spec retained
 
     // swagger 2.0
     const sw = await ingestApi({ source: swaggerFile, cwd: tmp, baseUrl: server.baseUrl });
     const swInv = sw.invariants.find((i) => i.input.path === "/v1/widgets/5");
     assert.ok(swInv);
     assert.equal(swInv.expected.status, 200);
-    assert.ok(swInv.expected.jsonSchema.properties.id.type === "integer" || swInv.expected.jsonSchema.properties.id.type);
+    assert.ok(swInv.expected.jsonSchema!.properties!.id.type === "integer" || swInv.expected.jsonSchema!.properties!.id.type);
 
     // verify matching and broken
     const pass = await verifyApiRepoInvariant(swInv, { target: server.baseUrl, cwd: tmp });
@@ -315,22 +317,22 @@ test("OpenAPI 3.0 and Swagger 2.0 ingest support refs/cycles/allOf/params, offli
     const brokenTypeInv = { ...swInv, input: { ...swInv.input, path: "/v1/widgets/6" } };
     const failType = await verifyApiRepoInvariant(brokenTypeInv, { target: server.baseUrl, cwd: tmp });
     assert.equal(failType.status, "fail");
-    assert.ok(failType.failures.some((f) => /jsonSchema/.test(f)));
+    assert.ok(failType.failures!.some((f) => /jsonSchema/.test(f)));
 
     const brokenStatus = { ...swInv, expected: { ...swInv.expected, status: 201 } };
     const failStatus = await verifyApiRepoInvariant(brokenStatus, { target: server.baseUrl, cwd: tmp });
     assert.equal(failStatus.status, "fail");
-    assert.ok(failStatus.failures.some((f) => /status/.test(f)));
+    assert.ok(failStatus.failures!.some((f) => /status/.test(f)));
 
     const missingKey = { ...swInv, expected: { ...swInv.expected, jsonSchema: { type: "object", required: ["id", "kind", "missing"], properties: { id: { type: "integer" }, kind: { type: "string" }, missing: { type: "string" } } } } };
     const failMissing = await verifyApiRepoInvariant(missingKey, { target: server.baseUrl, cwd: tmp });
     assert.equal(failMissing.status, "fail");
-    assert.ok(failMissing.failures.some((f) => /missing/.test(f)));
+    assert.ok(failMissing.failures!.some((f) => /missing/.test(f)));
 
     const jsonPathsFail = { ...swInv, expected: { ...swInv.expected, jsonPaths: [{ path: "$.kind", equals: "B" }] } };
     const failPath = await verifyApiRepoInvariant(jsonPathsFail, { target: server.baseUrl, cwd: tmp });
     assert.equal(failPath.status, "fail");
-    assert.ok(failPath.failures.some((f) => /jsonPath/.test(f)));
+    assert.ok(failPath.failures!.some((f) => /jsonPath/.test(f)));
 
     // dedup IDs
     const ids = live.invariants.map((i) => i.id);

@@ -5,10 +5,25 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { verifyInvariant } from "../dist/oracles/cli.js";
+import type { ContractV02, Invariant } from "../dist/core/types.js";
 
 const CLI = path.resolve("dist/cli.js");
 
-function writeFixture(file, { broken = false } = {}) {
+interface ProbeReport {
+  parity: number;
+  gate: { status: string; exitCode: number };
+  hard: { parity: number };
+  passed: number;
+  total: number;
+  results: Array<{
+    id: string;
+    status: string;
+    diff: { goldenStdout?: { identical: boolean; unified: string } };
+    failures: string[];
+  }>;
+}
+
+function writeFixture(file: string, { broken = false }: { broken?: boolean } = {}) {
   const jsonPayload = broken
     ? `{ ok: false, items: [{ id: 2, name: "b" }] }`
     : `{ ok: true, items: [{ id: 1, name: "a" }] }`;
@@ -34,7 +49,7 @@ if (a.includes("--help") || a.includes("-h")) {
   fs.writeFileSync(file, body, "utf8");
 }
 
-function runCli(args, cwd) {
+function runCli(args: string[], cwd: string) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8" });
 }
 
@@ -54,7 +69,7 @@ test("M1: auto-probing discovers help/subcommands/negative flag in a temp sandbo
 
     const contractPath = path.join(tmpDir, ".vibecode", "contract.json");
     assert.ok(fs.existsSync(contractPath));
-    const contract = JSON.parse(fs.readFileSync(contractPath, "utf8"));
+    const contract = JSON.parse(fs.readFileSync(contractPath, "utf8")) as ContractV02;
     assert.equal(contract.schemaVersion, "0.2.0");
     const ids = contract.invariants.map((i) => i.id);
     assert.ok(ids.includes("inv-cli-help"));
@@ -63,12 +78,12 @@ test("M1: auto-probing discovers help/subcommands/negative flag in a temp sandbo
     assert.ok(ids.includes("inv-cli-json"));
     assert.ok(ids.includes("inv-cli-vibecode-unknown-flag"));
 
-    const negative = contract.invariants.find((i) => i.id === "inv-cli-vibecode-unknown-flag");
+    const negative = contract.invariants.find((i) => i.id === "inv-cli-vibecode-unknown-flag")!;
     assert.equal(negative.expected.exitCode, 2);
 
-    const jsonInv = contract.invariants.find((i) => i.id === "inv-cli-json");
-    assert.equal(jsonInv.expected.jsonSchema.type, "object");
-    assert.deepEqual(jsonInv.expected.jsonSchema.required, ["ok", "items"]);
+    const jsonInv = contract.invariants.find((i) => i.id === "inv-cli-json")!;
+    assert.equal(jsonInv.expected.jsonSchema!.type, "object");
+    assert.deepEqual(jsonInv.expected.jsonSchema!.required, ["ok", "items"]);
 
     // Probes must not write into the real workspace.
     assert.equal(fs.existsSync(path.join(tmpDir, "probe-marker.txt")), false);
@@ -90,7 +105,7 @@ test("M1: matching clone passes differential oracle across args/stdin/stderr/JSO
 
     const verifyRes = runCli(["verify", "--target", `"${process.execPath}" "${clone}"`], tmpDir);
     assert.equal(verifyRes.status, 0, verifyRes.stdout + verifyRes.stderr);
-    const report = JSON.parse(verifyRes.stdout);
+    const report = JSON.parse(verifyRes.stdout) as ProbeReport;
     assert.equal(report.parity, 1);
     assert.equal(report.gate.status, "pass");
     assert.equal(report.gate.exitCode, 0);
@@ -114,19 +129,19 @@ test("M1: broken clone fails with exit-code mismatch, JSON diff, and unified lin
 
     const verifyRes = runCli(["verify", "--target", `"${process.execPath}" "${broken}"`], tmpDir);
     assert.equal(verifyRes.status, 1, verifyRes.stdout + verifyRes.stderr);
-    const report = JSON.parse(verifyRes.stdout);
+    const report = JSON.parse(verifyRes.stdout) as ProbeReport;
     assert.equal(report.gate.status, "fail");
     assert.equal(report.gate.exitCode, 1);
     assert.ok(report.hard.parity < 1);
 
-    const jsonResult = report.results.find((r) => r.id === "inv-cli-json");
+    const jsonResult = report.results.find((r) => r.id === "inv-cli-json")!;
     assert.equal(jsonResult.status, "fail");
     assert.ok(jsonResult.diff.goldenStdout);
     assert.equal(jsonResult.diff.goldenStdout.identical, false);
     assert.match(jsonResult.diff.goldenStdout.unified, /-[^\n]*"ok":true/);
     assert.match(jsonResult.diff.goldenStdout.unified, /\+[^\n]*"ok":false/);
 
-    const negResult = report.results.find((r) => r.id === "inv-cli-vibecode-unknown-flag");
+    const negResult = report.results.find((r) => r.id === "inv-cli-vibecode-unknown-flag")!;
     assert.equal(negResult.status, "fail");
     assert.ok(negResult.failures.some((f) => f.includes("exitCode expected [2], got 7")));
   } finally {
@@ -156,7 +171,7 @@ test("M1: output normalizers prevent CRLF/ANSI/timestamp false failures", async 
         normalize: ["crlf", "ansi", "timestamps"]
       },
       tolerance: {}
-    };
+    } as unknown as Invariant;
     const result = await verifyInvariant(invariant, {
       target: `"${process.execPath}" "${script}"`,
       cwd: tmpDir
@@ -196,7 +211,7 @@ process.exit(1);
     assert.equal(r1.status, 0, r1.stderr + r1.stdout);
     const sum1 = JSON.parse(r1.stdout);
     assert.equal(sum1.ok, true);
-    const c1 = JSON.parse(fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8"));
+    const c1 = JSON.parse(fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8")) as ContractV02;
     assert.equal(c1.target.name, "custom-app");
     assert.equal(c1.invariants.find((i) => i.id === "inv-cli-help")?.expected?.exitCode, 0);
     assert.ok(c1.invariants.some((i) => i.id === "inv-cli-add-help"));
@@ -214,13 +229,13 @@ process.exit(1);
         { name: "json-empty", args: ["json"] }
       ]
     });
-    const jsonProbes = ing.invariants.filter((i) => i.input.args[0] === "json" && i.input.args.length === 1);
+    const jsonProbes = ing.invariants.filter((i) => i.input.args![0] === "json" && i.input.args!.length === 1);
     assert.equal(jsonProbes.length, 2);
     assert.notEqual(jsonProbes[0].id, jsonProbes[1].id);
     assert.equal(jsonProbes[1].expected.exitCode, 2);
     assert.ok(jsonProbes[1].expected.stderrContains?.includes("json: expected stdin"));
 
-    const filterInv = ing.invariants.find((i) => i.input.args[0] === "filter" && i.input.args.length === 1);
+    const filterInv = ing.invariants.find((i) => i.input.args![0] === "filter" && i.input.args!.length === 1)!;
     assert.equal(filterInv.expected.goldenStdout, "1,done\n");
 
     const alteredCsv = path.join(tmpDir, "csv-broken.mjs");
@@ -231,7 +246,7 @@ if (a[0] === "filter") { console.log("WRONG_ROW"); process.exit(0); }
 process.exit(0);`,
       "utf8"
     );
-    const failRes = await verifyInvariant(filterInv, { target: `"${process.execPath}" "${alteredCsv}"`, cwd: tmpDir });
+    const failRes = await verifyInvariant(filterInv!, { target: `"${process.execPath}" "${alteredCsv}"`, cwd: tmpDir });
     assert.equal(failRes.status, "fail");
     assert.ok(failRes.diff?.goldenStdout);
   } finally {
