@@ -1,0 +1,412 @@
+/**
+ * Environment diagnostics for vibecode-anything v0.3.
+ *
+ * Reports required and optional capabilities with install/fallback hints so
+ * CLI and MCP callers can decide whether to degrade or stop. Zero runtime
+ * dependencies: Node.js built-ins only.
+ */
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { probeAdapters } from "./adapters.js";
+import { VibecodeError, errorMessage } from "./errors.js";
+import type { AdapterProbeResults, SetupScope } from "./types.js";
+
+export type DoctorCheckStatus = "ok" | "warn" | "fail";
+
+export interface DoctorCheck {
+  id: "node" | "playwright" | "ffmpeg" | "sharp" | "rea" | "cli-anything" | "mcp";
+  name: string;
+  required: boolean;
+  status: DoctorCheckStatus;
+  version?: string;
+  path?: string;
+  message: string;
+  installHint?: string;
+  fallbackHint?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface DoctorOptions {
+  cwd?: string;
+  homeDir?: string;
+  scope?: SetupScope | string;
+  antigravityDir?: string;
+  strict?: boolean;
+}
+
+export interface BinaryProbeResult {
+  available: boolean;
+  path?: string;
+  version?: string;
+  error?: string;
+}
+
+export interface DoctorDeps {
+  nodeVersion?: string;
+  tsStrippingSupported?: boolean;
+  probeAdapters?: () => Promise<AdapterProbeResults>;
+  probeBinary?: (bin: string, args: readonly string[]) => BinaryProbeResult | Promise<BinaryProbeResult>;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  command: "doctor";
+  scope: SetupScope;
+  strict: boolean;
+  exitCode: number;
+  summary: {
+    total: number;
+    ok: number;
+    warn: number;
+    fail: number;
+    requiredFailed: number;
+  };
+  checks: DoctorCheck[];
+}
+
+interface ClientLayout {
+  mcpPath: string;
+  skillPath: string;
+}
+
+interface ClientCheckDetail extends ClientLayout {
+  client: string;
+  mcpExists: boolean;
+  registered: boolean;
+  skillInstalled: boolean;
+  error?: string;
+}
+
+const SERVER_ID = "vibecode-anything";
+const VALID_SCOPES = new Set<string>(["project", "global"]);
+
+const NODE_INSTALL_HINT = "Install Node.js >= 20.0.0 (Node 24+ recommended for native TypeScript execution).";
+const PLAYWRIGHT_FALLBACK = "Native HTTP fetch fallback still verifies web_route landmarks without Playwright.";
+const FFMPEG_FALLBACK = "Ordered PNG keyframe directory input (with optional .srt/.vtt) still works without ffmpeg/ffprobe.";
+const SHARP_FALLBACK = "Pure-Node built-in PNG decoder/encoder still verifies PNG images without sharp.";
+const REA_INSTALL_HINT = "Install rea CLI on PATH or set VIBECODE_REA_PATH.";
+const REA_FALLBACK =
+  "Offline 'vibecode-anything ingest --domain rea --source <manifest.json>' still works without the rea binary.";
+const CLI_ANYTHING_INSTALL_HINT = "Install cli-anything CLI on PATH or set VIBECODE_CLI_ANYTHING_PATH.";
+const CLI_ANYTHING_FALLBACK =
+  "Offline 'vibecode-anything ingest --domain cli-anything --source <spec.json>' still works without the cli-anything binary.";
+const MCP_FALLBACK = "CLI commands (ingest/verify/watch/status/diff) work directly without MCP registration.";
+
+function describeType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+function firstNonEmptyLine(stdout: string, stderr: string): string | undefined {
+  for (const source of [stdout, stderr]) {
+    for (const line of String(source ?? "").split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
+
+/** Probe a binary with --version, falling back to --help when it exits non-zero. */
+function defaultProbeBinary(bin: string, args: readonly string[]): BinaryProbeResult {
+  const attempts = args.length > 0 ? [...args] : ["--version"];
+  if (!attempts.includes("--help")) attempts.push("--help");
+  let lastError = "binary probe failed";
+  for (const arg of attempts) {
+    let res: ReturnType<typeof spawnSync>;
+    try {
+      const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+      res = spawnSync(bin, [arg], { encoding: "utf8", timeout: 5000, shell: useShell });
+    } catch (err: unknown) {
+      return { available: false, error: errorMessage(err) };
+    }
+    if (res.error) return { available: false, error: errorMessage(res.error) };
+    if (res.status !== 0) {
+      lastError = `${bin} ${arg} exited with code ${String(res.status)}`;
+      continue;
+    }
+    const version = firstNonEmptyLine(String(res.stdout ?? ""), String(res.stderr ?? ""));
+    return { available: true, path: bin, ...(version ? { version } : {}) };
+  }
+  return { available: false, error: lastError };
+}
+
+function parseMajor(version: string): number | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  return match ? Number(match[1]) : null;
+}
+
+function nodeCheck(nodeVersion: string, tsStrippingSupported: boolean | undefined): DoctorCheck {
+  const major = parseMajor(nodeVersion);
+  const nativeTypeScript =
+    tsStrippingSupported ?? Boolean((process.features as unknown as Record<string, unknown> | undefined)?.typescript);
+  const details = { version: nodeVersion, major, nativeTypeScript };
+  if (major === null || major < 20) {
+    return {
+      id: "node",
+      name: "Node.js",
+      required: true,
+      status: "fail",
+      message: `Node.js ${nodeVersion || "unknown"} does not meet the minimum required version 20.0.0.`,
+      installHint: NODE_INSTALL_HINT,
+      details
+    };
+  }
+  return {
+    id: "node",
+    name: "Node.js",
+    required: true,
+    status: "ok",
+    message: `Node.js ${nodeVersion} meets the minimum required version 20.0.0 (native TypeScript: ${
+      nativeTypeScript ? "available" : "unavailable"
+    }).`,
+    details
+  };
+}
+
+async function binaryCheck(
+  id: "rea" | "cli-anything",
+  name: string,
+  envVar: string,
+  defaultBin: string,
+  installHint: string,
+  fallbackHint: string,
+  probe: (bin: string, args: readonly string[]) => BinaryProbeResult | Promise<BinaryProbeResult>
+): Promise<DoctorCheck> {
+  const bin = process.env[envVar] || defaultBin;
+  let result: BinaryProbeResult;
+  try {
+    result = await probe(bin, ["--version"]);
+  } catch (err: unknown) {
+    result = { available: false, error: errorMessage(err) };
+  }
+  const details: Record<string, unknown> = { binary: bin };
+  if (result.error) details.error = result.error;
+  return {
+    id,
+    name,
+    required: false,
+    status: result.available ? "ok" : "warn",
+    message: result.available
+      ? `${name} CLI available at ${result.path || bin}${result.version ? ` (${result.version})` : ""}.`
+      : `${name} CLI was not found${result.error ? ` (${result.error})` : ""}.`,
+    ...(result.path ? { path: result.path } : result.available ? { path: bin } : {}),
+    ...(result.version ? { version: result.version } : {}),
+    ...(result.available ? {} : { installHint }),
+    fallbackHint,
+    details
+  };
+}
+
+/** Mirrors the exact client path layouts used by `vibecode-anything setup`. */
+function clientLayouts(
+  scope: SetupScope,
+  cwd: string,
+  homeDir: string,
+  antigravityDir?: string
+): Array<{ client: string; layout: ClientLayout }> {
+  const base = scope === "global" ? homeDir : cwd;
+  return [
+    {
+      client: "claude-code",
+      layout: {
+        mcpPath: scope === "global" ? path.join(homeDir, ".claude.json") : path.join(cwd, ".mcp.json"),
+        skillPath: path.join(base, ".claude", "skills", SERVER_ID, "SKILL.md")
+      }
+    },
+    {
+      client: "cursor",
+      layout: {
+        mcpPath: path.join(base, ".cursor", "mcp.json"),
+        skillPath: path.join(base, ".cursor", "skills", SERVER_ID, "SKILL.md")
+      }
+    },
+    {
+      client: "antigravity",
+      layout: {
+        mcpPath: antigravityDir
+          ? path.join(antigravityDir, "mcp_config.json")
+          : path.join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
+        skillPath:
+          scope === "global"
+            ? path.join(homeDir, ".gemini", "antigravity", "skills", SERVER_ID, "SKILL.md")
+            : path.join(cwd, ".agents", "skills", SERVER_ID, "SKILL.md")
+      }
+    }
+  ];
+}
+
+function inspectMcp(scope: SetupScope, cwd: string, homeDir: string, antigravityDir?: string): DoctorCheck {
+  const clients: ClientCheckDetail[] = [];
+  const errors: string[] = [];
+  let registeredCount = 0;
+
+  for (const { client, layout } of clientLayouts(scope, cwd, homeDir, antigravityDir)) {
+    const detail: ClientCheckDetail = {
+      client,
+      mcpPath: layout.mcpPath,
+      skillPath: layout.skillPath,
+      mcpExists: false,
+      registered: false,
+      skillInstalled: false
+    };
+    try {
+      if (fs.existsSync(layout.mcpPath)) {
+        detail.mcpExists = true;
+        if (fs.statSync(layout.mcpPath).isDirectory()) {
+          detail.error = `${client}: ${layout.mcpPath} is a directory, expected a JSON file.`;
+        } else {
+          const text = fs.readFileSync(layout.mcpPath, "utf8");
+          if (text.trim()) {
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(text);
+            } catch (err: unknown) {
+              detail.error = `${client}: invalid JSON in ${layout.mcpPath} (${errorMessage(err)}).`;
+            }
+            if (!detail.error) {
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                detail.error = `${client}: ${layout.mcpPath} must contain a top-level JSON object, found ${describeType(parsed)}.`;
+              } else {
+                const servers = (parsed as Record<string, unknown>).mcpServers;
+                if (servers !== undefined && (!servers || typeof servers !== "object" || Array.isArray(servers))) {
+                  detail.error = `${client}: "mcpServers" in ${layout.mcpPath} must be a JSON object, found ${describeType(
+                    servers
+                  )}.`;
+                } else if (servers && typeof servers === "object") {
+                  detail.registered = Boolean((servers as Record<string, unknown>)[SERVER_ID]);
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (err: unknown) {
+      detail.error = `${client}: could not inspect ${layout.mcpPath} (${errorMessage(err)}).`;
+    }
+
+    try {
+      detail.skillInstalled = fs.existsSync(layout.skillPath) && fs.statSync(layout.skillPath).isFile();
+    } catch {
+      detail.skillInstalled = false;
+    }
+
+    if (detail.registered) registeredCount++;
+    if (detail.error) errors.push(detail.error);
+    clients.push(detail);
+  }
+
+  const base = { id: "mcp" as const, name: "MCP registration", required: false, details: { clients } };
+  if (errors.length > 0) {
+    return {
+      ...base,
+      status: "fail",
+      message: `MCP configuration errors: ${errors.join(" ")}`,
+      installHint: `Fix the MCP configuration errors or re-run vibecode-anything setup --clients auto --scope ${scope}.`,
+      fallbackHint: MCP_FALLBACK
+    };
+  }
+  if (registeredCount > 0) {
+    return { ...base, status: "ok", message: `MCP registered for ${registeredCount}/${clients.length} client(s)` };
+  }
+  return {
+    ...base,
+    status: "warn",
+    message: "MCP is not registered for any supported client.",
+    installHint: `vibecode-anything setup --clients auto --scope ${scope}`,
+    fallbackHint: MCP_FALLBACK
+  };
+}
+
+/** Run all seven environment checks and produce a single doctor report. */
+export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = {}): Promise<DoctorReport> {
+  const scopeInput = options.scope ?? "project";
+  if (!VALID_SCOPES.has(scopeInput)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `scope must be one of ${[...VALID_SCOPES].join(", ")} (got "${scopeInput}"). Pass --scope project or --scope global.`
+    );
+  }
+  const scope = scopeInput as SetupScope;
+  const strict = Boolean(options.strict);
+  const cwd = options.cwd ?? process.cwd();
+  const homeDir = options.homeDir ?? os.homedir();
+  const adapters = deps.probeAdapters ? await deps.probeAdapters() : await probeAdapters();
+  const probe = deps.probeBinary ?? defaultProbeBinary;
+
+  const pw = adapters.playwright;
+  const ffmpegMissing: string[] = [];
+  if (!adapters.ffmpeg.available) ffmpegMissing.push("ffmpeg");
+  if (!adapters.ffprobe.available) ffmpegMissing.push("ffprobe");
+  const ffmpegHints = [
+    !adapters.ffmpeg.available ? adapters.ffmpeg.installHint : "",
+    !adapters.ffprobe.available ? adapters.ffprobe.installHint : ""
+  ].filter(Boolean);
+
+  const checks: DoctorCheck[] = [
+    nodeCheck(deps.nodeVersion ?? process.versions.node, deps.tsStrippingSupported),
+    {
+      id: "playwright",
+      name: "Playwright",
+      required: false,
+      status: pw.available ? "ok" : "warn",
+      message: pw.available
+        ? `Playwright available${pw.version ? ` (${pw.version})` : ""}.`
+        : "Playwright is not available; web_route landmarks fall back to native HTTP fetch.",
+      ...(pw.version ? { version: pw.version } : {}),
+      ...(pw.path ? { path: pw.path } : {}),
+      ...(pw.available ? {} : { installHint: pw.installHint }),
+      fallbackHint: PLAYWRIGHT_FALLBACK
+    },
+    {
+      id: "ffmpeg",
+      name: "ffmpeg / ffprobe",
+      required: false,
+      status: ffmpegMissing.length === 0 ? "ok" : "warn",
+      message:
+        ffmpegMissing.length === 0
+          ? "ffmpeg and ffprobe are available."
+          : `Missing video adapter binaries: ${ffmpegMissing.join(", ")}.`,
+      ...(ffmpegMissing.length === 0 ? {} : { installHint: ffmpegHints.join(" ") }),
+      fallbackHint: FFMPEG_FALLBACK,
+      details: { ffmpeg: adapters.ffmpeg, ffprobe: adapters.ffprobe }
+    },
+    {
+      id: "sharp",
+      name: "sharp",
+      required: false,
+      status: adapters.sharp.available ? "ok" : "warn",
+      message: adapters.sharp.available
+        ? `sharp available${adapters.sharp.version ? ` (${adapters.sharp.version})` : ""}.`
+        : "sharp is not available; PNG parsing falls back to the pure-Node decoder.",
+      ...(adapters.sharp.version ? { version: adapters.sharp.version } : {}),
+      ...(adapters.sharp.path ? { path: adapters.sharp.path } : {}),
+      ...(adapters.sharp.available ? {} : { installHint: adapters.sharp.installHint }),
+      fallbackHint: SHARP_FALLBACK
+    },
+    await binaryCheck("rea", "rea", "VIBECODE_REA_PATH", "rea", REA_INSTALL_HINT, REA_FALLBACK, probe),
+    await binaryCheck(
+      "cli-anything",
+      "cli-anything",
+      "VIBECODE_CLI_ANYTHING_PATH",
+      "cli-anything",
+      CLI_ANYTHING_INSTALL_HINT,
+      CLI_ANYTHING_FALLBACK,
+      probe
+    ),
+    inspectMcp(scope, cwd, homeDir, options.antigravityDir)
+  ];
+
+  const summary = {
+    total: checks.length,
+    ok: checks.filter((check) => check.status === "ok").length,
+    warn: checks.filter((check) => check.status === "warn").length,
+    fail: checks.filter((check) => check.status === "fail").length,
+    requiredFailed: checks.filter((check) => check.required && check.status === "fail").length
+  };
+  const exitCode = summary.fail > 0 || summary.requiredFailed > 0 || (strict && summary.warn > 0) ? 1 : 0;
+  return { ok: exitCode === 0, command: "doctor", scope, strict, exitCode, summary, checks };
+}

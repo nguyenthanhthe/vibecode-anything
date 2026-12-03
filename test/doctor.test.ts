@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { runDoctor } from "../dist/core/doctor.js";
+import type { BinaryProbeResult, DoctorCheck, DoctorDeps } from "../dist/core/doctor.js";
+import type { AdapterProbeResults } from "../dist/core/types.js";
+import { runSetup } from "../dist/setup/index.js";
+
+function tempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function cleanup(...dirs: string[]): void {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function adapter(available: boolean, installHint: string): { available: boolean; installHint: string; version?: string } {
+  return available ? { available: true, installHint, version: "1.2.3" } : { available: false, installHint };
+}
+
+function probeResults(playwright: boolean, ffmpeg = playwright, ffprobe = playwright): AdapterProbeResults {
+  return {
+    playwright: adapter(playwright, "install playwright"),
+    ffmpeg: adapter(ffmpeg, "install ffmpeg"),
+    ffprobe: adapter(ffprobe, "install ffprobe"),
+    sharp: adapter(playwright, "install sharp")
+  };
+}
+
+function healthyDeps(overrides: Partial<DoctorDeps> = {}): DoctorDeps {
+  return {
+    nodeVersion: "24.14.1",
+    tsStrippingSupported: true,
+    probeAdapters: async () => probeResults(true),
+    probeBinary: async (bin: string, _args: readonly string[]): Promise<BinaryProbeResult> => ({
+      available: true,
+      version: "4.5.6",
+      path: bin
+    }),
+    ...overrides
+  };
+}
+
+function checkById(report: { checks: DoctorCheck[] }, id: DoctorCheck["id"]): DoctorCheck | undefined {
+  return report.checks.find((check) => check.id === id);
+}
+
+test("all-healthy mocked environment yields 7 ok checks and exit 0", async () => {
+  const cwd = tempDir("vibecode-doctor-ok-cwd-");
+  const homeDir = tempDir("vibecode-doctor-ok-home-");
+  try {
+    await runSetup({ cwd, homeDir, clients: ["auto"], scope: "project" });
+    const report = await runDoctor({ cwd, homeDir }, healthyDeps());
+
+    assert.equal(report.command, "doctor");
+    assert.equal(report.scope, "project");
+    assert.equal(report.strict, false);
+    assert.equal(report.ok, true);
+    assert.equal(report.exitCode, 0);
+    assert.deepEqual(report.summary, { total: 7, ok: 7, warn: 0, fail: 0, requiredFailed: 0 });
+    assert.equal(report.checks.length, 7);
+    for (const check of report.checks) assert.equal(check.status, "ok", `${check.id} should be ok`);
+    assert.equal(checkById(report, "node")?.details?.nativeTypeScript, true);
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+});
+
+test("outdated Node fails the required node check", async () => {
+  const cwd = tempDir("vibecode-doctor-node-cwd-");
+  const homeDir = tempDir("vibecode-doctor-node-home-");
+  try {
+    const report = await runDoctor({ cwd, homeDir }, healthyDeps({ nodeVersion: "18.19.0" }));
+    const node = checkById(report, "node");
+    assert.equal(node?.status, "fail");
+    assert.equal(node?.required, true);
+    assert.equal(
+      node?.installHint,
+      "Install Node.js >= 20.0.0 (Node 24+ recommended for native TypeScript execution)."
+    );
+    assert.equal(report.summary.requiredFailed, 1);
+    assert.equal(report.exitCode, 1);
+    assert.equal(report.ok, false);
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+});
+
+test("missing optional adapters and unregistered MCP warn; strict promotes warnings to exit 1", async () => {
+  const cwd = tempDir("vibecode-doctor-warn-cwd-");
+  const homeDir = tempDir("vibecode-doctor-warn-home-");
+  try {
+    const deps = healthyDeps({
+      probeAdapters: async () => probeResults(false),
+      probeBinary: async (): Promise<BinaryProbeResult> => ({ available: false, error: "spawn ENOENT" })
+    });
+
+    const loose = await runDoctor({ cwd, homeDir }, deps);
+    assert.equal(loose.exitCode, 0);
+    assert.equal(loose.ok, true);
+    assert.equal(loose.summary.warn, 6);
+    assert.equal(loose.summary.fail, 0);
+    const warnings = loose.checks.filter((check) => check.status === "warn");
+    assert.equal(warnings.length, 6);
+    for (const warning of warnings) {
+      assert.ok(warning.installHint, `${warning.id} must have an installHint`);
+      assert.ok(warning.fallbackHint, `${warning.id} must have a fallbackHint`);
+    }
+    assert.match(checkById(loose, "mcp")?.installHint ?? "", /vibecode-anything setup --clients auto --scope project/);
+
+    const strict = await runDoctor({ cwd, homeDir, strict: true }, deps);
+    assert.equal(strict.strict, true);
+    assert.equal(strict.exitCode, 1);
+    assert.equal(strict.ok, false);
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+});
+
+test("rea and cli-anything are detected; partial ffmpeg degrades with an ffprobe warning", async () => {
+  const cwd = tempDir("vibecode-doctor-bins-cwd-");
+  const homeDir = tempDir("vibecode-doctor-bins-home-");
+  try {
+    await runSetup({ cwd, homeDir, clients: ["auto"] });
+    const deps = healthyDeps({
+      probeAdapters: async () => probeResults(true, true, false),
+      probeBinary: async (bin: string, _args: readonly string[]): Promise<BinaryProbeResult> => ({
+        available: true,
+        version: "7.8.9",
+        path: bin
+      })
+    });
+    const report = await runDoctor({ cwd, homeDir }, deps);
+
+    assert.equal(checkById(report, "rea")?.status, "ok");
+    assert.equal(checkById(report, "rea")?.version, "7.8.9");
+    assert.equal(checkById(report, "cli-anything")?.status, "ok");
+    assert.equal(checkById(report, "cli-anything")?.version, "7.8.9");
+
+    const ffmpeg = checkById(report, "ffmpeg");
+    assert.equal(ffmpeg?.status, "warn");
+    assert.match(ffmpeg?.message ?? "", /ffprobe/i);
+    assert.match(ffmpeg?.installHint ?? "", /ffprobe/i);
+    assert.deepEqual(Object.keys(ffmpeg?.details ?? {}), ["ffmpeg", "ffprobe"]);
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+});
+
+test("MCP registration is detected for project and global scopes with a custom antigravity dir", async () => {
+  for (const scope of ["project", "global"] as const) {
+    const cwd = tempDir(`vibecode-doctor-mcp-${scope}-cwd-`);
+    const homeDir = tempDir(`vibecode-doctor-mcp-${scope}-home-`);
+    const antigravityDir = tempDir(`vibecode-doctor-mcp-${scope}-ag-`);
+    try {
+      await runSetup({ cwd, homeDir, antigravityDir, scope, clients: ["auto"] });
+      const report = await runDoctor({ cwd, homeDir, scope, antigravityDir }, healthyDeps());
+      const mcp = checkById(report, "mcp");
+
+      assert.equal(report.scope, scope);
+      assert.equal(mcp?.status, "ok", `${scope}: mcp should be ok`);
+      assert.match(mcp?.message ?? "", /MCP registered for 3\/3 client\(s\)/);
+
+      const clients = mcp?.details?.clients as
+        | Array<{ client: string; mcpPath: string; registered: boolean; skillInstalled: boolean }>
+        | undefined;
+      assert.equal(clients?.length, 3);
+      assert.deepEqual(
+        clients?.map((client) => client.client),
+        ["claude-code", "cursor", "antigravity"]
+      );
+      for (const client of clients ?? []) {
+        assert.equal(client.registered, true, `${scope}: ${client.client} should be registered`);
+        assert.equal(client.skillInstalled, true, `${scope}: ${client.client} skill should be installed`);
+      }
+      assert.equal(clients?.find((c) => c.client === "antigravity")?.mcpPath, path.join(antigravityDir, "mcp_config.json"));
+      assert.equal(
+        clients?.find((c) => c.client === "claude-code")?.mcpPath,
+        scope === "global" ? path.join(homeDir, ".claude.json") : path.join(cwd, ".mcp.json")
+      );
+    } finally {
+      cleanup(cwd, homeDir, antigravityDir);
+    }
+  }
+});
+
+test("corrupt MCP configs fail the mcp check safely without throwing", async () => {
+  const payloads = ["{ broken json", "[]", JSON.stringify({ mcpServers: ["not-an-object"] })];
+  for (const payload of payloads) {
+    const cwd = tempDir("vibecode-doctor-corrupt-cwd-");
+    const homeDir = tempDir("vibecode-doctor-corrupt-home-");
+    try {
+      fs.mkdirSync(path.join(cwd, ".cursor"), { recursive: true });
+      fs.writeFileSync(path.join(cwd, ".cursor", "mcp.json"), payload, "utf8");
+
+      const report = await runDoctor({ cwd, homeDir }, healthyDeps());
+      const mcp = checkById(report, "mcp");
+      assert.equal(mcp?.status, "fail");
+      assert.ok(mcp?.installHint, "mcp failure must include an installHint");
+      assert.equal(report.exitCode, 1);
+      assert.equal(report.ok, false);
+
+      const clients = mcp?.details?.clients as Array<{ client: string; error?: string }> | undefined;
+      assert.ok(clients?.find((client) => client.client === "cursor")?.error, "cursor error must be recorded");
+    } finally {
+      cleanup(cwd, homeDir);
+    }
+  }
+});
+
+test("an invalid scope throws a CONTRACT_INVALID diagnostic", async () => {
+  await assert.rejects(
+    () => runDoctor({ scope: "sideways" }),
+    (err: unknown) => (err as { code?: string }).code === "CONTRACT_INVALID"
+  );
+});
