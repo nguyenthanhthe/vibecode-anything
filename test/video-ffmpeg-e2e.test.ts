@@ -266,7 +266,7 @@ test("extractVideoFrames cleans stale frame-*.png files, clamps EOF seeks, and s
       }
     };
 
-    const res = extractVideoFrames(videoFile, { cwd: dir, cacheKey }, adapter);
+    const res = extractVideoFrames(videoFile, { cwd: dir, cacheKey, maxFrames: 3 }, adapter);
     assert.deepEqual(staleRemainingAtCall, [], "stale frame-*.png files must be cleaned before extraction");
     assert.equal(fs.existsSync(path.join(expectedOutDir, "keep-me.txt")), true);
     assert.equal(fs.existsSync(path.join(expectedOutDir, "frame-004.png")), false);
@@ -335,6 +335,109 @@ test("extractVideoFrames cleans stale frame-*.png files, clamps EOF seeks, and s
     // Also verify missing executable throws structured EXEC_ERROR via real resolveFfmpegAdapter if binary disappears
     assert.equal(resolveFfmpegAdapter({ ffmpegAdapter: null }), null);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveFfmpegAdapter wires -vf crop into probeScenes, extractFrames, and retry capture, and rejects invalid crop", () => {
+  const dir = tmpDir("unit-crop-args");
+  const prevFfmpeg = process.env.VIBECODE_FFMPEG_PATH;
+  const prevFfprobe = process.env.VIBECODE_FFPROBE_PATH;
+  try {
+    const logFile = path.join(dir, "invocations.jsonl");
+    const driverMjs = path.join(dir, "mock-ffmpeg.mjs");
+    const pngBytes = encodePng(makeSolidImage(16, 16, [40, 120, 200]));
+    fs.writeFileSync(
+      driverMjs,
+      [
+        'import fs from "node:fs";',
+        `const logFile = ${JSON.stringify(logFile)};`,
+        `const pngB64 = ${JSON.stringify(pngBytes.toString("base64"))};`,
+        'const mode = process.argv[2];',
+        'const args = process.argv.slice(3);',
+        'fs.appendFileSync(logFile, JSON.stringify({ mode, args }) + "\\n");',
+        'if (mode === "ffprobe") {',
+        '  process.stdout.write("{\\"format\\":{\\"duration\\":\\"4.0\\"}}");',
+        '  process.exit(0);',
+        '}',
+        'const ssIdx = args.indexOf("-ss");',
+        'const outFile = args[args.length - 1];',
+        'if (ssIdx >= 0) {',
+        '  const ss = Number(args[ssIdx + 1]);',
+        '  // Force retry on ts=1.0 (first call omits file, retry at 0.85 writes file)',
+        '  if (ss !== 1) fs.writeFileSync(outFile, Buffer.from(pngB64, "base64"));',
+        '} else {',
+        '  process.stderr.write("pts_time:0\\npts_time:1.5\\n");',
+        '}'
+      ].join("\n"),
+      "utf8"
+    );
+
+    const makeWrapper = (name: string, mode: string): string => {
+      if (process.platform === "win32") {
+        const p = path.join(dir, `${name}.cmd`);
+        fs.writeFileSync(
+          p,
+          `@echo off\r\n"${process.execPath.replace(/"/g, "")}" "${driverMjs.replace(/"/g, "")}" ${mode} %*\r\n`,
+          "utf8"
+        );
+        return p;
+      }
+      const p = path.join(dir, name);
+      fs.writeFileSync(p, `#!/bin/sh\nexec "${process.execPath}" "${driverMjs}" ${mode} "$@"\n`, "utf8");
+      fs.chmodSync(p, 0o755);
+      return p;
+    };
+
+    process.env.VIBECODE_FFMPEG_PATH = makeWrapper("wrap-ffmpeg", "ffmpeg");
+    process.env.VIBECODE_FFPROBE_PATH = makeWrapper("wrap-ffprobe", "ffprobe");
+
+    const adapter = resolveFfmpegAdapter();
+    assert.ok(adapter);
+    const videoFile = path.join(dir, "input.mp4");
+    fs.writeFileSync(videoFile, "placeholder");
+    const outDir = path.join(dir, "frames");
+
+    const scenes = adapter.probeScenes(videoFile, 0.18, 8, { crop: "120:80:10:20" });
+    assert.deepEqual(scenes, [0, 1500]);
+
+    const extracted = adapter.extractFrames(videoFile, [0, 1000], outDir, { crop: "120:80:10:20" });
+    assert.equal(extracted.length, 2);
+
+    const calls = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { mode: string; args: string[] });
+
+    const probeCall = calls.find((c) => c.args.includes("-f") && c.args.includes("null"));
+    assert.ok(probeCall);
+    const probeVfIdx = probeCall.args.indexOf("-vf");
+    assert.ok(probeVfIdx >= 0);
+    assert.equal(probeCall.args[probeVfIdx + 1], "crop=120:80:10:20,select='gt(scene\\,0.18)',showinfo");
+
+    const extractCalls = calls.filter((c) => c.args.includes("-frames:v"));
+    assert.equal(extractCalls.length, 3, "expected 1 call for t=0 and primary+retry calls for t=1000");
+    for (const call of extractCalls) {
+      const vfIdx = call.args.indexOf("-vf");
+      const framesIdx = call.args.indexOf("-frames:v");
+      assert.ok(vfIdx >= 0 && vfIdx < framesIdx, `expected -vf before -frames:v in ${JSON.stringify(call.args)}`);
+      assert.equal(call.args[vfIdx + 1], "crop=120:80:10:20");
+    }
+
+    assert.throws(
+      () => adapter.probeScenes(videoFile, 0.18, 8, { crop: "bad" }),
+      (err: unknown) => (err as VibecodeError).code === "CONTRACT_INVALID"
+    );
+    assert.throws(
+      () => adapter.extractFrames(videoFile, [0], outDir, { crop: "0:80:0:0" }),
+      (err: unknown) => (err as VibecodeError).code === "CONTRACT_INVALID"
+    );
+  } finally {
+    if (prevFfmpeg === undefined) delete process.env.VIBECODE_FFMPEG_PATH;
+    else process.env.VIBECODE_FFMPEG_PATH = prevFfmpeg;
+    if (prevFfprobe === undefined) delete process.env.VIBECODE_FFPROBE_PATH;
+    else process.env.VIBECODE_FFPROBE_PATH = prevFfprobe;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -528,6 +631,20 @@ test("live ffmpeg E2E: ingest, matching, reordered, tinted (warn vs strict), and
     assert.equal(failedTimeline?.diagnostic?.code, "EXEC_ERROR");
     const diagDetails = failedTimeline?.diagnostic?.details as { stderr?: string } | undefined;
     assert.ok(diagDetails && typeof diagDetails.stderr === "string" && diagDetails.stderr.length > 0);
+
+    // 6. Cropped ingest emits exact cropped PNG artifact dimensions and records meta.crop
+    const cropDir = path.join(dir, "crop-workspace");
+    const croppedIngest = await ingestVideo({ source: refMp4, cwd: cropDir, crop: "80:60:20:10" }, { sharp: null });
+    assert.equal(croppedIngest.sources[0].meta.crop, "80:60:20:10");
+    const cropArtFiles = Object.values(croppedIngest.artifacts.files);
+    assert.ok(cropArtFiles.length >= 1);
+    for (const rel of cropArtFiles) {
+      const absArt = path.join(cropDir, ".vibecode", "artifacts", ...rel.split("/"));
+      const dims = readImageDimensions(fs.readFileSync(absArt));
+      assert.equal(dims?.format, "png");
+      assert.equal(dims?.width, 80);
+      assert.equal(dims?.height, 60);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -7,13 +7,16 @@ import path from "node:path";
 import { encodePng } from "../dist/core/png.js";
 import { resolveWorkspace } from "../dist/core/store.js";
 import { scoreReport } from "../dist/core/parity.js";
+import { extractLayoutRegions } from "../dist/core/visual.js";
 import {
   ingest as ingestVideo,
+  extractVideoFrames,
+  parseCropFilter,
   parseCues,
   parseSceneTimestamps,
   parseFfprobeDurationMs
 } from "../dist/ingestors/video.js";
-import { verifyInvariant as verifyVideoInvariant, alignMonotone } from "../dist/oracles/video.js";
+import { verifyInvariant as verifyVideoInvariant, alignMonotone, loadCandidateFrames } from "../dist/oracles/video.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { detectDomain } from "../dist/ingestors/index.js";
 import type {
@@ -23,6 +26,9 @@ import type {
   InvariantResult,
   OracleContext,
   ParityReport,
+  PlaywrightBrowserLike,
+  PlaywrightLike,
+  PlaywrightPageLike,
   RgbaImage,
   VerifyDeps
 } from "../dist/core/types.js";
@@ -351,7 +357,7 @@ test("M4: mocked ffmpeg adapter parses scene timestamps and drives state extract
       }
     };
 
-    const result = await ingestVideo({ source: videoFile, cwd: dir }, { ffmpegAdapter: adapter, sharp: null });
+    const result = await ingestVideo({ source: videoFile, cwd: dir, maxFrames: 4 }, { ffmpegAdapter: adapter, sharp: null });
     assert.equal(result.sources[0].meta.frameCount, 4);
     assert.equal(result.sources[0].meta.durationMs, 6400);
     const states = result.invariants.find((i) => i.id === "inv-vid-timeline")!.expected.states!;
@@ -489,4 +495,366 @@ test("M4: scoreReport maps hard failures to exit 1 and soft-only failures to war
   assert.equal(softFail.gate.status, "pass_with_warnings");
   assert.equal(softFail.gate.exitCode, 0);
   assert.equal(scoreReport(contract, [], {}).gate.exitCode, 2);
+});
+
+/* ---------------------------------------------------------------- *
+ * WS-1B — hybrid dense sampling, crop validation, region kinds, URL verify
+ * ---------------------------------------------------------------- */
+
+test("WS-1B: hybrid sampling backfills sparse scene cuts and full zero-cut fallback up to maxFrames", () => {
+  const dir = tmp("hybrid-sampling");
+  try {
+    const videoFile = path.join(dir, "sparse.mp4");
+    fs.writeFileSync(videoFile, "placeholder");
+
+    let recordedSparse: number[] = [];
+    const sparseAdapter: FfmpegAdapter = {
+      probeDuration: () => 8000,
+      probeScenes: () => [1500, 5000],
+      extractFrames: (_src, timestampsMs, outDir) => {
+        fs.mkdirSync(outDir, { recursive: true });
+        recordedSparse = [...timestampsMs];
+        return timestampsMs.map((ts, i) => {
+          const out = path.join(outDir, `frame-${String(i).padStart(3, "0")}.png`);
+          fs.writeFileSync(out, encodePng(makeFrame(i % 4)));
+          return { path: out, timestampMs: ts };
+        });
+      }
+    };
+
+    const sparseRes = extractVideoFrames(videoFile, { cwd: dir, maxFrames: 10, cacheKey: "sparse" }, sparseAdapter);
+    assert.equal(sparseRes.frames.length, 10);
+    assert.equal(recordedSparse.length, 10);
+    assert.ok(recordedSparse.includes(0));
+    assert.ok(recordedSparse.includes(1500));
+    assert.ok(recordedSparse.includes(5000));
+    for (let i = 0; i < recordedSparse.length; i++) {
+      assert.ok(recordedSparse[i] <= 7980, `timestamp ${recordedSparse[i]} exceeded duration clamp`);
+      if (i > 0) assert.ok(recordedSparse[i] > recordedSparse[i - 1], "timestamps must be strictly increasing");
+    }
+
+    let recordedUniform: number[] = [];
+    const zeroCutAdapter: FfmpegAdapter = {
+      probeDuration: () => 8000,
+      probeScenes: () => null,
+      extractFrames: (_src, timestampsMs, outDir) => {
+        fs.mkdirSync(outDir, { recursive: true });
+        recordedUniform = [...timestampsMs];
+        return timestampsMs.map((ts, i) => {
+          const out = path.join(outDir, `frame-${String(i).padStart(3, "0")}.png`);
+          fs.writeFileSync(out, encodePng(makeFrame(i % 4)));
+          return { path: out, timestampMs: ts };
+        });
+      }
+    };
+
+    const uniformRes = extractVideoFrames(videoFile, { cwd: dir, maxFrames: 8, cacheKey: "uniform" }, zeroCutAdapter);
+    assert.equal(uniformRes.frames.length, 8, "zero-cut fallback must sample full maxFrames instead of capping at 4");
+    assert.equal(recordedUniform[0], 0);
+    assert.equal(recordedUniform[recordedUniform.length - 1], 7950);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("WS-1B: parseCropFilter validates w:h:x:y and ingestVideo threads normalized crop to adapter and meta", async () => {
+  assert.equal(parseCropFilter(undefined), undefined);
+  assert.equal(parseCropFilter(null), undefined);
+  assert.equal(parseCropFilter(""), undefined);
+  assert.equal(parseCropFilter(" 1280:720:0:80 "), "1280:720:0:80");
+
+  for (const bad of ["0:720:0:0", "1280:0:0:0", "-10:720:0:0", "1280:720:0:-1", "1280x720", "10:20:30", "10:20:0:0;rm", 42]) {
+    assert.throws(
+      () => parseCropFilter(bad),
+      (err: unknown) => (err as VibecodeError).code === "CONTRACT_INVALID",
+      `expected CONTRACT_INVALID for ${String(bad)}`
+    );
+  }
+
+  const dir = tmp("crop-ingest");
+  try {
+    const fixtures = writeFrames(path.join(dir, "fixtures"), baseSpecs);
+    const videoFile = path.join(dir, "clip.mp4");
+    fs.writeFileSync(videoFile, "placeholder");
+
+    const seenProbeCrops: Array<string | undefined> = [];
+    const seenExtractCrops: Array<string | undefined> = [];
+    const adapter: FfmpegAdapter = {
+      probeDuration: () => 4000,
+      probeScenes: (_src, _th, _max, opts) => {
+        seenProbeCrops.push(opts?.crop);
+        return [0, 1000, 2000, 3000];
+      },
+      extractFrames: (_src, timestampsMs, outDir, opts) => {
+        seenExtractCrops.push(opts?.crop);
+        fs.mkdirSync(outDir, { recursive: true });
+        return timestampsMs.map((ts, i) => {
+          const out = path.join(outDir, `frame-${String(i).padStart(3, "0")}.png`);
+          fs.copyFileSync(fixtures[i % fixtures.length], out);
+          return { path: out, timestampMs: ts };
+        });
+      }
+    };
+
+    const cropped = await ingestVideo(
+      { source: videoFile, cwd: dir, maxFrames: 4, crop: " 120:60:0:10 " },
+      { ffmpegAdapter: adapter, sharp: null }
+    );
+    assert.deepEqual(seenProbeCrops, ["120:60:0:10"]);
+    assert.deepEqual(seenExtractCrops, ["120:60:0:10"]);
+    assert.equal(cropped.sources[0].meta.crop, "120:60:0:10");
+
+    const uncropped = await ingestVideo(
+      { source: videoFile, cwd: dir, maxFrames: 4 },
+      { ffmpegAdapter: adapter, sharp: null }
+    );
+    assert.equal(Object.prototype.hasOwnProperty.call(uncropped.sources[0].meta, "crop"), false);
+
+    await assert.rejects(
+      () => ingestVideo({ source: videoFile, cwd: dir, crop: "bad-crop" }, { ffmpegAdapter: adapter, sharp: null }),
+      (err: unknown) => (err as VibecodeError).code === "CONTRACT_INVALID"
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("WS-1B: extractLayoutRegions classifies regions deterministically as ui_chrome, text_band, and media_block", () => {
+  // Top header bar with internal controls (ui_chrome) + wide text band + centered media block separated by blank gutters
+  const layoutImg = makeImage(96, 96, (x, y) => {
+    // Top bar: y in [1..12], full width with internal stripes so splitByGaps retains it (y <= 0.14, h <= 0.18, w >= 0.4 -> ui_chrome)
+    if (y >= 1 && y <= 12) {
+      if (y % 2 === 0 && x >= 4 && x <= 90) return [180, 200, 230, 255];
+      return [20, 35, 65, 255];
+    }
+    // Horizontal text band: y in [22..34], x in [4..91] -> aspect ~ 6.7, h <= 0.35 -> text_band
+    if (y >= 22 && y <= 34 && x >= 4 && x <= 91) {
+      return y % 2 === 0 ? [25, 25, 25, 255] : [220, 220, 220, 255];
+    }
+    // Centered media block: y in [46..86], x in [12..83] -> high-contrast checkerboard, h > 0.4 -> media_block
+    if (y >= 46 && y <= 86 && x >= 12 && x <= 83) {
+      return (x + y) % 4 < 2 ? [25, 80, 210, 255] : [245, 210, 40, 255];
+    }
+    return [248, 248, 248, 255];
+  });
+
+  const regions = extractLayoutRegions(layoutImg, { maxDepth: 3 });
+  assert.ok(regions.length >= 3, `expected >= 3 regions, got ${regions.length}`);
+  const allowedKinds = new Set(["text_band", "media_block", "ui_chrome"]);
+  for (let i = 0; i < regions.length; i++) {
+    const region = regions[i];
+    assert.equal(region.id, `r-${i}`);
+    assert.ok(region.kind && allowedKinds.has(region.kind), `unexpected kind: ${String(region.kind)}`);
+  }
+
+  const kinds = new Set(regions.map((r) => r.kind));
+  assert.ok(kinds.has("ui_chrome"), `expected ui_chrome in ${JSON.stringify(regions)}`);
+  assert.ok(kinds.has("text_band"), `expected text_band in ${JSON.stringify(regions)}`);
+  assert.ok(kinds.has("media_block"), `expected media_block in ${JSON.stringify(regions)}`);
+});
+
+function createPlaywrightStub(options: {
+  scrollHeight: number;
+  innerHeight: number;
+  frames: readonly RgbaImage[];
+  failNetworkIdle?: boolean;
+  writeToDisk?: boolean;
+}): {
+  playwright: PlaywrightLike;
+  viewports: Array<{ width: number; height: number }>;
+  gotos: Array<{ url: string; waitUntil?: string }>;
+  scrollYs: number[];
+  waits: number[];
+  launches: number;
+  pageCloses: number;
+  browserCloses: number;
+} {
+  const viewports: Array<{ width: number; height: number }> = [];
+  const gotos: Array<{ url: string; waitUntil?: string }> = [];
+  const scrollYs: number[] = [];
+  const waits: number[] = [];
+  let launches = 0;
+  let pageCloses = 0;
+  let browserCloses = 0;
+  let shotIndex = 0;
+
+  const playwright: PlaywrightLike = {
+    chromium: {
+      launch: async () => {
+        launches++;
+        const browser: PlaywrightBrowserLike = {
+          newPage: async (ctxOpts) => {
+            if (ctxOpts?.viewport) viewports.push(ctxOpts.viewport);
+            const pageImpl = {
+              goto: async (url: string, opts?: { waitUntil?: string; timeout?: number }) => {
+                gotos.push({ url, waitUntil: opts?.waitUntil });
+                if (options.failNetworkIdle && opts?.waitUntil === "networkidle") {
+                  throw new Error("Timeout waiting for networkidle");
+                }
+                return null;
+              },
+              title: async () => "Stub App",
+              $$eval: async <R>() => ([] as unknown as R),
+              $eval: async <R>() => (null as unknown as R),
+              screenshot: async (shotOpts?: { path?: string; fullPage?: boolean }) => {
+                const img = options.frames[Math.min(shotIndex, options.frames.length - 1)];
+                shotIndex++;
+                const buf = encodePng(img);
+                if (options.writeToDisk !== false && shotOpts?.path) {
+                  fs.writeFileSync(shotOpts.path, buf);
+                }
+                return buf;
+              },
+              close: async () => {
+                pageCloses++;
+              },
+              fill: async () => {},
+              click: async () => {},
+              press: async () => {},
+              selectOption: async () => [],
+              waitForTimeout: async (ms: number) => {
+                waits.push(ms);
+              },
+              waitForSelector: async () => null,
+              evaluate: async <R, A = undefined>(fn: (arg: A) => R, arg?: A): Promise<R> => {
+                if (arg !== undefined && typeof arg === "number") {
+                  scrollYs.push(arg);
+                  return undefined as unknown as R;
+                }
+                void fn;
+                return { scrollHeight: options.scrollHeight, innerHeight: options.innerHeight } as unknown as R;
+              }
+            };
+            return pageImpl as unknown as PlaywrightPageLike;
+          },
+          close: async () => {
+            browserCloses++;
+          }
+        };
+        return browser;
+      }
+    }
+  };
+
+  return {
+    playwright,
+    get launches() {
+      return launches;
+    },
+    get pageCloses() {
+      return pageCloses;
+    },
+    get browserCloses() {
+      return browserCloses;
+    },
+    viewports,
+    gotos,
+    scrollYs,
+    waits
+  };
+}
+
+test("WS-1B: video_timeline verifies scrollable and non-scrollable http URLs via Playwright and surfaces ADAPTER_MISSING when null", async () => {
+  const dir = tmp("url-verify");
+  try {
+    writeFrames(path.join(dir, "ref"), baseSpecs);
+    const result = await ingestVideo({ source: path.join(dir, "ref"), cwd: dir }, { sharp: null });
+    const contract = makeContract(result);
+    const url = "http://127.0.0.1:4173/demo";
+
+    // 1) Scrollable page: 0% -> 100% milestones across max(stateCount, 8) = 8 captures, Buffer-only screenshot stub
+    const scrollFrames = [
+      makeFrame(0),
+      makeFrame(0, { animation: 0.2 }),
+      makeFrame(1),
+      makeFrame(1, { animation: 0.2 }),
+      makeFrame(2),
+      makeFrame(2, { animation: 0.2 }),
+      makeFrame(3),
+      makeFrame(3)
+    ];
+    const scrollStub = createPlaywrightStub({
+      scrollHeight: 3600,
+      innerHeight: 900,
+      frames: scrollFrames,
+      failNetworkIdle: true,
+      writeToDisk: false
+    });
+    const scrollReport = await reportFor(contract, makeCtx(dir, contract, url), true, {
+      playwright: scrollStub.playwright,
+      sharp: null
+    });
+    assert.equal(scrollReport.gate.passed, true, JSON.stringify(scrollReport.results));
+    assert.equal(scrollReport.hard.parity, 1);
+    assert.equal(scrollStub.launches, 1, "runtimeCache should share captured URL frames across hard+soft invariants");
+    assert.deepEqual(scrollStub.viewports, [{ width: 1440, height: 900 }]);
+    assert.deepEqual(scrollStub.gotos, [
+      { url, waitUntil: "networkidle" },
+      { url, waitUntil: "load" }
+    ]);
+    assert.equal(scrollStub.scrollYs.length, 8);
+    assert.equal(scrollStub.scrollYs[0], 0);
+    assert.equal(scrollStub.scrollYs[scrollStub.scrollYs.length - 1], 2700);
+    assert.equal(scrollStub.pageCloses, 1);
+    assert.equal(scrollStub.browserCloses, 1);
+
+    // 2) Mismatched reversed timeline on URL fails hard parity
+    const reversedStub = createPlaywrightStub({
+      scrollHeight: 3600,
+      innerHeight: 900,
+      frames: [
+        makeFrame(0), makeFrame(0),
+        makeFrame(2), makeFrame(2),
+        makeFrame(1), makeFrame(1),
+        makeFrame(3), makeFrame(3)
+      ]
+    });
+    const failReport = await reportFor(contract, makeCtx(dir, contract, url), false, {
+      playwright: reversedStub.playwright,
+      sharp: null
+    });
+    assert.equal(failReport.gate.passed, false);
+    assert.equal(failReport.gate.exitCode, 1);
+    assert.equal(failReport.results.find((r) => r.id === "inv-vid-timeline")?.status, "fail");
+    assert.equal(reversedStub.pageCloses, 1);
+    assert.equal(reversedStub.browserCloses, 1);
+
+    // 3) Non-scrollable page captures 8 timed frames without scrolling
+    const staticStub = createPlaywrightStub({
+      scrollHeight: 900,
+      innerHeight: 900,
+      frames: scrollFrames
+    });
+    const staticReport = await reportFor(contract, makeCtx(dir, contract, "https://example.test/anim"), false, {
+      playwright: staticStub.playwright,
+      sharp: null
+    });
+    assert.equal(staticReport.gate.passed, true);
+    assert.equal(staticStub.scrollYs.length, 0);
+    assert.deepEqual(staticStub.waits, [150, 150, 150, 150, 150, 150, 150]);
+    assert.equal(staticStub.pageCloses, 1);
+    assert.equal(staticStub.browserCloses, 1);
+
+    // 4) Missing Playwright (playwright: null) yields ADAPTER_MISSING and incomplete gate (exit 2)
+    await assert.rejects(
+      () => loadCandidateFrames(url, makeCtx(dir, contract, url), { playwright: null }),
+      (err: unknown) => {
+        const ve = err as VibecodeError;
+        assert.equal(ve.code, "ADAPTER_MISSING");
+        assert.equal(ve.adapter, "playwright");
+        assert.match(ve.installHint || "", /playwright/i);
+        assert.match(ve.fallbackHint || "", /frames\//);
+        return true;
+      }
+    );
+    const missingReport = await reportFor(contract, makeCtx(dir, contract, url), false, {
+      playwright: null,
+      sharp: null
+    });
+    assert.ok(missingReport.results.every((r) => r.status === "skipped"));
+    assert.equal(missingReport.gate.status, "incomplete");
+    assert.equal(missingReport.gate.exitCode, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

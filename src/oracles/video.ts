@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError } from "../core/errors.js";
-import { artifactPath } from "../core/store.js";
+import * as adapters from "../core/adapters.js";
+import { artifactPath, ensureDir, resolveWorkspace } from "../core/store.js";
 import { readImageDimensions } from "../core/png.js";
 import { decodeImage, computeSSIM, computeDHash, hammingDistanceHex, comparePalettes, bboxIoU } from "../core/visual.js";
 import {
@@ -22,6 +23,10 @@ import type {
   Invariant,
   OracleContext,
   OracleInvariantOutcome,
+  PlaywrightBrowserLike,
+  PlaywrightLaunchOptions,
+  PlaywrightLike,
+  PlaywrightPageLike,
   VerifyDeps,
   VideoStateExpected
 } from "../core/types.js";
@@ -95,13 +100,168 @@ function listCandidateFrames(dir: string): FfmpegFrame[] {
   return listFrameFiles(dir).map((p, i) => ({ path: p, timestampMs: i * 1000 }));
 }
 
-/** Load ordered candidate frames from a frame directory or a video file. */
+const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
+const VIDEO_URL_FALLBACK_HINT = "Pass a video file or directory of PNG keyframes with --target ./frames/";
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value.trim());
+}
+
+function resolvePlaywright(candidate: unknown): PlaywrightLike | null {
+  if (!candidate || typeof candidate !== "object") return null;
+  const mod = candidate as Partial<PlaywrightLike> & { default?: Partial<PlaywrightLike> };
+  if (mod.chromium && typeof mod.chromium.launch === "function") {
+    return mod as PlaywrightLike;
+  }
+  if (mod.default?.chromium && typeof mod.default.chromium.launch === "function") {
+    return mod.default as PlaywrightLike;
+  }
+  return null;
+}
+
+async function launchVideoBrowser(pw: PlaywrightLike): Promise<PlaywrightBrowserLike> {
+  const maybeLaunch = (
+    adapters as unknown as {
+      launchBrowser?: (playwright: PlaywrightLike, opts?: PlaywrightLaunchOptions) => Promise<PlaywrightBrowserLike>;
+    }
+  ).launchBrowser;
+  try {
+    return typeof maybeLaunch === "function"
+      ? await maybeLaunch(pw, { headless: true })
+      : await pw.chromium.launch({ headless: true });
+  } catch (err: unknown) {
+    if (err instanceof VibecodeError && err.code === "ADAPTER_MISSING") throw err;
+    throw new VibecodeError(
+      "ADAPTER_MISSING",
+      `Verifying a video contract against an HTTP/HTTPS URL requires Playwright Chromium (${err instanceof Error ? err.message : String(err)}).`,
+      {
+        adapter: "playwright",
+        installHint: PLAYWRIGHT_INSTALL_HINT,
+        fallbackHint: VIDEO_URL_FALLBACK_HINT
+      }
+    );
+  }
+}
+
+async function captureUrlCandidateFrames(
+  targetUrl: string,
+  ctx: OracleContext,
+  deps: VerifyDeps
+): Promise<FfmpegFrame[]> {
+  const hasExplicitPw = Object.prototype.hasOwnProperty.call(deps, "playwright");
+  const rawPw = hasExplicitPw
+    ? deps.playwright
+    : await adapters.loadPlaywright({ cwd: ctx.cwd } as unknown);
+  const pw = resolvePlaywright(rawPw);
+  if (!pw) {
+    throw new VibecodeError(
+      "ADAPTER_MISSING",
+      "Verifying a video contract against an HTTP/HTTPS URL requires Playwright.",
+      {
+        adapter: "playwright",
+        installHint: PLAYWRIGHT_INSTALL_HINT,
+        fallbackHint: VIDEO_URL_FALLBACK_HINT
+      }
+    );
+  }
+
+  const invariants = ctx.contract?.invariants || [];
+  const matchedInv = ctx.currentInvariantId
+    ? invariants.find((inv) => inv.id === ctx.currentInvariantId)
+    : undefined;
+  const stateCount =
+    matchedInv?.expected?.states?.length ??
+    invariants.find((inv) => Array.isArray(inv.expected?.states) && inv.expected.states.length > 0)?.expected?.states?.length ??
+    0;
+  const captureCount = Math.max(stateCount, 8);
+
+  const cacheDir = ctx.cacheDir || resolveWorkspace(ctx.cwd).cacheDir;
+  const outDir = path.join(cacheDir, "video-url-frames", shortHash(targetUrl));
+  ensureDir(outDir);
+  for (const entry of fs.readdirSync(outDir)) {
+    if (/^frame-\d+\.png$/i.test(entry)) {
+      fs.rmSync(path.join(outDir, entry), { force: true });
+    }
+  }
+
+  const viewport = { width: 1440, height: 900 };
+  const browser = await launchVideoBrowser(pw);
+  let page: PlaywrightPageLike | null = null;
+  try {
+    page = await browser.newPage({ viewport });
+    try {
+      await page.goto(targetUrl, { waitUntil: "networkidle", timeout: 15000 });
+    } catch {
+      try {
+        await page.goto(targetUrl, { waitUntil: "load", timeout: 15000 });
+      } catch {
+        // Bounded fallback: proceed if DOM is already rendered
+      }
+    }
+
+    const rawMetrics = await page.evaluate(() => ({
+      scrollHeight:
+        typeof document !== "undefined"
+          ? document.documentElement?.scrollHeight ||
+            document.body?.scrollHeight ||
+            (typeof window !== "undefined" ? window.innerHeight : 900) ||
+            900
+          : 900,
+      innerHeight: typeof window !== "undefined" ? window.innerHeight || 900 : 900
+    }));
+    const innerHeight =
+      typeof rawMetrics?.innerHeight === "number" && Number.isFinite(rawMetrics.innerHeight) && rawMetrics.innerHeight > 0
+        ? rawMetrics.innerHeight
+        : viewport.height;
+    const scrollHeight =
+      typeof rawMetrics?.scrollHeight === "number" && Number.isFinite(rawMetrics.scrollHeight) && rawMetrics.scrollHeight > 0
+        ? rawMetrics.scrollHeight
+        : innerHeight;
+    const maxScroll = scrollHeight - innerHeight;
+    const scrollable = maxScroll > 10;
+
+    const evalWithArg = page as unknown as {
+      evaluate<R, A>(fn: (arg: A) => R, arg: A): Promise<R>;
+    };
+    const frames: FfmpegFrame[] = [];
+    for (let i = 0; i < captureCount; i++) {
+      if (scrollable) {
+        const frac = captureCount > 1 ? i / (captureCount - 1) : 0;
+        const scrollY = Math.round(frac * maxScroll);
+        await evalWithArg.evaluate((y: number) => {
+          if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+            window.scrollTo(0, y);
+          }
+        }, scrollY);
+        await page.waitForTimeout?.(100);
+      } else if (i > 0) {
+        await page.waitForTimeout?.(150);
+      }
+
+      const framePath = path.join(outDir, `frame-${String(i).padStart(3, "0")}.png`);
+      const buf = await page.screenshot({ path: framePath });
+      if (!fs.existsSync(framePath) && buf instanceof Uint8Array) {
+        fs.writeFileSync(framePath, buf);
+      }
+      frames.push({ path: framePath, timestampMs: i * (scrollable ? 100 : 150) });
+    }
+    return frames;
+  } finally {
+    try { await page?.close?.(); } catch { /* ignore */ }
+    try { await browser.close(); } catch { /* ignore */ }
+  }
+}
+
+/** Load ordered candidate frames from a frame directory, video file, or HTTP/HTTPS URL. */
 export async function loadCandidateFrames(
   target: string,
   ctx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<FfmpegFrame[]> {
   if (!target) throw new VibecodeError("TARGET_MISSING", "Missing --target <frames-dir-or-video> for video verification.");
+  if (isHttpUrl(target)) {
+    return captureUrlCandidateFrames(target.trim(), ctx, deps);
+  }
   const abs = path.resolve(ctx.cwd || process.cwd(), target);
   if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target not found: ${target}`);
 
@@ -338,8 +498,18 @@ async function verifyTimeline(invariant: Invariant, ctx: OracleContext, deps: Ve
   }
 
   let candStates: ExtractedVideoState[];
-  const absTarget = ctx.target ? path.resolve(ctx.cwd || process.cwd(), ctx.target) : null;
-  const cacheKey = absTarget ? `video:${targetCacheToken(absTarget)}:${depsCacheToken(deps)}` : null;
+  const targetIsUrl = Boolean(ctx.target && isHttpUrl(ctx.target));
+  const normalizedTarget = targetIsUrl
+    ? ctx.target.trim()
+    : ctx.target
+      ? path.resolve(ctx.cwd || process.cwd(), ctx.target)
+      : null;
+  const cacheToken = !normalizedTarget
+    ? null
+    : targetIsUrl
+      ? `url:${normalizedTarget}`
+      : targetCacheToken(normalizedTarget);
+  const cacheKey = cacheToken ? `video:${cacheToken}:${depsCacheToken(deps)}` : null;
   if (ctx.runtimeCache && cacheKey && Array.isArray(ctx.runtimeCache[cacheKey])) {
     candStates = ctx.runtimeCache[cacheKey] as ExtractedVideoState[];
   } else {
@@ -350,9 +520,9 @@ async function verifyTimeline(invariant: Invariant, ctx: OracleContext, deps: Ve
           "EXEC_ERROR",
           `Extracted candidate frame missing on disk: ${f?.path ? path.basename(f.path) : "(unknown)"}`,
           {
-            adapter: "ffmpeg",
+            adapter: targetIsUrl ? "playwright" : "ffmpeg",
             fallbackHint: "Pass a directory of PNG keyframes with --target ./frames/",
-            details: { source: absTarget, framePath: f?.path ?? null }
+            details: { source: normalizedTarget, framePath: f?.path ?? null }
           }
         );
       }

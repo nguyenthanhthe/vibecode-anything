@@ -247,6 +247,38 @@ function periodicTimestamps(durationMs: number, maxFrames: number): number[] {
   return [...new Set(raw)].sort((a, b) => a - b);
 }
 
+const INVALID_CROP_MESSAGE =
+  "Invalid --crop value; expected w:h:x:y with positive width/height and non-negative offsets.";
+
+/** Validate and normalize an ffmpeg `w:h:x:y` crop specification. */
+export function parseCropFilter(crop: unknown): string | undefined {
+  if (crop === undefined || crop === null || crop === "") return undefined;
+  if (typeof crop !== "string") {
+    throw new VibecodeError("CONTRACT_INVALID", INVALID_CROP_MESSAGE);
+  }
+  const match = crop.match(/^\s*(\d+):(\d+):(\d+):(\d+)\s*$/);
+  if (!match) {
+    throw new VibecodeError("CONTRACT_INVALID", INVALID_CROP_MESSAGE);
+  }
+  const w = Number(match[1]);
+  const h = Number(match[2]);
+  const x = Number(match[3]);
+  const y = Number(match[4]);
+  if (
+    !Number.isSafeInteger(w) ||
+    !Number.isSafeInteger(h) ||
+    !Number.isSafeInteger(x) ||
+    !Number.isSafeInteger(y) ||
+    w <= 0 ||
+    h <= 0 ||
+    x < 0 ||
+    y < 0
+  ) {
+    throw new VibecodeError("CONTRACT_INVALID", INVALID_CROP_MESSAGE);
+  }
+  return `${w}:${h}:${x}:${y}`;
+}
+
 /**
  * Resolve the ffmpeg adapter.
  * - `deps.ffmpegAdapter` explicitly set (object or `null`) wins — `null` models "absent" in tests.
@@ -270,10 +302,14 @@ export function resolveFfmpegAdapter(deps: IngestDeps | VerifyDeps = {}): Ffmpeg
       ]);
       return res.status === 0 ? parseFfprobeDurationMs(res.stdout) : null;
     },
-    probeScenes: (src: string, sceneThreshold: number, maxFrames: number) => {
+    probeScenes: (src: string, sceneThreshold: number, maxFrames: number, options?: { crop?: string }) => {
+      const crop = parseCropFilter(options?.crop);
+      const vf = crop
+        ? `crop=${crop},select='gt(scene\\,${sceneThreshold})',showinfo`
+        : `select='gt(scene\\,${sceneThreshold})',showinfo`;
       const res = spawnCapture(ffmpegBin, [
         "-hide_banner", "-i", src,
-        "-vf", `select='gt(scene\\,${sceneThreshold})',showinfo`,
+        "-vf", vf,
         "-f", "null", "-"
       ]);
       const times = parseSceneTimestamps(`${res.stderr || ""}\n${res.stdout || ""}`);
@@ -296,7 +332,9 @@ export function resolveFfmpegAdapter(deps: IngestDeps | VerifyDeps = {}): Ffmpeg
       }
       return times.length ? times.slice(0, maxFrames) : null;
     },
-    extractFrames: (src: string, timestampsMs: number[], outDir: string) => {
+    extractFrames: (src: string, timestampsMs: number[], outDir: string, options?: { crop?: string }) => {
+      const crop = parseCropFilter(options?.crop);
+      const cropArgs = crop ? ["-vf", `crop=${crop}`] : [];
       cleanStaleFrames(outDir);
       const out: FfmpegFrame[] = [];
       let lastExitCode: number | null = null;
@@ -307,7 +345,7 @@ export function resolveFfmpegAdapter(deps: IngestDeps | VerifyDeps = {}): Ffmpeg
         const res = spawnCapture(ffmpegBin, [
           "-hide_banner", "-loglevel", "error", "-y",
           "-ss", String(tsMs / 1000),
-          "-i", src, "-frames:v", "1", file
+          "-i", src, ...cropArgs, "-frames:v", "1", file
         ]);
         if (res.status !== 0) {
           lastExitCode = res.status;
@@ -320,7 +358,7 @@ export function resolveFfmpegAdapter(deps: IngestDeps | VerifyDeps = {}): Ffmpeg
           const retryRes = spawnCapture(ffmpegBin, [
             "-hide_banner", "-loglevel", "error", "-y",
             "-ss", String(retryMs / 1000),
-            "-i", src, "-frames:v", "1", file
+            "-i", src, ...cropArgs, "-frames:v", "1", file
           ]);
           if (retryRes.status !== 0) {
             lastExitCode = retryRes.status;
@@ -366,33 +404,55 @@ export function ffmpegMissingError(): VibecodeError {
 /** Extract ordered keyframe files + duration from a video file via the adapter. */
 export function extractVideoFrames(
   absSource: string,
-  { cwd, sceneThreshold = 0.18, maxFrames = 12, cacheKey = "ingest" }: { cwd?: string; sceneThreshold?: number; maxFrames?: number; cacheKey?: string },
+  {
+    cwd,
+    sceneThreshold = 0.18,
+    maxFrames = 12,
+    cacheKey = "ingest",
+    crop
+  }: { cwd?: string; sceneThreshold?: number; maxFrames?: number; cacheKey?: string; crop?: string },
   adapter: FfmpegAdapter | null
 ): { frames: FfmpegFrame[]; durationMs: number } {
+  const normalizedCrop = parseCropFilter(crop);
   if (!adapter) throw ffmpegMissingError();
+  const effectiveMaxFrames = Math.max(1, Math.floor(maxFrames));
   const rawDuration = adapter.probeDuration(absSource);
   const durationMs = typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
-  let timestamps = adapter.probeScenes(absSource, sceneThreshold, maxFrames);
-  if (!Array.isArray(timestamps) || timestamps.length === 0) {
-    timestamps = periodicTimestamps(durationMs, Math.min(maxFrames, 4));
-  }
-  if (!timestamps.includes(0)) timestamps = [0, ...timestamps];
   const maxTs = durationMs > 20 ? Math.max(0, durationMs - 20) : null;
-  timestamps = [
-    ...new Set(
-      timestamps.map((t) => {
-        const nonNeg = Number.isFinite(t) ? Math.max(0, Math.round(t)) : 0;
-        return maxTs !== null ? Math.min(maxTs, nonNeg) : nonNeg;
-      })
-    )
-  ]
-    .sort((a, b) => a - b)
-    .slice(0, maxFrames);
+  const normalizeTs = (t: number): number => {
+    const nonNeg = Number.isFinite(t) ? Math.max(0, Math.round(t)) : 0;
+    return maxTs !== null ? Math.min(maxTs, nonNeg) : nonNeg;
+  };
+
+  const rawScenes = adapter.probeScenes(absSource, sceneThreshold, effectiveMaxFrames, { crop: normalizedCrop });
+  const sceneTs = Array.isArray(rawScenes) ? rawScenes : [];
+  const normalizedSceneTs = [
+    ...new Set((sceneTs.length > 0 ? [0, ...sceneTs] : []).map(normalizeTs))
+  ].sort((a, b) => a - b);
+
+  let timestamps: number[];
+  if (sceneTs.length === 0 || normalizedSceneTs.length < effectiveMaxFrames) {
+    const uniform = periodicTimestamps(durationMs, effectiveMaxFrames);
+    const minGapMs = Math.min(
+      100,
+      Math.max(10, Math.floor((durationMs || effectiveMaxFrames * 1000) / (effectiveMaxFrames * 4)))
+    );
+    const kept: number[] = normalizedSceneTs.length > 0 ? [...normalizedSceneTs] : [normalizeTs(0)];
+    for (const u of uniform) {
+      if (kept.length >= effectiveMaxFrames) break;
+      const nu = normalizeTs(u);
+      if (kept.some((k) => Math.abs(k - nu) <= minGapMs)) continue;
+      kept.push(nu);
+    }
+    timestamps = kept.sort((a, b) => a - b).slice(0, effectiveMaxFrames);
+  } else {
+    timestamps = normalizedSceneTs.slice(0, effectiveMaxFrames);
+  }
 
   const { cacheDir } = resolveWorkspace(cwd);
   const outDir = path.join(cacheDir, "video-frames", String(cacheKey).replace(/[^A-Za-z0-9_.-]+/g, "-"));
   cleanStaleFrames(outDir);
-  const frames = adapter.extractFrames(absSource, timestamps, outDir) || [];
+  const frames = adapter.extractFrames(absSource, timestamps, outDir, { crop: normalizedCrop }) || [];
   if (frames.length === 0) {
     throw new VibecodeError("EXEC_ERROR", "ffmpeg did not produce any keyframe images.", {
       adapter: "ffmpeg",
@@ -515,6 +575,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     throw new VibecodeError("TARGET_MISSING", `Video source not found: ${source}`);
   }
 
+  const crop = parseCropFilter(options.crop);
   const sceneThreshold = typeof options.sceneThreshold === "number" ? options.sceneThreshold : 0.18;
   const maxFrames =
     typeof options.maxFrames === "number" && Number.isFinite(options.maxFrames) && options.maxFrames > 0
@@ -552,7 +613,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     }
     const adapter = resolveFfmpegAdapter(deps);
     if (!adapter) throw ffmpegMissingError();
-    const extracted = extractVideoFrames(absSource, { cwd, sceneThreshold, maxFrames }, adapter);
+    const extracted = extractVideoFrames(absSource, { cwd, sceneThreshold, maxFrames, crop }, adapter);
     frames = extracted.frames;
     durationMs = extracted.durationMs;
     const sidecar = findSidecarSubtitles(absSource);
@@ -650,7 +711,8 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           frameCount: frames.length,
           stateCount: publicStates.length,
           durationMs,
-          hasSubtitles: cues.length > 0
+          hasSubtitles: cues.length > 0,
+          ...(crop ? { crop } : {})
         }
       }
     ],
