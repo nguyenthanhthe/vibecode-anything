@@ -1,9 +1,11 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
 import { scanExportsFromText } from "../ingestors/api-repo.js";
+import { mergeHeaders } from "../ingestors/trace.js";
 import type {
   HttpResponseObservation,
   Invariant,
@@ -62,7 +64,7 @@ async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: Verify
   const expected = invariant.expected || {};
   const url = buildUrl(ctx.target, input.path || "/", input.query);
   const method = String(input.method || "GET").toUpperCase();
-  const headers = isObject(input.headers) ? input.headers : {};
+  const headers = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const timeoutMs = input.timeoutMs || 10000;
   const body = input.body ?? null;
 
@@ -163,12 +165,24 @@ async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: Verify
   }
   if (jsonPathDiffs.length > 0) diff.jsonPaths = jsonPathDiffs;
 
+  const trimmedText = obs.text.trim();
+  const candidateOutputHash = trimmedText.length > 0
+    ? crypto.createHash("sha256").update(trimmedText, "utf8").digest("hex")
+    : undefined;
+
   return {
     status: failures.length ? "fail" : "pass",
     score: failures.length ? 0 : 1,
     failures,
     ...(Object.keys(diff).length ? { diff } : {}),
-    metrics: { url, method, status: obs.status, bytes: obs.text.length, durationMs }
+    metrics: {
+      url,
+      method,
+      status: obs.status,
+      bytes: obs.text.length,
+      durationMs,
+      ...(candidateOutputHash ? { candidateOutputHash } : {})
+    }
   };
 }
 

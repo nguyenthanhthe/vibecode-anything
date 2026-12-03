@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,6 +14,7 @@ import type {
   ContractV02,
   Invariant,
   PlaywrightBrowserLike,
+  PlaywrightContextOptions,
   PlaywrightLike,
   PlaywrightPageLike,
   PlaywrightResponseLike,
@@ -24,6 +26,7 @@ import {
   normalizeSameOriginHref
 } from "../dist/ingestors/web.js";
 import { verifyInvariant as verifyImageInvariant } from "../dist/oracles/image.js";
+import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
 
 function startServer(handler: http.RequestListener): Promise<{ server: http.Server; baseUrl: string }> {
   const server = http.createServer(handler);
@@ -515,6 +518,353 @@ test("oracles/image verifyInvariant joins input.urlPath onto target URL and clos
       /mock goto failed/
     );
     assert.deepEqual(failEvents, ["page.close", "browser.close"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("web auth header forwarding, secret stripping, storageState context, and candidateOutputHash work across fetch and Playwright", async () => {
+  const seenAuth: string[] = [];
+  const seenTenant: string[] = [];
+  const server = await startServer((req, res) => {
+    seenAuth.push(String(req.headers.authorization || ""));
+    seenTenant.push(String(req.headers["x-tenant"] || ""));
+    if (req.url === "/__vibecode_not_found_probe__") {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (req.headers.authorization !== "Bearer web-secret") {
+      res.writeHead(401, { "content-type": "text/html" });
+      res.end("<html><head><title>Unauthorized</title></head><body><h1>Denied</h1></body></html>");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html><head><title>Portal</title></head><body><header>Top</header><main><h1>Welcome</h1></main></body></html>");
+  });
+  const tmpDir = makeTempDir("vibecode-web-auth-");
+  try {
+    const ing = await ingestWeb(
+      {
+        source: server.baseUrl,
+        routes: ["/"],
+        headers: {
+          Authorization: "Bearer web-secret",
+          Cookie: "sid=abc",
+          "X-Api-Key": "k-secret",
+          "X-Tenant": "acme"
+        },
+        cwd: tmpDir
+      },
+      { playwright: null }
+    );
+    const serialized = JSON.stringify(ing);
+    assert.equal(serialized.includes("web-secret"), false);
+    assert.equal(serialized.includes("sid=abc"), false);
+    assert.equal(serialized.includes("k-secret"), false);
+
+    const routeInv = ing.invariants.find((i) => i.id === "inv-web-route")!;
+    assert.ok(routeInv);
+    assert.deepEqual(routeInv.input.headers, { "X-Tenant": "acme" });
+    assert.equal(routeInv.expected.status, 200);
+    assert.equal(seenAuth[0], "Bearer web-secret");
+    assert.equal(seenTenant[0], "acme");
+
+    const failNoAuth = await verifyWebInvariant(routeInv, { target: server.baseUrl, cwd: tmpDir }, { playwright: null });
+    assert.equal(failNoAuth.status, "fail");
+    assert.ok(failNoAuth.failures?.some((f) => f.includes("status expected 200, got 401")));
+
+    // Placeholder [REDACTED] in persisted input.headers must be skipped, and live ctx.headers forwarded
+    const invWithRedacted: Invariant = {
+      ...routeInv,
+      input: { ...routeInv.input, headers: { Authorization: "[REDACTED]", "X-Tenant": "acme" } }
+    };
+    const passAuth = await verifyWebInvariant(
+      invWithRedacted,
+      { target: server.baseUrl, cwd: tmpDir, headers: { Authorization: "Bearer web-secret" } },
+      { playwright: null }
+    );
+    assert.equal(passAuth.status, "pass", JSON.stringify(passAuth.failures));
+    const expectedHash = crypto
+      .createHash("sha256")
+      .update("Portal\nPortal Top Welcome".replace(/\s+/g, " ").trim(), "utf8")
+      .digest("hex");
+    assert.equal(passAuth.metrics?.candidateOutputHash, expectedHash);
+
+    // Playwright newContext forwards extraHTTPHeaders + storageState and closes page -> context -> browser
+    const contextCalls: PlaywrightContextOptions[] = [];
+    const contextEvents: string[] = [];
+    const contextPw: PlaywrightLike = {
+      chromium: {
+        async launch() {
+          return {
+            async newContext(opts?: PlaywrightContextOptions) {
+              contextCalls.push(opts || {});
+              return {
+                async newPage() {
+                  const p: PlaywrightPageLike = {
+                    on() {},
+                    async goto() {
+                      return {
+                        url: () => `${server.baseUrl}/`,
+                        status: () => 200,
+                        request: () => ({ method: () => "GET" }),
+                        headers: () => ({ "content-type": "text/html" })
+                      };
+                    },
+                    async title() { return "Portal"; },
+                    async $$eval<R>(_sel: string, fn: (els: Element[]) => R): Promise<R> {
+                      return fn([{ tagName: "H1", textContent: "Welcome" }] as unknown as Element[]);
+                    },
+                    async $eval<R>(_sel: string, fn: (el: Element) => R): Promise<R> {
+                      return fn({ getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0 }) } as unknown as Element);
+                    },
+                    async screenshot() { return Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]); },
+                    async fill() {},
+                    async click() {},
+                    async press() {},
+                    async selectOption() { return []; },
+                    async waitForSelector() {},
+                    async evaluate<R>(fn: () => R): Promise<R> { return fn(); },
+                    async close() { contextEvents.push("page.close"); }
+                  };
+                  return p;
+                },
+                async close() { contextEvents.push("context.close"); }
+              };
+            },
+            async newPage() { throw new Error("should use newContext when auth/storageState set"); },
+            async close() { contextEvents.push("browser.close"); }
+          };
+        }
+      }
+    };
+
+    const storageFile = path.join(tmpDir, "auth-state.json");
+    fs.writeFileSync(storageFile, JSON.stringify({ cookies: [], origins: [] }), "utf8");
+
+    const pwIng = await ingestWeb(
+      {
+        source: server.baseUrl,
+        routes: ["/"],
+        headers: { Authorization: "Bearer ctx-secret", "X-Env": "staging" },
+        storageState: storageFile,
+        cwd: tmpDir
+      },
+      { playwright: contextPw }
+    );
+    assert.equal(contextCalls.length, 1);
+    assert.deepEqual(contextCalls[0]?.extraHTTPHeaders, { Authorization: "Bearer ctx-secret", "X-Env": "staging" });
+    assert.equal(contextCalls[0]?.storageState, storageFile);
+    assert.deepEqual(contextEvents, ["page.close", "context.close", "browser.close"]);
+    assert.equal(JSON.stringify(pwIng).includes("ctx-secret"), false);
+
+    const pwRouteInv = pwIng.invariants.find((i) => i.id === "inv-web-route")!;
+    assert.equal(pwRouteInv.input.storageState, storageFile);
+    assert.deepEqual(pwRouteInv.input.headers, { "X-Env": "staging" });
+
+    contextCalls.length = 0;
+    contextEvents.length = 0;
+    const pwVerify = await verifyWebInvariant(
+      pwRouteInv,
+      { target: server.baseUrl, cwd: tmpDir, headers: { Authorization: "Bearer verify-secret" } },
+      { playwright: contextPw }
+    );
+    assert.equal(pwVerify.status, "pass", JSON.stringify(pwVerify.failures));
+    assert.deepEqual(contextCalls[0]?.extraHTTPHeaders, { "X-Env": "staging", Authorization: "Bearer verify-secret" });
+    assert.equal(contextCalls[0]?.storageState, storageFile);
+    assert.deepEqual(contextEvents, ["page.close", "context.close", "browser.close"]);
+  } finally {
+    await stopServer(server.server);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("SPA runtime checks: goto timeout fallback, interactiveLandmarks, pageerror, and HTTP >=500 enforcement", async () => {
+  const tmpDir = makeTempDir("vibecode-spa-checks-");
+  try {
+    interface FakeEl {
+      tagName: string;
+      textContent: string;
+      attrs: Record<string, string>;
+      rect: { x: number; y: number; width: number; height: number };
+    }
+    const createSpaMock = (cfg: {
+      timeoutFirstGoto?: boolean;
+      elements?: FakeEl[];
+      pageErrors?: string[];
+      responses?: Array<{ url: string; method: string; status: number }>;
+      bodyText?: string;
+    }) => {
+      const gotoHistory: Array<{ waitUntil?: string }> = [];
+      let loadStateCalls = 0;
+      const pw: PlaywrightLike = {
+        chromium: {
+          async launch() {
+            return {
+              async newPage() {
+                const handlers: Record<string, Array<(...args: unknown[]) => void>> = {};
+                let firstGoto = true;
+                const page: PlaywrightPageLike = {
+                  on(ev: string, listener: (...args: never[]) => void) {
+                    (handlers[ev] ||= []).push(listener as (...args: unknown[]) => void);
+                  },
+                  async goto(url: string, opts?: { waitUntil?: string; timeout?: number }) {
+                    gotoHistory.push({ waitUntil: opts?.waitUntil });
+                    if (cfg.timeoutFirstGoto && firstGoto && opts?.waitUntil === "networkidle") {
+                      firstGoto = false;
+                      throw new Error("page.goto: Timeout 15000ms exceeded.");
+                    }
+                    firstGoto = false;
+                    for (const r of cfg.responses || []) {
+                      for (const fn of handlers.response || []) {
+                        fn({
+                          url: () => r.url,
+                          status: () => r.status,
+                          request: () => ({ method: () => r.method }),
+                          headers: () => ({ "content-type": "application/json" })
+                        });
+                      }
+                    }
+                    for (const errMsg of cfg.pageErrors || []) {
+                      for (const fn of handlers.pageerror || []) {
+                        fn(new Error(errMsg));
+                      }
+                    }
+                    return {
+                      url: () => url,
+                      status: () => 200,
+                      request: () => ({ method: () => "GET" }),
+                      headers: () => ({ "content-type": "text/html" })
+                    };
+                  },
+                  async waitForLoadState() {
+                    loadStateCalls += 1;
+                  },
+                  async title() { return "SPA App"; },
+                  async $$eval<R>(sel: string, fn: (els: Element[]) => R): Promise<R> {
+                    if (sel.includes("header")) {
+                      return fn([{ tagName: "MAIN", textContent: "App Shell" }] as unknown as Element[]);
+                    }
+                    const fakeNodes = (cfg.elements || []).map((e) => ({
+                      tagName: e.tagName,
+                      textContent: e.textContent,
+                      getAttribute: (k: string) => (k in e.attrs ? e.attrs[k] : null),
+                      getBoundingClientRect: () => e.rect
+                    }));
+                    return fn(fakeNodes as unknown as Element[]);
+                  },
+                  async $eval<R>(_sel: string, fn: (el: Element) => R): Promise<R> {
+                    const prevWin = globalThis.window;
+                    globalThis.window = { innerWidth: 1280, innerHeight: 720 } as unknown as Window & typeof globalThis;
+                    try {
+                      return fn({ getBoundingClientRect: () => ({ x: 0, y: 0, width: 800, height: 400 }) } as unknown as Element);
+                    } finally {
+                      globalThis.window = prevWin;
+                    }
+                  },
+                  async screenshot() { return Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]); },
+                  async fill() {},
+                  async click() {},
+                  async press() {},
+                  async selectOption() { return []; },
+                  async waitForSelector() {},
+                  async evaluate<R>(fn: () => R): Promise<R> {
+                    const prevDoc = globalThis.document;
+                    globalThis.document = { body: { innerText: cfg.bodyText ?? "Dashboard Ready" } } as unknown as Document;
+                    try {
+                      return fn();
+                    } finally {
+                      globalThis.document = prevDoc;
+                    }
+                  },
+                  async close() {}
+                };
+                return page;
+              },
+              async close() {}
+            };
+          }
+        }
+      };
+      return { pw, gotoHistory, getLoadStateCalls: () => loadStateCalls };
+    };
+
+    const spaElements: FakeEl[] = [
+      { tagName: "BUTTON", textContent: "Create Task", attrs: { type: "button" }, rect: { x: 10, y: 10, width: 100, height: 32 } },
+      { tagName: "A", textContent: "Settings", attrs: { href: "/settings" }, rect: { x: 10, y: 50, width: 80, height: 24 } },
+      { tagName: "DIV", textContent: "Confirm", attrs: { role: "dialog", "aria-label": "Confirm Modal" }, rect: { x: 20, y: 20, width: 200, height: 120 } },
+      { tagName: "BUTTON", textContent: "Hidden Btn", attrs: { hidden: "" }, rect: { x: 0, y: 0, width: 50, height: 20 } }
+    ];
+
+    const ingestMock = createSpaMock({ timeoutFirstGoto: true, elements: spaElements });
+    const ing = await ingestWeb({ source: "http://127.0.0.1:4123", routes: ["/"], cwd: tmpDir }, { playwright: ingestMock.pw });
+    assert.deepEqual(ingestMock.gotoHistory, [{ waitUntil: "networkidle" }, { waitUntil: "load" }]);
+    assert.equal(ingestMock.getLoadStateCalls(), 1);
+
+    const routeInv = ing.invariants.find((i) => i.id === "inv-web-route")!;
+    assert.deepEqual(routeInv.expected.interactiveLandmarks, [
+      { role: "button", tag: "button", name: "Create Task" },
+      { role: "link", tag: "a", name: "Settings" },
+      { role: "dialog", tag: "div", name: "Confirm Modal" }
+    ]);
+
+    // 1. Passing route with timeout recovery + interactiveLandmarks + candidateOutputHash
+    const passMock = createSpaMock({ timeoutFirstGoto: true, elements: spaElements, bodyText: "Dashboard Ready" });
+    const pass = await verifyWebInvariant(routeInv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: passMock.pw });
+    assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
+    assert.equal(passMock.gotoHistory.length, 2);
+    assert.equal(pass.metrics?.interactiveLandmarkCount, 3);
+    assert.equal(typeof pass.metrics?.candidateOutputHash, "string");
+    assert.equal(String(pass.metrics?.candidateOutputHash).length, 64);
+
+    // 2. Missing interactive landmark fails hard verification
+    const missingMock = createSpaMock({ elements: [spaElements[0]] });
+    const missOutcome = await verifyWebInvariant(routeInv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: missingMock.pw });
+    assert.equal(missOutcome.status, "fail");
+    assert.ok(missOutcome.failures?.some((f) => f.includes("missing interactive landmark")));
+
+    // 3. Uncaught pageerror fails web_route and web_flow by default, passes when noPageErrors === false
+    const errMock = createSpaMock({ elements: spaElements, pageErrors: ["ReferenceError: boom"] });
+    const errRouteFail = await verifyWebInvariant(routeInv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: errMock.pw });
+    assert.equal(errRouteFail.status, "fail");
+    assert.ok(errRouteFail.failures?.some((f) => f.includes("uncaught page error: ReferenceError: boom")));
+
+    const allowPageErrInv: Invariant = { ...routeInv, expected: { ...routeInv.expected, noPageErrors: false } };
+    const errRouteAllowed = await verifyWebInvariant(allowPageErrInv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: errMock.pw });
+    assert.equal(errRouteAllowed.status, "pass", JSON.stringify(errRouteAllowed.failures));
+
+    const flowInv: Invariant = {
+      id: "inv-spa-flow",
+      domain: "web",
+      type: "web_flow",
+      severity: "hard",
+      description: "SPA flow",
+      tags: ["web", "flow"],
+      input: { startPath: "/", steps: [] },
+      expected: {},
+      tolerance: {}
+    };
+    const errFlowFail = await verifyWebInvariant(flowInv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: errMock.pw });
+    assert.equal(errFlowFail.status, "fail");
+    assert.ok(errFlowFail.failures?.some((f) => f.includes("uncaught exception: ReferenceError: boom")));
+
+    // 4. HTTP >= 500 fails web_route and web_flow by default, passes when noServerErrors === false
+    const server500Mock = createSpaMock({
+      elements: spaElements,
+      responses: [{ url: "http://127.0.0.1:4123/api/boot", method: "GET", status: 503 }]
+    });
+    const server500RouteFail = await verifyWebInvariant(routeInv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: server500Mock.pw });
+    assert.equal(server500RouteFail.status, "fail");
+    assert.ok(server500RouteFail.failures?.some((f) => f.includes("server error response: GET /api/boot returned HTTP 503")));
+
+    const allow500Inv: Invariant = { ...routeInv, expected: { ...routeInv.expected, noServerErrors: false } };
+    const server500Allowed = await verifyWebInvariant(allow500Inv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: server500Mock.pw });
+    assert.equal(server500Allowed.status, "pass", JSON.stringify(server500Allowed.failures));
+
+    const server500FlowFail = await verifyWebInvariant(flowInv, { target: "http://127.0.0.1:4123", cwd: tmpDir }, { playwright: server500Mock.pw });
+    assert.equal(server500FlowFail.status, "fail");
+    assert.ok(server500FlowFail.failures?.some((f) => f.includes("server error response: GET /api/boot returned HTTP 503")));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

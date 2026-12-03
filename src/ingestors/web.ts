@@ -1,7 +1,8 @@
 import { VibecodeError, errorMessage } from "../core/errors.js";
-import { loadPlaywright } from "../core/adapters.js";
+import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { artifactPath, saveArtifact, ensureDir, resolveWorkspace } from "../core/store.js";
 import { decodeImage, extractPalette } from "../core/visual.js";
+import { filterRuntimeHeaders, redactHeaders } from "./trace.js";
 import type {
   ContractArtifacts,
   Diagnostic,
@@ -12,16 +13,22 @@ import type {
   Invariant,
   JsonSchema,
   PlaywrightBrowserLike,
+  PlaywrightContextLike,
+  PlaywrightContextOptions,
   PlaywrightLike,
+  PlaywrightPageLike,
   PlaywrightResponseLike,
   Viewport,
   WebBoundingBox,
+  WebInteractiveLandmark,
   WebLandmark,
   WebNetworkExpectation,
   WebRouteOption
 } from "../core/types.js";
 
 const LANDMARK_TAGS = ["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"];
+export const INTERACTIVE_LANDMARK_SELECTOR =
+  'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="navigation"], [role="main"], [role="dialog"], [role="tablist"]';
 const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
 const MAX_CRAWL_ROUTES = 12;
 const MAX_VISUAL_ROUTES = 3;
@@ -115,11 +122,21 @@ function buildUrl(base: string, routePath: string): string {
   return new URL(routePath, baseUrl).toString();
 }
 
-async function fetchRoute(url: string, _viewport?: Viewport, timeoutMs = 15000): Promise<FetchRouteObservation> {
+async function fetchRoute(
+  url: string,
+  _viewport?: Viewport,
+  timeoutMs = 15000,
+  headers?: Record<string, string>
+): Promise<FetchRouteObservation> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  const cleanHeaders = filterRuntimeHeaders(headers);
   try {
-    const res = await fetch(url, { signal: ctrl.signal, redirect: "follow" });
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      redirect: "follow",
+      ...(Object.keys(cleanHeaders).length > 0 ? { headers: cleanHeaders } : {})
+    });
     const html = await res.text();
     return {
       status: res.status,
@@ -193,11 +210,166 @@ function resolvePlaywright(candidate: unknown): PlaywrightLike | null {
   return null;
 }
 
-async function getPlaywright(deps: IngestDeps): Promise<PlaywrightLike | null> {
+async function getPlaywright(deps: IngestDeps, cwd?: string): Promise<PlaywrightLike | null> {
   const explicit = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
   if (explicit === null) return null;
-  const loaded = explicit !== undefined ? explicit : await loadPlaywright(deps);
+  const loaded = explicit !== undefined ? explicit : await loadPlaywright(cwd ? { ...deps, cwd } : deps);
   return resolvePlaywright(loaded);
+}
+
+export interface OpenBrowserPageOptions {
+  viewport?: Viewport;
+  headers?: Record<string, string>;
+  storageState?: string;
+}
+
+export interface OpenedBrowserPage {
+  page: PlaywrightPageLike;
+  close(): Promise<void>;
+}
+
+export async function openBrowserPage(
+  browser: PlaywrightBrowserLike,
+  options: OpenBrowserPageOptions = {}
+): Promise<OpenedBrowserPage> {
+  const cleanHeaders = filterRuntimeHeaders(options.headers);
+  const hasHeaders = Object.keys(cleanHeaders).length > 0;
+  const storageState =
+    typeof options.storageState === "string" && options.storageState.trim()
+      ? options.storageState.trim()
+      : undefined;
+
+  if (typeof browser.newContext === "function" && (hasHeaders || storageState)) {
+    const contextOpts: PlaywrightContextOptions = {
+      ...(options.viewport ? { viewport: options.viewport } : {}),
+      ...(hasHeaders ? { extraHTTPHeaders: cleanHeaders } : {}),
+      ...(storageState ? { storageState } : {})
+    };
+    const context: PlaywrightContextLike = await browser.newContext(contextOpts);
+    let page: PlaywrightPageLike;
+    try {
+      page = await context.newPage();
+    } catch (err: unknown) {
+      try { await context.close(); } catch { /* ignore */ }
+      throw err;
+    }
+    return {
+      page,
+      async close(): Promise<void> {
+        try { await page.close?.(); } catch { /* ignore */ }
+        try { await context.close(); } catch { /* ignore */ }
+      }
+    };
+  }
+
+  const page = await browser.newPage(options.viewport ? { viewport: options.viewport } : undefined);
+  if (hasHeaders && typeof page.setExtraHTTPHeaders === "function") {
+    try {
+      await page.setExtraHTTPHeaders(cleanHeaders);
+    } catch (err: unknown) {
+      try { await page.close?.(); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+  return {
+    page,
+    async close(): Promise<void> {
+      try { await page.close?.(); } catch { /* ignore */ }
+    }
+  };
+}
+
+export async function gotoWithSpaFallback(
+  page: PlaywrightPageLike,
+  url: string,
+  waitUntil: string,
+  timeoutMs: number
+): Promise<PlaywrightResponseLike | null> {
+  try {
+    return await page.goto(url, { waitUntil, timeout: timeoutMs });
+  } catch (err: unknown) {
+    if (waitUntil !== "load" && /\btimeout\b|timed out/i.test(errorMessage(err))) {
+      const fallback = await page.goto(url, { waitUntil: "load", timeout: timeoutMs });
+      if (typeof page.waitForLoadState === "function") {
+        await page.waitForLoadState("networkidle", { timeout: 2500 }).catch(() => {});
+      }
+      return fallback;
+    }
+    throw err;
+  }
+}
+
+export async function extractInteractiveLandmarks(page: PlaywrightPageLike): Promise<WebInteractiveLandmark[]> {
+  const raw = await page
+    .$$eval(INTERACTIVE_LANDMARK_SELECTOR, (nodes) => {
+      const interactiveTags = new Set(["button", "a", "input", "select", "textarea"]);
+      const allowedRoles = new Set(["button", "link", "navigation", "main", "dialog", "tablist"]);
+      const out: Array<{ role: string; tag: string; name?: string }> = [];
+      const seen = new Set<string>();
+
+      for (const el of nodes) {
+        if (!el || typeof el.getAttribute !== "function") continue;
+        const tag = String(el.tagName || "").toLowerCase();
+        const roleAttr = String(el.getAttribute("role") || "").trim().toLowerCase();
+        if (!interactiveTags.has(tag) && !allowedRoles.has(roleAttr)) continue;
+
+        if (tag === "input" && String(el.getAttribute("type") || "").trim().toLowerCase() === "hidden") continue;
+        if (String(el.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true") continue;
+        if (el.getAttribute("hidden") !== null) continue;
+
+        if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+          try {
+            const style = window.getComputedStyle(el);
+            if (style && (style.display === "none" || style.visibility === "hidden")) continue;
+          } catch {
+            // ignore style errors on partial DOM mocks
+          }
+        }
+        if (typeof el.getBoundingClientRect === "function") {
+          try {
+            const rect = el.getBoundingClientRect();
+            if (rect && rect.width <= 0 && rect.height <= 0) continue;
+          } catch {
+            // ignore bounding box errors on partial DOM mocks
+          }
+        }
+
+        let role = allowedRoles.has(roleAttr) ? roleAttr : "";
+        if (!role) {
+          if (tag === "button") role = "button";
+          else if (tag === "a") role = "link";
+          else if (tag === "select") role = "combobox";
+          else if (tag === "textarea") role = "textbox";
+          else if (tag === "input") {
+            const inputType = String(el.getAttribute("type") || "text").trim().toLowerCase();
+            if (inputType === "submit" || inputType === "button" || inputType === "reset") role = "button";
+            else if (inputType === "checkbox") role = "checkbox";
+            else if (inputType === "radio") role = "radio";
+            else role = "textbox";
+          } else {
+            role = tag;
+          }
+        }
+
+        const rawName =
+          el.getAttribute("aria-label") ||
+          el.textContent ||
+          el.getAttribute("placeholder") ||
+          el.getAttribute("name") ||
+          el.getAttribute("value") ||
+          el.getAttribute("title") ||
+          "";
+        const name = String(rawName).replace(/\s+/g, " ").trim().slice(0, 80);
+        const key = `${role}|${tag}|${name.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(name ? { role, tag, name } : { role, tag });
+        if (out.length >= 20) break;
+      }
+      return out;
+    })
+    .catch(() => [] as WebInteractiveLandmark[]);
+  return Array.isArray(raw) ? raw : [];
 }
 
 function isValidBBox(box: unknown): box is { x: number; y: number; w: number; h: number } {
@@ -277,7 +449,19 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
   const usedIds = new Set<string>();
   const usedRouteSlugs = new Set<string>();
 
-  const pw = await getPlaywright(deps);
+  const pw = await getPlaywright(deps, cwd);
+  const liveHeaders = filterRuntimeHeaders(options.headers);
+  const hasLiveHeaders = Object.keys(liveHeaders).length > 0;
+  const persistedHeaders = redactHeaders(liveHeaders, "strip");
+  const persistedStorageState =
+    typeof options.storageState === "string" && options.storageState.trim()
+      ? options.storageState.trim()
+      : undefined;
+  const persistedAuthInput = {
+    ...(Object.keys(persistedHeaders).length > 0 ? { headers: persistedHeaders } : {}),
+    ...(persistedStorageState ? { storageState: persistedStorageState } : {})
+  };
+
   let browser: PlaywrightBrowserLike | null = null;
   let playwrightActive = false;
   let launchFailureMessage: string | null = null;
@@ -287,7 +471,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
   try {
     if (pw) {
       try {
-        browser = await pw.chromium.launch({ headless: true });
+        browser = await launchBrowser(pw, { headless: true, featureName: "web ingestion" });
         playwrightActive = true;
       } catch (err: unknown) {
         browser = null;
@@ -303,7 +487,12 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
         const url = buildUrl(source, route.path);
         const viewport = route.viewport || { width: 1280, height: 720 };
         const timeoutMs = route.timeoutMs ?? defaultTimeoutMs;
-        const page = await browser.newPage({ viewport });
+        const pageHandle = await openBrowserPage(browser, {
+          viewport,
+          headers: liveHeaders,
+          storageState: persistedStorageState
+        });
+        const { page } = pageHandle;
         try {
           const network: Array<{ method: string; pathPattern: string; status: number; contentType?: string }> = [];
           const consoleErrors: string[] = [];
@@ -327,7 +516,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           }
           let response: PlaywrightResponseLike | null = null;
           try {
-            response = await page.goto(url, { waitUntil: route.waitUntil, timeout: timeoutMs });
+            response = await gotoWithSpaFallback(page, url, route.waitUntil, timeoutMs);
           } catch (err: unknown) {
             warnings.push({ code: "EXEC_ERROR", message: `Navigation failed for ${url}: ${errorMessage(err)}` });
             continue;
@@ -336,6 +525,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           const landmarks = await page.$$eval(LANDMARK_TAGS.map((t) => t).join(","), (nodes) =>
             nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
           ).catch(() => [] as Array<{ tag: string; text: string }>);
+          const interactiveLandmarks = await extractInteractiveLandmarks(page);
           const boundingBoxes: WebBoundingBox[] = [];
           const seenBoxTags = new Set<string>();
           for (const lm of landmarks) {
@@ -379,7 +569,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
             description: `Route ${route.path} returns expected status and landmarks`,
             tags: ["web", "route", "hard"],
             sourceId: "src-1",
-            input: { path: route.path, viewport, waitUntil: route.waitUntil },
+            input: { path: route.path, viewport, waitUntil: route.waitUntil, ...persistedAuthInput },
             expected: {
               status: response?.status() ?? 200,
               ...(titleVal ? { titleContains: titleVal } : {}),
@@ -387,7 +577,8 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
                 tag: lm.tag,
                 required: true,
                 ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
-              }))
+              })),
+              ...(interactiveLandmarks.length > 0 ? { interactiveLandmarks } : {})
             },
             tolerance: {}
           };
@@ -402,7 +593,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
               description: `Route ${route.path} preserves landmark layout`,
               tags: ["web", "layout", "soft"],
               sourceId: "src-1",
-              input: { path: route.path, viewport, waitUntil: route.waitUntil },
+              input: { path: route.path, viewport, waitUntil: route.waitUntil, ...persistedAuthInput },
               expected: { status: response?.status() ?? 200, boundingBoxes },
               tolerance: { minLayoutIoU: 0.75 }
             });
@@ -438,13 +629,13 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
               description: `Route ${route.path} issues expected network calls`,
               tags: ["web", "network", "hard"],
               sourceId: "src-1",
-              input: { triggerPath: route.path, viewport, waitUntil: route.waitUntil },
+              input: { triggerPath: route.path, viewport, waitUntil: route.waitUntil, ...persistedAuthInput },
               expected: { networkCalls: normalizedNet },
               tolerance: {}
             });
           }
         } finally {
-          try { await page.close?.(); } catch { /* ignore */ }
+          await pageHandle.close();
         }
       }
     } else {
@@ -462,7 +653,10 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
         const url = buildUrl(source, route.path);
         let obs: FetchRouteObservation;
         try {
-          obs = await (deps.fetchRoute || fetchRoute)(url, route.viewport, route.timeoutMs ?? defaultTimeoutMs);
+          const timeout = route.timeoutMs ?? defaultTimeoutMs;
+          obs = hasLiveHeaders
+            ? await (deps.fetchRoute || fetchRoute)(url, route.viewport, timeout, liveHeaders)
+            : await (deps.fetchRoute || fetchRoute)(url, route.viewport, timeout);
         } catch (err: unknown) {
           warnings.push({ code: "EXEC_ERROR", message: `Fetch failed for ${url}: ${errorMessage(err)}` });
           continue;
@@ -487,7 +681,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           description: `Route ${route.path} returns expected status and landmarks (fetch fallback)`,
           tags: ["web", "route", "hard", "fetch-fallback"],
           sourceId: "src-1",
-          input: { path: route.path, waitUntil: "networkidle" },
+          input: { path: route.path, waitUntil: "networkidle", ...persistedAuthInput },
           expected: {
             status: obs.status,
             ...(titleVal ? { titleContains: titleVal } : {}),
@@ -515,11 +709,16 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
 
       if (browser) {
         const viewport = { width: 1280, height: 720 };
-        const page = await browser.newPage({ viewport });
+        const pageHandle = await openBrowserPage(browser, {
+          viewport,
+          headers: liveHeaders,
+          storageState: persistedStorageState
+        });
+        const { page } = pageHandle;
         try {
           let response: PlaywrightResponseLike | null = null;
           try {
-            response = await page.goto(url, { waitUntil: "networkidle", timeout: defaultTimeoutMs });
+            response = await gotoWithSpaFallback(page, url, "networkidle", defaultTimeoutMs);
           } catch (err: unknown) {
             warnings.push({ code: "EXEC_ERROR", message: `Navigation failed for ${url}: ${errorMessage(err)}` });
             continue;
@@ -528,6 +727,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           const landmarks = await page.$$eval(LANDMARK_TAGS.join(","), (nodes) =>
             nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
           ).catch(() => [] as Array<{ tag: string; text: string }>);
+          const interactiveLandmarks = await extractInteractiveLandmarks(page);
 
           invariants.push({
             id: holdoutId,
@@ -539,7 +739,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
             description: `Holdout route ${routePath} returns expected status and landmarks`,
             tags: ["web", "route", "hard", "holdout"],
             sourceId: "src-1",
-            input: { path: routePath, viewport, waitUntil: "networkidle" },
+            input: { path: routePath, viewport, waitUntil: "networkidle", ...persistedAuthInput },
             expected: {
               status: response?.status() ?? 200,
               ...(title ? { titleContains: title } : {}),
@@ -547,17 +747,20 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
                 tag: lm.tag,
                 required: true,
                 ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
-              }))
+              })),
+              ...(interactiveLandmarks.length > 0 ? { interactiveLandmarks } : {})
             },
             tolerance: {}
           });
         } finally {
-          try { await page.close?.(); } catch { /* ignore */ }
+          await pageHandle.close();
         }
       } else {
         let obs: FetchRouteObservation;
         try {
-          obs = await (deps.fetchRoute || fetchRoute)(url, undefined, defaultTimeoutMs);
+          obs = hasLiveHeaders
+            ? await (deps.fetchRoute || fetchRoute)(url, undefined, defaultTimeoutMs, liveHeaders)
+            : await (deps.fetchRoute || fetchRoute)(url, undefined, defaultTimeoutMs);
         } catch (err: unknown) {
           warnings.push({ code: "EXEC_ERROR", message: `Fetch failed for ${url}: ${errorMessage(err)}` });
           continue;
@@ -572,7 +775,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           description: `Holdout route ${routePath} returns expected status and landmarks`,
           tags: ["web", "route", "hard", "holdout"],
           sourceId: "src-1",
-          input: { path: routePath, waitUntil: "networkidle" },
+          input: { path: routePath, waitUntil: "networkidle", ...persistedAuthInput },
           expected: {
             status: obs.status,
             ...(obs.title ? { titleContains: obs.title } : {}),
@@ -607,7 +810,8 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           input: {
             startPath: flow.startPath || "/",
             viewport: flow.viewport || { width: 1280, height: 720 },
-            steps: Array.isArray(flow.steps) ? flow.steps : []
+            steps: Array.isArray(flow.steps) ? flow.steps : [],
+            ...persistedAuthInput
           },
           expected: isObject(flow.expected) ? flow.expected : {},
           tolerance: {}
@@ -618,11 +822,10 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
     // Auto 404 holdout probe via HTTP fetch (never open a Playwright page for this probe)
     try {
       const probeUrl = buildUrl(source, NOT_FOUND_PROBE_PATH);
-      const probeObs = await (deps.fetchRoute || fetchRoute)(
-        probeUrl,
-        undefined,
-        Math.min(defaultTimeoutMs, 5000)
-      );
+      const probeTimeout = Math.min(defaultTimeoutMs, 5000);
+      const probeObs = hasLiveHeaders
+        ? await (deps.fetchRoute || fetchRoute)(probeUrl, undefined, probeTimeout, liveHeaders)
+        : await (deps.fetchRoute || fetchRoute)(probeUrl, undefined, probeTimeout);
       if (probeObs.status === 404) {
         invariants.push({
           id: dedupeId("inv-web-holdout-404", usedIds),
@@ -634,7 +837,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           description: "Unknown route returns HTTP 404",
           tags: ["web", "route", "hard", "holdout", "404"],
           sourceId: "src-1",
-          input: { path: NOT_FOUND_PROBE_PATH, waitUntil: "networkidle" },
+          input: { path: NOT_FOUND_PROBE_PATH, waitUntil: "networkidle", ...persistedAuthInput },
           expected: { status: 404 },
           tolerance: {}
         });

@@ -1,19 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import type { ContractV02, PlaywrightLike } from "../dist/core/types.js";
+import type { ContractV02, Invariant, PlaywrightLike } from "../dist/core/types.js";
+import { VibecodeError } from "../dist/core/errors.js";
 import { ingest as ingestWeb } from "../dist/ingestors/web.js";
 import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
 import { ingestApi, ingestRepo } from "../dist/ingestors/api-repo.js";
 import { verifyInvariant as verifyApiRepoInvariant } from "../dist/oracles/api-repo.js";
 import { importRea, importCliAnything } from "../dist/ingestors/bridges.js";
+import {
+  SENSITIVE_HEADER_NAMES,
+  applyHoldoutPartition,
+  ingestFromCommands,
+  ingestFromHar,
+  isSensitiveHeader,
+  redactHeaders
+} from "../dist/ingestors/trace.js";
 import { verifyContract } from "../dist/oracles/index.js";
-import { validateContract } from "../dist/core/schema.js";
+import { makeDefaultContract, validateContract } from "../dist/core/schema.js";
 
 type PageNetworkCall = { method: string; pathPattern: string; status: number; contentType?: string };
 type PageLandmark = { tag: string; text?: string };
@@ -408,5 +418,358 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
   } finally {
     await stopServer(refApp.server);
     await stopServer(badTitleAndH1.server);
+  }
+});
+
+test("WS-2C: API auth header forwarding, secret stripping, [REDACTED] skip, and candidateOutputHash", async () => {
+  const server = await startServer((req, res) => {
+    if (req.url === "/secure") {
+      if (req.headers.authorization !== "Bearer api-secret" || req.headers["x-api-key"] !== "key-123") {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, tenant: req.headers["x-tenant"] || null }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const ing = await ingestApi({
+      source: server.baseUrl,
+      headers: { Authorization: "Bearer api-secret", "X-Tenant": "acme" },
+      endpoints: [
+        {
+          method: "GET",
+          path: "/secure",
+          headers: { "X-Api-Key": "key-123", Cookie: "session=xyz", "X-Custom": "safe" }
+        }
+      ]
+    });
+
+    const serialized = JSON.stringify(ing);
+    assert.equal(serialized.includes("api-secret"), false);
+    assert.equal(serialized.includes("key-123"), false);
+    assert.equal(serialized.includes("session=xyz"), false);
+
+    const inv = ing.invariants[0];
+    assert.ok(inv);
+    assert.equal(inv.type, "http");
+    assert.equal(inv.expected.status, 200);
+    assert.equal((inv.expected.jsonSubset as { tenant: string }).tenant, "acme");
+    assert.deepEqual(inv.input.headers, { "X-Custom": "safe", "X-Tenant": "acme" });
+
+    // Missing live auth headers -> 401 fail
+    const failNoAuth = await verifyApiRepoInvariant(inv, { target: server.baseUrl, cwd: process.cwd() });
+    assert.equal(failNoAuth.status, "fail");
+    assert.ok(failNoAuth.failures?.some((f) => f.includes("401")));
+
+    // Placeholder [REDACTED] in input.headers must not override or leak, and ctx.headers provides live auth
+    const invWithRedacted: Invariant = {
+      ...inv,
+      input: {
+        ...inv.input,
+        headers: {
+          ...inv.input.headers,
+          Authorization: "[REDACTED]",
+          "X-Api-Key": "[REDACTED]"
+        }
+      }
+    };
+    const passAuth = await verifyApiRepoInvariant(invWithRedacted, {
+      target: server.baseUrl,
+      cwd: process.cwd(),
+      headers: { Authorization: "Bearer api-secret", "X-Api-Key": "key-123" }
+    });
+    assert.equal(passAuth.status, "pass", JSON.stringify(passAuth.failures));
+    const expectedBody = JSON.stringify({ ok: true, tenant: "acme" });
+    const expectedHash = crypto.createHash("sha256").update(expectedBody, "utf8").digest("hex");
+    assert.equal(passAuth.metrics?.candidateOutputHash, expectedHash);
+  } finally {
+    await stopServer(server.server);
+  }
+});
+
+test("WS-2C: trace helpers, ingestFromCommands, and ingestFromHar filter, partition holdouts, and redact secrets", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-trace-"));
+  try {
+    // 1. Header redaction helpers
+    for (const h of ["Authorization", "Cookie", "Set-Cookie", "X-Api-Key", "Proxy-Authorization", "X-Auth-Token"]) {
+      assert.equal(SENSITIVE_HEADER_NAMES.has(h.toLowerCase()), true);
+      assert.equal(isSensitiveHeader(` ${h} `), true);
+    }
+    assert.equal(isSensitiveHeader("X-Trace-Id"), false);
+
+    const sampleHeaders = {
+      Authorization: "Bearer tok",
+      Cookie: "c=1",
+      "X-Trace": "t1"
+    };
+    assert.deepEqual(redactHeaders(sampleHeaders, "strip"), { "X-Trace": "t1" });
+    assert.deepEqual(redactHeaders(sampleHeaders, "mask"), {
+      Authorization: "[REDACTED]",
+      Cookie: "[REDACTED]",
+      "X-Trace": "t1"
+    });
+
+    // 2. applyHoldoutPartition across sizes
+    const makeInv = (idx: number): Invariant => ({
+      id: `inv-p-${idx}`,
+      domain: "cli",
+      type: "command",
+      severity: "hard",
+      description: `Probe ${idx}`,
+      tags: ["cli"],
+      input: { args: [`--arg-${idx}`] },
+      expected: { exitCode: 0 },
+      tolerance: {}
+    });
+    assert.equal(applyHoldoutPartition([makeInv(1)], "Hint").some((i) => i.holdout), false);
+    const p2 = applyHoldoutPartition([makeInv(1), makeInv(2)], "Hint");
+    assert.equal(p2[0].holdout, undefined);
+    assert.equal(p2[1].holdout, true);
+    assert.equal(p2[1].holdoutHint, "Hint probe #1");
+
+    const p10 = applyHoldoutPartition(Array.from({ length: 10 }, (_, i) => makeInv(i)), "Holdout CLI trace");
+    assert.equal(p10.filter((i) => i.holdout === true).length, 2);
+    assert.equal(p10[0].holdout, undefined);
+
+    // 3. ingestFromCommands validation errors + end-to-end execution
+    await assert.rejects(
+      () => ingestFromCommands({ fromCommands: "missing.txt", cwd: tmpDir }),
+      (err: unknown) => err instanceof VibecodeError && err.code === "TARGET_MISSING"
+    );
+
+    const emptyCmdFile = path.join(tmpDir, "empty-cmds.txt");
+    fs.writeFileSync(emptyCmdFile, "# comment only\n\n   # another comment\n", "utf8");
+    await assert.rejects(
+      () => ingestFromCommands({ fromCommands: emptyCmdFile, cwd: tmpDir }),
+      (err: unknown) => err instanceof VibecodeError && err.code === "CONTRACT_INVALID"
+    );
+
+    const cliScript = path.join(tmpDir, "trace-cli.mjs");
+    fs.writeFileSync(
+      cliScript,
+      [
+        'const args = process.argv.slice(2);',
+        'if (args[0] === "--help" || args[0] === "-h") { console.log("Usage: trace-cli <cmd>"); process.exit(0); }',
+        'if (args[0] === "--version") { console.log("1.0.0"); process.exit(0); }',
+        'if (args[0] === "echo") { console.log(JSON.stringify({ mode: args[1] || "none", env: process.env.TRACE_ENV || "" })); process.exit(0); }',
+        'if (args[0] === "sum") { console.log(String(Number(args[1] || 0) + Number(args[2] || 0))); process.exit(0); }',
+        'console.error("unknown command"); process.exit(2);'
+      ].join("\n"),
+      "utf8"
+    );
+
+    const cmdTraceFile = path.join(tmpDir, "commands.txt");
+    const relScript = "./trace-cli.mjs";
+    fs.writeFileSync(
+      cmdTraceFile,
+      [
+        "# recorded CLI trace",
+        "",
+        `"${process.execPath}" ${relScript} echo alpha`,
+        `"${process.execPath}" ${relScript} echo beta`,
+        `"${process.execPath}" ${relScript} sum 2 3`,
+        `"${process.execPath}" ${relScript} sum 10 20`,
+        `"${process.execPath}" ${relScript} echo gamma`
+      ].join("\n"),
+      "utf8"
+    );
+
+    const cmdIng = await ingestFromCommands({
+      fromCommands: "commands.txt",
+      cwd: tmpDir,
+      env: { TRACE_ENV: "ok" }
+    });
+    assert.equal(cmdIng.domain, "cli");
+    assert.equal(cmdIng.sources[0]?.meta?.traceCommandCount, 5);
+    assert.ok(cmdIng.invariants.some((i) => i.holdout === true));
+    assert.ok(cmdIng.invariants.filter((i) => i.holdout === true).length >= Math.floor(cmdIng.invariants.length * 0.2));
+    assert.equal(cmdIng.invariants[0]?.holdout, undefined);
+
+    const cmdContract = makeDefaultContract({
+      name: "trace-cli-test",
+      domain: "cli",
+      source: String(cmdIng.sources[0]?.ref || "")
+    });
+    cmdContract.target.sources = cmdIng.sources;
+    cmdContract.invariants = cmdIng.invariants;
+    assert.equal(validateContract(cmdContract).ok, true);
+
+    const cmdReport = await verifyContract(cmdContract, {
+      target: String(cmdIng.sources[0]?.ref || ""),
+      cwd: tmpDir,
+      strict: true
+    });
+    assert.equal(cmdReport.gate.status, "pass", JSON.stringify(cmdReport.results));
+
+    // Also verify explicit options.source stripping
+    const explicitCmdFile = path.join(tmpDir, "explicit-cmds.txt");
+    fs.writeFileSync(explicitCmdFile, "echo alpha\nsum 4 5\n", "utf8");
+    const explicitIng = await ingestFromCommands({
+      source: `"${process.execPath}" ${relScript}`,
+      fromCommands: "explicit-cmds.txt",
+      cwd: tmpDir
+    });
+    assert.ok(explicitIng.invariants.some((i) => JSON.stringify(i.input.args) === JSON.stringify(["echo", "alpha"])));
+
+    // 4. ingestFromHar validation, filtering, deduplication, schema extraction, holdout partition, and secret stripping
+    await assert.rejects(
+      () => ingestFromHar({ fromHar: "missing.har", cwd: tmpDir }),
+      (err: unknown) => err instanceof VibecodeError && err.code === "TARGET_MISSING"
+    );
+
+    const badHarFile = path.join(tmpDir, "bad.har");
+    fs.writeFileSync(badHarFile, JSON.stringify({ log: {} }), "utf8");
+    await assert.rejects(
+      () => ingestFromHar({ fromHar: "bad.har", cwd: tmpDir }),
+      (err: unknown) => err instanceof VibecodeError && err.code === "CONTRACT_INVALID"
+    );
+
+    const harSecretValues = [
+      "Bearer har-jwt-secret",
+      "session=har-cookie-secret",
+      "set=har-set-cookie",
+      "har-api-key-secret",
+      "Basic proxy-secret",
+      "har-x-auth-token-secret"
+    ];
+
+    const harDoc = {
+      log: {
+        version: "1.2",
+        entries: [
+          // Filtered out: non-HTTP & static assets
+          { request: { method: "GET", url: "data:text/plain,hello" }, response: { status: 200, content: { mimeType: "text/plain", text: "hello" } } },
+          { request: { method: "GET", url: "https://app.example.com/app.css" }, response: { status: 200, content: { mimeType: "text/css", text: "body{}" } } },
+          { request: { method: "GET", url: "https://app.example.com/bundle.js" }, response: { status: 200, content: { mimeType: "application/javascript", text: "" } } },
+          { request: { method: "GET", url: "https://app.example.com/logo.png" }, response: { status: 200, content: { mimeType: "image/png", text: "" } } },
+          { request: { method: "GET", url: "https://app.example.com/font.woff2" }, response: { status: 200, content: { mimeType: "font/woff2", text: "" } } },
+          { request: { method: "GET", url: "https://app.example.com/favicon.ico" }, response: { status: 404, content: { mimeType: "image/x-icon", text: "" } } },
+          // Entry 1: HTML web_route
+          {
+            request: {
+              method: "GET",
+              url: "https://app.example.com/dashboard?tab=overview",
+              headers: [
+                { name: "Authorization", value: harSecretValues[0] },
+                { name: "Cookie", value: harSecretValues[1] },
+                { name: "X-Trace-Id", value: "trace-html" }
+              ]
+            },
+            response: {
+              status: 200,
+              headers: [{ name: "Set-Cookie", value: harSecretValues[2] }],
+              content: {
+                mimeType: "text/html; charset=utf-8",
+                text: "<html><head><title>App Dashboard</title></head><body><nav>Nav</nav><main><h1>Overview</h1></main></body></html>"
+              }
+            }
+          },
+          // Entry 2: GET JSON API + duplicate of same request (must be deduped)
+          {
+            request: {
+              method: "GET",
+              url: "https://app.example.com/api/items?limit=10",
+              headers: [
+                { name: "X-Api-Key", value: harSecretValues[3] },
+                { name: "Proxy-Authorization", value: harSecretValues[4] },
+                { name: "X-Auth-Token", value: harSecretValues[5] },
+                { name: "X-Client", value: "web" }
+              ]
+            },
+            response: {
+              status: 200,
+              content: {
+                mimeType: "application/json",
+                text: JSON.stringify({ ok: true, items: [{ id: 1, name: "Item 1" }] })
+              }
+            }
+          },
+          {
+            request: { method: "GET", url: "https://app.example.com/api/items?limit=10", headers: [] },
+            response: { status: 200, content: { mimeType: "application/json", text: JSON.stringify({ ok: true }) } }
+          },
+          // Entry 3: POST JSON API
+          {
+            request: {
+              method: "POST",
+              url: "https://app.example.com/api/items",
+              headers: [{ name: "Content-Type", value: "application/json" }],
+              postData: { text: JSON.stringify({ title: "New Item" }) }
+            },
+            response: {
+              status: 201,
+              content: {
+                mimeType: "application/json",
+                text: JSON.stringify({ id: 2, title: "New Item" })
+              }
+            }
+          },
+          // Entry 4: GET health
+          {
+            request: { method: "GET", url: "https://app.example.com/api/health", headers: [] },
+            response: { status: 200, content: { mimeType: "application/json", text: JSON.stringify({ status: "healthy" }) } }
+          },
+          // Entry 5: GET user
+          {
+            request: { method: "GET", url: "https://app.example.com/api/me", headers: [] },
+            response: { status: 200, content: { mimeType: "application/json", text: JSON.stringify({ id: 99, role: "member" }) } }
+          }
+        ]
+      }
+    };
+
+    const harFile = path.join(tmpDir, "session.har");
+    fs.writeFileSync(harFile, JSON.stringify(harDoc), "utf8");
+
+    const harIng = await ingestFromHar({ fromHar: "session.har", cwd: tmpDir });
+    assert.equal(harIng.invariants.length, 5);
+    assert.equal(harIng.invariants.some((i) => (i.type as string) === "api_endpoint"), false);
+
+    const webInv = harIng.invariants.find((i) => i.type === "web_route");
+    assert.ok(webInv);
+    assert.equal(webInv.domain, "web");
+    assert.equal(webInv.input.path, "/dashboard?tab=overview");
+    assert.deepEqual(webInv.input.headers, { "X-Trace-Id": "trace-html" });
+    assert.equal(webInv.expected.titleContains, "App Dashboard");
+    assert.equal(webInv.expected.noPageErrors, true);
+    assert.equal(webInv.expected.noServerErrors, true);
+
+    const apiInvs = harIng.invariants.filter((i) => i.type === "http");
+    assert.equal(apiInvs.length, 4);
+    assert.ok(apiInvs.every((i) => i.domain === "api"));
+    assert.deepEqual(apiInvs[0].input.query, { limit: "10" });
+    assert.deepEqual(apiInvs[0].input.headers, { "X-Client": "web" });
+    assert.deepEqual(apiInvs[1].input.body, { title: "New Item" });
+    assert.equal(apiInvs[1].expected.status, 201);
+
+    // Holdout partition (~20% of 5 = 1 holdout) with non-leaking hint
+    const harHoldouts = harIng.invariants.filter((i) => i.holdout === true);
+    assert.equal(harHoldouts.length, 1);
+    assert.match(harHoldouts[0].holdoutHint || "", /^Holdout trace request probe #\d+$/);
+
+    // Zero raw secrets anywhere in emitted HAR result
+    const harJson = JSON.stringify(harIng);
+    for (const secret of harSecretValues) {
+      assert.equal(harJson.includes(secret), false, `Secret leaked in HAR output: ${secret}`);
+    }
+
+    const harContract = makeDefaultContract({
+      name: "har-trace",
+      domain: harIng.domain,
+      source: String(harIng.sources[0]?.ref || "")
+    });
+    harContract.target.domains = [...new Set(harIng.invariants.map((i) => i.domain))];
+    harContract.target.sources = harIng.sources;
+    harContract.invariants = harIng.invariants;
+    const harVal = validateContract(harContract);
+    assert.equal(harVal.ok, true, JSON.stringify(harVal.errors));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

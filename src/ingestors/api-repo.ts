@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { mergeHeaders, redactHeaders } from "./trace.js";
 import type {
   ApiEndpointOption,
   Diagnostic,
@@ -611,10 +612,12 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
     ];
   }
 
+  const globalHeaders = isObject(options.headers) ? options.headers : undefined;
   const usedIds = new Set<string>();
   const invariants: Invariant[] = [];
   for (const ep of endpoints.slice(0, 25)) {
     const method = String(ep.method || "GET").toUpperCase();
+    const probeHeaders = mergeHeaders(ep.headers, globalHeaders);
     const url = buildApiUrl(baseUrl, ep.path, ep.query);
     let observed: HttpResponseObservation | null = null;
     let probeFailed: unknown = null;
@@ -623,7 +626,7 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
       try {
         observed = await (deps.fetchJson || fetchJson)(url, {
           method,
-          headers: ep.headers || {},
+          headers: probeHeaders,
           body: ep.body ?? null,
           timeoutMs: ep.timeoutMs || 10000
         });
@@ -653,13 +656,16 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
       if (ep.jsonPaths) expected.jsonPaths = ep.jsonPaths;
       if (specMode && ep.fromSpec && ep.jsonSchema) expected.jsonSchema = ep.jsonSchema;
       if (specMode && ep.fromSpec && ep.expectedContentType) {
-        expected.headers = { ...(isObject(expected.headers) ? expected.headers : {}), "content-type": ep.expectedContentType };
+        expected.headers = redactHeaders(
+          { ...(isObject(expected.headers) ? expected.headers : {}), "content-type": ep.expectedContentType },
+          "strip"
+        );
       }
     } else {
       expected.status = ep.expectedStatus ?? 200;
       if (ep.jsonSchema) expected.jsonSchema = ep.jsonSchema;
       if (ep.jsonPaths) expected.jsonPaths = ep.jsonPaths;
-      if (ep.expectedContentType) expected.headers = { "content-type": ep.expectedContentType };
+      if (ep.expectedContentType) expected.headers = redactHeaders({ "content-type": ep.expectedContentType }, "strip");
     }
 
     const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugify(ep.path)}`;
@@ -676,7 +682,7 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
       input: {
         method,
         path: ep.path,
-        headers: isObject(ep.headers) ? ep.headers : {},
+        headers: redactHeaders(probeHeaders, "strip"),
         ...(ep.query ? { query: ep.query } : {}),
         body: ep.body ?? null,
         timeoutMs: ep.timeoutMs || 10000
