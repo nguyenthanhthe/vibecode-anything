@@ -283,3 +283,56 @@ test("M2 regression: extractLayoutRegions segments 3-tier pricing card and heade
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("image URL capture uses launchBrowser (passes executablePath via VIBECODE_CHROME_PATH for playwright-core)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-img-url-"));
+  const origChrome = process.env.VIBECODE_CHROME_PATH;
+  try {
+    const fakeChrome = path.join(tmpDir, "chrome-stub.exe");
+    fs.writeFileSync(fakeChrome, "stub", "utf8");
+    process.env.VIBECODE_CHROME_PATH = fakeChrome;
+
+    const ref = path.join(tmpDir, "ref.png");
+    writePng(ref, solid(64, 64, [240, 240, 240, 255]));
+    const ingestRes = runCli(["ingest", "--domain", "image", "--source", ref, "--force"], tmpDir);
+    assert.equal(ingestRes.status, 0, ingestRes.stderr + ingestRes.stdout);
+
+    const { verifyInvariant } = await import("../dist/oracles/image.js");
+    const contract = JSON.parse(fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8")) as { invariants: Invariant[] };
+    const perceptualInv = contract.invariants.find((i) => i.id === "inv-img-perceptual")!;
+
+    let seenExecutablePath: string | undefined;
+    const mockPw = {
+      chromium: {
+        async launch(opts?: { executablePath?: string }) {
+          seenExecutablePath = opts?.executablePath;
+          return {
+            async newPage() {
+              return {
+                async goto() { return null; },
+                async screenshot(shotOpts?: { path?: string }) {
+                  if (shotOpts?.path) writePng(shotOpts.path, solid(64, 64, [240, 240, 240, 255]));
+                  return Buffer.alloc(0);
+                },
+                async close() {}
+              };
+            },
+            async close() {}
+          };
+        }
+      }
+    };
+
+    const outcome = await verifyInvariant(
+      perceptualInv,
+      { target: "http://127.0.0.1:4321", cwd: tmpDir, contract: contract as never },
+      { playwright: mockPw as never }
+    );
+    assert.equal(outcome.status, "pass", JSON.stringify(outcome.failures));
+    assert.equal(seenExecutablePath, fakeChrome);
+  } finally {
+    if (origChrome === undefined) delete process.env.VIBECODE_CHROME_PATH;
+    else process.env.VIBECODE_CHROME_PATH = origChrome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

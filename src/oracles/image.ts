@@ -15,7 +15,7 @@ import {
   compareRegionsIoU,
   writeDiffPng
 } from "../core/visual.js";
-import { loadPlaywright } from "../core/adapters.js";
+import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import type {
   DecodedImage,
   ImageDimensionsExpected,
@@ -49,7 +49,7 @@ function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: s
 
 async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: VerifyDeps): Promise<string> {
   const explicitPw = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
-  const pw = explicitPw === null ? null : (explicitPw || (await loadPlaywright(deps)));
+  const pw = explicitPw === null ? null : (explicitPw || (await loadPlaywright({ ...deps, cwd: ctx.cwd })));
   if (!pw) {
     throw new VibecodeError(
       "ADAPTER_MISSING",
@@ -61,7 +61,7 @@ async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: Verif
       }
     );
   }
-  const browser = await pw.chromium.launch({ headless: true });
+  const browser = await launchBrowser(pw, { featureName: "Image URL capture" });
   try {
     const viewport = ctx.viewport || { width: 1280, height: 720 };
     const page = await browser.newPage({ viewport });
