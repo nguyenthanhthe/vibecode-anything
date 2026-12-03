@@ -184,7 +184,11 @@ async function verifyRouteWithPlaywright(
       if (expected.titleContains && !String(title).includes(expected.titleContains)) {
         failures.push(`title missing ${JSON.stringify(expected.titleContains)} (got ${JSON.stringify(title)})`);
       }
-      const found = await page.$$eval("header,nav,main,footer,h1,h2,form,table,ul", (nodes) =>
+      const wantsParagraph = (expected.landmarks || []).some((l) => String(l.tag).toLowerCase() === "p");
+      const selector = wantsParagraph
+        ? "header,nav,main,footer,h1,h2,form,table,ul,p"
+        : "header,nav,main,footer,h1,h2,form,table,ul";
+      const found = await page.$$eval(selector, (nodes) =>
         nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 120) }))
       ).catch(() => [] as Array<{ tag: string; text: string }>);
       failures.push(...checkLandmarks(expected.landmarks, found));

@@ -410,3 +410,32 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
     await stopServer(badTitleAndH1.server);
   }
 });
+
+test("Minimal paragraph-only pages (like example.com) extract <p> landmark fallback and catch fake body text", async () => {
+  const refMinimal = await startServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<!doctype html><html><head><title>Example Domain</title></head><body><p>This domain is for use in documentation examples.</p></body></html>");
+  });
+  const fakeBody = await startServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<!doctype html><html><head><title>Example Domain</title></head><body><p>Hello</p></body></html>");
+  });
+
+  try {
+    const ing = await ingestWeb({ source: refMinimal.baseUrl, routes: ["/"], cwd: process.cwd() }, { playwright: null });
+    const inv = ing.invariants[0];
+    assert.equal(inv.expected.landmarks?.length, 1);
+    assert.equal(inv.expected.landmarks?.[0].tag, "p");
+    assert.ok(inv.expected.landmarks?.[0].textContains?.includes("This domain is for use in documentation"));
+
+    const pass = await verifyWebInvariant(inv, { target: refMinimal.baseUrl, cwd: process.cwd() }, { playwright: null });
+    assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
+
+    const fail = await verifyWebInvariant(inv, { target: fakeBody.baseUrl, cwd: process.cwd() }, { playwright: null });
+    assert.equal(fail.status, "fail");
+    assert.ok(fail.failures?.some((f) => f.includes("landmark <p> missing text")));
+  } finally {
+    await stopServer(refMinimal.server);
+    await stopServer(fakeBody.server);
+  }
+});

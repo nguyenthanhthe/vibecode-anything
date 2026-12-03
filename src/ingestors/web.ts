@@ -74,6 +74,14 @@ function extractAllLandmarks(html: string): Array<{ tag: string; text: string }>
       landmarks.push({ tag, text: stripTags(m[1]).slice(0, 120) });
     }
   }
+  if (landmarks.length === 0) {
+    const pRe = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = pRe.exec(html)) !== null) {
+      const text = stripTags(m[1]).slice(0, 120);
+      if (text) landmarks.push({ tag: "p", text });
+    }
+  }
   return landmarks;
 }
 
@@ -87,6 +95,13 @@ function extractLandmarks(html: string): WebLandmark[] {
     const text = stripTags(m[1]).slice(0, 80);
     if (text && (tag === "h1" || tag === "h2" || tag === "main")) entry.textContains = text;
     landmarks.push(entry);
+  }
+  if (landmarks.length === 0) {
+    const pMatch = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(html);
+    if (pMatch) {
+      const text = stripTags(pMatch[1]).slice(0, 80);
+      if (text) landmarks.push({ tag: "p", required: true, textContains: text });
+    }
   }
   return landmarks;
 }
