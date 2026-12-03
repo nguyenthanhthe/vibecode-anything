@@ -141,6 +141,8 @@ function normalizeV01(raw: Record<string, unknown>): ContractV02 {
       description: typeof inv.description === "string" ? inv.description : "",
       tags: Array.isArray(inv.tags) ? inv.tags.map(String) : [],
       sourceId: typeof inv.sourceId === "string" && inv.sourceId ? inv.sourceId : "src-1",
+      ...(inv.holdout !== undefined ? { holdout: inv.holdout as boolean } : {}),
+      ...(inv.holdoutHint !== undefined ? { holdoutHint: inv.holdoutHint as string } : {}),
       input: isObject(inv.input) ? clone(inv.input as InvariantInput) : {},
       expected: isObject(inv.expected) ? clone(inv.expected as InvariantExpected) : {},
       tolerance: isObject(inv.tolerance) ? clone(inv.tolerance as InvariantTolerance) : {}
@@ -249,6 +251,8 @@ export function normalizeContract(raw: unknown): ContractV02 {
       description: typeof n.description === "string" ? n.description : "",
       tags: Array.isArray(n.tags) ? n.tags.map(String) : [],
       ...(typeof n.sourceId === "string" && n.sourceId ? { sourceId: n.sourceId } : {}),
+      ...(n.holdout !== undefined ? { holdout: n.holdout as boolean } : {}),
+      ...(n.holdoutHint !== undefined ? { holdoutHint: n.holdoutHint as string } : {}),
       input,
       expected: isObject(n.expected) ? (n.expected as InvariantExpected) : {},
       tolerance: isObject(n.tolerance) ? (n.tolerance as InvariantTolerance) : {}
@@ -336,6 +340,12 @@ export function validateContract(contract: unknown): ValidationResult {
       }
       if (!isObject(inv.input)) errors.push({ path: `${p}.input`, message: "input must be an object" });
       if (!isObject(inv.expected)) errors.push({ path: `${p}.expected`, message: "expected must be an object" });
+      if (inv.holdout !== undefined && typeof inv.holdout !== "boolean") {
+        errors.push({ path: `${p}.holdout`, message: "holdout must be a boolean" });
+      }
+      if (inv.holdoutHint !== undefined && typeof inv.holdoutHint !== "string") {
+        errors.push({ path: `${p}.holdoutHint`, message: "holdoutHint must be a string" });
+      }
     });
   }
 

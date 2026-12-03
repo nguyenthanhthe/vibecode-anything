@@ -1,5 +1,31 @@
 import { SCHEMA_VERSION } from "./schema.js";
-import type { ContractV02, GateStatus, InvariantResult, NextAction, ParityReport } from "./types.js";
+import type { ContractV02, GateStatus, Invariant, InvariantResult, NextAction, ParityReport } from "./types.js";
+
+/**
+ * Redact failing/errored holdout invariant details unless revealHoldouts is enabled.
+ */
+export function redactHoldoutResult(
+  invariant: Invariant,
+  outcome: InvariantResult,
+  revealHoldouts = false
+): InvariantResult {
+  if (invariant.holdout === true && (outcome.status === "fail" || outcome.status === "error") && !revealHoldouts) {
+    return {
+      id: outcome.id,
+      type: outcome.type,
+      severity: outcome.severity,
+      status: outcome.status,
+      score: 0,
+      failures: [invariant.holdoutHint || "Holdout invariant failed (expected details redacted)"],
+      metrics: {
+        ...(outcome.metrics?.exitCode !== undefined ? { exitCode: outcome.metrics.exitCode } : {}),
+        redacted: true
+      },
+      ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {})
+    };
+  }
+  return outcome;
+}
 
 /**
  * Score report from oracle results.
