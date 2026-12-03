@@ -4,8 +4,8 @@
 > - Pick **only the top 1–2** unchecked `- [ ]` items per cycle.
 > - Execute inside isolated `opencode` child worktrees (`--worktree new-child --base-branch master`, falling back to `antigravity` via `worker-stop` if `QuotaExceeded` occurs) with strictly non-overlapping file ownership.
 > - Enforce strict erasable TypeScript (`npm run typecheck && npm run build && npm test`), audit every diff, and merge passing branches into `master` with full gate verification after every merge.
-> - Mark completed items `- [x]` below, append a concise cycle entry to [`docs/evolution-log.md`](evolution-log.md), and commit cleanly on local `master`.
-> - **NEVER** run `git push` or create git tags without explicit user approval.
+> - Mark completed items `- [x]` below, append a concise cycle entry to [`docs/evolution-log.md`](evolution-log.md), commit cleanly on `master`, and run `git push origin master` ONLY after `npm run typecheck && npm run build && npm test` pass 100%.
+> - **NEVER** create git tags or GitHub releases without explicit user approval.
 
 ---
 
