@@ -144,6 +144,7 @@ export interface BBox {
 export interface LayoutRegion {
   id: string;
   bbox: BBox;
+  kind?: "text_band" | "media_block" | "ui_chrome";
 }
 
 export interface MatchedRegion {
@@ -215,6 +216,10 @@ export interface AdapterProbeEntry {
   installHint: string;
   version?: string;
   path?: string;
+  source?: "playwright" | "playwright-core";
+  packagePath?: string;
+  browserPath?: string;
+  browserName?: string;
 }
 
 export interface AdapterProbeResults {
@@ -239,8 +244,8 @@ export interface FfmpegAdapter {
   ffmpeg?: string;
   ffprobe?: string;
   probeDuration(src: string): number | null;
-  probeScenes(src: string, sceneThreshold: number, maxFrames: number): number[] | null;
-  extractFrames(src: string, timestampsMs: number[], outDir: string): FfmpegFrame[];
+  probeScenes(src: string, sceneThreshold: number, maxFrames: number, options?: { crop?: string }): number[] | null;
+  extractFrames(src: string, timestampsMs: number[], outDir: string, options?: { crop?: string }): FfmpegFrame[];
 }
 
 export interface ExtractedVideoState {
@@ -641,6 +646,7 @@ export interface IngestOptions {
   noSpec?: boolean;
   crawlDepth?: number;
   holdoutRoutes?: string[];
+  crop?: string;
 }
 
 export interface IngestResult {
@@ -697,6 +703,9 @@ export interface PlaywrightPageLike {
   ): Promise<unknown>;
   waitForTimeout?(timeout: number): Promise<void>;
   waitForSelector(selector: string, options?: { timeout?: number }): Promise<unknown>;
+  waitForLoadState?(state?: "load" | "domcontentloaded" | "networkidle", options?: { timeout?: number }): Promise<void>;
+  setExtraHTTPHeaders?(headers: Record<string, string>): Promise<void>;
+  setViewportSize?(viewport: Viewport): Promise<void>;
   url?(): string;
   evaluate<R>(pageFunction: () => R): Promise<R>;
   on?(event: "response", listener: (res: PlaywrightResponseLike) => void): void;
@@ -707,15 +716,33 @@ export interface PlaywrightPageLike {
   __pageErrors?: string[];
 }
 
+export interface PlaywrightLaunchOptions {
+  headless?: boolean;
+  executablePath?: string;
+  args?: string[];
+}
+
+export interface PlaywrightContextOptions {
+  viewport?: Viewport;
+  extraHTTPHeaders?: Record<string, string>;
+  storageState?: string;
+}
+
+export interface PlaywrightContextLike {
+  newPage(): Promise<PlaywrightPageLike>;
+  close(): Promise<void>;
+}
+
 export interface PlaywrightBrowserLike {
-  newPage(options?: { viewport?: Viewport }): Promise<PlaywrightPageLike>;
+  newPage(options?: PlaywrightContextOptions): Promise<PlaywrightPageLike>;
+  newContext?(options?: PlaywrightContextOptions): Promise<PlaywrightContextLike>;
   close(): Promise<void>;
 }
 
 export interface PlaywrightLike {
   version?: string;
   chromium: {
-    launch(options?: { headless?: boolean }): Promise<PlaywrightBrowserLike>;
+    launch(options?: PlaywrightLaunchOptions): Promise<PlaywrightBrowserLike>;
   };
 }
 
