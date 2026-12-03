@@ -4,6 +4,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import {
+  DETERMINISTIC_CLI_ENV,
+  MAX_SNAPSHOT_FILE_BYTES,
+  MAX_SNAPSHOT_PREVIEW_CHARS,
+  diffFsSnapshots,
+  runSandboxedCommand,
+  sha256Text,
+  takeFsSnapshot,
+  verifyFsEffects
+} from "../dist/core/fs-snapshot.js";
+import { ingest as ingestCli } from "../dist/ingestors/cli.js";
 import { verifyInvariant } from "../dist/oracles/cli.js";
 import type { ContractV02, Invariant } from "../dist/core/types.js";
 
@@ -250,6 +261,360 @@ process.exit(0);`,
     assert.equal(failRes.status, "fail");
     assert.ok(failRes.diff?.goldenStdout);
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("WS-2B: deterministic env (TZ=UTC, LC_ALL=C), options.env propagation, and candidateOutputHash", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-ws2b-env-"));
+  try {
+    const cliScript = path.join(tmpDir, "env-cli.mjs");
+    fs.writeFileSync(
+      cliScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("Usage: env-cli [options]\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) {
+  console.log("env-cli 1.0.0");
+  process.exit(0);
+}
+if (args[0] === "env") {
+  console.log(JSON.stringify({
+    tz: process.env.TZ ?? null,
+    lcAll: process.env.LC_ALL ?? null,
+    custom: process.env.MY_CUSTOM_ENV ?? null,
+    override: process.env.MY_OVERRIDE ?? null,
+    noColor: process.env.NO_COLOR ?? null
+  }));
+  process.exit(0);
+}
+process.exit(2);
+`,
+      "utf8"
+    );
+
+    const ing = await ingestCli({
+      domain: "cli",
+      source: "node ./env-cli.mjs",
+      cwd: tmpDir,
+      env: { MY_CUSTOM_ENV: "alpha", MY_OVERRIDE: "from-options" },
+      probes: [
+        { name: "env-default", args: ["env"] },
+        { name: "env-override", args: ["env"], env: { MY_OVERRIDE: "from-probe" } }
+      ]
+    });
+
+    const envDefaultInv = ing.invariants.find((i) => i.id === "inv-cli-env");
+    const envOverrideInv = ing.invariants.find((i) => i.id === "inv-cli-env-env-override");
+    assert.ok(envDefaultInv);
+    assert.ok(envOverrideInv);
+
+    assert.equal(envDefaultInv.input.env?.NO_COLOR, "1");
+    assert.equal(envDefaultInv.input.env?.MY_CUSTOM_ENV, "alpha");
+    assert.equal(envDefaultInv.input.env?.MY_OVERRIDE, "from-options");
+    assert.equal(envOverrideInv.input.env?.MY_OVERRIDE, "from-probe");
+
+    const parsedDefault = JSON.parse(envDefaultInv.expected.goldenStdout ?? "") as Record<string, string | null>;
+    assert.equal(parsedDefault.tz, DETERMINISTIC_CLI_ENV.TZ);
+    assert.equal(parsedDefault.lcAll, DETERMINISTIC_CLI_ENV.LC_ALL);
+    assert.equal(parsedDefault.custom, "alpha");
+    assert.equal(parsedDefault.override, "from-options");
+    assert.equal(parsedDefault.noColor, "1");
+
+    const parsedOverride = JSON.parse(envOverrideInv.expected.goldenStdout ?? "") as Record<string, string | null>;
+    assert.equal(parsedOverride.override, "from-probe");
+
+    // Verify still pins TZ=UTC and LC_ALL=C even if input.env does not explicitly contain them.
+    const verifyRes = await verifyInvariant(envDefaultInv, {
+      target: "node ./env-cli.mjs",
+      cwd: tmpDir
+    });
+    assert.equal(verifyRes.status, "pass", JSON.stringify(verifyRes.failures));
+    assert.equal(verifyRes.metrics?.candidateOutputHash, sha256Text(envDefaultInv.expected.goldenStdout ?? ""));
+
+    // Explicit input.env override for a custom var propagates during verification.
+    const verifyOverrideRes = await verifyInvariant(envOverrideInv, {
+      target: "node ./env-cli.mjs",
+      cwd: tmpDir
+    });
+    assert.equal(verifyOverrideRes.status, "pass", JSON.stringify(verifyOverrideRes.failures));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("WS-2B: takeFsSnapshot ignores .git/node_modules, enforces 256KB/4096 caps, and diffFsSnapshots/verifyFsEffects detect diffs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-ws2b-snap-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".git", "objects"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+    fs.mkdirSync(path.join(tmpDir, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "node_modules", "pkg", "index.js"), "module.exports = 1;\n", "utf8");
+
+    fs.writeFileSync(path.join(tmpDir, "a.txt"), "hello\n", "utf8");
+    fs.mkdirSync(path.join(tmpDir, "sub"), { recursive: true });
+    const longText = "x".repeat(MAX_SNAPSHOT_PREVIEW_CHARS + 904);
+    fs.writeFileSync(path.join(tmpDir, "sub", "b.txt"), longText, "utf8");
+    fs.mkdirSync(path.join(tmpDir, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "bin", "data.bin"), Buffer.from([1, 2, 0, 3, 4]));
+    fs.mkdirSync(path.join(tmpDir, "big"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "big", "huge.bin"), Buffer.alloc(MAX_SNAPSHOT_FILE_BYTES + 1, 0x41));
+
+    const before = takeFsSnapshot(tmpDir);
+    assert.deepEqual([...before.keys()], ["a.txt", "big/huge.bin", "bin/data.bin", "sub/b.txt"]);
+
+    const smallFile = before.get("a.txt")!;
+    assert.equal(smallFile.size, 6);
+    assert.equal(smallFile.sha256, sha256Text("hello\n"));
+    assert.equal(smallFile.preview, "hello\n");
+
+    const cappedPreviewFile = before.get("sub/b.txt")!;
+    assert.equal(cappedPreviewFile.size, longText.length);
+    assert.equal(cappedPreviewFile.sha256, sha256Text(longText));
+    assert.equal(cappedPreviewFile.preview?.length, MAX_SNAPSHOT_PREVIEW_CHARS);
+
+    const binaryFile = before.get("bin/data.bin")!;
+    assert.equal(binaryFile.size, 5);
+    assert.ok(binaryFile.sha256);
+    assert.equal(binaryFile.preview, undefined);
+
+    const oversizedFile = before.get("big/huge.bin")!;
+    assert.equal(oversizedFile.size, MAX_SNAPSHOT_FILE_BYTES + 1);
+    assert.equal(oversizedFile.sha256, undefined);
+    assert.equal(oversizedFile.preview, undefined);
+
+    // Mutate workspace: modify a.txt, delete sub/b.txt, create new/c.txt
+    fs.writeFileSync(path.join(tmpDir, "a.txt"), "world\n", "utf8");
+    fs.rmSync(path.join(tmpDir, "sub", "b.txt"));
+    fs.mkdirSync(path.join(tmpDir, "new"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "new", "c.txt"), "created\n", "utf8");
+
+    const after = takeFsSnapshot(tmpDir);
+    const effects = diffFsSnapshots(before, after);
+    assert.deepEqual(
+      effects.map((e) => ({ path: e.path, status: e.status })),
+      [
+        { path: "a.txt", status: "modified" },
+        { path: "new/c.txt", status: "created" },
+        { path: "sub/b.txt", status: "deleted" }
+      ]
+    );
+
+    const okCheck = verifyFsEffects(effects, effects);
+    assert.deepEqual(okCheck, { failures: [], diffs: [] });
+
+    const mismatchCheck = verifyFsEffects(
+      effects,
+      [
+        {
+          path: "a.txt",
+          status: "modified",
+          sha256: sha256Text("different\n"),
+          size: 10,
+          preview: "different\n"
+        },
+        {
+          path: "new/c.txt",
+          status: "deleted"
+        },
+        {
+          path: "extra.txt",
+          status: "created",
+          sha256: sha256Text("extra"),
+          size: 5,
+          preview: "extra"
+        }
+      ]
+    );
+    assert.ok(mismatchCheck.failures.some((f) => f.includes("a.txt: sha256 mismatch")));
+    assert.ok(mismatchCheck.failures.some((f) => f.includes("a.txt: size mismatch")));
+    assert.ok(mismatchCheck.failures.some((f) => f.includes("new/c.txt: expected status created, got deleted")));
+    assert.ok(mismatchCheck.failures.some((f) => f.includes("sub/b.txt: expected deleted, got none")));
+    assert.ok(mismatchCheck.failures.some((f) => f.includes("extra.txt: unexpected created")));
+
+    const aDiff = mismatchCheck.diffs.find((d) => d.path === "a.txt") as Record<string, unknown> | undefined;
+    assert.ok(aDiff);
+    assert.match(String(aDiff.unified), /-world/);
+    assert.match(String(aDiff.unified), /\+different/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("WS-2B: fsDiff ingest + verify catches content/missing/extra file mutations and leaves zero temp dirs", async () => {
+  const listFsTempDirs = (): string[] =>
+    fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("vibecode-cli-fs-") || d.startsWith("vibecode-verify-fs-"));
+
+  const baselineTempDirs = new Set(listFsTempDirs());
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-ws2b-fsdiff-"));
+  try {
+    const writeGenCli = (
+      filePath: string,
+      mode: "match" | "mutate" | "missing" | "extra"
+    ): void => {
+      const writeReport =
+        mode === "missing"
+          ? ""
+          : mode === "mutate"
+            ? `fs.mkdirSync("out", { recursive: true });
+fs.writeFileSync("out/report.txt", "alpha\\nBETA_CHANGED\\ngamma\\n", "utf8");`
+            : `fs.mkdirSync("out", { recursive: true });
+fs.writeFileSync("out/report.txt", "alpha\\nbeta\\ngamma\\n", "utf8");`;
+      const writeExtra =
+        mode === "extra"
+          ? `fs.writeFileSync("extra.tmp", "surprise", "utf8");`
+          : "";
+      fs.writeFileSync(
+        filePath,
+        `import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("Usage: gen <command>\\n\\nCommands:\\n  build  Build outputs\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) {
+  console.log("gen 1.0.0");
+  process.exit(0);
+}
+if (args[0] === "build") {
+  ${writeReport}
+  fs.writeFileSync("summary.json", JSON.stringify({ status: "ok", count: 3 }), "utf8");
+  ${writeExtra}
+  console.log(JSON.stringify({ ok: true }));
+  process.exit(0);
+}
+console.error("unknown command");
+process.exit(2);
+`,
+        "utf8"
+      );
+    };
+
+    const refPath = path.join(tmpDir, "gen-ref.mjs");
+    const matchPath = path.join(tmpDir, "gen-match.mjs");
+    const mutatePath = path.join(tmpDir, "gen-mutate.mjs");
+    const missingPath = path.join(tmpDir, "gen-missing.mjs");
+    const extraPath = path.join(tmpDir, "gen-extra.mjs");
+
+    writeGenCli(refPath, "match");
+    writeGenCli(matchPath, "match");
+    writeGenCli(mutatePath, "mutate");
+    writeGenCli(missingPath, "missing");
+    writeGenCli(extraPath, "extra");
+
+    const ing = await ingestCli({
+      domain: "cli",
+      source: "node ./gen-ref.mjs",
+      cwd: tmpDir,
+      fsDiff: true,
+      probes: [{ name: "build", args: ["build"] }]
+    });
+
+    // Reference probe must not pollute tmpDir or leak vibecode-cli-fs-* dirs.
+    assert.equal(fs.existsSync(path.join(tmpDir, "out")), false);
+    assert.equal(fs.existsSync(path.join(tmpDir, "summary.json")), false);
+    assert.deepEqual(
+      listFsTempDirs().filter((d) => !baselineTempDirs.has(d)),
+      []
+    );
+
+    const buildInv = ing.invariants.find((i) => i.id === "inv-cli-build");
+    assert.ok(buildInv);
+    assert.equal(buildInv.input.fsDiff, true);
+    assert.deepEqual(
+      buildInv.expected.fsEffects?.map((e) => ({ path: e.path, status: e.status })),
+      [
+        { path: "out/report.txt", status: "created" },
+        { path: "summary.json", status: "created" }
+      ]
+    );
+
+    const passRes = await verifyInvariant(buildInv, { target: "node ./gen-match.mjs", cwd: tmpDir });
+    assert.equal(passRes.status, "pass", JSON.stringify(passRes.failures));
+    assert.equal(passRes.score, 1);
+
+    const mutateRes = await verifyInvariant(buildInv, { target: "node ./gen-mutate.mjs", cwd: tmpDir });
+    assert.equal(mutateRes.status, "fail");
+    assert.ok(mutateRes.failures?.some((f) => f.includes("out/report.txt") && f.includes("sha256 mismatch")));
+    const fsDiffs = mutateRes.diff?.fsEffects as Array<Record<string, unknown>> | undefined;
+    assert.ok(Array.isArray(fsDiffs) && fsDiffs.length > 0);
+    const reportDiff = fsDiffs.find((d) => d.path === "out/report.txt");
+    assert.ok(reportDiff);
+    assert.match(String(reportDiff.unified), /-beta/);
+    assert.match(String(reportDiff.unified), /\+BETA_CHANGED/);
+
+    const missingRes = await verifyInvariant(buildInv, { target: "node ./gen-missing.mjs", cwd: tmpDir });
+    assert.equal(missingRes.status, "fail");
+    assert.ok(missingRes.failures?.some((f) => f.includes("out/report.txt: expected created, got none")));
+
+    const extraRes = await verifyInvariant(buildInv, { target: "node ./gen-extra.mjs", cwd: tmpDir });
+    assert.equal(extraRes.status, "fail");
+    assert.ok(extraRes.failures?.some((f) => f.includes("extra.tmp: unexpected created")));
+
+    assert.deepEqual(
+      listFsTempDirs().filter((d) => !baselineTempDirs.has(d)),
+      []
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("WS-2B: runSandboxedCommand terminates entire child process tree cleanly on timeout", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-ws2b-tree-"));
+  let grandchildPid: number | null = null;
+  try {
+    const spawnerPath = path.join(tmpDir, "spawner.mjs");
+    const pidFile = path.join(tmpDir, "grandchild.pid");
+    fs.writeFileSync(
+      spawnerPath,
+      `import fs from "node:fs";
+import { spawn } from "node:child_process";
+const pidFile = process.argv[2];
+const grand = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit" });
+fs.writeFileSync(pidFile, String(grand.pid), "utf8");
+setTimeout(() => {}, 30000);
+`,
+      "utf8"
+    );
+
+    const wallStart = Date.now();
+    const res = await runSandboxedCommand(process.execPath, [spawnerPath, pidFile], {
+      cwd: tmpDir,
+      timeoutMs: 1500
+    });
+    const elapsed = Date.now() - wallStart;
+
+    assert.equal(res.timedOut, true);
+    assert.equal(res.exitCode, null);
+    assert.ok(elapsed < 8000, `expected prompt tree kill on timeout, took ${elapsed}ms`);
+
+    assert.equal(fs.existsSync(pidFile), true, "spawner should have recorded grandchild PID before timeout");
+    grandchildPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+
+    let alive = true;
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    assert.equal(alive, false, `grandchild process ${grandchildPid} remained alive after timeout`);
+  } finally {
+    if (grandchildPid !== null) {
+      try {
+        process.kill(grandchildPid, "SIGKILL");
+      } catch {
+        // Already exited.
+      }
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

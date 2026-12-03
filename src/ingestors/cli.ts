@@ -1,11 +1,19 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { splitCommand, runCommand } from "../core/exec.js";
+import { splitCommand } from "../core/exec.js";
+import {
+  DETERMINISTIC_CLI_ENV,
+  diffFsSnapshots,
+  resolveCommandForSandbox,
+  runSandboxedCommand,
+  takeFsSnapshot
+} from "../core/fs-snapshot.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import type {
   CommandExecResult,
   Diagnostic,
+  FsEffectEntry,
   IngestDeps,
   IngestOptions,
   IngestResult,
@@ -107,23 +115,6 @@ function allocateId(baseId: string, usedIds: Set<string>): string {
   return id;
 }
 
-function resolveCommandTokens(tokens: readonly string[], workspaceCwd?: string): string[] {
-  const baseCwd = workspaceCwd || process.cwd();
-  return tokens.map((tok, idx) => {
-    if (!tok) return tok;
-    if (idx === 0) {
-      if ((tok.startsWith(".") || tok.includes("/") || tok.includes("\\")) && fs.existsSync(path.resolve(baseCwd, tok))) {
-        return path.resolve(baseCwd, tok);
-      }
-      return tok;
-    }
-    if (!tok.startsWith("-") && fs.existsSync(path.resolve(baseCwd, tok))) {
-      return path.resolve(baseCwd, tok);
-    }
-    return tok;
-  });
-}
-
 /** Build expected assertions from observed probe output. */
 function buildExpected({
   args,
@@ -194,8 +185,22 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
 
   const tokens = splitCommand(source);
   if (tokens.length === 0) throw new VibecodeError("TARGET_MISSING", "CLI source command is empty");
-  const resolvedTokens = resolveCommandTokens(tokens, options.cwd);
+  const resolvedTokens = resolveCommandForSandbox(tokens, options.cwd);
   const [target, ...baseArgs] = resolvedTokens;
+
+  const fsDiffEnabled = options.fsDiff === true;
+  const timeoutMs = deps.timeoutMs || DEFAULT_TIMEOUT;
+  const buildPersistedEnv = (probeEnv?: Record<string, string | undefined>): Record<string, string | undefined> => ({
+    NO_COLOR: "1",
+    ...(options.env || {}),
+    ...(probeEnv || {})
+  });
+  const buildExecEnv = (probeEnv?: Record<string, string | undefined>): Record<string, string | undefined> => ({
+    ...DETERMINISTIC_CLI_ENV,
+    NO_COLOR: "1",
+    ...(options.env || {}),
+    ...(probeEnv || {})
+  });
 
   const sandbox = deps.tmpDir || fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-probe-"));
   const ownsSandbox = !deps.tmpDir;
@@ -226,34 +231,45 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     }
   }
 
-  let subcommands: string[] = [];
-  let helpStderr = "";
-  let rootHelpText = "";
-  try {
-    const helpRun = runCommand(target, [...baseArgs, "--help"], {
-      stdin: "",
-      cwd: sandbox,
-      timeoutMs: deps.timeoutMs || DEFAULT_TIMEOUT,
-      env: { NO_COLOR: "1" }
-    });
-    helpStderr = helpRun.stderr || "";
-    if (!helpRun.timedOut && !(helpRun.error && helpRun.exitCode === null)) {
-      rootHelpText = `${helpRun.stdout || ""}\n${helpRun.stderr || ""}`;
+  const runProbe = async (
+    probeArgs: string[],
+    stdin: string,
+    probeEnv?: Record<string, string | undefined>
+  ): Promise<{ run: CommandExecResult; fsEffects?: FsEffectEntry[] }> => {
+    if (!fsDiffEnabled) {
+      const run = await runSandboxedCommand(target, [...baseArgs, ...probeArgs], {
+        stdin,
+        cwd: sandbox,
+        timeoutMs,
+        env: buildExecEnv(probeEnv)
+      });
+      return { run };
     }
-    subcommands = parseHelpSubcommands(helpRun.stdout);
-    if (subcommands.length === 0) subcommands = parseHelpSubcommands(helpRun.stderr);
-    for (const cmd of subcommands) addProbe([cmd, "--help"], { name: `cmd-${cmd}`, subcommand: true });
-  } catch (err: unknown) {
-    warnings.push({ code: "EXEC_ERROR", message: `Help probe failed: ${errorMessage(err)}` });
-  }
+    const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-fs-"));
+    try {
+      const before = takeFsSnapshot(probeDir);
+      const run = await runSandboxedCommand(target, [...baseArgs, ...probeArgs], {
+        stdin,
+        cwd: probeDir,
+        timeoutMs,
+        env: buildExecEnv(probeEnv)
+      });
+      const after = takeFsSnapshot(probeDir);
+      return { run, fsEffects: diffFsSnapshots(before, after) };
+    } finally {
+      fs.rmSync(probeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
+  };
 
   const invariants: Invariant[] = [];
   const usedIds = new Set<string>();
   const subcommandHelp = new Map<string, string>();
-  const timeoutMs = deps.timeoutMs || DEFAULT_TIMEOUT;
+  let helpStderr = "";
+  let rootHelpText = "";
+  let subcommands: string[] = [];
   let holdoutCount = 0;
 
-  const emitHoldoutProbe = ({
+  const emitHoldoutProbe = async ({
     args,
     stdin,
     baseId,
@@ -267,21 +283,17 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     description: string;
     holdoutHint: string;
     tags: string[];
-  }): void => {
+  }): Promise<void> => {
     if (holdoutCount >= MAX_HOLDOUT_PROBES) return;
-    const run = runCommand(target, [...baseArgs, ...args], {
-      stdin,
-      cwd: sandbox,
-      timeoutMs,
-      env: { NO_COLOR: "1" }
-    });
+    const { run, fsEffects } = await runProbe(args, stdin);
     if (run.timedOut || (run.error && run.exitCode === null) || run.exitCode === null || run.exitCode === 0) {
       return;
     }
     const firstErrLine = firstNonEmptyLine(run.stderr, 64);
     const expected: InvariantExpected = {
       exitCode: run.exitCode,
-      ...(firstErrLine ? { stderrContains: [firstErrLine] } : {})
+      ...(firstErrLine ? { stderrContains: [firstErrLine] } : {}),
+      ...(fsDiffEnabled && fsEffects !== undefined ? { fsEffects } : {})
     };
     const id = allocateId(baseId, usedIds);
     invariants.push({
@@ -297,9 +309,10 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       input: {
         args,
         stdin,
-        env: { NO_COLOR: "1" },
+        env: buildPersistedEnv(),
         cwd: ".",
-        timeoutMs
+        timeoutMs,
+        ...(fsDiffEnabled ? { fsDiff: true } : {})
       },
       expected,
       tolerance: {}
@@ -308,13 +321,30 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   };
 
   try {
-    for (const probe of probes) {
-      const run = runCommand(target, [...baseArgs, ...probe.args], {
-        stdin: probe.stdin !== undefined ? probe.stdin : "",
+    try {
+      const helpRun = await runSandboxedCommand(target, [...baseArgs, "--help"], {
+        stdin: "",
         cwd: sandbox,
-        timeoutMs: deps.timeoutMs || DEFAULT_TIMEOUT,
-        env: { NO_COLOR: "1", ...(probe.env || {}) }
+        timeoutMs,
+        env: buildExecEnv()
       });
+      helpStderr = helpRun.stderr || "";
+      if (!helpRun.timedOut && !(helpRun.error && helpRun.exitCode === null)) {
+        rootHelpText = `${helpRun.stdout || ""}\n${helpRun.stderr || ""}`;
+      }
+      subcommands = parseHelpSubcommands(helpRun.stdout);
+      if (subcommands.length === 0) subcommands = parseHelpSubcommands(helpRun.stderr);
+      for (const cmd of subcommands) addProbe([cmd, "--help"], { name: `cmd-${cmd}`, subcommand: true });
+    } catch (err: unknown) {
+      warnings.push({ code: "EXEC_ERROR", message: `Help probe failed: ${errorMessage(err)}` });
+    }
+
+    for (const probe of probes) {
+      const { run, fsEffects } = await runProbe(
+        probe.args,
+        probe.stdin !== undefined ? probe.stdin : "",
+        probe.env
+      );
       if (run.timedOut) {
         warnings.push({ code: "EXEC_TIMEOUT", message: `Probe ${probe.args.join(" ")} timed out; skipped` });
         continue;
@@ -334,6 +364,9 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       const expected: InvariantExpected = probe.expected
         ? { ...probe.expected }
         : buildExpected({ args: probe.args, run, subcommands, explicit: Boolean(probe.explicit) });
+      if (fsDiffEnabled && fsEffects !== undefined && expected.fsEffects === undefined) {
+        expected.fsEffects = fsEffects;
+      }
       let id = `inv-cli-${slug(probe.args)}`;
       if (usedIds.has(id)) {
         const named = probe.name ? `inv-cli-${slug([slug(probe.args), probe.name])}` : "";
@@ -356,9 +389,10 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         input: {
           args: probe.args,
           stdin: probe.stdin !== undefined ? probe.stdin : null,
-          env: { NO_COLOR: "1", ...(probe.env || {}) },
+          env: buildPersistedEnv(probe.env),
           cwd: ".",
-          timeoutMs: deps.timeoutMs || DEFAULT_TIMEOUT
+          timeoutMs,
+          ...(fsDiffEnabled ? { fsDiff: true } : {})
         },
         expected,
         tolerance: {}
@@ -386,7 +420,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     }
     for (const candidate of flagCandidates) {
       if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
-      emitHoldoutProbe({
+      await emitHoldoutProbe({
         args: candidate.args,
         stdin: "",
         baseId: `inv-cli-holdout-missing-${slug(candidate.args)}`,
@@ -414,7 +448,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         seen.has(probeKey(targetCmd.args, "", undefined)) ||
         seen.has(probeKey(targetCmd.args, undefined, undefined));
       if (!emptyAlreadyProbed) {
-        emitHoldoutProbe({
+        await emitHoldoutProbe({
           args: targetCmd.args,
           stdin: "",
           baseId: `inv-cli-holdout-stdin-${slug([...targetCmd.args, "empty"])}`,
@@ -425,7 +459,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       }
       if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
       if (!seen.has(probeKey(targetCmd.args, "{bad-json", undefined))) {
-        emitHoldoutProbe({
+        await emitHoldoutProbe({
           args: targetCmd.args,
           stdin: "{bad-json",
           baseId: `inv-cli-holdout-stdin-${slug([...targetCmd.args, "bad-json"])}`,
@@ -438,7 +472,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
 
     // 3. Unknown subcommand holdout probe
     if (holdoutCount < MAX_HOLDOUT_PROBES) {
-      emitHoldoutProbe({
+      await emitHoldoutProbe({
         args: ["__vibecode_unknown_cmd__"],
         stdin: "",
         baseId: "inv-cli-holdout-unknown-cmd",
@@ -448,7 +482,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       });
     }
   } finally {
-    if (ownsSandbox) fs.rmSync(sandbox, { recursive: true, force: true });
+    if (ownsSandbox) fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 
   if (invariants.length > 0 && invariants.every((i) => i.expected.exitCode !== 0) && /Cannot find module|MODULE_NOT_FOUND|No such file/i.test(helpStderr)) {
