@@ -11,10 +11,10 @@
 
 ## Active Backlog (Prioritized)
 
-- [ ] **Real-world Playwright live E2E adapter & sample test (auto-skipped cleanly if browser unavailable)**
+- [x] **Real-world Playwright live E2E adapter & sample test (auto-skipped cleanly if browser unavailable)**
   - **Scope:** Add a real Playwright E2E integration test (e.g. `test/playwright-e2e.test.ts`) exercising `ingest` (`web_route`, `web_flow`, `web_network`, bounding boxes) and `verify` against a local HTTP server using real Chromium when `playwright` / `playwright-core` + a browser binary can launch, and skipping cleanly via `{ skip: ... }` with zero uncaught errors or lingering processes when unavailable. Harden any real-Playwright selector, timeout, or cleanup edge cases discovered in `src/ingestors/web.ts` or `src/oracles/web.ts`.
 
-- [ ] **Real `ffmpeg`/`ffprobe` video scene-diff E2E hardening & fixture tests**
+- [x] **Real `ffmpeg`/`ffprobe` video scene-diff E2E hardening & fixture tests**
   - **Scope:** Harden real `ffmpeg`/`ffprobe` CLI invocation, Windows/POSIX path handling, scene-filter stderr/timestamp parsing, and error diagnostics in `src/ingestors/video.ts` and `src/oracles/video.ts`. Add E2E fixture tests (synthesizing a tiny multi-scene test video via `ffmpeg -f lavfi` when `ffmpeg` + `ffprobe` are available, auto-skipping cleanly if absent, plus deterministic unit tests for real `ffmpeg`/`ffprobe` output parsing edge cases).
 
 - [ ] **`vibecode-anything replay` / trace-caching for 3x faster re-verification during agent loops**
