@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { readContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
+import { readContract, readHoldouts, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
 import { verifyContract } from "./oracles/index.js";
 import { probeAdapters } from "./core/adapters.js";
@@ -211,7 +211,7 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   contract.artifacts = result.artifacts;
   contract.invariants = result.invariants;
 
-  const contractPath = writeContract(contract, process.cwd(), { force: Boolean(flags.force) });
+  const contractPath = writeContract(contract, process.cwd(), { force: Boolean(flags.force), replaceHoldouts: true });
   emit({
     ok: true,
     command: "ingest",
@@ -355,8 +355,10 @@ async function cmdStatus(): Promise<void> {
   const adapters = await probeAdapters();
   const last = readLastReport(process.cwd());
 
-  const hard = contract ? contract.invariants.filter((i) => i.severity === "hard").length : 0;
-  const soft = contract ? contract.invariants.filter((i) => i.severity === "soft").length : 0;
+  const holdouts = contract ? readHoldouts(process.cwd()) : [];
+  const allInvs = contract ? [...contract.invariants, ...holdouts] : [];
+  const hard = allInvs.filter((i) => i.severity === "hard").length;
+  const soft = allInvs.filter((i) => i.severity === "soft").length;
 
   emit({
     ok: true,
@@ -368,7 +370,8 @@ async function cmdStatus(): Promise<void> {
           name: contract.target.name,
           domains: contract.target.domains,
           sources: contract.target.sources,
-          invariants: contract.invariants.length,
+          invariants: allInvs.length,
+          holdouts: holdouts.length,
           hard,
           soft,
           thresholds: contract.thresholds,

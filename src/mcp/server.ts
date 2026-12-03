@@ -1,5 +1,5 @@
 import path from "node:path";
-import { readContract, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
+import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
 import { verifyContract } from "../oracles/index.js";
 import { probeAdapters } from "../core/adapters.js";
@@ -212,8 +212,10 @@ export function createMcpServer({
     }
     const adapters = await (deps.probeAdapters || probeAdapters)();
     const last = readLastReport(rootDir);
-    const hard = contract ? contract.invariants.filter((i) => i.severity === "hard").length : 0;
-    const soft = contract ? contract.invariants.filter((i) => i.severity === "soft").length : 0;
+    const holdouts = contract ? readHoldouts(rootDir) : [];
+    const allInvs = contract ? [...contract.invariants, ...holdouts] : [];
+    const hard = allInvs.filter((i) => i.severity === "hard").length;
+    const soft = allInvs.filter((i) => i.severity === "soft").length;
     return {
       ok: true,
       command: "status",
@@ -224,7 +226,8 @@ export function createMcpServer({
             name: contract.target.name,
             domains: contract.target.domains,
             sources: contract.target.sources,
-            invariants: contract.invariants.length,
+            invariants: allInvs.length,
+            holdouts: holdouts.length,
             hard,
             soft,
             thresholds: contract.thresholds,
@@ -276,7 +279,7 @@ export function createMcpServer({
     contract.target.sources = result.sources;
     contract.artifacts = result.artifacts;
     contract.invariants = result.invariants;
-    const contractPath = writeContract(contract, rootDir, { force: Boolean(args.force) });
+    const contractPath = writeContract(contract, rootDir, { force: Boolean(args.force), replaceHoldouts: true });
 
     return {
       ok: true,
@@ -387,7 +390,16 @@ export function createMcpServer({
   function readResource(uri: string) {
     if (uri === "vibecode://contract") {
       const raw = readRawContract(rootDir);
-      return { uri, mimeType: "application/json", text: JSON.stringify(raw, null, 2) };
+      const safe =
+        raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray((raw as Record<string, unknown>).invariants)
+          ? {
+              ...(raw as Record<string, unknown>),
+              invariants: ((raw as Record<string, unknown>).invariants as unknown[]).filter(
+                (inv) => !(inv && typeof inv === "object" && !Array.isArray(inv) && (inv as Record<string, unknown>).holdout === true)
+              )
+            }
+          : raw;
+      return { uri, mimeType: "application/json", text: JSON.stringify(safe, null, 2) };
     }
     if (uri === "vibecode://last-report") {
       const report = readLastReport(rootDir);
