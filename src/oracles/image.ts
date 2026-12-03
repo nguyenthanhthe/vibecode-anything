@@ -65,12 +65,16 @@ async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: Verif
   try {
     const viewport = ctx.viewport || { width: 1280, height: 720 };
     const page = await browser.newPage({ viewport });
-    await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
-    const outDir = path.join(ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache"), "captures");
-    ensureDir(outDir);
-    const outPath = path.join(outDir, `${invariantSafeName(ctx.currentInvariantId || "capture")}.png`);
-    await page.screenshot({ path: outPath, fullPage: false });
-    return outPath;
+    try {
+      await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
+      const outDir = path.join(ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache"), "captures");
+      ensureDir(outDir);
+      const outPath = path.join(outDir, `${invariantSafeName(ctx.currentInvariantId || "capture")}.png`);
+      await page.screenshot({ path: outPath, fullPage: false });
+      return outPath;
+    } finally {
+      try { await page.close?.(); } catch { /* ignore */ }
+    }
   } finally {
     try { await browser.close(); } catch { /* ignore */ }
   }
@@ -84,7 +88,11 @@ async function resolveCandidatePath(invariant: Invariant, ctx: OracleContext, de
   const target = ctx.target;
   if (!target) throw new VibecodeError("TARGET_MISSING", "Missing --target <image-path-or-url> for image verification.");
   if (/^https?:\/\//i.test(target)) {
-    return captureUrlScreenshot(target, { ...ctx, currentInvariantId: invariant.id }, deps);
+    const targetUrl =
+      typeof invariant.input?.urlPath === "string" && invariant.input.urlPath
+        ? new URL(invariant.input.urlPath, target).toString()
+        : target;
+    return captureUrlScreenshot(targetUrl, { ...ctx, currentInvariantId: invariant.id }, deps);
   }
   const abs = path.resolve(ctx.cwd || process.cwd(), target);
   if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target image not found: ${target}`);
