@@ -336,18 +336,64 @@ function splitByGaps(profile: Float64Array, minSegFrac = 0.06): Array<[number, n
   return segs.length > 1 ? segs : [[0, n]];
 }
 
+function classifyLayoutRegion(
+  gray: Uint8Array,
+  W: number,
+  H: number,
+  x0: number,
+  y0: number,
+  rw: number,
+  rh: number,
+  bbox: BBox
+): NonNullable<LayoutRegion["kind"]> {
+  const rx0 = Math.max(0, Math.min(W, Math.floor(x0)));
+  const ry0 = Math.max(0, Math.min(H, Math.floor(y0)));
+  const rx1 = Math.max(rx0, Math.min(W, Math.round(x0 + rw)));
+  const ry1 = Math.max(ry0, Math.min(H, Math.round(y0 + rh)));
+
+  let edgeH = 0;
+  let edgeV = 0;
+  let sum = 0;
+  let sumSq = 0;
+  let count = 0;
+  for (let y = ry0; y < ry1; y++) {
+    for (let x = rx0; x < rx1; x++) {
+      const val = gray[y * W + x];
+      sum += val;
+      sumSq += val * val;
+      count++;
+      if (y + 1 < ry1) edgeH += Math.abs(val - gray[(y + 1) * W + x]);
+      if (x + 1 < rx1) edgeV += Math.abs(val - gray[y * W + x + 1]);
+    }
+  }
+  const mean = count > 0 ? sum / count : 0;
+  const variance = count > 0 ? Math.max(0, sumSq / count - mean * mean) : 0;
+
+  const { y, w, h } = bbox;
+  const aspect = w / Math.max(h, 1e-4);
+
+  if (((y <= 0.14 || y + h >= 0.86) && h <= 0.18 && w >= 0.4) || (w <= 0.2 && h >= 0.5)) {
+    return "ui_chrome";
+  }
+  if ((aspect >= 2.2 && h <= 0.35) || (variance > 0 && edgeV > 0 && edgeH / edgeV >= 1.25 && h <= 0.4 && w >= 0.25)) {
+    return "text_band";
+  }
+  return "media_block";
+}
+
 export function extractLayoutRegions(img: RgbaImage, { maxDepth = 3 }: { maxDepth?: number } = {}): LayoutRegion[] {
   const maxEdge = 96;
   const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
   const small = scale < 1 ? resizeRgba(img, Math.round(img.width * scale), Math.round(img.height * scale)) : img;
   const gray = toGray(small);
-  const regions: Array<{ bbox: BBox }> = [];
+  const regions: Array<{ bbox: BBox; kind: NonNullable<LayoutRegion["kind"]> }> = [];
   const W = small.width;
   const H = small.height;
 
   const push = (x: number, y: number, w: number, h: number): void => {
     if (regions.length >= 12) return;
-    regions.push({ bbox: { x: x / W, y: y / H, w: w / W, h: h / H } });
+    const bbox: BBox = { x: x / W, y: y / H, w: w / W, h: h / H };
+    regions.push({ bbox, kind: classifyLayoutRegion(gray, W, H, x, y, w, h, bbox) });
   };
 
   const recurse = (x: number, y: number, w: number, h: number, depth: number): void => {
@@ -368,8 +414,11 @@ export function extractLayoutRegions(img: RgbaImage, { maxDepth = 3 }: { maxDept
   };
 
   recurse(0, 0, W, H, 0);
-  if (regions.length === 0) regions.push({ bbox: { x: 0, y: 0, w: 1, h: 1 } });
-  return regions.map((r, i) => ({ id: `r-${i}`, bbox: r.bbox }));
+  if (regions.length === 0) {
+    const bbox: BBox = { x: 0, y: 0, w: 1, h: 1 };
+    regions.push({ bbox, kind: classifyLayoutRegion(gray, W, H, 0, 0, W, H, bbox) });
+  }
+  return regions.map((r, i) => ({ id: `r-${i}`, bbox: r.bbox, kind: r.kind }));
 }
 
 export function compareRegionsIoU(
