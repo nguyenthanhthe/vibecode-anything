@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError } from "../core/errors.js";
-import * as adapters from "../core/adapters.js";
+import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { artifactPath, ensureDir, resolveWorkspace } from "../core/store.js";
 import { readImageDimensions } from "../core/png.js";
 import { decodeImage, computeSSIM, computeDHash, hammingDistanceHex, comparePalettes, bboxIoU } from "../core/visual.js";
@@ -24,7 +24,6 @@ import type {
   OracleContext,
   OracleInvariantOutcome,
   PlaywrightBrowserLike,
-  PlaywrightLaunchOptions,
   PlaywrightLike,
   PlaywrightPageLike,
   VerifyDeps,
@@ -120,15 +119,11 @@ function resolvePlaywright(candidate: unknown): PlaywrightLike | null {
 }
 
 async function launchVideoBrowser(pw: PlaywrightLike): Promise<PlaywrightBrowserLike> {
-  const maybeLaunch = (
-    adapters as unknown as {
-      launchBrowser?: (playwright: PlaywrightLike, opts?: PlaywrightLaunchOptions) => Promise<PlaywrightBrowserLike>;
-    }
-  ).launchBrowser;
   try {
-    return typeof maybeLaunch === "function"
-      ? await maybeLaunch(pw, { headless: true })
-      : await pw.chromium.launch({ headless: true });
+    return await launchBrowser(pw, {
+      headless: true,
+      featureName: "Verifying a video contract against an HTTP/HTTPS URL"
+    });
   } catch (err: unknown) {
     if (err instanceof VibecodeError && err.code === "ADAPTER_MISSING") throw err;
     throw new VibecodeError(
@@ -149,9 +144,7 @@ async function captureUrlCandidateFrames(
   deps: VerifyDeps
 ): Promise<FfmpegFrame[]> {
   const hasExplicitPw = Object.prototype.hasOwnProperty.call(deps, "playwright");
-  const rawPw = hasExplicitPw
-    ? deps.playwright
-    : await adapters.loadPlaywright({ cwd: ctx.cwd } as unknown);
+  const rawPw = hasExplicitPw ? deps.playwright : await loadPlaywright({ cwd: ctx.cwd });
   const pw = resolvePlaywright(rawPw);
   if (!pw) {
     throw new VibecodeError(
