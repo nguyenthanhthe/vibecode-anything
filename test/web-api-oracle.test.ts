@@ -450,6 +450,32 @@ test("Minimal paragraph-only pages (like example.com) extract <p> landmark fallb
   }
 });
 
+test("ingestApi with a non-root endpoint URL probes that exact path instead of stripping it to /health and /", async () => {
+  const apiSrv = await startServer((req, res) => {
+    if (req.url === "/posts/1?expand=author") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: 1, title: "Hello API" }));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "not found" }));
+  });
+
+  try {
+    const ing = await ingestApi({ source: `${apiSrv.baseUrl}/posts/1?expand=author` });
+    assert.equal(ing.invariants.length, 1);
+    assert.equal(ing.invariants[0].input.path, "/posts/1");
+    assert.equal(ing.invariants[0].input.query?.expand, "author");
+    assert.equal(ing.invariants[0].expected.status, 200);
+    assert.equal((ing.invariants[0].expected.jsonSubset as { id: number }).id, 1);
+
+    const pass = await verifyApiRepoInvariant(ing.invariants[0], { target: apiSrv.baseUrl, cwd: process.cwd() });
+    assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
+  } finally {
+    await stopServer(apiSrv.server);
+  }
+});
+
 test("WS-2C: API auth header forwarding, secret stripping, [REDACTED] skip, and candidateOutputHash", async () => {
   const server = await startServer((req, res) => {
     if (req.url === "/secure") {

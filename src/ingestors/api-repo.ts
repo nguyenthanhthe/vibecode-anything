@@ -606,10 +606,24 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
 
   if (!specDoc && typeof options.baseUrl === "string" && options.baseUrl) baseUrl = options.baseUrl;
   if (endpoints.length === 0) {
-    endpoints = [
-      { method: "GET", path: "/health", headers: {}, body: null },
-      { method: "GET", path: "/", headers: {}, body: null }
-    ];
+    if (isUrl && !specDoc && !(typeof options.baseUrl === "string" && options.baseUrl)) {
+      try {
+        const parsed = new URL(source);
+        if ((parsed.pathname && parsed.pathname !== "/") || parsed.search) {
+          baseUrl = parsed.origin;
+          const queryObj = parsed.search ? Object.fromEntries(parsed.searchParams.entries()) : undefined;
+          endpoints = [{ method: "GET", path: parsed.pathname || "/", query: queryObj, headers: {}, body: null }];
+        }
+      } catch {
+        // fall through to default probes
+      }
+    }
+    if (endpoints.length === 0) {
+      endpoints = [
+        { method: "GET", path: "/health", headers: {}, body: null },
+        { method: "GET", path: "/", headers: {}, body: null }
+      ];
+    }
   }
 
   const globalHeaders = isObject(options.headers) ? options.headers : undefined;
