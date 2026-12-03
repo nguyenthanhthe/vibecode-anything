@@ -1,15 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, resolveWorkspace } from "./store.js";
+import { redactHeaders } from "../ingestors/trace.js";
 import type {
   BBox,
   ContractSlice,
   ContractV02,
+  FsEffectEntry,
   ImageDimensionsExpected,
   Invariant,
   JsonPathAssertion,
   WebBoundingBox,
   WebDomAssertion,
+  WebInteractiveLandmark,
   WebLandmark,
   WebNetworkExpectation
 } from "./types.js";
@@ -101,6 +104,10 @@ function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean
   return Object.keys(record).some((key) => record[key] !== undefined);
 }
 
+function redactSpecHeaders(headers: Record<string, string> | undefined): Record<string, string> {
+  return redactHeaders(headers, "mask");
+}
+
 function pushTextAssertionBlock(lines: string[], label: string, value: string): void {
   if (value.length === 0) {
     lines.push(`- **${label}:** \`(empty)\``);
@@ -178,6 +185,31 @@ function renderCommandInvariant(lines: string[], inv: Invariant): void {
   if (typeof expected.goldenStdout === "string") {
     pushTextAssertionBlock(lines, "Golden Stdout", expected.goldenStdout);
   }
+  if (Array.isArray(expected.fsEffects) && expected.fsEffects.length > 0) {
+    lines.push("- **Filesystem Effects:**");
+    for (const effect of expected.fsEffects as FsEffectEntry[]) {
+      const meta: string[] = [];
+      if (typeof effect.size === "number") {
+        meta.push(`size=${effect.size}`);
+      }
+      if (typeof effect.sha256 === "string" && effect.sha256.length > 0) {
+        meta.push(`sha256=${inlineCode(effect.sha256)}`);
+      }
+      const suffix = meta.length > 0 ? ` (${meta.join(", ")})` : "";
+      lines.push(`  - ${inlineCode(effect.status)} ${inlineCode(effect.path)}${suffix}`);
+      if (typeof effect.preview === "string" && effect.preview.length > 0) {
+        lines.push(renderCodeBlock(effect.preview, "text"));
+      }
+    }
+  }
+}
+
+function formatInteractiveLandmark(landmark: WebInteractiveLandmark): string {
+  const namePart =
+    typeof landmark.name === "string" && landmark.name.length > 0
+      ? ` (name=${inlineCode(landmark.name)})`
+      : "";
+  return `${inlineCode(landmark.role)} ${inlineCode(`<${landmark.tag}>`)}${namePart}`;
 }
 
 function formatLandmark(landmark: WebLandmark): string {
@@ -251,12 +283,26 @@ function renderWebInvariant(lines: string[], inv: Invariant): void {
   if (typeof input.waitUntil === "string") {
     lines.push(`- **Wait Until:** ${inlineCode(input.waitUntil)}`);
   }
+  if (hasNonEmptyRecord(input.headers)) {
+    const safeHeaders = redactSpecHeaders(input.headers);
+    if (hasNonEmptyRecord(safeHeaders)) {
+      lines.push("- **Request Headers:**");
+      lines.push(renderJsonBlock(safeHeaders));
+    }
+  }
   if (Array.isArray(input.steps) && input.steps.length > 0) {
     lines.push("- **Flow Steps:**");
     lines.push(renderJsonBlock(input.steps));
   }
   if (expected.status !== undefined) {
     lines.push(`- **Expected Status:** ${formatNumberOrArray(expected.status)}`);
+  }
+  if (hasNonEmptyRecord(expected.headers)) {
+    const safeHeaders = redactSpecHeaders(expected.headers);
+    if (hasNonEmptyRecord(safeHeaders)) {
+      lines.push("- **Expected Headers:**");
+      lines.push(renderJsonBlock(safeHeaders));
+    }
   }
   if (typeof expected.titleContains === "string") {
     lines.push(`- **Title Contains:** ${inlineCode(expected.titleContains)}`);
@@ -268,6 +314,12 @@ function renderWebInvariant(lines: string[], inv: Invariant): void {
     lines.push("- **Landmarks:**");
     for (const landmark of expected.landmarks) {
       lines.push(`  - ${formatLandmark(landmark)}`);
+    }
+  }
+  if (Array.isArray(expected.interactiveLandmarks) && expected.interactiveLandmarks.length > 0) {
+    lines.push("- **Interactive Landmarks:**");
+    for (const landmark of expected.interactiveLandmarks) {
+      lines.push(`  - ${formatInteractiveLandmark(landmark)}`);
     }
   }
   if (Array.isArray(expected.boundingBoxes) && expected.boundingBoxes.length > 0) {
@@ -300,6 +352,12 @@ function renderWebInvariant(lines: string[], inv: Invariant): void {
   if (expected.noUncaughtExceptions !== undefined) {
     lines.push(`- **No Uncaught Exceptions:** \`${String(expected.noUncaughtExceptions)}\``);
   }
+  if (expected.noPageErrors !== undefined) {
+    lines.push(`- **No Page Errors:** \`${String(expected.noPageErrors)}\``);
+  }
+  if (expected.noServerErrors !== undefined) {
+    lines.push(`- **No Server Errors:** \`${String(expected.noServerErrors)}\``);
+  }
   if (typeof tolerance.minLayoutIoU === "number") {
     lines.push(`- **Min Layout IoU:** \`${tolerance.minLayoutIoU}\``);
   }
@@ -319,8 +377,11 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
     lines.push(renderJsonBlock(input.query));
   }
   if (hasNonEmptyRecord(input.headers)) {
-    lines.push("- **Request Headers:**");
-    lines.push(renderJsonBlock(input.headers));
+    const safeHeaders = redactSpecHeaders(input.headers);
+    if (hasNonEmptyRecord(safeHeaders)) {
+      lines.push("- **Request Headers:**");
+      lines.push(renderJsonBlock(safeHeaders));
+    }
   }
   if (input.body !== undefined) {
     if (typeof input.body === "string") {
@@ -334,8 +395,11 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
     lines.push(`- **Expected Status:** ${formatNumberOrArray(expected.status)}`);
   }
   if (hasNonEmptyRecord(expected.headers)) {
-    lines.push("- **Expected Headers:**");
-    lines.push(renderJsonBlock(expected.headers));
+    const safeHeaders = redactSpecHeaders(expected.headers);
+    if (hasNonEmptyRecord(safeHeaders)) {
+      lines.push("- **Expected Headers:**");
+      lines.push(renderJsonBlock(safeHeaders));
+    }
   }
   if (typeof expected.maxLatencyMs === "number") {
     lines.push(`- **Max Latency (ms):** \`${expected.maxLatencyMs}\``);
@@ -608,7 +672,7 @@ export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number):
     "- Every parameter default, exit code, stdout/stderr assertion, JSON schema field, route landmark, API expectation, and layout constraint listed below is binding.",
     "- Do not assume undocumented flags, routes, defaults, or output formats.",
     "- Internal implementation structure is unconstrained unless explicitly required by a `repo_exports` invariant.",
-    "- Never edit `.vibecode/contract.json` or inspect `.vibecode/holdouts.json`."
+    "- Never edit `.vibecode/contract.json` or attempt to locate holdout tests outside the workspace."
   ];
 
   const slices = Array.isArray(contract.slices) ? contract.slices : [];
@@ -625,7 +689,7 @@ export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number):
 
   const holdoutLines = [
     "## Holdout Verification",
-    `> ${totalHoldouts} unseen holdout invariants (negative inputs, boundary cases) are stored outside this spec in .vibecode/holdouts.json and verified during \`vibecode-anything verify\`.`
+    `> ${totalHoldouts} unseen holdout invariants (negative inputs, boundary cases) are stored in an isolated external vault outside this workspace and verified during \`vibecode-anything verify\`.`
   ];
 
   const sections = [
