@@ -7,6 +7,8 @@ import { encodePng } from "../../../dist/core/png.js";
  * 03 — deterministic 3-tier pricing card mockup (no fonts, blocks only).
  */
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+type Rgb = [number, number, number];
+
 const W = 900;
 const H = 700;
 
@@ -14,7 +16,7 @@ export const id = "03-image-pricing-card";
 export const title = "Image-to-UI: 3-tier pricing card";
 export const deps = {};
 
-function fill(data, x0, y0, w, h, [r, g, b, a = 255]) {
+function fill(data: Uint8Array, x0: number, y0: number, w: number, h: number, [r, g, b, a = 255]: [number, number, number, number?]): void {
   const xs = Math.max(0, Math.floor(x0));
   const ys = Math.max(0, Math.floor(y0));
   const xe = Math.min(W, Math.floor(x0 + w));
@@ -32,13 +34,13 @@ function fill(data, x0, y0, w, h, [r, g, b, a = 255]) {
 
 export function renderFrame() {
   const data = new Uint8Array(W * H * 4);
-  const BG = [248, 250, 252];
-  const INK = [15, 23, 42];
-  const HEADER = [30, 41, 59];
-  const LINE = [203, 213, 225];
-  const CARD = [255, 255, 255];
-  const BORDER = [226, 232, 240];
-  const ACCENTS = [
+  const BG: Rgb = [248, 250, 252];
+  const INK: Rgb = [15, 23, 42];
+  const HEADER: Rgb = [30, 41, 59];
+  const LINE: Rgb = [203, 213, 225];
+  const CARD: Rgb = [255, 255, 255];
+  const BORDER: Rgb = [226, 232, 240];
+  const ACCENTS: Rgb[] = [
     [59, 130, 246],
     [16, 185, 129],
     [139, 92, 246]
@@ -76,7 +78,7 @@ export function renderFrame() {
   return { width: W, height: H, data };
 }
 
-export function render({ out = path.join(HERE, "reference.png") } = {}) {
+export function render({ out = path.join(HERE, "reference.png") }: { out?: string } = {}): string {
   fs.writeFileSync(out, encodePng(renderFrame()));
   return out;
 }

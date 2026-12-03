@@ -10,9 +10,11 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "typecheck:all": "npm run build && tsc -p tsconfig.check.json --noEmit",
     "prepare": "npm run build",
     "start": "node ./dist/cli.js",
-    "test": "npm run build && node --test ./test/*.test.mjs"
+    "test": "npm run build && tsc -p tsconfig.check.json --noEmit && node --test ./test/*.test.ts",
+    "bench": "npm run build && node benchmarks/run.ts"
   },
   "keywords": [
     "vibecode",

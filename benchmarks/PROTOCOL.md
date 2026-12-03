@@ -15,10 +15,10 @@ The benchmark exists to falsify (1)–(3) honestly, including reporting when the
 
 | # | Task | Domain | Reference | Hard checks (prepared) | Soft checks |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 01 | `01-cli-csv-tool` | `cli` | `reference.mjs` | auto-probes: help, `-h`, `--version`, unknown flag, no args + explicit `filter`, `stats`, `json`, bad column, empty stdin | none |
-| 02 | `02-web-kanban-mini` | `web` | `server.mjs` (ephemeral loopback) | `web_route` for `/` and `/board` (status, title, landmarks) | landmark bounding boxes when Playwright is present |
-| 03 | `03-image-pricing-card` | `image` | `render.mjs` → `reference.png` | exists, decodes, dimensions, non-blank | SSIM, pixel-diff ratio, palette similarity, layout-region IoU |
-| 04 | `04-video-modal-wizard` | `video` | `render.mjs` → `frames/` + `captions.srt` | 4-state monotone order at `stateMatchFloor` | per-keyframe SSIM, palette, dHash, motion-region IoU |
+| 01 | `01-cli-csv-tool` | `cli` | `reference.ts` | auto-probes: help, `-h`, `--version`, unknown flag, no args + explicit `filter`, `stats`, `json`, bad column, empty stdin | none |
+| 02 | `02-web-kanban-mini` | `web` | `server.ts` (ephemeral loopback) | `web_route` for `/` and `/board` (status, title, landmarks) | landmark bounding boxes when Playwright is present |
+| 03 | `03-image-pricing-card` | `image` | `render.ts` → `reference.png` | exists, decodes, dimensions, non-blank | SSIM, pixel-diff ratio, palette similarity, layout-region IoU |
+| 04 | `04-video-modal-wizard` | `video` | `render.ts` → `frames/` + `captions.srt` | 4-state monotone order at `stateMatchFloor` | per-keyframe SSIM, palette, dHash, motion-region IoU |
 
 The plan's larger counts (e.g. "12 hard invariants" for task 01) are reached by the CLI auto-prober on the prepared contract; the exact count is recorded in `benchmarks/golden/<task>.report.json`.
 
@@ -39,7 +39,7 @@ The plan's larger counts (e.g. "12 hard invariants" for task 01) are reached by 
 
 ## Grading (blinded, held-out)
 
-1. Before any run, `node benchmarks/runner.mjs --prepare` ingests each reference into `benchmarks/golden/<task>.contract.json` and records a self-check report.
+1. Before any run, `node benchmarks/runner.ts --prepare` ingests each reference into `benchmarks/golden/<task>.contract.json` and records a self-check report.
 2. Agents **never** see or edit the golden directory. Both arms' final builds are graded against the same frozen golden contract.
 3. Grading a build: run `vibecode-anything verify --target <build-target>` with the golden contract copied into the build workspace (or via `verifyContract` programmatically), and record the metrics below.
 4. Run order across arms is interleaved to reduce drift (warm caches, time-of-day, model updates).
@@ -85,10 +85,10 @@ Each run is one JSON object (a single object, an array, or `{ "runs": [...] }`),
 ## Running
 
 ```bash
-node benchmarks/runner.mjs --list
-node benchmarks/runner.mjs --prepare                 # all 4 tasks
-node benchmarks/runner.mjs --prepare --task 04-video-modal-wizard
-node benchmarks/runner.mjs --results ./bench-results # → benchmarks/summary.json + tables
+node benchmarks/runner.ts --list
+node benchmarks/runner.ts --prepare                 # all 4 tasks
+node benchmarks/runner.ts --prepare --task 04-video-modal-wizard
+node benchmarks/runner.ts --results ./bench-results # → benchmarks/summary.json + tables
 ```
 
 The runner prints two Markdown tables (parity + cost) for raw vs. `vibecode`, with Δ = treatment − control, plus an `overall` row. Missing arm/task cells render as `—` and are never imputed. Malformed result files are skipped and listed under `warnings` in `summary.json`.

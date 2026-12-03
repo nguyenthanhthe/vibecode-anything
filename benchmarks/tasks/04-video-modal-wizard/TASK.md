@@ -1,10 +1,10 @@
 # Task 04 — Video-to-Flow: 4-state onboarding modal
 
-**Domain:** `video` · **Reference:** [`render.mjs`](render.mjs) → `frames/`
+**Domain:** `video` · **Reference:** [`render.ts`](render.ts) → `frames/`
 
 ## Reference behavior
 
-`node render.mjs` writes four ordered keyframes (`frame-000.png` … `frame-003.png`) plus `captions.srt`:
+`node render.ts` writes four ordered keyframes (`frame-000.png` … `frame-003.png`) plus `captions.srt`:
 
 1. **Welcome** — centred card, accent logo block, one CTA.
 2. **Account** — full-width card, two input rows, CTA bottom-right.

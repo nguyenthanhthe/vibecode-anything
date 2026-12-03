@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import http from "node:http";
+import type { AddressInfo } from "node:net";
 
 const tasks = [
   { id: 1, title: "Write spec", status: "todo" },
@@ -8,7 +9,7 @@ const tasks = [
 ];
 let nextId = 4;
 
-function page(title) {
+function page(title: string): string {
   const columns = ["todo", "doing", "done"];
   const cards = tasks
     .map((t) => `<li data-id="${t.id}" data-status="${t.status}">${t.title}</li>`)
@@ -41,13 +42,13 @@ function page(title) {
 </html>`;
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(body) });
   res.end(body);
 }
 
-function sendHtml(res, html) {
+function sendHtml(res: http.ServerResponse, html: string): void {
   res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(html) });
   res.end(html);
 }
@@ -66,7 +67,7 @@ const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      let body = {};
+      let body: { title?: unknown; status?: unknown } = {};
       try {
         body = JSON.parse(raw || "{}");
       } catch {
@@ -78,7 +79,7 @@ const server = http.createServer((req, res) => {
         sendJson(res, 422, { error: "title is required" });
         return;
       }
-      const task = { id: nextId++, title, status: body.status || "todo" };
+      const task = { id: nextId++, title, status: typeof body.status === "string" ? body.status : "todo" };
       tasks.push(task);
       sendJson(res, 201, task);
     });
@@ -89,7 +90,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(0, "127.0.0.1", () => {
-  const { port } = server.address();
+  const { port } = server.address() as AddressInfo;
   process.stdout.write(`LISTENING ${port}\n`);
 });
 

@@ -16,12 +16,34 @@ import {
 import { verifyInvariant as verifyVideoInvariant, alignMonotone } from "../dist/oracles/video.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { detectDomain } from "../dist/ingestors/index.js";
+import type {
+  ContractV02,
+  FfmpegAdapter,
+  IngestResult,
+  InvariantResult,
+  OracleContext,
+  ParityReport,
+  RgbaImage,
+  VerifyDeps
+} from "../dist/core/types.js";
+import type { VibecodeError } from "../dist/core/errors.js";
+
+type RgbaTuple = [number, number, number, number];
+type RgbTuple = [number, number, number];
+type Palette = {
+  bg: RgbTuple;
+  header: RgbTuple;
+  accent: RgbTuple;
+  block: RgbTuple;
+  cursor: RgbTuple;
+};
+type FrameSpec = RgbaImage | (() => RgbaImage);
 
 /* ---------------------------------------------------------------- *
  * Synthetic frame fixtures (no external binaries, no images on disk)
  * ---------------------------------------------------------------- */
 
-function makeImage(width, height, paint) {
+function makeImage(width: number, height: number, paint: (x: number, y: number) => RgbaTuple): RgbaImage {
   const data = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -37,14 +59,14 @@ function makeImage(width, height, paint) {
 }
 
 // Luminance-matched palettes: structurally identical, chromatically distinct.
-const LIGHT = {
+const LIGHT: Palette = {
   bg: [245, 245, 245],
   header: [20, 30, 45],
   accent: [60, 120, 220],
   block: [200, 60, 60],
   cursor: [90, 90, 90]
 };
-const THEME = {
+const THEME: Palette = {
   bg: [122, 122, 122],
   header: [10, 15, 22],
   accent: [30, 60, 110],
@@ -56,7 +78,7 @@ const THEME = {
  * kind 0..3 = four distinct app states (cart -> address -> confirm -> done).
  * `animation` shifts a progress bar so extra intermediate frames stay distinct.
  */
-function makeFrame(kind, { palette = LIGHT, animation = 0 } = {}) {
+function makeFrame(kind: number, { palette = LIGHT, animation = 0 }: { palette?: Palette; animation?: number } = {}): RgbaImage {
   return makeImage(120, 80, (x, y) => {
     if (y < 14) return [...palette.header, 255];
     if (y >= 70) {
@@ -86,7 +108,7 @@ function makeFrame(kind, { palette = LIGHT, animation = 0 } = {}) {
   });
 }
 
-function writeFrames(dir, specs) {
+function writeFrames(dir: string, specs: readonly FrameSpec[]): string[] {
   fs.mkdirSync(dir, { recursive: true });
   return specs.map((spec, i) => {
     const file = path.join(dir, `frame-${String(i).padStart(3, "0")}.png`);
@@ -95,26 +117,26 @@ function writeFrames(dir, specs) {
   });
 }
 
-function tmp(prefix) {
+function tmp(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `vibecode-m4-${prefix}-`));
 }
 
-function makeContract(result) {
+function makeContract(result: IngestResult): ContractV02 {
   return {
     schemaVersion: "0.2.0",
     target: { name: "video-fixture", domains: ["video"], sources: result.sources },
     artifacts: result.artifacts,
     invariants: result.invariants,
     thresholds: { hardBehavioralParity: 1.0, softPerceptualParity: 0.85, softGateMode: "warn" }
-  };
+  } as ContractV02;
 }
 
-function makeCtx(cwd, contract, target, extra = {}) {
+function makeCtx(cwd: string, contract: ContractV02, target: string, extra: Partial<OracleContext> = {}): OracleContext {
   const { artifactsDir, cacheDir } = resolveWorkspace(cwd);
   return { target, cwd, contract, artifactsDir, cacheDir, strict: false, invariantIds: [], runtimeCache: {}, ...extra };
 }
 
-function reportFor(contract, ctx, strict = false, deps = {}) {
+function reportFor(contract: ContractV02, ctx: OracleContext, strict = false, deps: VerifyDeps = {}): Promise<ParityReport> {
   return verifyContract({ ...contract }, { ...ctx, strict }, deps);
 }
 
@@ -172,7 +194,7 @@ test("M4: frame dir dedupes repeated frames, extracts 4 states, transitions, and
     assert.equal(perceptual.severity, "soft");
     assert.equal(timeline.input.orderMode, "monotonic_subsequence");
 
-    const states = timeline.expected.states;
+    const states = timeline.expected.states!;
     assert.equal(states.length, 4);
     assert.deepEqual(states.map((s) => s.timestampMs), [0, 2000, 4000, 5000]);
     assert.deepEqual(states.map((s) => s.subtitleCue), [
@@ -182,14 +204,14 @@ test("M4: frame dir dedupes repeated frames, extracts 4 states, transitions, and
       "Order placed"
     ]);
     // 64-bit perceptual hashes captured per state
-    for (const state of states) assert.match(state.dHash, /^[0-9a-f]{16}$/);
+    for (const state of states) assert.match(state.dHash!, /^[0-9a-f]{16}$/);
 
     // Transition changed regions are normalized bboxes covering changed pixels.
-    assert.equal(timeline.expected.transitions.length, 3);
-    for (const transition of timeline.expected.transitions) {
-      assert.equal(typeof transition.changedRegion.x, "number");
-      assert.ok(transition.changedRegion.w > 0 && transition.changedRegion.w <= 1);
-      assert.ok(transition.changedRegion.h > 0 && transition.changedRegion.h <= 1);
+    assert.equal(timeline.expected.transitions!.length, 3);
+    for (const transition of timeline.expected.transitions!) {
+      assert.equal(typeof transition.changedRegion!.x, "number");
+      assert.ok(transition.changedRegion!.w > 0 && transition.changedRegion!.w <= 1);
+      assert.ok(transition.changedRegion!.h > 0 && transition.changedRegion!.h <= 1);
       assert.ok(typeof transition.eventHint === "string" && transition.eventHint.length > 0);
     }
 
@@ -233,10 +255,10 @@ test("M4: extra intermediate animation frames align via monotone DP (hard parity
     const report = await reportFor(contract, makeCtx(dir, contract, candDir));
     assert.equal(report.gate.passed, true, JSON.stringify(report.gate.reasons));
     assert.equal(report.hard.parity, 1);
-    const timeline = report.results.find((r) => r.id === "inv-vid-timeline");
+    const timeline = report.results.find((r) => r.id === "inv-vid-timeline")!;
     assert.equal(timeline.status, "pass");
-    assert.equal(timeline.metrics.candidateStates, 7);
-    assert.deepEqual(timeline.metrics.alignment.map((a) => a.candidateIndex), [0, 2, 4, 6]);
+    assert.equal(timeline.metrics!.candidateStates, 7);
+    assert.deepEqual((timeline.metrics!.alignment as Array<{ candidateIndex: number }>).map((a) => a.candidateIndex), [0, 2, 4, 6]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -261,9 +283,9 @@ test("M4: reversed state order fails hard order parity", async () => {
     assert.ok(report.hard.parity < 1);
     assert.equal(report.nextAction, "fix_hard_invariants_first");
 
-    const timeline = report.results.find((r) => r.id === "inv-vid-timeline");
+    const timeline = report.results.find((r) => r.id === "inv-vid-timeline")!;
     assert.equal(timeline.status, "fail");
-    assert.ok(timeline.failures.some((f) => /monotonic|not reachable/.test(f)), timeline.failures.join("; "));
+    assert.ok(timeline.failures!.some((f) => /monotonic|not reachable/.test(f)), timeline.failures!.join("; "));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -291,9 +313,9 @@ test("M4: wrong visual theme passes hard order but fails soft perceptual under -
     assert.equal(warnReport.hard.parity, 1, "structural order should still match");
     assert.equal(warnReport.gate.status, "pass_with_warnings");
     assert.equal(warnReport.gate.exitCode, 0);
-    const soft = warnReport.results.find((r) => r.id === "inv-vid-perceptual");
+    const soft = warnReport.results.find((r) => r.id === "inv-vid-perceptual")!;
     assert.equal(soft.status, "fail");
-    assert.ok(soft.failures.some((f) => /paletteSimilarity/.test(f)), soft.failures.join("; "));
+    assert.ok(soft.failures!.some((f) => /paletteSimilarity/.test(f)), soft.failures!.join("; "));
 
     const strictReport = await reportFor(contract, makeCtx(dir, contract, candDir), true);
     assert.equal(strictReport.gate.status, "fail");
@@ -314,7 +336,7 @@ test("M4: mocked ffmpeg adapter parses scene timestamps and drives state extract
     fs.writeFileSync(videoFile, "not-a-real-video");
 
     const sceneTimestamps = [0, 1600, 3200, 4800];
-    const adapter = {
+    const adapter: FfmpegAdapter = {
       ffmpeg: "mock-ffmpeg",
       ffprobe: "mock-ffprobe",
       probeDuration: () => 6400,
@@ -332,7 +354,7 @@ test("M4: mocked ffmpeg adapter parses scene timestamps and drives state extract
     const result = await ingestVideo({ source: videoFile, cwd: dir }, { ffmpegAdapter: adapter, sharp: null });
     assert.equal(result.sources[0].meta.frameCount, 4);
     assert.equal(result.sources[0].meta.durationMs, 6400);
-    const states = result.invariants.find((i) => i.id === "inv-vid-timeline").expected.states;
+    const states = result.invariants.find((i) => i.id === "inv-vid-timeline")!.expected.states!;
     assert.deepEqual(states.map((s) => s.timestampMs), sceneTimestamps);
 
     // The real ffmpeg scene log parser (subprocess stdout/stderr shape).
@@ -365,17 +387,17 @@ test("M4: missing ffmpeg on .mp4 yields ADAPTER_MISSING with --source ./frames/ 
     await assert.rejects(
       () => ingestVideo({ source: videoFile, cwd: dir }, { ffmpegAdapter: null }),
       (err) => {
-        assert.equal(err.code, "ADAPTER_MISSING");
-        assert.equal(err.adapter, "ffmpeg");
-        assert.match(err.fallbackHint, /--source \.\/frames\//);
-        assert.match(err.installHint, /ffmpeg/i);
+        assert.equal((err as VibecodeError).code, "ADAPTER_MISSING");
+        assert.equal((err as VibecodeError).adapter, "ffmpeg");
+        assert.match((err as VibecodeError).fallbackHint!, /--source \.\/frames\//);
+        assert.match((err as VibecodeError).installHint!, /ffmpeg/i);
         return true;
       }
     );
 
     await assert.rejects(
       () => verifyVideoInvariant(contract.invariants[0], makeCtx(dir, contract, videoFile), { ffmpegAdapter: null }),
-      (err) => err.code === "ADAPTER_MISSING" && /frames\//.test(err.fallbackHint)
+      (err) => (err as VibecodeError).code === "ADAPTER_MISSING" && /frames\//.test((err as VibecodeError).fallbackHint!)
     );
 
     // Through the dispatcher the invariant becomes skipped → incomplete gate (exit 2).
@@ -453,17 +475,17 @@ test("M4: detectDomain treats a keyframe dir with .srt/.vtt sidecars as video", 
  * M4 unit — scoreReport is the gate (hard fail wins even with soft passes)
  * ---------------------------------------------------------------- */
 test("M4: scoreReport maps hard failures to exit 1 and soft-only failures to warnings", () => {
-  const contract = { thresholds: { hardBehavioralParity: 1.0, softPerceptualParity: 0.85, softGateMode: "warn" } };
+  const contract = { thresholds: { hardBehavioralParity: 1.0, softPerceptualParity: 0.85, softGateMode: "warn" } } as Partial<ContractV02>;
   const hardFail = scoreReport(contract, [
     { id: "h", severity: "hard", status: "fail", score: 0 },
     { id: "s", severity: "soft", status: "pass", score: 1 }
-  ]);
+  ] as InvariantResult[]);
   assert.equal(hardFail.gate.exitCode, 1);
 
   const softFail = scoreReport(contract, [
     { id: "h", severity: "hard", status: "pass", score: 1 },
     { id: "s", severity: "soft", status: "fail", score: 0.2 }
-  ]);
+  ] as InvariantResult[]);
   assert.equal(softFail.gate.status, "pass_with_warnings");
   assert.equal(softFail.gate.exitCode, 0);
   assert.equal(scoreReport(contract, [], {}).gate.exitCode, 2);
