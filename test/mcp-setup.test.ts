@@ -159,7 +159,7 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     const list = (await mcp.request("tools/list")) as { result: { tools: Array<{ name: string; description?: string; inputSchema: { type: string } }> } };
     assert.deepEqual(
       list.result.tools.map((t) => t.name).sort(),
-      ["vibecode_diff", "vibecode_ingest", "vibecode_status", "vibecode_verify"]
+      ["vibecode_diff", "vibecode_doctor", "vibecode_ingest", "vibecode_status", "vibecode_verify"]
     );
     for (const tool of list.result.tools) {
       assert.equal(tool.inputSchema.type, "object", `${tool.name} needs an object inputSchema`);
@@ -184,21 +184,52 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
 
     const verified = (await mcp.request("tools/call", {
       name: "vibecode_verify",
-      arguments: { target: cmd }
-    })) as { result: { structuredContent: { gate: { passed: boolean }; hard: { failed: number; parity: number } } } };
+      arguments: { target: cmd, sliceIds: ["cli-core"] }
+    })) as {
+      result: {
+        structuredContent: {
+          gate: { passed: boolean };
+          hard: { failed: number; parity: number };
+          slices?: { total: number; passed: number; nextSlice: string | null };
+        };
+      };
+    };
     const verifyPayload = verified.result.structuredContent;
     assert.equal(verifyPayload.gate.passed, true);
     assert.equal(verifyPayload.hard.failed, 0);
     assert.equal(verifyPayload.hard.parity, 1);
+    assert.ok(verifyPayload.slices && verifyPayload.slices.passed >= 1 && verifyPayload.slices.nextSlice === null);
     assert.ok(fs.existsSync(path.join(dir, ".vibecode", "last-report.json")));
 
-    const status = (await mcp.request("tools/call", { name: "vibecode_status", arguments: {} })) as { result: { structuredContent: { contract: { exists: boolean; invariants: number }; lastReport: { gate: { passed: boolean }; compositeScore: number }; adapters?: Record<string, unknown> } } };
+    const status = (await mcp.request("tools/call", { name: "vibecode_status", arguments: {} })) as {
+      result: {
+        structuredContent: {
+          contract: { exists: boolean; invariants: number; slices?: { total: number; passed: number } };
+          lastReport: { gate: { passed: boolean }; compositeScore: number };
+          adapters?: Record<string, unknown>;
+        };
+      };
+    };
     const statusPayload = status.result.structuredContent;
     assert.equal(statusPayload.contract.exists, true);
     assert.equal(statusPayload.contract.invariants, ingestPayload.invariants);
+    assert.ok(statusPayload.contract.slices && statusPayload.contract.slices.passed >= 1);
     assert.equal(statusPayload.lastReport.gate.passed, true);
     assert.equal(typeof statusPayload.lastReport.compositeScore, "number");
     assert.ok(statusPayload.adapters && "playwright" in statusPayload.adapters && "ffmpeg" in statusPayload.adapters && "sharp" in statusPayload.adapters);
+
+    const doctor = (await mcp.request("tools/call", { name: "vibecode_doctor", arguments: {} })) as {
+      result: {
+        structuredContent: {
+          command: string;
+          summary: { total: number };
+          checks: Array<{ id: string }>;
+        };
+      };
+    };
+    assert.equal(doctor.result.structuredContent.command, "doctor");
+    assert.equal(doctor.result.structuredContent.summary.total, 7);
+    assert.equal(doctor.result.structuredContent.checks.length, 7);
 
     const diff = (await mcp.request("tools/call", {
       name: "vibecode_diff",
@@ -385,7 +416,7 @@ test("M5: setup/mcp --help prints help and writes nothing", () => {
         env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir }
       });
       assert.equal(result.status, 0, `${args.join(" ")} exited ${result.status}: ${result.stderr}`);
-      assert.match(result.stdout, /vibecode-anything v0\.2\.0/);
+      assert.match(result.stdout, /vibecode-anything v0\.3\.0/);
       assert.match(result.stdout, /setup \[--clients/);
       assert.equal(result.stdout.includes('"ok"'), false, `${args.join(" ")} ran setup instead of printing help`);
       assert.equal(result.stderr, "");

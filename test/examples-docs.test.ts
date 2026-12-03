@@ -168,13 +168,13 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     assert.match(cliRefMatch[1], new RegExp("`" + cmd + "`"), `README.md CLI Reference is missing command "${cmd}"`);
   }
 
-  // Verify README includes benchmarks/run.mjs alongside benchmarks/runner.mjs and runnable example commands
-  assert.match(readme, /node benchmarks\/run\.(?:mjs|ts)/);
-  assert.match(readme, /node benchmarks\/runner\.(?:mjs|ts)/);
+  // Verify README includes benchmarks/run.ts alongside benchmarks/runner.ts and runnable example commands
+  assert.match(readme, /node benchmarks\/run\.ts/);
+  assert.match(readme, /node benchmarks\/runner\.ts/);
   assert.match(readme, /node examples\/01-cli-rebuild\/run\.mjs/);
   assert.match(readme, /node examples\/02-web-image-rebuild\/run\.mjs/);
 
-  // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.2.0 flags, MCP tools/resources, and setup
+  // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.3 flags, MCP tools/resources, and setup
   const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");
   const skillLines = skill.split(/\r?\n/);
   assert.ok(skillLines.length < 80, `SKILL.md must be < 80 lines, got ${skillLines.length}`);
@@ -193,6 +193,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     "vibecode_verify",
     "vibecode_status",
     "vibecode_diff",
+    "vibecode_doctor",
     "vibecode://contract",
     "vibecode://last-report"
   ]) {

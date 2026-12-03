@@ -39,7 +39,7 @@ vibecode-anything ingest --domain video --source ./frames/ --force
 # 2. Run the differential oracle against your new build
 vibecode-anything verify --target "node ./new-cli.mjs"
 vibecode-anything verify --target "node ./new-cli.mjs" --strict   # soft mismatches fail too
-vibecode-anything verify --target "node ./new-cli.mjs" --slice inv-cli-help   # verify one incremental slice
+vibecode-anything verify --target "node ./new-cli.mjs" --slice cli-core   # verify one incremental slice
 
 # 3. Re-verify automatically when a target or its source changes
 vibecode-anything watch --target "node ./new-cli.mjs" --watch-path ./src --debounce 250

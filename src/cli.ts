@@ -5,6 +5,9 @@ import { readContract, writeContract, writeLastReport, readLastReport, resolveWo
 import { detectDomain, ingest } from "./ingestors/index.js";
 import { verifyContract } from "./oracles/index.js";
 import { probeAdapters } from "./core/adapters.js";
+import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "./core/slices.js";
+import { startWatch, formatWatchEvent } from "./core/watch.js";
+import { runDoctor } from "./core/doctor.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.js";
 import type {
@@ -17,7 +20,7 @@ import type {
   WebRouteOption
 } from "./core/types.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const CONTRACT_DIR = ".vibecode";
 const CONTRACT_FILE = path.join(CONTRACT_DIR, "contract.json");
 
@@ -38,6 +41,9 @@ const VALUE_FLAGS = new Set([
   "scene-threshold",
   "max-frames",
   "invariant",
+  "slice",
+  "debounce",
+  "watch-path",
   "id",
   "clients",
   "scope",
@@ -88,6 +94,18 @@ function flagList(flags: FlagsMap, key: string): FlagValue[] {
   return Array.isArray(v) ? v : [v];
 }
 
+function splitCsvFlags(values: FlagValue[]): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    for (const piece of value.split(",")) {
+      const trimmed = piece.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 function emit(obj: unknown): void {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
 }
@@ -98,7 +116,8 @@ function fail(err: unknown, fallbackCode = 1): void {
     diag.code === "TARGET_MISSING" ||
     diag.code === "CONTRACT_INVALID" ||
     diag.code === "CONTRACT_NOT_FOUND" ||
-    diag.code === "ADAPTER_MISSING"
+    diag.code === "ADAPTER_MISSING" ||
+    diag.code === "NOT_FOUND"
       ? 2
       : fallbackCode;
   process.stderr.write(JSON.stringify({ error: diag }, null, 2) + "\n");
@@ -211,7 +230,28 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   }
 
   const { artifactsDir, cacheDir } = resolveWorkspace(process.cwd());
-  const invariantIds = flagList(flags, "invariant").filter((x): x is string => typeof x === "string");
+  const sliceArgs = splitCsvFlags(flagList(flags, "slice"));
+  const explicitIds = flagList(flags, "invariant").filter((x): x is string => typeof x === "string");
+  let resolvedSliceIds: string[] = [];
+  const invariantIds: string[] = [];
+  const seenIds = new Set<string>();
+  if (sliceArgs.length > 0) {
+    const resolved = resolveSliceInvariants(contract, sliceArgs);
+    resolvedSliceIds = resolved.slices.map((s) => s.id);
+    for (const id of resolved.invariantIds) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        invariantIds.push(id);
+      }
+    }
+  }
+  for (const id of explicitIds) {
+    if (!seenIds.has(id)) {
+      seenIds.add(id);
+      invariantIds.push(id);
+    }
+  }
+
   const ctx: OracleContext = {
     target,
     cwd: process.cwd(),
@@ -225,8 +265,83 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
 
   const report = await verifyContract(contract, ctx, {});
   writeLastReport(report, process.cwd());
-  emit(report);
+  if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
+    const updated = updateSliceProgress(
+      contract,
+      report,
+      resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
+    );
+    writeContract(updated, process.cwd(), { force: true });
+    emit({ ...report, slices: summarizeSlices(updated) });
+  } else {
+    emit(report);
+  }
   process.exitCode = report.gate.exitCode;
+}
+
+async function cmdWatch(flags: FlagsMap): Promise<void> {
+  const target = flags.target;
+  if (typeof target !== "string" || !target.trim()) {
+    throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command-or-url>\" for watch.");
+  }
+
+  let debounceMs: number | undefined;
+  if (flags.debounce !== undefined) {
+    if (typeof flags.debounce !== "string" || !flags.debounce.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--debounce requires a non-negative number in milliseconds.");
+    }
+    debounceMs = Number(flags.debounce);
+    if (!Number.isFinite(debounceMs) || debounceMs < 0) {
+      throw new VibecodeError("CONTRACT_INVALID", `--debounce must be a non-negative number (got "${flags.debounce}").`);
+    }
+  }
+
+  const sliceIds = splitCsvFlags(flagList(flags, "slice"));
+  const invariantIds = flagList(flags, "invariant").filter((x): x is string => typeof x === "string");
+  const watchPaths = flagList(flags, "watch-path").filter((x): x is string => typeof x === "string");
+
+  const controller = new AbortController();
+  const stop = (): void => controller.abort();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+
+  try {
+    const handle = await startWatch({
+      target,
+      cwd: process.cwd(),
+      ...(watchPaths.length > 0 ? { watchPaths } : {}),
+      ...(debounceMs !== undefined ? { debounceMs } : {}),
+      strict: flags.strict === true,
+      ...(sliceIds.length > 0 ? { sliceIds } : {}),
+      ...(invariantIds.length > 0 ? { invariantIds } : {}),
+      signal: controller.signal,
+      onRun: (event) => {
+        process.stdout.write(formatWatchEvent(event) + "\n");
+        process.exitCode = event.report.gate.exitCode;
+      },
+      onError: (err) => {
+        fail(err);
+      }
+    });
+    await handle.done;
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
+}
+
+async function cmdDoctor(flags: FlagsMap): Promise<void> {
+  const scope = typeof flags.scope === "string" ? flags.scope : "project";
+  const antigravityDir = typeof flags["antigravity-dir"] === "string" ? flags["antigravity-dir"] : undefined;
+  const strict = flags.strict === true;
+  const report = await runDoctor({
+    cwd: process.cwd(),
+    scope,
+    ...(antigravityDir ? { antigravityDir } : {}),
+    strict
+  });
+  emit(report);
+  process.exitCode = report.exitCode;
 }
 
 async function cmdStatus(): Promise<void> {
@@ -256,7 +371,8 @@ async function cmdStatus(): Promise<void> {
           invariants: contract.invariants.length,
           hard,
           soft,
-          thresholds: contract.thresholds
+          thresholds: contract.thresholds,
+          slices: summarizeSlices(contract)
         }
       : { exists: false },
     adapters,
@@ -300,10 +416,14 @@ Commands:
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
   ingest --domain <cli|web|image|video|api|repo|rea|cli-anything> --source <ref>
                                                Probe a reference and write a v0.2 contract
-  verify --target "<command-or-url>" [--strict] [--invariant <id>]
+  verify --target "<command-or-url>" [--strict] [--invariant <id>] [--slice <id>]
                                                Run the differential oracle & parity gate
-  status                                       Show contract metadata, adapters, and last report
+  watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
+                                               Re-run verification automatically on file changes
+  status                                       Show contract metadata, adapters, slices, and last report
   diff --invariant <id>                        Show the last result/diff for one invariant
+  doctor [--scope project|global] [--strict] [--antigravity-dir <dir>]
+                                               Check Node, adapters, optional CLIs, and MCP registration
   mcp                                          Start the stdio MCP server
   setup [--clients ...] [--scope project|global] [--dry-run]
                                                Register MCP + SKILL.md for coding agents
@@ -322,8 +442,10 @@ async function main(): Promise<void> {
     if (command === "init") cmdInit(flags);
     else if (command === "ingest") await cmdIngest(flags);
     else if (command === "verify") await cmdVerify(flags);
+    else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus();
     else if (command === "diff") cmdDiff(flags);
+    else if (command === "doctor") await cmdDoctor(flags);
     else if (command === "mcp") {
       const { createMcpServer } = await import("./mcp/server.js");
       const server = createMcpServer({ cwd: process.cwd() });

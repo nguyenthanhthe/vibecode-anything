@@ -3,6 +3,8 @@ import { readContract, readRawContract, writeContract, writeLastReport, readLast
 import { detectDomain, ingest } from "../ingestors/index.js";
 import { verifyContract } from "../oracles/index.js";
 import { probeAdapters } from "../core/adapters.js";
+import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
+import { runDoctor } from "../core/doctor.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
 import type {
@@ -20,7 +22,7 @@ import type {
 } from "../core/types.js";
 
 const SERVER_NAME = "vibecode-anything";
-const SERVER_VERSION = "0.2.0";
+const SERVER_VERSION = "0.3.0";
 // Newest first. `initialize` echoes the client's version when we speak it.
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -92,7 +94,8 @@ const TOOLS = [
       properties: {
         target: { type: "string", description: "Command or URL of the build under test." },
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
-        invariantIds: { type: "array", items: { type: "string" } }
+        invariantIds: { type: "array", items: { type: "string" } },
+        sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." }
       },
       required: ["target"],
       additionalProperties: false
@@ -100,7 +103,7 @@ const TOOLS = [
   },
   {
     name: "vibecode_status",
-    description: "Contract metadata, hard/soft counts, optional adapter availability, and the last parity summary.",
+    description: "Contract metadata, hard/soft counts, optional adapter availability, slice summary, and the last parity summary.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
@@ -110,6 +113,19 @@ const TOOLS = [
       type: "object",
       properties: { invariantId: { type: "string" } },
       required: ["invariantId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "vibecode_doctor",
+    description: "Check environment health (Node, Playwright, ffmpeg/ffprobe, sharp, rea, cli-anything, and MCP registration).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["project", "global"] },
+        antigravityDir: { type: "string" },
+        strict: { type: "boolean" }
+      },
       additionalProperties: false
     }
   }
@@ -211,7 +227,8 @@ export function createMcpServer({
             invariants: contract.invariants.length,
             hard,
             soft,
-            thresholds: contract.thresholds
+            thresholds: contract.thresholds,
+            slices: summarizeSlices(contract)
           }
         : { exists: false, ...(contractError ? { error: contractError } : {}) },
       adapters,
@@ -278,6 +295,28 @@ export function createMcpServer({
     }
     const contract = readContract(rootDir);
     const { artifactsDir, cacheDir } = resolveWorkspace(rootDir);
+    const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map(String).filter(Boolean) : [];
+    const explicitIds = Array.isArray(args.invariantIds) ? args.invariantIds.map(String).filter(Boolean) : [];
+    let resolvedSliceIds: string[] = [];
+    const invariantIds: string[] = [];
+    const seenIds = new Set<string>();
+    if (sliceArgs.length > 0) {
+      const resolved = resolveSliceInvariants(contract, sliceArgs);
+      resolvedSliceIds = resolved.slices.map((s) => s.id);
+      for (const id of resolved.invariantIds) {
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          invariantIds.push(id);
+        }
+      }
+    }
+    for (const id of explicitIds) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        invariantIds.push(id);
+      }
+    }
+
     const report = await verifyContract(
       contract,
       {
@@ -287,13 +326,31 @@ export function createMcpServer({
         artifactsDir,
         cacheDir,
         strict: Boolean(args.strict),
-        invariantIds: Array.isArray(args.invariantIds) ? args.invariantIds.map(String) : [],
+        invariantIds,
         runtimeCache: {}
       },
       deps.verifyDeps || {}
     );
     writeLastReport(report, rootDir);
+    if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
+      const updated = updateSliceProgress(
+        contract,
+        report,
+        resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
+      );
+      writeContract(updated, rootDir, { force: true });
+      return { ...compactReport(report), slices: summarizeSlices(updated) };
+    }
     return compactReport(report);
+  }
+
+  async function toolDoctor(args: Record<string, unknown> = {}) {
+    return runDoctor({
+      cwd: rootDir,
+      scope: typeof args.scope === "string" ? args.scope : "project",
+      ...(typeof args.antigravityDir === "string" ? { antigravityDir: args.antigravityDir } : {}),
+      strict: Boolean(args.strict)
+    });
   }
 
   function toolDiff(args: Record<string, unknown> = {}) {
@@ -320,6 +377,8 @@ export function createMcpServer({
         return statusPayload();
       case "vibecode_diff":
         return toolDiff(args);
+      case "vibecode_doctor":
+        return toolDoctor(args);
       default:
         throw new VibecodeError("UNSUPPORTED_FORMAT", `Unknown tool: ${name}`);
     }
