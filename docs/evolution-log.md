@@ -63,3 +63,33 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test suite (`npm test`):** **88 / 89 passing, 0 failed, 1 auto-skipped** (`Playwright/Chromium not available`), including both live `ffmpeg` 9.0.2 / `ffprobe` 9.0.2 E2E suites executing against synthesized `.mp4` fixtures.
 - **Differential Benchmark (`node benchmarks/run.ts`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** by naive baseline checks across all 5 domains (`cli`, `web`, `image`, `video`, `api`).
 - **Roadmap Queue Status:** `2 / 5` items completed (`[x]`), `3 / 5` remaining (`[ ]`).
+
+---
+
+## Cycle 3 — Daily-Driver Visual, Video-to-Web & Reliability Upgrade (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| Type Prep (P1) | `6f68c19` | Added optional Phase 1 adapter, layout region, Playwright context, and video crop types in `src/core/types.ts` | Coordinator (`master`) |
+| WS-1A | `a06ed42` -> `e0c89c2` | Added `findSystemBrowser()`, workspace `cwd` / `NODE_PATH` / global `npm root -g` resolution for `playwright` and `playwright-core`, `WeakMap` metadata tracking, shared `launchBrowser()`, `doctor` source/browser reporting, and tests (`test/doctor.test.ts`, `test/playwright-e2e.test.ts`) | `opencode` (`ctx_bb00b059f5d3`) hit `Free usage limit reached` -> `worker-stop` -> `antigravity` (`ctx_cb4d4e5e6168`) in `ws-dd-1a-playwright` — succeeded cleanly |
+| WS-1B | `0c34a99` -> `118f25b` | Added `parseCropFilter()`, `-vf crop=...` wiring, hybrid scene+periodic backfill up to `maxFrames` (`src/ingestors/video.ts`), deterministic `LayoutRegion.kind` classification (`src/core/visual.ts`), live `http://` scroll capture in `src/oracles/video.ts`, and offline/E2E video tests (`test/video-oracle.test.ts`, `test/video-ffmpeg-e2e.test.ts`) | `opencode` (`ctx_9dcc675dd52b`) hit `Free usage limit reached` -> `worker-stop` -> `antigravity` (`ctx_2c49badc7cd3`) in `ws-dd-1b-video` — succeeded cleanly |
+| P1 Cleanup & Type Prep (P2) | `09fc2a5`, `09954e7` | Switched `src/oracles/video.ts` to direct `launchBrowser` import and added optional Phase 2–3 types (`FsEffectEntry`, `AntiCheatReport`, `WebInteractiveLandmark`, `repro`, auth/trace options) | Coordinator (`master`) |
+| WS-2A | `c0f2ec8` -> `5a4ee07` | Moved holdout persistence out of `.vibecode/` into `~/.vibecode-vault/<sha256-16>/holdouts.json` (`VIBECODE_VAULT_DIR` override + legacy `.vibecode/holdouts.json` migration/unlink in `src/core/store.ts`), validated `expected.fsEffects` (`src/core/schema.ts`), implemented `src/core/anti-cheat.ts` (`STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`), wired gate enforcement (`src/oracles/index.ts`, `src/core/parity.ts`), and updated `test/holdout-redaction.test.ts` | `antigravity` (`ctx_78409c3224f5`) in `ws-dd-2a-vault-anticheat` — succeeded cleanly |
+| WS-2B | `31cc692` -> `4cee780` | Added zero-dep `src/core/fs-snapshot.ts` (`TZ=UTC`, `LC_ALL=C`, `.git`/`node_modules` ignore, 256 KB / 4096-char snapshot diffing, Windows/POSIX process-tree timeout cleanup) and `--fs-diff` sandboxing + `candidateOutputHash` in `src/ingestors/cli.ts`, `src/oracles/cli.ts`, and `test/cli-oracle.test.ts` | `antigravity` (`ctx_f52cbd873ce6`) in `ws-dd-2b-cli-sandbox` — succeeded cleanly |
+| WS-2C + Anti-Cheat Fix | `dc347e7` -> `713d2db`, `47ed2cf` | Added `src/ingestors/trace.ts` (`--from-commands`, `--from-har`, secret header stripping, 80/20 holdout partition), SPA DOM fallback, interactive landmarks, `pageerror`/HTTP `>= 500` enforcement, and auth `--header`/`--storage-state` forwarding across `web`/`api-repo` + tests (`test/web-api-oracle.test.ts`, `test/deep-ingest-web.test.ts`); ignored same-input pairs in `STUB_CONSTANT_OUTPUT` | `antigravity` (`ctx_ee2f2ad1580b`) in `ws-dd-2c-web-auth-trace` — succeeded cleanly; coordinator fixed same-input anti-cheat check (`47ed2cf`) |
+| WS-3A | `b73634a` -> `f319fc8` | Wired `--crop`, `--env`, `--fs-diff`, `--header`, `--storage-state`, `--from-commands`, `--from-har` in `src/cli.ts`, `src/ingestors/index.ts`, and strict `src/mcp/server.ts`, updated `src/core/spec-writer.ts` to redact secrets and hide vault paths, attached `repro` only on visible failures, and updated `README.md`, `skills/vibecode-anything/SKILL.md` (52 lines), and tests | `antigravity` (`ctx_b02f18b24092`) in `ws-dd-3a-wiring-docs` — succeeded cleanly |
+| WS-3B | `b3c2a89` -> `a89960a` | Added 3 offline/loopback end-to-end reliability tests (`test/reliability-e2e.test.ts`) proving video dense backfill + `--crop` live URL verify, `--from-commands --fs-diff` external vault + stub/mutation detection, and `--from-har --header` secret redaction + 500 failure detection | `antigravity` (`ctx_cb5055fbb0f4`) in `ws-dd-3b-reliability-e2e` — succeeded cleanly |
+
+*(Due to OpenCode free usage quota exhaustion during Phase 1 (`WS-1A` & `WS-1B`), both workers were stopped via `worker-stop` and re-dispatched to `antigravity`, and Phases 2–3 ran directly on `antigravity`. All child worktrees were cleanly removed after merging onto `master`.)*
+
+### Verification Metrics (`master` @ `a89960a`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime npm dependencies; Node.js `>=20` built-ins only).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)** under TypeScript `7.0.2` (`strict: true`, `erasableSyntaxOnly: true`).
+- **Build (`npm run build`):** **PASS (exit 0)** emitting `src/` -> `dist/`.
+- **Docs & Skill Parity (`test/examples-docs.test.ts`):** **PASS (100%)**; `skills/vibecode-anything/SKILL.md` is **52 lines** (`< 80`).
+- **Test Suite (`npm test`):** **140 / 141 passing, 0 failed, 1 auto-skipped** (pre-existing live Playwright Chromium E2E skip due to missing Playwright package in test environment).
+- **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
+- **Roadmap Queue Status:** `5 / 6` items completed (`[x]`), `1 / 6` remaining (`[ ]` — remaining `v0.4-M3` CLI/MCP flags & offline trophy proof).
