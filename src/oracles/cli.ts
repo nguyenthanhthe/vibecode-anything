@@ -1,9 +1,27 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { splitCommand, runCommand } from "../core/exec.js";
+import { splitCommand } from "../core/exec.js";
+import {
+  DETERMINISTIC_CLI_ENV,
+  diffFsSnapshots,
+  resolveCommandForSandbox,
+  runSandboxedCommand,
+  sha256Text,
+  takeFsSnapshot,
+  verifyFsEffects
+} from "../core/fs-snapshot.js";
 import { normalizeText, diffLines } from "../core/diff.js";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
-import type { Invariant, OracleContext, OracleInvariantOutcome, VerifyDeps } from "../core/types.js";
+import type {
+  CommandExecResult,
+  FsEffectEntry,
+  Invariant,
+  OracleContext,
+  OracleInvariantOutcome,
+  VerifyDeps
+} from "../core/types.js";
 
 export async function verifyInvariant(
   invariant: Invariant,
@@ -14,21 +32,48 @@ export async function verifyInvariant(
 
   const tokens = splitCommand(ctx.target);
   if (tokens.length === 0) throw new VibecodeError("TARGET_MISSING", "Invalid --target command");
-  const [target, ...baseArgs] = tokens;
+  const resolvedTokens = resolveCommandForSandbox(tokens, ctx.cwd);
+  const [target, ...baseArgs] = resolvedTokens;
 
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   const modes = Array.isArray(expected.normalize) ? expected.normalize : [];
   const args = [...baseArgs, ...(Array.isArray(input.args) ? input.args : [])];
 
+  const env: Record<string, string | undefined> = {
+    ...DETERMINISTIC_CLI_ENV,
+    ...(input.env || {})
+  };
+  const useFsDiff = input.fsDiff === true || Array.isArray(expected.fsEffects);
   const cwd = input.cwd && input.cwd !== "." ? path.resolve(ctx.cwd || process.cwd(), input.cwd) : ctx.cwd;
-  const run = runCommand(target, args, {
-    stdin: input.stdin,
-    env: input.env,
-    cwd,
-    timeoutMs: input.timeoutMs || 10000,
-    shell: input.shell === true
-  });
+
+  let run: CommandExecResult;
+  let actualEffects: FsEffectEntry[] | null = null;
+  if (useFsDiff) {
+    const fsSandbox = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-verify-fs-"));
+    try {
+      const before = takeFsSnapshot(fsSandbox);
+      run = await runSandboxedCommand(target, args, {
+        stdin: input.stdin,
+        env,
+        cwd: fsSandbox,
+        timeoutMs: input.timeoutMs || 10000,
+        shell: input.shell === true
+      });
+      const after = takeFsSnapshot(fsSandbox);
+      actualEffects = diffFsSnapshots(before, after);
+    } finally {
+      fs.rmSync(fsSandbox, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
+  } else {
+    run = await runSandboxedCommand(target, args, {
+      stdin: input.stdin,
+      env,
+      cwd,
+      timeoutMs: input.timeoutMs || 10000,
+      shell: input.shell === true
+    });
+  }
 
   const failures: string[] = [];
   const diff: Record<string, unknown> = {};
@@ -137,6 +182,14 @@ export async function verifyInvariant(
   }
   if (jsonPathDiffs.length > 0) diff.jsonPaths = jsonPathDiffs;
 
+  if (useFsDiff && actualEffects !== null) {
+    const fsResult = verifyFsEffects(expected.fsEffects || [], actualEffects);
+    failures.push(...fsResult.failures);
+    if (fsResult.diffs.length > 0) {
+      diff.fsEffects = fsResult.diffs;
+    }
+  }
+
   return {
     status: failures.length === 0 ? "pass" : "fail",
     score: failures.length === 0 ? 1 : 0,
@@ -146,7 +199,8 @@ export async function verifyInvariant(
       exitCode: run.exitCode,
       durationMs: run.durationMs,
       stdoutBytes: (run.stdout || "").length,
-      stderrBytes: (run.stderr || "").length
+      stderrBytes: (run.stderr || "").length,
+      ...(stdout.length > 0 ? { candidateOutputHash: sha256Text(stdout) } : {})
     }
   };
 }
