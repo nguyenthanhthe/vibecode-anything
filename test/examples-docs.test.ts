@@ -79,31 +79,31 @@ function extractFlags(text: string) {
  * 1. Runnable walkthrough examples (offline, zero npm deps, clean)
  * ---------------------------------------------------------------- */
 
-test("examples/01-cli-rebuild/run.mjs executes end-to-end without leaving .vibecode/", () => {
+test("examples/01-cli-rebuild/run.ts executes end-to-end without leaving .vibecode/", () => {
   const exDir = path.join(ROOT, "examples", "01-cli-rebuild");
   const beforeFiles = listFilesSorted(exDir);
 
-  const res = spawnSync(process.execPath, [path.join(exDir, "run.mjs")], {
+  const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 30000
   });
   assert.equal(res.status, 0, `01-cli-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /1\. ingest -> ok/);
-  assert.match(res.stdout, /2\. verify broken-cli\.mjs -> exit 1/);
+  assert.match(res.stdout, /2\. verify broken-cli\.ts -> exit 1/);
   assert.match(res.stdout, /3\. diff inv-cli-summary-tax-0-1 ->/);
-  assert.match(res.stdout, /4\. verify fixed-cli\.mjs -> exit 0/);
+  assert.match(res.stdout, /4\. verify fixed-cli\.ts -> exit 0/);
   assert.match(res.stdout, /5\. status ->/);
 
   assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
   assert.deepEqual(listFilesSorted(exDir), beforeFiles);
 });
 
-test("examples/02-web-image-rebuild/run.mjs executes web + image walkthroughs cleanly", () => {
+test("examples/02-web-image-rebuild/run.ts executes web + image walkthroughs cleanly", () => {
   const exDir = path.join(ROOT, "examples", "02-web-image-rebuild");
   const beforeFiles = listFilesSorted(exDir);
 
-  const res = spawnSync(process.execPath, [path.join(exDir, "run.mjs")], {
+  const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 30000
@@ -171,8 +171,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
   // Verify README includes benchmarks/run.ts alongside benchmarks/runner.ts and runnable example commands
   assert.match(readme, /node benchmarks\/run\.ts/);
   assert.match(readme, /node benchmarks\/runner\.ts/);
-  assert.match(readme, /node examples\/01-cli-rebuild\/run\.mjs/);
-  assert.match(readme, /node examples\/02-web-image-rebuild\/run\.mjs/);
+  assert.match(readme, /node examples\/01-cli-rebuild\/run\.ts/);
+  assert.match(readme, /node examples\/02-web-image-rebuild\/run\.ts/);
 
   // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.3 flags, MCP tools/resources, and setup
   const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");

@@ -1,19 +1,20 @@
-import http from "node:http";
+import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Subtle structural break: both routes still return HTTP 200, so naive status checks pass,
-// while <title>, <nav>, <h1> text, and <table> landmarks diverge from reference-app.mjs.
 const HOME_HTML = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>StatusPulse — Home</title></head>
+<head><meta charset="utf-8"><title>StatusPulse — Service Dashboard</title></head>
 <body>
   <header><strong>StatusPulse</strong></header>
+  <nav><a href="/">Dashboard</a> <a href="/pricing">Pricing</a></nav>
   <main>
-    <h1>Service Overview</h1>
+    <h1>StatusPulse Dashboard</h1>
     <h2>Active Monitors</h2>
     <ul>
       <li>API Gateway — 99.98% uptime</li>
+      <li>Auth Service — 99.95% uptime</li>
+      <li>Billing Worker — 100.00% uptime</li>
     </ul>
   </main>
   <footer>StatusPulse Inc.</footer>
@@ -28,19 +29,23 @@ const PRICING_HTML = `<!doctype html>
   <header><strong>StatusPulse</strong></header>
   <nav><a href="/">Dashboard</a> <a href="/pricing">Pricing</a></nav>
   <main>
-    <h1>Plans</h1>
+    <h1>Pricing Plans</h1>
     <h2>Choose Your Tier</h2>
-    <div class="cards">
-      <div>Starter — $19/mo</div>
-      <div>Pro — $49/mo</div>
-    </div>
+    <table>
+      <thead><tr><th>Plan</th><th>Checks</th><th>Price</th></tr></thead>
+      <tbody>
+        <tr><td>Starter</td><td>10 monitors</td><td>$19/mo</td></tr>
+        <tr><td>Pro</td><td>50 monitors</td><td>$49/mo</td></tr>
+        <tr><td>Team</td><td>200 monitors</td><td>$129/mo</td></tr>
+      </tbody>
+    </table>
   </main>
   <footer>StatusPulse Inc.</footer>
 </body>
 </html>
 `;
 
-export function handler(req, res) {
+export function handler(req: IncomingMessage, res: ServerResponse): void {
   const urlPath = (req.url || "/").split("?")[0];
   if (urlPath === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -56,14 +61,14 @@ export function handler(req, res) {
   res.end("Not found");
 }
 
-export function createServer() {
+export function createServer(): Server {
   return http.createServer(handler);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const port = Number(process.env.PORT || process.argv[2] || 4102);
+  const port = Number(process.env.PORT || process.argv[2] || 4103);
   createServer().listen(port, "127.0.0.1", () => {
-    console.log(`broken-app listening on http://127.0.0.1:${port}`);
+    console.log(`fixed-app listening on http://127.0.0.1:${port}`);
   });
 }

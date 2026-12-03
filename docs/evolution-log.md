@@ -39,6 +39,6 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 
 - **Queue initialized:** [`docs/roadmap-queue.md`](roadmap-queue.md) (`5` unchecked `- [ ]` items).
 - **Orca Automation ID:** `df215cd1-03d4-4109-b2bb-3a9dc764615e` (`vibecode-anything continuous evolution`)
-  - **Schedule:** `0 */4 * * *` (`Asia/Saigon`), `enabled: true`, `workspaceMode: existing` (`D:/Project/vibecode-anything`), `provider: antigravity`, `freshSession: true`
+  - **Schedule:** `0 */3 * * *` (`Asia/Saigon`), `enabled: true`, `workspaceMode: existing` (`D:/Project/vibecode-anything`), `provider: antigravity`, `freshSession: true`
   - **Zero-token Precheck (`timeoutSeconds: 120`):** Runs `npm test`; exits `0` (trigger) if `npm test` fails OR `docs/roadmap-queue.md` still has unchecked `- [ ]` items, and exits `1` (`skipped_precheck`) when `npm test` passes and no `- [ ]` items remain.
   - **Companion 30-min Test Watchdog:** `9943838a-44c7-4bab-9b84-695a6ad0b787` remains active (skips with `skipped_precheck` when `npm test` passes).

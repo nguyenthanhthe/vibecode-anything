@@ -6,5 +6,5 @@
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "benchmarks/**/*.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "benchmarks/**/*.ts", "examples/**/*.ts"]
 }

@@ -1,4 +1,4 @@
-import http from "node:http";
+import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,7 +45,7 @@ const PRICING_HTML = `<!doctype html>
 </html>
 `;
 
-export function handler(req, res) {
+export function handler(req: IncomingMessage, res: ServerResponse): void {
   const urlPath = (req.url || "/").split("?")[0];
   if (urlPath === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -61,14 +61,14 @@ export function handler(req, res) {
   res.end("Not found");
 }
 
-export function createServer() {
+export function createServer(): Server {
   return http.createServer(handler);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const port = Number(process.env.PORT || process.argv[2] || 4103);
+  const port = Number(process.env.PORT || process.argv[2] || 4101);
   createServer().listen(port, "127.0.0.1", () => {
-    console.log(`fixed-app listening on http://127.0.0.1:${port}`);
+    console.log(`reference-app listening on http://127.0.0.1:${port}`);
   });
 }

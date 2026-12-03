@@ -1,85 +1,163 @@
+<div align="center">
+
 # vibecode-anything
 
-> **Vibecode any app from a URL, CLI, repo, API, image, or video — piece by piece, differentially verified against an automated oracle at every step.**
+### Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated oracle at every step.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+**See an app or behavior you want to rebuild. Capture executable golden traces. Iterate until the differential oracle passes.**
 
-Coding agents (Claude Code, Cursor, Antigravity, Codex) can already write code fast. What they lack is **an automated Oracle** that knows whether what they vibecoded actually matches the reference behavior — especially outside toy web demos.
+[![GitHub stars](https://img.shields.io/github/stars/nguyenthanhthe/vibecode-anything?style=flat-square&logo=github)](https://github.com/nguyenthanhthe/vibecode-anything/stargazers)
+[![License: MIT](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
+[![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
+[![Subtle Bugs Caught](https://img.shields.io/badge/oracle%20accuracy-23%2F23%20(100%25)-16a34a?style=flat-square)](#benchmarks)
 
-`vibecode-anything` closes that gap:
+[Quick Start](#quick-start) · [How It Works](#how-it-works) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
-1. **Ingest** any reference (`CLI`, `URL`, `API`, `repo`, `image`, `video`, or external adapters like `rea` / `CLI-Anything`) into a machine-checkable `.vibecode/contract.json`.
-2. **Build** incrementally with your favorite coding agent & workflow (`superpowers`, `SKILL.md`, etc.).
-3. **Verify** with a **Differential Oracle** that replays golden traces against your new build and outputs an objective **Parity Score** + exact diffs until the gate passes.
+<code>npx vibecode-anything setup</code>
+
+</div>
+
+> [!IMPORTANT]
+> **Local-first & sandbox-safe:** All probing, rendering, and differential checks run locally on your machine using Node built-ins. CLI ingest probes run inside an isolated temporary sandbox so reference commands never mutate your working directory.
+
+> [!TIP]
+> **Coding agents:** Point your agent at [`skills/vibecode-anything/SKILL.md`](skills/vibecode-anything/SKILL.md) or connect over stdio MCP with `vibecode-anything mcp` for the full ingest → slice-verify → diff → pass loop.
 
 ---
 
-## Why not just prompt Claude Code?
+Coding agents can already write code fast. What they lack is **an automated Oracle** that knows whether what they vibecoded actually matches the reference behavior — especially when a broken build still returns HTTP `200`, exits `0` with valid JSON, or matches image dimensions at `360×240`.
 
-| Dimension | Raw Prompt + Ad-hoc Skills | `vibecode-anything` |
-| :--- | :--- | :--- |
-| **Input understanding** | Guesses layout/behavior from prose or screenshots | Captures **executable golden traces** in `.vibecode/contract.json` |
-| **Definition of "Done"** | Agent self-grades (*"Looks good!"*) | **Differential Oracle** reports `14/15 checks pass · exact diff` |
-| **Multi-tool chaos** | 10+ fragmented repos fighting over context | **1 shared contract**, thin adapters, zero context bloat |
-
----
+`vibecode-anything` captures executable behavior into a machine-checkable `.vibecode/contract.json`, lets your agent build incrementally slice by slice, and scores every change with an objective **Parity Gate** and exact diffs.
 
 ## Quick Start
 
-```bash
-# Install globally or run via npx
-npm install -g vibecode-anything
+Paste this into your coding agent:
 
-# 1. Ingest a reference into a v0.2 contract
-vibecode-anything ingest --domain cli --source "node ./ref-cli.mjs" --force
+```text
+Install vibecode-anything with npm i -g vibecode-anything, then run vibecode-anything setup.
+Ingest the reference into .vibecode/contract.json and iterate slice by slice until vibecode-anything verify --strict passes.
+```
+
+### Connect your agent (MCP + Skill)
+
+Install globally and register MCP + `SKILL.md` for Claude Code, Cursor, or Antigravity:
+
+```bash
+npm install -g vibecode-anything
+vibecode-anything setup --clients auto --scope project
+vibecode-anything setup --dry-run
+vibecode-anything doctor              # verify Node, optional adapters, and MCP registration
+vibecode-anything doctor --strict     # promote optional adapter/MCP warnings to exit 1
+```
+
+`vibecode-anything mcp` speaks **newline-delimited JSON-RPC 2.0 over stdio** (zero stdout log noise):
+
+- **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
+- **Resources:** `vibecode://contract`, `vibecode://last-report`
+- **Incremental slices:** `vibecode_verify` accepts `sliceIds`, and `vibecode_status` includes a per-slice progress summary from `.vibecode/contract.json`.
+
+### Use from the terminal (CLI)
+
+```bash
+# 1. Ingest a reference into a v0.3 contract (.vibecode/contract.json)
+vibecode-anything ingest --domain cli --source "node ./ref-cli.ts" --force
 vibecode-anything ingest --domain web --source "http://localhost:3000" --route / --route /tasks --force
 vibecode-anything ingest --domain image --source ./mockup.png --force
 vibecode-anything ingest --domain video --source ./frames/ --force
 
 # 2. Run the differential oracle against your new build
-vibecode-anything verify --target "node ./new-cli.mjs"
-vibecode-anything verify --target "node ./new-cli.mjs" --strict   # soft mismatches fail too
-vibecode-anything verify --target "node ./new-cli.mjs" --slice cli-core   # verify one incremental slice
+vibecode-anything verify --target "node ./new-cli.ts"
+vibecode-anything verify --target "node ./new-cli.ts" --strict                 # soft mismatches fail too
+vibecode-anything verify --target "node ./new-cli.ts" --slice cli-core         # verify one incremental slice
 
-# 3. Re-verify automatically when a target or its source changes
-vibecode-anything watch --target "node ./new-cli.mjs" --watch-path ./src --debounce 250
+# 3. Re-verify automatically when source files change
+vibecode-anything watch --target "node ./new-cli.ts" --watch-path ./src --debounce 250
 
-# 4. Inspect status / one diff
+# 4. Inspect contract status or one invariant diff
 vibecode-anything status
 vibecode-anything diff --invariant inv-cli-help
-
-# 5. Check the environment (Node, adapters, optional CLIs, MCP registration)
-vibecode-anything doctor
-vibecode-anything doctor --strict   # warnings become exit 1
-
-# 6. Register MCP + SKILL.md for Claude Code / Cursor / Antigravity
-vibecode-anything setup --clients auto --scope project
-vibecode-anything setup --dry-run
 ```
 
-### MCP server
+## How It Works
 
-`vibecode-anything mcp` speaks **newline-delimited JSON-RPC 2.0 over stdio** (never logs to stdout):
+```mermaid
+flowchart LR
+  Ref["Reference<br/>CLI · Web · API · Repo · Image · Video"] -->|"ingest"| Contract[".vibecode/contract.json<br/>Hard & Soft Invariants + Slices"]
+  Contract --> Agent["Coding Agent<br/>Builds Slice by Slice"]
+  Agent -->|"verify / watch"| Oracle["Differential Oracle<br/>Hard 100% · Soft / --strict"]
+  Oracle -->|"fail -> diff"| Agent
+  Oracle -->|"pass"| Gate["Parity Gate Exit 0"]
+```
 
-- **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
-- **Resources:** `vibecode://contract`, `vibecode://last-report`
-- `vibecode_verify` also accepts `sliceIds` for incremental slice verification; `vibecode_status` reports a slice summary from the contract.
+**What counts as done.** Behavior, not vibes. `ingest` records executable golden traces, DOM landmarks, API schemas, exported symbols, visual layout regions, and video keyframes into `.vibecode/contract.json`. Your rebuild is done only when the differential oracle verifies parity against the contract.
 
----
+**Why not just prompt a coding agent?**
+
+| Dimension | Raw Prompt + Ad-hoc Checks | `vibecode-anything` |
+| :--- | :--- | :--- |
+| **Input understanding** | Guesses layout/behavior from prose or screenshots | Captures **executable golden traces** in `.vibecode/contract.json` |
+| **Definition of "Done"** | Agent self-grades (*"Looks good!"*) | **Differential Oracle** reports `14/15 checks pass · exact diff` |
+| **Multi-tool chaos** | Fragmented scripts fighting over context | **1 shared contract**, thin adapters, zero context bloat |
+
+**Two-tier parity gate.** Hard invariants (exit codes, golden stdout/stderr, JSON schemas, DOM landmarks, image dimensions, monotonic video state order) must pass 100% (`exit 1` on failure). Soft perceptual invariants (SSIM, pixel diff ratio, color palette, XY-cut region IoU, motion IoU) emit warnings by default (`exit 0`) and become hard gate failures under `--strict` (`exit 1`). If every evaluated invariant is skipped (`ADAPTER_MISSING`), the gate returns `incomplete` (`exit 2`).
+
+**Incremental slices & watch mode.** Multi-invariant contracts group checks into deterministic dependency-ordered slices. Use `--slice <id>` to focus verification on one unit at a time while tracking slice completion in `.vibecode/contract.json`, or run `vibecode-anything watch` to debounce file edits and surface `newlyFixed` / `newlyBroken` transitions live.
+
+**Zero runtime dependencies.** Core CLI, pure-Node PNG codec, SSIM/YIQ/dHash/XY-cut layout engine, monotone video DP aligner, file watcher, doctor diagnostics, and JSON-RPC 2.0 MCP server run on Node.js built-ins alone. Optional adapters (`Playwright`, `sharp`, `ffmpeg`/`ffprobe`) plug in automatically and degrade cleanly with `ADAPTER_MISSING` hints when absent.
+
+## What You Can Verify
+
+| Domain | Status | Ingestor | Differential Oracle | Optional Adapter / Fallback |
+| :--- | :---: | :--- | :--- | :--- |
+| `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probe, JSON schema capture | Exit code, stdout/stderr, JSON schema, `jsonPaths`, golden line diff | None (Node built-in) |
+| `web` / `url` | Verified | Routes + HTML landmarks + optional recorded flow & network trace | `web_route`, `web_flow`, `web_network` | `Playwright` optional (native `fetch` fallback) |
+| `api` | Verified | OpenAPI 3.x / Swagger 2.0 & REST endpoints | Status, JSON subset, JSON schema | None (native `fetch`) |
+| `repo` | Verified | Exported symbol scan | `repo_exports` | None (Node built-in) |
+| `image` | Verified | Dimensions, palette, XY-cut layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff PNG, palette, region IoU | `sharp` optional (pure-Node PNG built-in) |
+| `video` | Verified | Scene keyframes or ordered PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU | `ffmpeg`/`ffprobe` optional (frame dir works) |
+| `rea` / `cli-anything` | Verified | Thin JSON contract importers | Reuses the same multi-modal oracles | None (JSON bridge) |
 
 ## Examples
 
-Copy-pasteable, zero-dependency walkthroughs live in [`examples/`](examples/README.md) (each runs in `os.tmpdir()` and cleans up automatically):
+Self-contained, offline, zero-dependency walkthroughs live in [`examples/`](examples/README.md). Each runner executes inside an isolated `os.tmpdir()` workspace and cleans up on exit so `.vibecode/` is never left in the repository:
 
 ```bash
-node examples/01-cli-rebuild/run.mjs        # CLI ingest -> broken build fails (exit 1) -> diff -> fixed passes (exit 0)
-node examples/02-web-image-rebuild/run.mjs  # Web HTTP fallback + pure-Node PNG soft-warn vs --strict + diff PNG
+node examples/01-cli-rebuild/run.ts        # CLI ingest -> broken build fails (exit 1) -> diff -> fixed passes (exit 0)
+node examples/02-web-image-rebuild/run.ts  # Web HTTP fallback + pure-Node PNG soft-warn vs --strict + diff PNG
 ```
 
-- [Example 01 — CLI Rebuild (`invoice-cli`)](examples/01-cli-rebuild/README.md)
-- [Example 02 — Web & Image Rebuild (`StatusPulse`)](examples/02-web-image-rebuild/README.md)
+| Walkthrough | Domains | What It Proves |
+| :--- | :--- | :--- |
+| [Example 01 — CLI Rebuild (`invoice-cli`)](examples/01-cli-rebuild/README.md) | `cli` | Catches a dropped `qty` multiplier that still exits `0` with valid JSON keys, inspects the exact diff, and verifies the fixed rebuild (`100%` hard parity). |
+| [Example 02 — Web & Image Rebuild (`StatusPulse`)](examples/02-web-image-rebuild/README.md) | `web`, `image` | Catches missing `<nav>` / `<table>` / `<title>` on HTTP `200` routes via `fetch` fallback, then compares default soft-warn (`exit 0`) vs `--strict` (`exit 1`) + pixel-diff PNG. |
 
----
+## Benchmarks
+
+Run the self-contained differential mutation & coverage suite (`node benchmarks/run.ts`) across all 5 domains (`cli`, `web`, `image`, `video`, `api`):
+
+| Domain | Tasks / Mutants | Naive Baseline Caught | `vibecode-anything` Oracle Caught |
+| :--- | :---: | :---: | :---: |
+| `cli` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
+| `web` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
+| `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
+| `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
+| `api` | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
+| **Total** | **23** | **0 / 23 (0.0%)** | **23 / 23 (100.0%)** |
+
+```bash
+node benchmarks/run.ts                          # print Markdown coverage & subtle-bug tables
+node benchmarks/run.ts --json                   # emit machine-readable benchmark JSON
+```
+
+The A/B agent evaluation protocol and golden/results aggregator live in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md):
+
+```bash
+node benchmarks/runner.ts --list
+node benchmarks/runner.ts --prepare             # ingest each task's reference into benchmarks/golden/
+node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/summary.json + Markdown table
+```
 
 ## CLI Reference
 
@@ -96,52 +174,52 @@ node examples/02-web-image-rebuild/run.mjs  # Web HTTP fallback + pure-Node PNG 
 | `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|claude-code,cursor,antigravity>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
 | `help` | Print CLI usage summary (also `--help` / `-h` after any subcommand) | `--help`, `-h` |
 
-**Exit codes:** `0` = command succeeded or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, existing contract without `--force` on `init`, or setup config error; `2` = missing/invalid target or contract, missing required adapter (`incomplete` gate), missing `diff` invariant ID, or unknown command.
+**Exit codes:** `0` = command succeeded or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, existing contract without `--force` on `init`, `doctor` check failure (or warning with `--strict`), or setup config error; `2` = missing/invalid target or contract, missing required adapter (`incomplete` gate), missing `diff` invariant ID, or unknown command.
 
 ---
 
-## Domains & adapters
+## FAQ
 
-| Domain | Ingestor | Oracle | External adapter |
-| :--- | :--- | :--- | :--- |
-| `cli` / `script` | `--help` tree, subcommands, flags, negative probe, JSON schema capture | Exit code, stdout/stderr, JSON schema, `jsonPaths`, golden line diff | none |
-| `web` / `url` | Routes + landmarks + optional recorded flow/network | `web_route`, `web_flow`, `web_network` | Playwright (optional; native `fetch` fallback) |
-| `api` | OpenAPI/REST endpoints | JSON subset + schema | none |
-| `repo` | Exported symbol scan | `repo_exports` | none |
-| `image` | Dimensions, palette, layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff, palette, region IoU | `sharp` (optional; pure-Node PNG works) |
-| `video` | Scene keyframes or ordered PNG frame dir + `.srt/.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU | `ffmpeg`/`ffprobe` (optional; frame dir works) |
-| `rea` / `cli-anything` | Thin JSON contract importers | Reuses the same oracles | none |
+<details>
+<summary><strong>Which coding agents work with vibecode-anything?</strong></summary>
 
-Everything core is **zero-dependency** (Node built-ins only). Optional adapters degrade gracefully with `ADAPTER_MISSING` diagnostics and install/fallback hints.
+Any agent that supports local stdio MCP servers or agent skills. `vibecode-anything setup` automatically registers MCP configs and installs `SKILL.md` for Claude Code, Cursor, and Antigravity; other clients (such as OpenCode or Codex) can run `vibecode-anything mcp` directly or invoke the CLI.
 
----
+</details>
+
+<details>
+<summary><strong>Do I need Playwright, sharp, or ffmpeg installed?</strong></summary>
+
+No. Core CLI, API, repo, HTTP fallback web verification, pure-Node PNG encoding/decoding + SSIM/layout comparison, and frame-directory video verification work with zero external dependencies. Installing `Playwright`, `sharp`, or `ffmpeg`/`ffprobe` unlocks full interactive browser flows (`web_flow` / `web_network`), non-PNG formats (JPEG/WebP), and raw `.mp4`/`.mov` scene extraction. Run `vibecode-anything doctor` to check what is available.
+
+</details>
+
+<details>
+<summary><strong>How does --strict differ from default verify mode?</strong></summary>
+
+By default, hard invariants must pass 100% (`exit 1` if any fail) while soft perceptual/layout invariants warn (`exit 0`, `pass_with_warnings`). Passing `--strict` promotes soft mismatches into hard gate failures (`exit 1`).
+
+</details>
+
+<details>
+<summary><strong>How do --slice and watch speed up agent build loops?</strong></summary>
+
+Contracts group invariants into dependency-ordered slices. Passing `--slice <id>` verifies only the target slice and records its progress in `.vibecode/contract.json`, while `watch` debounces filesystem edits and reports `newlyFixed` and `newlyBroken` transitions on every save.
+
+</details>
+
+<details>
+<summary><strong>Does vibecode-anything upload my code or targets anywhere?</strong></summary>
+
+No. All ingestion, sandboxing, differential verification, image diffing, and MCP serving run 100% locally.
+
+</details>
 
 ## Roadmap
 
 - [x] **v0.1.0-alpha:** Core `.vibecode/contract.json` schema, CLI skeleton, `cli` differential oracle, `SKILL.md`
 - [x] **v0.2.0:** Multi-modal ingest/oracle support (`web`, `api`, `repo`, `image`, `video`), `rea` / `CLI-Anything` adapters, stdio MCP server, idempotent `setup`, and the A/B benchmark harness
-- [x] **v0.3.0:** Incremental slice tracking in .vibecode/contract.json, watch mode, environment doctor, and 100% TypeScript test/benchmark suite
-
----
-
-## Benchmarks
-
-Run the self-contained offline mutation & coverage suite (generates contracts + injects subtle regressions across CLI, web, image, and video):
-
-```bash
-node benchmarks/run.ts                          # print Markdown coverage & subtle-bug tables
-node benchmarks/run.ts --json                   # emit machine-readable benchmark JSON
-```
-
-The A/B agent evaluation protocol and golden/results aggregator live in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md):
-
-```bash
-node benchmarks/runner.ts --list
-node benchmarks/runner.ts --prepare             # ingest each task's reference into benchmarks/golden/
-node benchmarks/runner.ts --results <dir>       # aggregate runs → benchmarks/summary.json + Markdown table
-```
-
----
+- [x] **v0.3.0:** 100% strict TypeScript codebase (`src/`, `test/`, `benchmarks/`, `examples/`), incremental slice tracking, `watch` mode, and `doctor` diagnostics
 
 ## Documentation
 
@@ -151,7 +229,8 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs → benchmarks/
 - [Implementation Plan](docs/implementation-plan.md)
 - [Benchmark Protocol](benchmarks/PROTOCOL.md)
 - [Agent Skill](skills/vibecode-anything/SKILL.md)
+- [Roadmap Queue](docs/roadmap-queue.md) & [Evolution Log](docs/evolution-log.md)
 
 ## License
 
-MIT
+[MIT](LICENSE)
