@@ -21,6 +21,13 @@ import type {
 } from "../core/types.js";
 
 const LANDMARK_TAGS = ["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"];
+const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
+
+type WebRouteInput = WebRouteOption & { timeoutMs?: number };
+type WebIngestOptions = Omit<IngestOptions, "routes"> & {
+  routes?: Array<string | WebRouteInput>;
+  timeoutMs?: number;
+};
 
 interface NormalizedRoute {
   path: string;
@@ -28,6 +35,7 @@ interface NormalizedRoute {
   waitUntil: string;
   id?: string;
   titleContains?: string;
+  timeoutMs?: number;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -78,16 +86,21 @@ function extractLandmarks(html: string): WebLandmark[] {
   return landmarks;
 }
 
-function normalizeRoute(route: string | WebRouteOption): NormalizedRoute {
+function normalizeRoute(route: string | WebRouteInput): NormalizedRoute {
   if (typeof route === "string") return { path: route.startsWith("/") ? route : `/${route}`, waitUntil: "networkidle" };
   if (!route || typeof route !== "object" || Array.isArray(route)) return { path: "/", waitUntil: "networkidle" };
   const vp = route.viewport;
+  const timeoutMs =
+    typeof route.timeoutMs === "number" && Number.isFinite(route.timeoutMs) && route.timeoutMs > 0
+      ? route.timeoutMs
+      : undefined;
   return {
     path: route.path || "/",
     viewport: vp && typeof vp === "object" && typeof vp.width === "number" && typeof vp.height === "number" ? vp : undefined,
     waitUntil: route.waitUntil || "networkidle",
     id: route.id,
-    titleContains: route.titleContains
+    titleContains: route.titleContains,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {})
   };
 }
 
@@ -119,10 +132,40 @@ function slugify(text: string): string {
   return String(text).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "route";
 }
 
+function resolvePlaywright(candidate: unknown): PlaywrightLike | null {
+  if (!candidate || typeof candidate !== "object") return null;
+  const mod = candidate as Partial<PlaywrightLike> & { default?: Partial<PlaywrightLike> };
+  if (mod.chromium && typeof mod.chromium.launch === "function") {
+    return mod as PlaywrightLike;
+  }
+  if (mod.default?.chromium && typeof mod.default.chromium.launch === "function") {
+    return mod.default as PlaywrightLike;
+  }
+  return null;
+}
+
 async function getPlaywright(deps: IngestDeps): Promise<PlaywrightLike | null> {
   const explicit = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
   if (explicit === null) return null;
-  return explicit || (await loadPlaywright(deps));
+  const loaded = explicit !== undefined ? explicit : await loadPlaywright(deps);
+  return resolvePlaywright(loaded);
+}
+
+function isValidBBox(box: unknown): box is { x: number; y: number; w: number; h: number } {
+  if (!isObject(box)) return false;
+  const { x, y, w, h } = box as Record<string, unknown>;
+  return (
+    typeof x === "number" &&
+    typeof y === "number" &&
+    typeof w === "number" &&
+    typeof h === "number" &&
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(w) &&
+    Number.isFinite(h) &&
+    w > 0 &&
+    h > 0
+  );
 }
 
 function normalizeNetworkEntry(entry: {
@@ -143,7 +186,7 @@ function normalizeNetworkEntry(entry: {
   return out;
 }
 
-export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
+export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
   if (!source || typeof source !== "string") {
     throw new VibecodeError("TARGET_MISSING", "Web ingestor requires --source <url>");
@@ -151,6 +194,13 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   const cwd = options.cwd || process.cwd();
   const { artifactsDir } = resolveWorkspace(cwd);
   ensureDir(artifactsDir);
+
+  const defaultTimeoutMs =
+    typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : typeof deps.timeoutMs === "number" && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0
+        ? deps.timeoutMs
+        : 15000;
 
   const warnings: Diagnostic[] = [];
   let defaultRoute = "/";
@@ -163,136 +213,153 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
 
   const pw = await getPlaywright(deps);
   let browser: PlaywrightBrowserLike | null = null;
+  let playwrightActive = false;
+  let launchFailureMessage: string | null = null;
   const invariants: Invariant[] = [];
   const artifacts: ContractArtifacts = { root: ".vibecode/artifacts", files: {} };
 
   try {
     if (pw) {
-      browser = await pw.chromium.launch({ headless: true });
+      try {
+        browser = await pw.chromium.launch({ headless: true });
+        playwrightActive = true;
+      } catch (err: unknown) {
+        browser = null;
+        playwrightActive = false;
+        launchFailureMessage = errorMessage(err);
+      }
+    }
+
+    if (browser) {
       for (const route of routes) {
         const url = buildUrl(source, route.path);
         const viewport = route.viewport || { width: 1280, height: 720 };
+        const timeoutMs = route.timeoutMs ?? defaultTimeoutMs;
         const page = await browser.newPage({ viewport });
-        const network: Array<{ method: string; pathPattern: string; status: number; contentType?: string }> = [];
-        const consoleErrors: string[] = [];
-        const pageErrors: string[] = [];
-        const onResponse = (res: PlaywrightResponseLike): void => {
+        try {
+          const network: Array<{ method: string; pathPattern: string; status: number; contentType?: string }> = [];
+          const consoleErrors: string[] = [];
+          const pageErrors: string[] = [];
+          const onResponse = (res: PlaywrightResponseLike): void => {
+            try {
+              const parsed = new URL(res.url());
+              if (parsed.pathname === "/favicon.ico") return;
+              network.push({
+                method: res.request().method(),
+                pathPattern: parsed.pathname,
+                status: res.status(),
+                contentType: res.headers()?.["content-type"]
+              });
+            } catch { /* ignore */ }
+          };
+          if (typeof page.on === "function") {
+            page.on("response", onResponse);
+            page.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+            page.on("pageerror", (err) => pageErrors.push(err.message || String(err)));
+          }
+          let response: PlaywrightResponseLike | null = null;
           try {
-            const parsed = new URL(res.url());
-            network.push({
-              method: res.request().method(),
-              pathPattern: parsed.pathname,
-              status: res.status(),
-              contentType: res.headers()["content-type"]
-            });
-          } catch { /* ignore */ }
-        };
-        if (typeof page.on === "function") {
-          page.on("response", onResponse);
-          page.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
-          page.on("pageerror", (err) => pageErrors.push(err.message || String(err)));
-        }
-        let response: PlaywrightResponseLike | null = null;
-        try {
-          response = await page.goto(url, { waitUntil: route.waitUntil, timeout: 15000 });
-        } catch (err: unknown) {
-          warnings.push({ code: "EXEC_ERROR", message: `Navigation failed for ${url}: ${errorMessage(err)}` });
-          await page.close?.();
-          continue;
-        }
-        const title = await page.title();
-        const landmarks = await page.$$eval(LANDMARK_TAGS.map((t) => t).join(","), (nodes) =>
-          nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
-        ).catch(() => [] as Array<{ tag: string; text: string }>);
-        const boundingBoxes: WebBoundingBox[] = [];
-        const seenBoxTags = new Set<string>();
-        for (const lm of landmarks) {
-          if (seenBoxTags.has(lm.tag)) continue;
-          seenBoxTags.add(lm.tag);
-          const box = await page.$eval(lm.tag, (el) => {
-            const r = el.getBoundingClientRect();
-            const vw = window.innerWidth || 1;
-            const vh = window.innerHeight || 1;
-            return { x: r.x / vw, y: r.y / vh, w: r.width / vw, h: r.height / vh };
-          }).catch(() => null);
-          if (box) boundingBoxes.push({ selector: lm.tag, bbox: box });
-        }
+            response = await page.goto(url, { waitUntil: route.waitUntil, timeout: timeoutMs });
+          } catch (err: unknown) {
+            warnings.push({ code: "EXEC_ERROR", message: `Navigation failed for ${url}: ${errorMessage(err)}` });
+            continue;
+          }
+          const title = await page.title();
+          const landmarks = await page.$$eval(LANDMARK_TAGS.map((t) => t).join(","), (nodes) =>
+            nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
+          ).catch(() => [] as Array<{ tag: string; text: string }>);
+          const boundingBoxes: WebBoundingBox[] = [];
+          const seenBoxTags = new Set<string>();
+          for (const lm of landmarks) {
+            if (seenBoxTags.has(lm.tag)) continue;
+            seenBoxTags.add(lm.tag);
+            const box = await page.$eval(lm.tag, (el) => {
+              const r = el.getBoundingClientRect();
+              const vw = window.innerWidth || 1;
+              const vh = window.innerHeight || 1;
+              return { x: r.x / vw, y: r.y / vh, w: r.width / vw, h: r.height / vh };
+            }).catch(() => null);
+            if (isValidBBox(box)) boundingBoxes.push({ selector: lm.tag, bbox: box });
+          }
 
-        const slug = slugify(route.path);
-        const shotName = `web/${slug}.png`;
-        try {
-          const buf = await page.screenshot({ fullPage: false });
-          if (buf) artifacts.files[`web-${slug}`] = saveArtifact(buf, shotName, cwd);
-        } catch { /* screenshot optional */ }
+          const slug = slugify(route.path);
+          const shotName = `web/${slug}.png`;
+          try {
+            const buf = await page.screenshot({ fullPage: false });
+            if (buf) artifacts.files[`web-${slug}`] = saveArtifact(buf, shotName, cwd);
+          } catch { /* screenshot optional */ }
 
-        const titleVal = route.titleContains || (title ? title : undefined);
-        const routeInv: Invariant = {
-          id: route.id || `inv-web-${slug}`,
-          domain: "web",
-          type: "web_route",
-          severity: "hard",
-          description: `Route ${route.path} returns expected status and landmarks`,
-          tags: ["web", "route", "hard"],
-          sourceId: "src-1",
-          input: { path: route.path, viewport, waitUntil: route.waitUntil },
-          expected: {
-            status: response?.status() ?? 200,
-            ...(titleVal ? { titleContains: titleVal } : {}),
-            landmarks: landmarks.map((lm) => ({
-              tag: lm.tag,
-              required: true,
-              ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
-            }))
-          },
-          tolerance: {}
-        };
-        invariants.push(routeInv);
-
-        if (boundingBoxes.length) {
-          invariants.push({
-            id: `inv-web-${slug}-layout`,
+          const titleVal = route.titleContains || (title ? title : undefined);
+          const routeInv: Invariant = {
+            id: route.id || `inv-web-${slug}`,
             domain: "web",
             type: "web_route",
-            severity: "soft",
-            description: `Route ${route.path} preserves landmark layout`,
-            tags: ["web", "layout", "soft"],
+            severity: "hard",
+            description: `Route ${route.path} returns expected status and landmarks`,
+            tags: ["web", "route", "hard"],
             sourceId: "src-1",
             input: { path: route.path, viewport, waitUntil: route.waitUntil },
-            expected: { status: response?.status() ?? 200, boundingBoxes },
-            tolerance: { minLayoutIoU: 0.75 }
-          });
-        }
-
-        const normalizedNet = (page.__networkCalls || network).map(normalizeNetworkEntry);
-        if (normalizedNet.length) {
-          invariants.push({
-            id: `inv-web-${slug}-network`,
-            domain: "web",
-            type: "web_network",
-            severity: "hard",
-            description: `Route ${route.path} issues expected network calls`,
-            tags: ["web", "network", "hard"],
-            sourceId: "src-1",
-            input: { triggerPath: route.path, viewport, waitUntil: route.waitUntil },
-            expected: { networkCalls: normalizedNet },
+            expected: {
+              status: response?.status() ?? 200,
+              ...(titleVal ? { titleContains: titleVal } : {}),
+              landmarks: landmarks.map((lm) => ({
+                tag: lm.tag,
+                required: true,
+                ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
+              }))
+            },
             tolerance: {}
-          });
-        }
+          };
+          invariants.push(routeInv);
 
-        await page.close?.();
+          if (boundingBoxes.length) {
+            invariants.push({
+              id: `inv-web-${slug}-layout`,
+              domain: "web",
+              type: "web_route",
+              severity: "soft",
+              description: `Route ${route.path} preserves landmark layout`,
+              tags: ["web", "layout", "soft"],
+              sourceId: "src-1",
+              input: { path: route.path, viewport, waitUntil: route.waitUntil },
+              expected: { status: response?.status() ?? 200, boundingBoxes },
+              tolerance: { minLayoutIoU: 0.75 }
+            });
+          }
+
+          const normalizedNet = (page.__networkCalls || network).map(normalizeNetworkEntry);
+          if (normalizedNet.length) {
+            invariants.push({
+              id: `inv-web-${slug}-network`,
+              domain: "web",
+              type: "web_network",
+              severity: "hard",
+              description: `Route ${route.path} issues expected network calls`,
+              tags: ["web", "network", "hard"],
+              sourceId: "src-1",
+              input: { triggerPath: route.path, viewport, waitUntil: route.waitUntil },
+              expected: { networkCalls: normalizedNet },
+              tolerance: {}
+            });
+          }
+        } finally {
+          try { await page.close?.(); } catch { /* ignore */ }
+        }
       }
     } else {
       warnings.push({
         code: "ADAPTER_DEGRADED",
-        message: "Playwright is not installed; using native fetch + HTML landmark fallback (web_flow/boundingBoxes unavailable).",
+        message: launchFailureMessage
+          ? `Playwright failed to launch Chromium (${launchFailureMessage}); using native fetch + HTML landmark fallback (web_flow/boundingBoxes unavailable).`
+          : "Playwright is not installed; using native fetch + HTML landmark fallback (web_flow/boundingBoxes unavailable).",
         adapter: "playwright",
-        installHint: "npm install -D playwright && npx playwright install chromium"
+        installHint: PLAYWRIGHT_INSTALL_HINT
       });
       for (const route of routes) {
         const url = buildUrl(source, route.path);
         let obs: FetchRouteObservation;
         try {
-          obs = await (deps.fetchRoute || fetchRoute)(url, route.viewport);
+          obs = await (deps.fetchRoute || fetchRoute)(url, route.viewport, route.timeoutMs ?? defaultTimeoutMs);
         } catch (err: unknown) {
           warnings.push({ code: "EXEC_ERROR", message: `Fetch failed for ${url}: ${errorMessage(err)}` });
           continue;
@@ -321,12 +388,14 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     // web flow from CLI --flow <file.json>
     if (options.flow && typeof options.flow === "object" && !Array.isArray(options.flow)) {
       const flow = options.flow;
-      if (!pw) {
+      if (!browser) {
         warnings.push({
           code: "ADAPTER_MISSING",
-          message: "web_flow verification requires Playwright; flow invariant was not emitted.",
+          message: launchFailureMessage
+            ? `web_flow verification requires Playwright Chromium (${launchFailureMessage}); flow invariant was not emitted.`
+            : "web_flow verification requires Playwright; flow invariant was not emitted.",
           adapter: "playwright",
-          installHint: "npm install -D playwright && npx playwright install chromium"
+          installHint: PLAYWRIGHT_INSTALL_HINT
         });
       } else {
         invariants.push({
@@ -359,7 +428,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
 
   return {
     domain: "web",
-    sources: [{ id: "src-1", kind: "web", ref: source, meta: { routes: routes.map((r) => r.path), playwright: Boolean(pw) } }],
+    sources: [{ id: "src-1", kind: "web", ref: source, meta: { routes: routes.map((r) => r.path), playwright: playwrightActive } }],
     artifacts,
     invariants,
     warnings

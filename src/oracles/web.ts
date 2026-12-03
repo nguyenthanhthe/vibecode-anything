@@ -8,6 +8,7 @@ import type {
   LayoutRegion,
   OracleContext,
   OracleInvariantOutcome,
+  PlaywrightBrowserLike,
   PlaywrightLike,
   PlaywrightPageLike,
   PlaywrightResponseLike,
@@ -16,10 +17,47 @@ import type {
   WebLandmark
 } from "../core/types.js";
 
+const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
+
+type PlaywrightActionPage = Omit<PlaywrightPageLike, "fill" | "click" | "press" | "selectOption"> & {
+  fill(selector: string, value: string, options?: { timeout?: number }): Promise<void>;
+  click(selector: string, options?: { timeout?: number }): Promise<void>;
+  press(selector: string, key: string, options?: { timeout?: number }): Promise<void>;
+  selectOption(selector: string, value: string, options?: { timeout?: number }): Promise<unknown>;
+};
+
+function resolvePlaywright(candidate: unknown): PlaywrightLike | null {
+  if (!candidate || typeof candidate !== "object") return null;
+  const mod = candidate as Partial<PlaywrightLike> & { default?: Partial<PlaywrightLike> };
+  if (mod.chromium && typeof mod.chromium.launch === "function") {
+    return mod as PlaywrightLike;
+  }
+  if (mod.default?.chromium && typeof mod.default.chromium.launch === "function") {
+    return mod.default as PlaywrightLike;
+  }
+  return null;
+}
+
 async function getPlaywright(deps: VerifyDeps): Promise<PlaywrightLike | null> {
   const explicit = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
   if (explicit === null) return null;
-  return explicit || (await loadPlaywright(deps));
+  const loaded = explicit !== undefined ? explicit : await loadPlaywright(deps);
+  return resolvePlaywright(loaded);
+}
+
+async function launchBrowser(pw: PlaywrightLike, featureName: string): Promise<PlaywrightBrowserLike> {
+  try {
+    return await pw.chromium.launch({ headless: true });
+  } catch (err: unknown) {
+    throw new VibecodeError(
+      "ADAPTER_MISSING",
+      `${featureName} requires Playwright Chromium (${errorMessage(err)})`,
+      {
+        adapter: "playwright",
+        installHint: PLAYWRIGHT_INSTALL_HINT
+      }
+    );
+  }
 }
 
 function buildUrl(base: string, routePath: string): string {
@@ -128,49 +166,63 @@ async function verifyRouteWithPlaywright(
   const expected = invariant.expected || {};
   const url = buildUrl(ctx.target, input.path || "/");
   const viewport = input.viewport || { width: 1280, height: 720 };
-  const browser = await pw.chromium.launch({ headless: true });
+  const browser = await launchBrowser(pw, "web_route verification");
   try {
     const page = await browser.newPage({ viewport });
-    let response: PlaywrightResponseLike | null = null;
     try {
-      response = await page.goto(url, { waitUntil: input.waitUntil || "networkidle", timeout: 15000 });
-    } catch (err: unknown) {
-      return { status: "fail", score: 0, failures: [`navigation failed: ${errorMessage(err)}`], metrics: { backend: "playwright" } };
-    }
-    const failures: string[] = [];
-    const status = response?.status?.() ?? 200;
-    const statusErr = checkStatus(expected.status, status);
-    if (statusErr) failures.push(statusErr);
-    const title = await page.title();
-    if (expected.titleContains && !String(title).includes(expected.titleContains)) {
-      failures.push(`title missing ${JSON.stringify(expected.titleContains)} (got ${JSON.stringify(title)})`);
-    }
-    const found = await page.$$eval("header,nav,main,footer,h1,h2,form,table,ul", (nodes) =>
-      nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 120) }))
-    ).catch(() => [] as Array<{ tag: string; text: string }>);
-    failures.push(...checkLandmarks(expected.landmarks, found));
-    const metrics: Record<string, unknown> = { backend: "playwright", status, title, landmarkCount: found.length };
-    if (Array.isArray(expected.boundingBoxes) && expected.boundingBoxes.length) {
-      const actualBoxes: WebBoundingBox[] = [];
-      for (const item of expected.boundingBoxes) {
-        const sel = item.selector;
-        if (!sel) continue;
-        const box = await page.$eval(sel, (el) => {
-          const r = el.getBoundingClientRect();
-          return { x: r.x / (window.innerWidth || 1), y: r.y / (window.innerHeight || 1), w: r.width / (window.innerWidth || 1), h: r.height / (window.innerHeight || 1) };
-        }).catch(() => null);
-        if (box) actualBoxes.push({ selector: sel, bbox: box });
+      let response: PlaywrightResponseLike | null = null;
+      try {
+        response = await page.goto(url, { waitUntil: input.waitUntil || "networkidle", timeout: input.timeoutMs || 15000 });
+      } catch (err: unknown) {
+        return { status: "fail", score: 0, failures: [`navigation failed: ${errorMessage(err)}`], metrics: { backend: "playwright" } };
       }
-      const cmp = compareRegionsIoU(dedupeBoxes(expected.boundingBoxes), dedupeBoxes(actualBoxes));
-      metrics.layoutIoU = cmp.meanIoU;
-      const minIoU = invariant.tolerance?.minLayoutIoU ?? 0.75;
-      if (cmp.meanIoU < minIoU) failures.push(`layoutIoU ${cmp.meanIoU.toFixed(3)} < ${minIoU}`);
+      const failures: string[] = [];
+      const status = response?.status?.() ?? 200;
+      const statusErr = checkStatus(expected.status, status);
+      if (statusErr) failures.push(statusErr);
+      const title = await page.title();
+      if (expected.titleContains && !String(title).includes(expected.titleContains)) {
+        failures.push(`title missing ${JSON.stringify(expected.titleContains)} (got ${JSON.stringify(title)})`);
+      }
+      const found = await page.$$eval("header,nav,main,footer,h1,h2,form,table,ul", (nodes) =>
+        nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 120) }))
+      ).catch(() => [] as Array<{ tag: string; text: string }>);
+      failures.push(...checkLandmarks(expected.landmarks, found));
+      const metrics: Record<string, unknown> = { backend: "playwright", status, title, landmarkCount: found.length };
+      if (Array.isArray(expected.boundingBoxes) && expected.boundingBoxes.length) {
+        const actualBoxes: WebBoundingBox[] = [];
+        for (const item of expected.boundingBoxes) {
+          const sel = item.selector;
+          if (!sel) continue;
+          const box = await page.$eval(sel, (el) => {
+            const r = el.getBoundingClientRect();
+            return { x: r.x / (window.innerWidth || 1), y: r.y / (window.innerHeight || 1), w: r.width / (window.innerWidth || 1), h: r.height / (window.innerHeight || 1) };
+          }).catch(() => null);
+          if (
+            box &&
+            Number.isFinite(box.x) &&
+            Number.isFinite(box.y) &&
+            Number.isFinite(box.w) &&
+            Number.isFinite(box.h) &&
+            box.w > 0 &&
+            box.h > 0
+          ) {
+            actualBoxes.push({ selector: sel, bbox: box });
+          }
+        }
+        const cmp = compareRegionsIoU(dedupeBoxes(expected.boundingBoxes), dedupeBoxes(actualBoxes));
+        metrics.layoutIoU = cmp.meanIoU;
+        const minIoU = invariant.tolerance?.minLayoutIoU ?? 0.75;
+        if (cmp.meanIoU < minIoU) failures.push(`layoutIoU ${cmp.meanIoU.toFixed(3)} < ${minIoU}`);
+      }
+      const score =
+        invariant.severity === "soft" && typeof metrics.layoutIoU === "number"
+          ? metrics.layoutIoU
+          : (failures.length ? 0 : 1);
+      return { status: failures.length ? "fail" : "pass", score, failures, metrics };
+    } finally {
+      try { await page.close?.(); } catch { /* ignore */ }
     }
-    const score =
-      invariant.severity === "soft" && typeof metrics.layoutIoU === "number"
-        ? metrics.layoutIoU
-        : (failures.length ? 0 : 1);
-    return { status: failures.length ? "fail" : "pass", score, failures, metrics };
   } finally {
     try { await browser.close(); } catch { /* ignore */ }
   }
@@ -183,14 +235,17 @@ async function verifyRoute(invariant: Invariant, ctx: OracleContext, deps: Verif
     try {
       return await verifyRouteWithPlaywright(invariant, ctx, deps, pw);
     } catch (err: unknown) {
-      if (err instanceof VibecodeError) throw err;
+      if (err instanceof VibecodeError && err.code !== "ADAPTER_MISSING") throw err;
+      if (Array.isArray(invariant.expected?.boundingBoxes) && invariant.expected.boundingBoxes.length > 0) {
+        if (err instanceof VibecodeError) throw err;
+      }
       // fall through to fetch fallback
     }
   }
   if (Array.isArray(invariant.expected?.boundingBoxes) && invariant.expected.boundingBoxes.length > 0) {
     throw new VibecodeError("ADAPTER_MISSING", "web_route boundingBoxes verification requires Playwright", {
       adapter: "playwright",
-      installHint: "npm install -D playwright && npx playwright install chromium"
+      installHint: PLAYWRIGHT_INSTALL_HINT
     });
   }
   return verifyRouteWithFetch(invariant, ctx, deps);
@@ -236,7 +291,7 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
   if (!pw) {
     throw new VibecodeError("ADAPTER_MISSING", "web_flow verification requires Playwright", {
       adapter: "playwright",
-      installHint: "npm install -D playwright && npx playwright install chromium"
+      installHint: PLAYWRIGHT_INSTALL_HINT
     });
   }
   const input = invariant.input || {};
@@ -244,94 +299,119 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
   const startUrl = buildUrl(ctx.target, input.startPath || "/");
   const viewport = input.viewport || { width: 1280, height: 720 };
 
-  const browser = await pw.chromium.launch({ headless: true });
+  const browser = await launchBrowser(pw, "web_flow verification");
   try {
     const page = await browser.newPage({ viewport });
-    const telemetry = await attachTelemetry(page);
-    const failures: string[] = [];
-    await page.goto(startUrl, { waitUntil: "networkidle", timeout: 15000 });
-
-    for (const step of input.steps || []) {
-      try {
-        const selector = step.selector ?? "";
-        if (step.action === "fill") await page.fill(selector, String(step.value ?? ""));
-        else if (step.action === "click") await page.click(selector);
-        else if (step.action === "press") await page.press(selector, step.key || "Enter");
-        else if (step.action === "goto") await page.goto(buildUrl(ctx.target, step.url || step.path || "/"), { waitUntil: step.waitUntil || "networkidle", timeout: step.timeoutMs || 15000 });
-        else if (step.action === "select") await page.selectOption(selector, step.value);
-        else if (step.action === "waitFor") {
-          const timeout = step.timeoutMs || 3000;
-          if (typeof page.waitForFunction === "function") {
-            await page.waitForFunction((txt) => document.body && document.body.innerText.includes(txt), String(step.text || step.value || ""), { timeout });
-          } else if (typeof page.waitForTimeout === "function") {
-            await page.waitForTimeout(Math.min(timeout, 50));
-          }
-        } else if (step.action === "waitForSelector") {
-          await page.waitForSelector(selector, { timeout: step.timeoutMs || 3000 });
-        } else {
-          failures.push(`unsupported flow step action: ${step.action}`);
-        }
-      } catch (err: unknown) {
-        failures.push(`step ${step.action} failed: ${errorMessage(err)}`);
-      }
-    }
-
-    const finalUrl = typeof page.url === "function" ? page.url() : startUrl;
-    if (expected.finalUrlIncludes && !String(finalUrl).includes(expected.finalUrlIncludes)) {
-      failures.push(`finalUrl ${finalUrl} does not include ${expected.finalUrlIncludes}`);
-    }
-
-    let bodyText = "";
     try {
-      bodyText = await page.evaluate(() => document.body ? document.body.innerText : "");
-    } catch { /* ignore */ }
-
-    for (const text of expected.visibleText || []) {
-      if (!bodyText.includes(text)) failures.push(`visibleText missing ${JSON.stringify(text)}`);
-    }
-    for (const text of expected.hiddenText || []) {
-      if (bodyText.includes(text)) failures.push(`hiddenText present ${JSON.stringify(text)}`);
-    }
-
-    const domCounts: Record<string, number> = {};
-    for (const assertion of expected.domAssertions || []) {
-      const count = await page.$$eval(assertion.selector, (els) => els.length).catch(() => 0);
-      domCounts[assertion.selector] = count;
-      if (typeof assertion.count === "number" && count !== assertion.count) {
-        failures.push(`domAssertion ${assertion.selector}: expected count ${assertion.count}, found ${count}`);
-      } else if (count < (assertion.minCount || 1)) {
-        failures.push(`domAssertion ${assertion.selector}: found ${count} < ${assertion.minCount || 1}`);
+      const actionPage = page as unknown as PlaywrightActionPage;
+      const telemetry = await attachTelemetry(page);
+      const failures: string[] = [];
+      const navTimeoutMs = input.timeoutMs || 15000;
+      try {
+        await page.goto(startUrl, { waitUntil: input.waitUntil || "networkidle", timeout: navTimeoutMs });
+      } catch (err: unknown) {
+        return {
+          status: "fail",
+          score: 0,
+          failures: [`navigation failed: ${errorMessage(err)}`],
+          metrics: { backend: "playwright" }
+        };
       }
-    }
 
-    const telemetryNow = telemetry.collect();
-    const networkCalls = telemetryNow.network || [];
-    for (const expectedCall of expected.networkCalls || []) {
-      const method = String(expectedCall.method || "GET").toUpperCase();
-      let re: RegExp | null = null;
-      if (expectedCall.pathPattern) {
-        try { re = new RegExp(expectedCall.pathPattern); } catch { failures.push(`invalid pathPattern ${expectedCall.pathPattern}`); continue; }
+      for (const step of input.steps || []) {
+        try {
+          const selector = step.selector ?? "";
+          const stepTimeoutMs = step.timeoutMs || input.timeoutMs || 5000;
+          if (step.action === "fill") await actionPage.fill(selector, String(step.value ?? ""), { timeout: stepTimeoutMs });
+          else if (step.action === "click") await actionPage.click(selector, { timeout: stepTimeoutMs });
+          else if (step.action === "press") await actionPage.press(selector, step.key || "Enter", { timeout: stepTimeoutMs });
+          else if (step.action === "goto") {
+            await page.goto(buildUrl(ctx.target, step.url || step.path || "/"), {
+              waitUntil: step.waitUntil || "networkidle",
+              timeout: step.timeoutMs || input.timeoutMs || 15000
+            });
+          } else if (step.action === "select") {
+            await actionPage.selectOption(selector, String(step.value ?? ""), { timeout: stepTimeoutMs });
+          } else if (step.action === "waitFor") {
+            const timeout = step.timeoutMs || input.timeoutMs || 3000;
+            if (typeof page.waitForFunction === "function") {
+              await page.waitForFunction(
+                (txt) => Boolean(document.body && document.body.innerText.includes(txt)),
+                String(step.text ?? step.value ?? ""),
+                { timeout }
+              );
+            } else if (typeof page.waitForTimeout === "function") {
+              await page.waitForTimeout(Math.min(timeout, 50));
+            }
+          } else if (step.action === "waitForSelector") {
+            await page.waitForSelector(selector, { timeout: step.timeoutMs || input.timeoutMs || 3000 });
+          } else {
+            failures.push(`unsupported flow step action: ${step.action}`);
+          }
+        } catch (err: unknown) {
+          failures.push(`step ${step.action} failed: ${errorMessage(err)}`);
+        }
       }
-      const match = networkCalls.find((c) => String(c.method).toUpperCase() === method && (!re || re.test(c.pathPattern)) && (expectedCall.status === undefined || c.status === expectedCall.status));
-      if (!match) failures.push(`missing network call ${method} ${expectedCall.pathPattern || ""}${expectedCall.status !== undefined ? " " + expectedCall.status : ""}`);
-    }
-    if (expected.noConsoleErrors) {
-      for (const err of telemetryNow.consoleErrors) failures.push(`console error: ${err}`);
-    }
-    if (expected.noUncaughtExceptions) {
-      for (const err of telemetryNow.pageErrors) failures.push(`uncaught exception: ${err}`);
-    }
 
-    const metrics = {
-      backend: "playwright",
-      finalUrl,
-      visibleTextLength: bodyText.length,
-      domCounts,
-      networkCalls: networkCalls.length,
-      consoleErrors: telemetryNow.consoleErrors.length,
-      pageErrors: telemetryNow.pageErrors.length
-    };
-    return { status: failures.length ? "fail" : "pass", score: failures.length ? 0 : 1, failures, metrics };
+      const finalUrl = typeof page.url === "function" ? page.url() : startUrl;
+      if (expected.finalUrlIncludes && !String(finalUrl).includes(expected.finalUrlIncludes)) {
+        failures.push(`finalUrl ${finalUrl} does not include ${expected.finalUrlIncludes}`);
+      }
+
+      let bodyText = "";
+      try {
+        bodyText = await page.evaluate(() => document.body ? document.body.innerText : "");
+      } catch { /* ignore */ }
+
+      for (const text of expected.visibleText || []) {
+        if (!bodyText.includes(text)) failures.push(`visibleText missing ${JSON.stringify(text)}`);
+      }
+      for (const text of expected.hiddenText || []) {
+        if (bodyText.includes(text)) failures.push(`hiddenText present ${JSON.stringify(text)}`);
+      }
+
+      const domCounts: Record<string, number> = {};
+      for (const assertion of expected.domAssertions || []) {
+        const count = await page.$$eval(assertion.selector, (els) => els.length).catch(() => 0);
+        domCounts[assertion.selector] = count;
+        if (typeof assertion.count === "number" && count !== assertion.count) {
+          failures.push(`domAssertion ${assertion.selector}: expected count ${assertion.count}, found ${count}`);
+        } else if (count < (assertion.minCount || 1)) {
+          failures.push(`domAssertion ${assertion.selector}: found ${count} < ${assertion.minCount || 1}`);
+        }
+      }
+
+      const telemetryNow = telemetry.collect();
+      const networkCalls = telemetryNow.network || [];
+      for (const expectedCall of expected.networkCalls || []) {
+        const method = String(expectedCall.method || "GET").toUpperCase();
+        let re: RegExp | null = null;
+        if (expectedCall.pathPattern) {
+          try { re = new RegExp(expectedCall.pathPattern); } catch { failures.push(`invalid pathPattern ${expectedCall.pathPattern}`); continue; }
+        }
+        const match = networkCalls.find((c) => String(c.method).toUpperCase() === method && (!re || re.test(c.pathPattern)) && (expectedCall.status === undefined || c.status === expectedCall.status));
+        if (!match) failures.push(`missing network call ${method} ${expectedCall.pathPattern || ""}${expectedCall.status !== undefined ? " " + expectedCall.status : ""}`);
+      }
+      if (expected.noConsoleErrors) {
+        for (const err of telemetryNow.consoleErrors) failures.push(`console error: ${err}`);
+      }
+      if (expected.noUncaughtExceptions) {
+        for (const err of telemetryNow.pageErrors) failures.push(`uncaught exception: ${err}`);
+      }
+
+      const metrics = {
+        backend: "playwright",
+        finalUrl,
+        visibleTextLength: bodyText.length,
+        domCounts,
+        networkCalls: networkCalls.length,
+        consoleErrors: telemetryNow.consoleErrors.length,
+        pageErrors: telemetryNow.pageErrors.length
+      };
+      return { status: failures.length ? "fail" : "pass", score: failures.length ? 0 : 1, failures, metrics };
+    } finally {
+      try { await page.close?.(); } catch { /* ignore */ }
+    }
   } finally {
     try { await browser.close(); } catch { /* ignore */ }
   }
@@ -343,34 +423,47 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
   if (!pw) {
     throw new VibecodeError("ADAPTER_MISSING", "web_network verification requires Playwright", {
       adapter: "playwright",
-      installHint: "npm install -D playwright && npx playwright install chromium"
+      installHint: PLAYWRIGHT_INSTALL_HINT
     });
   }
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   const url = buildUrl(ctx.target, input.triggerPath || input.path || "/");
-  const browser = await pw.chromium.launch({ headless: true });
+  const browser = await launchBrowser(pw, "web_network verification");
   try {
     const page = await browser.newPage({ viewport: input.viewport || { width: 1280, height: 720 } });
-    const telemetry = await attachTelemetry(page);
-    await page.goto(url, { waitUntil: input.waitUntil || "networkidle", timeout: 15000 });
-    const collected = telemetry.collect().network;
-    const failures: string[] = [];
-    for (const expectedCall of expected.networkCalls || []) {
-      const method = String(expectedCall.method || "GET").toUpperCase();
-      let re: RegExp | null = null;
-      if (expectedCall.pathPattern) {
-        try { re = new RegExp(expectedCall.pathPattern); } catch { failures.push(`invalid pathPattern ${expectedCall.pathPattern}`); continue; }
+    try {
+      const telemetry = await attachTelemetry(page);
+      try {
+        await page.goto(url, { waitUntil: input.waitUntil || "networkidle", timeout: input.timeoutMs || 15000 });
+      } catch (err: unknown) {
+        return {
+          status: "fail",
+          score: 0,
+          failures: [`navigation failed: ${errorMessage(err)}`],
+          metrics: { backend: "playwright" }
+        };
       }
-      const match = collected.find((c) => String(c.method).toUpperCase() === method && (!re || re.test(c.pathPattern)) && (expectedCall.status === undefined || c.status === expectedCall.status));
-      if (!match) failures.push(`missing network call ${method} ${expectedCall.pathPattern || ""}${expectedCall.status !== undefined ? " " + expectedCall.status : ""}`);
+      const collected = telemetry.collect().network;
+      const failures: string[] = [];
+      for (const expectedCall of expected.networkCalls || []) {
+        const method = String(expectedCall.method || "GET").toUpperCase();
+        let re: RegExp | null = null;
+        if (expectedCall.pathPattern) {
+          try { re = new RegExp(expectedCall.pathPattern); } catch { failures.push(`invalid pathPattern ${expectedCall.pathPattern}`); continue; }
+        }
+        const match = collected.find((c) => String(c.method).toUpperCase() === method && (!re || re.test(c.pathPattern)) && (expectedCall.status === undefined || c.status === expectedCall.status));
+        if (!match) failures.push(`missing network call ${method} ${expectedCall.pathPattern || ""}${expectedCall.status !== undefined ? " " + expectedCall.status : ""}`);
+      }
+      return {
+        status: failures.length ? "fail" : "pass",
+        score: failures.length ? 0 : 1,
+        failures,
+        metrics: { backend: "playwright", networkCalls: collected.length }
+      };
+    } finally {
+      try { await page.close?.(); } catch { /* ignore */ }
     }
-    return {
-      status: failures.length ? "fail" : "pass",
-      score: failures.length ? 0 : 1,
-      failures,
-      metrics: { networkCalls: collected.length }
-    };
   } finally {
     try { await browser.close(); } catch { /* ignore */ }
   }
