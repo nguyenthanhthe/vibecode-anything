@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { probeAdapters } from "../dist/core/adapters.js";
 import { runDoctor } from "../dist/core/doctor.js";
 import type { BinaryProbeResult, DoctorCheck, DoctorDeps } from "../dist/core/doctor.js";
 import type { AdapterProbeResults } from "../dist/core/types.js";
@@ -216,4 +217,133 @@ test("an invalid scope throws a CONTRACT_INVALID diagnostic", async () => {
     () => runDoctor({ scope: "sideways" }),
     (err: unknown) => (err as { code?: string }).code === "CONTRACT_INVALID"
   );
+});
+
+test("runDoctor passes cwd to probeAdapters and reports playwright-core source and browser details", async () => {
+  const cwd = tempDir("vibecode-doctor-pwcore-ok-cwd-");
+  const homeDir = tempDir("vibecode-doctor-pwcore-ok-home-");
+  try {
+    await runSetup({ cwd, homeDir, clients: ["auto"], scope: "project" });
+    let seenCwd: string | undefined;
+    const browserPath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+    const packagePath = path.join(cwd, "node_modules", "playwright-core", "index.mjs");
+    const deps = healthyDeps({
+      probeAdapters: async (opts) => {
+        seenCwd = opts?.cwd;
+        const base = probeResults(true);
+        return {
+          ...base,
+          playwright: {
+            available: true,
+            source: "playwright-core",
+            version: "1.49.0",
+            packagePath,
+            browserPath,
+            browserName: "Google Chrome",
+            installHint: "install playwright"
+          }
+        };
+      }
+    });
+
+    const report = await runDoctor({ cwd, homeDir }, deps);
+    const pwCheck = checkById(report, "playwright");
+    assert.equal(seenCwd, cwd);
+    assert.equal(pwCheck?.status, "ok");
+    assert.equal(pwCheck?.version, "1.49.0");
+    assert.equal(pwCheck?.path, browserPath);
+    assert.match(pwCheck?.message ?? "", /playwright-core/);
+    assert.match(pwCheck?.message ?? "", /Google Chrome/);
+    assert.ok((pwCheck?.message ?? "").includes(browserPath));
+    assert.deepEqual(pwCheck?.details, {
+      source: "playwright-core",
+      packagePath,
+      browserPath,
+      browserName: "Google Chrome"
+    });
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+});
+
+test("runDoctor warns with VIBECODE_CHROME_PATH and install hint when playwright-core lacks a browser", async () => {
+  const cwd = tempDir("vibecode-doctor-pwcore-nobrowser-cwd-");
+  const homeDir = tempDir("vibecode-doctor-pwcore-nobrowser-home-");
+  try {
+    const packagePath = path.join(cwd, "node_modules", "playwright-core", "index.mjs");
+    const deps = healthyDeps({
+      probeAdapters: async () => {
+        const base = probeResults(false);
+        return {
+          ...base,
+          playwright: {
+            available: false,
+            source: "playwright-core",
+            version: "1.49.0",
+            packagePath,
+            installHint: "old hint"
+          }
+        };
+      }
+    });
+
+    const report = await runDoctor({ cwd, homeDir }, deps);
+    const pwCheck = checkById(report, "playwright");
+    assert.equal(pwCheck?.status, "warn");
+    assert.match(pwCheck?.message ?? "", /playwright-core/);
+    assert.match(pwCheck?.message ?? "", /no system/i);
+    assert.match(pwCheck?.installHint ?? "", /VIBECODE_CHROME_PATH/);
+    assert.match(pwCheck?.installHint ?? "", /npm install -D playwright/);
+    assert.deepEqual(pwCheck?.details, {
+      source: "playwright-core",
+      packagePath
+    });
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+});
+
+test("runDoctor resolves workspace playwright-core and VIBECODE_CHROME_PATH offline via probeAdapters", async () => {
+  const cwd = tempDir("vibecode-doctor-pwcore-real-cwd-");
+  const homeDir = tempDir("vibecode-doctor-pwcore-real-home-");
+  try {
+    const fakeBrowser = path.join(cwd, "chrome-stub.exe");
+    fs.writeFileSync(fakeBrowser, "stub", "utf8");
+
+    const pkgDir = path.join(cwd, "node_modules", "playwright-core");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify({ name: "playwright-core", version: "1.55.0", type: "module", main: "./index.mjs" }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(pkgDir, "index.mjs"),
+      'export const chromium = { async launch() { throw new Error("stub"); } };\n',
+      "utf8"
+    );
+
+    const deps = healthyDeps({
+      probeAdapters: (opts) =>
+        probeAdapters({
+          cwd: opts?.cwd,
+          env: { VIBECODE_CHROME_PATH: fakeBrowser },
+          globalRoot: null
+        })
+    });
+
+    const report = await runDoctor({ cwd, homeDir }, deps);
+    const pwCheck = checkById(report, "playwright");
+    assert.equal(pwCheck?.status, "ok");
+    assert.equal(pwCheck?.version, "1.55.0");
+    assert.equal(pwCheck?.path, fakeBrowser);
+    assert.equal(pwCheck?.details?.source, "playwright-core");
+    assert.equal(pwCheck?.details?.browserPath, fakeBrowser);
+    assert.equal(pwCheck?.details?.browserName, "VIBECODE_CHROME_PATH");
+    assert.ok(String(pwCheck?.details?.packagePath ?? "").includes("playwright-core"));
+    assert.match(pwCheck?.message ?? "", /playwright-core/);
+    assert.ok((pwCheck?.message ?? "").includes(fakeBrowser));
+  } finally {
+    cleanup(cwd, homeDir);
+  }
 });

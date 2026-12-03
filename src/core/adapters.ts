@@ -1,10 +1,78 @@
 import { spawnSync } from "node:child_process";
-import type { AdapterProbeResults, PlaywrightLike, SharpLike } from "./types.js";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { VibecodeError, errorMessage } from "./errors.js";
+import type {
+  AdapterProbeResults,
+  IngestDeps,
+  PlaywrightBrowserLike,
+  PlaywrightLaunchOptions,
+  PlaywrightLike,
+  SharpLike,
+  VerifyDeps
+} from "./types.js";
+
+export interface SystemBrowserInfo {
+  path: string;
+  name: string;
+}
+
+export interface FindSystemBrowserDeps {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  existsSync?: (p: string) => boolean;
+}
+
+export interface AdapterProbeDeps {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  globalRoot?: string | null;
+  findSystemBrowser?: typeof findSystemBrowser;
+}
+
+export interface LaunchBrowserOptions extends PlaywrightLaunchOptions {
+  source?: "playwright" | "playwright-core";
+  featureName?: string;
+  env?: NodeJS.ProcessEnv;
+  findSystemBrowser?: typeof findSystemBrowser;
+}
+
+type PlaywrightSource = "playwright" | "playwright-core";
+
+interface PlaywrightMeta {
+  source: PlaywrightSource;
+  packagePath?: string;
+}
+
+interface ResolvedPlaywrightPackage {
+  source: PlaywrightSource;
+  pw: PlaywrightLike;
+  packagePath?: string;
+  version: string;
+}
+
+const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
+const PLAYWRIGHT_CORE_BROWSER_HINT =
+  "playwright-core was found, but no system Chrome/Edge/Chromium browser was detected. Install Google Chrome or Microsoft Edge, set VIBECODE_CHROME_PATH to a browser executable, or run: npm install -D playwright && npx playwright install chromium";
+const MISSING_EXECUTABLE_RE = /executable doesn't exist|failed to launch|not found|enoent/i;
+
+const playwrightMeta = new WeakMap<object, PlaywrightMeta>();
+let cachedGlobalRoot: string | null | undefined;
+
+function safeExists(existsFn: (p: string) => boolean, targetPath: string): boolean {
+  try {
+    return existsFn(targetPath);
+  } catch {
+    return false;
+  }
+}
 
 function spawnOk(cmd: string, args: readonly string[]): boolean {
   try {
     const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd);
-    const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 5000, shell: useShell });
+    const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 5000, shell: useShell, windowsHide: true });
     return !res.error && res.status === 0;
   } catch {
     return false;
@@ -20,6 +88,310 @@ async function tryImport(spec: string): Promise<Record<string, unknown> | null> 
   }
 }
 
+export function findSystemBrowser(deps: FindSystemBrowserDeps = {}): SystemBrowserInfo | null {
+  const env = deps.env ?? process.env;
+  const platform = deps.platform ?? process.platform;
+  const exists = deps.existsSync ?? fs.existsSync;
+
+  const customPath = env.VIBECODE_CHROME_PATH?.trim();
+  if (customPath && safeExists(exists, customPath)) {
+    return { path: customPath, name: "VIBECODE_CHROME_PATH" };
+  }
+
+  const candidates: SystemBrowserInfo[] = [];
+  if (platform === "win32") {
+    const programFiles = env.ProgramFiles || "C:\\Program Files";
+    const programFilesX86 = env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    candidates.push(
+      { path: path.win32.join(programFiles, "Google\\Chrome\\Application\\chrome.exe"), name: "Google Chrome" },
+      { path: path.win32.join(programFilesX86, "Google\\Chrome\\Application\\chrome.exe"), name: "Google Chrome" }
+    );
+    if (env.LOCALAPPDATA) {
+      candidates.push({
+        path: path.win32.join(env.LOCALAPPDATA, "Google\\Chrome\\Application\\chrome.exe"),
+        name: "Google Chrome"
+      });
+    }
+    candidates.push(
+      { path: path.win32.join(programFiles, "Microsoft\\Edge\\Application\\msedge.exe"), name: "Microsoft Edge" },
+      { path: path.win32.join(programFilesX86, "Microsoft\\Edge\\Application\\msedge.exe"), name: "Microsoft Edge" }
+    );
+  } else if (platform === "darwin") {
+    candidates.push(
+      { path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", name: "Google Chrome" },
+      { path: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", name: "Microsoft Edge" },
+      { path: "/Applications/Chromium.app/Contents/MacOS/Chromium", name: "Chromium" }
+    );
+  } else {
+    candidates.push(
+      { path: "/usr/bin/google-chrome", name: "Google Chrome" },
+      { path: "/usr/bin/google-chrome-stable", name: "Google Chrome" },
+      { path: "/usr/bin/chromium", name: "Chromium" },
+      { path: "/usr/bin/chromium-browser", name: "Chromium" },
+      { path: "/usr/bin/microsoft-edge", name: "Microsoft Edge" }
+    );
+  }
+
+  for (const candidate of candidates) {
+    if (safeExists(exists, candidate.path)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function resolveGlobalNpmRoot(deps: AdapterProbeDeps): string | null {
+  if (deps.globalRoot !== undefined) {
+    const trimmed = deps.globalRoot?.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (cachedGlobalRoot !== undefined) return cachedGlobalRoot;
+  try {
+    const isWin = process.platform === "win32";
+    const res = isWin
+      ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm.cmd", "root", "-g"], {
+          encoding: "utf8",
+          timeout: 3000,
+          windowsHide: true
+        })
+      : spawnSync("npm", ["root", "-g"], {
+          encoding: "utf8",
+          timeout: 3000,
+          windowsHide: true
+        });
+    const out = !res.error && res.status === 0 ? String(res.stdout ?? "").trim() : "";
+    cachedGlobalRoot = out || null;
+  } catch {
+    cachedGlobalRoot = null;
+  }
+  return cachedGlobalRoot;
+}
+
+function extractExportTarget(entry: unknown): string | null {
+  if (typeof entry === "string") return entry;
+  if (!entry || typeof entry !== "object") return null;
+  const rec = entry as Record<string, unknown>;
+  for (const key of ["import", "node", "default"]) {
+    const nested = extractExportTarget(rec[key]);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function resolveDirectPackageEntry(pkgDir: string, probeBaseDir: string): string | null {
+  try {
+    return createRequire(path.join(probeBaseDir, "_probe_.js")).resolve(pkgDir);
+  } catch {
+    // Fall back to reading package.json for pure-ESM packages without a require condition.
+  }
+  const pkgJsonPath = path.join(pkgDir, "package.json");
+  if (!safeExists(fs.existsSync, pkgJsonPath)) return null;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")) as {
+      main?: unknown;
+      module?: unknown;
+      exports?: unknown;
+    };
+    const candidates: Array<string | null> = [];
+    if (pkg.exports && typeof pkg.exports === "object" && !Array.isArray(pkg.exports)) {
+      const exportsObj = pkg.exports as Record<string, unknown>;
+      candidates.push(extractExportTarget(exportsObj["."]), extractExportTarget(pkg.exports));
+    } else {
+      candidates.push(extractExportTarget(pkg.exports));
+    }
+    if (typeof pkg.module === "string") candidates.push(pkg.module);
+    if (typeof pkg.main === "string") candidates.push(pkg.main);
+    candidates.push("index.mjs", "index.js");
+
+    for (const rel of candidates) {
+      if (!rel) continue;
+      const abs = path.resolve(pkgDir, rel);
+      if (safeExists(fs.existsSync, abs) && fs.statSync(abs).isFile()) {
+        return abs;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function resolveSpecInDir(dir: string, spec: string, preferDirect: boolean): string | null {
+  const resolvedDir = path.resolve(dir);
+  if (preferDirect) {
+    const directPkgDir = path.join(resolvedDir, spec);
+    if (safeExists(fs.existsSync, path.join(directPkgDir, "package.json"))) {
+      const directEntry = resolveDirectPackageEntry(directPkgDir, resolvedDir);
+      if (directEntry) return directEntry;
+    }
+    try {
+      return createRequire(path.join(resolvedDir, "_probe_.js")).resolve(spec);
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    return createRequire(path.join(resolvedDir, "package.json")).resolve(spec);
+  } catch {
+    const nodeModulesPkgDir = path.join(resolvedDir, "node_modules", spec);
+    if (safeExists(fs.existsSync, path.join(nodeModulesPkgDir, "package.json"))) {
+      return resolveDirectPackageEntry(nodeModulesPkgDir, resolvedDir);
+    }
+    return null;
+  }
+}
+
+function resolveOwnPackagePath(spec: string): string | undefined {
+  try {
+    const resolved = import.meta.resolve(spec);
+    if (resolved.startsWith("file:")) {
+      return fileURLToPath(resolved);
+    }
+    return resolved;
+  } catch {
+    try {
+      return createRequire(import.meta.url).resolve(spec);
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+function extractPlaywright(mod: Record<string, unknown>): PlaywrightLike | null {
+  const direct = mod as Partial<PlaywrightLike>;
+  if (direct.chromium && typeof direct.chromium.launch === "function") {
+    return direct as PlaywrightLike;
+  }
+  const def = mod.default as Partial<PlaywrightLike> | undefined;
+  if (def && typeof def === "object" && def.chromium && typeof def.chromium.launch === "function") {
+    return def as PlaywrightLike;
+  }
+  return null;
+}
+
+function readVersionValue(candidate: unknown): string | null {
+  if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  if (typeof candidate === "function") {
+    try {
+      const out = (candidate as () => unknown)();
+      if (typeof out === "string" && out.trim()) return out.trim();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function readVersionFromPackageJson(packagePath: string | undefined, spec: string): string | null {
+  if (!packagePath) return null;
+  let dir = path.dirname(packagePath);
+  let fallbackVersion: string | null = null;
+  for (let depth = 0; depth < 6; depth++) {
+    const pkgJson = path.join(dir, "package.json");
+    if (safeExists(fs.existsSync, pkgJson)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(pkgJson, "utf8")) as { name?: unknown; version?: unknown };
+        if (typeof parsed.version === "string" && parsed.version.trim()) {
+          if (parsed.name === spec) return parsed.version.trim();
+          if (!fallbackVersion) fallbackVersion = parsed.version.trim();
+        }
+      } catch {
+        // Ignore unreadable package.json files and keep walking up.
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return fallbackVersion;
+}
+
+function readPlaywrightVersion(
+  mod: Record<string, unknown>,
+  packagePath: string | undefined,
+  spec: string
+): string {
+  const def = mod.default as Record<string, unknown> | undefined;
+  const direct = readVersionValue(mod.version) ?? (def && typeof def === "object" ? readVersionValue(def.version) : null);
+  if (direct) return direct;
+  return readVersionFromPackageJson(packagePath, spec) ?? "unknown";
+}
+
+function recordPlaywrightMeta(mod: Record<string, unknown>, pw: PlaywrightLike, meta: PlaywrightMeta): void {
+  playwrightMeta.set(mod, meta);
+  playwrightMeta.set(pw as object, meta);
+  if (mod.default && typeof mod.default === "object") {
+    playwrightMeta.set(mod.default as object, meta);
+  }
+}
+
+async function resolvePackage(
+  spec: PlaywrightSource,
+  deps: AdapterProbeDeps
+): Promise<ResolvedPlaywrightPackage | null> {
+  const candidates: Array<{ mod: Record<string, unknown>; packagePath?: string }> = [];
+
+  const ownMod = await tryImport(spec);
+  if (ownMod) {
+    candidates.push({ mod: ownMod, packagePath: resolveOwnPackagePath(spec) });
+  }
+
+  if (candidates.length === 0) {
+    const cwd = deps.cwd ?? process.cwd();
+    const cwdEntry = resolveSpecInDir(cwd, spec, false);
+    if (cwdEntry) {
+      const mod = await tryImport(pathToFileURL(cwdEntry).href);
+      if (mod) candidates.push({ mod, packagePath: cwdEntry });
+    }
+  }
+
+  if (candidates.length === 0) {
+    const env = deps.env ?? process.env;
+    const nodePathDirs = (env.NODE_PATH ?? "")
+      .split(path.delimiter)
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    for (const dir of nodePathDirs) {
+      const entry = resolveSpecInDir(dir, spec, true);
+      if (!entry) continue;
+      const mod = await tryImport(pathToFileURL(entry).href);
+      if (mod) {
+        candidates.push({ mod, packagePath: entry });
+        break;
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    const globalRoot = resolveGlobalNpmRoot(deps);
+    if (globalRoot) {
+      const entry = resolveSpecInDir(globalRoot, spec, true);
+      if (entry) {
+        const mod = await tryImport(pathToFileURL(entry).href);
+        if (mod) candidates.push({ mod, packagePath: entry });
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    const pw = extractPlaywright(candidate.mod);
+    if (!pw) continue;
+    const meta: PlaywrightMeta = {
+      source: spec,
+      ...(candidate.packagePath ? { packagePath: candidate.packagePath } : {})
+    };
+    recordPlaywrightMeta(candidate.mod, pw, meta);
+    return {
+      source: spec,
+      pw,
+      ...(candidate.packagePath ? { packagePath: candidate.packagePath } : {}),
+      version: readPlaywrightVersion(candidate.mod, candidate.packagePath, spec)
+    };
+  }
+  return null;
+}
+
 function readSharpVersion(mod: Record<string, unknown>): string {
   try {
     const def = mod.default as { versions?: { sharp?: unknown } } | undefined;
@@ -31,30 +403,54 @@ function readSharpVersion(mod: Record<string, unknown>): string {
   }
 }
 
-export async function probeAdapters(_deps: unknown = {}): Promise<AdapterProbeResults> {
+function toProbeDeps(deps: AdapterProbeDeps | IngestDeps | VerifyDeps): AdapterProbeDeps {
+  const record = deps as Record<string, unknown>;
+  return {
+    ...(typeof record.cwd === "string" ? { cwd: record.cwd } : {}),
+    ...(record.env && typeof record.env === "object" ? { env: record.env as NodeJS.ProcessEnv } : {}),
+    ...(record.globalRoot === null || typeof record.globalRoot === "string"
+      ? { globalRoot: record.globalRoot }
+      : {}),
+    ...(typeof record.findSystemBrowser === "function"
+      ? { findSystemBrowser: record.findSystemBrowser as typeof findSystemBrowser }
+      : {})
+  };
+}
+
+export async function probeAdapters(deps: AdapterProbeDeps = {}): Promise<AdapterProbeResults> {
+  const env = deps.env ?? process.env;
+  const discoverBrowser = deps.findSystemBrowser ?? findSystemBrowser;
+  const browser = discoverBrowser({ env });
+
   const results: AdapterProbeResults = {
-    playwright: { available: false, installHint: "npm install -D playwright && npx playwright install chromium" },
+    playwright: { available: false, installHint: PLAYWRIGHT_INSTALL_HINT },
     ffmpeg: { available: false, installHint: "Install ffmpeg and ensure it is on PATH (or set VIBECODE_FFMPEG_PATH)." },
     ffprobe: { available: false, installHint: "Install ffprobe (part of ffmpeg) and ensure it is on PATH (or set VIBECODE_FFPROBE_PATH)." },
     sharp: { available: false, installHint: "npm install sharp (optional accelerator; native PNG parsing still works)." }
   };
 
-  // playwright
-  const pw = await tryImport("playwright");
-  if (pw) {
-    results.playwright.available = true;
-    results.playwright.version = typeof pw.version === "string" ? pw.version : "unknown";
-  } else {
-    const pwc = await tryImport("playwright-core");
-    if (pwc) {
+  if (browser) {
+    results.playwright.browserPath = browser.path;
+    results.playwright.browserName = browser.name;
+  }
+
+  const resolvedPw = (await resolvePackage("playwright", deps)) ?? (await resolvePackage("playwright-core", deps));
+  if (resolvedPw) {
+    results.playwright.source = resolvedPw.source;
+    results.playwright.version = resolvedPw.version;
+    if (resolvedPw.packagePath) {
+      results.playwright.packagePath = resolvedPw.packagePath;
+    }
+    if (resolvedPw.source === "playwright-core" && !browser) {
+      results.playwright.available = false;
+      results.playwright.installHint = PLAYWRIGHT_CORE_BROWSER_HINT;
+    } else {
       results.playwright.available = true;
-      results.playwright.version = typeof pwc.version === "string" ? pwc.version : "unknown";
     }
   }
 
-  // ffmpeg / ffprobe
-  const ffmpegBin = process.env.VIBECODE_FFMPEG_PATH || "ffmpeg";
-  const ffprobeBin = process.env.VIBECODE_FFPROBE_PATH || "ffprobe";
+  const ffmpegBin = env.VIBECODE_FFMPEG_PATH || "ffmpeg";
+  const ffprobeBin = env.VIBECODE_FFPROBE_PATH || "ffprobe";
   if (spawnOk(ffmpegBin, ["-version"])) {
     results.ffmpeg.available = true;
     results.ffmpeg.path = ffmpegBin;
@@ -64,7 +460,6 @@ export async function probeAdapters(_deps: unknown = {}): Promise<AdapterProbeRe
     results.ffprobe.path = ffprobeBin;
   }
 
-  // sharp
   const sharpMod = await tryImport("sharp");
   if (sharpMod) {
     results.sharp.available = true;
@@ -74,12 +469,91 @@ export async function probeAdapters(_deps: unknown = {}): Promise<AdapterProbeRe
   return results;
 }
 
-export async function loadPlaywright(_deps: unknown = {}): Promise<PlaywrightLike | null> {
-  const pw = await tryImport("playwright");
-  if (pw) return pw as unknown as PlaywrightLike;
-  const pwc = await tryImport("playwright-core");
-  if (pwc) return pwc as unknown as PlaywrightLike;
-  return null;
+export async function loadPlaywright(deps: AdapterProbeDeps | IngestDeps | VerifyDeps = {}): Promise<PlaywrightLike | null> {
+  const probeDeps = toProbeDeps(deps);
+  const resolved = (await resolvePackage("playwright", probeDeps)) ?? (await resolvePackage("playwright-core", probeDeps));
+  return resolved ? resolved.pw : null;
+}
+
+export async function launchBrowser(
+  pw: PlaywrightLike,
+  options?: LaunchBrowserOptions
+): Promise<PlaywrightBrowserLike> {
+  const env = options?.env ?? process.env;
+  const featureName = options?.featureName || "Browser automation";
+  const discoverBrowser = options?.findSystemBrowser ?? findSystemBrowser;
+  const normalizedPw = extractPlaywright(pw as unknown as Record<string, unknown>) ?? pw;
+  const meta = playwrightMeta.get(pw as object) ?? playwrightMeta.get(normalizedPw as object);
+  const isCore =
+    options?.source === "playwright-core" || (options?.source === undefined && meta?.source === "playwright-core");
+
+  const envChrome = env.VIBECODE_CHROME_PATH?.trim();
+  const exe =
+    options?.executablePath ||
+    (envChrome && safeExists(fs.existsSync, envChrome) ? envChrome : undefined);
+
+  const baseOpts: PlaywrightLaunchOptions = {
+    headless: options?.headless ?? true,
+    ...(options?.args ? { args: options.args } : {})
+  };
+  const hint = isCore ? PLAYWRIGHT_CORE_BROWSER_HINT : PLAYWRIGHT_INSTALL_HINT;
+
+  if (exe) {
+    try {
+      return await normalizedPw.chromium.launch({ ...baseOpts, executablePath: exe });
+    } catch (err: unknown) {
+      throw new VibecodeError(
+        "ADAPTER_MISSING",
+        `${featureName} requires Playwright Chromium (${errorMessage(err)})`,
+        { adapter: "playwright", installHint: hint }
+      );
+    }
+  }
+
+  if (isCore) {
+    const browser = discoverBrowser({ env });
+    if (!browser) {
+      throw new VibecodeError(
+        "ADAPTER_MISSING",
+        `${featureName} requires Playwright Chromium (playwright-core found, but no system browser binary was detected)`,
+        { adapter: "playwright", installHint: PLAYWRIGHT_CORE_BROWSER_HINT }
+      );
+    }
+    try {
+      return await normalizedPw.chromium.launch({ ...baseOpts, executablePath: browser.path });
+    } catch (err: unknown) {
+      throw new VibecodeError(
+        "ADAPTER_MISSING",
+        `${featureName} requires Playwright Chromium (${errorMessage(err)})`,
+        { adapter: "playwright", installHint: PLAYWRIGHT_CORE_BROWSER_HINT }
+      );
+    }
+  }
+
+  try {
+    return await normalizedPw.chromium.launch(baseOpts);
+  } catch (err: unknown) {
+    const msg = errorMessage(err);
+    if (MISSING_EXECUTABLE_RE.test(msg)) {
+      const browser = discoverBrowser({ env });
+      if (browser) {
+        try {
+          return await normalizedPw.chromium.launch({ ...baseOpts, executablePath: browser.path });
+        } catch (retryErr: unknown) {
+          throw new VibecodeError(
+            "ADAPTER_MISSING",
+            `${featureName} requires Playwright Chromium (${errorMessage(retryErr)})`,
+            { adapter: "playwright", installHint: PLAYWRIGHT_INSTALL_HINT }
+          );
+        }
+      }
+    }
+    throw new VibecodeError(
+      "ADAPTER_MISSING",
+      `${featureName} requires Playwright Chromium (${msg})`,
+      { adapter: "playwright", installHint: PLAYWRIGHT_INSTALL_HINT }
+    );
+  }
 }
 
 export async function loadSharp(_deps: unknown = {}): Promise<SharpLike | null> {
