@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { probeAdapters } from "./adapters.js";
 import { VibecodeError, errorMessage } from "./errors.js";
-import type { AdapterProbeResults, SetupScope } from "./types.js";
+import type { AdapterProbeEntry, AdapterProbeResults, SetupScope } from "./types.js";
 
 export type DoctorCheckStatus = "ok" | "warn" | "fail";
 
@@ -46,7 +46,7 @@ export interface BinaryProbeResult {
 export interface DoctorDeps {
   nodeVersion?: string;
   tsStrippingSupported?: boolean;
-  probeAdapters?: () => Promise<AdapterProbeResults>;
+  probeAdapters?: (options?: { cwd?: string }) => Promise<AdapterProbeResults>;
   probeBinary?: (bin: string, args: readonly string[]) => BinaryProbeResult | Promise<BinaryProbeResult>;
 }
 
@@ -84,6 +84,8 @@ const VALID_SCOPES = new Set<string>(["project", "global"]);
 
 const NODE_INSTALL_HINT = "Install Node.js >= 20.0.0 (Node 24+ recommended for native TypeScript execution).";
 const PLAYWRIGHT_FALLBACK = "Native HTTP fetch fallback still verifies web_route landmarks without Playwright.";
+const PLAYWRIGHT_CORE_NO_BROWSER_HINT =
+  "Install Google Chrome or Microsoft Edge, set VIBECODE_CHROME_PATH to a browser executable, or run: npm install -D playwright && npx playwright install chromium";
 const FFMPEG_FALLBACK = "Ordered PNG keyframe directory input (with optional .srt/.vtt) still works without ffmpeg/ffprobe.";
 const SHARP_FALLBACK = "Pure-Node built-in PNG decoder/encoder still verifies PNG images without sharp.";
 const REA_INSTALL_HINT = "Install rea CLI on PATH or set VIBECODE_REA_PATH.";
@@ -321,6 +323,55 @@ function inspectMcp(scope: SetupScope, cwd: string, homeDir: string, antigravity
   };
 }
 
+function playwrightCheck(pw: AdapterProbeEntry): DoctorCheck {
+  const details: Record<string, unknown> = {};
+  if (pw.source) details.source = pw.source;
+  if (pw.packagePath) details.packagePath = pw.packagePath;
+  if (pw.browserPath) details.browserPath = pw.browserPath;
+  if (pw.browserName) details.browserName = pw.browserName;
+
+  let message: string;
+  if (pw.available) {
+    const via = pw.source ? ` via ${pw.source}` : "";
+    const ver = pw.version ? ` (${pw.version})` : "";
+    const browserSuffix = pw.browserPath
+      ? ` using ${pw.browserName ? `${pw.browserName} at ` : ""}${pw.browserPath}`
+      : "";
+    message = `Playwright available${via}${ver}${browserSuffix}.`;
+  } else if (pw.source === "playwright-core" && !pw.browserPath) {
+    const ver = pw.version ? ` (${pw.version})` : "";
+    message = `Playwright package playwright-core${ver} was found, but no system Chrome/Edge/Chromium browser was detected; web_route landmarks fall back to native HTTP fetch.`;
+  } else {
+    message = "Playwright is not available; web_route landmarks fall back to native HTTP fetch.";
+  }
+
+  let installHint: string | undefined;
+  if (!pw.available) {
+    if (pw.source === "playwright-core" && !pw.browserPath) {
+      installHint =
+        pw.installHint && pw.installHint.includes("VIBECODE_CHROME_PATH")
+          ? pw.installHint
+          : PLAYWRIGHT_CORE_NO_BROWSER_HINT;
+    } else {
+      installHint = pw.installHint;
+    }
+  }
+
+  const resolvedPath = pw.path ?? pw.browserPath;
+  return {
+    id: "playwright",
+    name: "Playwright",
+    required: false,
+    status: pw.available ? "ok" : "warn",
+    message,
+    ...(pw.version ? { version: pw.version } : {}),
+    ...(resolvedPath ? { path: resolvedPath } : {}),
+    ...(installHint ? { installHint } : {}),
+    fallbackHint: PLAYWRIGHT_FALLBACK,
+    ...(Object.keys(details).length > 0 ? { details } : {})
+  };
+}
+
 /** Run all seven environment checks and produce a single doctor report. */
 export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = {}): Promise<DoctorReport> {
   const scopeInput = options.scope ?? "project";
@@ -334,7 +385,7 @@ export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = 
   const strict = Boolean(options.strict);
   const cwd = options.cwd ?? process.cwd();
   const homeDir = options.homeDir ?? os.homedir();
-  const adapters = deps.probeAdapters ? await deps.probeAdapters() : await probeAdapters();
+  const adapters = deps.probeAdapters ? await deps.probeAdapters({ cwd }) : await probeAdapters({ cwd });
   const probe = deps.probeBinary ?? defaultProbeBinary;
 
   const pw = adapters.playwright;
@@ -348,19 +399,7 @@ export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = 
 
   const checks: DoctorCheck[] = [
     nodeCheck(deps.nodeVersion ?? process.versions.node, deps.tsStrippingSupported),
-    {
-      id: "playwright",
-      name: "Playwright",
-      required: false,
-      status: pw.available ? "ok" : "warn",
-      message: pw.available
-        ? `Playwright available${pw.version ? ` (${pw.version})` : ""}.`
-        : "Playwright is not available; web_route landmarks fall back to native HTTP fetch.",
-      ...(pw.version ? { version: pw.version } : {}),
-      ...(pw.path ? { path: pw.path } : {}),
-      ...(pw.available ? {} : { installHint: pw.installHint }),
-      fallbackHint: PLAYWRIGHT_FALLBACK
-    },
+    playwrightCheck(pw),
     {
       id: "ffmpeg",
       name: "ffmpeg / ffprobe",

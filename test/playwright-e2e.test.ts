@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -21,7 +22,7 @@ import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { validateContract } from "../dist/core/schema.js";
 import { VibecodeError } from "../dist/core/errors.js";
-import { loadPlaywright } from "../dist/core/adapters.js";
+import { findSystemBrowser, launchBrowser, loadPlaywright, probeAdapters } from "../dist/core/adapters.js";
 
 function startServer(handler: http.RequestListener): Promise<{ server: http.Server; baseUrl: string }> {
   const server = http.createServer(handler);
@@ -942,5 +943,305 @@ test("live real-Chromium E2E: ingests, validates contract, passes good server, a
     await stopServer(goodServer.server);
     await stopServer(brokenServer.server);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+interface StubPlaywrightPackageOptions {
+  version?: string;
+  jsVersion?: string;
+  versionAsFunction?: boolean;
+  defaultExport?: boolean;
+  launchBehavior?: "ok" | "missing-exe" | "fatal";
+}
+
+function writeStubPlaywrightPackage(
+  baseDir: string,
+  spec: "playwright" | "playwright-core",
+  options: StubPlaywrightPackageOptions = {}
+): string {
+  const pkgDir = path.join(baseDir, spec);
+  fs.mkdirSync(pkgDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({
+      name: spec,
+      version: options.version ?? "1.99.0",
+      type: "module",
+      exports: { ".": { import: "./index.mjs" } }
+    }),
+    "utf8"
+  );
+
+  const versionLine = options.jsVersion
+    ? options.versionAsFunction
+      ? `const version = () => ${JSON.stringify(options.jsVersion)};`
+      : `const version = ${JSON.stringify(options.jsVersion)};`
+    : "";
+
+  const launchBody =
+    options.launchBehavior === "fatal"
+      ? `throw new Error("fatal launch crash");`
+      : options.launchBehavior === "missing-exe"
+        ? `if (!opts.executablePath) throw new Error("Executable doesn't exist at /ms-playwright/chromium/chrome");`
+        : "";
+
+  const modSource = `
+${versionLine}
+export const recordedLaunches = [];
+const chromiumObj = {
+  async launch(opts = {}) {
+    recordedLaunches.push(opts);
+    ${launchBody}
+    return {
+      async newPage() { throw new Error("stub page"); },
+      async close() {}
+    };
+  }
+};
+${
+  options.defaultExport
+    ? `export default { ${options.jsVersion ? "version, " : ""}chromium: chromiumObj };`
+    : `${options.jsVersion ? "export { version };\n" : ""}export const chromium = chromiumObj;`
+}
+`;
+  const entryPath = path.join(pkgDir, "index.mjs");
+  fs.writeFileSync(entryPath, modSource, "utf8");
+  return entryPath;
+}
+
+test("findSystemBrowser prefers VIBECODE_CHROME_PATH and resolves platform standards cleanly", () => {
+  const customExe = "D:\\Custom\\chrome.exe";
+  const foundCustom = findSystemBrowser({
+    env: { VIBECODE_CHROME_PATH: customExe, ProgramFiles: "C:\\Program Files" },
+    platform: "win32",
+    existsSync: (p) => p === customExe || p === "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  });
+  assert.deepEqual(foundCustom, { path: customExe, name: "VIBECODE_CHROME_PATH" });
+
+  const fallbackWin = findSystemBrowser({
+    env: {
+      VIBECODE_CHROME_PATH: "D:\\Missing\\chrome.exe",
+      ProgramFiles: "C:\\Program Files",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+      LOCALAPPDATA: "C:\\Users\\Dev\\AppData\\Local"
+    },
+    platform: "win32",
+    existsSync: (p) => p === "C:\\Users\\Dev\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe"
+  });
+  assert.deepEqual(fallbackWin, {
+    path: "C:\\Users\\Dev\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+    name: "Google Chrome"
+  });
+
+  const foundMac = findSystemBrowser({
+    env: {},
+    platform: "darwin",
+    existsSync: (p) => p === "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+  });
+  assert.deepEqual(foundMac, {
+    path: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    name: "Microsoft Edge"
+  });
+
+  const foundLinux = findSystemBrowser({
+    env: {},
+    platform: "linux",
+    existsSync: (p) => p === "/usr/bin/chromium"
+  });
+  assert.deepEqual(foundLinux, { path: "/usr/bin/chromium", name: "Chromium" });
+
+  const noneFound = findSystemBrowser({
+    env: {},
+    platform: "linux",
+    existsSync: () => false
+  });
+  assert.equal(noneFound, null);
+});
+
+test("probeAdapters and loadPlaywright resolve workspace playwright-core, NODE_PATH, and globalRoot", async () => {
+  const wsDir = makeTempDir();
+  const nodePathDir = makeTempDir();
+  const globalDir = makeTempDir();
+  const browserDir = makeTempDir();
+  try {
+    const fakeBrowser = path.join(browserDir, "chrome.exe");
+    fs.writeFileSync(fakeBrowser, "stub", "utf8");
+
+    const wsEntry = writeStubPlaywrightPackage(path.join(wsDir, "node_modules"), "playwright-core", {
+      version: "1.99.0",
+      defaultExport: true,
+      launchBehavior: "missing-exe"
+    });
+
+    const probeWithBrowser = await probeAdapters({
+      cwd: wsDir,
+      env: { VIBECODE_CHROME_PATH: fakeBrowser },
+      globalRoot: null
+    });
+    assert.equal(probeWithBrowser.playwright.available, true);
+    assert.equal(probeWithBrowser.playwright.source, "playwright-core");
+    assert.equal(probeWithBrowser.playwright.version, "1.99.0");
+    assert.equal(probeWithBrowser.playwright.packagePath, wsEntry);
+    assert.equal(probeWithBrowser.playwright.browserPath, fakeBrowser);
+    assert.equal(probeWithBrowser.playwright.browserName, "VIBECODE_CHROME_PATH");
+
+    const probeWithoutBrowser = await probeAdapters({
+      cwd: wsDir,
+      env: {},
+      globalRoot: null,
+      findSystemBrowser: () => null
+    });
+    assert.equal(probeWithoutBrowser.playwright.available, false);
+    assert.equal(probeWithoutBrowser.playwright.source, "playwright-core");
+    assert.equal(probeWithoutBrowser.playwright.version, "1.99.0");
+    assert.equal(probeWithoutBrowser.playwright.browserPath, undefined);
+    assert.match(probeWithoutBrowser.playwright.installHint, /VIBECODE_CHROME_PATH/);
+    assert.match(probeWithoutBrowser.playwright.installHint, /npm install -D playwright/);
+
+    const loadedWsPw = await loadPlaywright({ cwd: wsDir, env: {}, globalRoot: null });
+    assert.ok(loadedWsPw, "workspace playwright-core should load regardless of process.cwd()");
+    const browser = await launchBrowser(loadedWsPw, {
+      env: { VIBECODE_CHROME_PATH: fakeBrowser },
+      args: ["--no-sandbox"]
+    });
+    await browser.close();
+
+    const importedWs = (await import(pathToFileURL(wsEntry).href)) as {
+      recordedLaunches: Array<{ headless?: boolean; executablePath?: string; args?: string[] }>;
+    };
+    assert.deepEqual(importedWs.recordedLaunches, [
+      { headless: true, args: ["--no-sandbox"], executablePath: fakeBrowser }
+    ]);
+
+    const priorityWsDir = makeTempDir();
+    try {
+      const pwEntry = writeStubPlaywrightPackage(path.join(priorityWsDir, "node_modules"), "playwright", {
+        version: "1.98.0"
+      });
+      writeStubPlaywrightPackage(path.join(priorityWsDir, "node_modules"), "playwright-core", {
+        version: "1.99.0"
+      });
+      const probePriority = await probeAdapters({
+        cwd: priorityWsDir,
+        env: {},
+        globalRoot: null,
+        findSystemBrowser: () => null
+      });
+      assert.equal(probePriority.playwright.available, true);
+      assert.equal(probePriority.playwright.source, "playwright");
+      assert.equal(probePriority.playwright.version, "1.98.0");
+      assert.equal(probePriority.playwright.packagePath, pwEntry);
+    } finally {
+      fs.rmSync(priorityWsDir, { recursive: true, force: true });
+    }
+
+    const nodePathEntry = writeStubPlaywrightPackage(nodePathDir, "playwright-core", {
+      version: "1.70.0",
+      jsVersion: "1.88.0",
+      versionAsFunction: true
+    });
+    const probeNodePath = await probeAdapters({
+      cwd: browserDir,
+      env: { NODE_PATH: nodePathDir },
+      globalRoot: null,
+      findSystemBrowser: () => ({ path: fakeBrowser, name: "Google Chrome" })
+    });
+    assert.equal(probeNodePath.playwright.available, true);
+    assert.equal(probeNodePath.playwright.source, "playwright-core");
+    assert.equal(probeNodePath.playwright.version, "1.88.0");
+    assert.equal(probeNodePath.playwright.packagePath, nodePathEntry);
+
+    const globalEntry = writeStubPlaywrightPackage(globalDir, "playwright", { version: "1.60.0" });
+    const probeGlobal = await probeAdapters({
+      cwd: browserDir,
+      env: {},
+      globalRoot: globalDir,
+      findSystemBrowser: () => null
+    });
+    assert.equal(probeGlobal.playwright.available, true);
+    assert.equal(probeGlobal.playwright.source, "playwright");
+    assert.equal(probeGlobal.playwright.version, "1.60.0");
+    assert.equal(probeGlobal.playwright.packagePath, globalEntry);
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(nodePathDir, { recursive: true, force: true });
+    fs.rmSync(globalDir, { recursive: true, force: true });
+    fs.rmSync(browserDir, { recursive: true, force: true });
+  }
+});
+
+test("launchBrowser handles playwright-core errors, missing-executable retries, and explicit executablePath", async () => {
+  const wsDir = makeTempDir();
+  try {
+    const wsCoreEntry = writeStubPlaywrightPackage(path.join(wsDir, "node_modules"), "playwright-core", {
+      launchBehavior: "missing-exe"
+    });
+    const corePw = await loadPlaywright({ cwd: wsDir, env: {}, globalRoot: null });
+    assert.ok(corePw);
+
+    await assert.rejects(
+      () =>
+        launchBrowser(corePw, {
+          featureName: "web_route capture",
+          env: {},
+          findSystemBrowser: () => null
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof VibecodeError);
+        assert.equal(err.code, "ADAPTER_MISSING");
+        assert.equal(err.adapter, "playwright");
+        assert.match(err.message, /web_route capture/);
+        assert.match(err.installHint ?? "", /VIBECODE_CHROME_PATH/);
+        return true;
+      }
+    );
+
+    const explicitExe = path.join(wsDir, "custom-chrome.exe");
+    await launchBrowser(corePw, { executablePath: explicitExe, env: {} });
+    const coreMod = (await import(pathToFileURL(wsCoreEntry).href)) as {
+      recordedLaunches: Array<{ executablePath?: string }>;
+    };
+    assert.deepEqual(coreMod.recordedLaunches, [{ headless: true, executablePath: explicitExe }]);
+
+    const pwCalls: Array<{ executablePath?: string }> = [];
+    const retryPw: PlaywrightLike = {
+      chromium: {
+        async launch(opts = {}) {
+          pwCalls.push(opts);
+          if (!opts.executablePath) {
+            throw new Error("Executable doesn't exist at /ms-playwright/chromium");
+          }
+          return {
+            async newPage() { throw new Error("unused"); },
+            async close() {}
+          };
+        }
+      }
+    };
+    await launchBrowser(retryPw, {
+      source: "playwright",
+      env: {},
+      findSystemBrowser: () => ({ path: "/usr/bin/google-chrome", name: "Google Chrome" })
+    });
+    assert.deepEqual(pwCalls, [{ headless: true }, { headless: true, executablePath: "/usr/bin/google-chrome" }]);
+
+    await assert.rejects(
+      () =>
+        launchBrowser(retryPw, {
+          source: "playwright",
+          featureName: "web_flow verification",
+          env: {},
+          findSystemBrowser: () => null
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof VibecodeError);
+        assert.equal(err.code, "ADAPTER_MISSING");
+        assert.equal(err.adapter, "playwright");
+        assert.match(err.message, /web_flow verification requires Playwright Chromium/);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
   }
 });
