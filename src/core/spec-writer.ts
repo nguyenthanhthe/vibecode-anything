@@ -1,0 +1,657 @@
+import fs from "node:fs";
+import path from "node:path";
+import { ensureDir, resolveWorkspace } from "./store.js";
+import type {
+  BBox,
+  ContractSlice,
+  ContractV02,
+  ImageDimensionsExpected,
+  Invariant,
+  JsonPathAssertion,
+  WebBoundingBox,
+  WebDomAssertion,
+  WebLandmark,
+  WebNetworkExpectation
+} from "./types.js";
+
+export const MAX_GOLDEN_CHARS = 4096;
+
+export interface WriteSpecOptions {
+  contract: ContractV02;
+  holdoutCount?: number;
+  outPath?: string;
+}
+
+function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+function truncateText(text: string, maxChars = MAX_GOLDEN_CHARS): string {
+  const normalized = normalizeNewlines(text);
+  if (normalized.length <= maxChars) {
+    return normalized;
+  }
+  return `${normalized.slice(0, maxChars)}\n... [truncated]`;
+}
+
+function escapeFence(text: string): string {
+  // Space out runs of 3+ backticks so neither ``` nor longer runs (e.g. `````) leave an unescaped closing fence.
+  return text.replace(/`{3,}/g, (match) => match.split("").join(" "));
+}
+
+function escapeTableCell(text: string): string {
+  return escapeFence(normalizeNewlines(text)).replace(/\n/g, " ").replace(/\|/g, "\\|");
+}
+
+function inlineCode(text: string): string {
+  const safe = escapeFence(normalizeNewlines(text))
+    .replace(/\n/g, "\\n")
+    .replace(/`{2,}/g, (match) => match.split("").join(" "));
+  if (!safe.includes("`")) {
+    return `\`${safe}\``;
+  }
+  return safe.startsWith("`") || safe.endsWith("`") ? `\`\` ${safe} \`\`` : `\`\`${safe}\`\``;
+}
+
+function sortKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sortKeysDeep(item));
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key];
+      if (entry !== undefined) {
+        sorted[key] = sortKeysDeep(entry);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function stableJson(value: unknown, space = 2): string {
+  return JSON.stringify(sortKeysDeep(value), null, space) ?? "null";
+}
+
+function renderCodeBlock(text: string, lang = "text", maxChars = MAX_GOLDEN_CHARS): string {
+  const body = escapeFence(truncateText(text, maxChars));
+  return `\`\`\`${lang}\n${body}\n\`\`\``;
+}
+
+function renderJsonBlock(value: unknown, truncate = false): string {
+  const raw = stableJson(value, 2);
+  const content = truncate ? truncateText(raw, MAX_GOLDEN_CHARS) : normalizeNewlines(raw);
+  return `\`\`\`json\n${escapeFence(content)}\n\`\`\``;
+}
+
+function formatNumberOrArray(value: number | number[]): string {
+  return Array.isArray(value) ? value.map((item) => `\`${item}\``).join(" or ") : `\`${value}\``;
+}
+
+function formatBBox(bbox: BBox): string {
+  return `{ x: ${bbox.x}, y: ${bbox.y}, w: ${bbox.w}, h: ${bbox.h} }`;
+}
+
+function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean {
+  if (!record || typeof record !== "object") {
+    return false;
+  }
+  return Object.keys(record).some((key) => record[key] !== undefined);
+}
+
+function pushTextAssertionBlock(lines: string[], label: string, value: string): void {
+  if (value.length === 0) {
+    lines.push(`- **${label}:** \`(empty)\``);
+    return;
+  }
+  lines.push(`- **${label}:**`);
+  lines.push(renderCodeBlock(value, "text"));
+}
+
+function renderJsonPaths(lines: string[], jsonPaths: JsonPathAssertion[]): void {
+  lines.push("- **JSON Paths:**");
+  for (const jp of jsonPaths) {
+    const parts = [`  - ${inlineCode(jp.path)}`];
+    if (jp.equals !== undefined) {
+      parts.push(`equals ${inlineCode(stableJson(jp.equals, 0))}`);
+    }
+    if (typeof jp.matches === "string") {
+      parts.push(`matches ${inlineCode(jp.matches)}`);
+    }
+    lines.push(parts.join(" "));
+  }
+}
+
+function renderCommandInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+
+  if (Array.isArray(input.args)) {
+    const argsText = input.args.length > 0 ? input.args.map(inlineCode).join(" ") : "`(none)`";
+    lines.push(`- **Args:** ${argsText}`);
+  }
+  if (typeof input.stdin === "string") {
+    pushTextAssertionBlock(lines, "Stdin", input.stdin);
+  }
+  if (hasNonEmptyRecord(input.env)) {
+    lines.push("- **Env:**");
+    lines.push(renderJsonBlock(input.env));
+  }
+  if (typeof input.cwd === "string" && input.cwd.length > 0) {
+    lines.push(`- **Working Directory:** ${inlineCode(input.cwd)}`);
+  }
+  if (typeof input.timeoutMs === "number") {
+    lines.push(`- **Timeout (ms):** \`${input.timeoutMs}\``);
+  }
+  if (expected.exitCode !== undefined) {
+    lines.push(`- **Expected Exit Code:** ${formatNumberOrArray(expected.exitCode)}`);
+  }
+  if (Array.isArray(expected.normalize) && expected.normalize.length > 0) {
+    lines.push(`- **Normalizers:** ${expected.normalize.map(inlineCode).join(", ")}`);
+  }
+  if (typeof expected.stdoutExact === "string") {
+    pushTextAssertionBlock(lines, "Stdout Exact", expected.stdoutExact);
+  }
+  if (Array.isArray(expected.stdoutContains) && expected.stdoutContains.length > 0) {
+    lines.push(`- **Stdout Contains:** ${expected.stdoutContains.map(inlineCode).join(", ")}`);
+  }
+  if (Array.isArray(expected.stdoutNotContains) && expected.stdoutNotContains.length > 0) {
+    lines.push(`- **Stdout Not Contains:** ${expected.stdoutNotContains.map(inlineCode).join(", ")}`);
+  }
+  if (Array.isArray(expected.stdoutRegex) && expected.stdoutRegex.length > 0) {
+    lines.push(`- **Stdout Regex:** ${expected.stdoutRegex.map(inlineCode).join(", ")}`);
+  }
+  if (typeof expected.stderrExact === "string") {
+    pushTextAssertionBlock(lines, "Stderr Exact", expected.stderrExact);
+  }
+  if (Array.isArray(expected.stderrContains) && expected.stderrContains.length > 0) {
+    lines.push(`- **Stderr Contains:** ${expected.stderrContains.map(inlineCode).join(", ")}`);
+  }
+  if (expected.jsonSchema !== undefined) {
+    lines.push("- **JSON Schema:**");
+    lines.push(renderJsonBlock(expected.jsonSchema));
+  }
+  if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
+    renderJsonPaths(lines, expected.jsonPaths);
+  }
+  if (typeof expected.goldenStdout === "string") {
+    pushTextAssertionBlock(lines, "Golden Stdout", expected.goldenStdout);
+  }
+}
+
+function formatLandmark(landmark: WebLandmark): string {
+  const attrs: string[] = [];
+  if (landmark.required !== undefined) {
+    attrs.push(`required=${landmark.required}`);
+  }
+  if (typeof landmark.textContains === "string") {
+    attrs.push(`textContains=${inlineCode(landmark.textContains)}`);
+  }
+  const suffix = attrs.length > 0 ? ` (${attrs.join(", ")})` : "";
+  return `${inlineCode(`<${landmark.tag}>`)}${suffix}`;
+}
+
+function formatBoundingBox(entry: WebBoundingBox): string {
+  const label = entry.selector ?? entry.id ?? "(element)";
+  return `${inlineCode(label)} -> \`${formatBBox(entry.bbox)}\``;
+}
+
+function formatDomAssertion(assertion: WebDomAssertion): string {
+  const checks: string[] = [];
+  if (typeof assertion.count === "number") {
+    checks.push(`count=${assertion.count}`);
+  }
+  if (typeof assertion.minCount === "number") {
+    checks.push(`minCount=${assertion.minCount}`);
+  }
+  const suffix = checks.length > 0 ? ` (${checks.join(", ")})` : "";
+  return `${inlineCode(assertion.selector)}${suffix}`;
+}
+
+function renderWebNetworkExpectation(lines: string[], call: WebNetworkExpectation): void {
+  const details: string[] = [];
+  if (typeof call.method === "string") {
+    details.push(`method=${inlineCode(call.method)}`);
+  }
+  if (typeof call.pathPattern === "string") {
+    details.push(`pathPattern=${inlineCode(call.pathPattern)}`);
+  }
+  if (typeof call.path === "string") {
+    details.push(`path=${inlineCode(call.path)}`);
+  }
+  if (typeof call.status === "number") {
+    details.push(`status=\`${call.status}\``);
+  }
+  if (typeof call.contentType === "string") {
+    details.push(`contentType=${inlineCode(call.contentType)}`);
+  }
+  lines.push(`  - ${details.length > 0 ? details.join(", ") : "(any request)"}`);
+  if (call.jsonSchema !== undefined) {
+    lines.push("  - **Network JSON Schema:**");
+    lines.push(renderJsonBlock(call.jsonSchema));
+  }
+}
+
+function renderWebInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected, tolerance } = inv;
+
+  if (typeof input.path === "string") {
+    lines.push(`- **Path:** ${inlineCode(input.path)}`);
+  }
+  if (typeof input.startPath === "string") {
+    lines.push(`- **Start Path:** ${inlineCode(input.startPath)}`);
+  }
+  if (typeof input.triggerPath === "string") {
+    lines.push(`- **Trigger Path:** ${inlineCode(input.triggerPath)}`);
+  }
+  if (input.viewport) {
+    lines.push(`- **Viewport:** \`${input.viewport.width}x${input.viewport.height}\``);
+  }
+  if (typeof input.waitUntil === "string") {
+    lines.push(`- **Wait Until:** ${inlineCode(input.waitUntil)}`);
+  }
+  if (Array.isArray(input.steps) && input.steps.length > 0) {
+    lines.push("- **Flow Steps:**");
+    lines.push(renderJsonBlock(input.steps));
+  }
+  if (expected.status !== undefined) {
+    lines.push(`- **Expected Status:** ${formatNumberOrArray(expected.status)}`);
+  }
+  if (typeof expected.titleContains === "string") {
+    lines.push(`- **Title Contains:** ${inlineCode(expected.titleContains)}`);
+  }
+  if (typeof expected.finalUrlIncludes === "string") {
+    lines.push(`- **Final URL Includes:** ${inlineCode(expected.finalUrlIncludes)}`);
+  }
+  if (Array.isArray(expected.landmarks) && expected.landmarks.length > 0) {
+    lines.push("- **Landmarks:**");
+    for (const landmark of expected.landmarks) {
+      lines.push(`  - ${formatLandmark(landmark)}`);
+    }
+  }
+  if (Array.isArray(expected.boundingBoxes) && expected.boundingBoxes.length > 0) {
+    lines.push("- **Bounding Boxes:**");
+    for (const entry of expected.boundingBoxes) {
+      lines.push(`  - ${formatBoundingBox(entry)}`);
+    }
+  }
+  if (Array.isArray(expected.visibleText) && expected.visibleText.length > 0) {
+    lines.push(`- **Visible Text:** ${expected.visibleText.map(inlineCode).join(", ")}`);
+  }
+  if (Array.isArray(expected.hiddenText) && expected.hiddenText.length > 0) {
+    lines.push(`- **Hidden Text:** ${expected.hiddenText.map(inlineCode).join(", ")}`);
+  }
+  if (Array.isArray(expected.domAssertions) && expected.domAssertions.length > 0) {
+    lines.push("- **DOM Assertions:**");
+    for (const assertion of expected.domAssertions) {
+      lines.push(`  - ${formatDomAssertion(assertion)}`);
+    }
+  }
+  if (Array.isArray(expected.networkCalls) && expected.networkCalls.length > 0) {
+    lines.push("- **Network Calls:**");
+    for (const call of expected.networkCalls) {
+      renderWebNetworkExpectation(lines, call);
+    }
+  }
+  if (expected.noConsoleErrors !== undefined) {
+    lines.push(`- **No Console Errors:** \`${String(expected.noConsoleErrors)}\``);
+  }
+  if (expected.noUncaughtExceptions !== undefined) {
+    lines.push(`- **No Uncaught Exceptions:** \`${String(expected.noUncaughtExceptions)}\``);
+  }
+  if (typeof tolerance.minLayoutIoU === "number") {
+    lines.push(`- **Min Layout IoU:** \`${tolerance.minLayoutIoU}\``);
+  }
+}
+
+function renderHttpInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+
+  if (typeof input.method === "string") {
+    lines.push(`- **Method:** ${inlineCode(input.method)}`);
+  }
+  if (typeof input.path === "string") {
+    lines.push(`- **Path:** ${inlineCode(input.path)}`);
+  }
+  if (hasNonEmptyRecord(input.query)) {
+    lines.push("- **Query:**");
+    lines.push(renderJsonBlock(input.query));
+  }
+  if (hasNonEmptyRecord(input.headers)) {
+    lines.push("- **Request Headers:**");
+    lines.push(renderJsonBlock(input.headers));
+  }
+  if (input.body !== undefined) {
+    if (typeof input.body === "string") {
+      pushTextAssertionBlock(lines, "Request Body", input.body);
+    } else {
+      lines.push("- **Request Body:**");
+      lines.push(renderJsonBlock(input.body, true));
+    }
+  }
+  if (expected.status !== undefined) {
+    lines.push(`- **Expected Status:** ${formatNumberOrArray(expected.status)}`);
+  }
+  if (hasNonEmptyRecord(expected.headers)) {
+    lines.push("- **Expected Headers:**");
+    lines.push(renderJsonBlock(expected.headers));
+  }
+  if (typeof expected.maxLatencyMs === "number") {
+    lines.push(`- **Max Latency (ms):** \`${expected.maxLatencyMs}\``);
+  }
+  if (expected.jsonSubset !== undefined) {
+    lines.push("- **JSON Subset:**");
+    lines.push(renderJsonBlock(expected.jsonSubset));
+  }
+  if (expected.jsonSchema !== undefined) {
+    lines.push("- **JSON Schema:**");
+    lines.push(renderJsonBlock(expected.jsonSchema));
+  }
+  if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
+    renderJsonPaths(lines, expected.jsonPaths);
+  }
+  if (expected.bodyContains !== undefined) {
+    const items =
+      typeof expected.bodyContains === "string"
+        ? [expected.bodyContains]
+        : Array.isArray(expected.bodyContains)
+          ? expected.bodyContains
+          : [];
+    if (items.length > 0) {
+      lines.push(`- **Body Contains:** ${items.map(inlineCode).join(", ")}`);
+    }
+  }
+  if (typeof expected.bodyExact === "string") {
+    pushTextAssertionBlock(lines, "Body Exact", expected.bodyExact);
+  }
+}
+
+function formatImageDimensions(dims: ImageDimensionsExpected): string {
+  const parts: string[] = [];
+  if (typeof dims.width === "number" || typeof dims.height === "number") {
+    const w = typeof dims.width === "number" ? String(dims.width) : "?";
+    const h = typeof dims.height === "number" ? String(dims.height) : "?";
+    parts.push(`${w}x${h}`);
+  }
+  if (typeof dims.aspectRatio === "number") {
+    parts.push(`aspectRatio=${dims.aspectRatio}`);
+  }
+  if (typeof dims.aspectRatioTolerance === "number") {
+    parts.push(`aspectRatioTolerance=${dims.aspectRatioTolerance}`);
+  }
+  return parts.length > 0 ? `\`${parts.join(", ")}\`` : "`(unspecified)`";
+}
+
+function renderImageInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected, tolerance } = inv;
+
+  if (typeof input.referenceArtifact === "string") {
+    lines.push(`- **Reference Artifact:** ${inlineCode(input.referenceArtifact)}`);
+  }
+  if (typeof input.urlPath === "string") {
+    lines.push(`- **URL Path:** ${inlineCode(input.urlPath)}`);
+  }
+  if (expected.dimensions) {
+    lines.push(`- **Dimensions:** ${formatImageDimensions(expected.dimensions)}`);
+  }
+  if (expected.nonBlank !== undefined) {
+    lines.push(`- **Non-Blank:** \`${String(expected.nonBlank)}\``);
+  }
+  if (Array.isArray(expected.palette) && expected.palette.length > 0) {
+    const paletteText = expected.palette.map((entry) => `${inlineCode(entry.hex)} (${entry.weight})`).join(", ");
+    lines.push(`- **Palette:** ${paletteText}`);
+  }
+  if (Array.isArray(expected.regions) && expected.regions.length > 0) {
+    lines.push("- **Layout Regions:**");
+    for (const region of expected.regions) {
+      lines.push(`  - ${inlineCode(region.id)}: \`${formatBBox(region.bbox)}\``);
+    }
+  }
+  if (Array.isArray(expected.typographyHierarchy) && expected.typographyHierarchy.length > 0) {
+    const bands = expected.typographyHierarchy.map(
+      (band) => `\`${band.level}\` (height~${band.estimatedHeightPx}px, bands=${band.bandCount})`
+    );
+    lines.push(`- **Typography Hierarchy:** ${bands.join(", ")}`);
+  }
+  if (typeof tolerance.minSSIM === "number") {
+    lines.push(`- **Min SSIM:** \`${tolerance.minSSIM}\``);
+  }
+  if (typeof tolerance.maxPixelDiffRatio === "number") {
+    lines.push(`- **Max Pixel Diff Ratio:** \`${tolerance.maxPixelDiffRatio}\``);
+  }
+  if (typeof tolerance.minLayoutIoU === "number") {
+    lines.push(`- **Min Layout IoU:** \`${tolerance.minLayoutIoU}\``);
+  }
+  if (typeof tolerance.minPaletteSimilarity === "number") {
+    lines.push(`- **Min Palette Similarity:** \`${tolerance.minPaletteSimilarity}\``);
+  }
+  if (typeof tolerance.colorDelta === "number") {
+    lines.push(`- **Color Delta:** \`${tolerance.colorDelta}\``);
+  }
+}
+
+function renderVideoTimelineInvariant(lines: string[], inv: Invariant): void {
+  const { expected, tolerance } = inv;
+
+  if (typeof expected.durationMs === "number") {
+    lines.push(`- **Duration (ms):** \`${expected.durationMs}\``);
+  }
+  if (Array.isArray(expected.states) && expected.states.length > 0) {
+    lines.push("- **States:**");
+    for (const state of expected.states) {
+      const details: string[] = [`keyframe=${inlineCode(state.keyframeArtifact)}`];
+      if (typeof state.timestampMs === "number") {
+        details.push(`t=${state.timestampMs}ms`);
+      }
+      if (typeof state.dHash === "string") {
+        details.push(`dHash=${inlineCode(state.dHash)}`);
+      }
+      if (typeof state.subtitleCue === "string" && state.subtitleCue.length > 0) {
+        details.push(`subtitle=${inlineCode(state.subtitleCue)}`);
+      }
+      if (state.required !== undefined) {
+        details.push(`required=${state.required}`);
+      }
+      lines.push(`  - ${inlineCode(state.id)}: ${details.join(", ")}`);
+    }
+  }
+  if (Array.isArray(expected.transitions) && expected.transitions.length > 0) {
+    lines.push("- **Transitions:**");
+    for (const tr of expected.transitions) {
+      const details: string[] = [];
+      if (typeof tr.eventHint === "string" && tr.eventHint.length > 0) {
+        details.push(`eventHint=${inlineCode(tr.eventHint)}`);
+      }
+      if (typeof tr.subtitleCue === "string" && tr.subtitleCue.length > 0) {
+        details.push(`subtitle=${inlineCode(tr.subtitleCue)}`);
+      }
+      if (typeof tr.minDeltaSSIM === "number") {
+        details.push(`minDeltaSSIM=${tr.minDeltaSSIM}`);
+      }
+      const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+      lines.push(`  - ${inlineCode(tr.from)} -> ${inlineCode(tr.to)}${suffix}`);
+    }
+  }
+  if (typeof tolerance.stateMatchFloor === "number") {
+    lines.push(`- **State Match Floor:** \`${tolerance.stateMatchFloor}\``);
+  }
+  if (typeof tolerance.minKeyframeSSIM === "number") {
+    lines.push(`- **Min Keyframe SSIM:** \`${tolerance.minKeyframeSSIM}\``);
+  }
+  if (typeof tolerance.minMotionRegionIoU === "number") {
+    lines.push(`- **Min Motion Region IoU:** \`${tolerance.minMotionRegionIoU}\``);
+  }
+  if (typeof tolerance.maxHammingDistance === "number") {
+    lines.push(`- **Max Hamming Distance:** \`${tolerance.maxHammingDistance}\``);
+  }
+}
+
+function renderRepoExportsInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+
+  if (typeof input.modulePath === "string") {
+    lines.push(`- **Module Path:** ${inlineCode(input.modulePath)}`);
+  }
+  if (typeof input.language === "string") {
+    lines.push(`- **Language:** ${inlineCode(input.language)}`);
+  }
+  if (Array.isArray(expected.filesPresent) && expected.filesPresent.length > 0) {
+    lines.push(`- **Files Present:** ${expected.filesPresent.map(inlineCode).join(", ")}`);
+  }
+  if (Array.isArray(expected.exports) && expected.exports.length > 0) {
+    lines.push("- **Exports:**");
+    for (const entry of expected.exports) {
+      lines.push(`  - ${inlineCode(entry.name)} (${inlineCode(entry.kind)})`);
+    }
+  }
+}
+
+function renderInvariantSection(inv: Invariant): string {
+  const lines: string[] = [`### ${escapeFence(normalizeNewlines(inv.id))} (${inv.type}, ${inv.severity})`];
+
+  if (typeof inv.description === "string" && inv.description.length > 0) {
+    lines.push(`- **Description:** ${escapeFence(normalizeNewlines(inv.description))}`);
+  }
+  if (Array.isArray(inv.tags) && inv.tags.length > 0) {
+    lines.push(`- **Tags:** ${inv.tags.map(inlineCode).join(", ")}`);
+  }
+
+  switch (inv.type) {
+    case "command":
+      renderCommandInvariant(lines, inv);
+      break;
+    case "web_route":
+    case "web_flow":
+    case "web_network":
+      renderWebInvariant(lines, inv);
+      break;
+    case "http":
+      renderHttpInvariant(lines, inv);
+      break;
+    case "image_layout":
+    case "image_perceptual":
+      renderImageInvariant(lines, inv);
+      break;
+    case "video_timeline":
+      renderVideoTimelineInvariant(lines, inv);
+      break;
+    case "repo_exports":
+      renderRepoExportsInvariant(lines, inv);
+      break;
+    default: {
+      const _exhaustive: never = inv.type;
+      void _exhaustive;
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function renderSlicesSection(slices: ContractSlice[], holdoutIds: Set<string>): string {
+  const lines: string[] = ["## Slices"];
+  if (slices.length === 0) {
+    lines.push("No explicit slices defined (verify evaluates all visible invariants).");
+    return lines.join("\n");
+  }
+
+  lines.push("| ID | Title | Dependencies | Invariant IDs |");
+  lines.push("| :--- | :--- | :--- | :--- |");
+  for (const slice of slices) {
+    const deps =
+      Array.isArray(slice.dependsOn) && slice.dependsOn.length > 0
+        ? slice.dependsOn.map(inlineCode).join(", ")
+        : "(none)";
+    const visibleSliceInvariants = (Array.isArray(slice.invariantIds) ? slice.invariantIds : []).filter(
+      (id) => !holdoutIds.has(id)
+    );
+    const invIdsText =
+      visibleSliceInvariants.length > 0 ? visibleSliceInvariants.map(inlineCode).join(", ") : "(none)";
+    lines.push(`| ${escapeTableCell(slice.id)} | ${escapeTableCell(slice.title)} | ${deps} | ${invIdsText} |`);
+  }
+  return lines.join("\n");
+}
+
+export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number): string {
+  const allInvariants = Array.isArray(contract.invariants) ? contract.invariants : [];
+  const visible = allInvariants.filter((inv) => inv.holdout !== true);
+  const holdoutIds = new Set(allInvariants.filter((inv) => inv.holdout === true).map((inv) => inv.id));
+  const inlineHoldouts = allInvariants.length - visible.length;
+  const totalHoldouts =
+    typeof holdoutCount === "number" && Number.isFinite(holdoutCount) && holdoutCount > 0
+      ? Math.max(Math.floor(holdoutCount), inlineHoldouts)
+      : inlineHoldouts;
+
+  const domains = Array.isArray(contract.target.domains) && contract.target.domains.length > 0
+    ? contract.target.domains.join(", ")
+    : "(none)";
+  const sources =
+    Array.isArray(contract.target.sources) && contract.target.sources.length > 0
+      ? escapeTableCell(contract.target.sources.map((s) => `${s.kind}: ${s.ref}`).join("; "))
+      : "(none)";
+
+  const headerLines = [
+    `# ${escapeFence(normalizeNewlines(contract.target.name))} — Re-Implementation Specification`,
+    "",
+    "| Property | Value |",
+    "| :--- | :--- |",
+    `| Domains | ${escapeTableCell(domains)} |`,
+    `| Sources | ${sources} |`,
+    `| Hard Parity Threshold | ${contract.thresholds.hardBehavioralParity} |`,
+    `| Soft Parity Threshold | ${contract.thresholds.softPerceptualParity} |`,
+    `| Soft Gate Mode | ${escapeTableCell(contract.thresholds.softGateMode)} |`,
+    `| Visible Invariants | ${visible.length} |`
+  ];
+
+  const rulesLines = [
+    "## Zero-Assumption Contract Rules",
+    "- Every parameter default, exit code, stdout/stderr assertion, JSON schema field, route landmark, API expectation, and layout constraint listed below is binding.",
+    "- Do not assume undocumented flags, routes, defaults, or output formats.",
+    "- Internal implementation structure is unconstrained unless explicitly required by a `repo_exports` invariant.",
+    "- Never edit `.vibecode/contract.json` or inspect `.vibecode/holdouts.json`."
+  ];
+
+  const slices = Array.isArray(contract.slices) ? contract.slices : [];
+  const slicesSection = renderSlicesSection(slices, holdoutIds);
+
+  const visibleLines = ["## Visible Invariants"];
+  if (visible.length === 0) {
+    visibleLines.push("No visible invariants defined.");
+  } else {
+    for (const inv of visible) {
+      visibleLines.push(renderInvariantSection(inv));
+    }
+  }
+
+  const holdoutLines = [
+    "## Holdout Verification",
+    `> ${totalHoldouts} unseen holdout invariants (negative inputs, boundary cases) are stored outside this spec in .vibecode/holdouts.json and verified during \`vibecode-anything verify\`.`
+  ];
+
+  const sections = [
+    headerLines.join("\n"),
+    rulesLines.join("\n"),
+    slicesSection,
+    visibleLines.join("\n\n"),
+    holdoutLines.join("\n")
+  ];
+
+  return `${sections.join("\n\n")}\n`;
+}
+
+export function writeSpecFile(workspaceDir: string, options: WriteSpecOptions): string {
+  const outPath = options.outPath
+    ? path.resolve(workspaceDir, options.outPath)
+    : resolveWorkspace(workspaceDir).specPath;
+  ensureDir(path.dirname(outPath));
+  const md = buildSpecMarkdown(options.contract, options.holdoutCount);
+  const tmp = `${outPath}.tmp`;
+  try {
+    fs.writeFileSync(tmp, md, "utf8");
+    fs.renameSync(tmp, outPath);
+  } catch (err: unknown) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  return outPath;
+}
