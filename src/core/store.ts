@@ -1,6 +1,8 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { VibecodeError, errorMessage } from "./errors.js";
+import { VibecodeError, errorCode, errorMessage } from "./errors.js";
 import { normalizeContract, assertValidContract } from "./schema.js";
 import type { ContractV02, Invariant, ParityReport, WorkspacePaths } from "./types.js";
 
@@ -12,6 +14,23 @@ export const LAST_REPORT_FILE = path.join(CONTRACT_DIR, "last-report.json");
 export const ARTIFACTS_DIR = path.join(CONTRACT_DIR, "artifacts");
 export const CACHE_DIR = path.join(CONTRACT_DIR, "cache");
 
+export function resolveHoldoutVaultPath(cwd = process.cwd()): string {
+  const resolved = path.resolve(cwd);
+  let canonical = resolved;
+  if (fs.existsSync(resolved)) {
+    try {
+      canonical = fs.realpathSync(resolved);
+    } catch {
+      canonical = resolved;
+    }
+  }
+  const keySource = process.platform === "win32" ? canonical.toLowerCase() : canonical;
+  const workspaceKey = crypto.createHash("sha256").update(keySource).digest("hex").slice(0, 16);
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  const vaultBase = envVault ? path.resolve(envVault) : path.join(os.homedir(), ".vibecode-vault");
+  return path.join(vaultBase, workspaceKey, "holdouts.json");
+}
+
 export function resolveWorkspace(cwd = process.cwd()): WorkspacePaths {
   const rootDir = path.resolve(cwd);
   return {
@@ -21,7 +40,8 @@ export function resolveWorkspace(cwd = process.cwd()): WorkspacePaths {
     artifactsDir: path.join(rootDir, ARTIFACTS_DIR),
     cacheDir: path.join(rootDir, CACHE_DIR),
     specPath: path.join(rootDir, SPEC_FILE),
-    holdoutsPath: path.join(rootDir, HOLDOUTS_FILE)
+    holdoutsPath: resolveHoldoutVaultPath(rootDir),
+    legacyHoldoutsPath: path.join(rootDir, HOLDOUTS_FILE)
   };
 }
 
@@ -53,6 +73,45 @@ export function readRawContract(cwd = process.cwd()): unknown {
   return JSON.parse(fs.readFileSync(contractPath, "utf8"));
 }
 
+function parseHoldoutsFile(filePath: string, label: string): Invariant[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, "utf8");
+  } catch (err: unknown) {
+    const code = errorCode(err) ?? "READ_ERROR";
+    throw new VibecodeError("CONTRACT_INVALID", `Failed to read ${label} (${code}).`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err: unknown) {
+    throw new VibecodeError("CONTRACT_INVALID", `Failed to parse ${label}: ${errorMessage(err)}`, { details: err });
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as Record<string, unknown>).invariants)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${label} must be a JSON object with an invariants array.`);
+  }
+  const rawInvariants = (raw as Record<string, unknown>).invariants as unknown[];
+  const synthetic = normalizeContract({
+    schemaVersion: "0.2.0",
+    target: { name: "holdouts", domains: ["cli"], sources: [] },
+    thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85 },
+    invariants: rawInvariants
+  });
+  assertValidContract(synthetic);
+  return synthetic.invariants.map((inv) => ({ ...inv, holdout: true }));
+}
+
+function writeHoldoutsFile(holdoutsPath: string, schemaVersion: string, invariants: Invariant[]): void {
+  ensureDir(path.dirname(holdoutsPath));
+  const holdoutsTmp = holdoutsPath + ".tmp";
+  fs.writeFileSync(
+    holdoutsTmp,
+    JSON.stringify({ schemaVersion, invariants }, null, 2) + "\n",
+    "utf8"
+  );
+  fs.renameSync(holdoutsTmp, holdoutsPath);
+}
+
 export function writeContract(
   contract: unknown,
   cwd = process.cwd(),
@@ -62,14 +121,16 @@ export function writeContract(
     replaceHoldouts = false
   }: { force?: boolean; preserveHoldouts?: boolean; replaceHoldouts?: boolean } = {}
 ): string {
-  const { rootDir, contractPath, holdoutsPath } = resolveWorkspace(cwd);
-  const contractDir = path.join(rootDir, CONTRACT_DIR);
-  ensureDir(contractDir);
-  if (fs.existsSync(contractPath) && !force) {
+  const initial = resolveWorkspace(cwd);
+  if (fs.existsSync(initial.contractPath) && !force) {
     throw new VibecodeError("CONTRACT_INVALID", `Contract already exists at ${CONTRACT_FILE}. Use --force to overwrite.`);
   }
   const normalized = normalizeContract(contract);
   assertValidContract(normalized);
+
+  const contractDir = path.join(initial.rootDir, CONTRACT_DIR);
+  ensureDir(contractDir);
+  const { contractPath, holdoutsPath, legacyHoldoutsPath } = resolveWorkspace(initial.rootDir);
 
   const visible = normalized.invariants.filter((inv) => inv.holdout !== true);
   const holdouts = normalized.invariants.filter((inv) => inv.holdout === true);
@@ -90,14 +151,22 @@ export function writeContract(
   fs.writeFileSync(tmp, JSON.stringify(visibleContract, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, contractPath);
 
+  if (legacyHoldoutsPath && fs.existsSync(legacyHoldoutsPath)) {
+    if (holdouts.length === 0 && (!replaceHoldouts || preserveHoldouts) && !fs.existsSync(holdoutsPath)) {
+      try {
+        const migrated = parseHoldoutsFile(legacyHoldoutsPath, HOLDOUTS_FILE);
+        if (migrated.length > 0) {
+          writeHoldoutsFile(holdoutsPath, normalized.schemaVersion, migrated);
+        }
+      } catch {
+        // Corrupt legacy file: skip migrating invalid payload, still unlink below.
+      }
+    }
+    fs.rmSync(legacyHoldoutsPath, { force: true });
+  }
+
   if (holdouts.length > 0) {
-    const holdoutsTmp = holdoutsPath + ".tmp";
-    fs.writeFileSync(
-      holdoutsTmp,
-      JSON.stringify({ schemaVersion: normalized.schemaVersion, invariants: holdouts }, null, 2) + "\n",
-      "utf8"
-    );
-    fs.renameSync(holdoutsTmp, holdoutsPath);
+    writeHoldoutsFile(holdoutsPath, normalized.schemaVersion, holdouts);
   } else if (replaceHoldouts && !preserveHoldouts && fs.existsSync(holdoutsPath)) {
     fs.rmSync(holdoutsPath, { force: true });
   }
@@ -106,26 +175,14 @@ export function writeContract(
 }
 
 export function readHoldouts(cwd = process.cwd()): Invariant[] {
-  const { holdoutsPath } = resolveWorkspace(cwd);
-  if (!fs.existsSync(holdoutsPath)) return [];
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(holdoutsPath, "utf8"));
-  } catch (err: unknown) {
-    throw new VibecodeError("CONTRACT_INVALID", `Failed to parse ${HOLDOUTS_FILE}: ${errorMessage(err)}`, { details: err });
+  const { holdoutsPath, legacyHoldoutsPath } = resolveWorkspace(cwd);
+  if (fs.existsSync(holdoutsPath)) {
+    return parseHoldoutsFile(holdoutsPath, "holdout vault");
   }
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray((raw as Record<string, unknown>).invariants)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${HOLDOUTS_FILE} must be a JSON object with an invariants array.`);
+  if (legacyHoldoutsPath && fs.existsSync(legacyHoldoutsPath)) {
+    return parseHoldoutsFile(legacyHoldoutsPath, HOLDOUTS_FILE);
   }
-  const rawInvariants = (raw as Record<string, unknown>).invariants as unknown[];
-  const synthetic = normalizeContract({
-    schemaVersion: "0.2.0",
-    target: { name: "holdouts", domains: ["cli"], sources: [] },
-    thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85 },
-    invariants: rawInvariants
-  });
-  assertValidContract(synthetic);
-  return synthetic.invariants.map((inv) => ({ ...inv, holdout: true }));
+  return [];
 }
 
 export function readContractWithHoldouts(cwd = process.cwd()): ContractV02 {
