@@ -209,6 +209,7 @@ export interface WorkspacePaths {
   cacheDir: string;
   specPath: string;
   holdoutsPath: string;
+  legacyHoldoutsPath?: string;
 }
 
 export interface AdapterProbeEntry {
@@ -316,6 +317,25 @@ export interface WebLandmark {
   textContains?: string;
 }
 
+export interface WebInteractiveLandmark {
+  role: string;
+  tag: string;
+  name?: string;
+}
+
+export interface FsEffectEntry {
+  path: string;
+  status: "created" | "modified" | "deleted";
+  sha256?: string;
+  size?: number;
+  preview?: string;
+}
+
+export interface AntiCheatReport {
+  status: "clean" | "suspected";
+  reasons: string[];
+}
+
 export interface WebBoundingBox {
   selector?: string;
   id?: string;
@@ -407,6 +427,8 @@ export interface InvariantInput {
   orderMode?: string;
   perceptualOnly?: boolean;
   dimensions?: ImageDimensionsExpected;
+  fsDiff?: boolean;
+  storageState?: string;
   [key: string]: unknown;
 }
 
@@ -450,6 +472,10 @@ export interface InvariantExpected {
   filesPresent?: string[];
   exports?: RepoExportEntry[];
   assertions?: unknown[];
+  fsEffects?: FsEffectEntry[];
+  interactiveLandmarks?: WebInteractiveLandmark[];
+  noPageErrors?: boolean;
+  noServerErrors?: boolean;
   [key: string]: unknown;
 }
 
@@ -540,6 +566,7 @@ export interface InvariantResult {
   metrics?: Record<string, unknown>;
   diagnostic?: Diagnostic;
   durationMs?: number;
+  repro?: string;
 }
 
 export interface OracleInvariantOutcome {
@@ -584,6 +611,7 @@ export interface ParityReport {
     reasons: string[];
   };
   nextAction: NextAction;
+  antiCheat?: AntiCheatReport;
   results: InvariantResult[];
 }
 
@@ -647,6 +675,12 @@ export interface IngestOptions {
   crawlDepth?: number;
   holdoutRoutes?: string[];
   crop?: string;
+  env?: Record<string, string>;
+  fsDiff?: boolean;
+  headers?: Record<string, string>;
+  storageState?: string;
+  fromCommands?: string;
+  fromHar?: string;
 }
 
 export interface IngestResult {
@@ -763,7 +797,12 @@ export interface IngestDeps {
   sharp?: SharpLike | null;
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
-  fetchRoute?: (url: string, viewport?: Viewport, timeoutMs?: number) => Promise<FetchRouteObservation>;
+  fetchRoute?: (
+    url: string,
+    viewport?: Viewport,
+    timeoutMs?: number,
+    headers?: Record<string, string>
+  ) => Promise<FetchRouteObservation>;
   fetchJson?: (
     url: string,
     options?: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number }
@@ -793,13 +832,19 @@ export interface OracleContext {
   currentInvariantId?: string;
   runtimeCache?: Record<string, unknown>;
   revealHoldouts?: boolean;
+  headers?: Record<string, string>;
+  storageState?: string;
 }
 
 export interface VerifyDeps {
   sharp?: SharpLike | null;
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
-  fetchRoute?: (url: string, timeoutMs?: number) => Promise<FetchRouteObservation>;
+  fetchRoute?: (
+    url: string,
+    timeoutMs?: number,
+    headers?: Record<string, string>
+  ) => Promise<FetchRouteObservation>;
   fetchWithTimeout?: (
     url: string,
     options?: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number }
