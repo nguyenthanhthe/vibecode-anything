@@ -206,6 +206,8 @@ export interface WorkspacePaths {
   reportPath: string;
   artifactsDir: string;
   cacheDir: string;
+  specPath: string;
+  holdoutsPath: string;
 }
 
 export interface AdapterProbeEntry {
@@ -384,6 +386,7 @@ export interface InvariantInput {
   timeoutMs?: number;
   shell?: boolean;
   path?: string;
+  urlPath?: string;
   startPath?: string;
   triggerPath?: string;
   viewport?: Viewport;
@@ -466,6 +469,8 @@ export interface Invariant {
   description: string;
   tags: string[];
   sourceId?: string;
+  holdout?: boolean;
+  holdoutHint?: string;
   input: InvariantInput;
   expected: InvariantExpected;
   tolerance: InvariantTolerance;
@@ -633,6 +638,9 @@ export interface IngestOptions {
   maxFrames?: number;
   defaults?: Record<string, unknown>;
   forceManifest?: boolean;
+  noSpec?: boolean;
+  crawlDepth?: number;
+  holdoutRoutes?: string[];
 }
 
 export interface IngestResult {
@@ -641,6 +649,7 @@ export interface IngestResult {
   artifacts: ContractArtifacts;
   invariants: Invariant[];
   warnings: Diagnostic[];
+  specPath?: string;
 }
 
 export interface HttpResponseObservation {
@@ -742,6 +751,7 @@ export interface VerifyOptions {
   invariantIds?: string[];
   sliceIds?: string[];
   cwd?: string;
+  revealHoldouts?: boolean;
 }
 
 export interface OracleContext {
@@ -755,6 +765,7 @@ export interface OracleContext {
   viewport?: Viewport;
   currentInvariantId?: string;
   runtimeCache?: Record<string, unknown>;
+  revealHoldouts?: boolean;
 }
 
 export interface VerifyDeps {
