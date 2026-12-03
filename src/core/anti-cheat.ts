@@ -69,6 +69,28 @@ function canonicalInteractiveLandmarks(exp: InvariantExpected): string[] {
   return [...out].sort();
 }
 
+function probeInputKey(inv: Invariant): string {
+  const inp = inv.input || {};
+  if (inv.type === "command") {
+    return stableStringify({
+      args: Array.isArray(inp.args) ? inp.args : [],
+      stdin: inp.stdin ?? null,
+      env: isPlainObject(inp.env) ? inp.env : {}
+    });
+  }
+  if (inv.type === "http") {
+    return stableStringify({
+      method: String(inp.method || "GET").toUpperCase(),
+      path: typeof inp.path === "string" && inp.path ? inp.path : "/",
+      query: inp.query ?? null,
+      body: inp.body ?? null
+    });
+  }
+  return stableStringify({
+    path: typeof inp.path === "string" && inp.path ? inp.path : "/"
+  });
+}
+
 function buildReferenceSignature(inv: Invariant): string | null {
   const exp = inv.expected || {};
   const sig: Record<string, unknown> = {};
@@ -230,6 +252,7 @@ export function evaluateAntiCheat(
         for (let j = i + 1; j < group.length; j++) {
           const a = group[i];
           const b = group[j];
+          if (probeInputKey(a.invariant) === probeInputKey(b.invariant)) continue;
           if (a.sig === b.sig) continue;
           const anyFailed =
             a.result.status === "fail" ||
