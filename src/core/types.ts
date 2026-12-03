@@ -1,5 +1,5 @@
 /**
- * Shared TypeScript types and interfaces for vibecode-anything v0.2.0.
+ * Shared TypeScript types and interfaces for vibecode-anything.
  */
 
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
