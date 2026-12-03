@@ -8,7 +8,7 @@ Rotating pool of self-contained demo targets used when the scheduled improvement
 | 2 | `api` | `https://jsonplaceholder.typicode.com/posts/1` | REST JSON schema inference, status codes, field parity | done (2026-12-04: preserve non-root endpoint path+query when ingesting single URL) |
 | 3 | `cli` | `node -e "console.log(JSON.stringify({ok:true,items:[1,2,3]}))"` | CLI stdout JSON parity, exit codes, sandboxed probe | done (2026-12-04: 5/5 CLI probes, antiCheat, & JSON parity clean) |
 | 4 | `web` | Local Vite/HTML 3D/scroll page in `os.tmpdir()` | SPA `networkidle`, `playwright-core` + Chrome discovery, scroll milestones | done (2026-12-04: use launchBrowser in image URL capture so playwright-core passes system Chrome executablePath) |
-| 5 | `video` | Generated 4-second multi-scene `.mp4` via `ffmpeg` in `os.tmpdir()` | `ffmpeg` keyframe extraction, `--max-frames`, `dHash`/palette/timeline | pending |
+| 5 | `video` | Generated 4-second multi-scene `.mp4` via `ffmpeg` in `os.tmpdir()` | `ffmpeg` keyframe extraction, `--max-frames`, `dHash`/palette/timeline | done (2026-12-04: ffmpeg multi-scene ingest & verify passed 2/2 invariants, parity 1.0) |
 | 6 | `image` | Generated 2-panel UI `.png` via Node PNG encoder in `os.tmpdir()` | Pure-Node PNG decode, SSIM, layout region IoU | pending |
 
 ## Rules for Automated Runs
