@@ -471,6 +471,42 @@ export interface Invariant {
   tolerance: InvariantTolerance;
 }
 
+export type SliceStatus = "pending" | "in_progress" | "passed" | "failed" | "skipped";
+
+export interface ContractSlice {
+  id: string;
+  title: string;
+  description?: string;
+  invariantIds: string[];
+  dependsOn?: string[];
+  status: SliceStatus;
+  lastVerifiedAt?: string;
+  lastScore?: number;
+  notes?: string;
+}
+
+export interface SliceSummaryItem {
+  id: string;
+  title: string;
+  status: SliceStatus;
+  invariantCount: number;
+  dependsOn: string[];
+  lastVerifiedAt?: string;
+  lastScore?: number;
+}
+
+export interface SliceSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  inProgress: number;
+  pending: number;
+  skipped: number;
+  completionRatio: number;
+  nextSlice: string | null;
+  slices: SliceSummaryItem[];
+}
+
 export interface ContractV02 {
   schemaVersion: string;
   createdAt: string;
@@ -479,6 +515,7 @@ export interface ContractV02 {
   artifacts: ContractArtifacts;
   thresholds: ParityThresholds;
   invariants: Invariant[];
+  slices?: ContractSlice[];
 }
 
 export interface InvariantResult {
@@ -703,6 +740,7 @@ export interface VerifyOptions {
   target: string;
   strict?: boolean;
   invariantIds?: string[];
+  sliceIds?: string[];
   cwd?: string;
 }
 

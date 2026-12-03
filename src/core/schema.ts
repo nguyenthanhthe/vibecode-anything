@@ -1,5 +1,6 @@
 import { VibecodeError } from "./errors.js";
 import type {
+  ContractSlice,
   ContractV02,
   Domain,
   Invariant,
@@ -11,12 +12,14 @@ import type {
   JsonPathQueryResult,
   JsonSchema,
   ParityThresholds,
+  SliceStatus,
   SoftGateMode,
   ValidationError,
   ValidationResult
 } from "./types.js";
 
 export const SCHEMA_VERSION = "0.2.0";
+export const VALID_SLICE_STATUSES: Set<string> = new Set(["pending", "in_progress", "passed", "failed", "skipped"]);
 
 const VALID_DOMAINS: Set<string> = new Set(["cli", "web", "image", "video", "api", "repo"]);
 const VALID_SEVERITIES: Set<string> = new Set(["hard", "soft"]);
@@ -52,6 +55,27 @@ function defaultThresholds(d: Record<string, unknown> = {}): ParityThresholds["d
   };
 }
 
+function normalizeSlices(rawSlices: unknown[]): ContractSlice[] {
+  return rawSlices.map((entry) => {
+    const s = isObject(entry) ? entry : {};
+    const slice: ContractSlice = {
+      id: typeof s.id === "string" ? s.id : "",
+      title: typeof s.title === "string" ? s.title : "",
+      invariantIds: Array.isArray(s.invariantIds) ? s.invariantIds.map(String) : [],
+      status:
+        typeof s.status === "string" && VALID_SLICE_STATUSES.has(s.status)
+          ? (s.status as SliceStatus)
+          : "pending"
+    };
+    if (typeof s.description === "string") slice.description = s.description;
+    if (Array.isArray(s.dependsOn)) slice.dependsOn = s.dependsOn.map(String);
+    if (typeof s.lastVerifiedAt === "string") slice.lastVerifiedAt = s.lastVerifiedAt;
+    if (typeof s.lastScore === "number" && Number.isFinite(s.lastScore)) slice.lastScore = s.lastScore;
+    if (typeof s.notes === "string") slice.notes = s.notes;
+    return slice;
+  });
+}
+
 function normalizeV01(raw: Record<string, unknown>): ContractV02 {
   const rawTarget = isObject(raw.target) ? raw.target : {};
   const rawDomain = typeof rawTarget.domain === "string" && rawTarget.domain ? rawTarget.domain : "cli";
@@ -84,7 +108,8 @@ function normalizeV01(raw: Record<string, unknown>): ContractV02 {
       softGateMode: "warn",
       defaults: defaultThresholds()
     },
-    invariants: []
+    invariants: [],
+    ...(Array.isArray(raw.slices) ? { slices: normalizeSlices(raw.slices) } : {})
   };
 
   // v0.1 thresholds.behavioralParity maps to hardBehavioralParity
@@ -242,7 +267,8 @@ export function normalizeContract(raw: unknown): ContractV02 {
     },
     artifacts,
     thresholds,
-    invariants
+    invariants,
+    ...(Array.isArray(c.slices) ? { slices: normalizeSlices(c.slices) } : {})
   };
 }
 
@@ -311,6 +337,125 @@ export function validateContract(contract: unknown): ValidationResult {
       if (!isObject(inv.input)) errors.push({ path: `${p}.input`, message: "input must be an object" });
       if (!isObject(inv.expected)) errors.push({ path: `${p}.expected`, message: "expected must be an object" });
     });
+  }
+
+  if (contract.slices !== undefined) {
+    if (!Array.isArray(contract.slices)) {
+      errors.push({ path: "$.slices", message: "slices must be an array" });
+    } else {
+      const slices = contract.slices as unknown[];
+      const knownInvariantIds = new Set<string>();
+      if (Array.isArray(contract.invariants)) {
+        for (const inv of contract.invariants) {
+          if (isObject(inv) && typeof inv.id === "string" && inv.id) knownInvariantIds.add(inv.id);
+        }
+      }
+
+      const seenSliceIds = new Set<string>();
+      const sliceIndexById = new Map<string, number>();
+      const dependencyLists: string[][] = [];
+
+      slices.forEach((entry, i) => {
+        const p = `$.slices[${i}]`;
+        const dependencies: string[] = [];
+        dependencyLists.push(dependencies);
+        if (!isObject(entry)) {
+          errors.push({ path: p, message: "slice must be an object" });
+          return;
+        }
+        if (typeof entry.id !== "string" || !entry.id) {
+          errors.push({ path: `${p}.id`, message: "id must be a non-empty string" });
+        } else if (seenSliceIds.has(entry.id)) {
+          errors.push({ path: `${p}.id`, message: `Duplicate slice id: ${entry.id}` });
+        } else {
+          seenSliceIds.add(entry.id);
+          sliceIndexById.set(entry.id, i);
+        }
+        if (typeof entry.title !== "string" || !entry.title) {
+          errors.push({ path: `${p}.title`, message: "title must be a non-empty string" });
+        }
+        if (!Array.isArray(entry.invariantIds)) {
+          errors.push({ path: `${p}.invariantIds`, message: "invariantIds must be an array of strings" });
+        } else {
+          entry.invariantIds.forEach((id, j) => {
+            if (typeof id !== "string" || !id) {
+              errors.push({ path: `${p}.invariantIds[${j}]`, message: "invariant id must be a non-empty string" });
+              return;
+            }
+            if (Array.isArray(contract.invariants) && !knownInvariantIds.has(id)) {
+              errors.push({ path: `${p}.invariantIds[${j}]`, message: `Unknown invariant id: ${id}` });
+            }
+          });
+        }
+        if (entry.status === undefined) {
+          // Missing status is allowed; normalization supplies "pending".
+        } else if (typeof entry.status !== "string" || !VALID_SLICE_STATUSES.has(entry.status)) {
+          errors.push({ path: `${p}.status`, message: `Invalid slice status: ${String(entry.status)}` });
+        }
+        if (entry.lastScore !== undefined) {
+          const score = entry.lastScore;
+          if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 1) {
+            errors.push({ path: `${p}.lastScore`, message: "lastScore must be a finite number in [0,1]" });
+          }
+        }
+        if (entry.dependsOn !== undefined) {
+          if (!Array.isArray(entry.dependsOn)) {
+            errors.push({ path: `${p}.dependsOn`, message: "dependsOn must be an array of strings" });
+          } else {
+            entry.dependsOn.forEach((dep, j) => {
+              if (typeof dep !== "string" || !dep) {
+                errors.push({ path: `${p}.dependsOn[${j}]`, message: "dependency id must be a non-empty string" });
+                return;
+              }
+              dependencies.push(dep);
+            });
+          }
+        }
+      });
+
+      dependencyLists.forEach((dependencies, i) => {
+        const entry = slices[i];
+        if (!isObject(entry) || !Array.isArray(entry.dependsOn)) return;
+        for (const dep of dependencies) {
+          if (!sliceIndexById.has(dep)) {
+            errors.push({ path: `$.slices[${i}].dependsOn`, message: `Unknown slice dependency: ${dep}` });
+          }
+        }
+      });
+
+      const visiting = new Map<string, number>();
+      const stack: string[] = [];
+      const reportedCycles = new Set<string>();
+      const visit = (id: string): void => {
+        visiting.set(id, 1);
+        stack.push(id);
+        const index = sliceIndexById.get(id);
+        for (const dep of index === undefined ? [] : (dependencyLists[index] || [])) {
+          if (!sliceIndexById.has(dep)) continue;
+          const state = visiting.get(dep) ?? 0;
+          if (state === 0) {
+            visit(dep);
+          } else if (state === 1) {
+            const start = stack.indexOf(dep);
+            const cycle = start >= 0 ? [...stack.slice(start), dep] : [dep, dep];
+            const key = [...new Set(cycle)].sort().join("|");
+            if (!reportedCycles.has(key)) {
+              reportedCycles.add(key);
+              const at = sliceIndexById.get(id) ?? 0;
+              errors.push({
+                path: `$.slices[${at}].dependsOn`,
+                message: `Dependency cycle detected: ${cycle.join(" -> ")}`
+              });
+            }
+          }
+        }
+        stack.pop();
+        visiting.set(id, 2);
+      };
+      for (const id of sliceIndexById.keys()) {
+        if ((visiting.get(id) ?? 0) === 0) visit(id);
+      }
+    }
   }
 
   return { ok: errors.length === 0, errors };
