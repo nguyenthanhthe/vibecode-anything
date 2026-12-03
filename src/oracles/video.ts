@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError } from "../core/errors.js";
@@ -36,6 +37,60 @@ interface AlignmentEntry {
   similarity: number;
 }
 
+const depObjectIds = new WeakMap<object, number>();
+let nextDepObjectId = 1;
+
+function shortHash(input: string): string {
+  return crypto.createHash("sha256").update(input).digest("hex").slice(0, 12);
+}
+
+function depValueToken(value: unknown): string {
+  if (value === undefined) return "u";
+  if (value === null) return "n";
+  if (typeof value === "object" || typeof value === "function") {
+    let id = depObjectIds.get(value);
+    if (id === undefined) {
+      id = nextDepObjectId++;
+      depObjectIds.set(value, id);
+    }
+    return `o${id}`;
+  }
+  return `v:${String(value)}`;
+}
+
+function depsCacheToken(deps: VerifyDeps | undefined): string {
+  if (!deps) return "none";
+  const keys = Object.keys(deps).sort();
+  if (keys.length === 0) return "empty";
+  const rec = deps as Record<string, unknown>;
+  return keys.map((k) => `${k}=${depValueToken(rec[k])}`).join(",");
+}
+
+function targetCacheToken(absTarget: string): string {
+  try {
+    const st = fs.statSync(absTarget);
+    if (st.isDirectory()) {
+      const files = listFrameFiles(absTarget);
+      const sig = files
+        .map((f) => {
+          const fst = fs.statSync(f);
+          return `${path.basename(f)}:${fst.size}:${fst.mtimeMs}`;
+        })
+        .join("|");
+      return `dir:${absTarget}:${shortHash(sig)}`;
+    }
+    return `file:${absTarget}:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return `missing:${absTarget}`;
+  }
+}
+
+function assertValidDecodedImage(img: DecodedImage | null | undefined, filePath: string): void {
+  if (!img || !(img.width > 0 && img.height > 0) || !(img.data instanceof Uint8Array) || img.data.length < img.width * img.height * 4) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Invalid decoded frame image: ${path.basename(filePath)}`);
+  }
+}
+
 function listCandidateFrames(dir: string): FfmpegFrame[] {
   return listFrameFiles(dir).map((p, i) => ({ path: p, timestampMs: i * 1000 }));
 }
@@ -60,12 +115,30 @@ export async function loadCandidateFrames(
   if (VIDEO_EXTS.has(ext)) {
     const adapter = resolveFfmpegAdapter(deps);
     if (!adapter) throw ffmpegMissingError();
-    const { frames } = extractVideoFrames(
-      abs,
-      { cwd: ctx.cwd, sceneThreshold: 0.18, maxFrames: 48, cacheKey: `verify-${ctx.currentInvariantId || "video"}` },
-      adapter
-    );
-    return frames;
+    try {
+      const { frames } = extractVideoFrames(
+        abs,
+        {
+          cwd: ctx.cwd,
+          sceneThreshold: 0.18,
+          maxFrames: 48,
+          cacheKey: `verify-${ctx.currentInvariantId || "video"}-${shortHash(abs)}`
+        },
+        adapter
+      );
+      return frames;
+    } catch (err: unknown) {
+      if (err instanceof VibecodeError) throw err;
+      throw new VibecodeError(
+        "EXEC_ERROR",
+        `Failed to extract candidate frames from ${path.basename(abs)}: ${err instanceof Error ? err.message : String(err)}`,
+        {
+          adapter: "ffmpeg",
+          fallbackHint: "Pass a directory of PNG keyframes with --target ./frames/",
+          details: { source: abs }
+        }
+      );
+    }
   }
   if (IMAGE_EXTS.has(ext)) return [{ path: abs, timestampMs: 0 }];
   throw new VibecodeError("UNSUPPORTED_FORMAT", `Unsupported video target: ${ext || "(none)"}`, {
@@ -211,17 +284,21 @@ function describeBlockedState(similarity: readonly (readonly number[])[], floor:
 }
 
 async function decodeCached(filePath: string, ctx: OracleContext, deps: VerifyDeps): Promise<DecodedImage> {
-  if (!ctx?.runtimeCache || Object.keys(deps || {}).length > 0) {
-    return decodeImage(filePath, deps);
+  if (!ctx?.runtimeCache) {
+    const decoded = await decodeImage(filePath, deps);
+    assertValidDecodedImage(decoded, filePath);
+    return decoded;
   }
   const st = fs.statSync(filePath);
-  const key = `vidimg:${filePath}:${st.size}:${st.mtimeMs}`;
+  const key = `vidimg:${filePath}:${st.size}:${st.mtimeMs}:${depValueToken(deps?.sharp)}`;
   const cached = ctx.runtimeCache[key] as DecodedImage | undefined;
   if (!cached) {
     const decoded = await decodeImage(filePath, deps);
+    assertValidDecodedImage(decoded, filePath);
     ctx.runtimeCache[key] = decoded;
     return decoded;
   }
+  assertValidDecodedImage(cached, filePath);
   return cached;
 }
 
@@ -261,13 +338,30 @@ async function verifyTimeline(invariant: Invariant, ctx: OracleContext, deps: Ve
   }
 
   let candStates: ExtractedVideoState[];
-  const cacheKey = ctx.target ? `video:${path.resolve(ctx.cwd || process.cwd(), ctx.target)}` : null;
+  const absTarget = ctx.target ? path.resolve(ctx.cwd || process.cwd(), ctx.target) : null;
+  const cacheKey = absTarget ? `video:${targetCacheToken(absTarget)}:${depsCacheToken(deps)}` : null;
   if (ctx.runtimeCache && cacheKey && Array.isArray(ctx.runtimeCache[cacheKey])) {
     candStates = ctx.runtimeCache[cacheKey] as ExtractedVideoState[];
   } else {
     const frames = await loadCandidateFrames(ctx.target, { ...ctx, currentInvariantId: invariant.id }, deps);
-    for (const f of frames) assertValidPngHeaderIfPng(f.path);
+    for (const f of frames) {
+      if (!f || typeof f.path !== "string" || !fs.existsSync(f.path)) {
+        throw new VibecodeError(
+          "EXEC_ERROR",
+          `Extracted candidate frame missing on disk: ${f?.path ? path.basename(f.path) : "(unknown)"}`,
+          {
+            adapter: "ffmpeg",
+            fallbackHint: "Pass a directory of PNG keyframes with --target ./frames/",
+            details: { source: absTarget, framePath: f?.path ?? null }
+          }
+        );
+      }
+      assertValidPngHeaderIfPng(f.path);
+    }
     const extracted = await extractStates(frames, { deps });
+    for (const state of extracted.states) {
+      assertValidDecodedImage(state.img, state.path);
+    }
     candStates = extracted.states;
     if (ctx.runtimeCache && cacheKey) ctx.runtimeCache[cacheKey] = candStates;
   }
@@ -282,8 +376,8 @@ async function verifyTimeline(invariant: Invariant, ctx: OracleContext, deps: Ve
   }
 
   const simCacheKey =
-    ctx.runtimeCache && cacheKey && Object.keys(deps || {}).length === 0
-      ? `vidsim:${refStates.map((s) => s.abs).join("|")}:${cacheKey}`
+    ctx.runtimeCache && cacheKey
+      ? `vidsim:${refStates.map((s) => `${s.abs}:${s.dHash || ""}`).join("|")}:${cacheKey}`
       : null;
   let similarity: number[][];
   if (simCacheKey && Array.isArray(ctx.runtimeCache?.[simCacheKey])) {
