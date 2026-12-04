@@ -4,62 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>vibecode-anything v0.4.0 — Differential Verification Oracle for Coding Agents</title>
-  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 120 / 120 (100%) accuracy, 0 runtime dependencies.">
+  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 128 / 128 (100%) accuracy, 0 runtime dependencies.">
   <meta name="theme-color" content="#0f172a">
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #090d16;
-      --bg-slate: #0f172a;
-      --surface: #111827;
-      --surface-2: #1e293b;
-      --surface-3: #0b1220;
-      --border: #1e293b;
-      --border-strong: #334155;
-      --text: #f8fafc;
-      --text-secondary: #cbd5e1;
-      --text-muted: #94a3b8;
-      --green: #16a34a;
-      --green-bright: #22c55e;
-      --emerald: #10b981;
-      --emerald-soft: rgba(16, 185, 129, 0.14);
-      --sky: #38bdf8;
-      --sky-deep: #0284c7;
-      --sky-soft: rgba(56, 189, 248, 0.13);
-      --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.14);
-      --purple: #a855f7;
-      --purple-soft: rgba(168, 85, 247, 0.14);
-      --red: #ef4444;
-      --red-soft: rgba(239, 68, 68, 0.15);
-      --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
-      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-      --radius: 14px;
-      --radius-sm: 9px;
-      --shadow: 0 20px 50px rgba(2, 6, 23, 0.55);
-    }
-
+    :root { color-scheme: dark; --bg: #090d16; --bg-slate: #0f172a; --surface: #111827; --surface-2: #1e293b; --surface-3: #0b1220; --border: #1e293b; --border-strong: #334155; --text: #f8fafc; --text-secondary: #cbd5e1; --text-muted: #94a3b8; --green: #16a34a; --green-bright: #22c55e; --emerald: #10b981; --emerald-soft: rgba(16, 185, 129, 0.14); --sky: #38bdf8; --sky-deep: #0284c7; --sky-soft: rgba(56, 189, 248, 0.13); --amber: #f59e0b; --amber-soft: rgba(245, 158, 11, 0.14); --purple: #a855f7; --purple-soft: rgba(168, 85, 247, 0.14); --red: #ef4444; --red-soft: rgba(239, 68, 68, 0.15); --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; --radius: 14px; --radius-sm: 9px; --shadow: 0 20px 50px rgba(2, 6, 23, 0.55); }
     *, *::before, *::after { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      background:
-        radial-gradient(ellipse 80% 45% at 50% -5%, rgba(16, 185, 129, 0.14), transparent 65%),
-        radial-gradient(ellipse 60% 35% at 85% 8%, rgba(56, 189, 248, 0.10), transparent 60%),
-        var(--bg);
-      color: var(--text);
-      font-family: var(--font-sans);
-      font-size: 15px;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-
+    body { margin: 0; background: radial-gradient(ellipse 80% 45% at 50% -5%, rgba(16, 185, 129, 0.14), transparent 65%), radial-gradient(ellipse 60% 35% at 85% 8%, rgba(56, 189, 248, 0.10), transparent 60%), var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
     a { color: var(--sky); text-decoration: none; }
     a:hover { text-decoration: underline; }
-    a:focus-visible, button:focus-visible {
-      outline: 2px solid var(--sky);
-      outline-offset: 2px;
-    }
+    a:focus-visible, button:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
 
     .container { max-width: 1140px; margin: 0 auto; padding: 0 20px; }
 
@@ -244,7 +198,7 @@
           Vibecode any app — <span class="accent-grad">proven against an automated oracle</span> at every step.
         </h1>
         <p class="hero-sub">
-          Point <strong>vibecode-anything</strong> at a live CLI, URL, HAR trace, OpenAPI YAML, AsyncAPI 2.x/3.0, GraphQL SDL, .http files, Insomnia v4, Bruno .bru, Postman, Copy-as-cURL, repo, image, or video.
+          Point <strong>vibecode-anything</strong> at a live CLI, URL, HAR trace, OpenAPI YAML, AsyncAPI 2.x/3.0, Protobuf .proto, GraphQL SDL, .http files, Insomnia v4, Bruno .bru, Postman, Copy-as-cURL, repo, image, or video.
           It compiles a deterministic <strong>.vibecode/contract.json</strong>, <strong>SPEC.md</strong>, and isolated
           <strong>~/.vibecode-vault/</strong> holdouts — then drives your coding agent until hard + soft parity reaches <strong>100%</strong>.
         </p>
@@ -284,8 +238,8 @@
         <div class="kpi-grid" aria-label="Key metrics">
           <div class="kpi-card" style="--kpi-accent: #16a34a;">
             <div class="kpi-label">Oracle Accuracy</div>
-            <div class="kpi-value">120 / 120</div>
-            <div class="kpi-sub">100.0% caught vs 0 / 120 naive baseline</div>
+            <div class="kpi-value">128 / 128</div>
+            <div class="kpi-sub">100.0% caught vs 0 / 128 naive baseline</div>
           </div>
           <div class="kpi-card" style="--kpi-accent: #38bdf8;">
             <div class="kpi-label">Runtime Dependencies</div>
@@ -300,7 +254,7 @@
           <div class="kpi-card" style="--kpi-accent: #a855f7;">
             <div class="kpi-label">Verified Domains</div>
             <div class="kpi-value">6 + HAR</div>
-            <div class="kpi-sub">CLI, Web, OpenAPI, AsyncAPI, Insomnia/Bruno, Repo, Image, Video</div>
+            <div class="kpi-sub">CLI, Web, OpenAPI, AsyncAPI, Protobuf, Insomnia/Bruno, Repo, Image, Video</div>
           </div>
         </div>
       </div>
@@ -324,6 +278,7 @@
             <title id="arch-title">vibecode-anything v0.4.0 Closed-Loop Architecture</title>
             <desc id="arch-desc">Five-stage closed-loop architecture: 01 Any Reference, 02 Deterministic Ingest with isolated holdout vault, 03 Goldfish Run Loop, 04 Differential Oracle with hard/soft gates, anti-cheat and SHA-256 cache, and 05 Proof and CI Outputs including HTML report, SVG badge, SARIF/JUnit, GitHub Action, and stdio MCP.</desc>
             <defs>
+              <style>.fs{font-family:ui-sans-serif,-apple-system,sans-serif}.fm{font-family:ui-monospace,monospace}</style>
               <linearGradient id="bgG" x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stop-color="#090d16"/>
                 <stop offset="55%" stop-color="#0f172a"/>
@@ -369,37 +324,37 @@
             <path d="M14 1 H1106 A13 13 0 0 1 1119 14 V52 H1 V14 A13 13 0 0 1 14 1 Z" fill="#111827"/>
             <line x1="1" y1="52" x2="1119" y2="52" stroke="#1e293b" stroke-width="1"/>
             <circle cx="24" cy="27" r="5" fill="#16a34a"/>
-            <text x="38" y="32" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">vibecode-anything</text>
+            <text x="38" y="32" class="fs" font-size="15" font-weight="700" fill="#f8fafc">vibecode-anything</text>
             <rect x="180" y="16" width="52" height="20" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-            <text x="206" y="30" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#6ee7b7">v0.4.0</text>
-            <text x="246" y="31" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12" fill="#94a3b8">Closed-Loop Differential Verification Pipeline</text>
+            <text x="206" y="30" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#6ee7b7">v0.4.0</text>
+            <text x="246" y="31" class="fs" font-size="12" fill="#94a3b8">Closed-Loop Differential Verification Pipeline</text>
             <rect x="862" y="16" width="114" height="21" rx="10.5" fill="#0f172a" stroke="#334155" stroke-width="1"/>
-            <text x="919" y="30" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#cbd5e1">0 Runtime Deps</text>
+            <text x="919" y="30" text-anchor="middle" class="fm" font-size="10" fill="#cbd5e1">0 Runtime Deps</text>
             <rect x="986" y="16" width="112" height="21" rx="10.5" fill="#0c4a6e" fill-opacity="0.55" stroke="#38bdf8" stroke-width="1"/>
-            <text x="1042" y="30" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="600" fill="#e0f2fe">Vault Redacted</text>
+            <text x="1042" y="30" text-anchor="middle" class="fm" font-size="10" font-weight="600" fill="#e0f2fe">Vault Redacted</text>
 
             <!-- Col 1 -->
             <rect x="22" y="68" width="194" height="276" rx="11" fill="#111827" stroke="#1e293b" stroke-width="1.2"/>
             <rect x="22" y="68" width="194" height="4" rx="2" fill="url(#cCyan)"/>
             <rect x="34" y="82" width="24" height="17" rx="4" fill="#0c4a6e"/>
-            <text x="46" y="94" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#7dd3fc">01</text>
-            <text x="66" y="95" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">Any Reference</text>
-            <text x="34" y="112" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748b">6 domains + HAR &amp; YAML</text>
+            <text x="46" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#7dd3fc">01</text>
+            <text x="66" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Any Reference</text>
+            <text x="34" y="112" class="fm" font-size="9.5" fill="#64748b">6 domains + HAR &amp; YAML</text>
             <rect x="34" y="126" width="170" height="36" rx="7" fill="#0b1220" stroke="#1e293b"/>
-            <text x="46" y="142" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">CLI / Script</text>
-            <text x="46" y="155" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">--fs-diff · --from-commands</text>
+            <text x="46" y="142" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">CLI / Script</text>
+            <text x="46" y="155" class="fm" font-size="9" fill="#94a3b8">--fs-diff · --from-commands</text>
             <rect x="34" y="169" width="170" height="36" rx="7" fill="#0b1220" stroke="#1e293b"/>
-            <text x="46" y="185" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">Web URL &amp; .har</text>
-            <text x="46" y="198" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">--crawl-depth · --from-har</text>
+            <text x="46" y="185" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">Web URL &amp; .har</text>
+            <text x="46" y="198" class="fm" font-size="9" fill="#94a3b8">--crawl-depth · --from-har</text>
             <rect x="34" y="212" width="170" height="36" rx="7" fill="#0b1220" stroke="#1e293b"/>
-            <text x="46" y="228" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">OpenAPI / API Specs</text>
-            <text x="46" y="241" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">YAML · AsyncAPI · Insomnia · Bruno</text>
+            <text x="46" y="228" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">OpenAPI / API Specs</text>
+            <text x="46" y="241" class="fm" font-size="9" fill="#94a3b8">YAML · AsyncAPI · Proto · Bruno</text>
             <rect x="34" y="255" width="170" height="36" rx="7" fill="#0b1220" stroke="#1e293b"/>
-            <text x="46" y="271" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">Repo Exports</text>
-            <text x="46" y="284" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">ESM/TS surface · bridges</text>
+            <text x="46" y="271" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">Repo Exports</text>
+            <text x="46" y="284" class="fm" font-size="9" fill="#94a3b8">ESM/TS surface · bridges</text>
             <rect x="34" y="298" width="170" height="36" rx="7" fill="#0b1220" stroke="#1e293b"/>
-            <text x="46" y="314" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">PNG Image / Video</text>
-            <text x="46" y="327" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">XY-Cut · SSIM · keyframes</text>
+            <text x="46" y="314" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">PNG Image / Video</text>
+            <text x="46" y="327" class="fm" font-size="9" fill="#94a3b8">XY-Cut · SSIM · keyframes</text>
 
             <line x1="217" y1="206" x2="238" y2="206" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
 
@@ -407,21 +362,21 @@
             <rect x="242" y="68" width="194" height="276" rx="11" fill="#111827" stroke="#1e293b" stroke-width="1.2"/>
             <rect x="242" y="68" width="194" height="4" rx="2" fill="url(#cIndigo)"/>
             <rect x="254" y="82" width="24" height="17" rx="4" fill="#1e1b4b"/>
-            <text x="266" y="94" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#a5b4fc">02</text>
-            <text x="286" y="95" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">Deterministic Ingest</text>
-            <text x="254" y="112" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748b">Contract · Spec · Vault</text>
+            <text x="266" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#a5b4fc">02</text>
+            <text x="286" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Deterministic Ingest</text>
+            <text x="254" y="112" class="fm" font-size="9.5" fill="#64748b">Contract · Spec · Vault</text>
             <rect x="254" y="130" width="170" height="58" rx="8" fill="#0b1220" stroke="#26334d"/>
-            <text x="264" y="149" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#c7d2fe">.vibecode/contract.json</text>
-            <text x="264" y="165" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#94a3b8">Hard &amp; soft invariants</text>
-            <text x="264" y="179" font-family="ui-monospace, monospace" font-size="9" fill="#64748b">v0.2 schema · vertical slices</text>
+            <text x="264" y="149" class="fm" font-size="10.5" font-weight="700" fill="#c7d2fe">.vibecode/contract.json</text>
+            <text x="264" y="165" class="fs" font-size="10" fill="#94a3b8">Hard &amp; soft invariants</text>
+            <text x="264" y="179" class="fm" font-size="9" fill="#64748b">v0.2 schema · vertical slices</text>
             <rect x="254" y="198" width="170" height="58" rx="8" fill="#0b1220" stroke="#26334d"/>
-            <text x="264" y="217" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#e2e8f0">.vibecode/SPEC.md</text>
-            <text x="264" y="233" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#94a3b8">Zero-assumption spec</text>
-            <text x="264" y="247" font-family="ui-monospace, monospace" font-size="9" fill="#64748b">golden traces · deterministic</text>
+            <text x="264" y="217" class="fm" font-size="10.5" font-weight="700" fill="#e2e8f0">.vibecode/SPEC.md</text>
+            <text x="264" y="233" class="fs" font-size="10" fill="#94a3b8">Zero-assumption spec</text>
+            <text x="264" y="247" class="fm" font-size="9" fill="#64748b">golden traces · deterministic</text>
             <rect x="254" y="266" width="170" height="68" rx="8" fill="#0c192c" stroke="#38bdf8" stroke-width="1.2"/>
-            <text x="264" y="286" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#7dd3fc">~/.vibecode-vault/</text>
-            <text x="264" y="304" font-family="ui-sans-serif, sans-serif" font-size="10.5" font-weight="600" fill="#e0f2fe">Isolated Holdouts</text>
-            <text x="264" y="320" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Hidden from repo &amp; MCP</text>
+            <text x="264" y="286" class="fm" font-size="10.5" font-weight="700" fill="#7dd3fc">~/.vibecode-vault/</text>
+            <text x="264" y="304" class="fs" font-size="10.5" font-weight="600" fill="#e0f2fe">Isolated Holdouts</text>
+            <text x="264" y="320" class="fm" font-size="9" fill="#94a3b8">Hidden from repo &amp; MCP</text>
 
             <line x1="437" y1="206" x2="458" y2="206" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
 
@@ -429,29 +384,29 @@
             <rect x="462" y="68" width="194" height="276" rx="11" fill="#111827" stroke="#1e293b" stroke-width="1.2"/>
             <rect x="462" y="68" width="194" height="4" rx="2" fill="url(#cAmber)"/>
             <rect x="474" y="82" width="24" height="17" rx="4" fill="#451a03"/>
-            <text x="486" y="94" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#fbbf24">03</text>
-            <text x="506" y="95" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">Goldfish Run Loop</text>
-            <text x="474" y="112" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748b">Fresh context per slice</text>
+            <text x="486" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#fbbf24">03</text>
+            <text x="506" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Goldfish Run Loop</text>
+            <text x="474" y="112" class="fm" font-size="9.5" fill="#64748b">Fresh context per slice</text>
             <rect x="474" y="130" width="170" height="58" rx="8" fill="#17140d" stroke="#78350f"/>
-            <text x="484" y="149" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="700" fill="#fde68a">Stateless Repair Turn</text>
-            <text x="484" y="165" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#cbd5e1">Reads SPEC.md + failures</text>
-            <text x="484" y="179" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Zero context rot</text>
+            <text x="484" y="149" class="fs" font-size="11" font-weight="700" fill="#fde68a">Stateless Repair Turn</text>
+            <text x="484" y="165" class="fs" font-size="10" fill="#cbd5e1">Reads SPEC.md + failures</text>
+            <text x="484" y="179" class="fm" font-size="9" fill="#94a3b8">Zero context rot</text>
             <rect x="474" y="198" width="170" height="66" rx="8" fill="#0b1220" stroke="#1e293b"/>
-            <text x="484" y="214" font-family="ui-monospace, monospace" font-size="9.5" font-weight="600" fill="#94a3b8">ADAPTERS (--agent)</text>
+            <text x="484" y="214" class="fm" font-size="9.5" font-weight="600" fill="#94a3b8">ADAPTERS (--agent)</text>
             <rect x="484" y="222" width="46" height="17" rx="4" fill="#1e293b" stroke="#334155"/>
-            <text x="507" y="233.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#f8fafc">claude</text>
+            <text x="507" y="233.5" text-anchor="middle" class="fm" font-size="9.5" fill="#f8fafc">claude</text>
             <rect x="536" y="222" width="46" height="17" rx="4" fill="#1e293b" stroke="#334155"/>
-            <text x="559" y="233.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#f8fafc">codex</text>
+            <text x="559" y="233.5" text-anchor="middle" class="fm" font-size="9.5" fill="#f8fafc">codex</text>
             <rect x="588" y="222" width="46" height="17" rx="4" fill="#1e293b" stroke="#334155"/>
-            <text x="611" y="233.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#f8fafc">agy</text>
+            <text x="611" y="233.5" text-anchor="middle" class="fm" font-size="9.5" fill="#f8fafc">agy</text>
             <rect x="484" y="243" width="72" height="17" rx="4" fill="#1e293b" stroke="#334155"/>
-            <text x="520" y="254.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#f8fafc">opencode</text>
+            <text x="520" y="254.5" text-anchor="middle" class="fm" font-size="9.5" fill="#f8fafc">opencode</text>
             <rect x="562" y="243" width="72" height="17" rx="4" fill="#0f172a" stroke="#f59e0b"/>
-            <text x="598" y="254.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#fbbf24">mock:</text>
+            <text x="598" y="254.5" text-anchor="middle" class="fm" font-size="9.5" fill="#fbbf24">mock:</text>
             <rect x="474" y="274" width="170" height="60" rx="8" fill="#0b1220" stroke="#334155"/>
-            <text x="484" y="292" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="700" fill="#f1f5f9">Plateau &amp; Tamper Lock</text>
-            <text x="484" y="308" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">SHA-256 contract verify</text>
-            <text x="484" y="322" font-family="ui-monospace, monospace" font-size="9" fill="#64748b">max-iterations · quota</text>
+            <text x="484" y="292" class="fs" font-size="11" font-weight="700" fill="#f1f5f9">Plateau &amp; Tamper Lock</text>
+            <text x="484" y="308" class="fm" font-size="9" fill="#94a3b8">SHA-256 contract verify</text>
+            <text x="484" y="322" class="fm" font-size="9" fill="#64748b">max-iterations · quota</text>
 
             <line x1="657" y1="206" x2="678" y2="206" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
 
@@ -459,23 +414,23 @@
             <rect x="682" y="68" width="194" height="276" rx="11" fill="#111827" stroke="#1e293b" stroke-width="1.2"/>
             <rect x="682" y="68" width="194" height="4" rx="2" fill="url(#cGreen)"/>
             <rect x="694" y="82" width="24" height="17" rx="4" fill="#064e3b"/>
-            <text x="706" y="94" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#6ee7b7">04</text>
-            <text x="726" y="95" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">Differential Oracle</text>
-            <text x="694" y="112" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748b">Automated parity gate</text>
+            <text x="706" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#6ee7b7">04</text>
+            <text x="726" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Differential Oracle</text>
+            <text x="694" y="112" class="fm" font-size="9.5" fill="#64748b">Automated parity gate</text>
             <rect x="694" y="128" width="170" height="46" rx="7" fill="#092119" stroke="#16a34a" stroke-width="1.2"/>
-            <text x="704" y="146" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="700" fill="#ecfdf5">Hard Gate</text>
+            <text x="704" y="146" class="fs" font-size="11" font-weight="700" fill="#ecfdf5">Hard Gate</text>
             <rect x="812" y="134" width="44" height="16" rx="4" fill="#16a34a"/>
-            <text x="834" y="145.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#ffffff">100%</text>
-            <text x="704" y="164" font-family="ui-monospace, monospace" font-size="9" fill="#a7f3d0">exit · JSON · DOM · fs-diff</text>
+            <text x="834" y="145.5" text-anchor="middle" class="fm" font-size="9.5" font-weight="700" fill="#ffffff">100%</text>
+            <text x="704" y="164" class="fm" font-size="9" fill="#a7f3d0">exit · JSON · DOM · fs-diff</text>
             <rect x="694" y="182" width="170" height="46" rx="7" fill="#0b1220" stroke="#26334d"/>
-            <text x="704" y="200" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">Soft / --strict Perceptual</text>
-            <text x="704" y="217" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">SSIM · Layout IoU · Heatmap</text>
+            <text x="704" y="200" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">Soft / --strict Perceptual</text>
+            <text x="704" y="217" class="fm" font-size="9" fill="#94a3b8">SSIM · Layout IoU · Heatmap</text>
             <rect x="694" y="236" width="170" height="46" rx="7" fill="#1a1025" stroke="#a855f7"/>
-            <text x="704" y="254" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#f5d0fe">Anti-Cheat &amp; Lint Gate</text>
-            <text x="704" y="271" font-family="ui-monospace, monospace" font-size="9" fill="#e879f9">stub · overfit · secrets · tamper</text>
+            <text x="704" y="254" class="fs" font-size="11" font-weight="600" fill="#f5d0fe">Anti-Cheat &amp; Lint Gate</text>
+            <text x="704" y="271" class="fm" font-size="9" fill="#e879f9">stub · overfit · secrets · tamper</text>
             <rect x="694" y="290" width="170" height="44" rx="7" fill="#0b1220" stroke="#1e293b"/>
-            <text x="704" y="308" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">SHA-256 --cache</text>
-            <text x="704" y="324" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">2.6x-3.7x warm replay</text>
+            <text x="704" y="308" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">SHA-256 --cache</text>
+            <text x="704" y="324" class="fm" font-size="9" fill="#94a3b8">2.6x-3.7x warm replay</text>
 
             <line x1="877" y1="206" x2="898" y2="206" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
 
@@ -483,28 +438,28 @@
             <rect x="902" y="68" width="196" height="276" rx="11" fill="#111827" stroke="#1e293b" stroke-width="1.2"/>
             <rect x="902" y="68" width="196" height="4" rx="2" fill="url(#cTeal)"/>
             <rect x="914" y="82" width="24" height="17" rx="4" fill="#134e4a"/>
-            <text x="926" y="94" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#5eead4">05</text>
-            <text x="946" y="95" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">Proof &amp; CI Outputs</text>
-            <text x="914" y="112" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748b">Human, CI &amp; MCP surfaces</text>
+            <text x="926" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#5eead4">05</text>
+            <text x="946" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Proof &amp; CI Outputs</text>
+            <text x="914" y="112" class="fm" font-size="9.5" fill="#64748b">Human, CI &amp; MCP surfaces</text>
             <rect x="914" y="128" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d"/>
-            <text x="924" y="146" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#5eead4">.vibecode/report.html</text>
-            <text x="924" y="163" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">offline split diff &amp; chart</text>
+            <text x="924" y="146" class="fm" font-size="10.5" font-weight="700" fill="#5eead4">.vibecode/report.html</text>
+            <text x="924" y="163" class="fm" font-size="9" fill="#94a3b8">offline split diff &amp; chart</text>
             <rect x="914" y="182" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d"/>
-            <text x="924" y="200" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">SARIF 2.1.0 &amp; JUnit XML</text>
-            <text x="924" y="217" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Code Scanning · Test CI</text>
+            <text x="924" y="200" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">SARIF 2.1.0 &amp; JUnit XML</text>
+            <text x="924" y="217" class="fm" font-size="9" fill="#94a3b8">Code Scanning · Test CI</text>
             <rect x="914" y="236" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d"/>
-            <text x="924" y="254" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#93c5fd">action.yml · baseline</text>
-            <text x="924" y="271" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">PR regression gate · SVG badge</text>
+            <text x="924" y="254" class="fm" font-size="10.5" font-weight="700" fill="#93c5fd">action.yml · export-ci</text>
+            <text x="924" y="271" class="fm" font-size="9" fill="#94a3b8">GH Actions · GitLab · Makefile</text>
             <rect x="914" y="290" width="172" height="44" rx="7" fill="#0b1220" stroke="#26334d"/>
-            <text x="924" y="308" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">export-docs · schema · load</text>
-            <text x="924" y="324" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">graphql · mcp · tests · har</text>
+            <text x="924" y="308" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">export-docs · schema · load</text>
+            <text x="924" y="324" class="fm" font-size="9" fill="#7dd3fc">graphql · mcp · tests · har</text>
 
             <!-- Closed-Loop Feedback Arrow -->
             <path d="M779 345 V380 Q779 388 771 388 H567 Q559 388 559 380 V349" fill="none" stroke="url(#cLoop)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrAmber)"/>
             <rect x="579" y="376" width="180" height="24" rx="12" fill="#0f172a" stroke="#334155"/>
-            <text x="669" y="391.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="600" fill="#fde68a">Fail -&gt; Redacted Diff -&gt; Retry</text>
-            <text x="24" y="394" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">CLI · Programmatic TS SDK · GitHub Action · stdio MCP</text>
-            <text x="1096" y="394" text-anchor="end" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">Pass Gate -&gt; Exit 0 · Ship with Proof</text>
+            <text x="669" y="391.5" text-anchor="middle" class="fm" font-size="10" font-weight="600" fill="#fde68a">Fail -&gt; Redacted Diff -&gt; Retry</text>
+            <text x="24" y="394" class="fm" font-size="10" fill="#64748b">CLI · Programmatic TS SDK · GitHub Action · stdio MCP</text>
+            <text x="1096" y="394" text-anchor="end" class="fm" font-size="10" fill="#64748b">Pass Gate -&gt; Exit 0 · Ship with Proof</text>
           </svg>
         </div>
 
@@ -622,23 +577,25 @@
           <div class="tabpanel" role="tabpanel" id="panel-openapi" aria-labelledby="tab-openapi" data-panel="openapi">
             <div class="code-head">
               <div class="code-meta">
-                <span class="code-title">OpenAPI YAML, AsyncAPI 2.x/3.0, Insomnia v4, Bruno .bru &amp; API Specs</span>
-                <span class="code-tag">Built-in zero-dep YAML 1.2 + AsyncAPI + collection parsers</span>
+                <span class="code-title">OpenAPI YAML, AsyncAPI 2.x/3.0, Protobuf .proto, Insomnia v4, Bruno .bru &amp; API Specs</span>
+                <span class="code-tag">Built-in zero-dep YAML 1.2 + AsyncAPI + Protobuf + collection parsers</span>
               </div>
               <button type="button" class="btn-copy" data-copy-target="code-openapi">Copy snippet</button>
             </div>
-            <pre class="code-block" id="code-openapi"><span class="tok-com"># Auto-detects OpenAPI YAML ($ref + allOf), AsyncAPI 2.x/3.0 webhooks, Insomnia v4, or Bruno .bru</span>
+            <pre class="code-block" id="code-openapi"><span class="tok-com"># Auto-detects OpenAPI YAML ($ref + allOf), AsyncAPI 2.x/3.0, Protobuf .proto, Insomnia v4, or Bruno .bru</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--source</span> ./petstore.yaml <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--force</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--domain</span> asyncapi <span class="tok-flag">--source</span> ./events.asyncapi.yaml <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--force</span>
+<span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--domain</span> proto <span class="tok-flag">--source</span> ./service.proto <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--force</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--source</span> ./insomnia-v4.json <span class="tok-flag">--force</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--source</span> ./bruno-collection/ <span class="tok-flag">--force</span>
 
 <span class="tok-com"># Verify live endpoints for status codes, JSON schemas &amp; 404/error invariants</span>
 <span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--target</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
 
-<span class="tok-com"># Reverse-compile invariants into OpenAPI, docs (markdown/html/llms-txt), GraphQL, MCP, Zod, k6 &amp; mock</span>
+<span class="tok-com"># Reverse-compile invariants into OpenAPI, docs, CI pipelines, GraphQL, MCP, Zod, k6 &amp; mock</span>
 <span class="tok-cmd">vibecode-anything</span> export-openapi <span class="tok-flag">--format</span> yaml <span class="tok-flag">--out</span> ./openapi.yaml <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
 <span class="tok-cmd">vibecode-anything</span> export-docs <span class="tok-flag">--format</span> markdown <span class="tok-flag">--out</span> ./API_DOCS.md <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> export-ci <span class="tok-flag">--format</span> github-actions <span class="tok-flag">--out</span> .github/workflows/parity.yml <span class="tok-flag">--target</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--strict</span> <span class="tok-flag">--cache</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-graphql <span class="tok-flag">--format</span> sdl <span class="tok-flag">--out</span> ./schema.graphql <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-mcp <span class="tok-flag">--format</span> node-mjs <span class="tok-flag">--out</span> ./mcp-server.mjs <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-schema <span class="tok-flag">--format</span> zod <span class="tok-flag">--out</span> ./schemas.ts <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
@@ -648,12 +605,12 @@
 <span class="tok-cmd">vibecode-anything</span> mock <span class="tok-flag">--port</span> 4010 <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> report <span class="tok-flag">--badge</span> .vibecode/parity.svg <span class="tok-flag">--markdown</span> .vibecode/pr-summary.md</pre>
             <div class="tab-footer">
-              <span class="check-chip">OpenAPI 3.0.3 · AsyncAPI 2.x/3.0 · GraphQL (sdl, introspection)</span>
+              <span class="check-chip">OpenAPI 3.0.3 · AsyncAPI 2.x/3.0 · Protobuf .proto · GraphQL (sdl, introspection)</span>
+              <span class="check-chip">export-ci (github-actions, gitlab-ci, makefile)</span>
               <span class="check-chip">export-docs (markdown, html, llms-txt)</span>
               <span class="check-chip">export-schema (zod, json-schema, typescript)</span>
               <span class="check-chip">export-load (k6, artillery, node-bench)</span>
-              <span class="check-chip">export-mcp: node-mjs &amp; ts stdio servers</span>
-              <span class="check-chip">export-client: ts-fetch, python &amp; go · export-http: http-file</span>
+              <span class="check-chip">export-mcp: node-mjs &amp; ts · export-client: ts-fetch · export-http: http-file</span>
             </div>
           </div>
 
@@ -700,7 +657,9 @@
 <span class="tok-cmd">vibecode-anything</span> lint <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> merge <span class="tok-flag">--with</span> ./api/.vibecode/contract.json <span class="tok-flag">--prefix</span> api <span class="tok-flag">--on-conflict</span> prefix <span class="tok-flag">--pretty</span>
 
-<span class="tok-com"># 3. Export tests, docs (markdown|html|llms-txt), GraphQL, MCP, schemas, load, HAR &amp; diff</span>
+<span class="tok-com"># 3. Export CI pipelines, tests, docs, GraphQL, MCP, schemas, load, HAR &amp; diff</span>
+<span class="tok-cmd">vibecode-anything</span> export-ci <span class="tok-flag">--format</span> gitlab-ci <span class="tok-flag">--out</span> .gitlab-ci.yml <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> export-ci <span class="tok-flag">--format</span> makefile <span class="tok-flag">--out</span> Makefile.parity <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-tests <span class="tok-flag">--format</span> vitest <span class="tok-flag">--out</span> ./tests/parity.test.ts <span class="tok-flag">--target</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
 <span class="tok-cmd">vibecode-anything</span> export-docs <span class="tok-flag">--format</span> html <span class="tok-flag">--out</span> ./api-portal.html <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-docs <span class="tok-flag">--format</span> llms-txt <span class="tok-flag">--out</span> ./llms.txt <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
@@ -714,6 +673,7 @@
 <span class="tok-cmd">vibecode-anything</span> diff <span class="tok-flag">--baseline</span> .vibecode/main-report.json <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span></pre>
             <div class="tab-footer">
               <span class="check-chip">discover &amp; lock --check</span>
+              <span class="check-chip">export-ci (github-actions, gitlab-ci, makefile)</span>
               <span class="check-chip">export-docs (markdown, html, llms-txt)</span>
               <span class="check-chip">export-graphql (sdl, introspection)</span>
               <span class="check-chip">export-mcp (node-mjs, ts)</span>
@@ -796,9 +756,9 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
         <div class="section-head">
           <div>
             <div class="section-kicker">Benchmark Evidence</div>
-            <h2>120 / 120 subtle bugs caught vs 0 / 120 naive baseline</h2>
+            <h2>128 / 128 subtle bugs caught vs 0 / 128 naive baseline</h2>
             <p class="section-desc">
-              Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, matching image dimensions). The differential oracle catches 100% across all 17 tasks &amp; 9 categories.
+              Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, matching image dimensions). The differential oracle catches 100% across all 18 tasks &amp; 9 categories.
             </p>
           </div>
           <code class="inline-code">node benchmarks/run.ts</code>
@@ -808,11 +768,11 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
           <div class="bench-summary">
             <div class="bench-stat bench-stat-oracle">
               <div class="bench-stat-label">vibecode-anything Oracle</div>
-              <div class="bench-stat-num" style="color: #86efac;">120 / 120 (100.0%)</div>
+              <div class="bench-stat-num" style="color: #86efac;">128 / 128 (100.0%)</div>
             </div>
             <div class="bench-stat bench-stat-base">
               <div class="bench-stat-label">Naive Baseline Caught</div>
-              <div class="bench-stat-num" style="color: #fca5a5;">0 / 120 (0.0%)</div>
+              <div class="bench-stat-num" style="color: #fca5a5;">0 / 128 (0.0%)</div>
             </div>
             <div class="bench-stat">
               <div class="bench-stat-label">Warm --cache Replay</div>
@@ -835,15 +795,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">cli</span>
-                <span class="bench-cat-note">13 mutants · stdout, JSON, exit, flags, export-mcp, export-schema &amp; export-docs</span>
+                <span class="bench-cat-note">15 mutants · stdout, JSON, exit, flags, export-mcp, export-schema, export-docs &amp; export-ci</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">13 / 13 (100.0%)</div>
-                <div class="score-base">0 / 13 (0.0%)</div>
+                <div class="score-oracle">15 / 15 (100.0%)</div>
+                <div class="score-base">0 / 15 (0.0%)</div>
               </div>
             </div>
 
@@ -895,15 +855,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">api</span>
-                <span class="bench-cat-note">54 mutants · OpenAPI, AsyncAPI, export-docs, schema, load, graphql, mcp, har &amp; mock</span>
+                <span class="bench-cat-note">58 mutants · OpenAPI, AsyncAPI, Protobuf, export-ci, docs, schema, load, graphql, mcp, har &amp; mock</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">54 / 54 (100.0%)</div>
-                <div class="score-base">0 / 54 (0.0%)</div>
+                <div class="score-oracle">58 / 58 (100.0%)</div>
+                <div class="score-base">0 / 58 (0.0%)</div>
               </div>
             </div>
 
@@ -925,15 +885,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">anticheat</span>
-                <span class="bench-cat-note">17 mutants · STUB_CONSTANT_OUTPUT, overfit, lock tamper, holdout leak, XSS &amp; secret lint</span>
+                <span class="bench-cat-note">19 mutants · STUB_CONSTANT_OUTPUT, overfit, lock tamper, holdout leak, XSS, CI injection &amp; secret lint</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">17 / 17 (100.0%)</div>
-                <div class="score-base">0 / 17 (0.0%)</div>
+                <div class="score-oracle">19 / 19 (100.0%)</div>
+                <div class="score-base">0 / 19 (0.0%)</div>
               </div>
             </div>
 
@@ -970,15 +930,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row bench-row-total" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">Total Across All 9 Categories</span>
-                <span class="bench-cat-note">120 reproducible subtle bugs across 17 tasks · offline zero-dep suite</span>
+                <span class="bench-cat-note">128 reproducible subtle bugs across 18 tasks · offline zero-dep suite</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">120 / 120 (100.0%)</div>
-                <div class="score-base">0 / 120 (0.0%)</div>
+                <div class="score-oracle">128 / 128 (100.0%)</div>
+                <div class="score-base">0 / 128 (0.0%)</div>
               </div>
             </div>
           </div>
@@ -1039,7 +999,7 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
           <div>
             <h3>See a real differential proof report in your browser</h3>
             <p>
-              Explore the full self-contained <strong>pulseboard-fullstack</strong> verification report with an interactive Before/After PNG split slider, pixel-diff heatmap toggle, 4-iteration Goldfish convergence chart, Holdout Vault Shield, and unified diff viewer — plus 17 offline walkthroughs including <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/14-caught-ai-cheating" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/14-caught-ai-cheating/</code></a>, <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/15-graphql-mcp-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/15-graphql-mcp-export/</code></a>, <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/16-schema-load-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/16-schema-load-export/</code></a>, and <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/17-docs-asyncapi-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/17-docs-asyncapi-export/</code></a>.
+              Explore the full self-contained <strong>pulseboard-fullstack</strong> verification report with an interactive Before/After PNG split slider, pixel-diff heatmap toggle, 4-iteration Goldfish convergence chart, Holdout Vault Shield, and unified diff viewer — plus 18 offline walkthroughs including <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/14-caught-ai-cheating" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/14-caught-ai-cheating/</code></a>, <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/15-graphql-mcp-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/15-graphql-mcp-export/</code></a>, <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/16-schema-load-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/16-schema-load-export/</code></a>, <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/17-docs-asyncapi-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/17-docs-asyncapi-export/</code></a>, and <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/18-proto-ci-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/18-proto-ci-export/</code></a>.
             </p>
           </div>
           <a class="btn-primary" href="demo/index.html">
