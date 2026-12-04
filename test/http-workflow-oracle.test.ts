@@ -360,7 +360,12 @@ test("http_workflow: guaranteed finallySteps cleanup executes even when mid-work
     const outcome = await verifyHttpWorkflow(inv, { target: api.baseUrl });
     assert.equal(outcome.status, "fail");
     assert.equal(outcome.score, 0);
-    assert.ok(outcome.failures?.some((f) => f.includes("step patch-order failed") && f.includes("STATE_ORDER_BROKEN")));
+    assert.ok(outcome.failures?.some((f) => f.includes("step patch-order failed:")));
+    assert.equal(
+      outcome.failures?.some((f) => f.includes("(STATE_ORDER_BROKEN)")),
+      false,
+      "http_workflow failure strings must not repeat redundant (STATE_ORDER_BROKEN) inline"
+    );
     assert.equal(outcome.diff?.code, "STATE_ORDER_BROKEN");
     assert.equal(outcome.diff?.failedStepId, "patch-order");
     assert.equal(outcome.metrics?.executedMainSteps, 3);

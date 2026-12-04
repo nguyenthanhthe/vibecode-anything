@@ -2006,3 +2006,140 @@ test("Cycle 8 MCP: vibecode_verify affected, vibecode_diagnose includeStrength, 
     cleanupDir(tmpDir);
   }
 });
+
+test("Cycle 9 MCP polish: vibecode_verify enforces ALLOWED_VERIFY_KEYS, preserves plugin CLI-only error & revealHoldouts redaction, and reports cacheBypassedReason", async () => {
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-mcp-c9-");
+  const vaultDir = path.join(tmpDir, "vault");
+  const workDir = path.join(tmpDir, "work");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const holdoutSentinel = ["vc", "mcp", "c9", "holdout", "secret"].join("_");
+  const runtimeSecret = ["vc", "mcp", "c9", "var", String(process.pid), String(Date.now())].join("_");
+  try {
+    fs.writeFileSync(path.join(workDir, "ok.mjs"), 'process.stdout.write("ok\\n");\n', "utf8");
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "mcp-c9", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-ok",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "prints ok",
+            tags: [],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutExact: "ok\n" },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "hidden check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["--secret-probe"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+
+    const mcp = createMcpServer({ cwd: workDir });
+    let id = 0;
+    const callVerify = async (args: Record<string, unknown>) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++id,
+        method: "tools/call",
+        params: { name: "vibecode_verify", arguments: args }
+      })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(workDir, "ok.mjs"))}`;
+
+    // 1. Unknown/typo keys rejected with CONFIG_INVALID
+    for (const [label, args] of [
+      ["typo concurreny", { target: targetCmd, concurreny: 4, vars: { API_TOKEN: runtimeSecret } }],
+      ["typo mod", { target: targetCmd, mod: "strict", vars: { API_TOKEN: runtimeSecret } }],
+      ["unknown cache", { target: targetCmd, cache: true, vars: { API_TOKEN: runtimeSecret } }],
+      ["unknown targetMap", { targetMap: { cli: targetCmd }, vars: { API_TOKEN: runtimeSecret } }],
+      [
+        "own __proto__",
+        JSON.parse(
+          `{"target":${JSON.stringify(targetCmd)},"__proto__":"x","vars":{"API_TOKEN":${JSON.stringify(runtimeSecret)}}}`
+        ) as Record<string, unknown>
+      ]
+    ] as const) {
+      const res = await callVerify(args as Record<string, unknown>);
+      assert.equal(res.result.isError, true, `${label} should fail`);
+      const err = res.result.structuredContent.error as { code?: string; message?: string };
+      assert.equal(err?.code, "CONFIG_INVALID", `${label}: ${JSON.stringify(err)}`);
+      assert.match(String(err?.message), /Unexpected vibecode_verify argument:/, label);
+      assert.equal(res.result.content[0].text.includes(runtimeSecret), false, `${label} leaked runtime secret`);
+    }
+
+    // 2. plugin / plugins / pluginRegistry preserve the specific CLI-only error message
+    for (const bad of [
+      { target: targetCmd, plugin: "plugins/x.mjs" },
+      { target: targetCmd, plugins: ["plugins/x.mjs"] },
+      { target: targetCmd, pluginRegistry: {} }
+    ]) {
+      const res = await callVerify(bad);
+      assert.equal(res.result.isError, true);
+      const err = res.result.structuredContent.error as { code?: string; message?: string };
+      assert.equal(err?.code, "CONFIG_INVALID");
+      assert.match(String(err?.message), /Custom local plugin loading is CLI-only/);
+    }
+
+    // 3. revealHoldouts: true is accepted without throwing and stays forced to false (holdout redacted)
+    const revealRes = await callVerify({ target: targetCmd, revealHoldouts: true, noReport: true });
+    assert.notEqual(revealRes.result.isError, true, revealRes.result.content[0].text);
+    assert.equal(revealRes.result.content[0].text.includes(holdoutSentinel), false, "holdout sentinel must remain redacted");
+    const revealResults = revealRes.result.structuredContent.results as Array<{ id: string; status: string }>;
+    assert.equal(revealResults.find((r) => r.id === "inv-holdout")?.status, "fail");
+
+    // 4. useCache + vars surfaces cacheBypassedReason without leaking secrets
+    const cacheVarRes = await callVerify({
+      target: targetCmd,
+      useCache: true,
+      vars: { API_TOKEN: runtimeSecret },
+      invariantIds: ["inv-ok"],
+      noReport: true
+    });
+    assert.notEqual(cacheVarRes.result.isError, true, cacheVarRes.result.content[0].text);
+    assert.equal(cacheVarRes.result.structuredContent.cacheBypassedReason, "runtime_vars_present");
+    assert.equal(cacheVarRes.result.content[0].text.includes(runtimeSecret), false);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(tmpDir);
+  }
+});

@@ -299,9 +299,13 @@ process.exit(0);
     const visibleFail = report.results.find((r) => r.id === "inv-cli-emit");
     const holdoutFails = report.results.filter((r) => r.metrics?.redacted === true);
     assert.ok(visibleFail && visibleFail.status === "fail");
+    const expectedQuotedTarget =
+      brokenCmd.includes('"') && !brokenCmd.includes("'")
+        ? `'${brokenCmd}'`
+        : `"${brokenCmd.replace(/"/g, '\\"')}"`;
     assert.equal(
       visibleFail.repro,
-      `vibecode-anything verify --target "${brokenCmd.replace(/"/g, '\\"')}" --invariant inv-cli-emit --strict`
+      `vibecode-anything verify --target ${expectedQuotedTarget} --invariant inv-cli-emit --strict`
     );
     assert.ok(holdoutFails.length >= 1, "Expected at least one redacted holdout failure");
     for (const h of holdoutFails) {
@@ -2827,6 +2831,133 @@ test("Cycle 8 CLI: verify --affected, watch --smart, lint --strength, and --help
     assert.ok(lintStrengthJson.strength);
     assert.equal(typeof lintStrengthJson.strength.score, "number");
     assert.match(lintStrengthJson.strength.grade, /^[ABCDF]$/);
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("Cycle 9 CLI polish: clean single-quoted repro for double-quoted --target-map and --cache + --var bypass notice", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c9-polish-"));
+  const secret = ["vc", "c9", "cache", "secret", String(process.pid), String(Date.now())].join("_");
+  try {
+    const workDir = path.join(tmpDir, "work");
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.writeFileSync(path.join(workDir, "ok.mjs"), 'process.stdout.write("c9-ok\\n");\n', "utf8");
+    fs.writeFileSync(path.join(workDir, "bad.mjs"), 'process.stdout.write("c9-wrong\\n");\n', "utf8");
+
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "c9-polish", domains: ["cli"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-cli-c9",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "CLI prints c9-ok",
+          tags: [],
+          input: { args: [] },
+          expected: { exitCode: 0, stdoutExact: "c9-ok\n" },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, workDir, { force: true });
+
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+
+    const quotedBadTarget = `"${process.execPath}" "${path.join(workDir, "bad.mjs")}"`;
+    const quotedOkTarget = `"${process.execPath}" "${path.join(workDir, "ok.mjs")}"`;
+
+    // 1. Failing verify with double-quoted --target-map wraps cleanly in single quotes (no ugly \" escapes)
+    const failRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${quotedBadTarget}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(failRes.status, 1, failRes.stdout + failRes.stderr);
+    const failJson = JSON.parse(failRes.stdout) as ParityReport & { cacheBypassedReason?: string };
+    const repro = String(failJson.results[0]?.repro ?? "");
+    if (!quotedBadTarget.includes("'")) {
+      assert.equal(
+        repro.includes(`--target-map 'cli=${quotedBadTarget}'`),
+        true,
+        `Expected single-quoted --target-map in repro, got: ${repro}`
+      );
+      assert.equal(repro.includes('\\"'), false, `Expected no escaped double quotes in repro, got: ${repro}`);
+    }
+    assert.equal(failJson.cacheBypassedReason, undefined);
+
+    // 2. verify --cache + --var emits cacheBypassedReason: "runtime_vars_present" in JSON and one-line note in --pretty
+    const cacheVarJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--var", `API_KEY=${secret}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheVarJson.status, 0, cacheVarJson.stdout + cacheVarJson.stderr);
+    assert.equal((cacheVarJson.stdout + cacheVarJson.stderr).includes(secret), false);
+    const parsedCacheVar = JSON.parse(cacheVarJson.stdout) as ParityReport & { cacheBypassedReason?: string };
+    assert.equal(parsedCacheVar.gate.passed, true);
+    assert.equal(parsedCacheVar.cacheBypassedReason, "runtime_vars_present");
+
+    const cacheVarPretty = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--var", `API_KEY=${secret}`, "--no-report", "--pretty"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheVarPretty.status, 0, cacheVarPretty.stdout + cacheVarPretty.stderr);
+    assert.equal((cacheVarPretty.stdout + cacheVarPretty.stderr).includes(secret), false);
+    assert.match(cacheVarPretty.stdout, /Note: replay cache bypassed \(runtime_vars_present\) for secret safety\./);
+
+    // 3. verify --cache + VIBECODE_VAR_* env emits the same cacheBypassedReason & pretty note
+    const cacheEnvJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--no-report"],
+      { cwd: workDir, env: { ...env, VIBECODE_VAR_API_KEY: secret } }
+    );
+    assert.equal(cacheEnvJson.status, 0, cacheEnvJson.stdout + cacheEnvJson.stderr);
+    assert.equal((cacheEnvJson.stdout + cacheEnvJson.stderr).includes(secret), false);
+    assert.equal(
+      (JSON.parse(cacheEnvJson.stdout) as { cacheBypassedReason?: string }).cacheBypassedReason,
+      "runtime_vars_present"
+    );
+
+    // 4. verify --cache without runtime vars omits cacheBypassedReason & pretty note
+    const cacheOnlyJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheOnlyJson.status, 0, cacheOnlyJson.stdout + cacheOnlyJson.stderr);
+    assert.equal("cacheBypassedReason" in JSON.parse(cacheOnlyJson.stdout), false);
+
+    const cacheOnlyPretty = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--no-report", "--pretty"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheOnlyPretty.status, 0, cacheOnlyPretty.stdout + cacheOnlyPretty.stderr);
+    assert.doesNotMatch(cacheOnlyPretty.stdout, /cache bypassed/i);
+
+    // 5. verify --var without --cache also omits cacheBypassedReason
+    const varOnlyJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--var", `API_KEY=${secret}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(varOnlyJson.status, 0, varOnlyJson.stdout + varOnlyJson.stderr);
+    assert.equal("cacheBypassedReason" in JSON.parse(varOnlyJson.stdout), false);
   } finally {
     removeDirSafe(tmpDir);
   }
