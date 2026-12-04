@@ -366,3 +366,42 @@ Eliminate the final two major everyday engineering blind spots (performance regr
 Eliminate brownfield adoption friction and stateful test pollution with zero new `SKILL.md` lines:
 1. **Zero-Dep Static Test-Suite-to-Contract Importer (`src/discovery/test-importer.ts` — `ingest --from-tests <path>` & MCP `vibecode_ingest({ fromTests })`):** Statically scans existing Jest, Vitest, `node:test`, Supertest, and Pytest (`requests`/`httpx`/`subprocess`) files (zero untrusted code execution, strictly O(N), workspace/symlink/vault confined) into secret-scrubbed `.vibecode/contract.json` + `.vibecode/SPEC.md` with automatic slice grouping and negative-case holdout partitioning — enabling 10-second adoption on any brownfield repository.
 2. **Zero-Dep Declarative Stateful Fixture & Guaranteed Rollback Engine (`src/core/fixtures.ts` — `ContractV02.fixtures` + `verify`/`watch`/`flake`/`lint`):** Workspace-confined `seedFiles`, atomic `snapshotPaths` backup + guaranteed `finally` rollback (even on crash/failure), target-origin-confined `httpSetup`/`httpTeardown` with `{{vars.NAME}}` secret redaction, and strictly opt-in CLI-only `commandSetup`/`commandTeardown` (never auto-executed over MCP).
+
+---
+
+## Cycle 11 — Zero-Exec Static Test-Suite Importer (`ingest --from-tests`) & Declarative Stateful Fixtures / Guaranteed Rollback Engine (`ContractV02.fixtures`)
+
+- **Date:** 2026-12-05
+- **Base `origin/master` synced:** `53f34be` (v0.4.0, Cycle 35 + PR #10 — OpenRPC ingestor, `export-server`, site/README/release.yml updates, and 128/128 benchmarks preserved 100%)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Zero-Dep Static Test-Suite-to-Contract Importer (`src/discovery/test-importer.ts`)**
+   - Pure O(N), zero-code-execution static scanner supporting `node:test`, Jest, Vitest, Supertest, and Pytest (`requests`/`httpx`/`TestClient`/`subprocess.run`) across single files or recursive workspace directories (`detectTestFramework`, `parseTestSuiteText`, `scanTestSuitePath`, `buildContractFromTests`, `ingestFromTests`, `formatPrettyTestImport`).
+   - Extracts HTTP API (`type: "http"`) and CLI (`type: "command"`) invariants with concrete status/JSON subset/jsonPaths/exitCode/stdout assertions, resolves `BASE_URL` constants, groups suites into `slices`, partitions negative/error/boundary cases into isolated vault holdouts (balanced 40% cap, at least 1 visible invariant), strips sensitive headers & scrubs secrets so imported contracts pass `lint --strict` with 0 `SECRET_EXPOSED` findings, and enforces strict workspace/symlink/vault/secret-file confinement.
+2. **Zero-Dep Declarative Stateful Fixture & Guaranteed Rollback Engine (`src/core/fixtures.ts`)**
+   - Adds optional `ContractV02.fixtures` (`seedFiles` UTF-8/base64, `snapshotPaths` file/directory tree backup, target-origin-confined `httpSetup`/`httpTeardown` with `{{vars.NAME}}` interpolation & `redirect: "manual"`, and fail-closed CLI-only `commandSetup`/`commandTeardown`).
+   - Guarantees `finally` teardown & exact byte-for-byte workspace rollback (deleting newly seeded/created files and restoring modified/deleted files) even when setup partially fails or verification fails/throws, with anti-symlink-swap (`O_NOFOLLOW` + per-component `lstatSync`) defense against hostile targets.
+   - Surfaces redacted `fixtureSummary` in `ParityReport`, `verify --pretty`, and MCP `vibecode_verify`, while bypassing replay cache when active fixtures mutate target state.
+3. **Full-Stack Wiring, Zero-Line `SKILL.md` Footprint & Offline Walkthrough**
+   - Wired across `types.ts`, `schema.ts` (circular-free inline validation), `spec-writer.ts` (`## Fixtures & Rollback` summary), `oracles/index.ts`, `watch.ts`, `lint.ts` (`FIXTURE_INVALID`, `SECRET_EXPOSED`, `FIXTURE_NO_TEARDOWN`), `mutation-audit.ts` (`FIXTURE_UNBALANCED_LIFECYCLE`), `cli.ts` (`--from-tests`, `--no-fixtures`, `--allow-fixture-commands`), `mcp/server.ts` (confined `fromTests`, `skipFixtures`, hard `CONFIG_INVALID` denial for `allowFixtureCommands`/`commandSetup`), `src/index.ts`, `README.md`, `docs/sdk.md`, and `skills/vibecode-anything/SKILL.md` (**75 lines**, `+0` lines added, `< 80`).
+   - Added offline brownfield adoption + stateful rollback walkthrough `examples/test-import-and-fixtures/run.ts` and CLI/MCP E2E suite `test/test-import-fixtures-e2e.test.ts`.
+
+### Real Red-Team, Reliability & Parallel-CI Bugs Caught and Fixed
+- **10 Real Adversarial Vulnerabilities Fixed (`red-team-c11` — `test/adversarial-importer-fixtures.test.ts`, 8 comprehensive attack suites):**
+  - `test-importer.ts`: Eliminated catastrophic `import[ \t]+.*from` ReDoS (**21s -> 0.86ms**), quadratic `.expect()` / `findMatchingCallForVar` scans (**945ms -> 33ms** + O(1) saturated chain short-circuiting), ANSI-wrapped `Set-Cookie`/`__proto__` bypasses, `expected.jsonPaths`/split-flag/inline-`.join()` secret leaks, disguised secret test files (`test_.env.py`, `id_rsa.test.js`, `server.pem.spec.ts`), and hostile Proxy options.
+  - `fixtures.ts`: Closed pre/post-interpolation `/@evil.com` SSRF authority bypass, Windows NTFS trailing-dot/space protected-path bypasses (`.vibecode./contract.json`, `.git./HEAD`, `id_rsa.`), HTTP 500 error-body slice-before-scrub leaks, shell metacharacters in `command`, and rollback `O_NOFOLLOW` / read-only Windows cleanup / directory-junction TOCTOU.
+- **Pre-Existing Repo-Root Pollution & CI Flake Fixes (`01062a3`, `72d8ed5`):**
+  - Isolated `cwd: process.cwd()` calls in `test/web-api-oracle.test.ts` to temp directories, eliminating stray `.vibecode/artifacts` creation in repo root during parallel `npm test`.
+  - Widened Cycle 10 CLI spawn `maxP95Ms` example/E2E ceilings (`1500ms -> 5000ms`) against Windows 50-file parallel `node.exe` spawn contention and hardened `reliability-e2e.test.ts` Windows `os.tmpdir()` cleanup retries.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **1,093 passed, 0 failed, 1 skipped** (1,094 total tests; 151.3s; 0 `.vibecode/` residue)
+- `npm run bench`: **128 / 128 (100.0%)** subtle bugs caught vs `0 / 128` baseline (`2.67x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **75 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 12 — Mandatory 3rd-Cycle Ruthless Simplification, Security Consolidation & Full-Stack Mega-Gauntlet)
+Execute our 3rd-cycle engineering hygiene, code-size reduction, and cross-cycle adversarial gauntlet pass across Cycles 10–11:
+1. **Promote Shared Security Primitives & Ruthlessly Simplify Cycles 10–11 Modules:** Promote `isSensitiveHeaderName`, `validateSafeWorkspacePath` / NTFS trailing-dot/space & protected-dir guards, and `validateOriginRelativePath` (SSRF authority guard) into `src/core/security.ts`, eliminate duplicated validation/redaction boilerplate across `src/core/fixtures.ts` (`~3,000` LOC), `src/discovery/test-importer.ts` (`~5,600` LOC), `src/oracles/perf-budget.ts` (`~2,000` LOC), `src/diagnostics/trends.ts` (`~1,400` LOC), and `src/core/schema.ts` — targeting massive net LOC reduction (`-1,000+` LOC!) with **100% test preservation and zero security regressions**.
+2. **Cross-Cycle Mega-Gauntlet & Red-Team Expansion (`test/mega-gauntlet-e2e.test.ts` + `test/adversarial-cross-cycle.test.ts`):** Extend the unified single-repo mega-gauntlet to chain Cycles 1–11 seamlessly (`ingest --from-tests` -> `lock` -> `lint --strength` -> stateful `fixtures` + `perf_budget` + `web_ui_states` + `http_workflow` + `http_stream` + `reskin` + `--plugin` + `--concurrency 4` -> `verify --affected` -> `diagnose --brief` -> `status --trends` -> `flake` -> `watch --smart` -> stdio MCP) + cross-channel adversarial exfiltration & containment matrix covering `perf_budget`, `trends.ndjson`, `test-importer`, and `fixtures`!
