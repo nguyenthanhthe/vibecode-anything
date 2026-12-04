@@ -357,17 +357,9 @@ test("mock-server: CRLF, NUL, and invalid header name rejection on live server",
   }
 });
 
-test("mock-server [BUG-PROBE M1]: sanitizeSingleLine leaves C0/DEL/non-Latin1 chars in response headers causing ERR_INVALID_CHAR", () => {
-  // BUG-PROBE M1 (HIGH):
-  // File: src/core/mock-server.ts — sanitizeSingleLine() (L120-124), sanitizeResponseHeaders() (L228-244),
-  //       createContractMockServer() res.writeHead() (L1506, L1511).
-  // Root cause: sanitizeSingleLine only strips [\r\n\0\u2028\u2029]. Other C0 control chars (\x01-\x08, \x0b, \x0c,
-  //             \x0e-\x1f, \x7f) and non-ISO-8859-1 Unicode (> \u00ff, e.g. emoji) survive into route.headers and
-  //             route.contentType, causing Node's res.writeHead() to throw an uncaught TypeError [ERR_INVALID_CHAR]
-  //             inside the req.once("end", respond) callback!
-  // Minimal fix: Strip /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]+/g and non-ISO-8859-1 chars (> \u00ff) inside
-  //              sanitizeResponseHeaders (or validate with Node's valid header value regex /^[\t\x20-\x7e\x80-\xff]*$/),
-  //              and wrap res.writeHead in try/catch fallback in respond().
+test("mock-server [HARDENED M1]: sanitizeResponseHeaders strips C0/DEL/non-Latin1 chars preventing ERR_INVALID_CHAR", () => {
+  // Hardened M1 (formerly [BUG-PROBE M1]):
+  // sanitizeHeaderValue() strips C0/DEL/ANSI/non-Latin1 chars and createContractMockServer wraps res.writeHead cleanly.
   const contract = makeContract([
     {
       id: "hdr-ctrl-crash",
@@ -391,26 +383,17 @@ test("mock-server [BUG-PROBE M1]: sanitizeSingleLine leaves C0/DEL/non-Latin1 ch
 
   const compiled = compileMockRoutes(contract);
   const route = compiled.routes[0];
-  // Currently buggy: control chars and non-Latin1 survive into route.headers and fail http.validateHeaderValue
-  assert.throws(
-    () => http.validateHeaderValue("x-ctrl", route.headers["x-ctrl"]),
-    { code: "ERR_INVALID_CHAR" }
-  );
-  assert.throws(
-    () => http.validateHeaderValue("x-emoji", route.headers["x-emoji"]),
-    { code: "ERR_INVALID_CHAR" }
-  );
+  assert.doesNotThrow(() => http.validateHeaderValue("x-ctrl", route.headers["x-ctrl"]));
+  assert.doesNotThrow(() => http.validateHeaderValue("x-emoji", route.headers["x-emoji"]));
+  assert.equal(route.headers["x-ctrl"].includes("\x07"), false);
+  assert.equal(route.headers["x-ctrl"].includes("\x1b"), false);
+  assert.equal(route.headers["x-emoji"].includes("🚀"), false);
 });
 
-test("mock-server [BUG-PROBE M2]: input.method is unvalidated and printed raw in formatPrettyMockServer", () => {
-  // BUG-PROBE M2 (MEDIUM):
-  // File: src/core/mock-server.ts — compileMockRoutes() (L1359) & formatPrettyMockServer() (L1684).
-  // Root cause: L1359 does `String(input.method || "GET").trim().toUpperCase() || "GET"` with no HTTP token validation
-  //             or control-char stripping, and L1684 prints `route.method.padEnd(6)` without sanitizeSingleLine().
-  //             Arbitrary CRLF, ANSI escape codes, and ~/.vibecode-vault paths in input.method leak directly into
-  //             route.method and formatPrettyMockServer() terminal output.
-  // Minimal fix: Strip control chars and validate method against /^[A-Z]+$/ (or SUPPORTED_HTTP_METHODS) in
-  //              compileMockRoutes(), and pass route.method through sanitizeSingleLine() in formatPrettyMockServer().
+test("mock-server [HARDENED M2]: input.method is validated to HTTP token chars and sanitized in formatPrettyMockServer", () => {
+  // Hardened M2 (formerly [BUG-PROBE M2]):
+  // compileMockRoutes() validates HTTP methods against /^[A-Z]{2,16}$/ (defaulting invalid methods to GET),
+  // and formatPrettyMockServer() sanitizes route.method before formatting.
   const contract = makeContract([
     {
       id: "bad-method",
@@ -429,14 +412,14 @@ test("mock-server [BUG-PROBE M2]: input.method is unvalidated and printed raw in
   ]);
 
   const compiled = compileMockRoutes(contract);
+  assert.equal(compiled.routes[0].method, "GET");
   const pretty = formatPrettyMockServer(
     { url: "http://127.0.0.1:8080", ...compiled },
     { color: false }
   );
-  // Currently buggy: raw CRLF, ANSI CSI sequence (\x1b[31M after toUpperCase), and .vibecode-vault path leak into pretty output
-  assert.equal(pretty.includes("\r\n"), true);
-  assert.equal(pretty.includes("\x1b[31M"), true);
-  assert.equal(pretty.toLowerCase().includes(".vibecode-vault"), true);
+  assert.equal(pretty.includes("\r"), false);
+  assert.equal(pretty.includes("\x1b"), false);
+  assert.equal(pretty.toLowerCase().includes(".vibecode-vault"), false);
 });
 
 test("mock-server: URL & path abuse (malformed percent-encoding, traversal, case/slash, hash, valid user:pass, long paths)", async () => {
@@ -512,14 +495,9 @@ test("mock-server: URL & path abuse (malformed percent-encoding, traversal, case
   }
 });
 
-test("mock-server [BUG-PROBE M3]: malformed URL fallback in parsePathAndQuery leaks user:pass@ credentials and vault paths", () => {
-  // BUG-PROBE M3 (HIGH):
-  // File: src/core/mock-server.ts — parsePathAndQuery() catch fallback (L189-200).
-  // Root cause: When rawPath starts with http(s):// but fails `new URL()` (e.g. bad host/port or invalid IPv6),
-  //             the catch block does not strip scheme/authority/credentials or call sanitizeText(pathname).
-  //             Raw `user:pass@` credentials and `.vibecode-vault` paths leak directly into route.path.
-  // Minimal fix: Strip URL credentials (`URL_CREDENTIALS_RE`), strip `^https?://[^/?#]*`, and sanitize pathname
-  //              with `sanitizeText()` inside parsePathAndQuery() (both try and catch paths).
+test("mock-server [HARDENED M3]: malformed URL fallback in parsePathAndQuery strips user:pass@ credentials and vault paths", () => {
+  // Hardened M3 (formerly [BUG-PROBE M3]):
+  // parsePathAndQuery() sanitizes authority/credentials and vault paths in both try and catch fallbacks.
   const contract = makeContract([
     {
       id: "malformed-url-creds",
@@ -535,8 +513,9 @@ test("mock-server [BUG-PROBE M3]: malformed URL fallback in parsePathAndQuery le
   ]);
 
   const compiled = compileMockRoutes(contract);
-  // Currently buggy: credentials survive in route.path
-  assert.equal(compiled.routes[0].path.includes("LEAKED_FALLBACK_PASS"), true);
+  assert.equal(compiled.routes[0].path.includes("LEAKED_FALLBACK_PASS"), false);
+  assert.equal(compiled.routes[0].path.includes("admin:"), false);
+  assert.equal(compiled.routes[0].path, "/v1/items");
 });
 
 test("mock-server: prototype pollution defense across schema, subset, jsonPaths, headers, query, web_route, and live POST", async () => {
@@ -731,14 +710,9 @@ test("mock-server: algorithmic DoS bounds (circular subset, deep schema > 30, in
   assert.ok(Object.keys(boundsBody).length <= 40);
 });
 
-test("mock-server [BUG-PROBE M4]: synthesizeFromJsonSchema lacks seen-WeakSet cycle detection for circular schemas", () => {
-  // BUG-PROBE M4 (HIGH - Algorithmic DoS):
-  // File: src/core/mock-server.ts — synthesizeFromJsonSchema() (L757-958).
-  // Root cause: Unlike sanitizeJsonValue() (which tracks `seen = new WeakSet<object>()`), synthesizeFromJsonSchema()
-  //             relies ONLY on `depth > MAX_SYNTH_DEPTH (16)`. A 1-branch circular schema unrolls all 17 levels,
-  //             and a 3-branch circular schema (`properties: { a: s, b: s, c: s }`) expands 3^16 = 43M nodes -> OOM/hang!
-  // Minimal fix: Pass a `seen = new WeakSet<object>()` (plus a global node budget counter, e.g. max 1024 nodes)
-  //              through synthesizeFromJsonSchema() and short-circuit immediately on `seen.has(rawSchema)`.
+test("mock-server [HARDENED M4]: synthesizeFromJsonSchema breaks circular schema references cleanly at depth 1", () => {
+  // Hardened M4 (formerly [BUG-PROBE M4]):
+  // synthesizeFromJsonSchema() tracks active schema nodes with WeakSet<object> + MAX_SYNTH_NODES budget.
   const circularSchema: JsonSchema = { type: "object", properties: {} };
   circularSchema.properties!.self = circularSchema;
 
@@ -764,8 +738,7 @@ test("mock-server [BUG-PROBE M4]: synthesizeFromJsonSchema lacks seen-WeakSet cy
     cur = (cur as Record<string, unknown>).self;
     depth += 1;
   }
-  // Currently buggy: unrolls all 17 levels instead of breaking the cycle at depth 1
-  assert.equal(depth, 17);
+  assert.equal(depth, 1);
 });
 
 test("mock-server: web_route HTML XSS & attribute breakout escaping", async () => {
@@ -912,15 +885,9 @@ test("mock-server: baseline secret redaction (response headers, Bearer/Basic, va
   }
 });
 
-test("mock-server [BUG-PROBE M5a]: synthesizeFromJsonSchema leaks password/api_key/authorization/token schema examples, consts & defaults", () => {
-  // BUG-PROBE M5a (HIGH - Secret Leakage):
-  // File: src/core/mock-server.ts — synthesizeFromJsonSchema() (L890-935) & synthesizeHttpResponse() (L1136).
-  // Root cause: synthesizeFromJsonSchema recurses on property subschemas without key context, and
-  //             synthesizeHttpResponse never passes the synthesized JSON schema payload through sanitizeJsonValue().
-  //             Therefore `const`, `example`, `default`, and `enum` values on sensitive schema fields like
-  //             `password`, `api_key`, `authorization`, `cookie` are emitted unredacted in the mock response body!
-  // Minimal fix: Run `payload = sanitizeJsonValue(payload)` after synthesizeFromJsonSchema() in synthesizeHttpResponse()
-  //              (and expand SENSITIVE_OBJECT_KEY_RE to cover token/access_token/secret/jwt/credentials).
+test("mock-server [HARDENED M5a]: synthesizeHttpResponse redacts sensitive schema examples, consts, enums & defaults", () => {
+  // Hardened M5a (formerly [BUG-PROBE M5a]):
+  // synthesizeHttpResponse() passes synthesized payloads through sanitizeJsonValue() before serializing.
   const contract = makeContract([
     {
       id: "schema-secret-leak",
@@ -948,23 +915,15 @@ test("mock-server [BUG-PROBE M5a]: synthesizeFromJsonSchema leaks password/api_k
 
   const compiled = compileMockRoutes(contract);
   const body = compiled.routes[0].body;
-  // Currently buggy: all four sensitive schema property values leak verbatim
-  assert.equal(body.includes("SCHEMA_PASS_LEAK_101"), true);
-  assert.equal(body.includes("SCHEMA_APIKEY_LEAK_102"), true);
-  assert.equal(body.includes("SCHEMA_AUTH_LEAK_103"), true);
-  assert.equal(body.includes("SCHEMA_COOKIE_LEAK_104"), true);
+  assert.equal(body.includes("SCHEMA_PASS_LEAK_101"), false);
+  assert.equal(body.includes("SCHEMA_APIKEY_LEAK_102"), false);
+  assert.equal(body.includes("SCHEMA_AUTH_LEAK_103"), false);
+  assert.equal(body.includes("SCHEMA_COOKIE_LEAK_104"), false);
 });
 
-test("mock-server [BUG-PROBE M5b]: SENSITIVE_OBJECT_KEY_RE gaps & unparsed JSON bodyExact leak secrets", () => {
-  // BUG-PROBE M5b (HIGH - Secret Leakage):
-  // File: src/core/mock-server.ts — SENSITIVE_OBJECT_KEY_RE (L69-70) & synthesizeHttpResponse() bodyExact branch (L1124-1126).
-  // Root cause:
-  //   1. SENSITIVE_OBJECT_KEY_RE is strictly anchored and misses common secret keys: `access_token`, `refresh_token`,
-  //      `id_token`, `token`, `secret`, `passphrase`, `jwt`, `session_id`, `credentials`, `apiKey`, `accessToken`.
-  //   2. expected.bodyExact only runs sanitizeText(), never parsing JSON strings to redact sensitive JSON keys
-  //      (unlike http-export.ts sanitizeRequestBody() L305-315).
-  // Minimal fix: Align SENSITIVE_OBJECT_KEY_RE with http-export.ts SECRET_FIELD_NAME_RE, and parse JSON-shaped
-  //              expected.bodyExact strings through sanitizeJsonValue() before serializing.
+test("mock-server [HARDENED M5b]: SENSITIVE_OBJECT_KEY_RE & JSON bodyExact redact secret fields cleanly", () => {
+  // Hardened M5b (formerly [BUG-PROBE M5b]):
+  // SENSITIVE_OBJECT_KEY_RE covers access_token/refresh_token/secret/jwt/credentials and JSON bodyExact parses via sanitizeJsonValue().
   const contract = makeContract([
     {
       id: "subset-secret-gaps",
@@ -1002,26 +961,17 @@ test("mock-server [BUG-PROBE M5b]: SENSITIVE_OBJECT_KEY_RE gaps & unparsed JSON 
   ]);
 
   const compiled = compileMockRoutes(contract);
-  // Currently buggy:
-  assert.equal(compiled.routes[0].body.includes("LEAK_ACCESS_TOKEN_201"), true);
-  assert.equal(compiled.routes[0].body.includes("LEAK_REFRESH_TOKEN_202"), true);
-  assert.equal(compiled.routes[0].body.includes("LEAK_GENERIC_SECRET_203"), true);
-  assert.equal(compiled.routes[0].body.includes("LEAK_JWT_204"), true);
-  assert.equal(compiled.routes[1].body.includes("EXACT_JSON_PASS_205"), true);
-  assert.equal(compiled.routes[1].body.includes("EXACT_JSON_KEY_206"), true);
+  assert.equal(compiled.routes[0].body.includes("LEAK_ACCESS_TOKEN_201"), false);
+  assert.equal(compiled.routes[0].body.includes("LEAK_REFRESH_TOKEN_202"), false);
+  assert.equal(compiled.routes[0].body.includes("LEAK_GENERIC_SECRET_203"), false);
+  assert.equal(compiled.routes[0].body.includes("LEAK_JWT_204"), false);
+  assert.equal(compiled.routes[1].body.includes("EXACT_JSON_PASS_205"), false);
+  assert.equal(compiled.routes[1].body.includes("EXACT_JSON_KEY_206"), false);
 });
 
-test("mock-server [BUG-PROBE M5c]: route.query, formatPrettyMockServer & sanitizeText leak CSRF/URL-query/hash/Token secrets", () => {
-  // BUG-PROBE M5c (MEDIUM/HIGH - Secret Leakage):
-  // File: src/core/mock-server.ts — parsePathAndQuery() (L185-208), formatQuerySuffix() (L1648),
-  //       sanitizeText() (L77, L112-118).
-  // Root cause:
-  //   1. parsePathAndQuery stores raw sensitive query params unredacted in route.query, and formatQuerySuffix only
-  //      checks isSensitiveQueryParam(k) which misses `x-csrf-token`, `x-xsrf-token`, `authorization`, `cookie`.
-  //   2. sanitizeText's URL_CREDENTIALS_RE requires `user:pass@` (missing username-only `https://sk_live@host`),
-  //      does not strip sensitive URL query params or `#hash` fragment tokens, and does not redact `Token`/`ApiKey`/`Digest`.
-  // Minimal fix: Reuse http-export.ts's sensitive query matcher in formatQuerySuffix() + sanitizeText() URL scrubber
-  //              (clearing username/password/sensitive query/hash) and add Token/ApiKey/Digest inline patterns.
+test("mock-server [HARDENED M5c]: route.query, formatPrettyMockServer & sanitizeText strip CSRF/URL-query/hash/Token secrets", () => {
+  // Hardened M5c (formerly [BUG-PROBE M5c]):
+  // parsePathAndQuery() + formatQuerySuffix() strip sensitive query keys and sanitizeText() clears userinfo, sensitive query, #hash, and Token/ApiKey/Digest schemes.
   const contract = makeContract([
     {
       id: "query-and-text-leaks",
@@ -1048,14 +998,16 @@ test("mock-server [BUG-PROBE M5c]: route.query, formatPrettyMockServer & sanitiz
   const compiled = compileMockRoutes(contract);
   const pretty = formatPrettyMockServer({ url: "http://127.0.0.1:8080", ...compiled }, { color: false });
 
-  // Currently buggy:
-  assert.equal(compiled.routes[0].query["api_key"], "RAW_ROUTE_Q_KEY_301");
-  assert.equal(pretty.includes("CSRF_Q_LEAK_302"), true);
-  assert.equal(pretty.includes("COOKIE_Q_LEAK_303"), true);
-  assert.equal(compiled.routes[0].body.includes("TOK_ONLY_LEAK_304"), true);
-  assert.equal(compiled.routes[0].body.includes("URL_Q_LEAK_305"), true);
-  assert.equal(compiled.routes[0].body.includes("URL_HASH_LEAK_306"), true);
-  assert.equal(compiled.routes[0].body.includes("INLINE_TOKEN_LEAK_307"), true);
+  assert.equal(compiled.routes[0].query["api_key"], undefined);
+  assert.equal(compiled.routes[0].query["x-csrf-token"], undefined);
+  assert.equal(compiled.routes[0].query["cookie"], undefined);
+  assert.equal(pretty.includes("RAW_ROUTE_Q_KEY_301"), false);
+  assert.equal(pretty.includes("CSRF_Q_LEAK_302"), false);
+  assert.equal(pretty.includes("COOKIE_Q_LEAK_303"), false);
+  assert.equal(compiled.routes[0].body.includes("TOK_ONLY_LEAK_304"), false);
+  assert.equal(compiled.routes[0].body.includes("URL_Q_LEAK_305"), false);
+  assert.equal(compiled.routes[0].body.includes("URL_HASH_LEAK_306"), false);
+  assert.equal(compiled.routes[0].body.includes("INLINE_TOKEN_LEAK_307"), false);
 });
 
 test("mock-server: live HTTP server resilience (malformed JSON POST, oversized 2MB body, invalid port/host/contract bounds)", async () => {
@@ -1418,15 +1370,9 @@ test("http-export: .http file structure breakout defense (CRLF/LF ### injection 
   assert.equal(parsed.requests.every((r) => r.origin === "http://127.0.0.1:8080"), true, "evil.test host escaped into parsed request origin");
 });
 
-test("http-export [BUG-PROBE H1]: Unicode line separators (U+2028/U+2029) survive in headers, query, and pathname", () => {
-  // BUG-PROBE H1 (LOW/MEDIUM - Line-Break Injection):
-  // File: src/core/http-export.ts — sanitizePathname() (L353), sanitizeQueryEntries() (L423-426),
-  //       sanitizeHeaders() (L461-471).
-  // Root cause: sanitizeSingleLineText() (L195) explicitly strips \u2028 and \u2029, but sanitizeHeaders(),
-  //             sanitizeQueryEntries(), and sanitizePathname() only strip [\r\n\0\x00-\x1f\x7f], allowing Unicode
-  //             line/paragraph separators into HTTP headers and request lines.
-  // Minimal fix: Include `\u2028\u2029` in the control-character stripping regexes of sanitizeHeaders(),
-  //              sanitizeQueryEntries(), and sanitizePathname().
+test("http-export [HARDENED H1]: Unicode line separators (U+2028/U+2029) are stripped in headers, query, and pathname", () => {
+  // Hardened H1 (formerly [BUG-PROBE H1]):
+  // sanitizeHeaders(), sanitizeQueryEntries(), and sanitizePathname() strip \u2028/\u2029 line separators.
   const contract = makeContract([
     {
       id: "unicode-ls-probe",
@@ -1448,9 +1394,8 @@ test("http-export [BUG-PROBE H1]: Unicode line separators (U+2028/U+2029) surviv
   ]);
 
   const res = exportHttpCollection(contract, { format: "http-file" });
-  // Currently buggy: U+2028 and U+2029 pass through into the emitted header line
-  assert.equal(res.content.includes("\u2028"), true);
-  assert.equal(res.content.includes("\u2029"), true);
+  assert.equal(res.content.includes("\u2028"), false);
+  assert.equal(res.content.includes("\u2029"), false);
 });
 
 test("http-export: Postman v2.1.0 strict JSON integrity, prototype pollution, circular objects, depth bombs, and NUL/control bytes", () => {
@@ -1678,15 +1623,9 @@ test("http-export: baseline secret redaction across .http, curl, and postman", (
   }
 });
 
-test("http-export [BUG-PROBE H2]: sanitizeUrlInText fails to strip #hash fragments containing secrets", () => {
-  // BUG-PROBE H2 (HIGH - Secret Leakage):
-  // File: src/core/http-export.ts — sanitizeUrlInText() (L160-180).
-  // Root cause: Unlike sanitizeBaseUrl() (L210) which sets `parsed.hash = ""`, sanitizeUrlInText() strips username,
-  //             password, and sensitive query params, but NEVER clears `parsed.hash`! Any OAuth/implicit-grant URL
-  //             containing `#access_token=...` or `#id_token=...` inside a description, header, query value, or body
-  //             leaks its `#hash` fragment unredacted across .http, curl, and Postman exports!
-  // Minimal fix: Add `parsed.hash = "";` in sanitizeUrlInText() right after `parsed.search = ...` (L175),
-  //              and strip `#.*$` in the catch fallback if the URL fails parsing.
+test("http-export [HARDENED H2]: sanitizeUrlInText strips #hash fragments containing secrets", () => {
+  // Hardened H2 (formerly [BUG-PROBE H2]):
+  // sanitizeUrlInText() sets parsed.hash = "" and strips #.*$ in its fallback path.
   const contract = makeContract([
     {
       id: "url-hash-leak",
@@ -1710,22 +1649,14 @@ test("http-export [BUG-PROBE H2]: sanitizeUrlInText fails to strip #hash fragmen
   for (const format of ["http-file", "curl", "postman"] as const) {
     const res = exportHttpCollection(contract, { format });
     assert.equal(res.content.includes("STRIPPED_Q"), false);
-    // Currently buggy: #hash fragments leak across all three export formats
-    assert.equal(res.content.includes("LEAKED_HASH_TOKEN_901"), true);
-    assert.equal(res.content.includes("LEAKED_BODY_HASH_902"), true);
+    assert.equal(res.content.includes("LEAKED_HASH_TOKEN_901"), false);
+    assert.equal(res.content.includes("LEAKED_BODY_HASH_902"), false);
   }
 });
 
-test("http-export [BUG-PROBE H3]: xsrf-token header and inline credentials inside relative paths bypass redaction", () => {
-  // BUG-PROBE H3 (MEDIUM - Secret Leakage):
-  // File: src/core/http-export.ts — EXTRA_SENSITIVE_HEADER_RE (L54) & sanitizePathname() (L351-358).
-  // Root cause:
-  //   1. EXTRA_SENSITIVE_HEADER_RE includes `csrf[_-]token` and `x[_-]xsrf[_-]token`, but omits `xsrf[_-]token`
-  //      (without the `x-` prefix).
-  //   2. sanitizePathname() only runs redactVaultPaths(), not sanitizeText(), so inline `user:pass@` or
-  //      `Bearer ...` embedded inside a relative path leaks unredacted.
-  // Minimal fix: Add `xsrf[_-]token` to EXTRA_SENSITIVE_HEADER_RE (L54), and pass rawPathname through
-  //              sanitizeText() inside sanitizePathname() (L352).
+test("http-export [HARDENED H3]: xsrf-token header and inline credentials inside relative paths are redacted", () => {
+  // Hardened H3 (formerly [BUG-PROBE H3]):
+  // EXTRA_SENSITIVE_HEADER_RE includes xsrf[_-]token and sanitizePathname() runs sanitizeText().
   const contract = makeContract([
     {
       id: "xsrf-and-relpath-leak",
@@ -1747,7 +1678,6 @@ test("http-export [BUG-PROBE H3]: xsrf-token header and inline credentials insid
   ]);
 
   const res = exportHttpCollection(contract, { format: "http-file" });
-  // Currently buggy: both leak unredacted
-  assert.equal(res.content.includes("LEAKED_XSRF_HDR_904"), true);
-  assert.equal(res.content.includes("LEAKED_RELPATH_PASS_903"), true);
+  assert.equal(res.content.includes("LEAKED_XSRF_HDR_904"), false);
+  assert.equal(res.content.includes("LEAKED_RELPATH_PASS_903"), false);
 });

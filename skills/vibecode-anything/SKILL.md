@@ -27,6 +27,8 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - `vibecode-anything export-tests [--format <node-test|vitest|pytest|shell|playwright>] [--out <file>] [--target <cmd-or-url>]` emits standalone regression tests (holdouts excluded).
    - `vibecode-anything export-openapi [--format <yaml|json>] [--out <file>] [--name <title>] [--base-url <url>]` compiles HTTP invariants to OpenAPI 3.0.3 specs.
    - `vibecode-anything export-http [--format <http-file|curl|postman>] [--out <file>] [--name <title>] [--base-url <url>]` exports `.http`, cURL, or Postman collections.
+   - `vibecode-anything export-client [--format <ts-fetch|python|go>] [--out <file>] [--name <title>] [--base-url <url>] [--pretty]` emits typed TS, Python, or Go clients.
+   - `vibecode-anything export-har [--out <file>] [--name <title>] [--base-url <url>] [--pretty]` exports visible HTTP/web routes as a W3C HAR 1.2 archive.
    - `vibecode-anything mock [--port <n>] [--dry-run] [--pretty]` serves a deterministic HTTP/web mock server from `.vibecode/contract.json`.
    - `--strict` promotes soft perceptual mismatches to exit `1`; `--cache` reuses SHA-256 passing local results; `--pretty` prints human terminal summaries; `--reveal-holdouts` is CLI-only (never exposed over MCP).
    - Visible failures include copy-pasteable `repro` commands and `antiCheat` diagnostics.

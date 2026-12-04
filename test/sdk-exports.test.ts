@@ -38,15 +38,19 @@ import {
   discoverProject,
   errorCode,
   errorMessage,
+  exportClientCode,
   exportContractTests,
+  exportHarArchive,
   exportHttpCollection,
   exportOpenApiSpec,
   exportPlaywrightTests,
   extractFileSystemRoutes,
   extractRoutesFromSource,
+  formatPrettyClientExport,
   formatPrettyContractDiff,
   formatPrettyDiscovery,
   formatPrettyDoctor,
+  formatPrettyHarExport,
   formatPrettyLint,
   formatPrettyLock,
   formatPrettyLockCheck,
@@ -119,6 +123,8 @@ import {
   writeExportedTests,
   writeHtmlReport,
   writeHttpCollection,
+  writeClientCode,
+  writeHarArchive,
   writeLastReport,
   writeOpenApiSpec,
   writeParityBadgeSvg,
@@ -218,6 +224,12 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["writeOpenApiSpec", writeOpenApiSpec],
     ["exportHttpCollection", exportHttpCollection],
     ["writeHttpCollection", writeHttpCollection],
+    ["exportClientCode", exportClientCode],
+    ["writeClientCode", writeClientCode],
+    ["formatPrettyClientExport", formatPrettyClientExport],
+    ["exportHarArchive", exportHarArchive],
+    ["writeHarArchive", writeHarArchive],
+    ["formatPrettyHarExport", formatPrettyHarExport],
     ["compileMockRoutes", compileMockRoutes],
     ["createContractMockServer", createContractMockServer],
     ["startContractMockServer", startContractMockServer],
@@ -330,6 +342,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bexportOpenApiSpec\b/);
   assert.match(dtsContent, /\bexportPlaywrightTests\b/);
   assert.match(dtsContent, /\bexportHttpCollection\b/);
+  assert.match(dtsContent, /\bexportClientCode\b/);
+  assert.match(dtsContent, /\bexportHarArchive\b/);
   assert.match(dtsContent, /\bstartContractMockServer\b/);
 
   const dynamicMod = await import("../dist/index.js");

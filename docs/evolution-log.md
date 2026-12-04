@@ -607,3 +607,32 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **441 / 442 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **88 / 88 subtle bugs caught (100.0%)** across all **13** benchmark tasks & **9** categories vs. **0 / 88 (0.0%)** baseline; warm `--cache` replay achieved **2.55x** speedup (`3222.5 ms` cold vs. `1262.8 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **118 files**, `416.0 kB` tarball (`1.9 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 25 — Typed Client Codegen (`export-client`), Reverse HAR 1.2 Archive Export (`export-har`) & Cycle 23 Red-Team Hardening (`feat/cycle-25`)
+
+### Shipped Changes (3-Worker Disjoint Neon Swarm + Coordinator Security Hardening)
+
+1. **`contract-client-gen` (`src/core/client-codegen.ts`, `test/client-codegen.test.ts`):**
+   - Implemented `exportClientCode`, `writeClientCode` (atomic write + path/NUL validation), and `formatPrettyClientExport` emitting zero-dependency typed API client SDKs across `ts-fetch`, `python` (`urllib.request`/`dataclasses`), and `go` (`net/http`/`encoding/json`/`context`) with Draft 2020-12 type synthesis (`allOf`/`oneOf`/`anyOf`/`enum`/`required`/cyclic/depth `<=12` guards), complete holdout invisibility, prototype-pollution filtering, and secret/CSRF/XSRF/`#hash`/vault/code-injection sanitization. Verified `6/6` tests including strict `tsc --noEmit` in `os.tmpdir()` and live execution against `startContractMockServer`.
+2. **`har-export-replay` (`src/core/har-export.ts`, `test/har-export.test.ts`):**
+   - Implemented `exportHarArchive`, `writeHarArchive`, and `formatPrettyHarExport` compiling visible `http` + optional `web_route` invariants into W3C HAR 1.2 archives (`log.version === "1.2"`, UTF-8 byte sizing) with holdout invisibility, full request/response secret & prototype-pollution stripping, and lossless `ingest()` -> `verifyContract()` roundtrip parity (`4/4` tests).
+3. **`adversarial-cycle23-sec` & Coordinator Hardening (`test/adversarial-cycle23.test.ts`, `src/core/mock-server.ts`, `src/core/http-export.ts`):**
+   - Audited `mock-server.ts` & `http-export.ts` across `23` adversarial tests, uncovered `10` real vulnerabilities (`M1`–`M5c`, `H1`–`H3`), fixed all `10` in `src/core/`, and tightened all probes into strict `[HARDENED]` invariants (`23/23` pass, `0` fail):
+     - `M1`: Added `sanitizeHeaderValue()` stripping C0/DEL/ANSI/non-Latin1 chars preventing `ERR_INVALID_CHAR` and guarded `res.writeHead()`.
+     - `M2`: Validated `input.method` against `/^[A-Z]{2,16}$/` in `compileMockRoutes()` and sanitized method tokens in `formatPrettyMockServer()`.
+     - `M3`: Stripped malformed URL scheme/authority/credentials before running `sanitizeText()` inside `parsePathAndQuery()` catch fallback.
+     - `M4`: Added `WeakSet<object>` cycle tracking and `MAX_SYNTH_NODES` (`1024`) budget inside `synthesizeFromJsonSchema()`.
+     - `M5a`–`M5c`: Expanded `SENSITIVE_OBJECT_KEY_RE`, aligned `SENSITIVE_QUERY_RE`/header/inline-token/URL-fragment scrubbing in `sanitizeText()` + `parsePathAndQuery()`, sanitized JSON-shaped `bodyExact`, and applied `sanitizeJsonValue()` on synthesized schema payloads.
+     - `H1`–`H3`: Scrubbed Unicode `\u2028`/`\u2029` line separators, cleared `#hash` URL fragments in `sanitizeUrlInText()`, added `xsrf[_-]token` to `EXTRA_SENSITIVE_HEADER_RE`, and applied `sanitizeText()` inside `sanitizePathname()`.
+- **CLI, SDK & Docs Wiring:** Wired `export-client` (`ts-fetch`, `python`, `go`) & `export-har` into `src/cli.ts`, exported new APIs & types in `src/index.ts`, added CLI & SDK tests (`test/cli.test.ts`, `test/sdk-exports.test.ts`), and synced `README.md`, `skills/vibecode-anything/SKILL.md` (`65` lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 25`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **474 / 475 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **88 / 88 subtle bugs caught (100.0%)** across all **13** benchmark tasks & **9** categories vs. **0 / 88 (0.0%)** baseline; warm `--cache` replay achieved **2.65x** speedup (`3437.9 ms` cold vs. `1295.8 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **122 files**, `446.6 kB` tarball (`2.1 MB` unpacked), zero test/temp leaks.

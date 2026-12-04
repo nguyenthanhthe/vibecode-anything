@@ -491,6 +491,33 @@ try {
 
 ---
 
+### Typed Client Codegen & W3C HAR 1.2 Archive Export (`exportClientCode`, `exportHarArchive`)
+
+Generate zero-dependency typed API clients (`ts-fetch`, `python`, `go`) or W3C HAR 1.2 archives cleanly with holdout exclusion and secret redaction:
+
+```ts
+import {
+  exportClientCode,
+  exportHarArchive,
+  formatPrettyClientExport,
+  readContract,
+  writeClientCode,
+  writeHarArchive
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+
+const tsClient = exportClientCode(contract, { format: "ts-fetch", baseUrl: "http://127.0.0.1:8080" });
+writeClientCode(contract, "./generated/client.py", { format: "python", baseUrl: "http://127.0.0.1:8080" });
+console.log(formatPrettyClientExport(tsClient));
+
+const har = exportHarArchive(contract, { baseUrl: "http://127.0.0.1:8080" });
+writeHarArchive(contract, "./artifacts/replay.har", { baseUrl: "http://127.0.0.1:8080", pretty: true });
+console.log({ harEntries: har.exportedCount });
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -500,7 +527,7 @@ try {
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
 | **Reports, Badges & Formatters** | `buildHtmlReport`, `writeHtmlReport`, `escapeHtml`, `renderParityBadgeSvg`, `writeParityBadgeSvg`, `renderPrCommentMarkdown`, `writePrCommentMarkdown`, `formatPrettyReport`, `formatPrettyRun`, `formatPrettyStatus`, `formatPrettyDiff` | `BuildHtmlReportOptions`, `WriteHtmlReportOptions`, `BadgeOptions`, `PrSummaryOptions`, `FormatPrettyReportOptions`, `FormatPrettyRunOptions`, `FormatPrettyStatusOptions`, `PrettyStatusInput`, `FormatPrettyDiffOptions` |
-| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec`, `exportHttpCollection`, `writeHttpCollection`, `compileMockRoutes`, `createContractMockServer`, `startContractMockServer`, `formatPrettyMockServer` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult`, `HttpExportFormat`, `ExportHttpOptions`, `ExportHttpResult`, `WriteHttpExportOptions`, `WriteHttpExportResult`, `MockServerOptions`, `MockRouteSpec`, `MockServerHandle`, `CompiledMockRoutes`, `CreatedMockServer`, `FormatPrettyMockServerOptions` |
+| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec`, `exportHttpCollection`, `writeHttpCollection`, `exportClientCode`, `writeClientCode`, `formatPrettyClientExport`, `exportHarArchive`, `writeHarArchive`, `formatPrettyHarExport`, `compileMockRoutes`, `createContractMockServer`, `startContractMockServer`, `formatPrettyMockServer` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult`, `HttpExportFormat`, `ExportHttpOptions`, `ExportHttpResult`, `WriteHttpExportOptions`, `WriteHttpExportResult`, `ClientExportFormat`, `ExportClientOptions`, `ExportClientResult`, `ExportHarOptions`, `ExportHarResult`, `MockServerOptions`, `MockRouteSpec`, `MockServerHandle`, `CompiledMockRoutes`, `CreatedMockServer`, `FormatPrettyMockServerOptions` |
 | **YAML & Spec Writer** | `parseYaml`, `serializeYaml`, `MAX_GOLDEN_CHARS`, `buildSpecMarkdown`, `writeSpecFile` | `SerializeYamlOptions`, `WriteSpecOptions` |
 | **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
 | **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |

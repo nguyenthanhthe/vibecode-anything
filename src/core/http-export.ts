@@ -51,7 +51,7 @@ const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]
 const HEADER_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 const EXTRA_SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-]csrf[_-]token|x[_-]xsrf[_-]token|csrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
+  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-]csrf[_-]token|x[_-]xsrf[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
 
 const EXTRA_SENSITIVE_QUERY_RE =
   /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?id|sig|signature|private[_-]?key|authorization|cookie|credential|credentials)$/i;
@@ -173,9 +173,10 @@ function sanitizeUrlInText(rawUrl: string): string {
     }
     const serialized = safeParams.toString();
     parsed.search = serialized ? `?${serialized}` : "";
+    parsed.hash = "";
     return parsed.toString();
   } catch {
-    return withoutAuth;
+    return withoutAuth.replace(/#.*$/, "");
   }
 }
 
@@ -349,8 +350,8 @@ function sanitizeRequestBody(rawBody: unknown): SanitizedBody | undefined {
 }
 
 function sanitizePathname(rawPathname: string): string {
-  const noControl = redactVaultPaths(rawPathname)
-    .replace(/[\r\n\0\x00-\x1f\x7f]+/g, "")
+  const noControl = sanitizeText(rawPathname)
+    .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, "")
     .trim();
   if (!noControl) return "/";
   const encodedSpaces = noControl.replace(/\s+/g, "%20");
@@ -420,10 +421,10 @@ function sanitizeQueryEntries(
   const merged = new Map<string, string>();
 
   const consider = (rawKey: string, rawVal: string): void => {
-    const cleanKey = rawKey.replace(/[\r\n\0\x00-\x1f\x7f]+/g, "").trim();
+    const cleanKey = rawKey.replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, "").trim();
     if (!cleanKey || isForbiddenKey(cleanKey)) return;
     if (isSensitiveQueryName(cleanKey) || /\.vibecode-vault/i.test(cleanKey)) return;
-    const cleanVal = sanitizeText(rawVal).replace(/[\r\n\0\x00-\x1f\x7f]+/g, "");
+    const cleanVal = sanitizeText(rawVal).replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, "");
     if (isAuthSchemeValue(cleanVal)) return;
     merged.set(cleanKey, cleanVal);
   };
@@ -452,7 +453,7 @@ function sanitizeHeaders(rawHeaders: unknown): Array<[string, string]> {
 
   for (const rawKey of Object.keys(rawHeaders)) {
     if (isForbiddenKey(rawKey)) continue;
-    const cleanKey = rawKey.replace(/[\r\n\0]+/g, "").trim();
+    const cleanKey = rawKey.replace(/[\r\n\u2028\u2029\0]+/g, "").trim();
     if (!cleanKey || !HEADER_NAME_TOKEN_RE.test(cleanKey)) continue;
     if (isSensitiveHeaderName(cleanKey)) continue;
 
@@ -460,14 +461,14 @@ function sanitizeHeaders(rawHeaders: unknown): Array<[string, string]> {
     if (rawVal === undefined || rawVal === null) continue;
     const singleLineVal = String(rawVal)
       .replace(/\0/g, "")
-      .replace(/[\r\n]+/g, " ")
+      .replace(/[\r\n\u2028\u2029]+/g, " ")
       .replace(/[\x00-\x1f\x7f]+/g, " ")
       .trim();
     if (!singleLineVal) continue;
     if (isAuthSchemeValue(singleLineVal)) continue;
 
     const cleanVal = sanitizeText(singleLineVal)
-      .replace(/[\r\n\0\x00-\x1f\x7f]+/g, " ")
+      .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, " ")
       .trim();
     if (!cleanVal) continue;
 
