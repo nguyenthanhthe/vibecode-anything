@@ -16,6 +16,10 @@ import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "./
 import { startWatch, formatWatchEvent, formatPrettyWatchEvent } from "./core/watch.js";
 import { formatPrettyDoctor, runDoctor } from "./core/doctor.js";
 import { lintContract, formatPrettyLint } from "./core/lint.js";
+import { discoverProject, formatPrettyDiscovery } from "./discovery/discover.js";
+import type { ProjectDiscoveryReport } from "./discovery/discover.js";
+import { checkLockStatus, formatPrettyLock, formatPrettyLockCheck, lockProject } from "./discovery/lock.js";
+import type { LockDiscoverHint, LockProjectOptions } from "./discovery/lock.js";
 import { exportContractTests, writeExportedTests, type TestExportFormat } from "./core/test-exporter.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
@@ -78,12 +82,13 @@ const VALUE_FLAGS = new Set([
   "sarif",
   "junit",
   "baseline",
+  "dir",
   "format",
   "with",
   "prefix",
   "on-conflict"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -889,6 +894,271 @@ function cmdLint(flags: FlagsMap): void {
   process.exitCode = report.exitCode;
 }
 
+const EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?|benchmarks?)\//i;
+const LOCK_SPEC_PRIORITY: Readonly<Record<string, number>> = {
+  openapi: 0,
+  graphql: 1,
+  postman: 2,
+  "http-file": 3
+};
+
+function isExistingWorkspaceFile(cwd: string, relPath: string): boolean {
+  try {
+    return fs.statSync(path.resolve(cwd, relPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function buildLockDiscoverHint(
+  cwd: string,
+  report: ProjectDiscoveryReport,
+  explicitDomain?: string,
+  explicitTarget?: string
+): LockDiscoverHint {
+  const entryFiles: string[] = [];
+  const seen = new Set<string>();
+  const addFile = (rel: string | undefined): void => {
+    if (!rel || seen.has(rel) || entryFiles.length >= 25) return;
+    seen.add(rel);
+    entryFiles.push(rel);
+  };
+  for (const ep of report.entrypoints) addFile(ep.path);
+  for (const sp of report.specs) addFile(sp.path);
+  for (const mf of report.manifests) addFile(mf.path);
+
+  const baseHint: LockDiscoverHint = {
+    name: report.projectName,
+    ...(entryFiles.length > 0 ? { entryFiles } : {})
+  };
+
+  const cliEntry = report.entrypoints.find(
+    (e) => e.kind === "cli" && typeof e.path === "string" && isExistingWorkspaceFile(cwd, e.path)
+  );
+  const repoEntry = report.entrypoints.find(
+    (e) => e.kind === "repo" && typeof e.path === "string" && isExistingWorkspaceFile(cwd, e.path)
+  );
+  const lockableSpecs = report.specs
+    .filter((s) => s.kind !== "har" && isExistingWorkspaceFile(cwd, s.path))
+    .sort((a, b) => {
+      const aEx = EXAMPLE_SPEC_PATH_RE.test(a.path) ? 1 : 0;
+      const bEx = EXAMPLE_SPEC_PATH_RE.test(b.path) ? 1 : 0;
+      if (aEx !== bEx) return aEx - bEx;
+      const pa = LOCK_SPEC_PRIORITY[a.kind] ?? 9;
+      const pb = LOCK_SPEC_PRIORITY[b.kind] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return a.path.localeCompare(b.path);
+    });
+  const primarySpec = lockableSpecs.find((s) => !EXAMPLE_SPEC_PATH_RE.test(s.path));
+  const fallbackSpec = lockableSpecs[0];
+  const isHttpTarget = typeof explicitTarget === "string" && /^https?:\/\//i.test(explicitTarget.trim());
+
+  if (explicitDomain) {
+    if (explicitDomain === "cli" || explicitDomain === "script") {
+      if (cliEntry) {
+        const cmd = cliEntry.command ?? `node ${cliEntry.path}`;
+        return { ...baseHint, domain: explicitDomain, source: cmd, target: cmd };
+      }
+      return baseHint;
+    }
+    if (explicitDomain === "repo") {
+      if (repoEntry) {
+        return { ...baseHint, domain: "repo", source: cwd, target: cwd };
+      }
+      return baseHint;
+    }
+    if (
+      explicitDomain === "api" ||
+      explicitDomain === "graphql" ||
+      explicitDomain === "postman" ||
+      explicitDomain === "http-file"
+    ) {
+      const matchedSpec =
+        explicitDomain === "api"
+          ? (primarySpec ?? fallbackSpec)
+          : lockableSpecs.find((s) => s.ingestDomain === explicitDomain);
+      if (matchedSpec) {
+        return { ...baseHint, domain: matchedSpec.ingestDomain, source: path.resolve(cwd, matchedSpec.path) };
+      }
+      return baseHint;
+    }
+    return baseHint;
+  }
+
+  if (isHttpTarget) {
+    if (primarySpec) {
+      return { ...baseHint, domain: primarySpec.ingestDomain, source: path.resolve(cwd, primarySpec.path) };
+    }
+    return baseHint;
+  }
+
+  if (cliEntry) {
+    const cmd = cliEntry.command ?? `node ${cliEntry.path}`;
+    return { ...baseHint, domain: "cli", source: cmd, target: cmd };
+  }
+  if (primarySpec) {
+    return { ...baseHint, domain: primarySpec.ingestDomain, source: path.resolve(cwd, primarySpec.path) };
+  }
+  if (repoEntry) {
+    return { ...baseHint, domain: "repo", source: cwd, target: cwd };
+  }
+  if (fallbackSpec) {
+    return { ...baseHint, domain: fallbackSpec.ingestDomain, source: path.resolve(cwd, fallbackSpec.path) };
+  }
+  return baseHint;
+}
+
+function parseOptionalStringFlag(flags: FlagsMap, flagName: string): string | undefined {
+  const raw = flags[flagName];
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `--${flagName} requires a non-empty value.`);
+  }
+  return raw.trim();
+}
+
+function cmdDiscover(flags: FlagsMap, positionals: string[]): void {
+  let rawDir = process.cwd();
+  if (flags.dir !== undefined) {
+    if (typeof flags.dir !== "string" || !flags.dir.trim() || flags.dir.includes("\0")) {
+      fail(new VibecodeError("CONFIG_INVALID", "--dir requires a valid non-empty directory path."), 2);
+      return;
+    }
+    rawDir = flags.dir.trim();
+  } else if (positionals[0] !== undefined) {
+    if (!positionals[0].trim() || positionals[0].includes("\0")) {
+      fail(new VibecodeError("CONFIG_INVALID", "Discovery directory path must be a valid non-empty path."), 2);
+      return;
+    }
+    rawDir = positionals[0].trim();
+  }
+
+  const targetDir = path.resolve(process.cwd(), rawDir);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(targetDir);
+  } catch {
+    fail(new VibecodeError("NOT_FOUND", `Discovery directory not found: ${targetDir}`), 2);
+    return;
+  }
+  if (!stat.isDirectory()) {
+    fail(new VibecodeError("CONFIG_INVALID", `Discovery path is not a directory: ${targetDir}`), 2);
+    return;
+  }
+
+  const report = discoverProject(targetDir);
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyDiscovery(report, { color: Boolean(process.stdout.isTTY) }) + "\n");
+  } else {
+    emit(report);
+  }
+}
+
+async function cmdLock(flags: FlagsMap): Promise<void> {
+  const cwd = process.cwd();
+  if (flags.check === true) {
+    const status = checkLockStatus(cwd);
+    if (flags.pretty === true) {
+      process.stdout.write(formatPrettyLockCheck(status, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    } else {
+      emit(status);
+    }
+    process.exitCode = !status.exists ? 2 : status.valid && !status.contractTampered ? 0 : 1;
+    return;
+  }
+
+  const source = parseOptionalStringFlag(flags, "source");
+  const domain = parseOptionalStringFlag(flags, "domain");
+  const target = parseOptionalStringFlag(flags, "target");
+  const name = parseOptionalStringFlag(flags, "name");
+  const baseUrl = parseOptionalStringFlag(flags, "base-url");
+  const env = parseEnvFlags(flags);
+  const headers = parseHeaderFlags(flags);
+  const storageState = parseFileFlag(flags, "storage-state");
+  const fsDiff = flags["fs-diff"] === true;
+
+  const probes: Array<string | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
+  if (flags.probes !== undefined) {
+    const probesFile = parseFileFlag(flags, "probes")!;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(probesFile, "utf8"));
+    } catch (err: unknown) {
+      throw new VibecodeError("CONTRACT_INVALID", `Invalid JSON in --probes file: ${(err as Error)?.message ?? String(err)}`);
+    }
+    if (!Array.isArray(parsed)) throw new VibecodeError("CONTRACT_INVALID", "--probes file must contain a JSON array");
+    for (const p of parsed) probes.push(p as string | CliProbeSpec);
+  }
+
+  const routes: Array<string | WebRouteOption> = flagList(flags, "route").filter((r): r is string => typeof r === "string");
+
+  let endpoints: Array<string | ApiEndpointOption> | null | undefined;
+  if (flags.endpoints !== undefined) {
+    const endpointsFile = parseFileFlag(flags, "endpoints")!;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(endpointsFile, "utf8"));
+    } catch (err: unknown) {
+      throw new VibecodeError("CONTRACT_INVALID", `Invalid JSON in --endpoints file: ${(err as Error)?.message ?? String(err)}`);
+    }
+    const parsedObj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    endpoints = Array.isArray(parsed)
+      ? (parsed as Array<string | ApiEndpointOption>)
+      : (parsedObj && Array.isArray(parsedObj.endpoints) ? (parsedObj.endpoints as Array<string | ApiEndpointOption>) : []);
+  }
+
+  let crawlDepth: number | undefined;
+  if (flags["crawl-depth"] !== undefined) {
+    if (typeof flags["crawl-depth"] !== "string" || !/^\d+$/.test(flags["crawl-depth"].trim())) {
+      throw new VibecodeError("CONTRACT_INVALID", "--crawl-depth must be an integer between 1 and 3");
+    }
+    const parsedDepth = Number.parseInt(flags["crawl-depth"].trim(), 10);
+    if (!Number.isInteger(parsedDepth) || parsedDepth < 1 || parsedDepth > 3) {
+      throw new VibecodeError("CONTRACT_INVALID", "--crawl-depth must be an integer between 1 and 3");
+    }
+    crawlDepth = parsedDepth;
+  }
+
+  const holdoutRoutes = flagList(flags, "holdout-route").filter((r): r is string => typeof r === "string");
+
+  let discoverHint: LockDiscoverHint | undefined;
+  if (!source) {
+    const discovered = discoverProject(cwd);
+    discoverHint = buildLockDiscoverHint(cwd, discovered, domain, target);
+  }
+
+  const lockOptions: LockProjectOptions = {
+    cwd,
+    ...(source ? { source } : {}),
+    ...(domain ? { domain } : {}),
+    ...(target ? { target } : {}),
+    ...(name ? { name } : {}),
+    force: flags.force === true,
+    strict: flags.strict === true,
+    noSpec: flags["no-spec"] === true,
+    noVerify: flags["no-verify"] === true,
+    ...(probes.length > 0 ? { probes } : {}),
+    ...(routes.length > 0 ? { routes } : {}),
+    ...(endpoints !== undefined ? { endpoints } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(headers !== undefined ? { headers } : {}),
+    ...(storageState !== undefined ? { storageState } : {}),
+    ...(fsDiff ? { fsDiff: true } : {}),
+    ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+    ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
+    ...(env !== undefined ? { env } : {}),
+    ...(discoverHint ? { discoverHint } : {})
+  };
+
+  const result = await lockProject(lockOptions, {});
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyLock(result, { color: Boolean(process.stdout.isTTY) }) + "\n");
+  } else {
+    emit(result);
+  }
+  process.exitCode = result.ok ? 0 : 1;
+}
+
 const VALID_EXPORT_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell"]);
 const VALID_ON_CONFLICT = new Set<string>(["prefix", "overwrite", "skip"]);
 
@@ -1007,6 +1277,10 @@ function cmdHelp(): void {
   process.stdout.write(`vibecode-anything v${VERSION}
 
 Commands:
+  discover [--dir <path>] [--pretty]           Inspect a project for frameworks, routes, specs, entrypoints & lock commands
+  lock [--source <ref>] [--domain <d>] [--target <cmd-or-url>] [--name <id>] [--force] [--strict]
+       [--no-spec] [--no-verify] [--check] [--pretty]
+                                               Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
   ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
@@ -1051,6 +1325,8 @@ async function main(): Promise<void> {
       return;
     }
     if (command === "init") cmdInit(flags);
+    else if (command === "discover") cmdDiscover(flags, positionals);
+    else if (command === "lock") await cmdLock(flags);
     else if (command === "ingest") await cmdIngest(flags);
     else if (command === "verify") await cmdVerify(flags);
     else if (command === "run") await cmdRun(flags);

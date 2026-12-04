@@ -173,7 +173,16 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     };
     assert.deepEqual(
       list.result.tools.map((t) => t.name).sort(),
-      ["vibecode_diff", "vibecode_doctor", "vibecode_ingest", "vibecode_report", "vibecode_status", "vibecode_verify"]
+      [
+        "vibecode_diff",
+        "vibecode_discover",
+        "vibecode_doctor",
+        "vibecode_ingest",
+        "vibecode_lock",
+        "vibecode_report",
+        "vibecode_status",
+        "vibecode_verify"
+      ]
     );
     for (const tool of list.result.tools) {
       assert.equal(tool.inputSchema.type, "object", `${tool.name} needs an object inputSchema`);

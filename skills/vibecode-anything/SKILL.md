@@ -9,7 +9,9 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 
 ## Core loop
 
-1. **Initialize or Ingest Contract & Spec**
+1. **Discover, Lock, or Ingest Contract & Spec**
+   - Inspect workspace: `vibecode-anything discover [--dir <path>] [--pretty]` detects frameworks, routes, specs, entrypoints, ports, and ready-to-run commands.
+   - Refactor safety lock: `vibecode-anything lock [--source "<ref>"] [--domain <domain>] [--target "<cmd-or-url>"] [--name <id>] [--force] [--strict] [--no-spec] [--no-verify] [--check] [--pretty]` snapshots golden behavior + `.vibecode/lock.json` (auto-discovering source when omitted; `--check` verifies contract tamper & source drift; shares CLI/web/API probe, route, endpoint, header, env, and `--fs-diff` flags).
    - Starter stub: `vibecode-anything init --domain <cli|web|api> --source "<ref>" [--name <id>] [--force]`
    - Auto-probed v0.2 contract + `.vibecode/SPEC.md`: `vibecode-anything ingest --source "<ref>" [--domain <domain>] [--name <id>] [--force] [--no-spec]`
    - CLI & Trace options: `--probe "<args>"`, `--probes probes.json`, `--env <KEY=VAL>`, `--fs-diff`, `--from-commands <file>` (no `--source` needed)
@@ -40,16 +42,16 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 ## MCP & Setup
 
 - Start stdio JSON-RPC 2.0 server: `vibecode-anything mcp` (no stdout log noise).
-- Tools: `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace & API domains), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_report` (`sarifPath`, `junitPath`), `vibecode_status`, `vibecode_diff` (`invariantId` or `baselinePath`), `vibecode_doctor`.
+- Tools: `vibecode_discover` (`dir`, `maxDepth`, `maxFiles`), `vibecode_lock` (`check`, `noVerify`, auto-discovery when `source` omitted; never exposes `revealHoldouts`), `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace & API domains), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_report` (`sarifPath`, `junitPath`), `vibecode_status`, `vibecode_diff` (`invariantId` or `baselinePath`), `vibecode_doctor`.
 - Prompts: `vibecode_rebuild_slice`, `vibecode_fix_failures` (`prompts/list`, `prompts/get`).
 - Resources: `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`.
 - Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.
 
 ## Exit Codes & Gate Semantics
 
-- **Exit `0` (`pass` / `pass_with_warnings`):** All evaluated hard invariants pass; soft warnings fail only with `--strict`.
-- **Exit `1` (`fail`):** Hard parity or `antiCheat` fails, `--strict` fails a soft check, `doctor` fails, or `setup`/`init` hits a conflict.
-- **Exit `2` (`incomplete` / input error):** All invariants skipped (`ADAPTER_MISSING`), invalid flags (`--crawl-depth`, `--crop`, `--env`, `--header`, missing files, combined `--from-commands` + `--from-har`), missing target/contract/ID, or unknown command.
+- **Exit `0` (`pass` / `pass_with_warnings`):** All evaluated hard invariants pass, `discover` succeeds, or `lock --check` is valid; soft warnings fail only with `--strict`.
+- **Exit `1` (`fail`):** Hard parity or `antiCheat` fails, `--strict` fails a soft check, `lock` baseline/tamper/overwrite fails, `doctor` fails, or `setup`/`init` hits a conflict.
+- **Exit `2` (`incomplete` / input error):** All invariants skipped (`ADAPTER_MISSING`), invalid flags (`--dir`, `--crawl-depth`, `--crop`, `--env`, `--header`, missing files, combined `--from-commands` + `--from-har`), missing target/lock/contract/ID, or unknown command.
 
 ## Rules
 

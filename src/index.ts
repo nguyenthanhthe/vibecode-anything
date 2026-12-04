@@ -306,6 +306,70 @@ export type {
   FormatPrettyDoctorOptions
 } from "./core/doctor.js";
 
+// Project intelligence & auto-discovery
+export {
+  MAX_ROUTE_FILE_BYTES,
+  extractFileSystemRoutes,
+  extractRoutesFromSource,
+  safeReadTextFile
+} from "./discovery/routes.js";
+export type {
+  DiscoveredRoute,
+  RouteKind
+} from "./discovery/routes.js";
+export {
+  DEFAULT_MAX_DEPTH,
+  DEFAULT_MAX_FILES,
+  IGNORED_DISCOVERY_DIRS,
+  MAX_ALLOWED_DEPTH,
+  MAX_ALLOWED_FILE_BYTES,
+  MAX_ALLOWED_FILES,
+  discoverProject,
+  formatPrettyDiscovery
+} from "./discovery/discover.js";
+export type {
+  DiscoverProjectOptions,
+  DiscoveredEntrypoint,
+  DiscoveredFramework,
+  DiscoveredManifest,
+  DiscoveredSliceSuggestion,
+  DiscoveredSpec,
+  DiscoveryCommandSuggestion,
+  DiscoveryScanStats,
+  EntrypointKind,
+  FormatPrettyDiscoveryOptions,
+  FrameworkCategory,
+  FrameworkEcosystem,
+  ManifestKind,
+  ProjectDiscoveryReport,
+  SpecKind
+} from "./discovery/discover.js";
+
+// Refactor safety lock
+export {
+  LOCK_FILE,
+  autoInferLockTarget,
+  checkLockStatus,
+  computeFileSha256,
+  computeWorkspaceFingerprint,
+  formatPrettyLock,
+  formatPrettyLockCheck,
+  lockProject,
+  readLockManifest,
+  redactLockValue,
+  resolveLockPath
+} from "./discovery/lock.js";
+export type {
+  FormatPrettyLockOptions,
+  LockBaselineGate,
+  LockCheckResult,
+  LockDeps,
+  LockDiscoverHint,
+  LockManifest,
+  LockProjectOptions,
+  LockProjectResult
+} from "./discovery/lock.js";
+
 // Client MCP + skill setup
 export {
   SUPPORTED_CLIENTS,
