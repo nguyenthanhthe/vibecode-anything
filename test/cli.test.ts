@@ -1150,3 +1150,108 @@ console.log("patched target");
     removeDirSafe(tmpDir);
   }
 });
+
+test("CLI discover and lock support auto-discovery, --dir, --pretty, --check, --no-verify, --help, and strict exit codes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-discover-lock-"));
+  const workDir = path.join(tmpDir, "app");
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  try {
+    const cliScript = path.join(workDir, "tool.mjs");
+    fs.writeFileSync(
+      cliScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stdout.write("Usage: mini-cli <cmd>\\n\\nCommands:\\n  echo  Echo input\\n\\nOptions:\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("mini-cli 1.0.0\\n"); process.exit(0); }
+if (args[0] === "echo") { process.stdout.write(JSON.stringify({ echoed: args[1] ?? "" }) + "\\n"); process.exit(0); }
+process.stderr.write("unknown command\\n");
+process.exit(2);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(workDir, "package.json"),
+      JSON.stringify({ name: "mini-cli", version: "1.0.0", bin: { "mini-cli": "tool.mjs" } }, null, 2),
+      "utf8"
+    );
+
+    // 1. --help is side-effect free for both discover and lock
+    const discHelp = await runCliAsync(["discover", "--help"], { cwd: workDir, env });
+    assert.equal(discHelp.status, 0, discHelp.stderr);
+    assert.match(discHelp.stdout, /discover \[--dir/);
+    const lockHelp = await runCliAsync(["lock", "-h"], { cwd: workDir, env });
+    assert.equal(lockHelp.status, 0, lockHelp.stderr);
+    assert.match(lockHelp.stdout, /lock \[--source/);
+    assert.equal(fs.existsSync(path.join(workDir, ".vibecode")), false);
+
+    // 2. discover JSON, --pretty, --dir, positional, and invalid dir exit 2
+    const discJson = await runCliAsync(["discover", "--dir", workDir], { cwd: tmpDir, env });
+    assert.equal(discJson.status, 0, discJson.stderr);
+    const parsedDisc = JSON.parse(discJson.stdout) as { ok: boolean; projectName: string; entrypoints: Array<{ kind: string }> };
+    assert.equal(parsedDisc.ok, true);
+    assert.equal(parsedDisc.projectName, "mini-cli");
+    assert.ok(parsedDisc.entrypoints.some((e) => e.kind === "cli"));
+
+    const discPretty = await runCliAsync(["discover", workDir, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(discPretty.status, 0, discPretty.stderr);
+    assert.match(discPretty.stdout, /mini-cli/);
+    assert.equal(/\x1b\[/.test(discPretty.stdout), false);
+
+    const discMissing = await runCliAsync(["discover", "--dir", path.join(tmpDir, "missing-dir")], { cwd: tmpDir, env });
+    assert.equal(discMissing.status, 2);
+    assert.match(discMissing.stderr, /NOT_FOUND/);
+
+    const discFile = await runCliAsync(["discover", "--dir", cliScript], { cwd: tmpDir, env });
+    assert.equal(discFile.status, 2);
+    assert.match(discFile.stderr, /CONFIG_INVALID/);
+
+    // 3. lock --check before locking -> exit 2
+    const preCheck = await runCliAsync(["lock", "--check"], { cwd: workDir, env });
+    assert.equal(preCheck.status, 2, preCheck.stderr);
+    const preCheckJson = JSON.parse(preCheck.stdout) as { exists: boolean };
+    assert.equal(preCheckJson.exists, false);
+
+    // 4. zero-flag lock auto-discovers bin via discoverProject() + passes baseline verification (exit 0)
+    const lockRes = await runCliAsync(["lock", "--probe", "echo hello"], { cwd: workDir, env });
+    assert.equal(lockRes.status, 0, lockRes.stdout + lockRes.stderr);
+    const lockJson = JSON.parse(lockRes.stdout) as {
+      ok: boolean;
+      manifest: { domain: string; baselineVerified: boolean; baselineGate: string };
+    };
+    assert.equal(lockJson.ok, true);
+    assert.equal(lockJson.manifest.domain, "cli");
+    assert.equal(lockJson.manifest.baselineVerified, true);
+    assert.equal(lockJson.manifest.baselineGate, "pass");
+    assert.ok(fs.existsSync(path.join(workDir, ".vibecode", "lock.json")));
+
+    // 5. overwrite without --force -> exit 1; overwrite with --force --no-verify --pretty -> exit 0
+    const lockConflict = await runCliAsync(["lock"], { cwd: workDir, env });
+    assert.equal(lockConflict.status, 1, lockConflict.stdout + lockConflict.stderr);
+    assert.match(lockConflict.stderr, /CONFIG_INVALID/);
+
+    const lockNoVerify = await runCliAsync(["lock", "--force", "--no-verify", "--pretty"], { cwd: workDir, env });
+    assert.equal(lockNoVerify.status, 0, lockNoVerify.stdout + lockNoVerify.stderr);
+    assert.match(lockNoVerify.stdout, /mini-cli/);
+
+    // 6. lock --check valid -> exit 0; tamper contract -> exit 1
+    const checkValid = await runCliAsync(["lock", "--check", "--pretty"], { cwd: workDir, env });
+    assert.equal(checkValid.status, 0, checkValid.stdout + checkValid.stderr);
+    assert.equal(/\x1b\[/.test(checkValid.stdout), false);
+
+    fs.appendFileSync(path.join(workDir, ".vibecode", "contract.json"), "\n", "utf8");
+    const checkTampered = await runCliAsync(["lock", "--check"], { cwd: workDir, env });
+    assert.equal(checkTampered.status, 1, checkTampered.stdout + checkTampered.stderr);
+    const tamperJson = JSON.parse(checkTampered.stdout) as { exists: boolean; valid: boolean; contractTampered: boolean };
+    assert.equal(tamperJson.exists, true);
+    assert.equal(tamperJson.valid, false);
+    assert.equal(tamperJson.contractTampered, true);
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});

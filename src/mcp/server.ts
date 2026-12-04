@@ -14,6 +14,10 @@ import { verifyContract } from "../oracles/index.js";
 import { probeAdapters } from "../core/adapters.js";
 import { getContractSlices, resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
 import { runDoctor } from "../core/doctor.js";
+import { discoverProject } from "../discovery/discover.js";
+import type { ProjectDiscoveryReport } from "../discovery/discover.js";
+import { checkLockStatus, lockProject } from "../discovery/lock.js";
+import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
 import type {
@@ -72,7 +76,93 @@ const PROBES_SCHEMA = {
   }
 };
 
+const DOMAIN_ENUM = [
+  "cli",
+  "script",
+  "web",
+  "url",
+  "api",
+  "repo",
+  "image",
+  "video",
+  "rea",
+  "cli-anything",
+  "postman",
+  "curl",
+  "graphql",
+  "http-file"
+];
+
 const TOOLS = [
+  {
+    name: "vibecode_discover",
+    description:
+      "Inspect the workspace (or a subdirectory inside it) to detect ecosystems, manifests, frameworks, entrypoints, HTTP/web routes, API specs, inferred ports, suggested domains/slices, and ready-to-run lock/ingest commands.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: {
+          type: "string",
+          description: "Optional workspace-contained directory to inspect (defaults to workspace root)."
+        },
+        maxDepth: {
+          type: "integer",
+          minimum: 0,
+          maximum: 12,
+          description: "Maximum directory traversal depth (0..12, default 6)."
+        },
+        maxFiles: {
+          type: "integer",
+          minimum: 1,
+          maximum: 2000,
+          description: "Maximum number of files to scan (1..2000, default 500)."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "vibecode_lock",
+    description:
+      "Create a refactor safety lock (.vibecode/contract.json, .vibecode/SPEC.md, external vault holdouts, and .vibecode/lock.json) with baseline verification, or check tamper & source drift with check=true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        check: {
+          type: "boolean",
+          description: "Check existing .vibecode/lock.json integrity, contract tampering, and source drift without mutating files."
+        },
+        source: {
+          type: "string",
+          description: "Command, URL, repo path, or spec file. Auto-inferred via project discovery when omitted."
+        },
+        domain: {
+          type: "string",
+          enum: DOMAIN_ENUM
+        },
+        target: {
+          type: "string",
+          description: "Optional verification target command or URL."
+        },
+        name: { type: "string" },
+        force: { type: "boolean", description: "Overwrite an existing lock or contract (default false)." },
+        strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard baseline failures." },
+        noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md (default false)." },
+        noVerify: { type: "boolean", description: "Skip baseline self-verification when creating the lock (default false)." },
+        probes: PROBES_SCHEMA,
+        routes: { type: "array", items: { type: "string" } },
+        endpoints: { type: "array" },
+        baseUrl: { type: "string" },
+        headers: { type: "object", additionalProperties: { type: "string" } },
+        storageState: { type: "string" },
+        fsDiff: { type: "boolean" },
+        crawlDepth: { type: "integer", minimum: 1, maximum: 3, description: "Same-origin web BFS crawl depth (1..3, default 1)." },
+        holdoutRoutes: { type: "array", items: { type: "string" }, description: "Additional web routes stored as hidden holdouts." }
+      },
+      required: [],
+      additionalProperties: false
+    }
+  },
   {
     name: "vibecode_ingest",
     description:
@@ -82,22 +172,7 @@ const TOOLS = [
       properties: {
         domain: {
           type: "string",
-          enum: [
-            "cli",
-            "script",
-            "web",
-            "url",
-            "api",
-            "repo",
-            "image",
-            "video",
-            "rea",
-            "cli-anything",
-            "postman",
-            "curl",
-            "graphql",
-            "http-file"
-          ]
+          enum: DOMAIN_ENUM
         },
         source: { type: "string", description: "Command, URL, repo path, image path, video path, or keyframe directory." },
         name: { type: "string" },
@@ -499,6 +574,171 @@ function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: 
     }
   }
   return resolved;
+}
+
+function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string): string {
+  const baseRoot = path.resolve(rootDir);
+  if (raw === undefined) return baseRoot;
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty directory path string.`);
+  }
+  if (raw.includes("\0")) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
+  }
+  const trimmed = raw.trim();
+  const resolved = path.resolve(baseRoot, trimmed);
+  if (!isWithinOrEqualDir(resolved, baseRoot)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+  const rel = path.relative(baseRoot, resolved);
+  if ((rel && (hasVaultSegment(rel) || hasHoldoutSegment(rel))) || isInsideVaultDir(resolved)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+  }
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    throw new VibecodeError("NOT_FOUND", `${fieldName} directory does not exist: ${redactMcpText(trimmed)}`);
+  }
+  if (!st.isDirectory()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a directory: ${redactMcpText(trimmed)}`);
+  }
+  if (fs.existsSync(baseRoot)) {
+    let realBase: string;
+    try {
+      realBase = fs.realpathSync(baseRoot);
+    } catch {
+      realBase = baseRoot;
+    }
+    let realResolved: string;
+    try {
+      realResolved = fs.realpathSync(resolved);
+    } catch {
+      realResolved = resolved;
+    }
+    if (!isWithinOrEqualDir(realResolved, realBase)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
+    const realRel = path.relative(realBase, realResolved);
+    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+    }
+  }
+  return resolved;
+}
+
+const MCP_EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?)\//i;
+const MCP_LOCK_SPEC_PRIORITY: Readonly<Record<string, number>> = {
+  openapi: 0,
+  graphql: 1,
+  postman: 2,
+  "http-file": 3
+};
+
+function isExistingMcpWorkspaceFile(rootDir: string, relPath: string): boolean {
+  try {
+    return fs.statSync(path.resolve(rootDir, relPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function buildMcpLockDiscoverHint(
+  rootDir: string,
+  report: ProjectDiscoveryReport,
+  explicitDomain?: string,
+  explicitTarget?: string
+): LockDiscoverHint {
+  const entryFiles: string[] = [];
+  const seen = new Set<string>();
+  const addFile = (rel: string | undefined): void => {
+    if (!rel || seen.has(rel) || entryFiles.length >= 25) return;
+    seen.add(rel);
+    entryFiles.push(rel);
+  };
+  for (const ep of report.entrypoints) addFile(ep.path);
+  for (const sp of report.specs) addFile(sp.path);
+  for (const mf of report.manifests) addFile(mf.path);
+
+  const baseHint: LockDiscoverHint = {
+    name: report.projectName,
+    ...(entryFiles.length > 0 ? { entryFiles } : {})
+  };
+
+  const cliEntry = report.entrypoints.find(
+    (e) => e.kind === "cli" && typeof e.path === "string" && isExistingMcpWorkspaceFile(rootDir, e.path)
+  );
+  const repoEntry = report.entrypoints.find(
+    (e) => e.kind === "repo" && typeof e.path === "string" && isExistingMcpWorkspaceFile(rootDir, e.path)
+  );
+  const lockableSpecs = report.specs
+    .filter((s) => s.kind !== "har" && isExistingMcpWorkspaceFile(rootDir, s.path))
+    .sort((a, b) => {
+      const aEx = MCP_EXAMPLE_SPEC_PATH_RE.test(a.path) ? 1 : 0;
+      const bEx = MCP_EXAMPLE_SPEC_PATH_RE.test(b.path) ? 1 : 0;
+      if (aEx !== bEx) return aEx - bEx;
+      const pa = MCP_LOCK_SPEC_PRIORITY[a.kind] ?? 9;
+      const pb = MCP_LOCK_SPEC_PRIORITY[b.kind] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return a.path.localeCompare(b.path);
+    });
+  const primarySpec = lockableSpecs.find((s) => !MCP_EXAMPLE_SPEC_PATH_RE.test(s.path));
+  const fallbackSpec = lockableSpecs[0];
+  const isHttpTarget = typeof explicitTarget === "string" && /^https?:\/\//i.test(explicitTarget.trim());
+
+  if (explicitDomain) {
+    if (explicitDomain === "cli" || explicitDomain === "script") {
+      if (cliEntry) {
+        const cmd = cliEntry.command ?? `node ${cliEntry.path}`;
+        return { ...baseHint, domain: explicitDomain, source: cmd, target: cmd };
+      }
+      return baseHint;
+    }
+    if (explicitDomain === "repo") {
+      if (repoEntry) {
+        return { ...baseHint, domain: "repo", source: rootDir, target: rootDir };
+      }
+      return baseHint;
+    }
+    if (
+      explicitDomain === "api" ||
+      explicitDomain === "graphql" ||
+      explicitDomain === "postman" ||
+      explicitDomain === "http-file"
+    ) {
+      const matchedSpec =
+        explicitDomain === "api"
+          ? (primarySpec ?? fallbackSpec)
+          : lockableSpecs.find((s) => s.ingestDomain === explicitDomain);
+      if (matchedSpec) {
+        return { ...baseHint, domain: matchedSpec.ingestDomain, source: path.resolve(rootDir, matchedSpec.path) };
+      }
+      return baseHint;
+    }
+    return baseHint;
+  }
+
+  if (isHttpTarget) {
+    if (primarySpec) {
+      return { ...baseHint, domain: primarySpec.ingestDomain, source: path.resolve(rootDir, primarySpec.path) };
+    }
+    return baseHint;
+  }
+
+  if (cliEntry) {
+    const cmd = cliEntry.command ?? `node ${cliEntry.path}`;
+    return { ...baseHint, domain: "cli", source: cmd, target: cmd };
+  }
+  if (primarySpec) {
+    return { ...baseHint, domain: primarySpec.ingestDomain, source: path.resolve(rootDir, primarySpec.path) };
+  }
+  if (repoEntry) {
+    return { ...baseHint, domain: "repo", source: rootDir, target: rootDir };
+  }
+  if (fallbackSpec) {
+    return { ...baseHint, domain: fallbackSpec.ingestDomain, source: path.resolve(rootDir, fallbackSpec.path) };
+  }
+  return baseHint;
 }
 
 function redactMcpText(input: string): string {
@@ -995,6 +1235,187 @@ export function createMcpServer({
     });
   }
 
+  function toolDiscover(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_discover arguments must be an object.");
+    }
+    const allowedKeys = new Set(["dir", "maxDepth", "maxFiles"]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_discover argument: ${key}`);
+      }
+    }
+    const targetDir = resolveMcpContainedDir(rootDir, args.dir, "dir");
+    let maxDepth: number | undefined;
+    if (args.maxDepth !== undefined) {
+      if (typeof args.maxDepth !== "number" || !Number.isInteger(args.maxDepth) || args.maxDepth < 0 || args.maxDepth > 12) {
+        throw new VibecodeError("CONTRACT_INVALID", "maxDepth must be an integer between 0 and 12.");
+      }
+      maxDepth = args.maxDepth;
+    }
+    let maxFiles: number | undefined;
+    if (args.maxFiles !== undefined) {
+      if (typeof args.maxFiles !== "number" || !Number.isInteger(args.maxFiles) || args.maxFiles < 1 || args.maxFiles > 2000) {
+        throw new VibecodeError("CONTRACT_INVALID", "maxFiles must be an integer between 1 and 2000.");
+      }
+      maxFiles = args.maxFiles;
+    }
+    const report = discoverProject(targetDir, {
+      ...(maxDepth !== undefined ? { maxDepth } : {}),
+      ...(maxFiles !== undefined ? { maxFiles } : {})
+    });
+    return {
+      ...report,
+      tool: "vibecode_discover",
+      warnings: report.warnings.map((w) => redactMcpText(w))
+    };
+  }
+
+  async function toolLock(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_lock arguments must be an object.");
+    }
+    const allowedKeys = new Set([
+      "check",
+      "source",
+      "domain",
+      "target",
+      "name",
+      "force",
+      "strict",
+      "noSpec",
+      "noVerify",
+      "probes",
+      "routes",
+      "endpoints",
+      "baseUrl",
+      "headers",
+      "storageState",
+      "fsDiff",
+      "crawlDepth",
+      "holdoutRoutes"
+    ]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_lock argument: ${key}`);
+      }
+    }
+    const check = parseMcpBoolean(args.check, "check") === true;
+    if (check) {
+      const status = checkLockStatus(rootDir);
+      return {
+        ok: status.exists && status.valid && !status.contractTampered,
+        tool: "vibecode_lock",
+        mode: "check",
+        ...status,
+        issues: status.issues.map((item) => redactMcpText(item))
+      };
+    }
+
+    const parseOptStr = (key: string): string | undefined => {
+      const val = args[key];
+      if (val === undefined) return undefined;
+      if (typeof val !== "string" || !val.trim()) {
+        throw new VibecodeError("CONTRACT_INVALID", `vibecode_lock ${key} must be a non-empty string.`);
+      }
+      return val.trim();
+    };
+
+    const source = parseOptStr("source");
+    const domain = parseOptStr("domain");
+    const target = parseOptStr("target");
+    const name = parseOptStr("name");
+    const baseUrl = parseOptStr("baseUrl");
+    const force = parseMcpBoolean(args.force, "force") === true;
+    const strict = parseMcpBoolean(args.strict, "strict") === true;
+    const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
+    const noVerify = parseMcpBoolean(args.noVerify, "noVerify") === true;
+    const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
+    const headers = parseMcpStringRecord(args.headers, "headers");
+    const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+
+    let crawlDepth: number | undefined;
+    if (args.crawlDepth !== undefined) {
+      if (
+        typeof args.crawlDepth !== "number" ||
+        !Number.isInteger(args.crawlDepth) ||
+        args.crawlDepth < 1 ||
+        args.crawlDepth > 3
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "crawlDepth must be an integer between 1 and 3");
+      }
+      crawlDepth = args.crawlDepth;
+    }
+
+    if (args.probes !== undefined && !Array.isArray(args.probes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "probes must be an array.");
+    }
+    if (args.routes !== undefined && !Array.isArray(args.routes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "routes must be an array.");
+    }
+    if (args.endpoints !== undefined && !Array.isArray(args.endpoints)) {
+      throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
+    }
+    if (args.holdoutRoutes !== undefined && !Array.isArray(args.holdoutRoutes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "holdoutRoutes must be an array of strings.");
+    }
+
+    const holdoutRoutes = Array.isArray(args.holdoutRoutes)
+      ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
+      : [];
+
+    let discoverHint: LockDiscoverHint | undefined;
+    if (!source) {
+      const discovered = discoverProject(rootDir);
+      discoverHint = buildMcpLockDiscoverHint(rootDir, discovered, domain, target);
+    }
+
+    const lockOptions: LockProjectOptions = {
+      cwd: rootDir,
+      ...(source ? { source } : {}),
+      ...(domain ? { domain } : {}),
+      ...(target ? { target } : {}),
+      ...(name ? { name } : {}),
+      force,
+      strict,
+      noSpec,
+      noVerify,
+      ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | CliProbeSpec> } : {}),
+      ...(Array.isArray(args.routes) ? { routes: args.routes as Array<string | WebRouteOption> } : {}),
+      ...(Array.isArray(args.endpoints) ? { endpoints: args.endpoints as Array<string | ApiEndpointOption> } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(headers !== undefined ? { headers } : {}),
+      ...(storageState !== undefined ? { storageState } : {}),
+      ...(fsDiff ? { fsDiff: true } : {}),
+      ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+      ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
+      ...(discoverHint ? { discoverHint } : {})
+    };
+
+    const result = await lockProject(lockOptions, {
+      ...(deps.verifyDeps ?? {}),
+      ...(deps.ingestDeps ? { ingestDeps: deps.ingestDeps } : {})
+    });
+
+    const holdoutById = loadHoldoutMap();
+    const safeBaselineReport = result.baselineReport
+      ? compactReport(sanitizeReportForMcp(result.baselineReport, holdoutById))
+      : undefined;
+
+    return {
+      ok: result.ok,
+      tool: "vibecode_lock",
+      mode: "lock",
+      manifest: result.manifest,
+      contractPath: redactMcpText(result.contractPath),
+      lockPath: redactMcpText(result.lockPath),
+      ...(result.specPath ? { specPath: redactMcpText(result.specPath) } : {}),
+      ...(safeBaselineReport ? { baselineReport: safeBaselineReport } : {}),
+      warnings: result.warnings.map((w) => redactMcpText(w)),
+      nextSteps: result.nextSteps.map((s) => redactMcpText(s))
+    };
+  }
+
   function loadHoldoutMap(): Map<string, Invariant> {
     let contract: ContractV02 | null = null;
     try {
@@ -1468,6 +1889,10 @@ export function createMcpServer({
 
   async function callTool(name: string, args: Record<string, unknown>) {
     switch (name) {
+      case "vibecode_discover":
+        return toolDiscover(args);
+      case "vibecode_lock":
+        return toolLock(args);
       case "vibecode_ingest":
         return toolIngest(args);
       case "vibecode_verify":
