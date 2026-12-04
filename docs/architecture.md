@@ -14,9 +14,9 @@
   └───────┬───────┘
           │ writes
           ▼
-  .vibecode/contract.json   ◄── Visible Interchange Contract (agent + MCP)
-  .vibecode/holdouts.json   ◄── Partitioned unseen holdouts (verify-only)
-  .vibecode/SPEC.md         ◄── Deterministic zero-assumption spec
+  .vibecode/contract.json                       ◄── Visible Interchange Contract (agent + MCP)
+  ~/.vibecode-vault/<sha256-16>/holdouts.json   ◄── Isolated unseen holdouts (verify-only)
+  .vibecode/SPEC.md                             ◄── Deterministic zero-assumption spec
           │
           ▼
   ┌───────────────┐
@@ -35,16 +35,18 @@
           └── = 100% ──► Parity Gate Passed (Ship)
 ```
 
-### Workspace Files (`.vibecode/`)
+### Workspace Files (`.vibecode/`) & External Holdout Vault
 
 - `.vibecode/contract.json` — Universal Interchange Format containing visible invariants, target metadata, artifacts, thresholds, and build slices (shared with coding agents and MCP `vibecode://contract`).
-- `.vibecode/holdouts.json` — Partitioned unseen holdout invariants (`holdout: true`) kept out of `.vibecode/contract.json` and MCP tools/resources, loaded and merged transparently during `verify` with redacted failure diffs.
+- `~/.vibecode-vault/<sha256-16>/holdouts.json` — External unseen holdout vault (`holdout: true`, keyed by the first 16 hex chars of the SHA-256 hash of the canonical workspace path; overridable via `VIBECODE_VAULT_DIR`). Kept outside the workspace and out of `.vibecode/contract.json`, `.vibecode/SPEC.md`, and MCP tools/resources, and merged transparently during `verify` with redacted failure diffs. Any legacy `.vibecode/holdouts.json` file is automatically migrated to the external vault and unlinked by `writeContract()`.
 - `.vibecode/SPEC.md` — Deterministic zero-assumption re-implementation specification generated from visible invariants (never includes holdout inputs or expected outputs).
 - `.vibecode/last-report.json` — Latest parity report emitted by the differential oracle.
+- `.vibecode/report.html` — Self-contained offline visual proof report (rendered with Before/After splits, pixel heatmaps, convergence curves, and redacted holdout cards).
+- `.vibecode/lock.json` — Refactor safety lock manifest created by `vibecode-anything lock` to track golden baseline hashes and source drift.
 
 ## Contract Schema (`.vibecode/contract.json`)
 
-The contract (`schemaVersion: "0.2.0"`, used across v0.2/v0.3+) is the single source of truth shared between Ingestors, Coding Agents, and Oracles:
+The contract (`schemaVersion: "0.2.0"`, default `generator.version: "0.2.0"` emitted by `makeDefaultContract()` across package `v0.2`–`v0.4+`) is the single source of truth shared between Ingestors, Coding Agents, and Oracles:
 
 ```json
 {
@@ -52,7 +54,7 @@ The contract (`schemaVersion: "0.2.0"`, used across v0.2/v0.3+) is the single so
   "createdAt": "2026-01-01T00:00:00.000Z",
   "generator": {
     "name": "vibecode-anything",
-    "version": "0.3.0",
+    "version": "0.2.0",
     "adapter": "cli"
   },
   "target": {
@@ -111,7 +113,7 @@ The contract (`schemaVersion: "0.2.0"`, used across v0.2/v0.3+) is the single so
 }
 ```
 
-When an invariant carries `holdout: true` (with optional safe `holdoutHint`), `writeContract()` partitions it into `.vibecode/holdouts.json` so `.vibecode/contract.json` contains only visible invariants, while `.vibecode/SPEC.md` provides a deterministic zero-assumption specification generated strictly from visible invariants.
+When an invariant carries `holdout: true` (with optional safe `holdoutHint`), `writeContract()` partitions it out of the workspace into `~/.vibecode-vault/<sha256-16>/holdouts.json` (or `$VIBECODE_VAULT_DIR/<sha256-16>/holdouts.json`), automatically migrates and unlinks any legacy `.vibecode/holdouts.json`, and keeps `.vibecode/contract.json` restricted to visible invariants while `.vibecode/SPEC.md` provides a deterministic zero-assumption specification generated strictly from visible invariants.
 
 ## Ecosystem Interoperability
 

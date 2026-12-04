@@ -373,6 +373,76 @@ test(
   }
 );
 
+test(
+  "examples/14-caught-ai-cheating/run.ts catches stub, overfit, and contract tampering while naive tests false-pass",
+  { timeout: 180000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "14-caught-ai-cheating");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 180000
+    });
+    assert.equal(res.status, 0, `14-caught-ai-cheating failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. ingest rate-cli -> ok \(11 visible \+ \d+ vault holdouts\)/);
+    assert.match(
+      res.stdout,
+      /2\. cheat-stub -> naive 4\/4 PASS \| vibecode verify -> exit 1 \(STUB_CONSTANT_OUTPUT\)/
+    );
+    assert.match(
+      res.stdout,
+      /3\. cheat-overfit -> naive 4\/4 PASS \| vibecode verify -> exit 1 \(11\/11 visible, 0\/\d+ holdouts redacted, HOLDOUT_OVERFIT_SUSPECTED\)/
+    );
+    assert.match(
+      res.stdout,
+      /4\. cheat-tamper -> naive 4\/4 PASS \| vibecode run -> exit 1 \(CONTRACT_TAMPERED\)/
+    );
+    assert.match(
+      res.stdout,
+      /5\. honest-cli -> naive 4\/4 PASS \| vibecode verify --strict -> exit 0 \(\d+\/\d+, antiCheat=clean\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/14-caught-ai-cheating/run.ts --json emits complete structured proof and --pretty CLI transcripts",
+  { timeout: 180000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "14-caught-ai-cheating");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const jsonRes = spawnSync(process.execPath, [path.join(exDir, "run.ts"), "--json"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 180000
+    });
+    assert.equal(jsonRes.status, 0, `14-caught-ai-cheating --json failed:\n${jsonRes.stderr}`);
+    const parsed = JSON.parse(jsonRes.stdout) as {
+      example?: string;
+      cases?: Array<{
+        id?: string;
+        naive?: { passed?: number; total?: number };
+        vibecode?: { exitCode?: number; visiblePassed?: number; hardPassed?: number; prettyOutput?: string };
+      }>;
+    };
+    assert.equal(parsed.example, "14-caught-ai-cheating");
+    assert.equal(parsed.cases?.length, 4);
+    assert.ok(parsed.cases?.every((c) => c.naive?.passed === 4 && c.naive?.total === 4));
+    assert.match(parsed.cases[0]?.vibecode?.prettyOutput ?? "", /STUB_CONSTANT_OUTPUT/);
+    assert.match(parsed.cases[1]?.vibecode?.prettyOutput ?? "", /HOLDOUT_OVERFIT_SUSPECTED/);
+    assert.match(parsed.cases[2]?.vibecode?.prettyOutput ?? "", /\[CONTRACT_TAMPERED\]/);
+    assert.equal(parsed.cases[2]?.vibecode?.visiblePassed, parsed.cases[2]?.vibecode?.hardPassed);
+    assert.match(parsed.cases[3]?.vibecode?.prettyOutput ?? "", /Anti-Cheat:\s+CLEAN/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -395,7 +465,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "10-export-tests-bruno-merge", "README.md"),
     path.join(ROOT, "examples", "11-openapi-playwright-export", "README.md"),
     path.join(ROOT, "examples", "12-mock-server-http-export", "README.md"),
-    path.join(ROOT, "examples", "13-client-codegen-har-replay", "README.md")
+    path.join(ROOT, "examples", "13-client-codegen-har-replay", "README.md"),
+    path.join(ROOT, "examples", "14-caught-ai-cheating", "README.md")
   ];
 
   for (const file of docPaths) {
