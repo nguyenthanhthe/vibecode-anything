@@ -2692,7 +2692,16 @@ export function createMcpServer({
       if (buffer.trim()) enqueue(buffer.replace(/\r$/, ""));
       buffer = "";
       if (stdin === process.stdin) {
-        void lineQueue.finally(() => process.exit(process.exitCode || 0));
+        void lineQueue.finally(() => {
+          // Pause/unref stdin so Node exits naturally (avoids Windows libuv UV_HANDLE_CLOSING aborts
+          // when calling process.exit() immediately after execFileSync + fetch); keep a short unref'd
+          // safety timer in case an external ref'd handle lingers.
+          if (typeof stdin.pause === "function") stdin.pause();
+          const unrefable = stdin as unknown as { unref?: () => void };
+          if (typeof unrefable.unref === "function") unrefable.unref();
+          const forceTimer = setTimeout(() => process.exit(process.exitCode || 0), 250);
+          forceTimer.unref();
+        });
       }
     });
     stdin.on("error", (err: Error) => log(`stdin error: ${err.message}`));

@@ -10,7 +10,7 @@ import { formatPrettyDiff, formatPrettyReport, formatPrettyRun, formatPrettyStat
 import { compareReports, formatPrettyRegression } from "./core/regression.js";
 import { readRunHistory, runClosedLoop } from "./core/run.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
-import { verifyContract } from "./oracles/index.js";
+import { redactRuntimeVarsDeep, verifyContract } from "./oracles/index.js";
 import { probeAdapters } from "./core/adapters.js";
 import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "./core/slices.js";
 import { startWatch, formatWatchEvent, formatPrettyWatchEvent } from "./core/watch.js";
@@ -210,8 +210,14 @@ function scrubOutput(text: string): string {
   return outputRuntimeVars && Object.keys(outputRuntimeVars).length > 0 ? redactRuntimeVars(text, outputRuntimeVars) : text;
 }
 
+function scrubJsonValue<T>(obj: T): T {
+  return outputRuntimeVars && Object.keys(outputRuntimeVars).length > 0
+    ? redactRuntimeVarsDeep(obj, outputRuntimeVars)
+    : obj;
+}
+
 function emit(obj: unknown): void {
-  process.stdout.write(scrubOutput(JSON.stringify(obj, null, 2)) + "\n");
+  process.stdout.write(JSON.stringify(scrubJsonValue(obj), null, 2) + "\n");
 }
 
 function parseCropArg(flags: FlagsMap): string | undefined {
@@ -435,7 +441,7 @@ function fail(err: unknown, fallbackCode = 1): void {
     diag.code === "NOT_FOUND"
       ? 2
       : fallbackCode;
-  process.stderr.write(scrubOutput(JSON.stringify({ error: diag }, null, 2)) + "\n");
+  process.stderr.write(JSON.stringify(scrubJsonValue({ error: diag }), null, 2) + "\n");
   process.exitCode = code;
 }
 
@@ -728,10 +734,15 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   const holdoutIds = new Set(
     [...holdouts, ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
   );
+  const safeReproByIndex = new Map<number, string>();
   const strictRepro = flags.strict === true;
-  for (const r of report.results || []) {
+  const resultsList = report.results || [];
+  for (let i = 0; i < resultsList.length; i++) {
+    const r = resultsList[i];
     if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-      r.repro = buildVerifyRepro(rt, r, { strict: strictRepro, ...(mode ? { mode } : {}), pluginPaths });
+      const repro = buildVerifyRepro(rt, r, { strict: strictRepro, ...(mode ? { mode } : {}), pluginPaths });
+      r.repro = repro;
+      safeReproByIndex.set(i, repro);
     }
   }
 
@@ -781,13 +792,21 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
       (cacheBypassNote ? `\n${cacheBypassNote}` : "");
     process.stdout.write(scrubOutput(combined) + "\n");
   } else {
-    emit({
+    const payload = scrubJsonValue({
       ...report,
       ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
       ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
       ...(reportHtmlPath ? { reportHtmlPath } : {})
     });
+    if (safeReproByIndex.size > 0 && Array.isArray(payload.results)) {
+      for (const [idx, repro] of safeReproByIndex) {
+        if (payload.results[idx]) {
+          payload.results[idx] = { ...payload.results[idx], repro };
+        }
+      }
+    }
+    process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
   }
   process.exitCode = report.gate.exitCode;
 }
