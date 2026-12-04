@@ -22,6 +22,7 @@ import * as task06 from "./tasks/06-repo-sdk-exports/task.ts";
 import * as task07 from "./tasks/07-openapi-yaml-api/task.ts";
 import * as task08 from "./tasks/08-postman-collection-api/task.ts";
 import * as task09 from "./tasks/09-graphql-api/task.ts";
+import * as task10 from "./tasks/10-http-file-schema-api/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -300,6 +301,29 @@ async function naiveCurlApiCheck(baseUrl: string): Promise<boolean> {
     } catch {
       return false;
     }
+  }
+  return true;
+}
+
+async function naiveHttpSchemaApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/health", "/v1/invoices?status=open"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function naiveHttpSchemaLivenessCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/health", "/v1/invoices?status=open"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    const body = await res.text();
+    if (res.status !== 200 || body.trim().length === 0) return false;
   }
   return true;
 }
@@ -1745,6 +1769,186 @@ async function runBenchmarks(): Promise<void> {
         } finally {
           await stopServer(srv.server);
         }
+      }
+    }
+
+    /* ---- 6f. .http REST Client & Strict JSON Schema API (10-http-file-schema-api) ---- */
+    {
+      const workDir = path.join(rootTmp, "http-file-schema-api");
+      fs.mkdirSync(workDir, { recursive: true });
+      task10.prepare();
+      const httpFilePath = task10.ingestOptions().source;
+      const strictSpecPath = task10.strictOpenApiOptions().source;
+      let httpFileContract: ContractV02 | undefined;
+      let strictSchemaContract: ContractV02 | undefined;
+
+      await task10.withReference({}, async ({ url }) => {
+        const t0 = performance.now();
+        // Auto-ingest with ZERO --domain flag: verify .http auto-detection, secret redaction & DELETE skip
+        const ing = await ingest({ source: httpFilePath, cwd: workDir, baseUrl: url });
+        const ingestMs = performance.now() - t0;
+        if (ing.domain !== "api" || ing.sources[0]?.kind !== "http-file") {
+          throw new Error(
+            `expected .http auto-ingest (domain=api, kind=http-file), got domain=${ing.domain}, kind=${ing.sources[0]?.kind}`
+          );
+        }
+        if (ing.sources[0]?.meta?.redactedSecrets !== true) {
+          throw new Error("expected .http auto-ingest to flag redactedSecrets=true");
+        }
+        if (!ing.warnings.some((w) => w.code === "BRIDGE_FORMAT_WARNING")) {
+          throw new Error("expected .http auto-ingest to emit BRIDGE_FORMAT_WARNING for skipped DELETE");
+        }
+        httpFileContract = makeContractFromIngest(task10.id, httpFilePath, ing);
+        if (JSON.stringify(httpFileContract).includes("BENCH_HTTP_SECRET")) {
+          throw new Error("10-http-file-schema-api contract leaked BENCH_HTTP_SECRET");
+        }
+
+        const t1 = performance.now();
+        const cleanReport = await verifyContract(httpFileContract, makeCtx(workDir, httpFileContract, url, false));
+        const verifyMs = performance.now() - t1;
+        if (!cleanReport.gate.passed || cleanReport.hard.parity !== 1) {
+          throw new Error(`clean 10-http-file-schema-api (.http) failed gate: ${summarizeFailure(cleanReport)}`);
+        }
+
+        // Also ingest openapi-strict.yaml with zero --domain flag to enforce JSON Schema Draft 2020-12 / OpenAPI 3.0 keywords
+        const schemaIng = await ingest({ source: strictSpecPath, cwd: workDir, offline: true });
+        if (schemaIng.domain !== "api" || schemaIng.sources[0]?.kind !== "openapi") {
+          throw new Error(
+            `expected OpenAPI strict auto-ingest (domain=api, kind=openapi), got domain=${schemaIng.domain}, kind=${schemaIng.sources[0]?.kind}`
+          );
+        }
+        strictSchemaContract = makeContractFromIngest(`${task10.id}-schema`, strictSpecPath, schemaIng);
+        const cleanSchemaReport = await verifyContract(
+          strictSchemaContract,
+          makeCtx(workDir, strictSchemaContract, url, false)
+        );
+        if (!cleanSchemaReport.gate.passed || cleanSchemaReport.hard.parity !== 1) {
+          throw new Error(
+            `clean 10-http-file-schema-api (openapi-strict.yaml) failed gate: ${summarizeFailure(cleanSchemaReport)}`
+          );
+        }
+
+        coverage.push({
+          task: task10.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: httpFileContract.invariants.length,
+          hard: httpFileContract.invariants.filter((i) => i.severity === "hard").length,
+          soft: httpFileContract.invariants.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanReport.gate.status,
+          cleanHardParity: cleanReport.hard.parity
+        });
+      });
+
+      if (!httpFileContract) throw new Error("10-http-file-schema-api (.http) contract was not generated");
+      if (!strictSchemaContract) throw new Error("10-http-file-schema-api (openapi-strict.yaml) contract was not generated");
+      const activeHttpFileContract = httpFileContract;
+      const activeStrictSchemaContract = strictSchemaContract;
+
+      const httpFileMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task10.HttpSchemaApiOptions;
+        livenessBaseline?: boolean;
+      }> = [
+        {
+          bugId: "httpfile-missing-key",
+          description: "drops observed required currency key from /v1/invoices JSON (HTTP 200, valid JSON)",
+          opts: { missingKey: true }
+        },
+        {
+          bugId: "httpfile-nested-type-drift",
+          description: "changes nested items[0].amountCents from integer 4200 to string \"4200\" (HTTP 200, valid JSON)",
+          opts: { nestedTypeDrift: true }
+        },
+        {
+          bugId: "httpfile-subset-value-drift",
+          description: "drifts observed status string from \"open\" to \"archived\" on /v1/invoices (HTTP 200, valid JSON)",
+          opts: { subsetValueDrift: true }
+        },
+        {
+          bugId: "httpfile-wrong-content-type-html",
+          description: "returns HTTP 200 HTML maintenance page instead of JSON on /v1/invoices",
+          opts: { wrongContentTypeHtml: true },
+          livenessBaseline: true
+        }
+      ];
+
+      for (const m of httpFileMutants) {
+        await task10.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = m.livenessBaseline
+            ? await naiveHttpSchemaLivenessCheck(url)
+            : await naiveHttpSchemaApiCheck(url);
+          const report = await verifyContract(
+            activeHttpFileContract,
+            makeCtx(workDir, activeHttpFileContract, url, false)
+          );
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+
+      const strictSchemaMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task10.HttpSchemaApiOptions;
+        verifyExtra: (report: ParityReport) => boolean;
+      }> = [
+        {
+          bugId: "schema-invalid-uuid-format",
+          description: "returns \"not-a-uuid\" for invoiceId violating format: \"uuid\" (HTTP 200, valid JSON string)",
+          opts: { invalidUuidFormat: true },
+          verifyExtra: (r) =>
+            r.results.some((res) => res.failures?.some((f) => f.includes('Invalid format "uuid"')))
+        },
+        {
+          bugId: "schema-invalid-date-format",
+          description: "returns impossible calendar date \"2026-02-30\" violating format: \"date\" (HTTP 200, valid JSON string)",
+          opts: { invalidDateFormat: true },
+          verifyExtra: (r) =>
+            r.results.some((res) => res.failures?.some((f) => f.includes('Invalid format "date"')))
+        },
+        {
+          bugId: "schema-additional-property-leak",
+          description: "leaks undeclared \"internalDebug\": true violating additionalProperties: false (HTTP 200, valid JSON)",
+          opts: { additionalPropertyLeak: true },
+          verifyExtra: (r) =>
+            r.results.some((res) => res.failures?.some((f) => f.includes('Unexpected additional property "internalDebug"')))
+        },
+        {
+          bugId: "schema-duplicate-unique-items",
+          description: "returns duplicate tags [\"vip\", \"vip\"] violating uniqueItems: true (HTTP 200, valid JSON array)",
+          opts: { duplicateUniqueItems: true },
+          verifyExtra: (r) =>
+            r.results.some((res) => res.failures?.some((f) => f.includes("Array items must be unique")))
+        }
+      ];
+
+      for (const m of strictSchemaMutants) {
+        await task10.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveHttpSchemaApiCheck(url);
+          const report = await verifyContract(
+            activeStrictSchemaContract,
+            makeCtx(workDir, activeStrictSchemaContract, url, false)
+          );
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed && m.verifyExtra(report),
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
       }
     }
 

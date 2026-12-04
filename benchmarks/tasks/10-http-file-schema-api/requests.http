@@ -1,0 +1,14 @@
+@apiToken = BENCH_HTTP_SECRET
+
+### Health check
+GET /v1/health
+Accept: application/json
+
+### List open invoices
+GET /v1/invoices?status=open&token={{apiToken}}
+Accept: application/json
+Authorization: Bearer {{apiToken}}
+
+### Delete invoice (skipped safely by read-only default)
+DELETE /v1/invoices/inv-1
+Authorization: Bearer {{apiToken}}
