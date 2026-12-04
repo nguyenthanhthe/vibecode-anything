@@ -229,7 +229,7 @@ export function extractDesignTokens(img: RgbaImage): DesignTokenReport {
   assertValidRgbaImage(img);
   const { width, height, data } = img;
   const totalPixels = width * height;
-  const stride = totalPixels <= 250_000 ? 1 : Math.ceil(Math.sqrt(totalPixels / 160_000));
+  const stride = totalPixels <= 120_000 ? 1 : Math.ceil(Math.sqrt(totalPixels / 80_000));
   const borderBand = Math.max(1, Math.min(8, Math.round(Math.min(width, height) * 0.04)));
 
   const buckets = new Map<number, Bucket>();
@@ -456,6 +456,30 @@ function splitSubRegions(
   splitSubRegions(img, tight, bg, fallbackKind, depth + 1, out, limit, budget);
 }
 
+function downsampleForLayout(img: RgbaImage, maxEdge = 640): RgbaImage {
+  const longest = Math.max(img.width, img.height);
+  if (longest <= maxEdge) return img;
+  const scale = Math.ceil(longest / maxEdge);
+  const w = Math.max(1, Math.floor(img.width / scale));
+  const h = Math.max(1, Math.floor(img.height / scale));
+  const out = new Uint8Array(w * h * 4);
+  const srcW = img.width;
+  const src = img.data;
+  for (let y = 0; y < h; y++) {
+    const sy = y * scale * srcW;
+    const dy = y * w;
+    for (let x = 0; x < w; x++) {
+      const sp = (sy + x * scale) * 4;
+      const dp = (dy + x) * 4;
+      out[dp] = src[sp];
+      out[dp + 1] = src[sp + 1];
+      out[dp + 2] = src[sp + 2];
+      out[dp + 3] = src[sp + 3];
+    }
+  }
+  return { width: w, height: h, data: out };
+}
+
 export function auditWcagContrast(
   img: RgbaImage,
   options?: { level?: WcagLevel; largeText?: boolean; maxRegions?: number }
@@ -477,7 +501,7 @@ export function auditWcagContrast(
   const detected: Array<{ id: string; bbox: BBox; kind: RegionKind }> = [];
   const splitBudget = { remaining: Math.max(128, maxRegions * 8) };
 
-  for (const region of extractLayoutRegions(img, { maxDepth: 3 })) {
+  for (const region of extractLayoutRegions(downsampleForLayout(img), { maxDepth: 3 })) {
     if (detected.length >= maxRegions || splitBudget.remaining <= 0) break;
     const ex0 = Math.max(0, Math.min(img.width - 1, Math.round(region.bbox.x * img.width)));
     const ey0 = Math.max(0, Math.min(img.height - 1, Math.round(region.bbox.y * img.height)));

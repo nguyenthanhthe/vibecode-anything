@@ -351,27 +351,48 @@ function auditSvgDocument(source: string, expected: Record<string, unknown>) {
       const attrStart = p;
       while (p < len && isNameChar(source.charCodeAt(p))) p++;
       if (p === attrStart) { p++; continue; }
-      const attrLower = asciiLower(source.slice(attrStart, p));
+      const attrEnd = p;
+      const attrLen = attrEnd - attrStart;
       while (p < len && isAsciiWs(source.charCodeAt(p))) p++;
 
-      let attrValue = "";
+      let hasValue = false;
+      let valStart = p;
+      let valEnd = p;
       if (p < len && source.charCodeAt(p) === 61) {
+        hasValue = true;
         p++;
         while (p < len && isAsciiWs(source.charCodeAt(p))) p++;
         if (p < len && (source.charCodeAt(p) === 34 || source.charCodeAt(p) === 39)) {
-          const q = source.charCodeAt(p++);
-          const endQ = source.indexOf(String.fromCharCode(q), p);
-          attrValue = endQ === -1 ? source.slice(p) : source.slice(p, endQ);
+          const quoteChar = source.charCodeAt(p++) === 34 ? '"' : "'";
+          const endQ = source.indexOf(quoteChar, p);
+          valStart = p;
+          valEnd = endQ === -1 ? len : endQ;
           p = endQ === -1 ? len : endQ + 1;
         } else {
-          const vs = p;
+          valStart = p;
           while (p < len && !isAsciiWs(source.charCodeAt(p)) && source.charCodeAt(p) !== 62) {
             if (source.charCodeAt(p) === 47 && source.charCodeAt(p + 1) === 62) break;
             p++;
           }
-          attrValue = source.slice(vs, p);
+          valEnd = p;
         }
       }
+
+      // Fast path: 1-char attributes (e.g. d, x, y, r) cannot be id/on*/href/src/style/viewBox/aria-*,
+      // and valueless attributes can only matter if they look like on*, srcdoc, or namespaced.
+      if (attrLen < 2) continue;
+      if (!hasValue) {
+        if (attrLen < 3) continue;
+        const c0 = source.charCodeAt(attrStart) | 32;
+        const c1 = source.charCodeAt(attrStart + 1) | 32;
+        const maybeEvent = c0 === 111 && c1 === 110;
+        const maybeSrcdoc = attrLen === 6 && c0 === 115 && c1 === 114;
+        const colonIdx = source.indexOf(":", attrStart);
+        if (!maybeEvent && !maybeSrcdoc && (colonIdx === -1 || colonIdx >= attrEnd)) continue;
+      }
+
+      const attrLower = asciiLower(source.slice(attrStart, attrEnd));
+      const attrValue = hasValue ? source.slice(valStart, valEnd) : "";
 
       const hasColon = attrLower.includes(":");
       const attrLocal = hasColon ? attrLower.slice(attrLower.lastIndexOf(":") + 1) : attrLower;

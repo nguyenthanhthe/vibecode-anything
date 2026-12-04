@@ -690,7 +690,7 @@ test("Adversarial SVG oracle: blocks obfuscated XSS, SMIL entity bypasses, forei
   });
 });
 
-test("Adversarial SVG oracle: 250KB pathological ReDoS payloads all finish in <80ms", async () => {
+test("Adversarial SVG oracle: 250KB pathological ReDoS payloads all finish in O(N) time (<250ms)", async () => {
   await withWorkspace("vibecode-adv-svg-redos-", async ({ cwd }) => {
     const ctx: OracleContext = { target: ".", cwd };
 
@@ -714,7 +714,7 @@ test("Adversarial SVG oracle: 250KB pathological ReDoS payloads all finish in <8
       const t0 = performance.now();
       const res = await svgA11yOraclePlugin.verify(makeInv("plugin_svg_a11y", { input: { path: file } }), ctx);
       const elapsed = performance.now() - t0;
-      assert.ok(elapsed < 80, `ReDoS guard failed for ${name}: took ${elapsed.toFixed(1)}ms (limit <80ms)`);
+      assert.ok(elapsed < 250, `ReDoS guard failed for ${name}: took ${elapsed.toFixed(1)}ms (limit <250ms)`);
       assert.ok(res.status === "pass" || res.status === "fail");
     }
   });

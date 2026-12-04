@@ -180,3 +180,39 @@ Build **Pure-Node WCAG 2.1 AA/AAA Design-Token Contrast Audit, Multi-Viewport Re
 
 ### Top Next-Cycle Hypothesis (Cycle 6 — Mandatory 3rd-Cycle Universal Plugin SDK, Parallel Deterministic Scheduler & Deep Red-Team Audit)
 Build a **Zero-Dep Typed Local Plugin SDK (`src/plugins/`)** with timeout-guarded `IngestorPlugin` / `OraclePlugin` / `ReporterPlugin` registration + built-in reference plugins (**Pure-Node SVG DOM & Accessibility Verifier** + **JSON State-File Diff Verifier**), plus a **Bounded Parallel Deterministic Invariant Scheduler (`src/core/scheduler.ts`)** wired into `verifyContract()` for fast concurrent verification with guaranteed deterministic ordering, followed by full adversarial red-teaming and cross-feature gauntlet verification.
+
+---
+
+## Cycle 6 — Universal Local Plugin SDK (`src/plugins/`), Bounded Parallel Scheduler (`src/core/scheduler.ts`) & Mandatory 3rd-Cycle Deep Red-Team
+
+- **Date:** 2026-12-04
+- **Base `origin/master` synced:** `d49cb40` (v0.4.0, Cycles 27–28 — reverse GraphQL SDL export, standalone MCP server codegen, 104/104 century benchmarks, Example 14 & Example 15 preserved 100%)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Zero-Dep Typed Local Plugin SDK (`src/plugins/registry.ts`, `src/plugins/builtins.ts`)**
+   - `PluginRegistry` supporting typed `IngestorPlugin`, `OraclePlugin`, and `ReporterPlugin` with Map-backed prototype safety, reserved core type/domain guards, bounded `runWithPluginTimeout` (`.unref?.()` + guaranteed `clearTimeout` + `EXEC_TIMEOUT`), crash/malformed-outcome isolation, cycle/DAG-safe secret redaction, and workspace-confined `loadLocalPlugins()` (pre-FS + post-`realpathSync` confinement, blocking traversal/UNC/vault/ADS/symlinks/non-JS).
+   - Built-in reference plugins (`createDefaultPluginRegistry()`):
+     - **`svgA11yOraclePlugin` (`plugin_svg_a11y`):** Pure-Node O(N) SVG DOM, accessibility (`viewBox`, `<title>`/`aria-label`/`aria-labelledby`, `minElements`, `requiredIds`), and XSS/XXE security verifier (`<!DOCTYPE`/`<!ENTITY`, `<script>`, inline `on*`, SMIL, `<style>` CSS URLs, `<foreignObject>`, `<?xml-stylesheet?>`).
+     - **`stateFileDiffOraclePlugin` (`plugin_state_file`):** Workspace-confined JSON state-file diff verifier with volatile `ignorePaths` stripping (including `[*]` wildcards), JSON Schema / subset / JSONPath assertions, and strict secret-file refusal (`.env*`, `credentials.json`, ADS, vault).
+     - **`ndjsonSummaryReporterPlugin` (`ndjson-summary`):** Deterministic, holdout-safe redacted NDJSON reporter.
+2. **Bounded Parallel Deterministic Scheduler (`src/core/scheduler.ts`)**
+   - `runBoundedParallel` + `normalizeConcurrency` (`1..8`) wired into `verifyContract()` with sequential pre-lookup/post-commit replay cache safety, 100% deterministic input-order output preservation under arbitrary async jitter, fail-safe sibling settling, and zero unhandled rejections.
+3. **Full Surface Wiring & Offline Walkthrough**
+   - Wired `--concurrency <1-8>` and repeatable `--plugin <file.mjs>` on CLI `verify` (only 2 new flags), `concurrency` (`1..8`) on MCP `vibecode_verify` (explicitly rejecting arbitrary remote plugin paths over MCP!), `plugin_*` schema/spec-writer/lint/SDK exports, `README.md`, `skills/vibecode-anything/SKILL.md` (**70 lines**, `< 80`), and offline `examples/plugins-parallel-gauntlet/run.ts` + `test/plugins-parallel-e2e.test.ts`.
+
+### Real Red-Team, CI & Dogfood Bugs Caught and Fixed
+- **PR #7 Node 22 CI Hot-Path Optimizations (`b50c660`):** Replaced per-char JS regex callback in `src/core/security.ts` with native V8 `fastLowerSlash` + substring pre-guards (250 KB ReDoS payloads dropped to **0.55–5.29ms**), and added adaptive Y/X sweep-and-prune in `src/core/responsive.ts` (`10k` stacked rows dropped **37×**, from 57.95ms to **1.54ms**; PR #7 went 4/4 green).
+- **14 Adversarial Plugin & Scheduler Vulnerabilities (`red-team-c6` — `test/adversarial-plugins-scheduler.test.ts`):** Closed 27.6s diamond-DAG redaction DoS (→ 3.4ms), 27s CSS `url()` ReDoS (→ 3.3ms), SMIL entity-split/zero-padded-entity/`<iframe srcdoc>`/`<?xml-stylesheet?>` SVG XSS bypasses, Windows NTFS ADS (`.env::$DATA`) & trailing-dot secret-file bypasses, `plugin.name` getter TOCTOU, `Object.create(null)`/`Proxy` throw crashes, and `$.__proto__.toString` state-file traversal.
+- **Hot-Path & Cache Soundness Fixes (`dogfood-c6` + Cycle 6 gate):** Skipped replay-cache lookup for unregistered `plugin_*` invariants when `--plugin` is omitted (`src/oracles/index.ts`), fast-pathed 1-char/valueless attributes in SVG audit (`repeated-path-d-250kb` → **7ms**), and added 2× layout pre-downsample for `>640px` frames in `auditWcagContrast`.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **677 passed, 0 failed, 1 skipped** (678 total tests; 100% CLI/README/SKILL parity verified)
+- `npm run bench`: **104 / 104 (100.0%)** subtle bugs caught vs `0 / 104` baseline (`2.45x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **70 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 7)
+Close the two real multi-tier daily-driver friction points surfaced by our own dogfood gauntlets + expand frontend verification depth:
+1. **Multi-Domain Target Map (`--target-map <domain=target>`) & Secret-Safe Runtime Workflow Vars (`--var <KEY=VAL>`)** (`src/core/target-map.ts`) so a single `verify` command can test a merged full-stack app (`cli` + `api` + `web` + `repo` + `plugins`) and pass runtime auth credentials into `http_workflow`/`http_stream`/`ws_protocol` in-memory without ever persisting secrets to contracts or reports.
+2. **Interactive UI State & Storage Oracle (`src/oracles/ui-states.ts`, type `web_ui_states`)** verifying hover/focus/disabled/empty/error states, keyboard `Tab` focus progression, and `localStorage`/`sessionStorage` contracts (Playwright live + static HTML semantic fallback).

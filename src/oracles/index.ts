@@ -201,7 +201,12 @@ export async function verifyContract(
   // so replayCache is never mutated concurrently.
   const cachedByIndex = new Map<number, InvariantResult>();
   for (let i = 0; i < evaluatedInvariants.length; i++) {
-    const hit = replayCache ? lookupCachedResult(replayCache, evaluatedInvariants[i], ctx) : null;
+    const inv = evaluatedInvariants[i];
+    if (typeof inv.type === "string" && inv.type.startsWith("plugin_")) {
+      const registry = ctx.pluginRegistry ?? getDefaultPluginRegistry();
+      if (!registry.getOracle(inv.type)) continue;
+    }
+    const hit = replayCache ? lookupCachedResult(replayCache, inv, ctx) : null;
     if (hit) cachedByIndex.set(i, hit);
   }
 
