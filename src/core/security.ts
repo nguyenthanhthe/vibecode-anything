@@ -154,6 +154,14 @@ function getActiveVaultPrefixes(rawEnvVault?: string): string[] {
   let realResolved = false;
   try {
     if (fs.existsSync(absVault)) {
+      try {
+        if (fs.lstatSync(absVault).isSymbolicLink()) {
+          const linkTarget = fs.readlinkSync(absVault);
+          addVariant(path.resolve(path.dirname(absVault), linkTarget));
+        }
+      } catch {
+        // ignore readlink failure
+      }
       addVariant(fs.realpathSync(absVault));
       realResolved = true;
     }
@@ -249,6 +257,9 @@ function redactEncodedVaultPrefixes(text: string, vaultPrefixes: readonly string
       }
       const encUri = asciiLower(encodeURI(candidate));
       if (encUri.length >= 4 && encUri.includes("%")) needles.add(encUri);
+      // URLSearchParams encodes `~` -> `%7e` (Windows 8.3 RUNNER~1) and space -> `+`.
+      const form = asciiLower(new URLSearchParams([["", candidate]]).toString().slice(1));
+      if (form.length >= 4 && (form.includes("%") || form.includes("+"))) needles.add(form);
     } catch {
       // ignore lone surrogates
     }
@@ -323,6 +334,7 @@ function redactPercentEncoded(text: string, vaultPrefixes: readonly string[]): s
     const decoded = stripTerminalEscapes(safePercentDecode(seg));
     if (decoded === seg) return seg;
     const normDec = asciiLowerSlashExact(decoded);
+    const normDecForm = normDec.includes("+") ? normDec.replaceAll("+", " ") : normDec;
     if (
       normDec.includes(".vibecode-vault") ||
       (normDec.includes("holdout") && (hasVaultOrHoldoutSegment(decoded) || HOLDOUT_TOKEN_RE.test(decoded)))
@@ -330,7 +342,7 @@ function redactPercentEncoded(text: string, vaultPrefixes: readonly string[]): s
       return "[REDACTED_VAULT]";
     }
     for (const prefix of vaultPrefixes) {
-      if (normDec.includes(prefix)) return "[REDACTED_VAULT]";
+      if (normDec.includes(prefix) || normDecForm.includes(prefix)) return "[REDACTED_VAULT]";
     }
     if (
       (decoded.length >= 15 && testGlobalRe(STANDALONE_API_KEY_RE, decoded)) ||

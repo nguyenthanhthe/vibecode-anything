@@ -997,3 +997,21 @@ test("SDK entry point exports security helpers and computeCanonicalContractSha25
   assert.equal(sdkRedactSensitiveText(`key ${sdkTok}`), "key [REDACTED]");
   assert.equal(sdkHasCrossPlatformPathEscape("sub\\..\\..\\evil"), true);
 });
+
+test("redactSensitiveText scrubs Windows 8.3 tilde (~1) + space vault paths encoded via URLSearchParams (%7E and +)", () => {
+  const prev = process.env.VIBECODE_VAULT_DIR;
+  try {
+    const winShortVault = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\real vault store";
+    process.env.VIBECODE_VAULT_DIR = winShortVault;
+    const secretFile = `${winShortVault}\\ws-c9\\vault-secret-real.dat`;
+    const u = new URL("http://127.0.0.1:8080/v1/echo");
+    u.searchParams.set("v", secretFile);
+    const out = redactSensitiveText(`GET ${u.toString()} failed`);
+    assert.equal(out.includes("vault-secret-real.dat"), false, `URLSearchParams leaked vault filename: ${out}`);
+    assert.equal(out.includes("RUNNER"), false, `URLSearchParams leaked RUNNER~1 prefix: ${out}`);
+    assert.ok(out.includes("[REDACTED_VAULT]"), `expected [REDACTED_VAULT] marker in: ${out}`);
+  } finally {
+    if (prev === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prev;
+  }
+});
