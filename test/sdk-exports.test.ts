@@ -25,9 +25,11 @@ import {
   buildHtmlReport,
   buildSpecMarkdown,
   checkLockStatus,
+  compileMockRoutes,
   compareReports,
   computeFileSha256,
   computeWorkspaceFingerprint,
+  createContractMockServer,
   createMcpServer,
   deriveDefaultSlices,
   detectAvailableAgent,
@@ -37,6 +39,7 @@ import {
   errorCode,
   errorMessage,
   exportContractTests,
+  exportHttpCollection,
   exportOpenApiSpec,
   exportPlaywrightTests,
   extractFileSystemRoutes,
@@ -47,6 +50,7 @@ import {
   formatPrettyLint,
   formatPrettyLock,
   formatPrettyLockCheck,
+  formatPrettyMockServer,
   formatPrettyReport,
   formatPrettyRegression,
   formatPrettyRun,
@@ -103,6 +107,7 @@ import {
   safeReadTextFile,
   scoreReport,
   serializeYaml,
+  startContractMockServer,
   startWatch,
   summarizeSlices,
   toDiagnostic,
@@ -113,6 +118,7 @@ import {
   writeContract,
   writeExportedTests,
   writeHtmlReport,
+  writeHttpCollection,
   writeLastReport,
   writeOpenApiSpec,
   writeParityBadgeSvg,
@@ -210,6 +216,12 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["writePlaywrightTests", writePlaywrightTests],
     ["exportOpenApiSpec", exportOpenApiSpec],
     ["writeOpenApiSpec", writeOpenApiSpec],
+    ["exportHttpCollection", exportHttpCollection],
+    ["writeHttpCollection", writeHttpCollection],
+    ["compileMockRoutes", compileMockRoutes],
+    ["createContractMockServer", createContractMockServer],
+    ["startContractMockServer", startContractMockServer],
+    ["formatPrettyMockServer", formatPrettyMockServer],
     ["serializeYaml", serializeYaml],
     ["mergeContracts", mergeContracts],
     ["diffContracts", diffContracts],
@@ -317,6 +329,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bserializeYaml\b/);
   assert.match(dtsContent, /\bexportOpenApiSpec\b/);
   assert.match(dtsContent, /\bexportPlaywrightTests\b/);
+  assert.match(dtsContent, /\bexportHttpCollection\b/);
+  assert.match(dtsContent, /\bstartContractMockServer\b/);
 
   const dynamicMod = await import("../dist/index.js");
   assert.equal(dynamicMod.ingest, sdk.ingest);

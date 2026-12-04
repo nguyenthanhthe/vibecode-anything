@@ -864,9 +864,8 @@ test("[BUG-PROBE] openapi-export: X-CSRF-Token header and jsonSchema plural exam
   ]);
 
   const res = exportOpenApiSpec(contract, { format: "yaml" });
-  // Current buggy behavior (flip to `false` once coordinator lands the fix):
-  assert.equal(res.content.includes("CSRF_SECRET_PROBE_111"), true);
-  assert.equal(res.content.includes("PLURAL_EXAMPLE_SECRET_222"), true);
+  assert.equal(res.content.includes("CSRF_SECRET_PROBE_111"), false);
+  assert.equal(res.content.includes("PLURAL_EXAMPLE_SECRET_222"), false);
 });
 
 test("openapi-export: holdouts never leak in YAML, JSON, or writeOpenApiSpec atomic output", async () => {
@@ -1265,8 +1264,8 @@ test("[BUG-PROBE] playwright-exporter: expected.status accepts unvalidated non-n
   } as unknown as Invariant;
 
   const res = exportPlaywrightTests(makeContract([badStatusInv]));
-  // Current buggy behavior (flip to `false` once coordinator validates expected.status):
-  assert.equal(res.code.includes('expect(response.status()).toBe("200; process.exit(99)")'), true);
+  assert.equal(res.code.includes('expect(response.status()).toBe("200; process.exit(99)")'), false);
+  assert.equal(res.code.includes("200; process.exit(99)"), false);
 });
 
 test("playwright-exporter: zero-secret leakage on enforced vectors (headers, userinfo, query, vault, storageState, Bearer fill)", async () => {
@@ -1429,7 +1428,6 @@ test("[BUG-PROBE] playwright-exporter: secret leaks in X-CSRF-Token, HTTP body/e
 
   const res = exportPlaywrightTests(contract);
 
-  // Current buggy behavior (flip every assertion below to `false` once coordinator fixes these):
   for (const leaked of [
     "PW_CSRF_LEAK_201",
     "PW_BODY_PASS_LEAK_202",
@@ -1443,7 +1441,7 @@ test("[BUG-PROBE] playwright-exporter: secret leaks in X-CSRF-Token, HTTP body/e
     "PW_FILL_TOKEN_LEAK_210",
     "ab!cd$ef_LEAK_211"
   ]) {
-    assert.equal(res.code.includes(leaked), true, `Expected current bug-probe sentinel ${leaked}`);
+    assert.equal(res.code.includes(leaked), false, `Expected redacted secret sentinel ${leaked} not to leak`);
   }
 });
 
@@ -1485,13 +1483,9 @@ test("playwright-exporter: prototype pollution & circular body resilience + [BUG
   assertObjectPrototypeClean("exportPlaywrightTests");
   assert.equal(res.exportedCount, 1);
 
-  // TODO(coordinator-fix):
-  // src/core/playwright-exporter.ts:294-307 (`sanitizeDeepValue`) does not filter
-  // `__proto__`, `constructor`, or `prototype` keys (unlike `openapi-export.ts`),
-  // so `constructor` and `prototype` keys from parsed JSON remain in emitted JSON literals.
-  // Fix: skip `k === "__proto__" || k === "constructor" || k === "prototype"` in `sanitizeDeepValue`,
-  // `sanitizeHeaders`, and `sanitizeQueryRecord`.
-  assert.equal(res.code.includes('"constructor"'), true);
+  assert.equal(res.code.includes('"constructor"'), false);
+  assert.equal(res.code.includes('"prototype"'), false);
+  assert.equal(res.code.includes('"__proto__"'), false);
 
   await withTempDir("vc-adv21-pw-proto-", (dir) => {
     assertCompilesWithStrictTsc(res.code, dir, "playwright prototype pollution & circular body");

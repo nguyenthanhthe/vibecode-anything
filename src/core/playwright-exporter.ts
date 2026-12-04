@@ -48,17 +48,24 @@ const SUGGESTED_FILENAME = "vibecode-contract.spec.ts";
 const EXPORTABLE_TYPES = new Set<string>(["web_route", "web_flow", "web_network", "http"]);
 const VALID_WAIT_UNTIL = new Set<string>(["load", "domcontentloaded", "networkidle", "commit"]);
 
+const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
+
 const SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
+  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
 
 const SENSITIVE_QUERY_PARAM_RE =
   /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
+
+const SECRET_FIELD_NAME_RE =
+  /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credentials?|bearer)$/i;
+
+const SENSITIVE_SELECTOR_RE = /(?:type\s*=\s*["']?password|password|passwd|secret|token|api[-_]?key|auth)/i;
 
 const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`<>]*\.vibecode-vault[^\s"'`<>]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
 const BEARER_OR_BASIC_VALUE_RE = /^\s*(?:bearer|basic)\s+\S+/i;
-const INLINE_AUTH_TOKEN_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+const INLINE_AUTH_TOKEN_RE = /\b(Bearer|Basic)\s+\S+/gi;
 
 interface PreparedNetworkExpectation {
   method: string;
@@ -184,6 +191,26 @@ function redactVaultPaths(text: string): string {
   return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
+function sanitizeFragment(rawFragment: string): string {
+  if (!rawFragment) return "";
+  const body = rawFragment.startsWith("#") ? rawFragment.slice(1) : rawFragment;
+  if (!body) return "";
+  if (body.includes("=")) {
+    const params = new URLSearchParams(body);
+    const safe = new URLSearchParams();
+    let keptParam = false;
+    for (const [k, v] of params.entries()) {
+      if (isSensitiveQueryName(k)) continue;
+      keptParam = true;
+      safe.append(k, sanitizeFreeText(v));
+    }
+    const serialized = safe.toString();
+    return keptParam && serialized ? `#${serialized}` : "";
+  }
+  const clean = sanitizeFreeText(body);
+  return clean ? `#${clean}` : "";
+}
+
 function sanitizeUrlString(rawUrl: string): string {
   const withoutVault = redactVaultPaths(rawUrl);
   const withoutBasicAuth = withoutVault.replace(URL_BASIC_AUTH_RE, "$1");
@@ -194,10 +221,11 @@ function sanitizeUrlString(rawUrl: string): string {
     const safeParams = new URLSearchParams();
     for (const [k, v] of parsed.searchParams.entries()) {
       if (isSensitiveQueryName(k)) continue;
-      safeParams.append(k, redactVaultPaths(v));
+      safeParams.append(k, sanitizeFreeText(v));
     }
     const serialized = safeParams.toString();
     parsed.search = serialized ? `?${serialized}` : "";
+    parsed.hash = sanitizeFragment(parsed.hash);
     return parsed.toString();
   } catch {
     return withoutBasicAuth;
@@ -212,16 +240,20 @@ function sanitizePathWithQuery(rawPath: string): string {
   }
   const withoutAuth = cleaned.replace(URL_BASIC_AUTH_RE, "$1");
   const qIdx = withoutAuth.indexOf("?");
-  if (qIdx < 0) return withoutAuth;
+  if (qIdx < 0) {
+    const hOnlyIdx = withoutAuth.indexOf("#");
+    if (hOnlyIdx < 0) return sanitizeFreeText(withoutAuth);
+    return `${sanitizeFreeText(withoutAuth.slice(0, hOnlyIdx))}${sanitizeFragment(withoutAuth.slice(hOnlyIdx))}`;
+  }
   const hashIdx = withoutAuth.indexOf("#", qIdx);
-  const basePath = withoutAuth.slice(0, qIdx);
+  const basePath = sanitizeFreeText(withoutAuth.slice(0, qIdx));
   const rawQuery = hashIdx >= 0 ? withoutAuth.slice(qIdx + 1, hashIdx) : withoutAuth.slice(qIdx + 1);
-  const hashPart = hashIdx >= 0 ? withoutAuth.slice(hashIdx) : "";
+  const hashPart = hashIdx >= 0 ? sanitizeFragment(withoutAuth.slice(hashIdx)) : "";
   const rawParams = new URLSearchParams(rawQuery);
   const safeParams = new URLSearchParams();
   for (const [k, v] of rawParams.entries()) {
     if (isSensitiveQueryName(k)) continue;
-    safeParams.append(k, redactVaultPaths(v));
+    safeParams.append(k, sanitizeFreeText(v));
   }
   const serialized = safeParams.toString();
   return `${basePath}${serialized ? `?${serialized}` : ""}${hashPart}`;
@@ -231,7 +263,9 @@ function sanitizeFreeText(text: string): string {
   const noVault = redactVaultPaths(text);
   const noUrls = noVault.replace(URL_IN_TEXT_RE, (match) => sanitizeUrlString(match));
   const noAuth = noUrls.replace(URL_BASIC_AUTH_RE, "$1");
-  return noAuth.replace(INLINE_AUTH_TOKEN_RE, "$1 [REDACTED]");
+  return noAuth.replace(INLINE_AUTH_TOKEN_RE, (match, scheme: string) =>
+    /^\[REDACTED\]$/i.test(match.slice(scheme.length).trim()) ? match : `${scheme} [REDACTED]`
+  );
 }
 
 function sanitizeComment(text: string, maxLen = 220): string {
@@ -263,9 +297,10 @@ function sanitizeTargetString(raw: string | undefined): string {
 function sanitizeHeaders(rawHeaders: Record<string, string> | undefined): Record<string, string> {
   const headers: Record<string, string> = {};
   if (!isRecord(rawHeaders)) return headers;
-  for (const [rawKey, rawVal] of Object.entries(rawHeaders)) {
+  for (const rawKey of Object.keys(rawHeaders)) {
     const key = rawKey.trim();
-    if (!key || rawVal === undefined || rawVal === null) continue;
+    const rawVal = rawHeaders[rawKey];
+    if (!key || FORBIDDEN_KEYS.has(key) || rawVal === undefined || rawVal === null) continue;
     const strVal = String(rawVal);
     if (
       isSensitiveHeaderName(key) ||
@@ -282,28 +317,129 @@ function sanitizeHeaders(rawHeaders: Record<string, string> | undefined): Record
 function sanitizeQueryRecord(rawQuery: Record<string, string | number | boolean> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!isRecord(rawQuery)) return out;
-  for (const [rawKey, rawVal] of Object.entries(rawQuery)) {
+  for (const rawKey of Object.keys(rawQuery)) {
     const key = rawKey.trim();
-    if (!key || rawVal === undefined || rawVal === null) continue;
+    const rawVal = rawQuery[rawKey];
+    if (!key || FORBIDDEN_KEYS.has(key) || rawVal === undefined || rawVal === null) continue;
     if (isSensitiveQueryName(key)) continue;
     out[key] = sanitizeFreeText(String(rawVal));
   }
   return out;
 }
 
-function sanitizeDeepValue(value: unknown, depth = 0): unknown {
+function isSecretJsonPath(jsonPath: string): boolean {
+  const cleaned = jsonPath.replace(/\[[^\]]*\]/g, "");
+  const parts = cleaned.split(".").filter(Boolean);
+  const last = parts[parts.length - 1] ?? "";
+  return Boolean(last && SECRET_FIELD_NAME_RE.test(last));
+}
+
+function sanitizeDeepValue(
+  value: unknown,
+  depth = 0,
+  seen = new Set<object>(),
+  maskSecrets = true
+): unknown {
   if (depth > 20) return null;
   if (typeof value === "string") return sanitizeFreeText(value);
-  if (Array.isArray(value)) return value.map((item) => sanitizeDeepValue(item, depth + 1));
-  if (isRecord(value)) {
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return null;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeDeepValue(item, depth + 1, seen, maskSecrets));
+    }
+    const obj = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
+    for (const k of Object.keys(obj)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      const v = obj[k];
       if (v === undefined) continue;
-      out[k] = sanitizeDeepValue(v, depth + 1);
+      if (maskSecrets && SECRET_FIELD_NAME_RE.test(k)) {
+        out[k] = typeof v === "object" && v !== null ? sanitizeDeepValue(v, depth + 1, seen, true) : "[REDACTED]";
+      } else {
+        out[k] = sanitizeDeepValue(v, depth + 1, seen, maskSecrets);
+      }
     }
     return out;
+  } finally {
+    seen.delete(value);
   }
-  return value;
+}
+
+function sanitizeSchemaDeep(
+  schema: unknown,
+  inSecretField = false,
+  depth = 0,
+  seen = new Set<object>()
+): unknown {
+  if (depth > 20) return null;
+  if (typeof schema === "string") return sanitizeFreeText(schema);
+  if (schema === null || typeof schema !== "object") return schema;
+  if (seen.has(schema)) return {};
+  seen.add(schema);
+  try {
+    if (Array.isArray(schema)) {
+      return schema.map((item) => sanitizeSchemaDeep(item, inSecretField, depth + 1, seen));
+    }
+    const obj = schema as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(obj)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      const v = obj[k];
+      if (v === undefined) continue;
+      if (inSecretField && (k === "example" || k === "examples" || k === "default" || k === "const" || k === "enum")) {
+        continue;
+      }
+      if (k === "properties" && isRecord(v)) {
+        const props: Record<string, unknown> = {};
+        for (const propKey of Object.keys(v)) {
+          if (FORBIDDEN_KEYS.has(propKey)) continue;
+          props[propKey] = sanitizeSchemaDeep(
+            v[propKey],
+            inSecretField || SECRET_FIELD_NAME_RE.test(propKey),
+            depth + 1,
+            seen
+          );
+        }
+        out.properties = props;
+      } else if (k === "example" || k === "default" || k === "const" || k === "enum" || k === "examples") {
+        out[k] = sanitizeDeepValue(v, depth + 1, seen, true);
+      } else {
+        out[k] = sanitizeSchemaDeep(v, inSecretField, depth + 1, seen);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(schema);
+  }
+}
+
+function sanitizeExpectedStatus(raw: unknown): number | number[] | undefined {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 100 && raw <= 599) {
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    const valid = raw.filter(
+      (s): s is number => typeof s === "number" && Number.isInteger(s) && s >= 100 && s <= 599
+    );
+    return valid.length > 0 ? valid : undefined;
+  }
+  return undefined;
+}
+
+function sanitizeBodyExact(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const sanitized = sanitizeDeepValue(parsed, 0, new Set<object>(), true);
+      return JSON.stringify(sanitized);
+    } catch {
+      // Fall through to free-text sanitization
+    }
+  }
+  return sanitizeFreeText(raw);
 }
 
 function safeJsonLiteral(value: unknown): string {
@@ -465,7 +601,7 @@ function prepareNetworkExpectations(raw: unknown): PreparedNetworkExpectation[] 
       entry.contentType = sanitizeFreeText(call.contentType.trim());
     }
     if (isRecord(call.jsonSchema)) {
-      entry.jsonSchema = sanitizeDeepValue(call.jsonSchema) as JsonSchema;
+      entry.jsonSchema = sanitizeSchemaDeep(call.jsonSchema) as JsonSchema;
     }
     out.push(entry);
   }
@@ -498,10 +634,13 @@ function prepareFlowSteps(rawSteps: unknown, defaultTimeoutMs: number): Prepared
           : action === "waitFor" || action === "waitForSelector"
             ? Math.min(defaultTimeoutMs, 5000)
             : Math.min(defaultTimeoutMs, 5000);
+    const selector = typeof step.selector === "string" ? sanitizeFreeText(step.selector) : "";
+    const isSensitiveFill = action === "fill" && SENSITIVE_SELECTOR_RE.test(selector);
+    const rawVal = step.value !== undefined && step.value !== null ? sanitizeFreeText(String(step.value)) : "";
     out.push({
       action,
-      selector: typeof step.selector === "string" ? sanitizeFreeText(step.selector) : "",
-      value: step.value !== undefined && step.value !== null ? sanitizeFreeText(String(step.value)) : "",
+      selector,
+      value: isSensitiveFill && rawVal.length > 0 ? "[REDACTED]" : rawVal,
       key: typeof step.key === "string" && step.key.length > 0 ? sanitizeFreeText(step.key) : "Enter",
       path: sanitizePathWithQuery(
         typeof step.url === "string" && step.url.trim()
@@ -581,6 +720,7 @@ function prepareInvariant(
       !expectsStatusGe500(expected.status) &&
       (expected.noServerErrors === true || (expected.noServerErrors !== false && isHard));
 
+    const routeStatus = sanitizeExpectedStatus(expected.status);
     return {
       id: safeId,
       description: safeDesc,
@@ -595,7 +735,7 @@ function prepareInvariant(
         typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
           ? input.timeoutMs
           : 15000,
-      ...(expected.status !== undefined ? { status: expected.status } : {}),
+      ...(routeStatus !== undefined ? { status: routeStatus } : {}),
       ...(typeof expected.titleContains === "string" && expected.titleContains.length > 0
         ? { titleContains: sanitizeFreeText(expected.titleContains) }
         : {}),
@@ -685,13 +825,19 @@ function prepareInvariant(
   const jsonPaths: JsonPathAssertion[] = Array.isArray(expected.jsonPaths)
     ? expected.jsonPaths
         .filter((jp): jp is JsonPathAssertion => isRecord(jp) && typeof jp.path === "string")
-        .map((jp) => ({
-          path: sanitizeFreeText(jp.path),
-          ...(Object.prototype.hasOwnProperty.call(jp, "equals") ? { equals: sanitizeDeepValue(jp.equals) } : {}),
-          ...(typeof jp.matches === "string" ? { matches: sanitizeFreeText(jp.matches) } : {})
-        }))
+        .map((jp) => {
+          const safePath = sanitizeFreeText(jp.path);
+          return {
+            path: safePath,
+            ...(Object.prototype.hasOwnProperty.call(jp, "equals")
+              ? { equals: isSecretJsonPath(safePath) ? "[REDACTED]" : sanitizeDeepValue(jp.equals) }
+              : {}),
+            ...(typeof jp.matches === "string" ? { matches: sanitizeFreeText(jp.matches) } : {})
+          };
+        })
     : [];
   const hasBody = input.body !== undefined && input.body !== null;
+  const httpStatus = sanitizeExpectedStatus(expected.status);
 
   return {
     id: safeId,
@@ -708,14 +854,14 @@ function prepareInvariant(
       typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
         ? input.timeoutMs
         : 10000,
-    ...(expected.status !== undefined ? { status: expected.status } : {}),
+    ...(httpStatus !== undefined ? { status: httpStatus } : {}),
     ...(typeof expected.maxLatencyMs === "number" && Number.isFinite(expected.maxLatencyMs)
       ? { maxLatencyMs: expected.maxLatencyMs }
       : {}),
     expectedHeaders: sanitizeHeaders(expected.headers),
-    ...(expected.bodyExact !== undefined ? { bodyExact: sanitizeFreeText(String(expected.bodyExact)) } : {}),
+    ...(expected.bodyExact !== undefined ? { bodyExact: sanitizeBodyExact(String(expected.bodyExact)) } : {}),
     bodyContains: toStringArray(expected.bodyContains).map(sanitizeFreeText),
-    ...(isRecord(expected.jsonSchema) ? { jsonSchema: sanitizeDeepValue(expected.jsonSchema) as JsonSchema } : {}),
+    ...(isRecord(expected.jsonSchema) ? { jsonSchema: sanitizeSchemaDeep(expected.jsonSchema) as JsonSchema } : {}),
     ...(expected.jsonSubset !== undefined ? { jsonSubset: sanitizeDeepValue(expected.jsonSubset) } : {}),
     jsonPaths
   };

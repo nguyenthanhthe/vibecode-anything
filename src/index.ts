@@ -273,6 +273,31 @@ export type {
   WriteOpenApiResult
 } from "./core/openapi-export.js";
 export {
+  exportHttpCollection,
+  writeHttpCollection
+} from "./core/http-export.js";
+export type {
+  ExportHttpOptions,
+  ExportHttpResult,
+  HttpExportFormat,
+  WriteHttpExportOptions,
+  WriteHttpExportResult
+} from "./core/http-export.js";
+export {
+  compileMockRoutes,
+  createContractMockServer,
+  formatPrettyMockServer,
+  startContractMockServer
+} from "./core/mock-server.js";
+export type {
+  CompiledMockRoutes,
+  CreatedMockServer,
+  FormatPrettyMockServerOptions,
+  MockRouteSpec,
+  MockServerHandle,
+  MockServerOptions
+} from "./core/mock-server.js";
+export {
   diffContracts,
   formatPrettyContractDiff,
   mergeContracts,

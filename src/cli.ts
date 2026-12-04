@@ -22,6 +22,8 @@ import { checkLockStatus, formatPrettyLock, formatPrettyLockCheck, lockProject }
 import type { LockDiscoverHint, LockProjectOptions } from "./discovery/lock.js";
 import { exportContractTests, writeExportedTests, type TestExportFormat } from "./core/test-exporter.js";
 import { exportOpenApiSpec, writeOpenApiSpec, type OpenApiExportFormat } from "./core/openapi-export.js";
+import { exportHttpCollection, writeHttpCollection, type HttpExportFormat } from "./core/http-export.js";
+import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "./core/mock-server.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { makeDefaultContract, normalizeContract, VALID_DOMAINS, validateContract } from "./core/schema.js";
@@ -84,6 +86,7 @@ const VALUE_FLAGS = new Set([
   "junit",
   "baseline",
   "dir",
+  "port",
   "format",
   "with",
   "prefix",
@@ -1162,6 +1165,7 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
 
 const VALID_EXPORT_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell", "playwright"]);
 const VALID_OPENAPI_FORMATS = new Set<string>(["yaml", "json"]);
+const VALID_HTTP_EXPORT_FORMATS = new Set<string>(["http-file", "curl", "postman"]);
 const VALID_ON_CONFLICT = new Set<string>(["prefix", "overwrite", "skip"]);
 
 function cmdExportTests(flags: FlagsMap): void {
@@ -1222,6 +1226,99 @@ function cmdExportOpenApi(flags: FlagsMap): void {
   }
   const result = exportOpenApiSpec(contract, { format, title, serverUrl });
   emit({ ok: true, command: "export-openapi", ...result });
+}
+
+function cmdExportHttp(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: HttpExportFormat = "http-file";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_HTTP_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Invalid --format value; expected http-file, curl, or postman`
+      );
+    }
+    format = flags.format.trim() as HttpExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
+  if (flags.out !== undefined) {
+    if (typeof flags.out !== "string" || !flags.out.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
+    }
+    const result = writeHttpCollection(contract, {
+      format,
+      title,
+      baseUrl,
+      outPath: path.resolve(process.cwd(), flags.out.trim())
+    });
+    emit({ ok: true, command: "export-http", ...result });
+    return;
+  }
+  const result = exportHttpCollection(contract, { format, title, baseUrl });
+  emit({ ok: true, command: "export-http", ...result });
+}
+
+async function cmdMock(flags: FlagsMap): Promise<void> {
+  const contract = readContract(process.cwd());
+  let port = 0;
+  if (flags.port !== undefined) {
+    if (typeof flags.port !== "string" || !/^\d+$/.test(flags.port.trim())) {
+      throw new VibecodeError("CONTRACT_INVALID", "--port must be an integer between 0 and 65535");
+    }
+    port = Number.parseInt(flags.port.trim(), 10);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new VibecodeError("CONTRACT_INVALID", "--port must be between 0 and 65535");
+    }
+  }
+  if (flags["dry-run"] === true) {
+    const compiled = compileMockRoutes(contract);
+    const previewUrl = `http://127.0.0.1:${port}`;
+    if (flags.pretty === true) {
+      process.stdout.write(formatPrettyMockServer({ url: previewUrl, ...compiled }, { color: Boolean(process.stdout.isTTY) }) + "\n");
+      return;
+    }
+    emit({
+      ok: true,
+      command: "mock",
+      dryRun: true,
+      url: previewUrl,
+      routes: compiled.routes,
+      skippedIds: compiled.skippedIds,
+      excludedHoldoutCount: compiled.excludedHoldoutCount
+    });
+    return;
+  }
+
+  const handle = await startContractMockServer(contract, { host: "127.0.0.1", port });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyMockServer(handle, { color: Boolean(process.stdout.isTTY) }) + "\n");
+  } else {
+    emit({
+      ok: true,
+      command: "mock",
+      url: handle.url,
+      host: handle.host,
+      port: handle.port,
+      routeCount: handle.routes.length,
+      routes: handle.routes.map((r) => ({ invariantId: r.invariantId, method: r.method, path: r.path, status: r.status })),
+      skippedIds: handle.skippedIds,
+      excludedHoldoutCount: handle.excludedHoldoutCount
+    });
+  }
+
+  await new Promise<void>((resolve) => {
+    let closed = false;
+    const shutdown = (): void => {
+      if (closed) return;
+      closed = true;
+      process.removeListener("SIGINT", shutdown);
+      process.removeListener("SIGTERM", shutdown);
+      void handle.close().finally(resolve);
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
 }
 
 function cmdMerge(flags: FlagsMap): void {
@@ -1333,6 +1430,9 @@ Commands:
                                                Export visible invariants to standalone zero-dep regression tests
   export-openapi [--format <yaml|json>] [--out <file>] [--name <title>] [--base-url <url>]
                                                Compile visible HTTP invariants into OpenAPI 3.0.3 YAML/JSON
+  export-http [--format <http-file|curl|postman>] [--out <file>] [--name <title>] [--base-url <url>]
+                                               Export visible HTTP invariants as .http, cURL, or Postman v2.1 collection
+  mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
@@ -1368,6 +1468,8 @@ async function main(): Promise<void> {
     else if (command === "report") cmdReport(flags);
     else if (command === "export-tests") cmdExportTests(flags);
     else if (command === "export-openapi") cmdExportOpenApi(flags);
+    else if (command === "export-http") cmdExportHttp(flags);
+    else if (command === "mock") await cmdMock(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus(flags);

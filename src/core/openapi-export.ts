@@ -69,7 +69,7 @@ const TRANSPORT_NOISE_HEADERS = new Set<string>([
 const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 
 const EXTRA_SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
+  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
 
 const SENSITIVE_QUERY_PARAM_RE =
   /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
@@ -618,7 +618,7 @@ function sanitizeJsonSchema(
       const val = schema[key];
       if (val === undefined || typeof val === "function" || typeof val === "symbol") continue;
 
-      if (inSecretField && (key === "example" || key === "default" || key === "const" || key === "enum")) {
+      if (inSecretField && (key === "example" || key === "examples" || key === "default" || key === "const" || key === "enum")) {
         continue;
       }
 
@@ -649,8 +649,8 @@ function sanitizeJsonSchema(
         out[key] = sanitizeJsonSchema(val, inSecretField, depth + 1, seen);
       } else if (key === "example" || key === "default" || key === "const") {
         out[key] = redactExampleValue(val, depth + 1);
-      } else if (key === "enum" && Array.isArray(val)) {
-        out.enum = val.map((item) => redactExampleValue(item, depth + 1));
+      } else if ((key === "enum" || key === "examples") && Array.isArray(val)) {
+        out[key] = val.map((item) => redactExampleValue(item, depth + 1));
       } else if (typeof val === "string") {
         out[key] = sanitizeText(val);
       } else if (typeof val === "boolean" || (typeof val === "number" && Number.isFinite(val))) {
