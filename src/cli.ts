@@ -22,6 +22,8 @@ import { checkLockStatus, formatPrettyLock, formatPrettyLockCheck, lockProject }
 import type { LockDiscoverHint, LockProjectOptions } from "./discovery/lock.js";
 import { exportContractTests, writeExportedTests, type TestExportFormat } from "./core/test-exporter.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
+import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
+import { analyzeFlakes, formatPrettyFlake } from "./diagnostics/flake.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { makeDefaultContract, normalizeContract, VALID_DOMAINS, validateContract } from "./core/schema.js";
 import type {
@@ -86,9 +88,10 @@ const VALUE_FLAGS = new Set([
   "format",
   "with",
   "prefix",
-  "on-conflict"
+  "on-conflict",
+  "runs"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -1273,6 +1276,94 @@ function cmdMerge(flags: FlagsMap): void {
   });
 }
 
+async function cmdDiagnose(flags: FlagsMap): Promise<void> {
+  const lastReport = readLastReport(process.cwd());
+  if (!lastReport) {
+    throw new VibecodeError("NOT_FOUND", "No .vibecode/last-report.json found. Run 'vibecode-anything verify' first.");
+  }
+  let contract: ContractV02 | undefined;
+  try {
+    contract = readContract(process.cwd());
+  } catch (err: unknown) {
+    if (errorCode(err) !== "CONTRACT_NOT_FOUND") throw err;
+  }
+  const diagnosis = await diagnoseReport(lastReport, {
+    ...(contract ? { contract } : {}),
+    cwd: process.cwd()
+  });
+  if (flags.brief === true) {
+    process.stdout.write(diagnosis.repairBrief + "\n");
+  } else if (flags.pretty === true) {
+    process.stdout.write(formatPrettyDiagnosis(diagnosis, { color: Boolean(process.stdout.isTTY) }) + "\n");
+  } else {
+    emit({ command: "diagnose", ...diagnosis });
+  }
+  process.exitCode = !diagnosis.ok || (flags.strict === true && diagnosis.totalDiagnosed > 0) ? 1 : 0;
+}
+
+async function cmdFlake(flags: FlagsMap): Promise<void> {
+  const target = flags.target;
+  if (typeof target !== "string" || !target.trim()) {
+    throw new VibecodeError("TARGET_MISSING", 'Missing --target "<command-or-url>" for flake analysis.');
+  }
+  let runs: number | undefined;
+  if (flags.runs !== undefined) {
+    if (typeof flags.runs !== "string" || !/^\d+$/.test(flags.runs.trim())) {
+      fail(new VibecodeError("CONFIG_INVALID", "--runs must be an integer between 2 and 10."), 2);
+      return;
+    }
+    const parsedRuns = Number.parseInt(flags.runs.trim(), 10);
+    if (!Number.isInteger(parsedRuns) || parsedRuns < 2 || parsedRuns > 10) {
+      fail(new VibecodeError("CONFIG_INVALID", "--runs must be an integer between 2 and 10."), 2);
+      return;
+    }
+    runs = parsedRuns;
+  }
+  const headers = parseHeaderFlags(flags);
+  const storageState = parseFileFlag(flags, "storage-state");
+  const contract = readContract(process.cwd());
+
+  const sliceArgs = splitCsvFlags(flagList(flags, "slice"));
+  const explicitIds = flagList(flags, "invariant").filter((x): x is string => typeof x === "string");
+  const invariantIds: string[] = [];
+  const seenIds = new Set<string>();
+  if (sliceArgs.length > 0) {
+    const resolved = resolveSliceInvariants(contract, sliceArgs);
+    for (const id of resolved.invariantIds) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        invariantIds.push(id);
+      }
+    }
+  }
+  for (const id of explicitIds) {
+    if (!seenIds.has(id)) {
+      seenIds.add(id);
+      invariantIds.push(id);
+    }
+  }
+
+  const report = await analyzeFlakes(contract, {
+    ...(runs !== undefined ? { runs } : {}),
+    cwd: process.cwd(),
+    target: target.trim(),
+    strict: flags.strict === true,
+    ...(invariantIds.length > 0 ? { invariantIds } : {}),
+    ...(headers !== undefined ? { headers } : {}),
+    ...(storageState !== undefined ? { storageState } : {}),
+    revealHoldouts: flags["reveal-holdouts"] === true
+  });
+
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyFlake(report, { color: Boolean(process.stdout.isTTY) }) + "\n");
+  } else {
+    emit({ command: "flake", ...report });
+  }
+
+  const allSkipped = report.invariants.length > 0 && report.skipped === report.invariants.length;
+  process.exitCode = allSkipped ? 2 : report.ok ? 0 : 1;
+}
+
 function cmdHelp(): void {
   process.stdout.write(`vibecode-anything v${VERSION}
 
@@ -1306,6 +1397,10 @@ Commands:
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
   diff [--invariant <id>] [--baseline <report.json>] [--strict] [--pretty]
                                                Compare vs baseline report or show last result/diff
+  diagnose [--brief] [--strict] [--pretty]     Root-cause failure triage, spatial heatmap & minimal repair brief
+  flake --target "<command-or-url>" [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict]
+        [--reveal-holdouts] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+                                               Run multi-pass flake & nondeterminism detection with normalize hints
   lint [--strict] [--pretty]                   Audit .vibecode/contract.json for secret leaks, weak checks & slice issues
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]
                                                Check Node, adapters, agent CLIs, and MCP registration
@@ -1336,6 +1431,8 @@ async function main(): Promise<void> {
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus(flags);
     else if (command === "diff") cmdDiff(flags);
+    else if (command === "diagnose") await cmdDiagnose(flags);
+    else if (command === "flake") await cmdFlake(flags);
     else if (command === "lint") cmdLint(flags);
     else if (command === "doctor") await cmdDoctor(flags);
     else if (command === "mcp") {

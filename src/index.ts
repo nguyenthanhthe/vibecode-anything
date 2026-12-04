@@ -370,6 +370,50 @@ export type {
   LockProjectResult
 } from "./discovery/lock.js";
 
+// Diagnostics: spatial visual analysis, root-cause failure triage & flake detection
+export {
+  computeBBoxShiftVectors,
+  computeSpatialHeatmapFromFiles,
+  computeSpatialQuadrantHeatmap
+} from "./diagnostics/spatial.js";
+export type {
+  BBoxShiftVector,
+  SpatialCell,
+  SpatialHeatmapOptions,
+  SpatialHeatmapResult,
+  SpatialQuadrantId
+} from "./diagnostics/spatial.js";
+export {
+  buildRepairBrief,
+  classifyFailure,
+  diagnoseReport,
+  formatPrettyDiagnosis
+} from "./diagnostics/diagnose.js";
+export type {
+  DiagnoseReportOptions,
+  DiagnosisConfidence,
+  DiagnosisItem,
+  DiagnosisReport,
+  FailureCategory,
+  FailureClassification,
+  FormatPrettyDiagnosisOptions
+} from "./diagnostics/diagnose.js";
+export {
+  analyzeFlakes,
+  detectNondeterminismKinds,
+  formatPrettyFlake,
+  synthesizeNormalizeRules
+} from "./diagnostics/flake.js";
+export type {
+  AnalyzeFlakesOptions,
+  FlakeAnalysisReport,
+  FlakeClassification,
+  FormatPrettyFlakeOptions,
+  InvariantFlakeReport,
+  NondeterminismKind,
+  SuggestedNormalizeRule
+} from "./diagnostics/flake.js";
+
 // Client MCP + skill setup
 export {
   SUPPORTED_CLIENTS,

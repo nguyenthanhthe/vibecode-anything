@@ -18,6 +18,8 @@ import { discoverProject } from "../discovery/discover.js";
 import type { ProjectDiscoveryReport } from "../discovery/discover.js";
 import { checkLockStatus, lockProject } from "../discovery/lock.js";
 import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js";
+import { diagnoseReport } from "../diagnostics/diagnose.js";
+import { analyzeFlakes } from "../diagnostics/flake.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
 import type {
@@ -256,6 +258,73 @@ const TOOLS = [
         antigravityDir: { type: "string" },
         strict: { type: "boolean" }
       },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "vibecode_diagnose",
+    description:
+      "Run root-cause failure triage on .vibecode/last-report.json with 3x3 spatial pixel-diff heatmaps, bounding-box shift vectors, and a compact repair brief (holdouts strictly redacted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeVisualHeatmap: {
+          type: "boolean",
+          description: "Compute 3x3 spatial pixel-diff heatmaps for visual failures (default true)."
+        },
+        maxBriefChars: {
+          type: "integer",
+          minimum: 200,
+          maximum: 20000,
+          description: "Maximum character budget for the generated repairBrief markdown (200..20000, default 2400)."
+        },
+        briefOnly: {
+          type: "boolean",
+          description: "Return only summary counts and repairBrief without full per-item arrays (default false)."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "vibecode_flake",
+    description:
+      "Run sequential multi-pass differential verification (bypassing cache) to detect flaky or nondeterministic invariants and suggest expected.normalize rules (holdouts always redacted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string", description: "Command or URL of the build under test." },
+        runs: {
+          type: "integer",
+          minimum: 2,
+          maximum: 10,
+          description: "Number of sequential verification runs (2..10, default 3)."
+        },
+        invariantIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional invariant IDs to evaluate."
+        },
+        sliceIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional contract slice IDs to evaluate."
+        },
+        strict: {
+          type: "boolean",
+          description: "Treat soft warnings as failures during flake analysis."
+        },
+        headers: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Optional HTTP request headers forwarded to the target."
+        },
+        storageState: {
+          type: "string",
+          description: "Optional workspace-contained Playwright storageState JSON file path."
+        }
+      },
+      required: ["target"],
       additionalProperties: false
     }
   },
@@ -1633,6 +1702,231 @@ export function createMcpServer({
     };
   }
 
+  async function toolDiagnose(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_diagnose arguments must be an object.");
+    }
+    const allowedKeys = new Set(["includeVisualHeatmap", "maxBriefChars", "briefOnly"]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diagnose argument: ${key}`);
+      }
+    }
+    const includeVisualHeatmap = parseMcpBoolean(args.includeVisualHeatmap, "includeVisualHeatmap");
+    const briefOnly = parseMcpBoolean(args.briefOnly, "briefOnly") === true;
+    let maxBriefChars: number | undefined;
+    if (args.maxBriefChars !== undefined) {
+      if (
+        typeof args.maxBriefChars !== "number" ||
+        !Number.isInteger(args.maxBriefChars) ||
+        args.maxBriefChars < 200 ||
+        args.maxBriefChars > 20000
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "maxBriefChars must be an integer between 200 and 20000.");
+      }
+      maxBriefChars = args.maxBriefChars;
+    }
+
+    const lastReport = readLastReport(rootDir);
+    if (!lastReport) {
+      throw new VibecodeError("NOT_FOUND", "No .vibecode/last-report.json found. Run vibecode_verify first.");
+    }
+
+    let contract: ContractV02 | undefined;
+    try {
+      contract = readContract(rootDir);
+    } catch (err: unknown) {
+      if (errorCode(err) !== "CONTRACT_NOT_FOUND") throw err;
+    }
+
+    const holdoutById = loadHoldoutMap();
+    const safeLastReport = sanitizeReportForMcp(lastReport, holdoutById);
+    const safeContract: ContractV02 | undefined = contract
+      ? {
+          ...contract,
+          invariants: contract.invariants.filter((inv) => inv.holdout !== true)
+        }
+      : undefined;
+
+    const diagnosis = await diagnoseReport(safeLastReport, {
+      ...(safeContract ? { contract: safeContract } : {}),
+      cwd: rootDir,
+      ...(includeVisualHeatmap !== undefined ? { includeVisualHeatmap } : {}),
+      ...(maxBriefChars !== undefined ? { maxBriefChars } : {})
+    });
+
+    const redactedBrief = redactMcpText(diagnosis.repairBrief);
+    const safeBrief =
+      maxBriefChars !== undefined && redactedBrief.length > maxBriefChars
+        ? redactedBrief.slice(0, maxBriefChars)
+        : redactedBrief;
+    const safeContractName = redactMcpText(diagnosis.contractName);
+    const safeGate = redactMcpText(diagnosis.gate);
+
+    if (briefOnly) {
+      return {
+        ok: diagnosis.ok,
+        tool: "vibecode_diagnose",
+        contractName: safeContractName,
+        gate: safeGate,
+        totalDiagnosed: diagnosis.totalDiagnosed,
+        categoryCounts: diagnosis.categoryCounts,
+        repairBrief: safeBrief,
+        generatedAt: diagnosis.generatedAt
+      };
+    }
+
+    const safeItems = diagnosis.items.map((item) => ({
+      invariantId: redactMcpText(item.invariantId),
+      type: redactMcpText(item.type),
+      severity: redactMcpText(item.severity),
+      status: redactMcpText(item.status),
+      category: item.category,
+      confidence: item.confidence,
+      redacted: item.redacted,
+      headline: redactMcpText(item.headline),
+      evidence: item.redacted ? ["[REDACTED_HOLDOUT]"] : item.evidence.map((e) => redactMcpText(e)),
+      suggestedFix: redactMcpText(item.suggestedFix),
+      ...(!item.redacted && item.repro ? { repro: redactMcpText(item.repro) } : {}),
+      ...(!item.redacted && item.spatialHeatmap
+        ? {
+            spatialHeatmap: {
+              ...item.spatialHeatmap,
+              summary: redactMcpText(item.spatialHeatmap.summary)
+            }
+          }
+        : {}),
+      ...(!item.redacted && item.bboxShifts
+        ? {
+            bboxShifts: item.bboxShifts.map((s) => ({
+              ...s,
+              refId: redactMcpText(s.refId),
+              candId: redactMcpText(s.candId),
+              direction: redactMcpText(s.direction)
+            }))
+          }
+        : {})
+    }));
+
+    return {
+      ok: diagnosis.ok,
+      tool: "vibecode_diagnose",
+      contractName: safeContractName,
+      gate: safeGate,
+      totalDiagnosed: diagnosis.totalDiagnosed,
+      categoryCounts: diagnosis.categoryCounts,
+      items: safeItems,
+      repairBrief: safeBrief,
+      generatedAt: diagnosis.generatedAt
+    };
+  }
+
+  async function toolFlake(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_flake arguments must be an object.");
+    }
+    const allowedKeys = new Set(["target", "runs", "invariantIds", "sliceIds", "strict", "headers", "storageState"]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_flake argument: ${key}`);
+      }
+    }
+
+    const target = args.target;
+    if (typeof target !== "string" || !target.trim()) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_flake requires a target command or URL.");
+    }
+
+    let runs: number | undefined;
+    if (args.runs !== undefined) {
+      if (typeof args.runs !== "number" || !Number.isInteger(args.runs) || args.runs < 2 || args.runs > 10) {
+        throw new VibecodeError("CONTRACT_INVALID", "runs must be an integer between 2 and 10.");
+      }
+      runs = args.runs;
+    }
+
+    if (
+      args.invariantIds !== undefined &&
+      (!Array.isArray(args.invariantIds) || args.invariantIds.some((id) => typeof id !== "string" || !id.trim()))
+    ) {
+      throw new VibecodeError("CONTRACT_INVALID", "invariantIds must be an array of non-empty strings.");
+    }
+    if (
+      args.sliceIds !== undefined &&
+      (!Array.isArray(args.sliceIds) || args.sliceIds.some((id) => typeof id !== "string" || !id.trim()))
+    ) {
+      throw new VibecodeError("CONTRACT_INVALID", "sliceIds must be an array of non-empty strings.");
+    }
+
+    const strict = parseMcpBoolean(args.strict, "strict") === true;
+    const headers = parseMcpStringRecord(args.headers, "headers");
+    const storageState =
+      args.storageState !== undefined
+        ? resolveMcpContainedInputFile(rootDir, args.storageState, "storageState")
+        : undefined;
+
+    const contract = readContract(rootDir);
+    const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map((s) => String(s).trim()).filter(Boolean) : [];
+    const explicitIds = Array.isArray(args.invariantIds)
+      ? args.invariantIds.map((s) => String(s).trim()).filter(Boolean)
+      : [];
+    const invariantIds: string[] = [];
+    const seenIds = new Set<string>();
+    if (sliceArgs.length > 0) {
+      const resolved = resolveSliceInvariants(contract, sliceArgs);
+      for (const id of resolved.invariantIds) {
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          invariantIds.push(id);
+        }
+      }
+    }
+    for (const id of explicitIds) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        invariantIds.push(id);
+      }
+    }
+
+    const report = await analyzeFlakes(
+      contract,
+      {
+        ...(runs !== undefined ? { runs } : {}),
+        cwd: rootDir,
+        target: target.trim(),
+        strict,
+        ...(invariantIds.length > 0 ? { invariantIds } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(storageState !== undefined ? { storageState } : {}),
+        revealHoldouts: false
+      },
+      deps.verifyDeps || {}
+    );
+
+    return {
+      tool: "vibecode_flake",
+      ...report,
+      contractName: redactMcpText(report.contractName),
+      invariants: report.invariants.map((inv) => ({
+        ...inv,
+        id: redactMcpText(inv.id),
+        type: redactMcpText(inv.type),
+        severity: redactMcpText(inv.severity),
+        distinctOutputHashes: inv.redacted ? 0 : inv.distinctOutputHashes,
+        distinctFailureSignatures: inv.redacted ? 0 : inv.distinctFailureSignatures,
+        nondeterminismKinds: inv.redacted ? [] : inv.nondeterminismKinds,
+        suggestedRules: inv.redacted
+          ? []
+          : inv.suggestedRules.map((rule) => ({
+              ...rule,
+              description: redactMcpText(rule.description),
+              contractHint: redactMcpText(rule.contractHint)
+            })),
+        sampleFailures: inv.redacted ? [] : inv.sampleFailures.map((f) => redactMcpText(f))
+      }))
+    };
+  }
+
   function loadPromptContext() {
     let contract: ContractV02 | null = null;
     try {
@@ -1927,6 +2221,10 @@ export function createMcpServer({
         return toolDiff(args);
       case "vibecode_doctor":
         return toolDoctor(args);
+      case "vibecode_diagnose":
+        return toolDiagnose(args);
+      case "vibecode_flake":
+        return toolFlake(args);
       case "vibecode_report":
         return toolReport(args);
       default:

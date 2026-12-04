@@ -19,19 +19,27 @@ import {
   VALID_SLICE_STATUSES,
   VibecodeError,
   addOrUpdateSlice,
+  analyzeFlakes,
   assertValidContract,
   autoInferLockTarget,
   buildGoldfishPrompt,
   buildHtmlReport,
+  buildRepairBrief,
   buildSpecMarkdown,
   checkLockStatus,
+  classifyFailure,
   compareReports,
+  computeBBoxShiftVectors,
   computeFileSha256,
+  computeSpatialHeatmapFromFiles,
+  computeSpatialQuadrantHeatmap,
   computeWorkspaceFingerprint,
   createMcpServer,
   deriveDefaultSlices,
   detectAvailableAgent,
   detectDomain,
+  detectNondeterminismKinds,
+  diagnoseReport,
   diffContracts,
   discoverProject,
   errorCode,
@@ -40,8 +48,10 @@ import {
   extractFileSystemRoutes,
   extractRoutesFromSource,
   formatPrettyContractDiff,
+  formatPrettyDiagnosis,
   formatPrettyDiscovery,
   formatPrettyDoctor,
+  formatPrettyFlake,
   formatPrettyLint,
   formatPrettyLock,
   formatPrettyLockCheck,
@@ -102,6 +112,7 @@ import {
   scoreReport,
   startWatch,
   summarizeSlices,
+  synthesizeNormalizeRules,
   toDiagnostic,
   updateSliceProgress,
   validateContract,
@@ -117,16 +128,25 @@ import {
   writeSpecFile
 } from "../dist/index.js";
 import type {
+  AnalyzeFlakesOptions,
+  BBoxShiftVector,
   BadgeOptions,
   ContractV02,
+  DiagnoseReportOptions,
+  DiagnosisReport,
   DoctorOptions,
+  FailureCategory,
+  FlakeAnalysisReport,
   IngestOptions,
   McpServerOptions,
+  NondeterminismKind,
   OracleContext,
   ParityReport,
   PrSummaryOptions,
   RunLoopOptions,
   SetupOptions,
+  SpatialHeatmapResult,
+  SuggestedNormalizeRule,
   WatchOptions,
   WriteHtmlReportOptions
 } from "../dist/index.js";
@@ -231,6 +251,17 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["resolveLockPath", resolveLockPath],
     ["formatPrettyLock", formatPrettyLock],
     ["formatPrettyLockCheck", formatPrettyLockCheck],
+    ["computeSpatialQuadrantHeatmap", computeSpatialQuadrantHeatmap],
+    ["computeSpatialHeatmapFromFiles", computeSpatialHeatmapFromFiles],
+    ["computeBBoxShiftVectors", computeBBoxShiftVectors],
+    ["classifyFailure", classifyFailure],
+    ["buildRepairBrief", buildRepairBrief],
+    ["diagnoseReport", diagnoseReport],
+    ["formatPrettyDiagnosis", formatPrettyDiagnosis],
+    ["detectNondeterminismKinds", detectNondeterminismKinds],
+    ["synthesizeNormalizeRules", synthesizeNormalizeRules],
+    ["analyzeFlakes", analyzeFlakes],
+    ["formatPrettyFlake", formatPrettyFlake],
     ["runSetup", runSetup],
     ["createMcpServer", createMcpServer],
     ["errorMessage", errorMessage],
@@ -304,6 +335,9 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bwriteHtmlReport\b/);
   assert.match(dtsContent, /\brenderParityBadgeSvg\b/);
   assert.match(dtsContent, /\bparseYaml\b/);
+  assert.match(dtsContent, /\bdiagnoseReport\b/);
+  assert.match(dtsContent, /\banalyzeFlakes\b/);
+  assert.match(dtsContent, /\bcomputeSpatialQuadrantHeatmap\b/);
 
   const dynamicMod = await import("../dist/index.js");
   assert.equal(dynamicMod.ingest, sdk.ingest);
@@ -511,6 +545,21 @@ test("offline programmatic SDK pipeline: YAML OpenAPI -> ingest -> verify -> HTM
     const _doctorOpts: DoctorOptions = { cwd: tmpDir, scope: "project" };
     const _setupOpts: SetupOptions = { cwd: tmpDir, dryRun: true };
     const _mcpOpts: McpServerOptions = { cwd: tmpDir };
+    const _diagOpts: DiagnoseReportOptions = { contract: loadedContract, cwd: tmpDir, includeVisualHeatmap: false };
+    const _flakeOpts: AnalyzeFlakesOptions = { runs: 2, cwd: tmpDir, target: baseUrl, revealHoldouts: false };
+    const _diagReport: DiagnosisReport = await diagnoseReport(report, _diagOpts);
+    const _flakeReport: FlakeAnalysisReport = await analyzeFlakes(loadedContract, _flakeOpts);
+    const _cat: FailureCategory = "BEHAVIORAL_MISMATCH";
+    const _kind: NondeterminismKind = "timestamps";
+    const _rules: SuggestedNormalizeRule[] = synthesizeNormalizeRules([_kind]);
+    const _shift: BBoxShiftVector[] = computeBBoxShiftVectors([], []);
+    const _hm: SpatialHeatmapResult = computeSpatialQuadrantHeatmap(
+      { width: 3, height: 3, data: new Uint8Array(3 * 3 * 4) },
+      { width: 3, height: 3, data: new Uint8Array(3 * 3 * 4) }
+    );
+    assert.equal(_diagReport.ok, true);
+    assert.equal(_flakeReport.ok, true);
+    assert.ok(_cat && _rules.length === 1 && Array.isArray(_shift) && _hm.cells.length === 9);
     assert.ok(_runOpts && _watchOpts && _doctorOpts && _setupOpts && _mcpOpts);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

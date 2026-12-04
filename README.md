@@ -108,7 +108,7 @@ vibecode-anything doctor --strict     # promote optional adapter/MCP warnings to
 
 `vibecode-anything mcp` speaks **newline-delimited JSON-RPC 2.0 over stdio** (zero stdout log noise):
 
-- **Tools:** `vibecode_discover`, `vibecode_lock`, `vibecode_ingest`, `vibecode_verify`, `vibecode_report`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
+- **Tools:** `vibecode_discover`, `vibecode_lock`, `vibecode_ingest`, `vibecode_verify`, `vibecode_diagnose`, `vibecode_flake`, `vibecode_report`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
 - **Resources:** `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`
 - **Prompts:** `vibecode_rebuild_slice`, `vibecode_fix_failures` (`prompts/list`, `prompts/get`)
 - **Incremental slices & holdouts:** `vibecode_verify` accepts `sliceIds`, `useCache`, and `noReport`; `vibecode_status` includes a per-slice progress summary; `vibecode://spec` serves `.vibecode/SPEC.md`; `vibecode://report` serves `.vibecode/report.html`; and isolated holdouts stay hidden from MCP reads.
@@ -139,9 +139,11 @@ vibecode-anything run --target "node ./new-cli.ts" --agent claude --max-iteratio
 vibecode-anything watch --target "node ./new-cli.ts" --watch-path ./src --debounce 250
 vibecode-anything report --out .vibecode/report.html
 
-# 5. Inspect contract status or one invariant diff
+# 5. Inspect contract status, root-cause diagnosis, flake stability, or one invariant diff
 vibecode-anything status
 vibecode-anything diff --invariant inv-cli-help
+vibecode-anything diagnose --brief
+vibecode-anything flake --target "node ./new-cli.ts" --runs 3 --pretty
 ```
 
 ### Drop-in GitHub Action (CI Gate)
@@ -279,13 +281,15 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable), `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | `--pretty` |
 | `diff` | Compare `.vibecode/last-report.json` against a baseline report (`--baseline`) or inspect one invariant result | `--invariant <id>`, `--id <id>`, `--baseline <report.json>`, `--strict`, `--pretty` |
+| `diagnose` | Root-cause failure triage on `.vibecode/last-report.json` with 3×3 spatial pixel-diff heatmaps, bbox shift vectors, and a minimal repair brief | `--brief`, `--strict`, `--pretty` |
+| `flake` | Run sequential multi-pass verification (bypassing cache) to detect flaky/nondeterministic invariants and suggest `expected.normalize` rules | `--target <cmd-or-url>`, `--runs <2-10>`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--strict`, `--reveal-holdouts`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `lint` | Audit `.vibecode/contract.json` for leaked secrets, weak assertions, duplicate IDs/probes, and slice issues | `--strict`, `--pretty` |
 | `doctor` | Report environment health: Node, optional adapters, optional CLIs, coding agents, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>`, `--pretty` |
 | `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |
 | `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|all\|claude-code,cursor,antigravity,codex,opencode,windsurf,cline>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
 | `help` | Print CLI usage summary (also `--help` / `-h` after any subcommand) | `--help`, `-h` |
 
-**Exit codes:** `0` = command succeeded, `lock --check` valid, or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, `lock` baseline failure / overwrite conflict / tamper detected, existing contract without `--force` on `init`, `doctor` check failure (or warning with `--strict`), or setup config error; `2` = missing/invalid target, directory, lock, or contract, missing required adapter (`incomplete` gate), missing `diff` invariant ID, or unknown command.
+**Exit codes:** `0` = command succeeded, `lock --check` valid, `diagnose` clean, `flake` stable, or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, `diagnose` issues found, `flake` flaky/nondeterministic/failing invariants detected, `lock` baseline failure / overwrite conflict / tamper detected, existing contract without `--force` on `init`, `doctor` check failure (or warning with `--strict`), or setup config error; `2` = missing/invalid target, `--runs`, directory, lock, report, or contract, missing required adapter (`incomplete` gate or all `flake` invariants skipped), missing `diff` invariant ID, or unknown command.
 
 ---
 

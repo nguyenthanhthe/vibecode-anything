@@ -1390,3 +1390,270 @@ process.exit(2);
     removeDirSafe(tmpDir);
   }
 });
+
+test("CLI diagnose and flake support --brief, --pretty, --runs, --slice, --help, holdout redaction, and strict exit codes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-diag-flake-"));
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  try {
+    const holdoutSentinel = "CLI_DIAG_FLAKE_HOLDOUT_SENTINEL_5519";
+    const refScript = path.join(tmpDir, "ref.mjs");
+    const brokenScript = path.join(tmpDir, "broken.mjs");
+    const flakyScript = path.join(tmpDir, "flaky.mjs");
+    const flakyCounter = path.join(tmpDir, "flaky-count.txt");
+
+    fs.writeFileSync(
+      refScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd>\\n\\nCommands:\\n  calc  Calculate\\n\\nOptions:\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args[0] === "calc") { process.stdout.write(JSON.stringify({ total: 10 }) + "\\n"); process.exit(0); }
+process.stderr.write("${holdoutSentinel}\\n");
+process.exit(2);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      brokenScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd>\\n\\nCommands:\\n  calc  Calculate\\n\\nOptions:\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args[0] === "calc") { process.stdout.write(JSON.stringify({ total: 9 }) + "\\n"); process.exit(0); }
+process.stdout.write("wrong-ok\\n");
+process.exit(0);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      flakyScript,
+      `import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd>\\n\\nCommands:\\n  calc  Calculate\\n\\nOptions:\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args[0] === "calc") {
+  const n = (fs.existsSync(${JSON.stringify(flakyCounter)}) ? Number(fs.readFileSync(${JSON.stringify(flakyCounter)}, "utf8").trim()) : 0) + 1;
+  fs.writeFileSync(${JSON.stringify(flakyCounter)}, String(n), "utf8");
+  if (n % 2 === 1) {
+    process.stdout.write(JSON.stringify({ total: 10 }) + "\\n");
+    process.exit(0);
+  }
+  process.stdout.write("2026-12-04T12:00:0" + n + "Z\\n");
+  process.exit(1);
+}
+process.stderr.write("${holdoutSentinel}\\n");
+process.exit(2);
+`,
+      "utf8"
+    );
+
+    const refCmd = `${quote(process.execPath)} ${quote(refScript)}`;
+    const brokenCmd = `${quote(process.execPath)} ${quote(brokenScript)}`;
+    const flakyCmd = `${quote(process.execPath)} ${quote(flakyScript)}`;
+
+    // 1. --help / -h are side-effect free for diagnose and flake
+    const diagHelp = await runCliAsync(["diagnose", "--help"], { cwd: workDir, env });
+    assert.equal(diagHelp.status, 0, diagHelp.stderr);
+    assert.match(diagHelp.stdout, /diagnose \[--brief\]/);
+    const flakeHelp = await runCliAsync(["flake", "-h"], { cwd: workDir, env });
+    assert.equal(flakeHelp.status, 0, flakeHelp.stderr);
+    assert.match(flakeHelp.stdout, /flake --target/);
+    assert.equal(fs.existsSync(path.join(workDir, ".vibecode")), false);
+
+    // 2. Missing report -> diagnose exit 2 NOT_FOUND; missing target / invalid --runs / missing contract -> flake exit 2
+    const diagMissing = await runCliAsync(["diagnose"], { cwd: workDir, env });
+    assert.equal(diagMissing.status, 2);
+    assert.match(diagMissing.stderr, /NOT_FOUND/);
+
+    const flakeNoTarget = await runCliAsync(["flake"], { cwd: workDir, env });
+    assert.equal(flakeNoTarget.status, 2);
+    assert.match(flakeNoTarget.stderr, /TARGET_MISSING/);
+
+    for (const badRuns of ["1", "11", "abc", "2.5", "-2"]) {
+      const badRunsRes = await runCliAsync(["flake", "--target", refCmd, "--runs", badRuns], { cwd: workDir, env });
+      assert.equal(badRunsRes.status, 2, `Expected exit 2 for --runs ${badRuns}`);
+      assert.match(badRunsRes.stderr, /CONFIG_INVALID/);
+    }
+
+    const flakeNoContract = await runCliAsync(["flake", "--target", refCmd, "--runs", "2"], { cwd: workDir, env });
+    assert.equal(flakeNoContract.status, 2);
+    assert.match(flakeNoContract.stderr, /CONTRACT_NOT_FOUND/);
+
+    // 3. Ingest + verify broken -> diagnose JSON, --brief, --pretty (exit 1, zero holdout leaks)
+    const ingestRes = await runCliAsync(
+      ["ingest", "--domain", "cli", "--source", refCmd, "--probe", "calc", "--name", "diag-demo", "--force"],
+      { cwd: workDir, env }
+    );
+    assert.equal(ingestRes.status, 0, ingestRes.stdout + ingestRes.stderr);
+
+    const brokenVerify = await runCliAsync(["verify", "--target", brokenCmd, "--no-report"], { cwd: workDir, env });
+    assert.equal(brokenVerify.status, 1, brokenVerify.stdout + brokenVerify.stderr);
+
+    const diagJsonRes = await runCliAsync(["diagnose"], { cwd: workDir, env });
+    assert.equal(diagJsonRes.status, 1, diagJsonRes.stdout + diagJsonRes.stderr);
+    const diagJson = JSON.parse(diagJsonRes.stdout) as {
+      command: string;
+      ok: boolean;
+      totalDiagnosed: number;
+      items: Array<{ invariantId: string; category: string; redacted: boolean }>;
+      repairBrief: string;
+    };
+    assert.equal(diagJson.command, "diagnose");
+    assert.equal(diagJson.ok, false);
+    assert.ok(diagJson.totalDiagnosed >= 2);
+    assert.ok(diagJson.items.some((i) => i.invariantId === "inv-cli-calc" && i.category === "OFF_BY_ONE"));
+    assert.ok(diagJson.items.some((i) => i.redacted === true));
+    assert.equal(diagJsonRes.stdout.includes(holdoutSentinel), false, "diagnose must not leak holdout sentinel");
+
+    const diagBriefRes = await runCliAsync(["diagnose", "--brief"], { cwd: workDir, env });
+    assert.equal(diagBriefRes.status, 1, diagBriefRes.stderr);
+    assert.match(diagBriefRes.stdout, /^# Repair Brief/);
+    assert.throws(() => JSON.parse(diagBriefRes.stdout));
+    assert.equal(diagBriefRes.stdout.includes(holdoutSentinel), false);
+
+    const diagPrettyRes = await runCliAsync(["diagnose", "--pretty"], { cwd: workDir, env });
+    assert.equal(diagPrettyRes.status, 1, diagPrettyRes.stderr);
+    assert.match(diagPrettyRes.stdout, /\[DIAGNOSE\]/);
+    assert.equal(/\x1b\[/.test(diagPrettyRes.stdout), false, "diagnose --pretty non-TTY must not emit ANSI codes");
+    assert.equal(diagPrettyRes.stdout.includes(holdoutSentinel), false);
+
+    // 4. diagnose gracefully works even when .vibecode/contract.json is absent (only last-report.json present)
+    const noContractDir = path.join(tmpDir, "no-contract");
+    fs.mkdirSync(path.join(noContractDir, ".vibecode"), { recursive: true });
+    fs.copyFileSync(
+      path.join(workDir, ".vibecode", "last-report.json"),
+      path.join(noContractDir, ".vibecode", "last-report.json")
+    );
+    const diagNoContract = await runCliAsync(["diagnose"], { cwd: noContractDir, env });
+    assert.equal(diagNoContract.status, 1, diagNoContract.stdout + diagNoContract.stderr);
+    assert.equal(JSON.parse(diagNoContract.stdout).command, "diagnose");
+
+    // 5. Verify passing target -> diagnose exits 0 across JSON, --brief, --pretty
+    const passVerify = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: workDir, env });
+    assert.equal(passVerify.status, 0, passVerify.stdout + passVerify.stderr);
+
+    const diagPassJson = await runCliAsync(["diagnose"], { cwd: workDir, env });
+    assert.equal(diagPassJson.status, 0, diagPassJson.stdout + diagPassJson.stderr);
+    assert.equal(JSON.parse(diagPassJson.stdout).ok, true);
+    assert.equal(JSON.parse(diagPassJson.stdout).totalDiagnosed, 0);
+
+    const diagPassBrief = await runCliAsync(["diagnose", "--brief"], { cwd: workDir, env });
+    assert.equal(diagPassBrief.status, 0);
+    assert.match(diagPassBrief.stdout, /No failures, warnings, or missing adapters diagnosed/);
+
+    // 6. flake deterministic pass -> exit 0 (JSON & --pretty)
+    const flakePass = await runCliAsync(["flake", "--target", refCmd, "--runs", "2", "--slice", "cli-core"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakePass.status, 0, flakePass.stdout + flakePass.stderr);
+    const flakePassJson = JSON.parse(flakePass.stdout) as {
+      command: string;
+      ok: boolean;
+      hasFlakes: boolean;
+      runs: number;
+      deterministicPass: number;
+    };
+    assert.equal(flakePassJson.command, "flake");
+    assert.equal(flakePassJson.ok, true);
+    assert.equal(flakePassJson.hasFlakes, false);
+    assert.equal(flakePassJson.runs, 2);
+    assert.ok(flakePassJson.deterministicPass >= 1);
+
+    const flakePassPretty = await runCliAsync(["flake", "--target", refCmd, "--runs", "2", "--pretty"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakePassPretty.status, 0, flakePassPretty.stdout + flakePassPretty.stderr);
+    assert.match(flakePassPretty.stdout, /\[STABLE\]/);
+    assert.equal(/\x1b\[/.test(flakePassPretty.stdout), false, "flake --pretty non-TTY must not emit ANSI codes");
+
+    // 7. flake intermittent flaky target -> exit 1, detects flaky_intermittent & timestamps normalize mode
+    const flakeIntermittent = await runCliAsync(["flake", "--target", flakyCmd, "--runs", "4"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakeIntermittent.status, 1, flakeIntermittent.stdout + flakeIntermittent.stderr);
+    const flakeFailJson = JSON.parse(flakeIntermittent.stdout) as {
+      ok: boolean;
+      hasFlakes: boolean;
+      flakyIntermittent: number;
+      invariants: Array<{ id: string; classification: string }>;
+    };
+    assert.equal(flakeFailJson.ok, false);
+    assert.equal(flakeFailJson.hasFlakes, true);
+    assert.ok(flakeFailJson.flakyIntermittent >= 1);
+    assert.ok(flakeFailJson.invariants.some((i) => i.id === "inv-cli-calc" && i.classification === "flaky_intermittent"));
+    assert.equal(flakeIntermittent.stdout.includes(holdoutSentinel), false);
+
+    const flakeFailPretty = await runCliAsync(["flake", "--target", flakyCmd, "--runs", "2", "--pretty"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakeFailPretty.status, 1, flakeFailPretty.stderr);
+    assert.match(flakeFailPretty.stdout, /\[FLAKY\]/);
+
+    // 8. flake unknown slice -> exit 2 NOT_FOUND; all-skipped contract -> exit 2
+    const flakeBadSlice = await runCliAsync(["flake", "--target", refCmd, "--slice", "nonexistent"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakeBadSlice.status, 2);
+    assert.match(flakeBadSlice.stderr, /NOT_FOUND/);
+
+    const skippedDir = path.join(tmpDir, "all-skipped");
+    fs.mkdirSync(path.join(skippedDir, ".vibecode"), { recursive: true });
+    fs.writeFileSync(
+      path.join(skippedDir, ".vibecode", "contract.json"),
+      JSON.stringify(
+        {
+          schemaVersion: "0.2.0",
+          target: { name: "all-skipped", domains: ["web"], sources: [] },
+          invariants: [
+            {
+              id: "inv-web-net-only",
+              domain: "web",
+              type: "web_network",
+              severity: "hard",
+              description: "Requires playwright adapter",
+              tags: [],
+              input: { path: "/" },
+              expected: {},
+              tolerance: {}
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    const flakeSkipped = await runCliAsync(
+      ["flake", "--target", "http://127.0.0.1:1", "--runs", "2"],
+      { cwd: skippedDir, env: { ...env, NODE_PATH: "" } }
+    );
+    const flakeSkippedJson = JSON.parse(flakeSkipped.stdout) as {
+      skipped: number;
+      evaluated: number;
+      invariants: Array<{ classification: string }>;
+    };
+    if (flakeSkippedJson.skipped === flakeSkippedJson.invariants.length && flakeSkippedJson.invariants.length > 0) {
+      assert.equal(flakeSkipped.status, 2, "all-skipped flake run must exit 2");
+      assert.equal(flakeSkippedJson.evaluated, 0);
+    }
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});

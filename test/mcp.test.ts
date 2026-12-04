@@ -210,9 +210,11 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
     assert.deepEqual(
       toolsRes.result.tools.map((t) => t.name).sort(),
       [
+        "vibecode_diagnose",
         "vibecode_diff",
         "vibecode_discover",
         "vibecode_doctor",
+        "vibecode_flake",
         "vibecode_ingest",
         "vibecode_lock",
         "vibecode_report",
@@ -271,6 +273,34 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
     assert.equal(props.junitPath?.type, "string");
     assert.equal(props.noReport?.type, "boolean");
     assert.equal(props.label?.type, "string");
+
+    const diagnoseTool = toolsRes.result.tools.find((t) => t.name === "vibecode_diagnose");
+    assert.ok(diagnoseTool, "Expected vibecode_diagnose in tools/list");
+    assert.equal(diagnoseTool.inputSchema.type, "object");
+    assert.equal(diagnoseTool.inputSchema.additionalProperties, false);
+    const diagProps = diagnoseTool.inputSchema.properties ?? {};
+    assert.equal(diagProps.includeVisualHeatmap?.type, "boolean");
+    assert.equal(diagProps.maxBriefChars?.type, "integer");
+    assert.equal(diagProps.briefOnly?.type, "boolean");
+
+    const flakeTool = toolsRes.result.tools.find((t) => t.name === "vibecode_flake");
+    assert.ok(flakeTool, "Expected vibecode_flake in tools/list");
+    assert.equal(flakeTool.inputSchema.type, "object");
+    assert.equal(flakeTool.inputSchema.additionalProperties, false);
+    assert.deepEqual(flakeTool.inputSchema.required, ["target"]);
+    const flakeProps = flakeTool.inputSchema.properties ?? {};
+    assert.equal(flakeProps.target?.type, "string");
+    assert.equal(flakeProps.runs?.type, "integer");
+    assert.equal(flakeProps.invariantIds?.type, "array");
+    assert.equal(flakeProps.sliceIds?.type, "array");
+    assert.equal(flakeProps.strict?.type, "boolean");
+    assert.equal(flakeProps.headers?.type, "object");
+    assert.equal(flakeProps.storageState?.type, "string");
+    assert.equal(
+      "revealHoldouts" in flakeProps,
+      false,
+      "vibecode_flake must never expose revealHoldouts"
+    );
 
     const promptsRes = (await mcp.request("prompts/list")) as {
       result: {
@@ -1153,6 +1183,267 @@ process.exit(2);
     assert.equal(tamperCheck.result.structuredContent.ok, false);
     assert.equal(tamperCheck.result.structuredContent.valid, false);
     assert.equal(tamperCheck.result.structuredContent.contractTampered, true);
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP vibecode_diagnose and vibecode_flake triage failures, detect flakes, enforce storageState containment, and never leak holdouts/secrets", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-diag-flake-");
+  const workDir = path.join(tmpDir, "workspace");
+  const vaultDir = path.join(tmpDir, "vault-secret-99");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const holdoutSentinel = "MCP_DIAG_FLAKE_HOLDOUT_SECRET_4412";
+  const secretToken = "MCP_DIAG_FLAKE_BEARER_TOKEN_8831";
+  const { refCmd, brokenCmd, fixedCmd } = writeCliFixtures(tmpDir, holdoutSentinel);
+
+  const counterFile = path.join(tmpDir, "mcp-flake-counter.txt");
+  const flakyScript = path.join(tmpDir, "flaky-cli.mjs");
+  fs.writeFileSync(
+    flakyScript,
+    `import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: calc-cli <command> [options]\\n\\nCommands:\\n  add     Add two numbers\\n  info    Show JSON info\\n\\nOptions:\\n  --version  Show version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("calc-cli 1.2.0\\n"); process.exit(0); }
+if (args[0] === "add") {
+  const n = (fs.existsSync(${JSON.stringify(counterFile)}) ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8").trim()) : 0) + 1;
+  fs.writeFileSync(${JSON.stringify(counterFile)}, String(n), "utf8");
+  if (n % 2 === 1) {
+    process.stdout.write(String(Number(args[1]) + Number(args[2])) + "\\n");
+    process.exit(0);
+  }
+  process.stdout.write("2026-12-04T12:00:0" + n + "Z wrong-flaky\\n");
+  process.exit(1);
+}
+if (args[0] === "info") {
+  process.stdout.write(JSON.stringify({ ok: true, service: "calc-cli", version: "1.2.0" }) + "\\n");
+  process.exit(0);
+}
+process.stdout.write("wrong-holdout-ok\\n");
+process.exit(0);
+`,
+    "utf8"
+  );
+  const flakyCmd = `${quote(process.execPath)} ${quote(flakyScript)}`;
+
+  const mcp = startMcp({ cwd: workDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-diag-flake-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    // 1. vibecode_diagnose before verify -> NOT_FOUND
+    const noReportDiag = (await mcp.request("tools/call", {
+      name: "vibecode_diagnose",
+      arguments: {}
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+    assert.equal(noReportDiag.result.isError, true);
+    assert.equal(noReportDiag.result.structuredContent.error.code, "NOT_FOUND");
+
+    // 2. Ingest + verify broken target (visible + holdout failures)
+    const ingestRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        source: refCmd,
+        name: "diag-flake-cli",
+        force: true,
+        probes: [{ args: ["add", "2", "3"] }, { args: ["info"] }]
+      }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean } } };
+    assert.equal(ingestRes.result.isError, undefined);
+    assert.equal(ingestRes.result.structuredContent.ok, true);
+
+    const verifyBroken = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: brokenCmd, noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { gate: { passed: boolean } } } };
+    assert.equal(verifyBroken.result.isError, undefined);
+    assert.equal(verifyBroken.result.structuredContent.gate.passed, false);
+
+    // Inject unredacted holdout sentinel + bearer token + vault path into last-report.json to prove defense-in-depth
+    const lastReportPath = path.join(workDir, ".vibecode", "last-report.json");
+    const rawReport = JSON.parse(fs.readFileSync(lastReportPath, "utf8")) as {
+      results: Array<{ id: string; status: string; failures?: string[]; repro?: string; metrics?: Record<string, unknown> }>;
+    };
+    const visFail = rawReport.results.find((r) => !r.id.startsWith("inv-cli-holdout-") && r.status === "fail");
+    const holdoutFail = rawReport.results.find((r) => r.id.startsWith("inv-cli-holdout-"));
+    assert.ok(visFail, "Expected visible failure");
+    assert.ok(holdoutFail, "Expected holdout failure");
+    visFail.failures = [
+      ...(visFail.failures ?? []),
+      `Auth error: Authorization: Bearer ${secretToken} via ${vaultDir}`
+    ];
+    holdoutFail.failures = [`LEAKED ${holdoutSentinel} from ${vaultDir}`];
+    holdoutFail.repro = `vibecode-anything verify --target broken --invariant ${holdoutFail.id}`;
+    holdoutFail.metrics = {};
+    fs.writeFileSync(lastReportPath, JSON.stringify(rawReport, null, 2), "utf8");
+
+    // 3. vibecode_diagnose returns triaged items + repairBrief with zero leaks
+    const diagRes = (await mcp.request("tools/call", {
+      name: "vibecode_diagnose",
+      arguments: { includeVisualHeatmap: false }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          ok: boolean;
+          tool: string;
+          totalDiagnosed: number;
+          items: Array<{ invariantId: string; redacted: boolean; repro?: string; category: string }>;
+          repairBrief: string;
+        };
+      };
+    };
+    assert.equal(diagRes.result.isError, undefined);
+    const diagPayload = diagRes.result.structuredContent;
+    assert.equal(diagPayload.tool, "vibecode_diagnose");
+    assert.equal(diagPayload.ok, false);
+    assert.ok(diagPayload.totalDiagnosed >= 2);
+    assert.ok(Array.isArray(diagPayload.items) && diagPayload.items.length === diagPayload.totalDiagnosed);
+    assert.match(diagPayload.repairBrief, /^# Repair Brief/);
+
+    const diagHoldoutItem = diagPayload.items.find((i) => i.invariantId === holdoutFail.id);
+    assert.ok(diagHoldoutItem, "Expected redacted holdout item in diagnosis");
+    assert.equal(diagHoldoutItem.redacted, true);
+    assert.equal(diagHoldoutItem.repro, undefined);
+
+    const serializedDiag = JSON.stringify(diagPayload);
+    for (const forbidden of [holdoutSentinel, secretToken, vaultDir, "holdouts.json"]) {
+      assert.equal(serializedDiag.includes(forbidden), false, `vibecode_diagnose leaked ${forbidden}`);
+    }
+
+    // 4. vibecode_diagnose with briefOnly + maxBriefChars omits items and respects length budget
+    const briefOnlyRes = (await mcp.request("tools/call", {
+      name: "vibecode_diagnose",
+      arguments: { briefOnly: true, maxBriefChars: 240 }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          tool: string;
+          totalDiagnosed: number;
+          repairBrief: string;
+          items?: unknown;
+        };
+      };
+    };
+    assert.equal(briefOnlyRes.result.isError, undefined);
+    assert.equal(briefOnlyRes.result.structuredContent.tool, "vibecode_diagnose");
+    assert.equal("items" in briefOnlyRes.result.structuredContent, false);
+    assert.ok(briefOnlyRes.result.structuredContent.repairBrief.length <= 240);
+
+    // Invalid vibecode_diagnose arguments -> CONTRACT_INVALID
+    for (const badDiagArgs of [
+      { maxBriefChars: 50 },
+      { maxBriefChars: 99999 },
+      { maxBriefChars: 250.5 },
+      { briefOnly: "yes" },
+      { unknownKey: true }
+    ]) {
+      const badRes = (await mcp.request("tools/call", {
+        name: "vibecode_diagnose",
+        arguments: badDiagArgs
+      })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+      assert.equal(badRes.result.isError, true, `Expected error for diagnose ${JSON.stringify(badDiagArgs)}`);
+      assert.equal(badRes.result.structuredContent.error.code, "CONTRACT_INVALID");
+    }
+
+    // 5. vibecode_flake rejects revealHoldouts, invalid runs, missing target, and unsafe storageState paths
+    const outsideStorage = path.join(tmpDir, "outside-storage.json");
+    fs.writeFileSync(outsideStorage, JSON.stringify({ cookies: [], origins: [] }), "utf8");
+    const validStorage = path.join(workDir, "storage.json");
+    fs.writeFileSync(validStorage, JSON.stringify({ cookies: [], origins: [] }), "utf8");
+
+    const missingTargetFlake = (await mcp.request("tools/call", {
+      name: "vibecode_flake",
+      arguments: {}
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+    assert.equal(missingTargetFlake.result.isError, true);
+    assert.equal(missingTargetFlake.result.structuredContent.error.code, "TARGET_MISSING");
+
+    for (const badFlakeArgs of [
+      { target: fixedCmd, revealHoldouts: true },
+      { target: fixedCmd, runs: 1 },
+      { target: fixedCmd, runs: 11 },
+      { target: fixedCmd, runs: 2.5 },
+      { target: fixedCmd, storageState: "../outside-storage.json" },
+      { target: fixedCmd, storageState: outsideStorage },
+      { target: fixedCmd, storageState: ".vibecode/holdouts.json" },
+      { target: fixedCmd, storageState: ".vibecode-vault/abc/holdouts.json" },
+      { target: fixedCmd, unknownFlag: true }
+    ]) {
+      const badRes = (await mcp.request("tools/call", {
+        name: "vibecode_flake",
+        arguments: badFlakeArgs
+      })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+      assert.equal(badRes.result.isError, true, `Expected rejection for flake ${JSON.stringify(badFlakeArgs)}`);
+      assert.equal(badRes.result.structuredContent.error.code, "CONTRACT_INVALID");
+    }
+
+    // 6. vibecode_flake detects flaky intermittent invariant and redacts holdouts with zero leaks
+    const flakeFailRes = (await mcp.request("tools/call", {
+      name: "vibecode_flake",
+      arguments: { target: flakyCmd, runs: 4, storageState: "storage.json" }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          tool: string;
+          ok: boolean;
+          hasFlakes: boolean;
+          runs: number;
+          flakyIntermittent: number;
+          invariants: Array<{
+            id: string;
+            redacted: boolean;
+            classification: string;
+            sampleFailures: string[];
+          }>;
+        };
+      };
+    };
+    assert.equal(flakeFailRes.result.isError, undefined);
+    const flakePayload = flakeFailRes.result.structuredContent;
+    assert.equal(flakePayload.tool, "vibecode_flake");
+    assert.equal(flakePayload.ok, false);
+    assert.equal(flakePayload.hasFlakes, true);
+    assert.equal(flakePayload.runs, 4);
+    assert.ok(flakePayload.flakyIntermittent >= 1);
+    const flakyAdd = flakePayload.invariants.find((i) => i.id === "inv-cli-add-2-3");
+    assert.ok(flakyAdd && flakyAdd.classification === "flaky_intermittent");
+    const holdoutFlake = flakePayload.invariants.find((i) => i.id.startsWith("inv-cli-holdout-"));
+    assert.ok(holdoutFlake, "Expected holdout invariant in flake report");
+    assert.equal(holdoutFlake.redacted, true);
+    assert.deepEqual(holdoutFlake.sampleFailures, []);
+
+    const serializedFlake = JSON.stringify(flakePayload);
+    for (const forbidden of [holdoutSentinel, vaultDir, "holdouts.json"]) {
+      assert.equal(serializedFlake.includes(forbidden), false, `vibecode_flake leaked ${forbidden}`);
+    }
+
+    // 7. vibecode_flake against deterministic passing target -> ok: true, hasFlakes: false
+    const flakePassRes = (await mcp.request("tools/call", {
+      name: "vibecode_flake",
+      arguments: { target: fixedCmd, runs: 2, sliceIds: ["cli-core"] }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: { ok: boolean; hasFlakes: boolean; deterministicPass: number; evaluated: number };
+      };
+    };
+    assert.equal(flakePassRes.result.isError, undefined);
+    assert.equal(flakePassRes.result.structuredContent.ok, true);
+    assert.equal(flakePassRes.result.structuredContent.hasFlakes, false);
+    assert.ok(flakePassRes.result.structuredContent.deterministicPass >= 1);
   } finally {
     await mcp.close();
     cleanupDir(tmpDir);
