@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { parseYaml } from "../core/yaml.js";
 import { mergeHeaders, redactHeaders } from "./trace.js";
 import type {
   ApiEndpointOption,
@@ -587,9 +588,13 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
   const isUrl = /^https?:\/\//i.test(source);
   if (!isUrl) {
     const abs = path.resolve(options.cwd || process.cwd(), source);
-    if (fs.existsSync(abs) && abs.toLowerCase().endsWith(".json")) {
+    const lowerAbs = abs.toLowerCase();
+    const isJsonSpec = lowerAbs.endsWith(".json");
+    const isYamlSpec = lowerAbs.endsWith(".yaml") || lowerAbs.endsWith(".yml");
+    if (fs.existsSync(abs) && (isJsonSpec || isYamlSpec)) {
       try {
-        const doc: unknown = JSON.parse(fs.readFileSync(abs, "utf8"));
+        const rawText = fs.readFileSync(abs, "utf8");
+        const doc: unknown = isYamlSpec ? parseYaml(rawText) : JSON.parse(rawText);
         if (isOpenApiDoc(doc)) {
           specDoc = doc;
           baseUrl = pickBaseUrlFromSpec(doc, options);
