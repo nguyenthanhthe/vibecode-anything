@@ -179,23 +179,25 @@ test("M3: HTTP fallback ingests routes + HTML landmarks without Playwright and v
     res.writeHead(200, { "content-type": "text/html" });
     res.end("<html><head><title>Broken</title></head><body><main>Empty</main></body></html>");
   });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-web-m3-"));
   try {
-    const result = await ingestWeb({ source: good.baseUrl, routes: ["/"], cwd: process.cwd() }, { playwright: null });
+    const result = await ingestWeb({ source: good.baseUrl, routes: ["/"], cwd: tmpDir }, { playwright: null });
     assert.equal(result.domain, "web");
     assert.ok(result.invariants.length >= 1);
     assert.equal(result.invariants[0].type, "web_route");
     assert.ok(result.warnings.some((w) => w.code === "ADAPTER_DEGRADED"));
 
     const inv = result.invariants[0];
-    const pass = await verifyWebInvariant(inv, { target: good.baseUrl, cwd: process.cwd() }, { playwright: null });
+    const pass = await verifyWebInvariant(inv, { target: good.baseUrl, cwd: tmpDir }, { playwright: null });
     assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
 
-    const fail = await verifyWebInvariant(inv, { target: broken.baseUrl, cwd: process.cwd() }, { playwright: null });
+    const fail = await verifyWebInvariant(inv, { target: broken.baseUrl, cwd: tmpDir }, { playwright: null });
     assert.equal(fail.status, "fail");
     assert.ok(fail.failures!.some((f) => f.includes("missing landmark") || f.includes("title")));
   } finally {
     await stopServer(good.server);
     await stopServer(broken.server);
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -372,16 +374,17 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
     res.end("<html><head><title>Wrong Title</title></head><body><header>H</header><main><h1>Wrong Heading</h1></main></body></html>");
   });
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-web-reg-"));
   try {
-    const ing = await ingestWeb({ source: refApp.baseUrl, routes: ["/"], cwd: process.cwd() }, { playwright: null });
+    const ing = await ingestWeb({ source: refApp.baseUrl, routes: ["/"], cwd: tmpDir }, { playwright: null });
     const inv = ing.invariants[0];
     assert.equal(inv.expected.titleContains, "Real Title");
     assert.equal(inv.expected.landmarks!.find((l) => l.tag === "h1")?.textContains, "Real Heading");
 
-    const pass = await verifyWebInvariant(inv, { target: refApp.baseUrl, cwd: process.cwd() }, { playwright: null });
+    const pass = await verifyWebInvariant(inv, { target: refApp.baseUrl, cwd: tmpDir }, { playwright: null });
     assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
 
-    const fail = await verifyWebInvariant(inv, { target: badTitleAndH1.baseUrl, cwd: process.cwd() }, { playwright: null });
+    const fail = await verifyWebInvariant(inv, { target: badTitleAndH1.baseUrl, cwd: tmpDir }, { playwright: null });
     assert.equal(fail.status, "fail");
     assert.ok(fail.failures!.some((f) => f.includes("title missing")));
     assert.ok(fail.failures!.some((f) => f.includes("landmark <h1> missing text")));
@@ -405,7 +408,7 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
         }
       ]
     } as ContractV02;
-    const boxReport = await verifyContract(boxContract, { target: refApp.baseUrl, cwd: process.cwd(), strict: false }, { playwright: null });
+    const boxReport = await verifyContract(boxContract, { target: refApp.baseUrl, cwd: tmpDir, strict: false }, { playwright: null });
     assert.equal(boxReport.results[0].status, "skipped");
     assert.equal(boxReport.results[0].diagnostic?.code, "ADAPTER_MISSING");
     assert.equal(boxReport.gate.status, "incomplete");
@@ -413,11 +416,12 @@ test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without
     // HTTP query params forwarding
     const apiIng = await ingestApi({ source: refApp.baseUrl, endpoints: [{ method: "GET", path: "/items", query: { status: "done" } }] });
     assert.equal((apiIng.invariants[0].expected.jsonSubset as { filter: string }).filter, "done");
-    const apiPass = await verifyApiRepoInvariant(apiIng.invariants[0], { target: refApp.baseUrl, cwd: process.cwd() });
+    const apiPass = await verifyApiRepoInvariant(apiIng.invariants[0], { target: refApp.baseUrl, cwd: tmpDir });
     assert.equal(apiPass.status, "pass");
   } finally {
     await stopServer(refApp.server);
     await stopServer(badTitleAndH1.server);
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -431,22 +435,24 @@ test("Minimal paragraph-only pages (like example.com) extract <p> landmark fallb
     res.end("<!doctype html><html><head><title>Example Domain</title></head><body><p>Hello</p></body></html>");
   });
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-web-min-"));
   try {
-    const ing = await ingestWeb({ source: refMinimal.baseUrl, routes: ["/"], cwd: process.cwd() }, { playwright: null });
+    const ing = await ingestWeb({ source: refMinimal.baseUrl, routes: ["/"], cwd: tmpDir }, { playwright: null });
     const inv = ing.invariants[0];
     assert.equal(inv.expected.landmarks?.length, 1);
     assert.equal(inv.expected.landmarks?.[0].tag, "p");
     assert.ok(inv.expected.landmarks?.[0].textContains?.includes("This domain is for use in documentation"));
 
-    const pass = await verifyWebInvariant(inv, { target: refMinimal.baseUrl, cwd: process.cwd() }, { playwright: null });
+    const pass = await verifyWebInvariant(inv, { target: refMinimal.baseUrl, cwd: tmpDir }, { playwright: null });
     assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
 
-    const fail = await verifyWebInvariant(inv, { target: fakeBody.baseUrl, cwd: process.cwd() }, { playwright: null });
+    const fail = await verifyWebInvariant(inv, { target: fakeBody.baseUrl, cwd: tmpDir }, { playwright: null });
     assert.equal(fail.status, "fail");
     assert.ok(fail.failures?.some((f) => f.includes("landmark <p> missing text")));
   } finally {
     await stopServer(refMinimal.server);
     await stopServer(fakeBody.server);
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

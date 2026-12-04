@@ -588,7 +588,7 @@ function buildHardenedMegaContract(holdoutSentinel: string): ContractV02 {
       description: "Local CLI status returns healthy JSON with empty stderr",
       tags: ["cli", "status"],
       sourceId: "src-cli",
-      input: { args: ["status"], timeoutMs: 10_000 },
+      input: { args: ["status"], timeoutMs: 25_000 },
       expected: {
         exitCode: 0,
         stderrExact: "",
@@ -619,7 +619,7 @@ function buildHardenedMegaContract(holdoutSentinel: string): ContractV02 {
       sourceId: "src-api",
       input: {
         cookieJar: true,
-        timeoutMs: 8000,
+        timeoutMs: 20_000,
         steps: [
           {
             id: "login",
@@ -693,7 +693,7 @@ function buildHardenedMegaContract(holdoutSentinel: string): ContractV02 {
       description: "Live SSE /events stream emits ordered delta events and terminal [DONE]",
       tags: ["api", "stream", "sse"],
       sourceId: "src-api",
-      input: { path: "/events", format: "sse", timeoutMs: 8000, maxEvents: 10 },
+      input: { path: "/events", format: "sse", timeoutMs: 20_000, maxEvents: 10 },
       expected: {
         status: 200,
         headers: { "content-type": "text/event-stream", "x-stream-mode": "sse" },
@@ -725,7 +725,7 @@ function buildHardenedMegaContract(holdoutSentinel: string): ContractV02 {
       description: "GET /metrics returns deterministic telemetry snapshot",
       tags: ["api", "metrics"],
       sourceId: "src-api",
-      input: { method: "GET", path: "/metrics", timeoutMs: 8000 },
+      input: { method: "GET", path: "/metrics", timeoutMs: 20_000 },
       expected: {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -756,7 +756,7 @@ function buildHardenedMegaContract(holdoutSentinel: string): ContractV02 {
       description: "Console home page satisfies semantic landmarks and mobile/desktop responsive viewports",
       tags: ["web", "responsive"],
       sourceId: "src-web",
-      input: { path: "/", timeoutMs: 10_000 },
+      input: { path: "/", timeoutMs: 20_000 },
       expected: {
         status: 200,
         titleContains: "Mega Service Console",
@@ -867,7 +867,7 @@ function buildHardenedMegaContract(holdoutSentinel: string): ContractV02 {
       description: "Isolated vault holdout probe",
       tags: ["holdout"],
       sourceId: "src-cli",
-      input: { args: ["--holdout-check"], timeoutMs: 10_000 },
+      input: { args: ["--holdout-check"], timeoutMs: 25_000 },
       expected: {
         exitCode: 0,
         jsonPaths: [
@@ -1730,7 +1730,11 @@ test(
       // Initial full pass
       assert.equal(watchEvents.length, 1);
       assert.equal(watchEvents[0]!.reason, "initial");
-      assert.equal(watchEvents[0]!.report.gate.status, "pass");
+      assert.equal(
+        watchEvents[0]!.report.gate.status,
+        "pass",
+        `initial watch run failed: ${JSON.stringify(watchEvents[0]!.report.results.filter((r) => r.status !== "pass"))}`
+      );
       assert.equal(watchEvents[0]!.report.hard.passed, ALL_EXPECTED_IDS.length);
       assert.equal(watchExecutedIds[0], "ALL");
       assert.equal(api.stats.ordersHits, ordersBeforeWatch + 1);

@@ -2971,6 +2971,10 @@ function analyzeJsTestBlock(
 
               // Walk chained Supertest calls: `.set()`, `.query()`, `.send()`, `.expect()`, `.auth()`
               let cur = verbClose + 1;
+              let headerCount = Object.keys(call.headers).length;
+              let queryCount = Object.keys(call.query).length;
+              let subsetCount = isPlainRecord(call.jsonSubset) ? Object.keys(call.jsonSubset).length : 0;
+              let sendCount = 0;
               while (cur + 2 < endIdx && tokens[cur].kind === "punct" && tokens[cur].value === ".") {
                 const mTok = tokens[cur + 1];
                 if (!mTok || mTok.kind !== "ident") break;
@@ -2978,8 +2982,33 @@ function analyzeJsTestBlock(
                 if (mOpen >= endIdx || tokens[mOpen].kind !== "punct" || tokens[mOpen].value !== "(") break;
                 const mClose = matchingParen[mOpen];
                 if (mClose <= mOpen || mClose >= endIdx) break;
-                const mArgs = splitTopLevelArgs(ctx, mOpen + 1, mClose);
                 const mName = mTok.value;
+
+                // O(1) short-circuit once bounded buckets are already saturated so 5,000+ chains stay strictly linear
+                if (mName === "query" && queryCount >= MAX_LITERAL_ENTRIES) {
+                  cur = mClose + 1;
+                  continue;
+                }
+                if ((mName === "set" || mName === "header") && headerCount >= MAX_LITERAL_ENTRIES) {
+                  cur = mClose + 1;
+                  continue;
+                }
+                if (mName === "send" && sendCount >= MAX_LITERAL_ENTRIES) {
+                  cur = mClose + 1;
+                  continue;
+                }
+                if (
+                  mName === "expect" &&
+                  subsetCount >= MAX_LITERAL_ENTRIES &&
+                  mOpen + 1 < mClose &&
+                  tokens[mOpen + 1].kind === "punct" &&
+                  tokens[mOpen + 1].value === "{"
+                ) {
+                  cur = mClose + 1;
+                  continue;
+                }
+
+                const mArgs = splitTopLevelArgs(ctx, mOpen + 1, mClose);
 
                 if (mName === "set" || mName === "header") {
                   if (mArgs.length >= 2) {
@@ -2990,6 +3019,7 @@ function analyzeJsTestBlock(
                       defineOwn(rawObj, k.value, v.value);
                       const sh = sanitizeHeadersObject(rawObj);
                       mergeBoundedRecord(call.headers, sh.headers);
+                      headerCount = Object.keys(call.headers).length;
                       if (sh.stripped) call.hadSecretStripped = true;
                     }
                   } else if (mArgs.length === 1) {
@@ -2997,6 +3027,7 @@ function analyzeJsTestBlock(
                     if (obj.ok && isPlainRecord(obj.value)) {
                       const sh = sanitizeHeadersObject(obj.value);
                       mergeBoundedRecord(call.headers, sh.headers);
+                      headerCount = Object.keys(call.headers).length;
                       if (sh.stripped) call.hadSecretStripped = true;
                     }
                   }
@@ -3007,14 +3038,17 @@ function analyzeJsTestBlock(
                   if (qv.ok && isPlainRecord(qv.value)) {
                     const sq = sanitizeQueryRecord(qv.value);
                     mergeBoundedRecord(call.query, sq.query);
+                    queryCount = Object.keys(call.query).length;
                     if (sq.stripped) call.hadSecretStripped = true;
                   } else if (qv.ok && typeof qv.value === "string") {
                     const params = new URLSearchParams(qv.value);
                     const rec: Record<string, string> = {};
                     if (extractSafeQueryEntries(params, rec)) call.hadSecretStripped = true;
                     mergeBoundedRecord(call.query, rec);
+                    queryCount = Object.keys(call.query).length;
                   }
                 } else if (mName === "send" && mArgs.length >= 1) {
+                  sendCount++;
                   const sv = evalJsExpr(ctx, mArgs[0].start, mArgs[0].end, bindings);
                   if (sv.ok && sv.value !== undefined) {
                     call.hasBody = true;
@@ -3030,6 +3064,7 @@ function analyzeJsTestBlock(
                       if (a1.ok) {
                         if (isPlainRecord(a1.value) || Array.isArray(a1.value)) {
                           call.jsonSubset = mergeJsonSubset(call.jsonSubset, a1.value);
+                          if (isPlainRecord(call.jsonSubset)) subsetCount = Object.keys(call.jsonSubset).length;
                         } else if (typeof a1.value === "string") {
                           pushUniqueString(call.bodyContains, a1.value);
                         }
@@ -3037,6 +3072,7 @@ function analyzeJsTestBlock(
                     }
                   } else if (a0.ok && (isPlainRecord(a0.value) || Array.isArray(a0.value))) {
                     call.jsonSubset = mergeJsonSubset(call.jsonSubset, a0.value);
+                    if (isPlainRecord(call.jsonSubset)) subsetCount = Object.keys(call.jsonSubset).length;
                   } else if (a0.ok && typeof a0.value === "string" && mArgs.length >= 2) {
                     const hName = a0.value;
                     const a1Tok = tokens[mArgs[1].start];
