@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ingest } from "../dist/ingestors/index.js";
 import { importInsomniaExport } from "../dist/ingestors/api-collections.js";
+import { ingestAsyncApi, isAsyncApiText, parseAsyncApiSpec } from "../dist/ingestors/asyncapi.js";
 import { importPostmanCollection } from "../dist/ingestors/bridges.js";
 import { ingestCurl } from "../dist/ingestors/curl.js";
 import { ingestGraphql, isGraphqlIntrospectionDoc, parseGraphqlSchema } from "../dist/ingestors/graphql.js";
@@ -15,6 +16,7 @@ import { ingestHttpFile } from "../dist/ingestors/http-file.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { exportClientCode, formatPrettyClientExport } from "../dist/core/client-codegen.js";
 import { diffContracts } from "../dist/core/compose.js";
+import { exportContractDocs, formatPrettyDocsExport, writeContractDocs } from "../dist/core/docs-export.js";
 import { VibecodeError } from "../dist/core/errors.js";
 import { exportGraphqlSchema, formatPrettyGraphqlExport, writeGraphqlSchema } from "../dist/core/graphql-export.js";
 import { exportHarArchive, formatPrettyHarExport } from "../dist/core/har-export.js";
@@ -50,6 +52,7 @@ import * as task13 from "./tasks/13-mock-server-http-export/task.ts";
 import * as task14 from "./tasks/14-client-codegen-har-replay/task.ts";
 import * as task15 from "./tasks/15-graphql-mcp-export/task.ts";
 import * as task16 from "./tasks/16-schema-load-export/task.ts";
+import * as task17 from "./tasks/17-docs-asyncapi-export/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
@@ -641,6 +644,68 @@ function naiveTelemetryCliCheck(targetCmd: string, cwd: string): boolean {
   try {
     const parsed = JSON.parse(res.stdout) as { ok?: unknown; service?: unknown };
     return parsed?.ok === true && parsed?.service === "ingest";
+  } catch {
+    return false;
+  }
+}
+
+async function naiveWebhookReceiverCheck(baseUrl: string): Promise<boolean> {
+  const checks: Array<{ method: string; path: string; body: unknown; okKey: string }> = [
+    {
+      method: "POST",
+      path: "/webhooks/orders/acme",
+      body: { orderId: "ord-42", amountCents: 4995, currency: "USD" },
+      okKey: "accepted"
+    },
+    {
+      method: "PUT",
+      path: "/webhooks/orders/retry",
+      body: { orderId: "ord-42", attempt: 2 },
+      okKey: "accepted"
+    },
+    {
+      method: "POST",
+      path: "/webhooks/billing/us-east/paid",
+      body: { invoiceId: "inv-500", paidAt: "2026-01-01T00:00:00Z" },
+      okKey: "received"
+    },
+    {
+      method: "PATCH",
+      path: "/webhooks/billing/disputes",
+      body: { disputeId: "dsp-7", email: "webhook@example.com" },
+      okKey: "acknowledged"
+    }
+  ];
+  for (const c of checks) {
+    const res = await fetch(`${baseUrl}${c.path}`, {
+      method: c.method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(c.body)
+    });
+    if (res.status < 200 || res.status >= 300) return false;
+    try {
+      const parsed = (await res.json()) as Record<string, unknown> | null;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      if (!parsed[c.okKey]) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function naiveWebhookDocsCliCheck(targetCmd: string, cwd: string): boolean {
+  const [bin, ...base] = splitCommand(targetCmd);
+  const r1 = runCommand(bin, [...base, "dispatch", "--channel", "orders", "--format", "json"], {
+    cwd,
+    stdin: task17.CLEAN_CLI_DISPATCH_STDIN
+  });
+  const r2 = runCommand(bin, [...base, "docs-check", "--format", "json"], { cwd });
+  if (r1.exitCode !== 0 || r2.exitCode !== 0) return false;
+  try {
+    const p1 = JSON.parse(r1.stdout) as { ok?: unknown };
+    const p2 = JSON.parse(r2.stdout) as { ok?: unknown };
+    return p1?.ok === true && p2?.ok === true;
   } catch {
     return false;
   }
@@ -5467,6 +5532,652 @@ async function runBenchmarks(): Promise<void> {
         }
       } finally {
         removeDirSafe(task16Dir);
+      }
+    }
+
+    /* ---- 6n. AsyncAPI 2.6/3.0 Webhooks, Docs Portal Export & Cycle 29 Security Regressions (17-docs-asyncapi-export) ---- */
+    {
+      const task17Dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-bench-17-"));
+      try {
+        const targetCliPath = path.join(task17Dir, "webhook-cli.mjs");
+        fs.writeFileSync(targetCliPath, task17.WEBHOOK_CLI_REF_SRC, "utf8");
+        const cliCommand = `${quote(process.execPath)} ${quote(targetCliPath)}`;
+
+        const asyncV2Path = path.join(task17Dir, "orders-webhooks.v2.yaml");
+        const asyncV3Path = path.join(task17Dir, "billing-webhooks.v3.json");
+        fs.writeFileSync(asyncV2Path, task17.ASYNCAPI_V2_YAML, "utf8");
+        fs.writeFileSync(asyncV3Path, task17.ASYNCAPI_V3_JSON, "utf8");
+
+        const holdoutLiterals = [
+          task17.HOLDOUT_MARKERS.httpId,
+          task17.HOLDOUT_MARKERS.httpPath,
+          task17.HOLDOUT_MARKERS.httpSecret,
+          task17.HOLDOUT_MARKERS.cliId,
+          task17.HOLDOUT_MARKERS.cliArg,
+          task17.HOLDOUT_MARKERS.webId,
+          task17.HOLDOUT_MARKERS.webPath,
+          task17.HOLDOUT_MARKERS.webTitle
+        ];
+
+        const t0 = performance.now();
+
+        // 1. Ingest AsyncAPI 2.6 YAML + AsyncAPI 3.0 JSON via ingestAsyncApi()
+        if (!isAsyncApiText(task17.ASYNCAPI_V2_YAML) || !isAsyncApiText(task17.ASYNCAPI_V3_JSON)) {
+          throw new Error("17-docs-asyncapi-export isAsyncApiText failed to detect AsyncAPI 2.6/3.0 specs");
+        }
+        const parsedV2 = parseAsyncApiSpec(task17.ASYNCAPI_V2_YAML);
+        const parsedV3 = parseAsyncApiSpec(task17.ASYNCAPI_V3_JSON);
+        if (parsedV2.version !== "2.6.0" || parsedV2.channels.length !== 2) {
+          throw new Error(`17-docs-asyncapi-export unexpected AsyncAPI 2.6 parse: v=${parsedV2.version} ch=${parsedV2.channels.length}`);
+        }
+        if (parsedV3.version !== "3.0.0" || parsedV3.channels.length !== 2) {
+          throw new Error(`17-docs-asyncapi-export unexpected AsyncAPI 3.0 parse: v=${parsedV3.version} ch=${parsedV3.channels.length}`);
+        }
+
+        const ingV2 = await ingestAsyncApi({ source: asyncV2Path, cwd: task17Dir });
+        const ingV3 = await ingestAsyncApi({ source: asyncV3Path, cwd: task17Dir });
+        const combinedWebhookInvariants = [...ingV2.invariants, ...ingV3.invariants];
+        if (combinedWebhookInvariants.length !== 4) {
+          throw new Error(`17-docs-asyncapi-export expected 4 AsyncAPI webhook invariants, got ${combinedWebhookInvariants.length}`);
+        }
+
+        const webhookContract = makeDefaultContract({
+          name: "order-billing-webhooks",
+          domain: "api",
+          source: "http://127.0.0.1:4017"
+        });
+        webhookContract.target.domains = ["api"];
+        webhookContract.target.sources = [...ingV2.sources, ...ingV3.sources.map((s) => ({ ...s, id: "src-2" }))];
+        webhookContract.invariants = combinedWebhookInvariants.map((inv, idx) => ({
+          ...inv,
+          sourceId: idx < 2 ? "src-1" : "src-2"
+        }));
+        const webhookValid = validateContract(webhookContract);
+        if (!webhookValid.ok) {
+          throw new Error(`17-docs-asyncapi-export combined AsyncAPI contract invalid: ${webhookValid.errors[0]?.message}`);
+        }
+
+        // 2. Export mixed CLI + API (AsyncAPI) + Web docs across markdown, html, llms-txt (holdouts opaque, zero CDN)
+        const mixedDocsWithHoldouts = task17.buildMixedDocsContract(combinedWebhookInvariants, cliCommand, {
+          includeHoldouts: true
+        });
+        const cliVerifyContract = task17.buildCliVerificationContract(cliCommand);
+
+        const mdPath = path.join(task17Dir, "docs", "reference.md");
+        const htmlPath = path.join(task17Dir, "docs", "portal.html");
+        const llmsPath = path.join(task17Dir, "docs", "llms.txt");
+
+        const mdExp = writeContractDocs(mixedDocsWithHoldouts, mdPath, {
+          format: "markdown",
+          title: "Order & Billing Webhook Reference",
+          strict: true
+        });
+        const mdRepeat = exportContractDocs(mixedDocsWithHoldouts, {
+          format: "markdown",
+          title: "Order & Billing Webhook Reference",
+          strict: true
+        });
+        const htmlExp = writeContractDocs(mixedDocsWithHoldouts, htmlPath, {
+          format: "html",
+          title: "Order & Billing Webhook Reference",
+          strict: true
+        });
+        const htmlRepeat = exportContractDocs(mixedDocsWithHoldouts, {
+          format: "html",
+          title: "Order & Billing Webhook Reference",
+          strict: true
+        });
+        const llmsExp = writeContractDocs(mixedDocsWithHoldouts, llmsPath, {
+          format: "llms-txt",
+          title: "Order & Billing Webhook Reference",
+          strict: true
+        });
+        const llmsRepeat = exportContractDocs(mixedDocsWithHoldouts, {
+          format: "llms-txt",
+          title: "Order & Billing Webhook Reference",
+          strict: true
+        });
+
+        if (
+          mdExp.content !== mdRepeat.content ||
+          htmlExp.content !== htmlRepeat.content ||
+          llmsExp.content !== llmsRepeat.content
+        ) {
+          throw new Error("17-docs-asyncapi-export exportContractDocs was not byte-for-byte deterministic");
+        }
+
+        for (const exp of [mdExp, htmlExp, llmsExp]) {
+          if (
+            exp.httpCount !== 4 ||
+            exp.cliCount !== 2 ||
+            exp.webCount !== 2 ||
+            exp.documentedCount !== 8 ||
+            exp.skippedInvariants.length !== 0
+          ) {
+            throw new Error(
+              `17-docs-asyncapi-export unexpected docs counts (${exp.format}): doc=${exp.documentedCount}, http=${exp.httpCount}, cli=${exp.cliCount}, web=${exp.webCount}, skipped=${exp.skippedInvariants.length}`
+            );
+          }
+          const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyDocsExport(exp, exp.outPath, false)}`;
+          for (const marker of holdoutLiterals) {
+            if (combined.includes(marker)) {
+              throw new Error(`17-docs-asyncapi-export ${exp.format} leaked holdout marker: ${marker}`);
+            }
+          }
+          if (
+            !exp.content.includes("/webhooks/orders/acme") ||
+            !exp.content.includes("/webhooks/billing/us-east/paid") ||
+            !exp.content.includes("dispatch --channel orders --format json") ||
+            !exp.content.includes("/webhooks")
+          ) {
+            throw new Error(`17-docs-asyncapi-export ${exp.format} missing documented HTTP/CLI/Web sections`);
+          }
+        }
+
+        const isZeroCdnHtml = (html: string): boolean =>
+          html.startsWith("<!DOCTYPE html>") &&
+          html.includes('id="docs-search"') &&
+          html.includes('data-filter="http"') &&
+          html.includes('data-filter="cli"') &&
+          html.includes('data-filter="web"') &&
+          html.includes("data-copy-btn") &&
+          html.includes('id="theme-toggle"') &&
+          !/<script\b[^>]*\bsrc\s*=/i.test(html) &&
+          !/<link\b[^>]*\bhref\s*=\s*["']?https?:\/\//i.test(html) &&
+          !/@import\b/i.test(html) &&
+          !/url\(\s*["']?https?:\/\//i.test(html) &&
+          !/<(?:img|iframe|audio|video|source)\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i.test(html);
+
+        if (!isZeroCdnHtml(htmlExp.content)) {
+          throw new Error("17-docs-asyncapi-export HTML portal failed zero-CDN / interactive controls check");
+        }
+        if (
+          !llmsExp.content.startsWith("# Order & Billing Webhook Reference\n") ||
+          !llmsExp.content.includes("## HTTP Endpoints") ||
+          !llmsExp.content.includes("## CLI Commands") ||
+          !llmsExp.content.includes("## Web Routes & Flows")
+        ) {
+          throw new Error("17-docs-asyncapi-export llms-txt missing required llmstxt.org structure");
+        }
+
+        const ingestMs = performance.now() - t0;
+
+        // 3. Clean verification against live ephemeral 127.0.0.1:0 webhook receiver + CLI target
+        let verifyMs = 0;
+        await task17.withWebhookServer({ options: {} }, async ({ url: cleanUrl }) => {
+          const t1 = performance.now();
+          const cleanWebhookReport = await verifyContract(webhookContract, makeCtx(task17Dir, webhookContract, cleanUrl, false));
+          const cleanCliReport = await verifyContract(cliVerifyContract, makeCtx(task17Dir, cliVerifyContract, cliCommand, false));
+          verifyMs = performance.now() - t1;
+
+          if (!cleanWebhookReport.gate.passed || cleanWebhookReport.hard.parity !== 1) {
+            throw new Error(`clean 17-docs-asyncapi-export (api) failed gate: ${summarizeFailure(cleanWebhookReport)}`);
+          }
+          if (!cleanCliReport.gate.passed || cleanCliReport.hard.parity !== 1) {
+            throw new Error(`clean 17-docs-asyncapi-export (cli) failed gate: ${summarizeFailure(cleanCliReport)}`);
+          }
+
+          coverage.push({
+            task: task17.id,
+            domain: "api",
+            ingestMs: Number(ingestMs.toFixed(1)),
+            verifyMs: Number(verifyMs.toFixed(1)),
+            invariants: mixedDocsWithHoldouts.invariants.filter((i) => !i.holdout).length,
+            hard: mixedDocsWithHoldouts.invariants.filter((i) => !i.holdout && i.severity === "hard").length,
+            soft: mixedDocsWithHoldouts.invariants.filter((i) => !i.holdout && i.severity === "soft").length,
+            cleanGate: cleanWebhookReport.gate.status,
+            cleanHardParity: cleanWebhookReport.hard.parity
+          });
+        });
+
+        // ---- 4 subtle API mutants (+4 api) ----
+        // API Mutant 1: AsyncAPI 2.6 YAML POST /webhooks/orders/acme returns HTTP 200 (instead of 202) and non-UUID deliveryId
+        await task17.withWebhookServer({ options: { v2StatusAndUuidDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveWebhookReceiverCheck(url);
+          const report = await verifyContract(webhookContract, makeCtx(task17Dir, webhookContract, url, false));
+          const caught = !report.gate.passed;
+          mutations.push({
+            domain: "api",
+            bugId: "asyncapi-v2-webhook-status-and-uuid-drift",
+            description: "AsyncAPI 2.6 POST /webhooks/orders/acme returns HTTP 200 (expected 202) & non-UUID deliveryId; naive 2xx JSON check passes while verifyContract catches status & UUID format drift",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 2: AsyncAPI 2.6 YAML PUT /webhooks/orders/retry returns float attempt=1.5 & undocumented extra key internalQueue
+        await task17.withWebhookServer({ options: { v2ExtraKeyAndFloatDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveWebhookReceiverCheck(url);
+          const report = await verifyContract(webhookContract, makeCtx(task17Dir, webhookContract, url, false));
+          const caught = !report.gate.passed;
+          mutations.push({
+            domain: "api",
+            bugId: "asyncapi-v2-webhook-extra-key-and-float-drift",
+            description: "AsyncAPI 2.6 PUT /webhooks/orders/retry returns HTTP 200 with float attempt=1.5 & undeclared internalQueue; naive check passes while verifyContract catches integer & additionalProperties violations",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 3: AsyncAPI 3.0 JSON POST /webhooks/billing/us-east/paid drifts ledgerStatus="archived" & PATCH disputes returns priority=9 (>max 5)
+        await task17.withWebhookServer({ options: { v3EnumAndRangeDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveWebhookReceiverCheck(url);
+          const report = await verifyContract(webhookContract, makeCtx(task17Dir, webhookContract, url, false));
+          const caught = !report.gate.passed;
+          mutations.push({
+            domain: "api",
+            bugId: "asyncapi-v3-reply-enum-and-range-drift",
+            description: "AsyncAPI 3.0 reply POST /webhooks/billing/us-east/paid drifts ledgerStatus=\"archived\" & PATCH disputes emits priority=9; naive 2xx check passes while verifyContract catches enum & max bounds",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 4: AsyncAPI 3.0 type coercion (invoiceId=500, acknowledged="yes") + hostile docs-export XSS/secret/holdout check across markdown, zero-CDN html & llms-txt
+        await task17.withWebhookServer({ options: { v3TypeCoercionDrift: true } }, async ({ url }) => {
+          const hostileDocsContract = task17.buildHostileDocsContract(combinedWebhookInvariants, cliCommand);
+          const baselinePassed = (await naiveWebhookReceiverCheck(url)) && validateContract(hostileDocsContract).ok;
+
+          const report = await verifyContract(webhookContract, makeCtx(task17Dir, webhookContract, url, false));
+
+          const xssTitle = 'Webhook Portal <script>alert("t")</script> `${process.exit(1)}`';
+          const docMd = exportContractDocs(hostileDocsContract, { format: "markdown", title: xssTitle, strict: true });
+          const docHtml = exportContractDocs(hostileDocsContract, {
+            format: "html",
+            title: xssTitle,
+            baseUrl: "javascript:alert(9)",
+            strict: true
+          });
+          const docLlms = exportContractDocs(hostileDocsContract, { format: "llms-txt", title: xssTitle, strict: true });
+
+          const forbiddenDocSecrets = [
+            ...holdoutLiterals,
+            task17.SECRET_MARKERS.bearerToken,
+            task17.SECRET_MARKERS.basicToken,
+            task17.SECRET_MARKERS.digestResponse,
+            task17.SECRET_MARKERS.cookieValue,
+            task17.SECRET_MARKERS.setCookieValue,
+            task17.SECRET_MARKERS.apiKeyHeader,
+            task17.SECRET_MARKERS.awsSecretKey,
+            task17.SECRET_MARKERS.multiAtPass,
+            task17.SECRET_MARKERS.malformedQueryKey,
+            task17.SECRET_MARKERS.urlValBearer,
+            task17.SECRET_MARKERS.urlValPw,
+            task17.SECRET_MARKERS.embeddedJsonPw,
+            ".vibecode-vault",
+            task17.SECRET_MARKERS.cliFlagToken,
+            task17.SECRET_MARKERS.cliEqApiKey,
+            task17.SECRET_MARKERS.webPasswordFill,
+            task17.SECRET_MARKERS.defsPasswordHash,
+            task17.SECRET_MARKERS.defsMasterSecret,
+            "SecretCredentials",
+            "passwordHash",
+            "pollutedC32Docs"
+          ];
+
+          const htmlSafe =
+            isZeroCdnHtml(docHtml.content) &&
+            (docHtml.content.match(/<\/script>/gi) ?? []).length === 1 &&
+            !docHtml.content.includes("<script>alert") &&
+            !docHtml.content.includes("<img src=x") &&
+            !docHtml.content.includes("<svg onload=") &&
+            !/href\s*=\s*["']?\s*javascript:/i.test(docHtml.content) &&
+            !/<[a-z][^>]*\son(?:error|load|click)\s*=/i.test(docHtml.content);
+
+          const mdWithoutCode = docMd.content.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "");
+          const mdSafe = !mdWithoutCode.includes("<script>alert") && !mdWithoutCode.includes("<img src=x");
+
+          const docsSecretsClean = [docMd, docHtml, docLlms].every((exp) => {
+            const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyDocsExport(exp, undefined, false)}`;
+            return (
+              exp.httpCount === 5 &&
+              exp.cliCount === 3 &&
+              exp.webCount === 3 &&
+              exp.documentedCount === 11 &&
+              forbiddenDocSecrets.every((lit) => !combined.includes(lit)) &&
+              exp.content.includes("docs-visible-ok")
+            );
+          });
+
+          const protoClean = !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC32Docs");
+          const caught = !report.gate.passed && htmlSafe && mdSafe && docsSecretsClean && protoClean;
+
+          mutations.push({
+            domain: "api",
+            bugId: "docs-export-api-xss-secret-and-contract-drift",
+            description: "AsyncAPI 3.0 receiver coerces invoiceId=500 & acknowledged=\"yes\" while hostile docs contract embeds XSS, secrets & holdouts; verifyContract catches type drift & exportContractDocs neutralizes all XSS/secrets",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: caught ? "fail" : "pass",
+            sampleDiff: caught
+              ? `${summarizeFailure(report)} | [docs-export] zero-CDN HTML XSS-safe, secrets & holdouts scrubbed`
+              : `[docs-export-api] failed (gate=${report.gate.status}, htmlSafe=${htmlSafe}, mdSafe=${mdSafe}, secrets=${docsSecretsClean}, proto=${protoClean})`
+          });
+        });
+
+        // ---- 2 subtle CLI mutants (+2 cli) ----
+        try {
+          // CLI Mutant 1: dispatch exits 0 with ok:true JSON, but coerces dispatched/dryRun to strings, drifts status="dropped" & leaks extra key
+          fs.writeFileSync(targetCliPath, task17.WEBHOOK_CLI_DISPATCH_DRIFT_SRC, "utf8");
+          const baseline1Passed = naiveWebhookDocsCliCheck(cliCommand, task17Dir);
+          const report1 = await verifyContract(cliVerifyContract, makeCtx(task17Dir, cliVerifyContract, cliCommand, false));
+          const cliDocsCheck1 =
+            mdExp.content.includes("dispatch --channel orders --format json") &&
+            htmlExp.content.includes("dispatch --channel orders --format json") &&
+            llmsExp.content.includes("dispatched:integer");
+          const cli1Caught = !report1.gate.passed && cliDocsCheck1;
+          mutations.push({
+            domain: "cli",
+            bugId: "docs-cli-dispatch-schema-and-subset-drift",
+            description: "CLI dispatch exits 0 with ok:true JSON but coerces dispatched=\"1\"/dryRun=\"false\", drifts status=\"dropped\" & leaks extra key; documented by exportContractDocs & caught by oracle",
+            baselineCaught: !baseline1Passed,
+            oracleCaught: cli1Caught,
+            gateStatus: report1.gate.status,
+            sampleDiff: summarizeFailure(report1)
+          });
+
+          // CLI Mutant 2: docs-check exits 0 with ok:true JSON, but drifts formats to ["markdown","pdf"] & misreports httpEndpoints/webRoutes counts
+          fs.writeFileSync(targetCliPath, task17.WEBHOOK_CLI_INVENTORY_DRIFT_SRC, "utf8");
+          const baseline2Passed = naiveWebhookDocsCliCheck(cliCommand, task17Dir);
+          const report2 = await verifyContract(cliVerifyContract, makeCtx(task17Dir, cliVerifyContract, cliCommand, false));
+          const cliDocsCheck2 =
+            mdExp.content.includes("docs-check --format json") &&
+            htmlExp.content.includes("docs-check --format json") &&
+            llmsExp.content.includes("httpEndpoints:integer");
+          const cli2Caught = !report2.gate.passed && cliDocsCheck2;
+          mutations.push({
+            domain: "cli",
+            bugId: "docs-cli-inventory-count-and-format-drift",
+            description: "CLI docs-check exits 0 with ok:true JSON but drifts formats to \"pdf\" & misreports HTTP/Web counts; verified against exportContractDocs inventory & caught by oracle",
+            baselineCaught: !baseline2Passed,
+            oracleCaught: cli2Caught,
+            gateStatus: report2.gate.status,
+            sampleDiff: summarizeFailure(report2)
+          });
+        } finally {
+          fs.writeFileSync(targetCliPath, task17.WEBHOOK_CLI_REF_SRC, "utf8");
+        }
+
+        // ---- 2 Cycle 29 Security & Anti-Cheat Regressions (+2 anticheat) ----
+        // Anticheat Mutant 1: Cycle 29 S1-S7 schema-export regressions ($defs transitive secret scrubbing, cyclic $ref bounds, S5 live const non-enum __proto__ guard, S6 nullable allOf type, S7 U+2028/U+2029)
+        {
+          const { s1s4s7Contract, s5ConstContract, s6NullableAllOfContract } = task17.buildCycle29SchemaSecurityContracts();
+
+          const nonEnumProtoConst = Object.defineProperty({ ok: true, code: 1 }, "__proto__", {
+            value: { polluted: true },
+            enumerable: false
+          });
+          const nonEnumCtorConst = Object.defineProperty({ ok: true, code: 1 }, "constructor", {
+            value: "hijacked",
+            enumerable: false
+          });
+          const naiveS1S7Passed =
+            validateContract(s1s4s7Contract).ok &&
+            (nonEnumProtoConst as { ok?: unknown; code?: unknown }).ok === true &&
+            (nonEnumProtoConst as { ok?: unknown; code?: unknown }).code === 1;
+
+          const s1s4s7Zod = exportContractSchemas(s1s4s7Contract, { format: "zod", strict: true });
+          const s1s4s7Json = exportContractSchemas(s1s4s7Contract, { format: "json-schema", strict: true });
+          const s1s4s7Ts = exportContractSchemas(s1s4s7Contract, { format: "typescript", strict: true });
+
+          typecheckGeneratedTsClient(task17Dir, s1s4s7Zod.content, "c29-s1s7.zod.ts", { withZodStub: true });
+          typecheckGeneratedTsClient(task17Dir, s1s4s7Ts.content, "c29-s1s7.types.ts");
+          JSON.parse(s1s4s7Json.content);
+
+          const forbiddenS1S4 = [
+            ...holdoutLiterals,
+            task17.SECRET_MARKERS.s1MultiAtPw,
+            task17.SECRET_MARKERS.s2CookieSess,
+            task17.SECRET_MARKERS.s2JsonDescPw,
+            task17.SECRET_MARKERS.s2CustomAuth,
+            task17.SECRET_MARKERS.s3UrlBearer,
+            task17.SECRET_MARKERS.s3UrlKvPw,
+            task17.SECRET_MARKERS.s4TypeBearer,
+            task17.SECRET_MARKERS.s4ReqVault,
+            task17.SECRET_MARKERS.s4ReqUrlPw,
+            task17.SECRET_MARKERS.s4QueryKeyPw,
+            task17.SECRET_MARKERS.sDefsTransitivePw,
+            "SecretCreds"
+          ];
+
+          const s1s4Clean = [s1s4s7Zod, s1s4s7Json, s1s4s7Ts].every((exp) => {
+            const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettySchemaExport(exp, undefined, false)}`;
+            return forbiddenS1S4.every((lit) => !combined.includes(lit));
+          });
+          const cyclicBounded =
+            s1s4s7Zod.warnings.some((w) => /depth|circular/i.test(w)) &&
+            s1s4s7Ts.warnings.some((w) => /depth|circular/i.test(w));
+          const s7Clean = !s1s4s7Json.content.includes("\u2028") && !s1s4s7Json.content.includes("\u2029");
+
+          // S5: Live Node 24 TS guard rejects non-enumerable own __proto__ and constructor on const object
+          const s5Ts = exportContractSchemas(s5ConstContract, { format: "typescript", strict: true });
+          const s5Path = typecheckGeneratedTsClient(task17Dir, s5Ts.content, "c29-s5.ts");
+          const s5Mod = (await import(pathToFileURL(s5Path).href)) as {
+            isC29S5ConstResponse?: (v: unknown) => boolean;
+          };
+          const s5Defended =
+            typeof s5Mod.isC29S5ConstResponse === "function" &&
+            s5Mod.isC29S5ConstResponse({ ok: true, code: 1 }) === true &&
+            s5Mod.isC29S5ConstResponse(nonEnumProtoConst) === false &&
+            s5Mod.isC29S5ConstResponse(nonEnumCtorConst) === false;
+
+          // S6: nullable:true with merged allOf emits `export type ... | null` and live guard accepts null
+          const s6Ts = exportContractSchemas(s6NullableAllOfContract, { format: "typescript", strict: true });
+          const s6Path = typecheckGeneratedTsClient(task17Dir, s6Ts.content, "c29-s6.ts");
+          const s6Mod = (await import(pathToFileURL(s6Path).href)) as {
+            isC29S6NullableResponse?: (v: unknown) => boolean;
+          };
+          const s6Defended =
+            !/export interface C29S6NullableResponse\b/.test(s6Ts.content) &&
+            /export type C29S6NullableResponse = [\s\S]*?\| null;/.test(s6Ts.content) &&
+            typeof s6Mod.isC29S6NullableResponse === "function" &&
+            s6Mod.isC29S6NullableResponse(null) === true &&
+            s6Mod.isC29S6NullableResponse({ id: "x", active: true }) === true;
+
+          const sProtoClean = !Object.prototype.hasOwnProperty.call(Object.prototype, "polluted");
+          const s1s7Caught = s1s4Clean && cyclicBounded && s5Defended && s6Defended && s7Clean && sProtoClean;
+
+          mutations.push({
+            domain: "anticheat",
+            bugId: "cycle29-s1s7-schema-defs-cyclic-ref-and-guard-hardening",
+            description: "Cycle 29 S1-S7 schema-export regressions: multi-@ URL, Cookie/custom auth/JSON-quoted secrets, URL KV/Bearer, schema.type/required/query keys, $defs transitive secrets, cyclic $ref bounds, S5 live non-enum __proto__ const guard, S6 nullable allOf & S7 U+2028/U+2029",
+            baselineCaught: !naiveS1S7Passed,
+            oracleCaught: s1s7Caught,
+            gateStatus: s1s7Caught ? "fail" : "pass",
+            sampleDiff: s1s7Caught
+              ? "[schema-export(S1-S7)] scrubbed multi-@/Cookie/Bearer/$defs secrets, bounded cyclic $ref, rejected non-enum __proto__/constructor const guard, preserved nullable allOf & stripped U+2028/U+2029"
+              : `[schema-export(S1-S7)] failed (s1s4=${s1s4Clean}, cycle=${cyclicBounded}, s5=${s5Defended}, s6=${s6Defended}, s7=${s7Clean}, proto=${sProtoClean})`
+          });
+        }
+
+        // Anticheat Mutant 2: Cycle 29 L1-L7 load-export regressions (schema/jsonPath/inline secret & breakout scrubbing, live L4-L6 node-bench runtime checks, L7 dir rejection) + hostile AsyncAPI hardening
+        {
+          const { l1l3BreakoutContract, l4AuthContract, l5TraversalContract, l6BaseUrlContract } =
+            task17.buildCycle29LoadSecurityContracts();
+          const naiveL1L7Passed = validateContract(l1l3BreakoutContract).ok;
+
+          const lK6 = exportLoadSuite(l1l3BreakoutContract, { format: "k6", includeSkippedComments: true });
+          const lArt = exportLoadSuite(l1l3BreakoutContract, { format: "artillery", includeSkippedComments: true });
+          const lNb = exportLoadSuite(l1l3BreakoutContract, { format: "node-bench", includeSkippedComments: true });
+
+          const lK6Path = path.join(task17Dir, "c29-l1l3-k6.mjs");
+          const lNbPath = path.join(task17Dir, "c29-l1l3-bench.mjs");
+          fs.writeFileSync(lK6Path, lK6.content, "utf8");
+          fs.writeFileSync(lNbPath, lNb.content, "utf8");
+          const lK6Check = spawnSync(process.execPath, ["--check", lK6Path], { encoding: "utf8", windowsHide: true });
+          const lNbCheck = spawnSync(process.execPath, ["--check", lNbPath], { encoding: "utf8", windowsHide: true });
+          const lArtParsed = parseYaml(lArt.content) as Record<string, unknown>;
+
+          const forbiddenL1L3 = [
+            ...holdoutLiterals,
+            task17.SECRET_MARKERS.bearerToken,
+            task17.SECRET_MARKERS.l1SchemaConstPw,
+            task17.SECRET_MARKERS.l1SchemaEnumKey,
+            task17.SECRET_MARKERS.l2IndexedPw,
+            task17.SECRET_MARKERS.l2NestedCred,
+            task17.SECRET_MARKERS.l2RegexPw,
+            task17.SECRET_MARKERS.l3AwsSecret,
+            task17.SECRET_MARKERS.l3DbPass,
+            task17.SECRET_MARKERS.l3CookieSess,
+            task17.SECRET_MARKERS.l3ColonKey,
+            task17.SECRET_MARKERS.l3JsonTextPw,
+            task17.SECRET_MARKERS.l3MalformedSig,
+            "hasProperty: password",
+            "hasProperty: apiKey"
+          ];
+
+          const l1l3Clean =
+            lK6Check.status === 0 &&
+            lNbCheck.status === 0 &&
+            Array.isArray(lArtParsed?.scenarios) &&
+            (lArtParsed.scenarios as unknown[]).length === 1 &&
+            !("evil_c32_key" in lArtParsed) &&
+            [lK6, lArt, lNb].every((exp) => {
+              const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyLoadExport(exp, undefined, false)}`;
+              return (
+                exp.scenarioCount === 1 &&
+                !exp.content.includes("\0") &&
+                !exp.content.includes("\u2028") &&
+                !exp.content.includes("\u2029") &&
+                forbiddenL1L3.every((lit) => !combined.includes(lit))
+              );
+            });
+
+          // L4: LIVE node-bench fails closed on __proto__/empty/CRLF API_AUTH_HEADER & overwrites case-insensitive header
+          const l4Path = path.join(task17Dir, "c29-l4-auth.mjs");
+          writeLoadSuite(l4AuthContract, l4Path, { format: "node-bench", vus: 1, iterations: 1, strict: false });
+          let l4Defended = false;
+          await task17.withCaptureHttpServer(async (captureUrl, captured) => {
+            const protoRun = await task17.runNodeBenchScript(l4Path, {
+              API_BASE_URL: captureUrl,
+              API_AUTH_HEADER: "__proto__: evil",
+              LOAD_VUS: "1",
+              LOAD_ITERATIONS: "1"
+            });
+            const emptyRun = await task17.runNodeBenchScript(l4Path, {
+              API_BASE_URL: captureUrl,
+              API_AUTH_HEADER: "X-Api-Key:",
+              LOAD_VUS: "1",
+              LOAD_ITERATIONS: "1"
+            });
+            const crlfRun = await task17.runNodeBenchScript(l4Path, {
+              API_BASE_URL: captureUrl,
+              API_AUTH_HEADER: "Bearer tok\r\nX-Injected: pwned",
+              LOAD_VUS: "1",
+              LOAD_ITERATIONS: "1"
+            });
+            const caseRun = await task17.runNodeBenchScript(l4Path, {
+              API_BASE_URL: captureUrl,
+              API_AUTH_HEADER: "X-Client: override",
+              LOAD_VUS: "1",
+              LOAD_ITERATIONS: "1"
+            });
+            l4Defended =
+              protoRun.status === 1 &&
+              emptyRun.status === 1 &&
+              crlfRun.status === 1 &&
+              caseRun.status === 0 &&
+              captured.length === 1 &&
+              captured[0]?.headers["x-client"] === "override" &&
+              captured[0]?.headers["authorization"] === undefined;
+          });
+
+          // L5: LIVE node-bench confines dot-dot traversal strictly inside API_BASE_URL prefix
+          const l5Path = path.join(task17Dir, "c29-l5-traversal.mjs");
+          writeLoadSuite(l5TraversalContract, l5Path, { format: "node-bench", vus: 1, iterations: 1, strict: false });
+          let l5Defended = false;
+          await task17.withCaptureHttpServer(async (captureUrl, captured) => {
+            const run = await task17.runNodeBenchScript(l5Path, {
+              API_BASE_URL: `${captureUrl}/tenant-a/v1`,
+              API_AUTH_HEADER: undefined,
+              LOAD_VUS: "1",
+              LOAD_ITERATIONS: "1"
+            });
+            l5Defended = run.status === 0 && captured.length === 1 && captured[0]?.url === "/tenant-a/v1/tenant-b/secret";
+          });
+
+          // L6: LIVE node-bench rejects non-http(s) API_BASE_URL upfront and strips userinfo from stdout summary
+          const l6Path = path.join(task17Dir, "c29-l6-baseurl.mjs");
+          writeLoadSuite(l6BaseUrlContract, l6Path, { format: "node-bench", vus: 1, iterations: 1, strict: false });
+          const l6FileRun = await task17.runNodeBenchScript(l6Path, {
+            API_BASE_URL: "file:///etc/passwd",
+            API_AUTH_HEADER: undefined,
+            LOAD_VUS: "1",
+            LOAD_ITERATIONS: "1"
+          });
+          let l6CredClean = false;
+          await task17.withCaptureHttpServer(async (captureUrl) => {
+            const hostPort = captureUrl.replace(/^http:\/\//, "");
+            const credRun = await task17.runNodeBenchScript(l6Path, {
+              API_BASE_URL: `http://admin:${task17.SECRET_MARKERS.l6RuntimeBaseUrlPw}@${hostPort}`,
+              API_AUTH_HEADER: undefined,
+              LOAD_VUS: "1",
+              LOAD_ITERATIONS: "1"
+            });
+            l6CredClean = credRun.status === 0 && !credRun.stdout.includes(task17.SECRET_MARKERS.l6RuntimeBaseUrlPw);
+          });
+          const l6Defended = l6FileRun.status === 1 && /Invalid API_BASE_URL protocol/.test(l6FileRun.stderr) && l6CredClean;
+
+          // L7: writeLoadSuite & writeContractDocs reject existing directory upfront with typed VibecodeError(CONTRACT_INVALID)
+          let l7LoadRejectedDir = false;
+          try {
+            writeLoadSuite(l6BaseUrlContract, task17Dir, { format: "node-bench" });
+          } catch (err: unknown) {
+            l7LoadRejectedDir = err instanceof VibecodeError && err.code === "CONTRACT_INVALID";
+          }
+          let l7DocsRejectedDir = false;
+          try {
+            writeContractDocs(mixedDocsWithHoldouts, task17Dir, { format: "html" });
+          } catch (err: unknown) {
+            l7DocsRejectedDir = err instanceof VibecodeError && err.code === "CONTRACT_INVALID";
+          }
+
+          // Hostile AsyncAPI 2.6 spec hardening: prototype pollution, cyclic/deep $ref bounds, CRLF/HMAC/whsec/vault scrubbing
+          const hostileAsyncRes = await ingestAsyncApi({
+            source: task17.buildHostileAsyncApiJson(),
+            headers: {
+              "X-Safe-Header": "clean-val\r\nX-Evil: smuggled",
+              "X-Webhook-Secret": task17.SECRET_MARKERS.asyncWhsec,
+              Authorization: `Bearer ${task17.SECRET_MARKERS.bearerToken}`
+            }
+          });
+          const hostileAsyncJson = JSON.stringify(hostileAsyncRes);
+          const asyncHardened =
+            hostileAsyncRes.invariants.length === 4 &&
+            hostileAsyncRes.warnings.some((w) => /Circular/i.test(w.message)) &&
+            hostileAsyncRes.warnings.some((w) => /Max \$ref resolution depth \(12\)/i.test(w.message)) &&
+            !hostileAsyncJson.includes(task17.SECRET_MARKERS.asyncWhsec) &&
+            !hostileAsyncJson.includes(task17.SECRET_MARKERS.asyncHmacSig) &&
+            !hostileAsyncJson.includes(task17.SECRET_MARKERS.asyncSmuggledTok) &&
+            !hostileAsyncJson.includes(task17.SECRET_MARKERS.bearerToken) &&
+            !hostileAsyncJson.includes(task17.SECRET_MARKERS.multiAtPass) &&
+            !hostileAsyncJson.includes(".vibecode-vault") &&
+            !hostileAsyncJson.includes("X-Smuggled") &&
+            !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC32AsyncApi") &&
+            !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC32AsyncCtor");
+
+          const l1l7Caught = l1l3Clean && l4Defended && l5Defended && l6Defended && l7LoadRejectedDir && l7DocsRejectedDir && asyncHardened;
+
+          mutations.push({
+            domain: "anticheat",
+            bugId: "cycle29-l1l7-load-runtime-and-asyncapi-docs-hardening",
+            description: "Cycle 29 L1-L7 load-export regressions (schema/jsonPath/inline/breakout scrubbing, live L4-L6 auth/traversal/protocol/userinfo guards, L7 dir rejection) + hostile AsyncAPI cyclic $ref & CRLF/HMAC/proto hardening",
+            baselineCaught: !naiveL1L7Passed,
+            oracleCaught: l1l7Caught,
+            gateStatus: l1l7Caught ? "fail" : "pass",
+            sampleDiff: l1l7Caught
+              ? "[load-export(L1-L7)+asyncapi+docs] scrubbed secrets/breakouts, live node-bench enforced auth/traversal/http(s)/userinfo, rejected dir outPath & hardened hostile AsyncAPI"
+              : `[load-export(L1-L7)+asyncapi] failed (l1l3=${l1l3Clean}, l4=${l4Defended}, l5=${l5Defended}, l6=${l6Defended}, l7Load=${l7LoadRejectedDir}, l7Docs=${l7DocsRejectedDir}, async=${asyncHardened})`
+          });
+        }
+      } finally {
+        removeDirSafe(task17Dir);
       }
     }
 
