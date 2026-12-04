@@ -2,6 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { VibecodeError } from "../core/errors.js";
 import { ingest as ingestCli } from "./cli.js";
+import { isPostmanCollectionDoc } from "./bridges.js";
 import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
 const INGESTORS: Record<string, IngestorFn> = {
@@ -43,6 +44,10 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
   "cli-anything": async () => {
     const mod = await import("./bridges.js");
     return (options = {}) => mod.importCliAnything(options.source || "", options);
+  },
+  postman: async () => {
+    const mod = await import("./bridges.js");
+    return (options = {}) => mod.importPostmanCollection(options.source || "", options);
   }
 };
 
@@ -88,6 +93,7 @@ export function detectDomain(source: unknown): Domain {
         if (doc && typeof doc === "object" && !Array.isArray(doc)) {
           const rec = doc as Record<string, unknown>;
           if ((rec.openapi || rec.swagger) && rec.paths) return "api";
+          if (isPostmanCollectionDoc(doc)) return "api";
         }
       } catch {
         // fall through
@@ -144,9 +150,35 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     const { ingestFromHar } = await import("./trace.js");
     result = await ingestFromHar({ ...options, fromHar: resolvedSourceHar }, deps);
   } else {
-    domain = options.domain || detectDomain(options.source);
-    const fn = await getIngestor(domain);
-    result = await fn(options, deps);
+    let postmanSource: string | null = null;
+    if (
+      typeof options.source === "string" &&
+      options.source.trim().length > 0 &&
+      (!options.domain || options.domain === "api")
+    ) {
+      const candidate = path.resolve(options.cwd || process.cwd(), options.source.trim());
+      if (path.extname(candidate).toLowerCase() === ".json") {
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            const parsed: unknown = JSON.parse(fs.readFileSync(candidate, "utf8"));
+            if (isPostmanCollectionDoc(parsed)) {
+              postmanSource = candidate;
+            }
+          }
+        } catch {
+          // ignore malformed JSON here and let downstream ingestor report structured error
+        }
+      }
+    }
+    if (postmanSource) {
+      domain = "api";
+      const { importPostmanCollection } = await import("./bridges.js");
+      result = await importPostmanCollection(postmanSource, options);
+    } else {
+      domain = options.domain || detectDomain(options.source);
+      const fn = await getIngestor(domain);
+      result = await fn(options, deps);
+    }
   }
 
   return {

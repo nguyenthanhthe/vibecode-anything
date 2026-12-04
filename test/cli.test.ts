@@ -954,6 +954,65 @@ console.log("patched target");
     assert.equal(yamlJson.ok, true);
     assert.equal(yamlJson.domain, "api");
     assert.ok(yamlJson.invariants >= 1);
+
+    // 9. status --pretty, diff --pretty, and Postman Collection v2.1 auto-ingest
+    const statusPretty = await runCliAsync(["status", "--pretty"], { cwd: tmpDir, env });
+    assert.equal(statusPretty.status, 0, statusPretty.stderr);
+    assert.match(statusPretty.stdout, /\[CONTRACT\]/);
+    assert.match(statusPretty.stdout, /Last Report:/);
+
+    const brokenAgain = await runCliAsync(["verify", "--target", brokenCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(brokenAgain.status, 1, brokenAgain.stderr);
+    const diffPrettyAll = await runCliAsync(["diff", "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffPrettyAll.status, 0, diffPrettyAll.stderr);
+    assert.match(diffPrettyAll.stdout, /\[FAIL\]/);
+    const diffPrettyOne = await runCliAsync(["diff", "--invariant", "inv-cli-help", "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffPrettyOne.status, 0, diffPrettyOne.stderr);
+
+    const postmanDir = path.join(tmpDir, "postman-auto");
+    fs.mkdirSync(postmanDir, { recursive: true });
+    const postmanFile = path.join(tmpDir, "api.postman_collection.json");
+    fs.writeFileSync(
+      postmanFile,
+      JSON.stringify({
+        info: {
+          name: "PostmanAuto",
+          schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+        },
+        variable: [
+          { key: "apiToken", value: "POSTMAN_SUPER_SECRET", type: "secret" },
+          { key: "ver", value: "v1" }
+        ],
+        item: [
+          {
+            name: "Health",
+            request: {
+              method: "GET",
+              header: [{ key: "Authorization", value: "Bearer {{apiToken}}" }],
+              url: "http://127.0.0.1:8080/{{ver}}/health?token=URL_SECRET"
+            },
+            response: [
+              {
+                name: "OK",
+                code: 200,
+                header: [{ key: "Content-Type", value: "application/json" }],
+                body: JSON.stringify({ status: "ok" })
+              }
+            ]
+          }
+        ]
+      }),
+      "utf8"
+    );
+    const postmanIngest = await runCliAsync(["ingest", "--source", postmanFile, "--force"], { cwd: postmanDir, env });
+    assert.equal(postmanIngest.status, 0, postmanIngest.stderr);
+    const postmanJson = JSON.parse(postmanIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(postmanJson.ok, true);
+    assert.equal(postmanJson.domain, "api");
+    assert.equal(postmanJson.invariants, 1);
+    const postmanContractRaw = fs.readFileSync(path.join(postmanDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(postmanContractRaw.includes("POSTMAN_SUPER_SECRET"), false);
+    assert.equal(postmanContractRaw.includes("URL_SECRET"), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

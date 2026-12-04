@@ -6,7 +6,7 @@ import { writeSpecFile } from "./core/spec-writer.js";
 import { writeHtmlReport } from "./core/html-report.js";
 import { writeParityBadgeSvg, writePrCommentMarkdown } from "./core/badge.js";
 import { writeJunitXml, writeSarifReport } from "./core/ci-formats.js";
-import { formatPrettyReport, formatPrettyRun } from "./core/format.js";
+import { formatPrettyDiff, formatPrettyReport, formatPrettyRun, formatPrettyStatus } from "./core/format.js";
 import { readRunHistory, runClosedLoop } from "./core/run.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
 import { verifyContract } from "./oracles/index.js";
@@ -728,7 +728,7 @@ async function cmdDoctor(flags: FlagsMap): Promise<void> {
   process.exitCode = report.exitCode;
 }
 
-async function cmdStatus(): Promise<void> {
+async function cmdStatus(flags: FlagsMap = {}): Promise<void> {
   let contract: ContractV02 | null = null;
   try {
     contract = readContract(process.cwd());
@@ -744,12 +744,12 @@ async function cmdStatus(): Promise<void> {
   const hard = allInvs.filter((i) => i.severity === "hard").length;
   const soft = allInvs.filter((i) => i.severity === "soft").length;
 
-  emit({
+  const statusPayload = {
     ok: true,
     command: "status",
     contract: contract
       ? {
-          exists: true,
+          exists: true as const,
           schemaVersion: contract.schemaVersion,
           name: contract.target.name,
           domains: contract.target.domains,
@@ -761,7 +761,7 @@ async function cmdStatus(): Promise<void> {
           thresholds: contract.thresholds,
           slices: summarizeSlices(contract)
         }
-      : { exists: false },
+      : { exists: false as const },
     adapters,
     lastReport: last
       ? {
@@ -774,7 +774,13 @@ async function cmdStatus(): Promise<void> {
           nextAction: last.nextAction
         }
       : null
-  });
+  };
+
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyStatus(statusPayload, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    return;
+  }
+  emit(statusPayload);
 }
 
 function cmdDiff(flags: FlagsMap): void {
@@ -784,10 +790,15 @@ function cmdDiff(flags: FlagsMap): void {
   }
   const id = flags.invariant || flags.id;
   if (!id || id === true) {
-    emit({
+    const sanitizedReport = {
       ...last,
       results: (last.results || []).map(sanitizeReportResult)
-    });
+    };
+    if (flags.pretty === true) {
+      process.stdout.write(formatPrettyDiff(sanitizedReport, { color: Boolean(process.stdout.isTTY) }) + "\n");
+      return;
+    }
+    emit(sanitizedReport);
     return;
   }
   const result = (last.results || []).find((r) => r.id === id);
@@ -796,7 +807,12 @@ function cmdDiff(flags: FlagsMap): void {
     process.exitCode = 2;
     return;
   }
-  emit(sanitizeReportResult(result));
+  const sanitized = sanitizeReportResult(result);
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyDiff(sanitized, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    return;
+  }
+  emit(sanitized);
 }
 
 function cmdHelp(): void {
@@ -804,7 +820,7 @@ function cmdHelp(): void {
 
 Commands:
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -820,8 +836,8 @@ Commands:
                                                Generate visual HTML proof, SVG parity badge, PR Markdown, SARIF 2.1.0, or JUnit XML
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
                                                Re-run verification automatically on file changes
-  status                                       Show contract metadata, adapters, slices, and last report
-  diff --invariant <id>                        Show the last result/diff for one invariant
+  status [--pretty]                            Show contract metadata, adapters, slices, and last report
+  diff [--invariant <id>] [--pretty]           Show the last result/diff for one invariant or full report
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>]
                                                Check Node, adapters, optional CLIs, and MCP registration
   mcp                                          Start the stdio MCP server
@@ -845,7 +861,7 @@ async function main(): Promise<void> {
     else if (command === "run") await cmdRun(flags);
     else if (command === "report") cmdReport(flags);
     else if (command === "watch") await cmdWatch(flags);
-    else if (command === "status") await cmdStatus();
+    else if (command === "status") await cmdStatus(flags);
     else if (command === "diff") cmdDiff(flags);
     else if (command === "doctor") await cmdDoctor(flags);
     else if (command === "mcp") {

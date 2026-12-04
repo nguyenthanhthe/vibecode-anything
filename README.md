@@ -16,7 +16,7 @@
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
 [![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(45%2F45)-16a34a?style=flat-square)](#benchmarks)
 
-[Why It Exists](#why-vibecode-anything) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
+[Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
 <code>npx vibecode-anything setup</code>
 
@@ -191,11 +191,11 @@ flowchart LR
 | :--- | :---: | :--- | :--- | :--- |
 | `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probes, `--fs-diff`, `--from-commands` | Exit code, stdout/stderr, JSON schema, `jsonPaths`, fs side-effects, golden diff | None (Node built-in) |
 | `web` / `url` | Verified | Routes (`--crawl-depth`), HTML & interactive landmarks, `--from-har`, `--header`, `--storage-state` | `web_route`, `web_flow`, `web_network`, `pageerror` / HTTP `>= 500` checks | `Playwright` optional (native `fetch` fallback) |
-| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), REST endpoints & authenticated `.har` traces | Status, JSON subset, JSON schema | None (native `fetch` + built-in YAML parser) |
+| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), Postman v2.x collections, REST endpoints & `.har` traces | Status, JSON subset, JSON schema, headers | None (native `fetch` + built-in YAML parser) |
 | `repo` | Verified | Exported symbol scan | `repo_exports` | None (Node built-in) |
 | `image` | Verified | Dimensions, palette, XY-cut layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff PNG, palette, region IoU | `sharp` optional (pure-Node PNG built-in) |
 | `video` | Verified | Scene + periodic keyframes (`--crop`) or PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU + live URL scroll capture | `ffmpeg`/`ffprobe` optional (frame dir works) |
-| `rea` / `cli-anything` | Verified | Thin JSON contract importers | Reuses the same multi-modal oracles | None (JSON bridge) |
+| `rea` / `cli-anything` / `postman` | Verified | Thin JSON contract & Postman v2.x importers | Reuses the same multi-modal oracles | None (JSON bridge) |
 
 ## Examples
 
@@ -259,8 +259,8 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `run` | Autonomous fresh-context slice loop until parity passes or safe stop | `--target <cmd-or-url>`, `--source <ref>`, `--domain <domain>`, `--agent <auto\|claude\|codex\|agy\|opencode\|mock:script>`, `--max-iterations <n>`, `--max-minutes <m>`, `--slice <id>` (repeatable), `--strict`, `--dry-run`, `--force`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `report` | Generate self-contained HTML report, parity SVG badge, PR Markdown summary, SARIF 2.1.0, or JUnit XML | `--out <file>`, `--badge <file.svg>`, `--markdown <file.md>`, `--sarif <file.sarif>`, `--junit <file.xml>`, `--no-report` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
-| `status` | Show contract metadata, adapter availability, slice summary, and last report summary | (no required flags) |
-| `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |
+| `status` | Show contract metadata, adapter availability, slice summary, and last report summary | `--pretty` |
+| `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>`, `--pretty` |
 | `doctor` | Report environment health: Node, optional adapters, optional CLIs, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>` |
 | `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |
 | `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|all\|claude-code,cursor,antigravity,codex,opencode,windsurf,cline>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
@@ -320,6 +320,7 @@ No. All ingestion, sandboxing, differential verification, image diffing, HTML pr
 - [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md)
 - [Examples Index](examples/README.md)
+- [GitHub Pages Site (`docs/index.html`)](docs/index.html) & [Interactive Visual Proof Demo (`docs/demo/index.html`)](docs/demo/index.html)
 - [GitHub Action Guide](docs/github-action.md)
 - [TypeScript SDK Guide](docs/sdk.md)
 - [System Architecture](docs/architecture.md)

@@ -9,6 +9,12 @@ export {
   ingest,
   listDomains
 } from "./ingestors/index.js";
+export {
+  importCliAnything,
+  importPostmanCollection,
+  importRea,
+  isPostmanCollectionDoc
+} from "./ingestors/bridges.js";
 
 // Oracles
 export {
@@ -102,12 +108,17 @@ export type {
 
 // Terminal formatters
 export {
+  formatPrettyDiff,
   formatPrettyReport,
-  formatPrettyRun
+  formatPrettyRun,
+  formatPrettyStatus
 } from "./core/format.js";
 export type {
+  FormatPrettyDiffOptions,
   FormatPrettyReportOptions,
-  FormatPrettyRunOptions
+  FormatPrettyRunOptions,
+  FormatPrettyStatusOptions,
+  PrettyStatusInput
 } from "./core/format.js";
 
 // Zero-dependency YAML parser

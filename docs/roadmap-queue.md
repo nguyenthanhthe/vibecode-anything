@@ -52,3 +52,6 @@
 
 - [x] **SARIF 2.1.0 / JUnit XML CI Exporters, MCP `vibecode_report` + Prompts & Live Interactive HTML Demo**
   - **Scope:** Zero-dep `src/core/ci-formats.ts` wired into `report --sarif`/`--junit`, `src/index.ts`, and `action.yml` (`test/ci-formats.test.ts`), 6th MCP tool `vibecode_report` + `prompts/list`/`prompts/get` (`src/mcp/server.ts`, `test/mcp.test.ts`), and deterministic zero-asset interactive `docs/demo/index.html` (`examples/06-visual-html-demo/generate.ts`, `test/demo-report.test.ts`).
+
+- [x] **Postman Collection v2.x Bridge, `status --pretty` / `diff --pretty` & GitHub Pages Showcase Site**
+  - **Scope:** Auto-detected `importPostmanCollection` (`src/ingestors/bridges.ts`, `test/postman-bridge.test.ts`) with nested folders & secret/variable filtering, `formatPrettyStatus`/`formatPrettyDiff` (`src/core/format.ts`, `src/cli.ts`), and zero-asset `docs/index.html` + `workflow_dispatch` `.github/workflows/pages.yml` (`test/pages-site.test.ts`).

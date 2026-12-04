@@ -37,6 +37,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **SARIF 2.1.0 & JUnit XML CI exporters (`src/core/ci-formats.ts`, `report --sarif --junit`, `action.yml`, `test/ci-formats.test.ts`):** Emits standards-compliant SARIF 2.1.0 JSON and JUnit XML reports with strict holdout/vault/secret redaction across CLI, SDK, and GitHub Action outputs.
 - **MCP `vibecode_report` tool & official `prompts` capability (`src/mcp/server.ts`, `test/mcp.test.ts`):** Added workspace-contained `vibecode_report` generation plus `prompts/list` & `prompts/get` (`vibecode_rebuild_slice`, `vibecode_fix_failures`).
 - **Interactive offline visual proof demo (`examples/06-visual-html-demo/generate.ts`, `docs/demo/index.html`, `test/demo-report.test.ts`):** Deterministically generated 71 KB zero-asset interactive HTML demo showcasing Before/After split slider, real diff heatmap, convergence SVG, unified diffs, and Holdout Vault Shield.
+- **Postman Collection v2.0/v2.1 bridge (`src/ingestors/bridges.ts`, `src/ingestors/index.ts`, `test/postman-bridge.test.ts`):** Auto-detects and ingests Postman collections recursively with collection/query/header secret variable redaction and response JSON schema synthesis.
+- **Pretty terminal `status --pretty` & `diff --pretty` (`src/core/format.ts`, `src/cli.ts`, `test/ux-ergonomics.test.ts`):** Added colorized slice/adapter status views and line-capped unified/JSON diff inspection with strict holdout/secret redaction.
+- **Zero-asset GitHub Pages showcase site (`docs/index.html`, `.github/workflows/pages.yml`, `test/pages-site.test.ts`):** Added interactive landing site linking directly to `docs/demo/index.html` and a manual `workflow_dispatch` Pages deploy workflow.
 
 ### Changed
 - Added `--ignore-scripts` to `npm pack --dry-run` inside `test/sdk-exports.test.ts` to eliminate parallel `tsc` rebuild races during concurrent `node --test` execution.

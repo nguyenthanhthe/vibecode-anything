@@ -266,3 +266,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **231 / 232 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.4x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **88 files**, `204.4 kB` tarball (`889.7 kB` unpacked), includes `dist/core/ci-formats.js` + `.d.ts`, zero test/temp leaks.
+
+---
+
+## Cycle 12 — Postman Collection v2.x Bridge, Pretty `status`/`diff` CLI & GitHub Pages Showcase Site (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `pretty-status-diff` | `7cb8938` | Added `formatPrettyStatus` & colorized/line-capped `formatPrettyDiff` (`src/core/format.ts`) with strict holdout/vault/secret redaction and 10 passing tests (`test/ux-ergonomics.test.ts`) | Swarm `pretty-status-diff` (`gemini-4-neon-high`) — succeeded cleanly |
+| `postman-bridge` | `bf29974` | Implemented `isPostmanCollectionDoc` & `importPostmanCollection` (`src/ingestors/bridges.ts`) supporting nested folders, URL objects/`:param`, safe variable interpolation, secret variable/header/query stripping, and response JSON schema synthesis (`test/postman-bridge.test.ts`) | Swarm `postman-bridge` (`gemini-4-neon-high`) — succeeded cleanly |
+| `gh-pages-site` | `d935e4d` | Created 79.2 KB zero-asset responsive showcase landing page `docs/index.html` linking directly to `docs/demo/index.html` plus `workflow_dispatch`-only `.github/workflows/pages.yml` (`test/pages-site.test.ts`, `2/2` pass) | Swarm `gh-pages-site` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 12 Wiring & Docs | Coordinator | Wired zero-flag Postman v2.x auto-ingest (`src/ingestors/index.ts`), `status --pretty` & `diff --pretty` (`src/cli.ts`), SDK exports (`src/index.ts`), CLI integration tests (`test/cli.test.ts`), `README.md`, `SKILL.md` (55 lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 12`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **242 / 243 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.61x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **88 files**, `215.0 kB` tarball (`942.0 kB` unpacked), zero test/temp leaks.

@@ -5,7 +5,7 @@ description: Differential vibecoding workflow — ingest any reference into .vib
 
 # vibecode-anything
 
-Use this skill to rebuild, clone, port, or verify software against a reference (`cli`, `script`, `web`, `url`, `api`, `repo`, `image`, `video`, `rea`, `cli-anything`) using **automated differential verification**.
+Use this skill to rebuild, clone, port, or verify software against a reference (`cli`, `script`, `web`, `url`, `api`, `repo`, `image`, `video`, `rea`, `cli-anything`, `postman`) using **automated differential verification**.
 
 ## Core loop
 
@@ -30,8 +30,8 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - `vibecode-anything doctor [--scope project|global] [--strict] [--antigravity-dir <dir>]` checks Node, adapters, and MCP registration.
 
 5. **Inspect Status & Diffs**
-   - `vibecode-anything status` prints contract metadata, holdout/adapter counts, slices, and the last report summary.
-   - `vibecode-anything diff [--invariant <id> | --id <id>]` prints the full report or one invariant result.
+   - `vibecode-anything status [--pretty]` prints contract metadata, holdout/adapter counts, slices, and the last report summary.
+   - `vibecode-anything diff [--invariant <id> | --id <id>] [--pretty]` prints the full report or one invariant result.
    - `vibecode-anything help` (or `--help` / `-h` after any subcommand) prints CLI usage safely.
 
 ## MCP & Setup
