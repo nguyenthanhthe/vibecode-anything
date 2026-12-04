@@ -4,7 +4,7 @@ import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
-import { scanExportsFromText } from "../ingestors/api-repo.js";
+import { scanExportsFromFile } from "../ingestors/api-repo.js";
 import { mergeHeaders } from "../ingestors/trace.js";
 import type {
   HttpResponseObservation,
@@ -206,11 +206,10 @@ async function verifyRepoExports(invariant: Invariant, ctx: OracleContext, _deps
       failures.push("no modulePath provided for export verification");
     } else {
       const abs = path.join(repoDir, modulePath);
-      if (!fs.existsSync(abs)) {
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
         failures.push(`module not found: ${modulePath}`);
       } else {
-        const text = fs.readFileSync(abs, "utf8");
-        const actual = scanExportsFromText(text);
+        const actual = scanExportsFromFile(abs);
         const actualNames = new Set(actual.map((e) => e.name));
         for (const exp of expected.exports) {
           if (!actualNames.has(exp.name)) failures.push(`missing export ${exp.name}`);
