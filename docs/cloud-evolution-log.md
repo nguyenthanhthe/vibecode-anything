@@ -216,3 +216,41 @@ Build a **Zero-Dep Typed Local Plugin SDK (`src/plugins/`)** with timeout-guarde
 Close the two real multi-tier daily-driver friction points surfaced by our own dogfood gauntlets + expand frontend verification depth:
 1. **Multi-Domain Target Map (`--target-map <domain=target>`) & Secret-Safe Runtime Workflow Vars (`--var <KEY=VAL>`)** (`src/core/target-map.ts`) so a single `verify` command can test a merged full-stack app (`cli` + `api` + `web` + `repo` + `plugins`) and pass runtime auth credentials into `http_workflow`/`http_stream`/`ws_protocol` in-memory without ever persisting secrets to contracts or reports.
 2. **Interactive UI State & Storage Oracle (`src/oracles/ui-states.ts`, type `web_ui_states`)** verifying hover/focus/disabled/empty/error states, keyboard `Tab` focus progression, and `localStorage`/`sessionStorage` contracts (Playwright live + static HTML semantic fallback).
+
+---
+
+## Cycle 7 — Multi-Domain Target Maps (`--target-map`), Secret-Safe Runtime Vars (`--var`) & Interactive UI State Oracle (`web_ui_states`)
+
+- **Date:** 2026-12-05
+- **Base `origin/master` synced:** `81e366d` (v0.4.0, Cycles 29–30 — `export-schema`, `export-load`, 112/112 benchmarks, Example 16 & GitHub Pages sync preserved 100%)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Multi-Domain Target Resolution & Secret-Safe Runtime Vars (`src/core/target-map.ts`)**
+   - `parseTargetMapEntries` / `validateTargetMapObject` / `inferDomainForInvariant` / `resolveTargetForInvariant` enable verifying merged full-stack contracts (`cli` + `api` + `web` + `repo` + `plugins`) in ONE single `verify` / `watch` / `flake` / MCP `vibecode_verify` invocation via `--target-map <domain=target|json>` without requiring a single `--target`.
+   - `parseRuntimeVarEntries` / `validateRuntimeVarsObject` / `mergeRuntimeVars` / `collectRuntimeSecretValues` / `redactRuntimeVars` inject ephemeral runtime credentials (`--var KEY=VAL`, `VIBECODE_VAR_*`, MCP `vars`) into `http_workflow`, `http_stream`, and `ws_protocol` strictly in-memory, bypass replay caching whenever runtime vars are present, and deep-scrub raw, URL-encoded (`%XX`/`%xx`), form `+`, `encodeURI`, and JSON-escaped variants across every oracle outcome, `repro`, stdout/stderr, `last-report.json`, `report.html`, and MCP output.
+2. **Interactive UI State, Focus & Browser Storage Oracle (`src/oracles/ui-states.ts`, type `web_ui_states`)**
+   - Supports 7 interactive check kinds (`hover`, `focus` + visible focus ring, `keyboard_tab` progression + A→B→A trap detection, `disabled`, `empty_state`, triggered `error_state`, and `localStorage`/`sessionStorage` with `[REDACTED_STORAGE_VALUE]` masking for sensitive keys & secret-shaped values).
+   - Dual-backend: full live Playwright evaluation with guaranteed bounded handle cleanup + O(N) offline static HTML fallback for `disabled`, `empty_state`, static `error_state`, and `keyboard_tab` (`tabindex` ordering & `-1` traps).
+3. **Full Surface Wiring & Offline Walkthrough**
+   - Wired `--target-map` and `--var` (only 2 repeatable value flags) across `src/cli.ts`, `targets`/`vars` on MCP `vibecode_verify`, `web_ui_states` across `types.ts`, `schema.ts`, `spec-writer.ts`, `lint.ts`, `diagnose.ts` (`STATE_ORDER_BROKEN` / `BEHAVIORAL_MISMATCH`), `oracles/index.ts`, `plugins/registry.ts` (`RESERVED_CORE_INVARIANT_TYPES`), `src/index.ts`, `README.md`, `docs/sdk.md`, and `skills/vibecode-anything/SKILL.md` (**72 lines**, `< 80`).
+   - Added offline full-stack walkthrough `examples/multidomain-vars-uistates/run.ts` + CLI/MCP E2E test suite `test/multidomain-uistates-e2e.test.ts` proving zero leakage even when a server echoes wrong credentials raw and URL-encoded.
+
+### Real Red-Team, CI & Dogfood Bugs Caught and Fixed
+- **PR #7 Node 22 CI Fixes (`93b092f`, `6d7ebae`):**
+  - Removed `.unref?.()` from `runWithPluginTimeout()` (`src/plugins/registry.ts`) so unresolved hanging plugin promises with zero active I/O handles trigger `EXEC_TIMEOUT` cleanly on Node 22 instead of letting the event loop exit early (added bare-Node subprocess regression test).
+  - Replaced `async`/`Promise.all` lane wrappers in `runBoundedParallel()` (`src/core/scheduler.ts`) with a zero-allocation per-lane reusable-callback pump (`ret instanceof Promise && ret.then === Promise.prototype.then`), cutting 5,000-microtask steady-state execution to **< 6ms** without weakening the strict `< 50ms` CI assertion.
+- **13 Adversarial Vulnerabilities Hardened (`red-team-c7` — `test/adversarial-target-uistates.test.ts`):**
+  - `target-map.ts`: Span-union redaction fixing overlapping-secret partial leaks & sentinel collisions (`"REDACTED"`/`"[REDACTED_VAR]"`), multi-encoding coverage (`%xx`, `+`, `encodeURI`, JSON-escaped) with character pre-guards + lazy `Uint8Array` allocation, descriptor-only reads rejecting hostile Proxy/getter TOCTOU, and C1/U+2028/bidi-override rejection.
+  - `ui-states.ts`: Replaced exponential O(depth^chain) descendant matcher with O(elements) non-recursive top-down DP + work budget, phantom tag tracking past depth 256, `<script/>` & `<!-->` spoofing fixes, `http:`/`https:`-only URL scheme enforcement, A→B→A focus-loop trap detection, unredacted check ID fixes, and bounded 5s `settleQuietly` browser/page teardown.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **770 passed, 0 failed, 1 skipped** (771 total tests; 100% CLI/README/SKILL parity verified)
+- `npm run bench`: **112 / 112 (100.0%)** subtle bugs caught vs `0 / 112` baseline (`2.66x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **72 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 8)
+Build two everyday velocity & contract-confidence superpowers for developers and AI coding agents:
+1. **Diff-Driven Impact Analyzer & Smart Selective Watch/Verify (`src/core/impact.ts`)** mapping git/workspace edits through a zero-dep static import & route/domain graph to the exact impacted slices and invariants — fail-closed to full verification on shared config/core edits — wired into `verify --affected`, `watch --smart` (plus native `mode`/`concurrency`/`targets`/`vars` support in `startWatch()`), and MCP.
+2. **Contract Oracle Strength & Mutation Self-Auditor (`src/diagnostics/mutation-audit.ts`)** scoring every invariant `0..100` (`A`–`F`) on mutation resistance, synthesizing concrete stub-bypass scenarios (e.g., status-only HTTP checks, missing `finallySteps`, missing holdouts, permissive tolerances), and emitting a compact `hardeningBrief` via `lint --strength` and SDK.
