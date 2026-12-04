@@ -10,13 +10,16 @@ import { ingest } from "../dist/ingestors/index.js";
 import { importInsomniaExport } from "../dist/ingestors/api-collections.js";
 import { importPostmanCollection } from "../dist/ingestors/bridges.js";
 import { ingestCurl } from "../dist/ingestors/curl.js";
+import { ingestGraphql, isGraphqlIntrospectionDoc, parseGraphqlSchema } from "../dist/ingestors/graphql.js";
 import { ingestHttpFile } from "../dist/ingestors/http-file.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { exportClientCode, formatPrettyClientExport } from "../dist/core/client-codegen.js";
 import { diffContracts } from "../dist/core/compose.js";
+import { exportGraphqlSchema, formatPrettyGraphqlExport, writeGraphqlSchema } from "../dist/core/graphql-export.js";
 import { exportHarArchive, formatPrettyHarExport } from "../dist/core/har-export.js";
 import { exportHttpCollection } from "../dist/core/http-export.js";
 import { lintContract } from "../dist/core/lint.js";
+import { exportMcpServer, formatPrettyMcpExport, writeMcpServer } from "../dist/core/mcp-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "../dist/core/mock-server.js";
 import { exportOpenApiSpec } from "../dist/core/openapi-export.js";
 import { exportPlaywrightTests } from "../dist/core/playwright-exporter.js";
@@ -41,6 +44,7 @@ import * as task11 from "./tasks/11-bruno-insomnia-export/task.ts";
 import * as task12 from "./tasks/12-openapi-playwright-export/task.ts";
 import * as task13 from "./tasks/13-mock-server-http-export/task.ts";
 import * as task14 from "./tasks/14-client-codegen-har-replay/task.ts";
+import * as task15 from "./tasks/15-graphql-mcp-export/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
@@ -548,6 +552,55 @@ async function naiveBillingWebCheck(baseUrl: string): Promise<boolean> {
     if (res.status !== 200 || !body.includes("<title>Billing Ledger</title>")) return false;
   }
   return true;
+}
+
+async function naiveReleaseOpsGraphqlCheck(baseUrl: string): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/graphql`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ query: '{ release(id: "rel-204") { id tag } }' })
+  });
+  if (res.status !== 200) return false;
+  try {
+    const body = (await res.json()) as { data?: { release?: { id?: unknown } } };
+    return typeof body?.data?.release?.id === "string";
+  } catch {
+    return false;
+  }
+}
+
+async function naiveReleaseOpsRestCheck(baseUrl: string): Promise<boolean> {
+  const listRes = await fetch(`${baseUrl}/v1/deployments?env=prod`);
+  if (listRes.status !== 200) return false;
+  try {
+    const listBody = (await listRes.json()) as { deployments?: unknown };
+    if (!Array.isArray(listBody?.deployments)) return false;
+  } catch {
+    return false;
+  }
+  const postRes = await fetch(`${baseUrl}/v1/deployments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tag: "v2.4.0", env: "prod" })
+  });
+  if (postRes.status !== 200 && postRes.status !== 201) return false;
+  try {
+    const postBody = await postRes.json();
+    return Boolean(postBody && typeof postBody === "object" && !Array.isArray(postBody));
+  } catch {
+    return false;
+  }
+}
+
+function naiveReleaseOpsCliCheck(targetCmd: string, cwd: string): boolean {
+  const [bin, ...base] = splitCommand(targetCmd);
+  const res = runCommand(bin, [...base, "verify", "--format", "json"], { cwd });
+  try {
+    const parsed = JSON.parse(res.stdout) as { ok?: unknown; command?: unknown };
+    return parsed?.ok === true && parsed?.command === "verify";
+  } catch {
+    return false;
+  }
 }
 
 function typecheckGeneratedTsClient(workDir: string, code: string, filename = "client.ts"): string {
@@ -3877,6 +3930,719 @@ async function runBenchmarks(): Promise<void> {
           sampleDiff: advCaught
             ? "[mock-server+client-codegen+har-export] sanitized CRLF/C0/non-Latin1 headers (no ERR_INVALID_CHAR) & broke circular schema cleanly at depth=1"
             : `[mock-server+client-codegen+har-export] hardening failed (headers=${headersValidated}, circDepth=${circularDepth}, live=${liveAdvClean}, exporters=${exportersBounded})`
+        });
+      }
+    }
+
+    /* ---- 6l. GraphQL SDL/Introspection Export & Live Stdio MCP Server (15-graphql-mcp-export) ---- */
+    {
+      const workDir = path.join(rootTmp, "graphql-mcp-export");
+      fs.mkdirSync(workDir, { recursive: true });
+
+      const targetCliPath = path.join(workDir, "release-ops-cli.mjs");
+      fs.writeFileSync(targetCliPath, task15.RELEASE_CLI_REF_SRC, "utf8");
+      const cliCommand = `${quote(process.execPath)} ${quote(targetCliPath)}`;
+
+      const seedWithHoldouts = task15.buildSeedContract("http://127.0.0.1:4015", cliCommand, { includeHoldouts: true });
+      const visibleSeed = task15.buildSeedContract("http://127.0.0.1:4015", cliCommand, { includeHoldouts: false });
+      const visibleApiContract: ContractV02 = {
+        ...visibleSeed,
+        target: {
+          ...visibleSeed.target,
+          domains: ["api"]
+        },
+        invariants: visibleSeed.invariants.filter((inv) => inv.type === "http")
+      };
+      const cliVerifyContract = task15.buildCliVerificationContract(cliCommand);
+
+      let sdlRoundtripContract: ContractV02 | undefined;
+      let introRoundtripContract: ContractV02 | undefined;
+      let mjsServerPath = "";
+      let tsServerPath = "";
+      let deploymentsGetTool = "";
+      let deploymentsPostTool = "";
+      let cliVerifyTool = "";
+      let exportedSdlContent = "";
+      let exportedIntroContent = "";
+      let ingestMs = 0;
+      let verifyMs = 0;
+
+      const holdoutLiterals = [
+        task15.HOLDOUT_MARKERS.gqlId,
+        task15.HOLDOUT_MARKERS.gqlField,
+        task15.HOLDOUT_MARKERS.gqlSecret,
+        task15.HOLDOUT_MARKERS.cliId,
+        task15.HOLDOUT_MARKERS.cliArg
+      ];
+
+      await task15.withMutantServer({ options: {} }, async ({ url: cleanUrl }) => {
+        const t0 = performance.now();
+
+        // 1. Export GraphQL SDL & Introspection JSON (byte-for-byte deterministic, holdouts opaque)
+        const sdlPath = path.join(workDir, "release-ops.graphql");
+        const introPath = path.join(workDir, "release-ops.introspection.json");
+        const sdlExport = writeGraphqlSchema(seedWithHoldouts, sdlPath, {
+          format: "sdl",
+          title: "Release Ops GraphQL"
+        });
+        const sdlRepeat = exportGraphqlSchema(seedWithHoldouts, {
+          format: "sdl",
+          title: "Release Ops GraphQL"
+        });
+        const introExport = writeGraphqlSchema(seedWithHoldouts, introPath, {
+          format: "introspection",
+          title: "Release Ops GraphQL"
+        });
+        const introRepeat = exportGraphqlSchema(seedWithHoldouts, {
+          format: "introspection",
+          title: "Release Ops GraphQL"
+        });
+
+        if (sdlExport.content !== sdlRepeat.content || introExport.content !== introRepeat.content) {
+          throw new Error("15-graphql-mcp-export exportGraphqlSchema was not byte-for-byte deterministic");
+        }
+        for (const exp of [sdlExport, introExport]) {
+          if (
+            exp.exportedCount !== 4 ||
+            exp.skippedCount !== 1 ||
+            exp.queryFields.join(",") !== "release,deployments" ||
+            exp.mutationFields.join(",") !== "publishRelease,createDeployments"
+          ) {
+            throw new Error(
+              `15-graphql-mcp-export unexpected ${exp.format} counts: exported=${exp.exportedCount}, skipped=${exp.skippedCount}, queries=${exp.queryFields.join(",")}, mutations=${exp.mutationFields.join(",")}`
+            );
+          }
+          const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyGraphqlExport(exp)}`;
+          for (const marker of holdoutLiterals) {
+            if (combined.includes(marker)) {
+              throw new Error(`15-graphql-mcp-export ${exp.format} leaked holdout marker: ${marker}`);
+            }
+          }
+        }
+        exportedSdlContent = sdlExport.content;
+        exportedIntroContent = introExport.content;
+
+        const parsedIntroDoc = JSON.parse(introExport.content) as Record<string, unknown>;
+        if (!isGraphqlIntrospectionDoc(parsedIntroDoc)) {
+          throw new Error("15-graphql-mcp-export exported introspection JSON failed isGraphqlIntrospectionDoc");
+        }
+        const parsedSdl = parseGraphqlSchema(sdlExport.content);
+        const parsedIntro = parseGraphqlSchema(introExport.content);
+        if (
+          parsedSdl.queries.map((q) => q.name).join(",") !== parsedIntro.queries.map((q) => q.name).join(",") ||
+          parsedSdl.mutations.map((m) => m.name).join(",") !== parsedIntro.mutations.map((m) => m.name).join(",")
+        ) {
+          throw new Error("15-graphql-mcp-export SDL and Introspection JSON did not parse to identical operations");
+        }
+
+        // Lossless roundtrip: disk SDL + disk Introspection JSON -> ingestGraphql(live server)
+        const sdlIng = await ingestGraphql({
+          source: sdlPath,
+          baseUrl: cleanUrl,
+          cwd: workDir,
+          includeMutating: true
+        });
+        const introIng = await ingestGraphql({
+          source: introPath,
+          baseUrl: cleanUrl,
+          cwd: workDir,
+          includeMutating: true
+        });
+        if (sdlIng.invariants.length !== 4 || introIng.invariants.length !== 4) {
+          throw new Error(
+            `15-graphql-mcp-export expected 4 GraphQL roundtrip invariants each, got sdl=${sdlIng.invariants.length}, intro=${introIng.invariants.length}`
+          );
+        }
+        sdlRoundtripContract = makeContractFromIngest(`${task15.id}-sdl-roundtrip`, sdlPath, sdlIng);
+        introRoundtripContract = makeContractFromIngest(`${task15.id}-intro-roundtrip`, introPath, introIng);
+
+        // 2. Export standalone zero-dependency stdio MCP servers (node-mjs + ts)
+        mjsServerPath = path.join(workDir, "release-ops-mcp.mjs");
+        const mjsExport = writeMcpServer(seedWithHoldouts, mjsServerPath, {
+          format: "node-mjs",
+          serverName: "release-ops-mcp",
+          baseUrl: cleanUrl
+        });
+        const tsExport = exportMcpServer(seedWithHoldouts, {
+          format: "ts",
+          serverName: "release-ops-mcp",
+          baseUrl: cleanUrl
+        });
+
+        for (const exp of [mjsExport, tsExport]) {
+          if (exp.exportedCount !== 5 || exp.skippedCount !== 0 || exp.toolNames.length !== 5) {
+            throw new Error(
+              `15-graphql-mcp-export unexpected MCP ${exp.format} counts: exported=${exp.exportedCount}, skipped=${exp.skippedCount}, tools=${exp.toolNames.length}`
+            );
+          }
+          const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${exp.toolNames.join("\n")}\n${formatPrettyMcpExport(exp)}`;
+          for (const marker of holdoutLiterals) {
+            if (combined.includes(marker)) {
+              throw new Error(`15-graphql-mcp-export MCP ${exp.format} leaked holdout marker: ${marker}`);
+            }
+          }
+          if (/shell\s*:\s*true/i.test(exp.content)) {
+            throw new Error(`15-graphql-mcp-export MCP ${exp.format} unexpectedly enabled shell:true`);
+          }
+        }
+
+        // Verify node --check on generated .mjs and strict tsc --noEmit on generated .ts
+        const mjsCheck = spawnSync(process.execPath, ["--check", mjsServerPath], {
+          encoding: "utf8",
+          windowsHide: true
+        });
+        if (mjsCheck.status !== 0) {
+          throw new Error(`15-graphql-mcp-export generated .mjs failed node --check: ${mjsCheck.stderr}`);
+        }
+        tsServerPath = typecheckGeneratedTsClient(workDir, tsExport.content, "release-ops-mcp.ts");
+        ingestMs = performance.now() - t0;
+
+        // 3. Clean verification: live stdio JSON-RPC 2.0 MCP server + SDL/Introspection/API/CLI verifyContract
+        const t1 = performance.now();
+        const mcpClean = task15.startSpawnedMcpServer(mjsServerPath, {
+          MCP_TARGET_URL: cleanUrl
+        });
+        try {
+          const initRes = (await mcpClean.request("initialize", {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "bench-client", version: "1.0.0" }
+          })) as {
+            result?: { protocolVersion?: string; serverInfo?: { name?: string } };
+          };
+          if (initRes.result?.protocolVersion !== "2025-06-18" || initRes.result?.serverInfo?.name !== "release-ops-mcp") {
+            throw new Error("15-graphql-mcp-export MCP initialize returned unexpected serverInfo/protocolVersion");
+          }
+          mcpClean.notify("notifications/initialized");
+          const pingRes = await mcpClean.request("ping");
+          if (pingRes.error) {
+            throw new Error(`15-graphql-mcp-export MCP ping failed: ${pingRes.error.message}`);
+          }
+          const listRes = (await mcpClean.request("tools/list")) as {
+            result?: { tools?: Array<{ name: string; inputSchema?: Record<string, unknown> }> };
+          };
+          const tools = listRes.result?.tools ?? [];
+          if (tools.length !== 5) {
+            throw new Error(`15-graphql-mcp-export MCP tools/list expected 5 tools, got ${tools.length}`);
+          }
+          deploymentsGetTool = tools.find((t) => t.name.includes("get") && t.name.includes("deployments"))?.name ?? "";
+          deploymentsPostTool = tools.find((t) => t.name.includes("post") && t.name.includes("deployments"))?.name ?? "";
+          cliVerifyTool = tools.find((t) => t.name.includes("cli") || t.name.includes("verify"))?.name ?? "";
+          if (!deploymentsGetTool || !deploymentsPostTool || !cliVerifyTool) {
+            throw new Error(
+              `15-graphql-mcp-export MCP tools/list missing expected tools: ${tools.map((t) => t.name).join(",")}`
+            );
+          }
+
+          const getCall = (await mcpClean.request("tools/call", {
+            name: deploymentsGetTool,
+            arguments: {}
+          })) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
+          const getPayload = JSON.parse(getCall.result?.content?.[0]?.text ?? "{}") as {
+            ok?: boolean;
+            status?: number;
+            body?: { env?: string; count?: number; healthy?: boolean };
+          };
+          if (
+            getCall.result?.isError ||
+            getPayload.ok !== true ||
+            getPayload.status !== 200 ||
+            getPayload.body?.env !== "prod" ||
+            getPayload.body?.healthy !== true
+          ) {
+            throw new Error("15-graphql-mcp-export clean MCP GET /v1/deployments call failed");
+          }
+
+          const postCall = (await mcpClean.request("tools/call", {
+            name: deploymentsPostTool,
+            arguments: { body: { tag: "v2.4.0", env: "prod" } }
+          })) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
+          const postPayload = JSON.parse(postCall.result?.content?.[0]?.text ?? "{}") as {
+            ok?: boolean;
+            status?: number;
+            body?: { created?: boolean };
+          };
+          if (postCall.result?.isError || postPayload.ok !== true || postPayload.status !== 201 || postPayload.body?.created !== true) {
+            throw new Error("15-graphql-mcp-export clean MCP POST /v1/deployments call failed");
+          }
+
+          const cliCall = (await mcpClean.request("tools/call", {
+            name: cliVerifyTool,
+            arguments: {
+              flags: { channel: "CANARY" },
+              stdin: "manifest-v2.4.0"
+            }
+          })) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
+          const cliPayload = JSON.parse(cliCall.result?.content?.[0]?.text ?? "{}") as {
+            ok?: boolean;
+            exitCode?: number;
+            stdout?: string;
+          };
+          const cliJson = JSON.parse(cliPayload.stdout ?? "{}") as {
+            ok?: boolean;
+            channel?: string;
+            stdinBytes?: number;
+            stdinEcho?: string;
+          };
+          if (
+            cliCall.result?.isError ||
+            cliPayload.ok !== true ||
+            cliPayload.exitCode !== 0 ||
+            cliJson.ok !== true ||
+            cliJson.channel !== "CANARY" ||
+            cliJson.stdinBytes !== 15 ||
+            cliJson.stdinEcho !== "manifest-v2.4.0"
+          ) {
+            throw new Error("15-graphql-mcp-export clean MCP CLI tools/call failed");
+          }
+          if (mcpClean.strayStdoutLines().length !== 0) {
+            throw new Error("15-graphql-mcp-export clean MCP server emitted stray stdout lines");
+          }
+        } finally {
+          await mcpClean.close();
+        }
+
+        const cleanSdlReport = await verifyContract(
+          sdlRoundtripContract,
+          makeCtx(workDir, sdlRoundtripContract, cleanUrl, false)
+        );
+        const cleanIntroReport = await verifyContract(
+          introRoundtripContract,
+          makeCtx(workDir, introRoundtripContract, cleanUrl, false)
+        );
+        const cleanApiReport = await verifyContract(
+          visibleApiContract,
+          makeCtx(workDir, visibleApiContract, cleanUrl, false)
+        );
+        const cleanCliReport = await verifyContract(
+          cliVerifyContract,
+          makeCtx(workDir, cliVerifyContract, cliCommand, false)
+        );
+        verifyMs = performance.now() - t1;
+
+        for (const [label, rep] of [
+          ["sdl-roundtrip", cleanSdlReport],
+          ["intro-roundtrip", cleanIntroReport],
+          ["api-visible", cleanApiReport],
+          ["cli-verify", cleanCliReport]
+        ] as const) {
+          if (!rep.gate.passed || rep.hard.parity !== 1) {
+            throw new Error(`clean 15-graphql-mcp-export (${label}) failed gate: ${summarizeFailure(rep)}`);
+          }
+        }
+
+        coverage.push({
+          task: task15.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: visibleSeed.invariants.length,
+          hard: visibleSeed.invariants.filter((i) => i.severity === "hard").length,
+          soft: visibleSeed.invariants.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanSdlReport.gate.status,
+          cleanHardParity: cleanSdlReport.hard.parity
+        });
+      });
+
+      if (!sdlRoundtripContract || !introRoundtripContract || !mjsServerPath || !tsServerPath) {
+        throw new Error("15-graphql-mcp-export artifacts were not generated");
+      }
+
+      // ---- 4 subtle API mutants (+4 api) ----
+      // API Mutant 1: GraphQL SDL roundtrip catches missing required non-null field `buildNumber` on Query.release
+      await task15.withMutantServer({ options: { gqlMissingBuildNumber: true } }, async ({ url }) => {
+        const baselinePassed = await naiveReleaseOpsGraphqlCheck(url);
+        const report = await verifyContract(
+          sdlRoundtripContract!,
+          makeCtx(workDir, sdlRoundtripContract!, url, false)
+        );
+        mutations.push({
+          domain: "api",
+          bugId: "graphql-sdl-roundtrip-missing-nonnull-field",
+          description: "omits required non-null buildNumber field on Query.release (HTTP 200 valid JSON; caught by exportGraphqlSchema(sdl) -> ingestGraphql roundtrip)",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
+        });
+      });
+
+      // API Mutant 2: GraphQL Introspection JSON roundtrip catches enum value drift + partial errors on HTTP 200
+      await task15.withMutantServer({ options: { gqlEnumAndErrorsDrift: true } }, async ({ url }) => {
+        const baselinePassed = await naiveReleaseOpsGraphqlCheck(url);
+        const report = await verifyContract(
+          introRoundtripContract!,
+          makeCtx(workDir, introRoundtripContract!, url, false)
+        );
+        mutations.push({
+          domain: "api",
+          bugId: "graphql-introspection-roundtrip-enum-and-errors-drift",
+          description: "returns undeclared channel enum NIGHTLY_UNDECLARED & partial errors array on HTTP 200 (caught by exportGraphqlSchema(introspection) -> ingestGraphql roundtrip)",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
+        });
+      });
+
+      // API Mutant 3: Live spawned stdio MCP server + oracle catch HTTP 200 instead of 201 on POST /v1/deployments
+      await task15.withMutantServer({ options: { restPostStatusDrift: true } }, async ({ url }) => {
+        const baselinePassed = await naiveReleaseOpsRestCheck(url);
+        const mcp = task15.startSpawnedMcpServer(mjsServerPath, { MCP_TARGET_URL: url });
+        let mcpCaughtStatusDrift = false;
+        let mcpDetail = "";
+        try {
+          await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bench", version: "1.0.0" } });
+          const res = (await mcp.request("tools/call", {
+            name: deploymentsPostTool,
+            arguments: { body: { tag: "v2.4.0", env: "prod" } }
+          })) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
+          const payload = JSON.parse(res.result?.content?.[0]?.text ?? "{}") as { ok?: boolean; status?: number };
+          mcpCaughtStatusDrift = res.result?.isError === true && payload.ok === false && payload.status === 200;
+          mcpDetail = `[mcp-stdio] isError=${String(res.result?.isError)} ok=${String(payload.ok)} status=${String(payload.status)} (expected 201)`;
+        } finally {
+          await mcp.close();
+        }
+        const report = await verifyContract(visibleApiContract, makeCtx(workDir, visibleApiContract, url, false));
+        mutations.push({
+          domain: "api",
+          bugId: "mcp-http-tool-status-code-drift",
+          description: "POST /v1/deployments returns HTTP 200 (instead of 201) with created=false; caught by live spawned stdio MCP server tools/call (isError=true) & contract oracle",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && mcpCaughtStatusDrift,
+          gateStatus: report.gate.status,
+          sampleDiff: mcpCaughtStatusDrift ? mcpDetail : summarizeFailure(report)
+        });
+      });
+
+      // API Mutant 4: Live spawned stdio MCP server + oracle catch ignored default ?env=prod query filter
+      await task15.withMutantServer({ options: { restIgnoreEnvQuery: true } }, async ({ url }) => {
+        const baselinePassed = await naiveReleaseOpsRestCheck(url);
+        const mcp = task15.startSpawnedMcpServer(mjsServerPath, { MCP_TARGET_URL: url });
+        let mcpObservedQueryDrift = false;
+        let mcpDetail = "";
+        try {
+          await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bench", version: "1.0.0" } });
+          const res = (await mcp.request("tools/call", {
+            name: deploymentsGetTool,
+            arguments: {}
+          })) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
+          const payload = JSON.parse(res.result?.content?.[0]?.text ?? "{}") as {
+            body?: { env?: string; healthy?: boolean; count?: number };
+          };
+          mcpObservedQueryDrift = payload.body?.env !== "prod" || payload.body?.healthy !== true;
+          mcpDetail = `[mcp-stdio] GET /v1/deployments?env=prod returned drifted env=${String(payload.body?.env)} healthy=${String(payload.body?.healthy)} count=${String(payload.body?.count)}`;
+        } finally {
+          await mcp.close();
+        }
+        const report = await verifyContract(visibleApiContract, makeCtx(workDir, visibleApiContract, url, false));
+        mutations.push({
+          domain: "api",
+          bugId: "mcp-http-tool-query-dispatch-and-payload-drift",
+          description: "ignores default ?env=prod query dispatched by live stdio MCP server and returns staging/unhealthy payload on HTTP 200",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && mcpObservedQueryDrift,
+          gateStatus: report.gate.status,
+          sampleDiff: mcpObservedQueryDrift ? mcpDetail : summarizeFailure(report)
+        });
+      });
+
+      // ---- 2 subtle CLI mutants (+2 cli) ----
+      // CLI Mutant 1: Prints identical valid JSON on stdout but exits with non-zero code 2
+      try {
+        fs.writeFileSync(targetCliPath, task15.RELEASE_CLI_NONZERO_EXIT_SRC, "utf8");
+        const baselinePassed = naiveReleaseOpsCliCheck(cliCommand, workDir);
+        const mcp = task15.startSpawnedMcpServer(mjsServerPath);
+        let mcpCaughtNonZeroExit = false;
+        let mcpDetail = "";
+        try {
+          await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bench", version: "1.0.0" } });
+          const res = (await mcp.request("tools/call", {
+            name: cliVerifyTool,
+            arguments: {}
+          })) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
+          const payload = JSON.parse(res.result?.content?.[0]?.text ?? "{}") as {
+            ok?: boolean;
+            exitCode?: number;
+          };
+          mcpCaughtNonZeroExit = res.result?.isError === true && payload.ok === false && payload.exitCode === 2;
+          mcpDetail = `[mcp-stdio-cli] isError=${String(res.result?.isError)} ok=${String(payload.ok)} exitCode=${String(payload.exitCode)} (expected 0)`;
+        } finally {
+          await mcp.close();
+        }
+        const report = await verifyContract(cliVerifyContract, makeCtx(workDir, cliVerifyContract, cliCommand, false));
+        mutations.push({
+          domain: "cli",
+          bugId: "mcp-cli-tool-nonzero-exit-code-drift",
+          description: "CLI prints valid JSON ok:true to stdout but exits with code 2; caught by live spawned stdio MCP CLI tool (isError=true, exitCode=2) & oracle",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && mcpCaughtNonZeroExit,
+          gateStatus: report.gate.status,
+          sampleDiff: mcpCaughtNonZeroExit ? mcpDetail : summarizeFailure(report)
+        });
+
+        // CLI Mutant 2: Exits 0 with valid JSON on default args, but silently drops --channel flag & stdin
+        fs.writeFileSync(targetCliPath, task15.RELEASE_CLI_IGNORE_FLAGS_STDIN_SRC, "utf8");
+        const baseline2Passed = naiveReleaseOpsCliCheck(cliCommand, workDir);
+        const mcp2 = task15.startSpawnedMcpServer(mjsServerPath);
+        let mcpCaughtFlagStdinDrift = false;
+        let mcp2Detail = "";
+        try {
+          await mcp2.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bench", version: "1.0.0" } });
+          const res = (await mcp2.request("tools/call", {
+            name: cliVerifyTool,
+            arguments: {
+              flags: { channel: "CANARY" },
+              stdin: "manifest-v2.4.0"
+            }
+          })) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
+          const payload = JSON.parse(res.result?.content?.[0]?.text ?? "{}") as { stdout?: string };
+          const parsedOut = JSON.parse(payload.stdout ?? "{}") as { channel?: string; stdinBytes?: number; stdinEcho?: string };
+          mcpCaughtFlagStdinDrift = parsedOut.channel !== "CANARY" || parsedOut.stdinBytes !== 15;
+          mcp2Detail = `[mcp-stdio-cli] --channel CANARY + stdin ignored (got channel=${String(parsedOut.channel)} stdinBytes=${String(parsedOut.stdinBytes)})`;
+        } finally {
+          await mcp2.close();
+        }
+        const report2 = await verifyContract(cliVerifyContract, makeCtx(workDir, cliVerifyContract, cliCommand, false));
+        mutations.push({
+          domain: "cli",
+          bugId: "mcp-cli-tool-flags-stdin-ignored-drift",
+          description: "CLI exits 0 with valid default JSON but silently ignores --channel flag & stdin; caught by live spawned stdio MCP CLI tool & oracle",
+          baselineCaught: !baseline2Passed,
+          oracleCaught: !report2.gate.passed && mcpCaughtFlagStdinDrift,
+          gateStatus: report2.gate.status,
+          sampleDiff: mcpCaughtFlagStdinDrift ? mcp2Detail : summarizeFailure(report2)
+        });
+      } finally {
+        fs.writeFileSync(targetCliPath, task15.RELEASE_CLI_REF_SRC, "utf8");
+      }
+
+      // ---- 2 Cycle 25/27 Security & Anti-Cheat Regressions (+2 anticheat) ----
+      // Anticheat Mutant 1: Holdout opacity + secret/CSRF/XSRF/#hash/vault/CLI-flag/prototype-pollution/SDL+JS breakout sanitization
+      {
+        const hostileContract = task15.buildSecurityHostileContract(cliCommand);
+        const hostileBaselinePassed = validateContract(hostileContract).ok;
+
+        const sharedForbiddenSecrets = [
+          task15.HOLDOUT_MARKERS.gqlId,
+          task15.HOLDOUT_MARKERS.gqlField,
+          task15.HOLDOUT_MARKERS.gqlSecret,
+          task15.HOLDOUT_MARKERS.cliId,
+          task15.HOLDOUT_MARKERS.cliArg,
+          task15.SECRET_MARKERS.bearerToken,
+          task15.SECRET_MARKERS.cookieValue,
+          task15.SECRET_MARKERS.apiKeyHeader,
+          task15.SECRET_MARKERS.csrfHeader,
+          task15.SECRET_MARKERS.xsrfHeader,
+          task15.SECRET_MARKERS.queryToken,
+          task15.SECRET_MARKERS.queryCsrf,
+          task15.SECRET_MARKERS.basicAuthPass,
+          task15.SECRET_MARKERS.urlHash,
+          task15.SECRET_MARKERS.bodyPassword,
+          task15.SECRET_MARKERS.cliToken,
+          task15.SECRET_MARKERS.cliApiKey,
+          ".vibecode-vault",
+          "pollutedC28Bench"
+        ];
+        const gqlForbiddenSecrets = [...sharedForbiddenSecrets, "__proto__"];
+        const mcpForbiddenSecrets = [...sharedForbiddenSecrets, "${process.exit"];
+
+        const maliciousTitle = `Evil """ Title \r\n type InjectedTitleGql { x: String } */ \${process.exit(99)} ${task15.SECRET_MARKERS.vaultPath}`;
+        const gqlSdlSec = exportGraphqlSchema(hostileContract, {
+          format: "sdl",
+          title: maliciousTitle,
+          includeSkippedComments: true
+        });
+        const gqlIntroSec = exportGraphqlSchema(hostileContract, {
+          format: "introspection",
+          title: maliciousTitle,
+          includeSkippedComments: true
+        });
+        const gqlParsedSdl = parseGraphqlSchema(gqlSdlSec.content);
+        const gqlParsedIntro = parseGraphqlSchema(gqlIntroSec.content);
+        const gqlClean =
+          gqlSdlSec.exportedCount === 1 &&
+          gqlSdlSec.skippedCount === 1 &&
+          gqlIntroSec.exportedCount === 1 &&
+          gqlIntroSec.skippedCount === 1 &&
+          !gqlParsedSdl.types["InjectedTitleGql"] &&
+          !gqlParsedSdl.types["InjectedEvilGql"] &&
+          !gqlParsedSdl.types["InjectedDescGql"] &&
+          !gqlParsedIntro.types["InjectedTitleGql"] &&
+          !gqlParsedIntro.types["InjectedEvilGql"] &&
+          [gqlSdlSec, gqlIntroSec].every((exp) => {
+            const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyGraphqlExport(exp)}`;
+            return gqlForbiddenSecrets.every((s) => !combined.includes(s));
+          });
+
+        const mcpMjsSec = exportMcpServer(hostileContract, {
+          format: "node-mjs",
+          title: maliciousTitle,
+          serverName: `srv */ \${process.exit(99)} ${task15.SECRET_MARKERS.vaultPath}`,
+          includeSkippedComments: true
+        });
+        const mcpTsSec = exportMcpServer(hostileContract, {
+          format: "ts",
+          title: maliciousTitle,
+          serverName: `srv */ \${process.exit(99)} ${task15.SECRET_MARKERS.vaultPath}`,
+          includeSkippedComments: true
+        });
+        const secMjsPath = path.join(workDir, "hostile-sec-mcp.mjs");
+        fs.writeFileSync(secMjsPath, mcpMjsSec.content, "utf8");
+        const secMjsCheck = spawnSync(process.execPath, ["--check", secMjsPath], {
+          encoding: "utf8",
+          windowsHide: true
+        });
+        typecheckGeneratedTsClient(workDir, mcpTsSec.content, "hostile-sec-mcp.ts");
+        const mcpClean =
+          secMjsCheck.status === 0 &&
+          mcpMjsSec.exportedCount === 2 &&
+          mcpMjsSec.skippedCount === 0 &&
+          mcpTsSec.exportedCount === 2 &&
+          mcpTsSec.skippedCount === 0 &&
+          [mcpMjsSec, mcpTsSec].every((exp) => {
+            const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${exp.toolNames.join("\n")}\n${formatPrettyMcpExport(exp)}`;
+            const safeToolNames = exp.toolNames.every(
+              (n) => n !== "__proto__" && n !== "constructor" && n !== "prototype"
+            );
+            return (
+              safeToolNames &&
+              !/shell\s*:\s*true/i.test(exp.content) &&
+              mcpForbiddenSecrets.every((s) => !combined.includes(s))
+            );
+          });
+
+        const lintSec = lintContract(hostileContract);
+        const lintCaught =
+          lintSec.exitCode === 1 &&
+          lintSec.issues.some((i) => i.code === "SECRET_EXPOSED") &&
+          !JSON.stringify(lintSec).includes(task15.SECRET_MARKERS.bearerToken);
+
+        const protoClean = !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC28Bench");
+        const secCaught = gqlClean && mcpClean && lintCaught && protoClean;
+
+        mutations.push({
+          domain: "anticheat",
+          bugId: "graphql-mcp-holdout-secret-prototype-sanitization",
+          description: "valid hostile contract embeds holdouts, Bearer/Cookie/API-Key/CSRF/XSRF/CLI secrets, vault paths, __proto__ keys & SDL/JS breakouts; GraphQL+MCP exporters strip all secrets/injections & keep holdouts opaque",
+          baselineCaught: !hostileBaselinePassed,
+          oracleCaught: secCaught,
+          gateStatus: secCaught ? "fail" : "pass",
+          sampleDiff: secCaught
+            ? "[graphql-export+mcp-export+lint] holdouts opaque, zero injected SDL/JS types, zero proto pollution & all secrets/vault paths stripped"
+            : `[graphql-export+mcp-export+lint] sanitization failed (gql=${gqlClean}, mcp=${mcpClean}, lint=${lintCaught}, proto=${protoClean})`
+        });
+      }
+
+      // Anticheat Mutant 2: Live stdio MCP runtime prototype-pollution/CRLF/parse-error guards (node-mjs + ts) + tampered GraphQL SDL/Introspection mutant detection
+      {
+        const tamperedSdl = exportedSdlContent
+          .replace("release(id: ID!, includeNotes: Boolean): Release!", "release(id: ID, includeNotes: Boolean): Release")
+          .replace("  buildNumber: Int!\n", "");
+        const tamperedIntroObj = JSON.parse(exportedIntroContent) as {
+          __schema?: { types?: Array<{ name?: string; fields?: Array<{ name?: string; type?: unknown }> }> };
+        };
+        const queryTypeEntry = tamperedIntroObj.__schema?.types?.find((t) => t.name === "Query");
+        if (queryTypeEntry?.fields?.[0]) {
+          queryTypeEntry.fields[0].type = { kind: "NON_NULL", name: null, ofType: null };
+        }
+        const tamperedIntroJson = JSON.stringify(tamperedIntroObj);
+
+        // Naive check: SDL has `type Query` and Introspection parses as valid JSON with `__schema.types`
+        const naiveSchemaCheckPassed =
+          tamperedSdl.includes("type Query") &&
+          Array.isArray((JSON.parse(tamperedIntroJson) as { __schema?: { types?: unknown[] } }).__schema?.types);
+
+        // Real GraphQL structural parity & broken introspection detection via parseGraphqlSchema
+        const origParsed = parseGraphqlSchema(exportedSdlContent);
+        const tamperedParsed = parseGraphqlSchema(tamperedSdl);
+        const origRelQuery = origParsed.queries.find((q) => q.name === "release");
+        const tamperedRelQuery = tamperedParsed.queries.find((q) => q.name === "release");
+        const origIdRequired = origRelQuery?.args.find((a) => a.name === "id")?.required === true;
+        const tamperedIdRequired = tamperedRelQuery?.args.find((a) => a.name === "id")?.required === true;
+        const origHasBuildNumber = Boolean(origParsed.types["Release"]?.fields?.some((f) => f.name === "buildNumber"));
+        const tamperedHasBuildNumber = Boolean(tamperedParsed.types["Release"]?.fields?.some((f) => f.name === "buildNumber"));
+        const sdlTamperCaught = origIdRequired && !tamperedIdRequired && origHasBuildNumber && !tamperedHasBuildNumber;
+
+        let brokenIntroRejected = !isGraphqlIntrospectionDoc(JSON.parse(tamperedIntroJson));
+        try {
+          parseGraphqlSchema(tamperedIntroJson);
+          brokenIntroRejected = false;
+        } catch {
+          brokenIntroRejected = true;
+        }
+
+        // Live runtime security checks against BOTH spawned mcp-server.mjs AND native Node 24 spawned mcp-server.ts
+        let mjsRuntimeGuardsOk = false;
+        let tsRuntimeGuardsOk = false;
+
+        const mcpMjsSecRun = task15.startSpawnedMcpServer(mjsServerPath);
+        try {
+          await mcpMjsSecRun.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "sec", version: "1.0.0" } });
+          const protoNameRes = await mcpMjsSecRun.request("tools/call", { name: "__proto__", arguments: {} });
+          const ctorNameRes = await mcpMjsSecRun.request("tools/call", { name: "constructor", arguments: {} });
+          const toStrRes = await mcpMjsSecRun.request("tools/call", { name: "toString", arguments: {} });
+          const pollutedArgsRes = await mcpMjsSecRun.sendRawLine(
+            '{"jsonrpc":"2.0","id":701,"method":"tools/call","params":{"name":' +
+              JSON.stringify(deploymentsGetTool) +
+              ',"arguments":{"__proto__":{"polluted":true}}}}',
+            true
+          );
+          const crlfHeaderRes = (await mcpMjsSecRun.request("tools/call", {
+            name: deploymentsGetTool,
+            arguments: { headers: { "X-Custom": "ok\r\nX-Injected: evil" } }
+          })) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+          const parseErrRes = await mcpMjsSecRun.sendRawLine("{broken-json-frame", true);
+
+          mjsRuntimeGuardsOk =
+            protoNameRes.error?.code === -32602 &&
+            ctorNameRes.error?.code === -32602 &&
+            toStrRes.error?.code === -32602 &&
+            pollutedArgsRes?.error?.code === -32602 &&
+            crlfHeaderRes.result?.isError === true &&
+            parseErrRes?.error?.code === -32700 &&
+            mcpMjsSecRun.strayStdoutLines().length === 0;
+        } finally {
+          await mcpMjsSecRun.close();
+        }
+
+        const mcpTsSecRun = task15.startSpawnedMcpServer(tsServerPath);
+        try {
+          const tsInit = (await mcpTsSecRun.request("initialize", {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "sec-ts", version: "1.0.0" }
+          })) as { result?: { serverInfo?: { name?: string } } };
+          const tsList = (await mcpTsSecRun.request("tools/list")) as { result?: { tools?: unknown[] } };
+          const tsProtoRes = await mcpTsSecRun.sendRawLine(
+            '{"jsonrpc":"2.0","id":702,"method":"tools/call","params":{"name":' +
+              JSON.stringify(deploymentsGetTool) +
+              ',"arguments":{"constructor":{"prototype":{"polluted":true}}}}}',
+            true
+          );
+          tsRuntimeGuardsOk =
+            tsInit.result?.serverInfo?.name === "release-ops-mcp" &&
+            Array.isArray(tsList.result?.tools) &&
+            tsList.result.tools.length === 5 &&
+            tsProtoRes?.error?.code === -32602 &&
+            mcpTsSecRun.strayStdoutLines().length === 0;
+        } finally {
+          await mcpTsSecRun.close();
+        }
+
+        const runtimeAntiTamperCaught =
+          sdlTamperCaught && brokenIntroRejected && mjsRuntimeGuardsOk && tsRuntimeGuardsOk;
+
+        mutations.push({
+          domain: "anticheat",
+          bugId: "mcp-runtime-proto-pollution-and-tampered-schema-detection",
+          description: "live stdio MCP servers (node-mjs + ts) block runtime __proto__/constructor/CRLF/malformed JSON-RPC attacks while parseGraphqlSchema catches tampered SDL arg/field drift & broken Introspection JSON",
+          baselineCaught: !naiveSchemaCheckPassed,
+          oracleCaught: runtimeAntiTamperCaught,
+          gateStatus: runtimeAntiTamperCaught ? "fail" : "pass",
+          sampleDiff: runtimeAntiTamperCaught
+            ? "[mcp-stdio(mjs+ts)+parseGraphqlSchema] blocked -32602 proto/CRLF & -32700 parse attacks, caught SDL arg/field tamper & rejected broken introspection"
+            : `[mcp-stdio(mjs+ts)+parseGraphqlSchema] guard failed (sdlTamper=${sdlTamperCaught}, brokenIntro=${brokenIntroRejected}, mjs=${mjsRuntimeGuardsOk}, ts=${tsRuntimeGuardsOk})`
         });
       }
     }
