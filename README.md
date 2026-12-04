@@ -8,14 +8,15 @@
 
 **See an app or behavior you want to rebuild. Capture executable golden traces. Iterate until the differential oracle passes.**
 
+[![CI](https://img.shields.io/github/actions/workflow/status/nguyenthanhthe/vibecode-anything/ci.yml?branch=master&style=flat-square&logo=github)](https://github.com/nguyenthanhthe/vibecode-anything/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/nguyenthanhthe/vibecode-anything?style=flat-square&logo=github)](https://github.com/nguyenthanhthe/vibecode-anything/stargazers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Subtle Bugs Caught](https://img.shields.io/badge/oracle%20accuracy-23%2F23%20(100%25)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(23%2F23)-16a34a?style=flat-square)](#benchmarks)
 
-[Quick Start](#quick-start) · [How It Works](#how-it-works) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
+[Why It Exists](#why-vibecode-anything) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
 <code>npx vibecode-anything setup</code>
 
@@ -26,16 +27,63 @@
 </div>
 
 > [!IMPORTANT]
-> **Local-first & sandbox-safe:** All probing, rendering, and differential checks run locally on your machine using Node built-ins. CLI ingest probes run inside an isolated temporary sandbox so reference commands never mutate your working directory.
+> **Local-first & sandbox-safe:** All probing, rendering, and differential checks run locally on your machine using Node.js built-ins. CLI probes execute inside an isolated temporary sandbox, and hidden holdouts live outside your repo in `~/.vibecode-vault/`.
 
 > [!TIP]
 > **Coding agents:** Point your agent at [`skills/vibecode-anything/SKILL.md`](skills/vibecode-anything/SKILL.md) or connect over stdio MCP with `vibecode-anything mcp` for the full ingest → slice-verify → diff → pass loop.
 
 ---
 
-Coding agents can already write code fast. What they lack is **an automated Oracle** that knows whether what they vibecoded actually matches the reference behavior — especially when a broken build still returns HTTP `200`, exits `0` with valid JSON, or matches image dimensions at `360×240`.
+## Why `vibecode-anything`?
 
-`vibecode-anything` captures executable behavior into a machine-checkable `.vibecode/contract.json`, lets your agent build incrementally slice by slice, and scores every change with an objective **Parity Gate** and exact diffs.
+Coding agents already generate code fast. What they lack is **an automated differential oracle** that proves a rebuild actually matches the reference — especially when a broken build still returns HTTP `200`, exits `0` with valid JSON keys, or renders the exact right `360×240` pixel dimensions while dropping half the layout.
+
+In 30 seconds, `vibecode-anything` turns any live reference into a machine-checkable `.vibecode/contract.json`, a deterministic `.vibecode/SPEC.md`, and isolated external holdouts — then drives your agent slice by slice until hard + soft parity hits **100%**.
+
+| Capability | Raw Prompt | Single-Domain Tools | `vibecode-anything` v0.4.0 |
+| :--- | :--- | :--- | :--- |
+| **Multi-domain coverage** | Prose & screenshots only | 1 domain (Playwright *or* snapshot *or* OpenAPI) | **6 domains** (`cli`, `web`, `api`, `repo`, `image`, `video`) + **HAR & command trace** ingest |
+| **Hidden holdouts & anti-cheat** | None (agent grades its own tests) | Tests live inside the repo where agents can edit them | **Isolated `~/.vibecode-vault/` holdouts** + anti-cheat gate (`STUB_CONSTANT_OUTPUT`, overfit & SHA-256 tamper detection) |
+| **Zero-Assumption Spec** | Agent invents missing behavior | Manual markdown docs that drift | Auto-compiled deterministic **`.vibecode/SPEC.md`** (`vibecode://spec`) |
+| **Autonomous build loop** | Single giant context window degrades | External wrapper scripts | **Goldfish fresh-context `run` loop** (`claude`, `codex`, `agy`, `opencode`, `mock:`) with plateau & quota guards |
+| **Incremental speed** | Re-runs everything from scratch | Full suite re-execution | Dependency-ordered **`--slice`** tracking, **`watch`** mode, and **SHA-256 `--cache`** replay |
+| **Visual & behavioral proof** | *"Looks good to me!"* | Raw terminal logs | **Self-contained `.vibecode/report.html`** (Before/After split, diff heatmap, convergence chart, unified diff) |
+| **Install footprint** | Fragile ad-hoc scripts | Heavy dependency trees | **0 runtime dependencies** (pure Node.js `>=20` built-ins; optional adapters degrade cleanly) |
+
+## 3-Step Showcase
+
+### 1. Ingest any reference into a contract, spec, and vault holdouts
+
+```bash
+vibecode-anything ingest --domain cli --source "node ./ref-cli.ts" --force
+```
+
+Generates `.vibecode/contract.json`, deterministic `.vibecode/SPEC.md`, and hidden holdout probes stored safely outside your workspace in `~/.vibecode-vault/`.
+
+### 2. Build autonomously with fresh context (or via MCP)
+
+```bash
+# Autonomous Goldfish loop: spawns a fresh agent session per iteration until parity passes
+vibecode-anything run --target "node ./new-cli.ts" --agent claude --max-iterations 5 --cache --strict
+
+# Or connect your IDE/CLI agent over stdio MCP
+vibecode-anything setup --clients auto --scope project
+```
+
+### 3. Inspect objective proof in `.vibecode/report.html`
+
+```bash
+vibecode-anything verify --target "node ./new-cli.ts" --strict
+vibecode-anything report --out .vibecode/report.html
+```
+
+## Visual Proof Report (`.vibecode/report.html`)
+
+Every `verify` and `run` automatically writes a **100% offline, zero-external-asset `.vibecode/report.html`** (also readable via MCP resource `vibecode://report`) with interactive Before/After PNG split comparison, pixel-diff heatmap toggle, Goldfish iteration convergence sparkline, unified diffs, automatic secret/vault redaction, and strict XSS escaping:
+
+<p align="center">
+  <img src="assets/report-preview.svg" width="900" alt="vibecode-anything self-contained visual proof report preview showing Gate PASS 100%, Before/After visual split with Pixel-Diff overlay, Iteration Convergence sparkline, Holdout Vault Shield, and Unified Diff snippet" />
+</p>
 
 ## Quick Start
 
@@ -94,41 +142,28 @@ vibecode-anything diff --invariant inv-cli-help
 
 ```mermaid
 flowchart LR
-  Ref["Reference<br/>CLI · Web · API · Repo · Image · Video"] -->|"ingest"| Contract[".vibecode/contract.json<br/>Hard & Soft Invariants + Slices"]
-  Contract --> Agent["Coding Agent<br/>Builds Slice by Slice"]
-  Agent -->|"verify / watch"| Oracle["Differential Oracle<br/>Hard 100% · Soft / --strict"]
-  Oracle -->|"fail -> diff"| Agent
-  Oracle -->|"pass"| Gate["Parity Gate Exit 0"]
+  Ref["Reference<br/>CLI · Web · API · Repo · Image · Video · HAR"] -->|"ingest"| Contract[".vibecode/contract.json<br/>SPEC.md + Vault Holdouts"]
+  Contract --> Agent["Coding Agent<br/>Goldfish Fresh-Context Loop"]
+  Agent -->|"verify / watch / run"| Oracle["Differential Oracle<br/>Hard 100% · Soft / --strict · Anti-Cheat"]
+  Oracle -->|"fail -> exact diff"| Agent
+  Oracle -->|"pass"| Gate["Parity Gate Exit 0<br/>.vibecode/report.html"]
 ```
 
-**What counts as done.** Behavior, not vibes. `ingest` records executable golden traces, DOM landmarks, API schemas, exported symbols, visual layout regions, and video keyframes into `.vibecode/contract.json`. Your rebuild is done only when the differential oracle verifies parity against the contract.
-
-**Why not just prompt a coding agent?**
-
-| Dimension | Raw Prompt + Ad-hoc Checks | `vibecode-anything` |
-| :--- | :--- | :--- |
-| **Input understanding** | Guesses layout/behavior from prose or screenshots | Captures **executable golden traces** in `.vibecode/contract.json` |
-| **Definition of "Done"** | Agent self-grades (*"Looks good!"*) | **Differential Oracle** reports `14/15 checks pass · exact diff` |
-| **Multi-tool chaos** | Fragmented scripts fighting over context | **1 shared contract**, thin adapters, zero context bloat |
-
-**Two-tier parity gate.** Hard invariants (exit codes, golden stdout/stderr, JSON schemas, DOM landmarks, image dimensions, monotonic video state order) must pass 100% (`exit 1` on failure). Soft perceptual invariants (SSIM, pixel diff ratio, color palette, XY-cut region IoU, motion IoU) emit warnings by default (`exit 0`) and become hard gate failures under `--strict` (`exit 1`). If every evaluated invariant is skipped (`ADAPTER_MISSING`), the gate returns `incomplete` (`exit 2`).
-
-**Zero-Assumption Spec & hidden holdouts.** Unless `--no-spec` is passed, `ingest` compiles a deterministic `.vibecode/SPEC.md` (also exposed via the `vibecode://spec` MCP resource) capturing every visible invariant, default, schema, and layout rule while omitting unseen edge cases. Negative/boundary probes and explicit `--holdout-route` paths are isolated in external holdout storage, excluded from `.vibecode/contract.json` and `vibecode://contract`, and evaluated automatically during `verify` with failure details redacted by default (inspectable locally only via CLI `--reveal-holdouts`, never exposed via MCP).
-
-**Incremental slices & watch mode.** Multi-invariant contracts group checks into deterministic dependency-ordered slices. Use `--slice <id>` to focus verification on one unit at a time while tracking slice completion in `.vibecode/contract.json` (preserving holdouts), or run `vibecode-anything watch` to debounce file edits and surface `newlyFixed` / `newlyBroken` transitions live.
-
-**Zero runtime dependencies.** Core CLI, pure-Node PNG codec, SSIM/YIQ/dHash/XY-cut layout engine, monotone video DP aligner, file watcher, doctor diagnostics, and JSON-RPC 2.0 MCP server run on Node.js built-ins alone. Optional adapters (`Playwright`, `sharp`, `ffmpeg`/`ffprobe`) plug in automatically and degrade cleanly with `ADAPTER_MISSING` hints when absent.
+- **Two-tier parity gate:** Hard invariants (exit codes, golden stdout/stderr, JSON schemas, DOM landmarks, image dimensions, monotonic video state order, filesystem side-effects) must pass **100%** (`exit 1` on failure). Soft perceptual invariants (SSIM, pixel diff ratio, color palette, XY-cut region IoU, motion IoU) emit warnings by default (`exit 0`) and become hard gate failures under `--strict` (`exit 1`). If every evaluated invariant is skipped (`ADAPTER_MISSING`), the gate returns `incomplete` (`exit 2`).
+- **Zero-Assumption Spec & isolated holdout vault:** Unless `--no-spec` is passed, `ingest` compiles a deterministic `.vibecode/SPEC.md` capturing every visible invariant, schema, and layout rule while redacting secrets and hiding vault paths. Negative/boundary probes, `--holdout-route` paths, and 20% trace partitions live in `~/.vibecode-vault/<sha256-16>/holdouts.json`, excluded from `.vibecode/contract.json` and MCP reads, with failures redacted by default (inspectable locally only via CLI `--reveal-holdouts`).
+- **Goldfish fresh-context `run` loop & anti-cheat:** Each iteration feeds a fresh agent context only `.vibecode/SPEC.md` and the compact failing diffs, verifies SHA-256 contract/vault hashes to reject tampering (`CONTRACT_TAMPERED`), flags constant stubs or holdout overfitting, and stops safely on convergence, plateau, or quota limits.
+- **Zero runtime dependencies:** Core CLI, pure-Node PNG codec, SSIM/YIQ/dHash/XY-cut layout engine, monotone video DP aligner, SHA-256 replay cache, file watcher, doctor diagnostics, HTML report generator, and JSON-RPC 2.0 MCP server run on Node.js `>=20` built-ins alone. Optional adapters (`Playwright`, `sharp`, `ffmpeg`/`ffprobe`) plug in automatically and degrade cleanly with `ADAPTER_MISSING` hints when absent.
 
 ## What You Can Verify
 
 | Domain | Status | Ingestor | Differential Oracle | Optional Adapter / Fallback |
 | :--- | :---: | :--- | :--- | :--- |
-| `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probe, JSON schema capture | Exit code, stdout/stderr, JSON schema, `jsonPaths`, golden line diff | None (Node built-in) |
-| `web` / `url` | Verified | Routes + HTML landmarks + optional recorded flow & network trace | `web_route`, `web_flow`, `web_network` | `Playwright` optional (native `fetch` fallback) |
-| `api` | Verified | OpenAPI 3.x / Swagger 2.0 & REST endpoints | Status, JSON subset, JSON schema | None (native `fetch`) |
+| `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probes, `--fs-diff`, `--from-commands` | Exit code, stdout/stderr, JSON schema, `jsonPaths`, fs side-effects, golden diff | None (Node built-in) |
+| `web` / `url` | Verified | Routes (`--crawl-depth`), HTML & interactive landmarks, `--from-har`, `--header`, `--storage-state` | `web_route`, `web_flow`, `web_network`, `pageerror` / HTTP `>= 500` checks | `Playwright` optional (native `fetch` fallback) |
+| `api` | Verified | OpenAPI 3.x / Swagger 2.0, REST endpoints & authenticated HAR traces | Status, JSON subset, JSON schema | None (native `fetch`) |
 | `repo` | Verified | Exported symbol scan | `repo_exports` | None (Node built-in) |
 | `image` | Verified | Dimensions, palette, XY-cut layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff PNG, palette, region IoU | `sharp` optional (pure-Node PNG built-in) |
-| `video` | Verified | Scene keyframes or ordered PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU | `ffmpeg`/`ffprobe` optional (frame dir works) |
+| `video` | Verified | Scene + periodic keyframes (`--crop`) or PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU + live URL scroll capture | `ffmpeg`/`ffprobe` optional (frame dir works) |
 | `rea` / `cli-anything` | Verified | Thin JSON contract importers | Reuses the same multi-modal oracles | None (JSON bridge) |
 
 ## Examples
@@ -136,9 +171,10 @@ flowchart LR
 Self-contained, offline, zero-dependency walkthroughs live in [`examples/`](examples/README.md). Each runner executes inside an isolated `os.tmpdir()` workspace and cleans up on exit so `.vibecode/` is never left in the repository:
 
 ```bash
-node examples/01-cli-rebuild/run.ts        # CLI ingest -> broken build fails (exit 1) -> diff -> fixed passes (exit 0)
-node examples/02-web-image-rebuild/run.ts  # Web HTTP fallback + pure-Node PNG soft-warn vs --strict + diff PNG
-node examples/03-gron-cli-rebuild/run.ts   # Real-world gron CLI rebuild -> external holdout redaction -> deterministic SPEC.md
+node examples/01-cli-rebuild/run.ts          # CLI ingest -> broken build fails (exit 1) -> diff -> fixed passes (exit 0)
+node examples/02-web-image-rebuild/run.ts    # Web HTTP fallback + pure-Node PNG soft-warn vs --strict + diff PNG
+node examples/03-gron-cli-rebuild/run.ts     # Real-world gron CLI rebuild -> external holdout redaction -> deterministic SPEC.md
+node examples/04-autonomous-run-loop/run.ts  # Closed-loop Goldfish run (mock agent): Iter 1 fail -> Iter 2 fix -> 100% + report.html
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -146,6 +182,7 @@ node examples/03-gron-cli-rebuild/run.ts   # Real-world gron CLI rebuild -> exte
 | [Example 01 — CLI Rebuild (`invoice-cli`)](examples/01-cli-rebuild/README.md) | `cli` | Catches a dropped `qty` multiplier that still exits `0` with valid JSON keys, inspects the exact diff, and verifies the fixed rebuild (`100%` hard parity). |
 | [Example 02 — Web & Image Rebuild (`StatusPulse`)](examples/02-web-image-rebuild/README.md) | `web`, `image` | Catches missing `<nav>` / `<table>` / `<title>` on HTTP `200` routes via `fetch` fallback, then compares default soft-warn (`exit 0`) vs `--strict` (`exit 1`) + pixel-diff PNG. |
 | [Example 03 — Real-World `gron` CLI Rebuild (`gron-cli`)](examples/03-gron-cli-rebuild/README.md) | `cli` | Rebuilds `gron` + `--ungron` against isolated external holdout probes, verifies byte-for-byte deterministic `.vibecode/SPEC.md`, redacts failing holdouts, and proves `100%` strict parity. |
+| [Example 04 — Autonomous Goldfish `run` Loop](examples/04-autonomous-run-loop/README.md) | `cli` | Drives `vibecode-anything run` end-to-end with a deterministic fresh-context mock agent from failing build to `100%` parity and writes `.vibecode/report.html`. |
 
 ## Benchmarks
 
@@ -199,7 +236,7 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 <details>
 <summary><strong>Which coding agents work with vibecode-anything?</strong></summary>
 
-Any agent that supports local stdio MCP servers or agent skills. `vibecode-anything setup` automatically registers MCP configs and installs `SKILL.md` for Claude Code, Cursor, and Antigravity; other clients (such as OpenCode or Codex) can run `vibecode-anything mcp` directly or invoke the CLI.
+Any agent that supports local stdio MCP servers, CLI execution, or agent skills. `vibecode-anything setup` automatically registers MCP configs and installs `SKILL.md` for Claude Code, Cursor, and Antigravity; `vibecode-anything run` natively drives `claude`, `codex`, `agy`, `opencode`, and custom `mock:<script>` adapters.
 
 </details>
 
@@ -218,16 +255,16 @@ By default, hard invariants must pass 100% (`exit 1` if any fail) while soft per
 </details>
 
 <details>
-<summary><strong>How do --slice and watch speed up agent build loops?</strong></summary>
+<summary><strong>How do --slice, --cache, and watch speed up agent build loops?</strong></summary>
 
-Contracts group invariants into dependency-ordered slices. Passing `--slice <id>` verifies only the target slice and records its progress in `.vibecode/contract.json`, while `watch` debounces filesystem edits and reports `newlyFixed` and `newlyBroken` transitions on every save.
+Contracts group invariants into dependency-ordered slices (`--slice <id>`). Adding `--cache` reuses SHA-256 verified deterministic results while skipping holdouts and live URLs (auto-invalidating on file/strict/env edits), and `watch` debounces filesystem edits to surface `newlyFixed` and `newlyBroken` transitions live.
 
 </details>
 
 <details>
 <summary><strong>Does vibecode-anything upload my code or targets anywhere?</strong></summary>
 
-No. All ingestion, sandboxing, differential verification, image diffing, and MCP serving run 100% locally.
+No. All ingestion, sandboxing, differential verification, image diffing, HTML proof generation, and MCP serving run 100% locally. See [SECURITY.md](SECURITY.md) for the full threat model and secret-redaction guarantees.
 
 </details>
 
@@ -236,14 +273,15 @@ No. All ingestion, sandboxing, differential verification, image diffing, and MCP
 - [x] **v0.1.0-alpha:** Core `.vibecode/contract.json` schema, CLI skeleton, `cli` differential oracle, `SKILL.md`
 - [x] **v0.2.0:** Multi-modal ingest/oracle support (`web`, `api`, `repo`, `image`, `video`), `rea` / `CLI-Anything` adapters, stdio MCP server, idempotent `setup`, and the A/B benchmark harness
 - [x] **v0.3.0:** 100% strict TypeScript codebase (`src/`, `test/`, `benchmarks/`, `examples/`), incremental slice tracking, `watch` mode, and `doctor` diagnostics
-- [x] **v0.4.0:** Deterministic `.vibecode/SPEC.md`, external holdout vault + anti-cheat gate, closed-loop `run` orchestrator, SHA-256 `--cache`, and self-contained `.vibecode/report.html` visual proof
+- [x] **v0.4.0:** Deterministic `.vibecode/SPEC.md`, external holdout vault + anti-cheat gate, closed-loop Goldfish `run` orchestrator, SHA-256 `--cache`, and self-contained `.vibecode/report.html` visual proof
 
-## Documentation
+## Documentation & Community
 
+- [Contributing Guide](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+- [Security Policy](SECURITY.md)
 - [Examples Index](examples/README.md)
-- [Idea One-Pager](docs/ideas/vibecode-anything.md)
 - [System Architecture](docs/architecture.md)
-- [Implementation Plan](docs/implementation-plan.md)
 - [Benchmark Protocol](benchmarks/PROTOCOL.md)
 - [Agent Skill](skills/vibecode-anything/SKILL.md)
 - [Roadmap Queue](docs/roadmap-queue.md) & [Evolution Log](docs/evolution-log.md)

@@ -1,0 +1,55 @@
+# Changelog
+
+All notable changes to `vibecode-anything` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.4.0] - 2026-12-04
+
+### Added
+- **Closed-loop autonomous `run` command (`src/core/run.ts`, `src/core/agent-adapter.ts`):** Goldfish fresh-context iteration loop supporting `claude`, `codex`, `agy`, `opencode`, and `mock:<script>` adapters, with `--max-iterations`, `--max-minutes`, `--dry-run`, plateau/quota detection, and SHA-256 contract tamper guard (`CONTRACT_TAMPERED`).
+- **Self-contained visual proof report (`report` command, `src/core/html-report.ts`):** Generates offline `.vibecode/report.html` (and MCP resource `vibecode://report`) with Before/After PNG split slider, pixel-diff heatmap toggle, SVG iteration convergence chart, unified diffs, strict XSS escaping, and automatic holdout/vault/secret redaction.
+- **Deterministic SHA-256 replay cache (`--cache`, `src/core/cache.ts`):** Caches deterministic local invariant results across iterations, skips holdouts and live URLs, and invalidates automatically on target file, `--strict`, or environment changes.
+- **Zero-Assumption Spec & external holdout vault:**
+  - Deterministic `.vibecode/SPEC.md` compiler (`--no-spec` opt-out, MCP `vibecode://spec` resource) with secret redaction and vault-path hiding.
+  - External holdout storage in `~/.vibecode-vault/<sha256-16>/holdouts.json` (`VIBECODE_VAULT_DIR` override) with automatic legacy `.vibecode/holdouts.json` migration, default failure redaction, and local-only CLI `--reveal-holdouts`.
+  - Anti-cheat gate (`src/core/anti-cheat.ts`) detecting `STUB_CONSTANT_OUTPUT` and `HOLDOUT_OVERFIT_SUSPECTED`.
+- **Daily-driver ingest & verification upgrades:**
+  - Trace ingestion via `--from-commands <file>` and `--from-har <file>` (`src/ingestors/trace.ts`) with secret header stripping and 80/20 holdout partitioning.
+  - Authenticated web/API probing via `--header` and `--storage-state`, multi-depth route crawling (`--crawl-depth 1-3`), and explicit `--holdout-route` isolation.
+  - CLI filesystem side-effect diffing (`--fs-diff`, `src/core/fs-snapshot.ts`) and deterministic `--env` forwarding.
+  - Video region cropping (`--crop w:h:x:y`), hybrid scene + periodic frame backfill, deterministic layout region kinds, and live URL scroll capture.
+  - System browser auto-discovery (`findSystemBrowser()`) and workspace/global Playwright resolution.
+- **Real-world `gron` CLI walkthrough (`examples/03-gron-cli-rebuild`):** Demonstrates external holdout redaction, deterministic `.vibecode/SPEC.md`, and `100%` strict parity.
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated typecheck, build, test, and benchmark runs across `ubuntu-latest` (Node 20/22) and `windows-latest` (Node 22).
+
+### Changed
+- Replaced Windows `.cmd`/`.bat` `shell: true` invocation with `cmd.exe /d /s /c` + `windowsVerbatimArguments: true` (`src/core/exec.ts`, `src/core/adapters.ts`, `src/ingestors/video.ts`), eliminating Node `DEP0190` deprecation warnings.
+- Preserved non-root API URL paths and query strings during single-URL API ingestion (`src/ingestors/api-repo.ts`) and routed URL image capture through shared `launchBrowser()` (`src/oracles/image.ts`).
+- Extended `vibecode_verify` MCP tool with `useCache` and `noReport` options while keeping isolated holdouts invisible to MCP reads.
+
+## [0.3.0] - 2026-12-03
+
+### Added
+- **100% strict TypeScript codebase:** Migrated all `src/`, `test/`, `benchmarks/`, and `examples/` modules to strict, erasable TypeScript (`7.0.2`) with `tsconfig.check.json` and `npm run typecheck:all`.
+- **Incremental slice tracking (`--slice`, `src/core/slices.ts`):** Dependency-ordered invariant slices with progress persisted in `.vibecode/contract.json` and surfaced via `status` / `vibecode_status`.
+- **Live watch mode (`watch`, `src/core/watch.ts`):** Pure-Node debounced single-flight file watcher reporting `newlyFixed` and `newlyBroken` transitions on save.
+- **Environment diagnostics (`doctor`, `vibecode_doctor`, `src/core/doctor.ts`):** Audits Node.js version, optional adapters (`Playwright`, `sharp`, `ffmpeg`/`ffprobe`, `rea`, `cli-anything`), and MCP client registration (`--strict` mode).
+- **Playwright & `ffmpeg`/`ffprobe` E2E hardening:** Defensive ESM/CJS Playwright interop, guaranteed browser/page cleanup, Windows-safe `ffmpeg` quoting, `showinfo` parsing, and dedicated E2E test suites.
+
+### Changed
+- Unified missing-resource CLI error exit code (`NOT_FOUND` -> exit `2`).
+
+## [0.2.0] - 2026-12-02
+
+### Added
+- **Multi-modal ingestion & differential oracles:** Full support for `cli`/`script`, `web`/`url` (Playwright + native `fetch` fallback), `api` (OpenAPI 3.x / Swagger 2.0 + REST), `repo` (exported symbols), `image` (pure-Node PNG codec, SSIM, YIQ pixel diff PNG, palette, XY-cut layout IoU), and `video` (keyframe extraction / PNG directories + monotone DP alignment).
+- **Bridge importers:** Thin JSON contract adapters for `rea` and `CLI-Anything`.
+- **Stdio MCP server (`mcp`):** Newline-delimited JSON-RPC 2.0 server exposing `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, and contract/report resources.
+- **Idempotent agent setup (`setup`):** Auto-merges MCP configs and installs `SKILL.md` for Claude Code, Cursor, and Antigravity (`--scope project|global`, `--dry-run`).
+- **Offline examples & 5-domain benchmarks:** Runnable `examples/01-cli-rebuild` and `examples/02-web-image-rebuild` walkthroughs, plus the 23-mutant differential benchmark (`benchmarks/run.ts`) and A/B harness (`benchmarks/runner.ts`).
+
+## [0.1.0-alpha] - 2026-12-01
+
+### Added
+- Initial `.vibecode/contract.json` schema, CLI skeleton (`init`, `ingest`, `verify`, `status`, `diff`), core `cli` differential oracle, and initial agent `SKILL.md`.
