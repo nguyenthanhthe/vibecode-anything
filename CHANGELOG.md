@@ -34,6 +34,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **45-mutant benchmark suite (`benchmarks/run.ts`, `benchmarks/tasks/07-openapi-yaml-api`):** Added OpenAPI YAML nested schema/enum/content-type task and 8 new subtle regressions (`45 / 45` caught vs `0 / 45` baseline).
 - **Recursive TypeScript/ESM barrel `repo_exports` oracle (`src/ingestors/api-repo.ts`, `src/oracles/api-repo.ts`, `test/repo-exports.test.ts`):** Skips `.d.ts`/`types` conditions, isolates multi-subpath invariants, filters TS type-only exports, and resolves relative `export *` / named re-export barrels safely.
 - **Architecture diagram & integration guides (`assets/architecture-v04.svg`, `docs/github-action.md`, `docs/sdk.md`):** Added zero-external-asset v0.4.0 closed-loop SVG architecture diagram and dedicated Action + SDK documentation.
+- **SARIF 2.1.0 & JUnit XML CI exporters (`src/core/ci-formats.ts`, `report --sarif --junit`, `action.yml`, `test/ci-formats.test.ts`):** Emits standards-compliant SARIF 2.1.0 JSON and JUnit XML reports with strict holdout/vault/secret redaction across CLI, SDK, and GitHub Action outputs.
+- **MCP `vibecode_report` tool & official `prompts` capability (`src/mcp/server.ts`, `test/mcp.test.ts`):** Added workspace-contained `vibecode_report` generation plus `prompts/list` & `prompts/get` (`vibecode_rebuild_slice`, `vibecode_fix_failures`).
+- **Interactive offline visual proof demo (`examples/06-visual-html-demo/generate.ts`, `docs/demo/index.html`, `test/demo-report.test.ts`):** Deterministically generated 71 KB zero-asset interactive HTML demo showcasing Before/After split slider, real diff heatmap, convergence SVG, unified diffs, and Holdout Vault Shield.
 
 ### Changed
 - Added `--ignore-scripts` to `npm pack --dry-run` inside `test/sdk-exports.test.ts` to eliminate parallel `tsc` rebuild races during concurrent `node --test` execution.

@@ -32,6 +32,14 @@ inputs:
     description: "Output path for PR Markdown summary (--markdown)."
     required: false
     default: ".vibecode/pr-summary.md"
+  sarif:
+    description: "Optional output path for SARIF 2.1.0 JSON report (--sarif)."
+    required: false
+    default: ""
+  junit:
+    description: "Optional output path for JUnit XML test report (--junit)."
+    required: false
+    default: ""
   post-summary:
     description: "Append Markdown summary to $GITHUB_STEP_SUMMARY."
     required: false
@@ -60,6 +68,12 @@ outputs:
   markdown-path:
     description: "Path to generated PR Markdown summary, if requested."
     value: "${{ steps.report.outputs.markdown-path }}"
+  sarif-path:
+    description: "Path to generated SARIF 2.1.0 report, if requested."
+    value: "${{ steps.report.outputs.sarif-path }}"
+  junit-path:
+    description: "Path to generated JUnit XML report, if requested."
+    value: "${{ steps.report.outputs.junit-path }}"
   exit-code:
     description: "Exit code returned by vibecode-anything verify."
     value: "${{ steps.verify.outputs.exit-code }}"
@@ -150,6 +164,8 @@ runs:
         INPUT_CWD: "${{ inputs.cwd }}"
         INPUT_BADGE: "${{ inputs.badge }}"
         INPUT_MARKDOWN: "${{ inputs.markdown }}"
+        INPUT_SARIF: "${{ inputs.sarif }}"
+        INPUT_JUNIT: "${{ inputs.junit }}"
         INPUT_POST_SUMMARY: "${{ inputs.post-summary }}"
         VERIFY_EXIT_CODE: "${{ steps.verify.outputs.exit-code }}"
       run: |
@@ -159,14 +175,22 @@ runs:
 
         BADGE_PATH=""
         MARKDOWN_PATH=""
+        SARIF_PATH=""
+        JUNIT_PATH=""
 
-        if [ -f ".vibecode/last-report.json" ] && { [ -n "${INPUT_BADGE}" ] || [ -n "${INPUT_MARKDOWN}" ]; }; then
+        if [ -f ".vibecode/last-report.json" ] && { [ -n "${INPUT_BADGE}" ] || [ -n "${INPUT_MARKDOWN}" ] || [ -n "${INPUT_SARIF}" ] || [ -n "${INPUT_JUNIT}" ]; }; then
           ARGS=("report" "--no-report")
           if [ -n "${INPUT_BADGE}" ]; then
             ARGS+=("--badge" "${INPUT_BADGE}")
           fi
           if [ -n "${INPUT_MARKDOWN}" ]; then
             ARGS+=("--markdown" "${INPUT_MARKDOWN}")
+          fi
+          if [ -n "${INPUT_SARIF}" ]; then
+            ARGS+=("--sarif" "${INPUT_SARIF}")
+          fi
+          if [ -n "${INPUT_JUNIT}" ]; then
+            ARGS+=("--junit" "${INPUT_JUNIT}")
           fi
           node "${ACTION_PATH}/dist/cli.js" "${ARGS[@]}"
         fi
@@ -177,11 +201,19 @@ runs:
         if [ -n "${INPUT_MARKDOWN}" ] && [ -f "${INPUT_MARKDOWN}" ]; then
           MARKDOWN_PATH="$(INPUT_FILE="${INPUT_MARKDOWN}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
         fi
+        if [ -n "${INPUT_SARIF}" ] && [ -f "${INPUT_SARIF}" ]; then
+          SARIF_PATH="$(INPUT_FILE="${INPUT_SARIF}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
+        fi
+        if [ -n "${INPUT_JUNIT}" ] && [ -f "${INPUT_JUNIT}" ]; then
+          JUNIT_PATH="$(INPUT_FILE="${INPUT_JUNIT}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
+        fi
 
         if [ -n "${GITHUB_OUTPUT:-}" ]; then
           {
             printf 'badge-path=%s\n' "${BADGE_PATH}"
             printf 'markdown-path=%s\n' "${MARKDOWN_PATH}"
+            printf 'sarif-path=%s\n' "${SARIF_PATH}"
+            printf 'junit-path=%s\n' "${JUNIT_PATH}"
           } >> "$GITHUB_OUTPUT"
         fi
 

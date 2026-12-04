@@ -64,6 +64,8 @@ jobs:
 | `cache` | No | `"false"` | Enable SHA-256 local replay cache (`--cache`). |
 | `badge` | No | `""` | Optional output path for parity SVG badge (`--badge`). |
 | `markdown` | No | `".vibecode/pr-summary.md"` | Output path for PR Markdown summary (`--markdown`). Set to `""` to skip generating Markdown. |
+| `sarif` | No | `""` | Optional output path for SARIF 2.1.0 JSON report (`--sarif`, GitHub Code Scanning compatible). |
+| `junit` | No | `""` | Optional output path for JUnit XML test report (`--junit`, GitLab CI / Jenkins / Azure DevOps compatible). |
 | `post-summary` | No | `"true"` | Append the generated Markdown summary to `$GITHUB_STEP_SUMMARY`. |
 | `node-version` | No | `"22"` | Node.js version passed to `actions/setup-node@v4`. |
 
@@ -79,6 +81,8 @@ jobs:
 | `report-html` | Resolved path to generated `.vibecode/report.html` (empty string if not created). |
 | `badge-path` | Resolved path to generated parity SVG badge, if `badge` was requested and written. |
 | `markdown-path` | Resolved path to generated PR Markdown summary, if `markdown` was requested and written. |
+| `sarif-path` | Resolved path to generated SARIF 2.1.0 report, if `sarif` was requested and written. |
+| `junit-path` | Resolved path to generated JUnit XML report, if `junit` was requested and written. |
 | `exit-code` | Exit code returned by `vibecode-anything verify` (`0` = pass / pass with warnings, `1` = gate failed, `2` = missing contract / target / adapter / incomplete). |
 
 ---
@@ -141,8 +145,10 @@ Set `badge: "assets/parity-badge.svg"` to emit a zero-dependency flat-square SVG
 You can also regenerate the badge and Markdown summary locally from the last verification run:
 
 ```bash
-vibecode-anything report --badge .vibecode/parity.svg --markdown .vibecode/pr-summary.md
+vibecode-anything report --badge .vibecode/parity.svg --markdown .vibecode/pr-summary.md --sarif .vibecode/parity.sarif --junit .vibecode/junit.xml
 ```
+
+Upload `.vibecode/parity.sarif` directly to `github/codeql-action/upload-sarif@v3` or publish `.vibecode/junit.xml` in CI test tabs.
 
 ---
 

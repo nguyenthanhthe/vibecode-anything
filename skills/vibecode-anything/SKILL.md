@@ -21,7 +21,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 3. **Verify or Run Closed Loop Against the Oracle**
    - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]`
    - `vibecode-anything run --target "<cmd-or-url>" [--source <ref>] [--domain <domain>] [--agent <auto|claude|codex|agy|opencode|mock:script>] [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force] [--no-report] [--cache] [--pretty]`
-   - `vibecode-anything report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--no-report]` generates `.vibecode/report.html`, parity SVG badges, and PR Markdown summaries.
+   - `vibecode-anything report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]` generates `.vibecode/report.html`, SVG badges, PR Markdown, SARIF 2.1.0, and JUnit XML.
    - `--strict` promotes soft perceptual mismatches to exit `1`; `--cache` reuses SHA-256 passing local results; `--pretty` prints human terminal summaries; `--reveal-holdouts` is CLI-only (never exposed over MCP).
    - Visible failures include copy-pasteable `repro` commands and `antiCheat` diagnostics.
 
@@ -37,7 +37,8 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 ## MCP & Setup
 
 - Start stdio JSON-RPC 2.0 server: `vibecode-anything mcp` (no stdout log noise).
-- Tools: `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace options), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_status`, `vibecode_diff`, `vibecode_doctor`.
+- Tools: `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace options), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_report`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`.
+- Prompts: `vibecode_rebuild_slice`, `vibecode_fix_failures` (`prompts/list`, `prompts/get`).
 - Resources: `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`.
 - Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.
 

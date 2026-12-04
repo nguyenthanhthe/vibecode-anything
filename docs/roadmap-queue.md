@@ -49,3 +49,6 @@
 
 - [x] **Recursive TS/ESM Barrel `repo_exports` Oracle, 45-Mutant Benchmarks & SVG/Action/SDK Docs**
   - **Scope:** Type-stripped recursive barrel & multi-subpath `repo_exports` oracle (`test/repo-exports.test.ts` dogfooding `vibecode-anything`), `07-openapi-yaml-api` + 45-mutant benchmark suite (`45/45` caught), `assets/architecture-v04.svg`, `docs/github-action.md`, `docs/sdk.md`, and `--ignore-scripts` CI test-race fix.
+
+- [x] **SARIF 2.1.0 / JUnit XML CI Exporters, MCP `vibecode_report` + Prompts & Live Interactive HTML Demo**
+  - **Scope:** Zero-dep `src/core/ci-formats.ts` wired into `report --sarif`/`--junit`, `src/index.ts`, and `action.yml` (`test/ci-formats.test.ts`), 6th MCP tool `vibecode_report` + `prompts/list`/`prompts/get` (`src/mcp/server.ts`, `test/mcp.test.ts`), and deterministic zero-asset interactive `docs/demo/index.html` (`examples/06-visual-html-demo/generate.ts`, `test/demo-report.test.ts`).

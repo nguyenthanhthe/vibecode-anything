@@ -5,6 +5,7 @@ import { readContract, readContractWithHoldouts, readHoldouts, writeContract, wr
 import { writeSpecFile } from "./core/spec-writer.js";
 import { writeHtmlReport } from "./core/html-report.js";
 import { writeParityBadgeSvg, writePrCommentMarkdown } from "./core/badge.js";
+import { writeJunitXml, writeSarifReport } from "./core/ci-formats.js";
 import { formatPrettyReport, formatPrettyRun } from "./core/format.js";
 import { readRunHistory, runClosedLoop } from "./core/run.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
@@ -68,7 +69,9 @@ const VALUE_FLAGS = new Set([
   "max-minutes",
   "out",
   "badge",
-  "markdown"
+  "markdown",
+  "sarif",
+  "junit"
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
 
@@ -524,6 +527,20 @@ function cmdReport(flags: FlagsMap): void {
     }
     markdownOutPath = path.resolve(process.cwd(), flags.markdown.trim());
   }
+  let sarifOutPath: string | undefined;
+  if (flags.sarif !== undefined) {
+    if (typeof flags.sarif !== "string" || !flags.sarif.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--sarif requires a non-empty file path.");
+    }
+    sarifOutPath = path.resolve(process.cwd(), flags.sarif.trim());
+  }
+  let junitOutPath: string | undefined;
+  if (flags.junit !== undefined) {
+    if (typeof flags.junit !== "string" || !flags.junit.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--junit requires a non-empty file path.");
+    }
+    junitOutPath = path.resolve(process.cwd(), flags.junit.trim());
+  }
 
   const noReport = flags["no-report"] === true;
   const reportHtmlPath = noReport
@@ -544,6 +561,17 @@ function cmdReport(flags: FlagsMap): void {
         holdoutCount: readHoldouts(process.cwd()).length
       })
     : undefined;
+  const sarifPath = sarifOutPath
+    ? writeSarifReport(last, sarifOutPath, {
+        contractName: contract.target.name,
+        toolVersion: VERSION
+      })
+    : undefined;
+  const junitPath = junitOutPath
+    ? writeJunitXml(last, junitOutPath, {
+        suiteName: contract.target.name
+      })
+    : undefined;
 
   emit({
     ok: true,
@@ -551,6 +579,8 @@ function cmdReport(flags: FlagsMap): void {
     ...(reportHtmlPath ? { reportHtmlPath } : {}),
     ...(badgeSvgPath ? { badgeSvgPath } : {}),
     ...(markdownPath ? { markdownPath } : {}),
+    ...(sarifPath ? { sarifPath } : {}),
+    ...(junitPath ? { junitPath } : {}),
     gate: last.gate
   });
 }
@@ -786,8 +816,8 @@ Commands:
       [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force]
       [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Closed-loop fresh-context agent build & verification
-  report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--no-report]
-                                               Generate visual HTML proof, SVG parity badge, or PR Markdown summary
+  report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]
+                                               Generate visual HTML proof, SVG parity badge, PR Markdown, SARIF 2.1.0, or JUnit XML
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
                                                Re-run verification automatically on file changes
   status                                       Show contract metadata, adapters, slices, and last report

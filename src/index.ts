@@ -88,6 +88,18 @@ export type {
   PrSummaryOptions
 } from "./core/badge.js";
 
+// CI standard exporters (SARIF 2.1.0 & JUnit XML)
+export {
+  renderJunitXml,
+  renderSarifReport,
+  writeJunitXml,
+  writeSarifReport
+} from "./core/ci-formats.js";
+export type {
+  JunitXmlOptions,
+  SarifReportOptions
+} from "./core/ci-formats.js";
+
 // Terminal formatters
 export {
   formatPrettyReport,

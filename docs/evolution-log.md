@@ -244,3 +244,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **220 / 221 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.67x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **86 files**, `193.8 kB` tarball (`838.0 kB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 11 — SARIF 2.1.0 & JUnit XML CI Exporters, MCP `vibecode_report` + Prompts & Live Interactive HTML Demo (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `ci-sarif-junit` | `953ed41` | Implemented zero-dep `src/core/ci-formats.ts` (`renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`) with SARIF 2.1.0 rules/results, XML 1.0 escaping, and strict holdout/vault/secret redaction (`test/ci-formats.test.ts`, `5/5` tests) | Swarm `ci-sarif-junit` (`gemini-4-neon-high`) — succeeded cleanly |
+| `interactive-demo-page` | `0e0fb68` | Built deterministic `examples/06-visual-html-demo/generate.ts` generating 71 KB zero-asset interactive `docs/demo/index.html` using real `compareImages`/`buildHtmlReport` (`test/demo-report.test.ts`, `2/2` tests) | Swarm `interactive-demo-page` (`gemini-4-neon-high`) — succeeded cleanly |
+| `mcp-report-prompts` | `6609ae5` | Added 6th MCP tool `vibecode_report` (workspace-contained path checks, SVG/Markdown/HTML outputs, strict redaction) and official MCP `prompts/list` + `prompts/get` (`vibecode_rebuild_slice`, `vibecode_fix_failures`) in `src/mcp/server.ts` (`test/mcp.test.ts`) | Swarm `mcp-report-prompts` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 11 Wiring & Docs | Coordinator | Wired `--sarif` & `--junit` across `src/cli.ts`, `src/index.ts`, and `action.yml`, updated `test/cli.test.ts`, `test/action-ci.test.ts`, `test/mcp-setup.test.ts`, `README.md`, `SKILL.md` (55 lines), `docs/github-action.md`, `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 11`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **231 / 232 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.4x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **88 files**, `204.4 kB` tarball (`889.7 kB` unpacked), includes `dist/core/ci-formats.js` + `.d.ts`, zero test/temp leaks.

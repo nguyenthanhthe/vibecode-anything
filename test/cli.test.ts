@@ -886,23 +886,38 @@ console.log("patched target");
       await new Promise<void>((resolve) => harServer.close(() => resolve()));
     }
 
-    // 8. report --badge <file.svg> --markdown <file.md> + direct OpenAPI .yaml ingest
+    // 8. report --badge --markdown --sarif --junit + direct OpenAPI .yaml ingest
     const cleanVerifyForReport = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
     assert.equal(cleanVerifyForReport.status, 0, cleanVerifyForReport.stderr);
     const badgeFile = path.join(tmpDir, "parity.svg");
     const mdFile = path.join(tmpDir, "summary.md");
+    const sarifFile = path.join(tmpDir, "parity.sarif");
+    const junitFile = path.join(tmpDir, "junit.xml");
     const badgeReport = await runCliAsync(
-      ["report", "--badge", badgeFile, "--markdown", mdFile, "--no-report"],
+      ["report", "--badge", badgeFile, "--markdown", mdFile, "--sarif", sarifFile, "--junit", junitFile, "--no-report"],
       { cwd: tmpDir, env }
     );
     assert.equal(badgeReport.status, 0, badgeReport.stderr);
-    const badgeJson = JSON.parse(badgeReport.stdout) as { ok: boolean; badgeSvgPath?: string; markdownPath?: string; reportHtmlPath?: string };
+    const badgeJson = JSON.parse(badgeReport.stdout) as {
+      ok: boolean;
+      badgeSvgPath?: string;
+      markdownPath?: string;
+      sarifPath?: string;
+      junitPath?: string;
+      reportHtmlPath?: string;
+    };
     assert.equal(badgeJson.ok, true);
     assert.equal(badgeJson.badgeSvgPath, badgeFile);
     assert.equal(badgeJson.markdownPath, mdFile);
+    assert.equal(badgeJson.sarifPath, sarifFile);
+    assert.equal(badgeJson.junitPath, junitFile);
     assert.equal(badgeJson.reportHtmlPath, undefined);
     assert.match(fs.readFileSync(badgeFile, "utf8"), /<svg[^>]*>[\s\S]*PASS/);
     assert.match(fs.readFileSync(mdFile, "utf8"), /Hard Parity/);
+    const sarifParsed = JSON.parse(fs.readFileSync(sarifFile, "utf8")) as { version?: string; runs?: unknown[] };
+    assert.equal(sarifParsed.version, "2.1.0");
+    assert.ok(Array.isArray(sarifParsed.runs) && sarifParsed.runs.length === 1);
+    assert.match(fs.readFileSync(junitFile, "utf8"), /<testsuite\b[\s\S]*<testcase\b/);
 
     const yamlDir = path.join(tmpDir, "yaml-api");
     fs.mkdirSync(yamlDir, { recursive: true });

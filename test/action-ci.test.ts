@@ -85,6 +85,8 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
     "cache",
     "badge",
     "markdown",
+    "sarif",
+    "junit",
     "post-summary",
     "node-version"
   ];
@@ -101,6 +103,8 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
     cache: "false",
     badge: "",
     markdown: ".vibecode/pr-summary.md",
+    sarif: "",
+    junit: "",
     "post-summary": "true",
     "node-version": "22"
   };
@@ -163,6 +167,8 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
     "report-html": { stepId: "verify", outName: "report-html" },
     "badge-path": { stepId: "report", outName: "badge-path" },
     "markdown-path": { stepId: "report", outName: "markdown-path" },
+    "sarif-path": { stepId: "report", outName: "sarif-path" },
+    "junit-path": { stepId: "report", outName: "junit-path" },
     "exit-code": { stepId: "verify", outName: "exit-code" }
   };
   assert.deepEqual(Object.keys(outputs).sort(), Object.keys(expectedOutputs).sort());
@@ -209,6 +215,8 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
   assert.equal(reportEnv.INPUT_CWD, "${{ inputs.cwd }}");
   assert.equal(reportEnv.INPUT_BADGE, "${{ inputs.badge }}");
   assert.equal(reportEnv.INPUT_MARKDOWN, "${{ inputs.markdown }}");
+  assert.equal(reportEnv.INPUT_SARIF, "${{ inputs.sarif }}");
+  assert.equal(reportEnv.INPUT_JUNIT, "${{ inputs.junit }}");
   assert.equal(reportEnv.INPUT_POST_SUMMARY, "${{ inputs.post-summary }}");
   assert.equal(reportEnv.VERIFY_EXIT_CODE, "${{ steps.verify.outputs.exit-code }}");
   const reportRun = reportStep.run as string;
