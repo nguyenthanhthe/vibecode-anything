@@ -1,0 +1,284 @@
+/**
+ * Public programmatic ESM + TypeScript SDK entry point for vibecode-anything.
+ */
+
+// Ingestors
+export {
+  detectDomain,
+  getIngestor,
+  ingest,
+  listDomains
+} from "./ingestors/index.js";
+export {
+  importCliAnything,
+  importPostmanCollection,
+  importRea,
+  isPostmanCollectionDoc
+} from "./ingestors/bridges.js";
+export {
+  ingestCurl,
+  isCurlCommandText,
+  parseCurlCommands
+} from "./ingestors/curl.js";
+export type {
+  ParsedCurlRequest
+} from "./ingestors/curl.js";
+export {
+  ingestGraphql,
+  isGraphqlIntrospectionDoc,
+  isGraphqlSchemaText,
+  parseGraphqlSchema
+} from "./ingestors/graphql.js";
+export type {
+  GraphqlArgSpec,
+  GraphqlFieldSpec,
+  GraphqlInputFieldSpec,
+  GraphqlTypeDef,
+  GraphqlTypeRef,
+  ParsedGraphqlSchema
+} from "./ingestors/graphql.js";
+export {
+  ingestHttpFile,
+  isHttpFileText,
+  parseHttpFile
+} from "./ingestors/http-file.js";
+export type {
+  ParsedHttpFileRequest
+} from "./ingestors/http-file.js";
+
+// Oracles
+export {
+  getOracle,
+  verifyContract,
+  verifyInvariant
+} from "./oracles/index.js";
+
+// Parity scoring & holdout redaction
+export {
+  redactHoldoutResult,
+  scoreReport
+} from "./core/parity.js";
+export {
+  compareReports,
+  formatPrettyRegression,
+  renderRegressionMarkdown
+} from "./core/regression.js";
+export type {
+  CompareReportsOptions,
+  FormatPrettyRegressionOptions,
+  RegressionInvariantChange,
+  ReportRegressionResult
+} from "./core/regression.js";
+
+// Closed-loop runner
+export {
+  readRunHistory,
+  resolveHistoryPath,
+  runClosedLoop,
+  sortSlicesTopologically,
+  writeRunHistory
+} from "./core/run.js";
+export type {
+  PlannedSliceInfo,
+  RunHistoryEntry,
+  RunLoopDeps,
+  RunLoopOptions,
+  RunLoopResult,
+  RunStopReason
+} from "./core/run.js";
+
+// Agent adapters
+export {
+  CLI_AGENT_ORDER,
+  QUOTA_EXCEEDED_RE,
+  buildAgentCliArgs,
+  buildGoldfishPrompt,
+  defaultAgentCommandRunner,
+  detectAvailableAgent,
+  findExecutableInPath,
+  invokeAgent,
+  parseAgentSpec
+} from "./core/agent-adapter.js";
+export type {
+  AgentCommandRunInput,
+  AgentCommandRunner,
+  AgentFailingSummaryItem,
+  AgentInvokeContext,
+  AgentInvokeResult,
+  AgentKind,
+  CliAgentKind,
+  DetectAgentOptions,
+  InvokeAgentOptions,
+  ParsedAgentSpec
+} from "./core/agent-adapter.js";
+
+// HTML report
+export {
+  buildHtmlReport,
+  escapeHtml,
+  writeHtmlReport
+} from "./core/html-report.js";
+export type {
+  BuildHtmlReportOptions,
+  WriteHtmlReportOptions
+} from "./core/html-report.js";
+
+// Badges & PR summaries
+export {
+  renderParityBadgeSvg,
+  renderPrCommentMarkdown,
+  writeParityBadgeSvg,
+  writePrCommentMarkdown
+} from "./core/badge.js";
+export type {
+  BadgeOptions,
+  PrSummaryOptions
+} from "./core/badge.js";
+
+// CI standard exporters (SARIF 2.1.0 & JUnit XML)
+export {
+  renderJunitXml,
+  renderSarifReport,
+  writeJunitXml,
+  writeSarifReport
+} from "./core/ci-formats.js";
+export type {
+  JunitXmlOptions,
+  SarifReportOptions
+} from "./core/ci-formats.js";
+
+// Terminal formatters
+export {
+  formatPrettyDiff,
+  formatPrettyReport,
+  formatPrettyRun,
+  formatPrettyStatus
+} from "./core/format.js";
+export type {
+  FormatPrettyDiffOptions,
+  FormatPrettyReportOptions,
+  FormatPrettyRunOptions,
+  FormatPrettyStatusOptions,
+  PrettyStatusInput
+} from "./core/format.js";
+
+// Zero-dependency YAML parser
+export {
+  parseYaml
+} from "./core/yaml.js";
+
+// Deterministic SPEC.md generator
+export {
+  MAX_GOLDEN_CHARS,
+  buildSpecMarkdown,
+  writeSpecFile
+} from "./core/spec-writer.js";
+export type {
+  WriteSpecOptions
+} from "./core/spec-writer.js";
+
+// Workspace & contract store
+export {
+  ARTIFACTS_DIR,
+  CACHE_DIR,
+  CONTRACT_DIR,
+  CONTRACT_FILE,
+  HISTORY_FILE,
+  HOLDOUTS_FILE,
+  LAST_REPORT_FILE,
+  REPORT_HTML_FILE,
+  SPEC_FILE,
+  artifactPath,
+  ensureDir,
+  readContract,
+  readContractWithHoldouts,
+  readHoldouts,
+  readLastReport,
+  readRawContract,
+  resolveHoldoutVaultPath,
+  resolveWorkspace,
+  saveArtifact,
+  writeContract,
+  writeLastReport
+} from "./core/store.js";
+
+// Contract schema & validation
+export {
+  SCHEMA_VERSION,
+  VALID_DOMAINS,
+  VALID_SEVERITIES,
+  VALID_SLICE_STATUSES,
+  VALID_TYPES,
+  assertValidContract,
+  makeDefaultContract,
+  normalizeContract,
+  queryJsonPath,
+  validateContract,
+  validateJsonSchema
+} from "./core/schema.js";
+
+// Incremental slices
+export {
+  addOrUpdateSlice,
+  deriveDefaultSlices,
+  getContractSlices,
+  resolveSliceInvariants,
+  summarizeSlices,
+  updateSliceProgress
+} from "./core/slices.js";
+
+// Watch mode
+export {
+  formatPrettyWatchEvent,
+  formatWatchEvent,
+  startWatch
+} from "./core/watch.js";
+export type {
+  FormatPrettyWatchOptions,
+  WatchDeps,
+  WatchFsWatcher,
+  WatchHandle,
+  WatchOptions,
+  WatchRunEvent,
+  WatchRunReason
+} from "./core/watch.js";
+
+// Environment diagnostics (doctor)
+export {
+  formatPrettyDoctor,
+  runDoctor
+} from "./core/doctor.js";
+export type {
+  BinaryProbeResult,
+  DoctorAgentEntry,
+  DoctorAgentsSummary,
+  DoctorCheck,
+  DoctorCheckStatus,
+  DoctorDeps,
+  DoctorOptions,
+  DoctorReport,
+  FormatPrettyDoctorOptions
+} from "./core/doctor.js";
+
+// Client MCP + skill setup
+export {
+  SUPPORTED_CLIENTS,
+  runSetup
+} from "./setup/index.js";
+
+// MCP server
+export {
+  createMcpServer
+} from "./mcp/server.js";
+
+// Structured errors & diagnostics
+export {
+  ERROR_CODES,
+  VibecodeError,
+  errorCode,
+  errorMessage,
+  toDiagnostic
+} from "./core/errors.js";
+
+// Core shared types
+export type * from "./core/types.js";

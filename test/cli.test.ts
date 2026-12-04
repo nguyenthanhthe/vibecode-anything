@@ -14,6 +14,17 @@ import type { ContractV02, ParityReport } from "../dist/core/types.js";
 const CLI = path.resolve("dist/cli.js");
 const quote = (s: string) => `"${s}"`;
 
+function removeDirSafe(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== "EPERM" && code !== "EBUSY" && code !== "ENOTEMPTY" && code !== "ENOENT") {
+      throw err;
+    }
+  }
+}
+
 function runCliAsync(
   args: string[],
   { cwd, env }: { cwd: string; env?: Record<string, string | undefined> }
@@ -83,12 +94,22 @@ test("doctor, watch --help/missing-target, and verify --slice update status clea
     assert.equal(docReport.summary.requiredFailed, 0);
     assert.equal(docReport.checks.length, 7);
 
+    const docPretty = spawnSync(process.execPath, [CLI, "doctor", "--pretty"], {
+      cwd: tmpDir,
+      encoding: "utf8"
+    });
+    assert.equal(docPretty.status, 0, docPretty.stdout + docPretty.stderr);
+    assert.match(docPretty.stdout, /vibecode-anything doctor/);
+    assert.match(docPretty.stdout, /Environment Checks:/);
+    assert.match(docPretty.stdout, /Autonomous Coding Agents/);
+    assert.equal(/\x1b\[/.test(docPretty.stdout), false, "doctor --pretty non-TTY should not emit ANSI color codes");
+
     const watchHelp = spawnSync(process.execPath, [CLI, "watch", "--help"], {
       cwd: tmpDir,
       encoding: "utf8"
     });
     assert.equal(watchHelp.status, 0, watchHelp.stderr);
-    assert.match(watchHelp.stdout, /vibecode-anything v0\.3\.0/);
+    assert.match(watchHelp.stdout, /vibecode-anything v0\.4\.0/);
     assert.match(watchHelp.stdout, /watch --target/);
 
     const watchNoTarget = spawnSync(process.execPath, [CLI, "watch"], {
@@ -714,8 +735,398 @@ process.exit(0);
   } finally {
     if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
     else process.env.VIBECODE_VAULT_DIR = prevVault;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.rmSync(noSpecDir, { recursive: true, force: true });
-    fs.rmSync(webDir, { recursive: true, force: true });
+    removeDirSafe(tmpDir);
+    removeDirSafe(noSpecDir);
+    removeDirSafe(webDir);
+  }
+});
+
+test("v0.4.0 CLI: verify writes report.html (--no-report skips), --cache hits, report --out writes, and run --dry-run / --agent mock converge", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-v04-cli-"));
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  const refScript = path.join(tmpDir, "ref.mjs");
+  const targetScript = path.join(tmpDir, "target.mjs");
+  const mockAgent = path.join(tmpDir, "mock-agent.mjs");
+
+  fs.writeFileSync(
+    refScript,
+    `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) { console.log("Usage: app"); process.exit(0); }
+if (args[0] === "ping") { console.log(JSON.stringify({ ok: true, pong: 42 })); process.exit(0); }
+console.error("unknown");
+process.exit(2);
+`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    targetScript,
+    `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) { console.log("Usage: app"); process.exit(0); }
+if (args[0] === "ping") { console.log(JSON.stringify({ ok: true, pong: 0 })); process.exit(0); }
+console.error("unknown");
+process.exit(2);
+`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    mockAgent,
+    `import fs from "node:fs";
+const targetPath = process.env.MOCK_TARGET_FILE;
+const fixed = fs.readFileSync(targetPath, "utf8").replace("pong: 0", "pong: 42");
+fs.writeFileSync(targetPath, fixed, "utf8");
+console.log("patched target");
+`,
+    "utf8"
+  );
+
+  const refCmd = `"${process.execPath}" "${refScript}"`;
+  const targetCmd = `"${process.execPath}" "${targetScript}"`;
+
+  try {
+    const ingestRes = await runCliAsync(
+      ["ingest", "--domain", "cli", "--source", refCmd, "--probe", "ping", "--name", "v04-demo", "--force"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(ingestRes.status, 0, ingestRes.stderr);
+
+    // 1. verify --no-report skips report.html
+    const noRepRes = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(noRepRes.status, 0, noRepRes.stderr);
+    const noRepJson = JSON.parse(noRepRes.stdout) as { gate: { passed: boolean }; reportHtmlPath?: string };
+    assert.equal(noRepJson.gate.passed, true);
+    assert.equal(noRepJson.reportHtmlPath, undefined);
+    assert.equal(fs.existsSync(path.join(tmpDir, ".vibecode", "report.html")), false);
+
+    // 2. verify --cache populates replay cache and writes report.html; second call hits cache
+    const cache1 = await runCliAsync(["verify", "--target", refCmd, "--cache"], { cwd: tmpDir, env });
+    assert.equal(cache1.status, 0, cache1.stderr);
+    const cache1Json = JSON.parse(cache1.stdout) as { reportHtmlPath?: string };
+    assert.ok(cache1Json.reportHtmlPath && fs.existsSync(cache1Json.reportHtmlPath));
+    assert.ok(fs.existsSync(path.join(tmpDir, ".vibecode", "cache", "replay.json")));
+
+    const cache2 = await runCliAsync(["verify", "--target", refCmd, "--cache"], { cwd: tmpDir, env });
+    assert.equal(cache2.status, 0, cache2.stderr);
+    const cache2Json = JSON.parse(cache2.stdout) as { results: Array<{ metrics?: Record<string, unknown> }> };
+    assert.ok(cache2Json.results.some((r) => r.metrics?.cached === true));
+
+    // 3. report --out writes standalone HTML report to custom destination
+    const customOut = path.join(tmpDir, "custom-proof.html");
+    const repRes = await runCliAsync(["report", "--out", customOut], { cwd: tmpDir, env });
+    assert.equal(repRes.status, 0, repRes.stderr);
+    const repJson = JSON.parse(repRes.stdout) as { ok: boolean; command: string; reportHtmlPath: string };
+    assert.equal(repJson.ok, true);
+    assert.equal(repJson.command, "report");
+    assert.equal(repJson.reportHtmlPath, customOut);
+    assert.match(fs.readFileSync(customOut, "utf8"), /<!DOCTYPE html>/i);
+
+    // 4. run --dry-run plans slices cleanly
+    const dryRes = await runCliAsync(
+      ["run", "--target", targetCmd, "--agent", `mock:${mockAgent}`, "--dry-run"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(dryRes.status, 0, dryRes.stderr);
+    const dryJson = JSON.parse(dryRes.stdout) as { ok: boolean; dryRun: boolean; stoppedReason: string; plannedSlices: unknown[] };
+    assert.equal(dryJson.ok, true);
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.stoppedReason, "dry_run");
+    assert.ok(dryJson.plannedSlices.length >= 1);
+
+    // 5. run --agent mock: patches broken target to 100% pass and generates report.html
+    const runRes = await runCliAsync(
+      ["run", "--target", targetCmd, "--agent", `mock:${mockAgent}`, "--max-iterations", "3", "--max-minutes", "2"],
+      { cwd: tmpDir, env: { ...env, MOCK_TARGET_FILE: targetScript } }
+    );
+    assert.equal(runRes.status, 0, runRes.stdout + runRes.stderr);
+    const runJson = JSON.parse(runRes.stdout) as {
+      ok: boolean;
+      stoppedReason: string;
+      iterations: unknown[];
+      reportHtmlPath?: string;
+    };
+    assert.equal(runJson.ok, true);
+    assert.equal(runJson.stoppedReason, "passed");
+    assert.ok(runJson.iterations.length >= 2);
+    assert.ok(runJson.reportHtmlPath && fs.existsSync(runJson.reportHtmlPath));
+    assert.match(fs.readFileSync(runJson.reportHtmlPath, "utf8"), /Convergence/i);
+
+    // 6. --pretty flag emits human summary tables (and preserves exit codes) without changing default JSON behavior
+    const prettyVerifyPass = await runCliAsync(["verify", "--target", refCmd, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(prettyVerifyPass.status, 0, prettyVerifyPass.stderr);
+    assert.match(prettyVerifyPass.stdout, /\[PASS\]/);
+    assert.match(prettyVerifyPass.stdout, /Hard Parity:/);
+    assert.throws(() => JSON.parse(prettyVerifyPass.stdout));
+
+    const brokenCmd = `"${process.execPath}" -e "console.log('wrong'); process.exit(1)"`;
+    const prettyVerifyFail = await runCliAsync(["verify", "--target", brokenCmd, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(prettyVerifyFail.status, 1);
+    assert.match(prettyVerifyFail.stdout, /\[FAIL\]/);
+    assert.match(prettyVerifyFail.stdout, /repro:/);
+    assert.match(prettyVerifyFail.stdout, /\[holdout redacted\]/);
+
+    const prettyDryRun = await runCliAsync(
+      ["run", "--target", targetCmd, "--agent", `mock:${mockAgent}`, "--dry-run", "--pretty"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(prettyDryRun.status, 0, prettyDryRun.stderr);
+    assert.match(prettyDryRun.stdout, /\[DRY RUN\]/);
+
+    // 7. Direct `ingest --source <file.har>` auto-routes through HAR ingestor without --from-har
+    const harServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", count: 2 }));
+    });
+    await new Promise<void>((resolve) => harServer.listen(0, "127.0.0.1", resolve));
+    const harDir = path.join(tmpDir, "har-auto");
+    fs.mkdirSync(harDir, { recursive: true });
+    try {
+      const harBase = `http://127.0.0.1:${(harServer.address() as AddressInfo).port}`;
+      const harFile = path.join(tmpDir, "capture.har");
+      fs.writeFileSync(
+        harFile,
+        JSON.stringify({
+          log: {
+            entries: [
+              {
+                request: { method: "GET", url: `${harBase}/v1/metrics?token=HAR_SECRET_TOKEN` },
+                response: { status: 200, content: { mimeType: "application/json", text: JSON.stringify({ status: "ok", count: 2 }) } }
+              }
+            ]
+          }
+        }),
+        "utf8"
+      );
+      const harIngest = await runCliAsync(["ingest", "--source", harFile, "--force"], { cwd: harDir, env });
+      assert.equal(harIngest.status, 0, harIngest.stderr);
+      const harIngestJson = JSON.parse(harIngest.stdout) as { ok: boolean; domain: string };
+      assert.equal(harIngestJson.ok, true);
+      assert.equal(harIngestJson.domain, "api");
+      assert.equal(fs.readFileSync(path.join(harDir, ".vibecode", "contract.json"), "utf8").includes("HAR_SECRET_TOKEN"), false);
+    } finally {
+      harServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => harServer.close(() => resolve()));
+    }
+
+    // 8. report --badge --markdown --sarif --junit + direct OpenAPI .yaml ingest
+    const cleanVerifyForReport = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(cleanVerifyForReport.status, 0, cleanVerifyForReport.stderr);
+    const badgeFile = path.join(tmpDir, "parity.svg");
+    const mdFile = path.join(tmpDir, "summary.md");
+    const sarifFile = path.join(tmpDir, "parity.sarif");
+    const junitFile = path.join(tmpDir, "junit.xml");
+    const badgeReport = await runCliAsync(
+      ["report", "--badge", badgeFile, "--markdown", mdFile, "--sarif", sarifFile, "--junit", junitFile, "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(badgeReport.status, 0, badgeReport.stderr);
+    const badgeJson = JSON.parse(badgeReport.stdout) as {
+      ok: boolean;
+      badgeSvgPath?: string;
+      markdownPath?: string;
+      sarifPath?: string;
+      junitPath?: string;
+      reportHtmlPath?: string;
+    };
+    assert.equal(badgeJson.ok, true);
+    assert.equal(badgeJson.badgeSvgPath, badgeFile);
+    assert.equal(badgeJson.markdownPath, mdFile);
+    assert.equal(badgeJson.sarifPath, sarifFile);
+    assert.equal(badgeJson.junitPath, junitFile);
+    assert.equal(badgeJson.reportHtmlPath, undefined);
+    assert.match(fs.readFileSync(badgeFile, "utf8"), /<svg[^>]*>[\s\S]*PASS/);
+    assert.match(fs.readFileSync(mdFile, "utf8"), /Hard Parity/);
+    const sarifParsed = JSON.parse(fs.readFileSync(sarifFile, "utf8")) as { version?: string; runs?: unknown[] };
+    assert.equal(sarifParsed.version, "2.1.0");
+    assert.ok(Array.isArray(sarifParsed.runs) && sarifParsed.runs.length === 1);
+    assert.match(fs.readFileSync(junitFile, "utf8"), /<testsuite\b[\s\S]*<testcase\b/);
+
+    const yamlDir = path.join(tmpDir, "yaml-api");
+    fs.mkdirSync(yamlDir, { recursive: true });
+    const yamlFile = path.join(tmpDir, "openapi.yaml");
+    fs.writeFileSync(
+      yamlFile,
+      [
+        "openapi: 3.0.3",
+        "info:",
+        "  title: YamlDemo",
+        "  version: 1.0.0",
+        "servers:",
+        "  - url: http://127.0.0.1:8080",
+        "paths:",
+        "  /ping:",
+        "    get:",
+        "      responses:",
+        '        "200":',
+        "          description: ok",
+        "          content:",
+        "            application/json:",
+        "              schema:",
+        "                type: object",
+        "                required: [ok]",
+        "                properties:",
+        "                  ok:",
+        "                    type: boolean"
+      ].join("\n"),
+      "utf8"
+    );
+    const yamlIngest = await runCliAsync(["ingest", "--source", yamlFile, "--force"], { cwd: yamlDir, env });
+    assert.equal(yamlIngest.status, 0, yamlIngest.stderr);
+    const yamlJson = JSON.parse(yamlIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(yamlJson.ok, true);
+    assert.equal(yamlJson.domain, "api");
+    assert.ok(yamlJson.invariants >= 1);
+
+    // 9. status --pretty, diff --pretty, and Postman Collection v2.1 auto-ingest
+    const statusPretty = await runCliAsync(["status", "--pretty"], { cwd: tmpDir, env });
+    assert.equal(statusPretty.status, 0, statusPretty.stderr);
+    assert.match(statusPretty.stdout, /\[CONTRACT\]/);
+    assert.match(statusPretty.stdout, /Last Report:/);
+
+    const brokenAgain = await runCliAsync(["verify", "--target", brokenCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(brokenAgain.status, 1, brokenAgain.stderr);
+    const diffPrettyAll = await runCliAsync(["diff", "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffPrettyAll.status, 0, diffPrettyAll.stderr);
+    assert.match(diffPrettyAll.stdout, /\[FAIL\]/);
+    const diffPrettyOne = await runCliAsync(["diff", "--invariant", "inv-cli-help", "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffPrettyOne.status, 0, diffPrettyOne.stderr);
+
+    const postmanDir = path.join(tmpDir, "postman-auto");
+    fs.mkdirSync(postmanDir, { recursive: true });
+    const postmanFile = path.join(tmpDir, "api.postman_collection.json");
+    fs.writeFileSync(
+      postmanFile,
+      JSON.stringify({
+        info: {
+          name: "PostmanAuto",
+          schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+        },
+        variable: [
+          { key: "apiToken", value: "POSTMAN_SUPER_SECRET", type: "secret" },
+          { key: "ver", value: "v1" }
+        ],
+        item: [
+          {
+            name: "Health",
+            request: {
+              method: "GET",
+              header: [{ key: "Authorization", value: "Bearer {{apiToken}}" }],
+              url: "http://127.0.0.1:8080/{{ver}}/health?token=URL_SECRET"
+            },
+            response: [
+              {
+                name: "OK",
+                code: 200,
+                header: [{ key: "Content-Type", value: "application/json" }],
+                body: JSON.stringify({ status: "ok" })
+              }
+            ]
+          }
+        ]
+      }),
+      "utf8"
+    );
+    const postmanIngest = await runCliAsync(["ingest", "--source", postmanFile, "--force"], { cwd: postmanDir, env });
+    assert.equal(postmanIngest.status, 0, postmanIngest.stderr);
+    const postmanJson = JSON.parse(postmanIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(postmanJson.ok, true);
+    assert.equal(postmanJson.domain, "api");
+    assert.equal(postmanJson.invariants, 1);
+    const postmanContractRaw = fs.readFileSync(path.join(postmanDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(postmanContractRaw.includes("POSTMAN_SUPER_SECRET"), false);
+    assert.equal(postmanContractRaw.includes("URL_SECRET"), false);
+
+    // 10. Copy-as-cURL auto-ingest from .curl file without --domain flag
+    const curlDir = path.join(tmpDir, "curl-auto");
+    fs.mkdirSync(curlDir, { recursive: true });
+    const curlFile = path.join(tmpDir, "sample.curl");
+    fs.writeFileSync(
+      curlFile,
+      [
+        "curl 'http://127.0.0.1:8080/v1/ping?token=CURL_URL_SECRET' \\",
+        "  -H 'Authorization: Bearer CURL_BEARER_SECRET' \\",
+        "  --compressed"
+      ].join("\n"),
+      "utf8"
+    );
+    const curlIngest = await runCliAsync(["ingest", "--source", curlFile, "--force"], { cwd: curlDir, env });
+    assert.equal(curlIngest.status, 0, curlIngest.stderr);
+    const curlJson = JSON.parse(curlIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(curlJson.ok, true);
+    assert.equal(curlJson.domain, "api");
+    assert.equal(curlJson.invariants, 1);
+    const curlContractRaw = fs.readFileSync(path.join(curlDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(curlContractRaw.includes("CURL_URL_SECRET"), false);
+    assert.equal(curlContractRaw.includes("CURL_BEARER_SECRET"), false);
+
+    // 11. GraphQL SDL auto-ingest from .graphql file without --domain flag
+    const gqlDir = path.join(tmpDir, "graphql-auto");
+    fs.mkdirSync(gqlDir, { recursive: true });
+    const gqlFile = path.join(tmpDir, "api.graphql");
+    fs.writeFileSync(
+      gqlFile,
+      [
+        "type Query { health: String! }",
+        "type Mutation { reset: Boolean! }"
+      ].join("\n"),
+      "utf8"
+    );
+    const gqlIngest = await runCliAsync(["ingest", "--source", gqlFile, "--force"], { cwd: gqlDir, env });
+    assert.equal(gqlIngest.status, 0, gqlIngest.stderr);
+    const gqlJson = JSON.parse(gqlIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(gqlJson.ok, true);
+    assert.equal(gqlJson.domain, "api");
+    assert.equal(gqlJson.invariants, 1);
+    const gqlContractRaw = fs.readFileSync(path.join(gqlDir, ".vibecode", "contract.json"), "utf8");
+    assert.ok(gqlContractRaw.includes("/graphql"));
+    assert.ok(gqlContractRaw.includes("health"));
+    assert.equal(gqlContractRaw.includes("reset"), false);
+
+    // 12. .http file auto-ingest without --domain flag (redacting secret @apiToken) + diff --baseline --pretty
+    const httpDir = path.join(tmpDir, "http-file-auto");
+    fs.mkdirSync(httpDir, { recursive: true });
+    const httpFile = path.join(tmpDir, "endpoints.http");
+    fs.writeFileSync(
+      httpFile,
+      [
+        "@apiToken = HTTP_FILE_SECRET_TOKEN",
+        "",
+        "### Health check",
+        "GET http://127.0.0.1:8080/health?token={{apiToken}}",
+        "Authorization: Bearer {{apiToken}}",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+    const httpIngest = await runCliAsync(["ingest", "--source", httpFile, "--force"], { cwd: httpDir, env });
+    assert.equal(httpIngest.status, 0, httpIngest.stderr);
+    const httpJson = JSON.parse(httpIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(httpJson.ok, true);
+    assert.equal(httpJson.domain, "api");
+    assert.equal(httpJson.invariants, 1);
+    const httpContractRaw = fs.readFileSync(path.join(httpDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(httpContractRaw.includes("HTTP_FILE_SECRET_TOKEN"), false);
+
+    // diff --baseline: passing vs failing baseline detection
+    const passVerify = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(passVerify.status, 0, passVerify.stderr);
+    const passReportPath = path.join(tmpDir, "baseline-pass.json");
+    fs.copyFileSync(path.join(tmpDir, ".vibecode", "last-report.json"), passReportPath);
+
+    const failVerify = await runCliAsync(["verify", "--target", brokenCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(failVerify.status, 1, failVerify.stderr);
+    const failReportPath = path.join(tmpDir, "baseline-fail.json");
+    fs.copyFileSync(path.join(tmpDir, ".vibecode", "last-report.json"), failReportPath);
+
+    const diffRegression = await runCliAsync(["diff", "--baseline", passReportPath, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffRegression.status, 1, diffRegression.stderr);
+    assert.match(diffRegression.stdout, /\[REGRESSION\]/);
+
+    const restoreVerify = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(restoreVerify.status, 0, restoreVerify.stderr);
+    const diffImproved = await runCliAsync(["diff", "--baseline", failReportPath, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffImproved.status, 0, diffImproved.stderr);
+    assert.match(diffImproved.stdout, /\[IMPROVED\]/);
+  } finally {
+    removeDirSafe(tmpDir);
   }
 });

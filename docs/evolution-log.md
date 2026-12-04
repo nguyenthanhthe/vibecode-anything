@@ -114,3 +114,265 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **146 / 147 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment), covering `examples/01-cli-rebuild`, `examples/02-web-image-rebuild`, `examples/03-gron-cli-rebuild`, and Windows `.cmd`/`.bat` shim tests.
 - **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
 - **Zero `DEP0190` warnings** across Windows `.cmd`/`.bat` shim tests and live `ffmpeg` E2E tests.
+
+---
+
+## Cycle 5 — `v0.4.0` Visual Proof Report, Closed-Loop `run`, and Replay Cache (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `replay-cache` | `242715f` | Added deterministic SHA-256 invariant replay cache (`src/core/cache.ts`, `test/cache.test.ts` 7/7) skipping holdouts and live URLs and invalidating on file/strict/env edits | Swarm `replay-cache` (`gemini-4-neon-medium`) — succeeded cleanly |
+| `html-report` | `594745e` | Added self-contained `.vibecode/report.html` generator (`src/core/html-report.ts`, `test/html-report.test.ts` 8/8) with Before/After PNG split slider, diff heatmap toggle, SVG convergence chart, XSS escaping, and holdout/vault/secret redaction | Swarm `html-report` (`gemini-4-neon-high`) — succeeded cleanly |
+| `agent-runner` | `c2ead5f` | Added Goldfish fresh-context adapter & orchestrator (`src/core/agent-adapter.ts`, `src/core/run.ts`, `test/run-loop.test.ts` 12/12) supporting `claude`/`codex`/`agy`/`opencode`/`mock:`, SHA-256 tamper guard (`CONTRACT_TAMPERED`), plateau/quota detection, and `--dry-run` | Swarm `agent-runner` (`gemini-4-neon-high`) — succeeded cleanly |
+| `v0.4.0` Wiring | Coordinator | Wired `run`, `report`, `--no-report`, `--cache`, `useCache`/`noReport`, `vibecode://report` (`src/cli.ts`, `src/mcp/server.ts`, `src/oracles/index.ts`, `src/core/store.ts`, `src/core/types.ts`), bumped `0.4.0`, and aligned `README.md` / `SKILL.md` (54 lines) / tests | Coordinator (`rosefish`) |
+
+### Verification Metrics (`v0.4.0`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **174 / 175 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
+
+---
+
+## Cycle 6 — 37-Mutant 6-Domain Benchmarks, Autonomous `run` Showcase & Viral Repo Polish (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `bench-expander` | `0fb06c4` | Added `06-repo-sdk-exports` (`repo` domain) + 11 Anti-Cheat/Holdout/Sandbox evasion mutants (`37 / 37` oracle caught vs `0 / 37` baseline) and SHA-256 `--cache` cold-vs-warm speedup benchmark | Swarm `bench-expander` (`gemini-4-neon-high`) — succeeded cleanly |
+| `showcase-run` | `3615bfb` | Added offline `examples/04-autonomous-run-loop` (`kvfmt` CLI `ingest` -> `run --agent mock:` -> `100%` pass + `.vibecode/report.html` convergence SVG) and CI test in `test/examples-docs.test.ts` | Swarm `showcase-run` (`gemini-4-neon-high`) — succeeded cleanly |
+| `viral-polish` | `e153a44` | Created `assets/report-preview.svg`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/`, and flagship `README.md` with CI/accuracy badges and 3-way comparison | Swarm `viral-polish` (`gemini-4-neon-high`) — succeeded cleanly |
+| Testbench & Slider Fix | Coordinator | Ran live multi-domain testbench (`doctor`, `image`, `web`, `api`, `video`, `cli` `run --cache`), discovered & fixed missing `referencePath`/`candidatePath` in `src/oracles/image.ts` so `.vibecode/report.html` renders interactive Before/After PNG sliders on real runs, verified `npm pack --dry-run` (78 files, `169.6 kB`) | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 6`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **175 / 176 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** across 6 domains + Anti-Cheat + Holdout Vault + Sandbox vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.54x** speedup (`13 / 17` cached, `4` holdouts live).
+
+---
+
+## Cycle 7 — 7-Client Ecosystem, Adversarial Security Hardening, HAR/YAML Detect & `--pretty` CLI (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `ecosystem-setup` | `3c39471` | Expanded `src/setup/index.ts` & `src/core/doctor.ts` to 7 AI clients (`claude-code`, `cursor`, `antigravity`, `codex`, `opencode`, `windsurf`, `cline`) with smart `auto`/`all`, OpenCode `mcp` schema merge, and zero-`DEP0190` binary probing (`23/23` tests) | Swarm `ecosystem-setup` (`gemini-4-neon-high`) — succeeded cleanly |
+| `adversarial-fuzzer` | `39e55b3` | Added `test/adversarial-hardening.test.ts` fuzzing PNGs/HAR/sandbox/HTML XSS/MCP stdio; hardened `png.ts` (CRC32, dims, zlib bomb cap), `visual.ts`, `fs-snapshot.ts` (eliminated `DEP0190`), and fixed URL query token leakage + bounds in `trace.ts` | Swarm `adversarial-fuzzer` (`gemini-4-neon-high`) — succeeded cleanly |
+| `ux-ergonomics` | `b393aef` | Added `.har` & OpenAPI `.yaml`/`.yml` detection and auto-HAR routing (`src/ingestors/index.ts`), plus zero-dep `src/core/format.ts` (`formatPrettyReport`, `formatPrettyRun`, `23/23` tests) | Swarm `ux-ergonomics` (`gemini-4-neon-medium`) — succeeded cleanly |
+| Cycle 7 Wiring | Coordinator | Wired `--pretty` into `verify`/`run` (`src/cli.ts`), aligned `README.md`, `SKILL.md`, `test/examples-docs.test.ts`, and added CLI `--pretty` + `.har` auto-ingest integration tests (`test/cli.test.ts`) | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 7`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **191 / 192 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup.
+- **Package Dry-Run (`npm pack --dry-run`):** **80 files**, `175.4 kB` tarball, zero test/temp leaks.
+
+---
+
+## Cycle 8 — Zero-Dep OpenAPI YAML Parser, CI Parity Badge/Markdown, Full-Journey E2E & Cross-Node CI Fixes (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `openapi-yaml` | `24a1214` | Created zero-dep YAML 1.2 subset parser (`src/core/yaml.ts`, `parseYaml`), wired `.yaml`/`.yml` OpenAPI parsing into `src/ingestors/api-repo.ts`, and added `test/openapi-yaml.test.ts` (`21/21` tests) | Swarm `openapi-yaml` (`gemini-4-neon-high`) — succeeded cleanly |
+| `badge-summary` | `e7c873c` | Created zero-dep parity SVG badge & PR Markdown summary generators (`src/core/badge.ts`) with XML/Markdown escaping and strict holdout/secret redaction (`test/badge-summary.test.ts`, `7/7` tests) | Swarm `badge-summary` (`gemini-4-neon-high`) — succeeded cleanly |
+| `v04-journey-e2e` | `0f62ea2` | Added compiled CLI + stdio MCP full-journey E2E suite (`test/v04-full-journey-e2e.test.ts`, 4 journeys covering 7-client setup, HAR ingest, image slider HTML, closed-loop `run` + `--cache` + MCP) | Swarm `v04-journey-e2e` (`gemini-4-neon-medium`) — succeeded cleanly |
+| Cycle 8 Wiring & CI Fixes | Coordinator | Wired `report --badge`, `--markdown`, `--no-report` (`src/cli.ts`), aligned `README.md`/`SKILL.md`/`CHANGELOG.md`, and fixed 3 cross-Node CI failures: Node 22 watch timer `unref()` drain (`src/core/watch.ts`, `test/slices-watch.test.ts`), Windows `Path`/`PATH` override precedence (`src/core/agent-adapter.ts`), and Node 20 compiled-JS + Node 22/24 CI jobs (`.github/workflows/ci.yml`) | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 8`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **208 / 209 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.43x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run`):** **84 files**, `187.6 kB` tarball, zero test/temp leaks.
+
+---
+
+## Cycle 9 — Drop-In GitHub Action, Programmatic TypeScript SDK & OpenAPI YAML Showcase (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `sdk-exports` | `0665ae1` | Created typed ESM + `.d.ts` SDK barrel (`src/index.ts`) and `"exports"` (`"."` + `"./cli"`) map in `package.json`, verified by `test/sdk-exports.test.ts` (`3/3` tests) | Swarm `sdk-exports` (`gemini-4-neon-high`) — succeeded cleanly |
+| `openapi-showcase` | `d26c468` | Built offline OpenAPI 3.0.3 YAML walkthrough (`examples/05-openapi-yaml-rebuild/`) with zero-flag `ingest`, `--pretty` HTTP verify, parity SVG badge & PR Markdown summary (`test/examples-docs.test.ts` `8/8` pass) | Swarm `openapi-showcase` (`gemini-4-neon-high`) — succeeded cleanly |
+| `github-action` | `f8ca134` | Built drop-in composite GitHub Action (`action.yml`) with `env:`-safe inputs, `$GITHUB_OUTPUT` metrics, `$GITHUB_STEP_SUMMARY`, and `test/action-ci.test.ts` (`3/3` tests parsing `action.yml` + `ci.yml` via `parseYaml`) | Swarm `github-action` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 9 Docs & Integration | Coordinator | Merged all 3 Cycle 6 branches cleanly, verified green 4/4 GitHub Actions CI (`47270357206`), and updated `README.md` (GitHub Action + TypeScript SDK + Example 05), `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 9`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0; emits `dist/index.js` + `dist/index.d.ts`)**
+- **Test Suite (`npm test`):** **215 / 216 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline.
+- **Package Dry-Run (`npm pack --dry-run`):** **86 files**, `190.1 kB` tarball (`823.0 kB` unpacked), includes `dist/index.js` + `dist/index.d.ts`, zero test/temp leaks.
+
+---
+
+## Cycle 10 — Recursive TS/ESM Barrel Oracle, 45-Mutant Benchmarks, Architecture SVG & CI Pack Race Fix (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `repo-barrel-upgrade` | `1bc5596` | Upgraded `repo_exports` (`src/ingestors/api-repo.ts`, `src/oracles/api-repo.ts`) to skip `.d.ts`/`"types"`, isolate multi-subpath invariants, strip TS type-only exports, follow relative `export *` / named re-export barrels safely (`maxDepth=4`), and dogfood `vibecode-anything` (`test/repo-exports.test.ts`, `5/5` tests) | Swarm `repo-barrel-upgrade` (`gemini-4-neon-high`) — succeeded cleanly |
+| `bench-v04-expansion` | `7abafd8` | Added `benchmarks/tasks/07-openapi-yaml-api` (OpenAPI 3.0.3 YAML nested schema/enum/content-type task) and 4 more cross-domain mutants expanding `benchmarks/run.ts` to **45 / 45 subtle bugs caught (`100.0%`)** vs `0 / 45` baseline | Swarm `bench-v04-expansion` (`gemini-4-neon-high`) — succeeded cleanly |
+| `viral-demo-polish` | `f0b3d20` | Created `assets/architecture-v04.svg` (self-contained dark-slate v0.4.0 diagram), `docs/github-action.md`, and `docs/sdk.md` with strict symbol/flag/TS parity (`14/14` docs & action tests) | Swarm `viral-demo-polish` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 10 Integration & CI Fix | Coordinator | Fixed parallel `tsc` rebuild race in `test/sdk-exports.test.ts` (`--ignore-scripts` on `npm pack --dry-run --json`), updated `README.md` (`45/45` badge, architecture diagram, docs links), `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 10`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **220 / 221 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.67x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **86 files**, `193.8 kB` tarball (`838.0 kB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 11 — SARIF 2.1.0 & JUnit XML CI Exporters, MCP `vibecode_report` + Prompts & Live Interactive HTML Demo (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `ci-sarif-junit` | `953ed41` | Implemented zero-dep `src/core/ci-formats.ts` (`renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`) with SARIF 2.1.0 rules/results, XML 1.0 escaping, and strict holdout/vault/secret redaction (`test/ci-formats.test.ts`, `5/5` tests) | Swarm `ci-sarif-junit` (`gemini-4-neon-high`) — succeeded cleanly |
+| `interactive-demo-page` | `0e0fb68` | Built deterministic `examples/06-visual-html-demo/generate.ts` generating 71 KB zero-asset interactive `docs/demo/index.html` using real `compareImages`/`buildHtmlReport` (`test/demo-report.test.ts`, `2/2` tests) | Swarm `interactive-demo-page` (`gemini-4-neon-high`) — succeeded cleanly |
+| `mcp-report-prompts` | `6609ae5` | Added 6th MCP tool `vibecode_report` (workspace-contained path checks, SVG/Markdown/HTML outputs, strict redaction) and official MCP `prompts/list` + `prompts/get` (`vibecode_rebuild_slice`, `vibecode_fix_failures`) in `src/mcp/server.ts` (`test/mcp.test.ts`) | Swarm `mcp-report-prompts` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 11 Wiring & Docs | Coordinator | Wired `--sarif` & `--junit` across `src/cli.ts`, `src/index.ts`, and `action.yml`, updated `test/cli.test.ts`, `test/action-ci.test.ts`, `test/mcp-setup.test.ts`, `README.md`, `SKILL.md` (55 lines), `docs/github-action.md`, `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 11`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **231 / 232 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.4x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **88 files**, `204.4 kB` tarball (`889.7 kB` unpacked), includes `dist/core/ci-formats.js` + `.d.ts`, zero test/temp leaks.
+
+---
+
+## Cycle 12 — Postman Collection v2.x Bridge, Pretty `status`/`diff` CLI & GitHub Pages Showcase Site (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `pretty-status-diff` | `7cb8938` | Added `formatPrettyStatus` & colorized/line-capped `formatPrettyDiff` (`src/core/format.ts`) with strict holdout/vault/secret redaction and 10 passing tests (`test/ux-ergonomics.test.ts`) | Swarm `pretty-status-diff` (`gemini-4-neon-high`) — succeeded cleanly |
+| `postman-bridge` | `bf29974` | Implemented `isPostmanCollectionDoc` & `importPostmanCollection` (`src/ingestors/bridges.ts`) supporting nested folders, URL objects/`:param`, safe variable interpolation, secret variable/header/query stripping, and response JSON schema synthesis (`test/postman-bridge.test.ts`) | Swarm `postman-bridge` (`gemini-4-neon-high`) — succeeded cleanly |
+| `gh-pages-site` | `d935e4d` | Created 79.2 KB zero-asset responsive showcase landing page `docs/index.html` linking directly to `docs/demo/index.html` plus `workflow_dispatch`-only `.github/workflows/pages.yml` (`test/pages-site.test.ts`, `2/2` pass) | Swarm `gh-pages-site` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 12 Wiring & Docs | Coordinator | Wired zero-flag Postman v2.x auto-ingest (`src/ingestors/index.ts`), `status --pretty` & `diff --pretty` (`src/cli.ts`), SDK exports (`src/index.ts`), CLI integration tests (`test/cli.test.ts`), `README.md`, `SKILL.md` (55 lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 12`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **242 / 243 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.61x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **88 files**, `215.0 kB` tarball (`942.0 kB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 13 — Copy-as-cURL Ingestor, 50/50 Subtle-Bug Milestone & Concurrency/Scale Stress Suite (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `live-e2e-stress-suite` | `6fda8bf` | Added `test/stress-concurrency.test.ts` (parallel `--cache` safety, 60-invariant scale, 20/36-level YAML depth bounds, Unicode/whitespace workspace paths, 7-byte chunked MCP stdio frames; `13/13` pass) and listed `06-visual-html-demo` in `examples/README.md` | Swarm `live-e2e-stress-suite` (`gemini-4-neon-high`) — succeeded cleanly |
+| `curl-ingest-bridge` | `c37a26a` | Implemented zero-dep `src/ingestors/curl.ts` (`ParsedCurlRequest`, `isCurlCommandText`, `parseCurlCommands`, `ingestCurl`) handling Chrome POSIX/cmd continuations, `--json`/`-d`/`-G`/`-X`/`-I`, read-only defaults, strict auth/cookie/CSRF/query secret stripping, and loopback HTTP tests (`test/curl-ingest.test.ts`, `6/6` pass) | Swarm `curl-ingest-bridge` (`gemini-4-neon-high`) — succeeded cleanly |
+| `bench-50-milestone` | `71204ad` | Added `benchmarks/tasks/08-postman-collection-api` (Postman v2.1 auto-ingest + 3 mutants) plus `repo-subpath-dropped-export` & `fs-diff-silent-file-modify` expanding `benchmarks/run.ts` to **50 / 50 (`100.0%`)** vs `0 / 50` baseline | Swarm `bench-50-milestone` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 13 Wiring & Docs | Coordinator | Wired `.curl`/inline `curl` auto-ingest (`src/ingestors/index.ts`), SDK exports (`src/index.ts`), CLI help (`src/cli.ts`), step 10 CLI `.curl` test (`test/cli.test.ts`), synced **50 / 50** badge & totals across `README.md`, `docs/index.html`, `test/pages-site.test.ts`, `SKILL.md` (55 lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 13`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **253 / 254 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **50 / 50 subtle bugs caught (100.0%)** across all 8 benchmark tasks & 9 categories vs. **0 / 50 (0.0%)** baseline; warm `--cache` replay achieved **2.53x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **90 files**, `223.3 kB` tarball (`980.5 kB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 14 — GraphQL SDL/Introspection Ingestor, `doctor --pretty` + Agent Detection & cURL/Postman Walkthrough (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `graphql-ingest` | `3287497` | Implemented zero-dep GraphQL SDL (`.graphql`/`.gql`) and `__schema` Introspection JSON ingestor (`src/ingestors/graphql.ts`, `test/graphql-ingest.test.ts`, `6/6` pass) with depth-bounded cycle-safe query synthesis, Mutation/Subscription skip warning, secret stripping, and GraphQL 200 `errors` rejection | Swarm `graphql-ingest` (`gemini-4-neon-high`) — succeeded cleanly |
+| `curl-postman-showcase` | `f53078d` | Created offline `examples/07-curl-postman-rebuild/` proving zero-flag Copy-as-cURL & Postman v2.1 auto-ingest, secret stripping, `--pretty` terminal DX, and SARIF/JUnit/badge/Markdown CI exports (`test/examples-docs.test.ts`, `9/9` pass) | Swarm `curl-postman-showcase` (`gemini-4-neon-high`) — succeeded cleanly |
+| `doctor-agents-pretty` | `02dfcb7` | Added coding agent CLI PATH detection (`claude`, `codex`, `agy`, `opencode`) and zero-ANSI-safe `formatPrettyDoctor` terminal dashboard (`src/core/doctor.ts`, `test/doctor.test.ts`, `14/14` pass) | Swarm `doctor-agents-pretty` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 14 Wiring & Docs | Coordinator | Wired `.graphql`/`.gql`/introspection JSON auto-ingest (`src/ingestors/index.ts`, `src/core/types.ts`), `doctor --pretty` (`src/cli.ts`), SDK exports (`src/index.ts`), CLI + SDK tests (`test/cli.test.ts`, `test/sdk-exports.test.ts`), `README.md`, `SKILL.md` (55 lines), `docs/sdk.md`, `docs/index.html`, `CHANGELOG.md`, `docs/roadmap-queue.md`, and 12 GitHub discovery topics | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 14`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **262 / 263 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **50 / 50 subtle bugs caught (100.0%)** across all 8 benchmark tasks & 9 categories vs. **0 / 50 (0.0%)** baseline; warm `--cache` replay achieved **2.82x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **92 files**, `239.0 kB` tarball (`1.1 MB` unpacked), includes `dist/ingestors/graphql.js` + `.d.ts`, zero test/temp leaks.
+
+---
+
+## Cycle 15 — `56 / 56` Subtle-Bug Benchmarks, GraphQL Showcase & Watch `--cache` / `--pretty` (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `watch-cache-pretty` | `d2a0139` | Added `useCache`, `headers`, and `storageState` forwarding into `OracleContext` plus colorized/plain holdout-safe `formatPrettyWatchEvent` (`src/core/watch.ts`, `test/slices-watch.test.ts`, `12/12` pass) | Swarm `watch-cache-pretty` (`gemini-4-neon-high`) — succeeded cleanly |
+| `bench-graphql-curl` | `1517b05` | Added `benchmarks/tasks/09-graphql-api` + 6 GraphQL/Copy-as-cURL subtle mutants (`graphql-partial-errors-on-200`, `graphql-nonnull-field-null`, `graphql-enum-value-drift`, `curl-nested-type-drift`, `curl-missing-required-key`, `curl-subset-value-drift`) reaching **56 / 56 (`100.0%`)** vs `0 / 56` baseline | Swarm `bench-graphql-curl` (`gemini-4-neon-high`) — succeeded cleanly |
+| `graphql-showcase` | `dd25c7c` | Created offline `examples/08-graphql-api-rebuild/` demonstrating zero-flag GraphQL SDL auto-ingest, secret stripping, HTTP 200 error/non-null drift detection, `verify --pretty`, and `doctor --pretty` (`test/examples-docs.test.ts`, `10/10` pass) | Swarm `graphql-showcase` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 15 Wiring & Docs | Coordinator | Wired `watch --cache`, `--header`, `--storage-state`, `--pretty` (`src/cli.ts`, `src/index.ts`), synced **56 / 56** badges/tables/flags across `README.md`, `SKILL.md`, `docs/index.html`, `test/pages-site.test.ts`, `test/sdk-exports.test.ts`, `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 15`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **265 / 266 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **56 / 56 subtle bugs caught (100.0%)** across all 9 benchmark tasks & 9 categories vs. **0 / 56 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **92 files**, `240.7 kB` tarball (`1.1 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 16 — JSON Schema / OpenAPI 3.0 Oracle Upgrade, `.http`/`.rest` Ingestor & `diff --baseline` Regression Comparator (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `json-schema-upgrade` | `03c3c55` | Upgraded `validateJsonSchema()` (`src/core/schema.ts`, `test/schema-validator.test.ts`, `14/14` pass) with `MAX_SCHEMA_DEPTH=32`, OpenAPI 3.0 `nullable`, `additionalProperties` (`false` + schema), string `format` (`email`, `uuid`, `date`, `date-time`, `uri`, `ipv4`), numeric/array/object bounds, and `allOf`/`anyOf`/`oneOf`/`not` | Swarm `json-schema-upgrade` (`gemini-4-neon-high`) — succeeded cleanly |
+| `http-file-ingest` | `4e88368` | Implemented zero-dep `.http`/`.rest` parser & API ingestor (`src/ingestors/http-file.ts`, `test/http-file-ingest.test.ts`, `6/6` pass) with `###` block parsing, `@var` & deterministic `$guid`/`$timestamp` substitution, secret `@var`/header/cookie/query stripping, `Host:`/`baseUrl` resolution, and read-only default + `includeMutating` | Swarm `http-file-ingest` (`gemini-4-neon-high`) — succeeded cleanly |
+| `report-regression-diff` | `fb0ed82` | Built zero-dep `compareReports()`, `formatPrettyRegression()`, and `renderRegressionMarkdown()` (`src/core/regression.ts`, `test/regression.test.ts`, `9/9` pass) detecting `newlyBroken`/`newlyFixed`/anti-cheat regressions with strict holdout & secret redaction | Swarm `report-regression-diff` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 16 Wiring & Docs | Coordinator | Wired `.http`/`.rest`/`http-file` auto-ingest (`src/ingestors/index.ts`, `src/core/types.ts`), `diff --baseline` `--strict` `--pretty` (`src/cli.ts`), SDK exports (`src/index.ts`), step 12 CLI tests & Windows `removeDirSafe` hardening (`test/cli.test.ts`), `test/sdk-exports.test.ts`, `README.md`, `SKILL.md` (55 lines), `docs/sdk.md`, `docs/index.html`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 16`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **294 / 295 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **56 / 56 subtle bugs caught (100.0%)** across all 9 benchmark tasks & 9 categories vs. **0 / 56 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **96 files**, `258.0 kB` tarball (`1.1 MB` unpacked), includes `dist/core/regression.js` + `dist/ingestors/http-file.js`, zero test/temp leaks.

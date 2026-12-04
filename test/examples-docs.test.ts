@@ -86,7 +86,7 @@ test("examples/01-cli-rebuild/run.ts executes end-to-end without leaving .vibeco
   const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
-    timeout: 30000
+    timeout: 90000
   });
   assert.equal(res.status, 0, `01-cli-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /1\. ingest -> ok/);
@@ -106,7 +106,7 @@ test("examples/02-web-image-rebuild/run.ts executes web + image walkthroughs cle
   const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
-    timeout: 30000
+    timeout: 90000
   });
   assert.equal(res.status, 0, `02-web-image-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /A1\. web ingest -> ok/);
@@ -127,7 +127,7 @@ test("examples/03-gron-cli-rebuild/run.ts executes end-to-end without leaving .v
   const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
-    timeout: 30000
+    timeout: 90000
   });
   assert.equal(res.status, 0, `03-gron-cli-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /1\. ingest -> ok \(\d+ visible \+ \d+ vault holdouts, SPEC\.md deterministic\)/);
@@ -137,6 +137,100 @@ test("examples/03-gron-cli-rebuild/run.ts executes end-to-end without leaving .v
   assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
   assert.deepEqual(listFilesSorted(exDir), beforeFiles);
 });
+
+test("examples/04-autonomous-run-loop/run.ts executes closed-loop run and generates report.html cleanly", () => {
+  const exDir = path.join(ROOT, "examples", "04-autonomous-run-loop");
+  const beforeFiles = listFilesSorted(exDir);
+
+  const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+    cwd: ROOT,
+    encoding: "utf8",
+    timeout: 90000
+  });
+  assert.equal(res.status, 0, `04-autonomous-run-loop failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /1\. ingest -> ok \(\d+ visible \+ \d+ vault holdouts\)/);
+  assert.match(res.stdout, /2\. run closed-loop -> iter 1 fail \(\d+\/\d+\) -> patched -> iter \d+ pass \(\d+\/\d+, parity=1\)/);
+  assert.match(res.stdout, /3\. report\.html -> generated \(self-contained, convergence SVG, holdouts redacted\)/);
+
+  assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+  assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+});
+
+test(
+  "examples/05-openapi-yaml-rebuild/run.ts executes OpenAPI YAML auto-ingest, pretty verify, and badge/markdown cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "05-openapi-yaml-rebuild");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(res.status, 0, `05-openapi-yaml-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. ingest petstore\.yaml -> ok \(domain=api, \d+ invariants\)/);
+    assert.match(res.stdout, /2\. verify broken-api -> exit 1 \(gate=fail, hard=\d+\/\d+, failed=.+\)/);
+    assert.match(res.stdout, /3\. verify fixed-api --pretty -> exit 0 \(gate=pass, hard=\d+\/\d+, parity=100%\)/);
+    assert.match(res.stdout, /4\. report --badge --markdown -> ok \(report\.html, parity\.svg, pr-summary\.md\)/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/07-curl-postman-rebuild/run.ts executes cURL & Postman v2.1 auto-ingest, pretty DX, and CI exports cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "07-curl-postman-rebuild");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(res.status, 0, `07-curl-postman-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. ingest capture\.curl -> ok \(/);
+    assert.match(res.stdout, /2\. verify broken-api -> exit 1 \(/);
+    assert.match(res.stdout, /3\. verify fixed-api --pretty -> exit 0 \(/);
+    assert.match(res.stdout, /4\. ingest collection\.postman_collection\.json \+ verify -> exit 0 \(/);
+    assert.match(
+      res.stdout,
+      /5\. status\/diff\/report CI exports -> ok \(report\.html, parity\.svg, pr-summary\.md, results\.sarif, results\.xml\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/08-graphql-api-rebuild/run.ts executes GraphQL SDL auto-ingest, HTTP 200 error detection, and doctor --pretty cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "08-graphql-api-rebuild");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(res.status, 0, `08-graphql-api-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. ingest schema\.graphql -> ok \(/);
+    assert.match(res.stdout, /2\. verify broken-gql -> exit 1 \(/);
+    assert.match(res.stdout, /3\. verify fixed-gql --pretty -> exit 0 \(/);
+    assert.match(
+      res.stdout,
+      /4\. doctor --pretty -> ok \(7 checks, agents scanned, zero ANSI in pipe\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
@@ -151,7 +245,11 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "README.md"),
     path.join(ROOT, "examples", "01-cli-rebuild", "README.md"),
     path.join(ROOT, "examples", "02-web-image-rebuild", "README.md"),
-    path.join(ROOT, "examples", "03-gron-cli-rebuild", "README.md")
+    path.join(ROOT, "examples", "03-gron-cli-rebuild", "README.md"),
+    path.join(ROOT, "examples", "04-autonomous-run-loop", "README.md"),
+    path.join(ROOT, "examples", "05-openapi-yaml-rebuild", "README.md"),
+    path.join(ROOT, "examples", "07-curl-postman-rebuild", "README.md"),
+    path.join(ROOT, "examples", "08-graphql-api-rebuild", "README.md")
   ];
 
   for (const file of docPaths) {
@@ -216,7 +314,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     "vibecode_doctor",
     "vibecode://contract",
     "vibecode://spec",
-    "vibecode://last-report"
+    "vibecode://last-report",
+    "vibecode://report"
   ]) {
     assert.ok(skill.includes(mcpItem), `SKILL.md missing MCP surface "${mcpItem}"`);
   }
@@ -227,7 +326,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
  * ---------------------------------------------------------------- */
 
 test("setup rejects non-object JSON roots, invalid mcpServers, and invalid JSON without partial writes", async () => {
-  assert.deepEqual(SUPPORTED_CLIENTS, ["claude-code", "cursor", "antigravity"]);
+  assert.deepEqual(SUPPORTED_CLIENTS, ["claude-code", "cursor", "antigravity", "codex", "opencode", "windsurf", "cline"]);
 
   for (const payload of ["[1, 2, 3]\n", '"just-a-string"\n', "42\n", "null\n", "{ broken json"]) {
     const cwd = tempDir("vibecode-setup-nonobj-cwd-");

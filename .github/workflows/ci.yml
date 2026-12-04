@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            node: 20
-          - os: ubuntu-latest
             node: 22
+          - os: ubuntu-latest
+            node: 24
           - os: windows-latest
             node: 22
 
@@ -51,6 +51,38 @@ jobs:
 
       - name: Benchmark
         run: npm run bench
+
+      - name: Pack dry-run
+        run: npm pack --dry-run
+
+  node20-runtime:
+    name: ubuntu-latest / Node 20 (Compiled JS Runtime)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify zero runtime dependencies
+        run: node -e "const fs = require('node:fs'); const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')); const deps = Object.keys(pkg.dependencies || {}); if (deps.length > 0) { console.error('Unexpected runtime dependencies:', deps); process.exit(1); }"
+
+      - name: Typecheck (src)
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Compiled JS smoke runtime test
+        run: |
+          node -e "const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { spawnSync } = require('node:child_process'); const cli = path.resolve('dist/cli.js'); function run(args, cwd) { const res = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' }); if (res.status !== 0) { console.error('Command failed:', args, res.stdout, res.stderr); process.exit(res.status || 1); } return res.stdout; } run(['--help'], process.cwd()); run(['doctor'], process.cwd()); const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-node20-')); try { const target = path.join(tmp, 'app.mjs'); fs.writeFileSync(target, 'console.log(JSON.stringify({ ok: true, msg: process.argv.slice(2) }));\n'); const cmd = process.execPath + ' ' + target; run(['ingest', '--source', cmd], tmp); run(['verify', '--target', cmd], tmp); run(['report', '--badge', path.join(tmp, 'badge.svg'), '--markdown', path.join(tmp, 'pr.md')], tmp); if (!fs.existsSync(path.join(tmp, '.vibecode', 'report.html'))) process.exit(1); if (!fs.readFileSync(path.join(tmp, 'badge.svg'), 'utf8').includes('<svg')) process.exit(1); if (!fs.readFileSync(path.join(tmp, 'pr.md'), 'utf8').includes('Parity')) process.exit(1); console.log('Node 20 compiled runtime smoke OK'); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }"
 
       - name: Pack dry-run
         run: npm pack --dry-run

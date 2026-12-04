@@ -2,6 +2,10 @@ import path from "node:path";
 import fs from "node:fs";
 import { VibecodeError } from "../core/errors.js";
 import { ingest as ingestCli } from "./cli.js";
+import { isPostmanCollectionDoc } from "./bridges.js";
+import { isCurlCommandText } from "./curl.js";
+import { isGraphqlIntrospectionDoc, isGraphqlSchemaText } from "./graphql.js";
+import { isHttpFileText } from "./http-file.js";
 import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
 const INGESTORS: Record<string, IngestorFn> = {
@@ -13,6 +17,20 @@ const IMAGE_EXTS_EXT = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VIDEO_EXTS_EXT = new Set([".mp4", ".mov", ".webm", ".mkv", ".gif", ".avi", ".m4v"]);
 // Sidecar files that legitimately accompany an ordered keyframe directory.
 const FRAMES_SIDECAR_EXTS = new Set([".srt", ".vtt"]);
+const OPENAPI_YAML_HEAD_BYTES = 65_536;
+const OPENAPI_YAML_HEADER_RE = /^\s*(?:openapi|swagger)\s*:/m;
+const OPENAPI_YAML_PATHS_RE = /^\s*paths\s*:/m;
+
+function readFileHeadUtf8(filePath: string, maxBytes: number): string {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // Lazy-loaded registries for milestone modules (M2-M4/M3 bridges).
 const LAZY: Record<string, () => Promise<IngestorFn>> = {
@@ -29,7 +47,14 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
   "cli-anything": async () => {
     const mod = await import("./bridges.js");
     return (options = {}) => mod.importCliAnything(options.source || "", options);
-  }
+  },
+  postman: async () => {
+    const mod = await import("./bridges.js");
+    return (options = {}) => mod.importPostmanCollection(options.source || "", options);
+  },
+  curl: async () => (await import("./curl.js")).ingestCurl,
+  graphql: async () => (await import("./graphql.js")).ingestGraphql,
+  "http-file": async () => (await import("./http-file.js")).ingestHttpFile
 };
 
 export function listDomains(): string[] {
@@ -59,18 +84,45 @@ export function detectDomain(source: unknown): Domain {
     const ext = path.extname(s).toLowerCase();
     if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext)) return "image";
     if (VIDEO_EXTS_EXT.has(ext)) return "video";
+    if (ext === ".har") return "api";
+    if (ext === ".curl") return "api";
+    if (ext === ".http" || ext === ".rest") return "api";
+    if (ext === ".graphql" || ext === ".gql") return "api";
+    if (ext === ".sh" || ext === ".txt") {
+      try {
+        const head = readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES);
+        if (isCurlCommandText(head)) return "api";
+        if (isHttpFileText(head)) return "api";
+        if (isGraphqlSchemaText(head)) return "api";
+      } catch {
+        // fall through
+      }
+    }
+    if (ext === ".yaml" || ext === ".yml") {
+      try {
+        const head = readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES);
+        if (OPENAPI_YAML_HEADER_RE.test(head) && OPENAPI_YAML_PATHS_RE.test(head)) return "api";
+      } catch {
+        // fall through
+      }
+    }
     if (ext === ".json") {
       try {
         const doc: unknown = JSON.parse(fs.readFileSync(s, "utf8"));
         if (doc && typeof doc === "object" && !Array.isArray(doc)) {
           const rec = doc as Record<string, unknown>;
           if ((rec.openapi || rec.swagger) && rec.paths) return "api";
+          if (isPostmanCollectionDoc(doc)) return "api";
+          if (isGraphqlIntrospectionDoc(doc)) return "api";
         }
       } catch {
         // fall through
       }
     }
   }
+  if (isCurlCommandText(s)) return "api";
+  if (isHttpFileText(s)) return "api";
+  if (isGraphqlSchemaText(s)) return "api";
   return "cli";
 }
 
@@ -91,6 +143,23 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
 
   let domain: string;
   let result: IngestResult;
+  const resolvedSourceHar =
+    !hasFromHar &&
+    !hasFromCommands &&
+    typeof options.source === "string" &&
+    options.source.trim().length > 0 &&
+    (!options.domain || options.domain === "api")
+      ? (() => {
+          const candidate = path.resolve(options.cwd || process.cwd(), options.source.trim());
+          if (path.extname(candidate).toLowerCase() !== ".har") return null;
+          try {
+            return fs.existsSync(candidate) && fs.statSync(candidate).isFile() ? candidate : null;
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+
   if (hasFromCommands) {
     domain = "cli";
     const { ingestFromCommands } = await import("./trace.js");
@@ -99,10 +168,157 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     domain = "api";
     const { ingestFromHar } = await import("./trace.js");
     result = await ingestFromHar(options, deps);
+  } else if (resolvedSourceHar) {
+    domain = "api";
+    const { ingestFromHar } = await import("./trace.js");
+    result = await ingestFromHar({ ...options, fromHar: resolvedSourceHar }, deps);
   } else {
-    domain = options.domain || detectDomain(options.source);
-    const fn = await getIngestor(domain);
-    result = await fn(options, deps);
+    let postmanSource: string | null = null;
+    if (
+      typeof options.source === "string" &&
+      options.source.trim().length > 0 &&
+      (!options.domain || options.domain === "api")
+    ) {
+      const candidate = path.resolve(options.cwd || process.cwd(), options.source.trim());
+      if (path.extname(candidate).toLowerCase() === ".json") {
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            const parsed: unknown = JSON.parse(fs.readFileSync(candidate, "utf8"));
+            if (isPostmanCollectionDoc(parsed)) {
+              postmanSource = candidate;
+            }
+          }
+        } catch {
+          // ignore malformed JSON here and let downstream ingestor report structured error
+        }
+      }
+    }
+    if (postmanSource) {
+      domain = "api";
+      const { importPostmanCollection } = await import("./bridges.js");
+      result = await importPostmanCollection(postmanSource, options);
+    } else {
+      let routeCurl = false;
+      if (
+        typeof options.source === "string" &&
+        options.source.trim().length > 0 &&
+        (!options.domain || options.domain === "api")
+      ) {
+        const trimmed = options.source.trim();
+        if (isCurlCommandText(trimmed)) {
+          routeCurl = true;
+        } else if (!/[\r\n]/.test(trimmed)) {
+          const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+          const ext = path.extname(candidate).toLowerCase();
+          if (ext === ".curl" || ext === ".sh" || ext === ".txt") {
+            try {
+              if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                if (ext === ".curl" || isCurlCommandText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES))) {
+                  routeCurl = true;
+                }
+              }
+            } catch {
+              // fall through
+            }
+          }
+        }
+      }
+      if (routeCurl) {
+        domain = "api";
+        const { ingestCurl } = await import("./curl.js");
+        result = await ingestCurl(options, deps);
+      } else {
+        let routeGraphql = false;
+        if (
+          typeof options.source === "string" &&
+          options.source.trim().length > 0 &&
+          (!options.domain || options.domain === "api")
+        ) {
+          const trimmed = options.source.trim();
+          if (isGraphqlSchemaText(trimmed)) {
+            routeGraphql = true;
+          } else if (!/[\r\n]/.test(trimmed)) {
+            const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+            const ext = path.extname(candidate).toLowerCase();
+            if (ext === ".graphql" || ext === ".gql") {
+              routeGraphql = true;
+            } else if (ext === ".json") {
+              try {
+                if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                  const parsed: unknown = JSON.parse(fs.readFileSync(candidate, "utf8"));
+                  if (isGraphqlIntrospectionDoc(parsed)) {
+                    routeGraphql = true;
+                  }
+                }
+              } catch {
+                // fall through
+              }
+            } else if (ext === ".txt") {
+              try {
+                if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                  if (isGraphqlSchemaText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES))) {
+                    routeGraphql = true;
+                  }
+                }
+              } catch {
+                // fall through
+              }
+            }
+          } else if (trimmed.startsWith("{")) {
+            try {
+              const parsed: unknown = JSON.parse(trimmed);
+              if (isGraphqlIntrospectionDoc(parsed)) {
+                routeGraphql = true;
+              }
+            } catch {
+              // fall through
+            }
+          }
+        }
+        if (routeGraphql) {
+          domain = "api";
+          const { ingestGraphql } = await import("./graphql.js");
+          result = await ingestGraphql(options, deps);
+        } else {
+          let routeHttpFile = false;
+          if (
+            typeof options.source === "string" &&
+            options.source.trim().length > 0 &&
+            (!options.domain || options.domain === "api")
+          ) {
+            const trimmed = options.source.trim();
+            if (isHttpFileText(trimmed)) {
+              routeHttpFile = true;
+            } else if (!/[\r\n]/.test(trimmed)) {
+              const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+              const ext = path.extname(candidate).toLowerCase();
+              if (ext === ".http" || ext === ".rest") {
+                routeHttpFile = true;
+              } else if (ext === ".txt") {
+                try {
+                  if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                    if (isHttpFileText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES))) {
+                      routeHttpFile = true;
+                    }
+                  }
+                } catch {
+                  // fall through
+                }
+              }
+            }
+          }
+          if (routeHttpFile) {
+            domain = "api";
+            const { ingestHttpFile } = await import("./http-file.js");
+            result = await ingestHttpFile(options, deps);
+          } else {
+            domain = options.domain || detectDomain(options.source);
+            const fn = await getIngestor(domain);
+            result = await fn(options, deps);
+          }
+        }
+      }
+    }
   }
 
   return {

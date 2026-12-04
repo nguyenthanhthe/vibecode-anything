@@ -1,0 +1,27 @@
+[
+  {
+    "name": "format-json",
+    "args": ["format"],
+    "stdin": "{\"b\":\"  hello  \",\"a\":42,\"c\":true}"
+  },
+  {
+    "name": "format-env",
+    "args": ["format", "--mode", "env"],
+    "stdin": "{\"app.name\":\"My Service\",\"port\":8080,\"debug\":false}"
+  },
+  {
+    "name": "format-strict-fail",
+    "args": ["format", "--strict"],
+    "stdin": "{\"host\":\"localhost\",\"token\":\"   \"}"
+  },
+  {
+    "name": "check-valid",
+    "args": ["check"],
+    "stdin": "{\"z\":1,\"a\":\"ok\"}"
+  },
+  {
+    "name": "check-strict-fail",
+    "args": ["check", "--strict"],
+    "stdin": "{\"host\":\"api\",\"secret\":null,\"tag\":\"\"}"
+  }
+]

@@ -32,11 +32,38 @@
 - [x] **GitHub Actions CI Matrix & Zero-Warning Windows `.cmd` Execution**
   - **Scope:** `.github/workflows/ci.yml` (`ubuntu-latest` Node 20/22 + `windows-latest` Node 22) and eliminating Node 24 `DEP0190` in `src/core/exec.ts` / `src/core/adapters.ts` / `src/ingestors/video.ts`.
 
-- [ ] **[v0.4.0] Self-Contained `.vibecode/report.html`, Closed-Loop `vibecode-anything run` & Smart Replay Cache**
+- [x] **[v0.4.0] Self-Contained `.vibecode/report.html`, Closed-Loop `vibecode-anything run` & Smart Replay Cache**
   - **Scope:** Interactive Before/After image slider + pixel-diff toggle + SVG convergence chart + XSS/redaction-safe `.vibecode/report.html` (`src/core/html-report.ts`), Goldfish fresh-context `claude`/`codex`/`agy`/`opencode`/`mock:` agent runner (`src/core/agent-adapter.ts`, `src/core/run.ts`), deterministic replay cache (`src/core/cache.ts`), `run` + `report` CLI subcommands, and `vibecode://report` MCP resource.
 
-- [ ] **35+ Mutant Benchmarks, `04-autonomous-run-loop` Showcase & Repository Viral Polish**
-  - **Scope:** Expand `benchmarks/run.ts` to 35+ mutants across all 6 domains + anti-cheat/holdout evasion, add `examples/04-autonomous-run-loop`, and ship `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, issue templates, and polished `README.md`.
+- [x] **35+ Mutant Benchmarks, `04-autonomous-run-loop` Showcase & Repository Viral Polish**
+  - **Scope:** Expanded `benchmarks/run.ts` to 37 mutants across all 6 domains + anti-cheat/holdout/sandbox + SHA-256 `--cache` speedup (`37 / 37` caught), added `examples/04-autonomous-run-loop`, added `assets/report-preview.svg`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, issue templates, and polished `README.md`, plus fixed `image` oracle `referencePath`/`candidatePath` metrics for live HTML sliders.
 
-- [ ] **Multi-Client Ecosystem (`codex`/`opencode`/`windsurf`/`cline`) & Adversarial Hardening**
-  - **Scope:** Expand `src/setup/index.ts` and `src/core/doctor.ts`, run adversarial fuzz tests (`test/adversarial-hardening.test.ts`), and polish `detectDomain` & CLI summary ergonomics.
+- [x] **Multi-Client Ecosystem (`codex`/`opencode`/`windsurf`/`cline`) & Adversarial Hardening**
+  - **Scope:** Expanded `src/setup/index.ts` & `src/core/doctor.ts` to 7 AI clients (`auto` + `all`), added adversarial fuzz suite `test/adversarial-hardening.test.ts` + security/parser fixes in `png.ts`/`visual.ts`/`trace.ts`/`fs-snapshot.ts`, added `.har`/OpenAPI YAML auto-detection (`src/ingestors/index.ts`), and wired `--pretty` terminal dashboard (`src/core/format.ts`, `src/cli.ts`).
+
+- [x] **Zero-Dep OpenAPI YAML Parser, CI Parity Badge/PR Markdown Summary & Full-Journey E2E**
+  - **Scope:** Zero-dependency YAML 1.2 subset parser (`src/core/yaml.ts`) wired into `ingestApi()`, GitHub parity SVG badge + PR summary Markdown generator (`src/core/badge.ts`, `report --badge`/`--markdown`), and full-journey offline E2E suite (`test/v04-full-journey-e2e.test.ts`).
+
+- [x] **Drop-In Composite GitHub Action, Public TypeScript SDK Exports & OpenAPI YAML Showcase**
+  - **Scope:** Composite `action.yml` (`uses: nguyenthanhthe/vibecode-anything@master`) + `test/action-ci.test.ts`, public ESM + `.d.ts` barrel `src/index.ts` + `package.json` `exports` + `test/sdk-exports.test.ts`, offline `examples/05-openapi-yaml-rebuild/` showcase, and green Node 20/22/24 CI matrix.
+
+- [x] **Recursive TS/ESM Barrel `repo_exports` Oracle, 45-Mutant Benchmarks & SVG/Action/SDK Docs**
+  - **Scope:** Type-stripped recursive barrel & multi-subpath `repo_exports` oracle (`test/repo-exports.test.ts` dogfooding `vibecode-anything`), `07-openapi-yaml-api` + 45-mutant benchmark suite (`45/45` caught), `assets/architecture-v04.svg`, `docs/github-action.md`, `docs/sdk.md`, and `--ignore-scripts` CI test-race fix.
+
+- [x] **SARIF 2.1.0 / JUnit XML CI Exporters, MCP `vibecode_report` + Prompts & Live Interactive HTML Demo**
+  - **Scope:** Zero-dep `src/core/ci-formats.ts` wired into `report --sarif`/`--junit`, `src/index.ts`, and `action.yml` (`test/ci-formats.test.ts`), 6th MCP tool `vibecode_report` + `prompts/list`/`prompts/get` (`src/mcp/server.ts`, `test/mcp.test.ts`), and deterministic zero-asset interactive `docs/demo/index.html` (`examples/06-visual-html-demo/generate.ts`, `test/demo-report.test.ts`).
+
+- [x] **Postman Collection v2.x Bridge, `status --pretty` / `diff --pretty` & GitHub Pages Showcase Site**
+  - **Scope:** Auto-detected `importPostmanCollection` (`src/ingestors/bridges.ts`, `test/postman-bridge.test.ts`) with nested folders & secret/variable filtering, `formatPrettyStatus`/`formatPrettyDiff` (`src/core/format.ts`, `src/cli.ts`), and zero-asset `docs/index.html` + `workflow_dispatch` `.github/workflows/pages.yml` (`test/pages-site.test.ts`).
+
+- [x] **Zero-Dep Copy-as-cURL Ingestor, 50/50 Subtle-Bug Milestone & Concurrency/Scale Stress Suite**
+  - **Scope:** Auto-detected `ingestCurl` (`src/ingestors/curl.ts`, `test/curl-ingest.test.ts`) with POSIX/Windows continuation parsing and secret stripping, `08-postman-collection-api` + 50/50 benchmark suite (`benchmarks/run.ts`), and `test/stress-concurrency.test.ts` (concurrent cache, 60-invariant scale, YAML depth bomb, Unicode paths, chunked MCP stdio).
+
+- [x] **Zero-Dep GraphQL SDL/Introspection Ingestor, `doctor --pretty` + Agent Detection & cURL/Postman Walkthrough**
+  - **Scope:** Zero-dep `ingestGraphql` / `parseGraphqlSchema` (`src/ingestors/graphql.ts`, `test/graphql-ingest.test.ts`) auto-detected for `.graphql`/`.gql`/introspection JSON, coding agent PATH probing + `formatPrettyDoctor` wired into `doctor --pretty` (`src/core/doctor.ts`, `src/cli.ts`), offline `examples/07-curl-postman-rebuild`, and GitHub repository discovery topics.
+
+- [x] **56/56 Subtle-Bug Benchmark Suite, GraphQL Showcase & Watch `--cache` + `--pretty` Upgrades**
+  - **Scope:** Added `benchmarks/tasks/09-graphql-api` + 6 GraphQL/Copy-as-cURL subtle-bug mutants reaching `56 / 56` (`100.0%`) vs `0 / 56` baseline (`benchmarks/run.ts`), offline `examples/08-graphql-api-rebuild`, and `watch --cache`, `--header`, `--storage-state`, `--pretty` (`src/core/watch.ts`, `src/cli.ts`, `test/slices-watch.test.ts`).
+
+- [x] **JSON Schema / OpenAPI 3.0 Oracle Upgrade, `.http`/`.rest` File Ingestor & `diff --baseline` Regression Gate**
+  - **Scope:** Upgraded `validateJsonSchema()` (`src/core/schema.ts`, `test/schema-validator.test.ts`), added auto-detected `ingestHttpFile()` (`src/ingestors/http-file.ts`, `test/http-file-ingest.test.ts`) with `@var` & secret stripping, and added `compareReports()` / `diff --baseline` (`src/core/regression.ts`, `src/cli.ts`, `test/regression.test.ts`).

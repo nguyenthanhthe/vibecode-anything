@@ -19,6 +19,7 @@ The benchmark exists to falsify (1)–(3) honestly, including reporting when the
 | 02 | `02-web-kanban-mini` | `web` | `server.ts` (ephemeral loopback) | `web_route` for `/` and `/board` (status, title, landmarks) | landmark bounding boxes when Playwright is present |
 | 03 | `03-image-pricing-card` | `image` | `render.ts` → `reference.png` | exists, decodes, dimensions, non-blank | SSIM, pixel-diff ratio, palette similarity, layout-region IoU |
 | 04 | `04-video-modal-wizard` | `video` | `render.ts` → `frames/` + `captions.srt` | 4-state monotone order at `stateMatchFloor` | per-keyframe SSIM, palette, dHash, motion-region IoU |
+| 06 | `06-repo-sdk-exports` | `repo` | `reference/` (`package.json`, `src/index.mjs`, `src/helpers.mjs`) | `repo_exports`: required package files + exported symbol names & kinds | none |
 
 The plan's larger counts (e.g. "12 hard invariants" for task 01) are reached by the CLI auto-prober on the prepared contract; the exact count is recorded in `benchmarks/golden/<task>.report.json`.
 
@@ -86,7 +87,7 @@ Each run is one JSON object (a single object, an array, or `{ "runs": [...] }`),
 
 ```bash
 node benchmarks/runner.ts --list
-node benchmarks/runner.ts --prepare                 # all 4 tasks
+node benchmarks/runner.ts --prepare                 # all tasks
 node benchmarks/runner.ts --prepare --task 04-video-modal-wizard
 node benchmarks/runner.ts --results ./bench-results # → benchmarks/summary.json + tables
 ```

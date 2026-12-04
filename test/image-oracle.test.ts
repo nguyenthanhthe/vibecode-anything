@@ -330,6 +330,9 @@ test("image URL capture uses launchBrowser (passes executablePath via VIBECODE_C
     );
     assert.equal(outcome.status, "pass", JSON.stringify(outcome.failures));
     assert.equal(seenExecutablePath, fakeChrome);
+    assert.equal(typeof outcome.metrics?.referencePath, "string");
+    assert.equal(typeof outcome.metrics?.candidatePath, "string");
+    assert.ok(fs.existsSync(String(outcome.metrics?.candidatePath)));
   } finally {
     if (origChrome === undefined) delete process.env.VIBECODE_CHROME_PATH;
     else process.env.VIBECODE_CHROME_PATH = origChrome;

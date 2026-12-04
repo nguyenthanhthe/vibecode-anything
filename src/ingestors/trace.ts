@@ -24,7 +24,12 @@ export const SENSITIVE_HEADER_NAMES: Set<string> = new Set([
 ]);
 
 const HAR_MAX_ENTRIES = 40;
+const HAR_MAX_BODY_BYTES = 128 * 1024;
+const MAX_JSON_SCHEMA_DEPTH = 16;
+const MAX_JSON_SCHEMA_KEYS = 200;
 const HAR_STATIC_ASSET_RE = /\.(css|js|mjs|map|png|jpg|jpeg|gif|webp|svg|ico|woff|woff2|ttf|eot)$/i;
+const SENSITIVE_QUERY_PARAM_RE =
+  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
 const HTML_LANDMARK_TAGS = ["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"];
 const INTERPRETER_NAMES = new Set([
   "node",
@@ -53,6 +58,26 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 export function isSensitiveHeader(name: string): boolean {
   return SENSITIVE_HEADER_NAMES.has(String(name).trim().toLowerCase());
+}
+
+export function isSensitiveQueryParam(name: string): boolean {
+  return SENSITIVE_QUERY_PARAM_RE.test(String(name).trim());
+}
+
+function redactUrlSearch(parsedUrl: URL): { safeSearch: string; safeQuery: Record<string, string> } {
+  const safeParams = new URLSearchParams();
+  const safeQuery: Record<string, string> = {};
+  for (const [rawKey, rawVal] of parsedUrl.searchParams.entries()) {
+    const key = rawKey.trim();
+    if (!key || isSensitiveQueryParam(key)) continue;
+    safeParams.append(rawKey, rawVal);
+    safeQuery[rawKey] = rawVal;
+  }
+  const serialized = safeParams.toString();
+  return {
+    safeSearch: serialized ? `?${serialized}` : "",
+    safeQuery
+  };
 }
 
 export function redactHeaders(
@@ -300,13 +325,21 @@ function extractHtmlLandmarks(html: string): WebLandmark[] {
   return landmarks;
 }
 
-function synthesizeJsonSchema(value: unknown): JsonSchema {
+function synthesizeJsonSchema(value: unknown, depth = 0): JsonSchema {
+  if (depth >= MAX_JSON_SCHEMA_DEPTH) return {};
   if (value === null) return { type: "null" };
-  if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeJsonSchema(value[0]) : {} };
+  if (Array.isArray(value)) {
+    return { type: "array", items: value.length ? synthesizeJsonSchema(value[0], depth + 1) : {} };
+  }
   if (isObject(value)) {
+    const entries = Object.entries(value).slice(0, MAX_JSON_SCHEMA_KEYS);
     const properties: Record<string, JsonSchema> = {};
-    for (const [k, v] of Object.entries(value)) properties[k] = synthesizeJsonSchema(v);
-    return { type: "object", required: Object.keys(value), properties };
+    const required: string[] = [];
+    for (const [k, v] of entries) {
+      properties[k] = synthesizeJsonSchema(v, depth + 1);
+      required.push(k);
+    }
+    return { type: "object", required, properties };
   }
   if (Number.isInteger(value)) return { type: "integer" };
   return { type: typeof value };
@@ -359,16 +392,33 @@ function findHeaderIgnoreCase(headers: Record<string, string>, target: string): 
   return "";
 }
 
-function decodeHarResponseText(content: Record<string, unknown> | undefined): string {
-  if (!content || typeof content.text !== "string") return "";
-  if (String(content.encoding || "").toLowerCase() === "base64") {
+function decodeHarResponseText(content: Record<string, unknown> | undefined): { text: string; truncated: boolean } {
+  if (!content || typeof content.text !== "string") return { text: "", truncated: false };
+  const isBase64 = String(content.encoding || "").toLowerCase() === "base64";
+  const maxRawLen = isBase64 ? Math.ceil((HAR_MAX_BODY_BYTES * 4) / 3) + 4 : HAR_MAX_BODY_BYTES;
+  if (content.text.length > maxRawLen) {
+    if (isBase64) {
+      try {
+        const sliced = content.text.slice(0, maxRawLen - (maxRawLen % 4));
+        return { text: Buffer.from(sliced, "base64").toString("utf8").slice(0, HAR_MAX_BODY_BYTES), truncated: true };
+      } catch {
+        return { text: content.text.slice(0, HAR_MAX_BODY_BYTES), truncated: true };
+      }
+    }
+    return { text: content.text.slice(0, HAR_MAX_BODY_BYTES), truncated: true };
+  }
+  if (isBase64) {
     try {
-      return Buffer.from(content.text, "base64").toString("utf8");
+      const decoded = Buffer.from(content.text, "base64").toString("utf8");
+      if (decoded.length > HAR_MAX_BODY_BYTES) {
+        return { text: decoded.slice(0, HAR_MAX_BODY_BYTES), truncated: true };
+      }
+      return { text: decoded, truncated: false };
     } catch {
-      return content.text;
+      return { text: content.text, truncated: false };
     }
   }
-  return content.text;
+  return { text: content.text, truncated: false };
 }
 
 export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDeps = {}): Promise<IngestResult> {
@@ -420,18 +470,19 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
     if (!firstOrigin) firstOrigin = parsedUrl.origin;
 
     const method = String(req.method || "GET").trim().toUpperCase() || "GET";
-    const search = parsedUrl.search || "";
-    const dedupeKey = `${method} ${pathname}${search}`;
+    const { safeSearch, safeQuery } = redactUrlSearch(parsedUrl);
+    const dedupeKey = `${method} ${pathname}${safeSearch}`;
     if (seenRequests.has(dedupeKey)) continue;
     seenRequests.add(dedupeKey);
 
     const rawReqHeaders = collectHarHeaders(req.headers);
     const safeHeaders = redactHeaders(rawReqHeaders, "strip");
 
-    const query: Record<string, string> = Object.fromEntries(parsedUrl.searchParams.entries());
+    const query: Record<string, string> = { ...safeQuery };
     if (Object.keys(query).length === 0 && Array.isArray(req.queryString)) {
       for (const item of req.queryString) {
         if (isObject(item) && typeof item.name === "string" && item.name) {
+          if (isSensitiveQueryParam(item.name)) continue;
           query[item.name] = item.value === undefined || item.value === null ? "" : String(item.value);
         }
       }
@@ -439,10 +490,17 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
 
     let reqBody: unknown = undefined;
     if (isObject(req.postData) && typeof req.postData.text === "string" && req.postData.text.length > 0) {
-      try {
-        reqBody = JSON.parse(req.postData.text);
-      } catch {
-        reqBody = req.postData.text;
+      if (req.postData.text.length <= HAR_MAX_BODY_BYTES) {
+        try {
+          reqBody = JSON.parse(req.postData.text);
+        } catch {
+          reqBody = req.postData.text;
+        }
+      } else {
+        warnings.push({
+          code: "ADAPTER_DEGRADED",
+          message: `Omitted oversized HAR request body (${req.postData.text.length} bytes) for ${method} ${pathname}.`
+        });
       }
     }
 
@@ -452,12 +510,12 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
     const content = isObject(res.content) ? res.content : undefined;
     const rawRespHeaders = collectHarHeaders(res.headers);
     const mimeType = String(content?.mimeType || findHeaderIgnoreCase(rawRespHeaders, "content-type") || "");
-    const respText = decodeHarResponseText(content);
+    const { text: respText, truncated: respTruncated } = decodeHarResponseText(content);
 
     if (mimeType.toLowerCase().includes("text/html")) {
       const title = extractHtmlTitle(respText);
       const landmarks = extractHtmlLandmarks(respText);
-      const routePath = `${pathname}${search}`;
+      const routePath = `${pathname}${safeSearch}`;
       invariants.push({
         id: uniqueHarId(`inv-har-web-${slugifyHar(routePath)}`, usedIds),
         domain: "web",
@@ -483,7 +541,7 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
       let jsonSchema: JsonSchema | undefined;
       let jsonSubset: unknown = undefined;
       const trimmedResp = respText.trim();
-      if (trimmedResp && (mimeType.toLowerCase().includes("json") || /^[{[]/.test(trimmedResp))) {
+      if (!respTruncated && trimmedResp && (mimeType.toLowerCase().includes("json") || /^[{[]/.test(trimmedResp))) {
         try {
           const parsedJson: unknown = JSON.parse(trimmedResp);
           if (isObject(parsedJson) || Array.isArray(parsedJson)) {
@@ -495,6 +553,11 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
         } catch {
           // ignore non-JSON body despite MIME hint
         }
+      } else if (respTruncated) {
+        warnings.push({
+          code: "ADAPTER_DEGRADED",
+          message: `Skipped oversized HAR response body schema extraction for ${method} ${pathname}.`
+        });
       }
       invariants.push({
         id: uniqueHarId(`inv-har-${method.toLowerCase()}-${slugifyHar(pathname)}`, usedIds),

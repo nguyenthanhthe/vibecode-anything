@@ -20,13 +20,14 @@ import {
   summarizeSlices,
   updateSliceProgress
 } from "../dist/core/slices.js";
-import { formatWatchEvent, startWatch } from "../dist/core/watch.js";
+import { formatPrettyWatchEvent, formatWatchEvent, startWatch } from "../dist/core/watch.js";
 import type {
   ContractSlice,
   ContractV02,
   Invariant,
   InvariantResult,
   InvariantStatus,
+  OracleContext,
   ParityReport
 } from "../dist/core/types.js";
 import type { WatchFsWatcher, WatchRunEvent } from "../dist/core/watch.js";
@@ -53,8 +54,7 @@ async function waitForRun(events: WatchRunEvent[], count: number, label: string)
   const deadline = Date.now() + 3000;
   while (events.length < count && Date.now() < deadline) {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 5);
-      timer.unref?.();
+      setTimeout(resolve, 5);
     });
   }
   if (events.length < count) throw new Error(`timeout waiting for ${label}`);
@@ -66,13 +66,15 @@ function tempDir(): string {
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
     new Promise<never>((_resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), ms);
-      timer.unref?.();
+      timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), ms);
     })
-  ]);
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 test("deriveDefaultSlices groups multi-domain invariants with deterministic IDs and dependencies", () => {
@@ -315,8 +317,7 @@ test("startWatch runs immediately, persists reports and slice progress, and igno
   fake.emit(".vibecode/contract.json");
   fake.emit("node_modules/pkg/index.js");
   await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 60);
-    timer.unref?.();
+    setTimeout(resolve, 60);
   });
   assert.equal(handle.runCount(), 1, "ignored paths must not trigger a rerun");
 
@@ -428,8 +429,7 @@ test("startWatch cleans up on maxRuns, AbortSignal and close() without extra run
   await withTimeout(limitedHandle.done, 3000, "maxRuns completion");
   limitedHandle.trigger();
   await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 30);
-    timer.unref?.();
+    setTimeout(resolve, 30);
   });
   assert.equal(limitedHandle.runCount(), 1);
   assert.equal(limited.closed(), 1);
@@ -456,4 +456,201 @@ test("startWatch cleans up on maxRuns, AbortSignal and close() without extra run
   closeHandle.trigger();
   assert.equal(closed.closed(), 1);
   assert.equal(closeHandle.runCount(), 0);
+});
+
+test("startWatch forwards useCache, headers, and storageState into verifyContract OracleContext", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const contract = contractWith([inv("a", "api", "http")]);
+  writeContract(contract, dir, { force: true });
+
+  const seenContexts: OracleContext[] = [];
+  const fake = makeFakeWatcher();
+  const headers = { Authorization: "Bearer watch-secret-token", "X-Env": "staging" };
+  const storageState = path.join(dir, "auth-state.json");
+
+  const handle = await startWatch(
+    {
+      target: "http://127.0.0.1:4100",
+      cwd: dir,
+      debounceMs: 10,
+      maxRuns: 2,
+      useCache: true,
+      headers,
+      storageState
+    },
+    {
+      verifyContract: async (_contract, ctx) => {
+        seenContexts.push(ctx);
+        return reportFor([["a", "pass", 1]]);
+      },
+      fsWatch: fake.fsWatch
+    }
+  );
+
+  fake.emit("src/server.ts");
+  await withTimeout(handle.done, 3000, "forwarded context second run");
+
+  assert.equal(seenContexts.length, 2);
+  for (const ctx of seenContexts) {
+    assert.equal(ctx.useCache, true);
+    assert.deepEqual(ctx.headers, headers);
+    assert.equal(ctx.storageState, storageState);
+  }
+
+  const defaultContexts: OracleContext[] = [];
+  const plainWatcher = makeFakeWatcher();
+  const plainHandle = await startWatch(
+    { target: "http://127.0.0.1:4100", cwd: dir, maxRuns: 1 },
+    {
+      verifyContract: async (_contract, ctx) => {
+        defaultContexts.push(ctx);
+        return reportFor([["a", "pass", 1]]);
+      },
+      fsWatch: plainWatcher.fsWatch
+    }
+  );
+  await withTimeout(plainHandle.done, 3000, "default context run");
+  assert.equal(defaultContexts.length, 1);
+  assert.equal("useCache" in defaultContexts[0], false);
+  assert.equal("headers" in defaultContexts[0], false);
+  assert.equal("storageState" in defaultContexts[0], false);
+});
+
+test("formatPrettyWatchEvent renders plain/colorized summaries for all gate statuses and preserves formatWatchEvent", () => {
+  const stripAnsi = (value: string): string => value.replace(/\x1b\[[0-9;]*m/g, "");
+
+  const passEvent: WatchRunEvent = {
+    runIndex: 1,
+    reason: "initial",
+    changedFiles: [],
+    timestamp: "2026-01-01T00:00:00.000Z",
+    durationMs: 42,
+    report: reportFor([["a", "pass", 1], ["b", "pass", 1]]),
+    newlyFixed: [],
+    newlyBroken: []
+  };
+  const passDefault = formatPrettyWatchEvent(passEvent);
+  const passPlain = formatPrettyWatchEvent(passEvent, { color: false });
+  const passColor = formatPrettyWatchEvent(passEvent, { color: true });
+
+  assert.equal(passDefault, passPlain);
+  assert.equal(passPlain.includes("\x1b["), false, "plain output must emit zero ANSI sequences");
+  assert.equal(passColor.includes("\x1b["), true, "color output must include ANSI sequences");
+  assert.equal(stripAnsi(passColor), passPlain);
+  assert.ok(passPlain.includes("#1 [initial]"));
+  assert.ok(passPlain.includes("[PASS]"));
+  assert.ok(passPlain.includes("2/2 (100.0%)"));
+  assert.ok(passPlain.includes("0 files"));
+  assert.ok(passPlain.includes("42ms"));
+  assert.equal(passPlain.includes("newlyFixed"), false);
+  assert.equal(passPlain.includes("newlyBroken"), false);
+  assert.equal(passPlain.includes("next slice"), false);
+
+  const warnReport = scoreReport({ invariants: [] }, [
+    { id: "hard-1", type: "command", severity: "hard", status: "pass", score: 1 },
+    { id: "soft-1", type: "image_perceptual", severity: "soft", status: "warn", score: 0.8 }
+  ]);
+  assert.equal(warnReport.gate.status, "pass_with_warnings");
+  const warnEvent: WatchRunEvent = {
+    runIndex: 2,
+    reason: "manual",
+    changedFiles: ["src/view.ts"],
+    timestamp: "2026-01-01T00:00:01.000Z",
+    durationMs: 88,
+    report: warnReport,
+    newlyFixed: [],
+    newlyBroken: []
+  };
+  const warnPlain = formatPrettyWatchEvent(warnEvent, { color: false });
+  const warnColor = formatPrettyWatchEvent(warnEvent, { color: true });
+  assert.equal(warnPlain.includes("\x1b["), false);
+  assert.equal(warnColor.includes("\x1b["), true);
+  assert.equal(stripAnsi(warnColor), warnPlain);
+  assert.ok(warnPlain.includes("#2 [manual]"));
+  assert.ok(warnPlain.includes("[WARN]"));
+  assert.ok(warnPlain.includes("1/1 (100.0%)"));
+  assert.ok(warnPlain.includes("1 file"));
+  assert.ok(warnPlain.includes("88ms"));
+
+  const failReport = scoreReport({ invariants: [] }, [
+    { id: "inv-fixed", type: "command", severity: "hard", status: "pass", score: 1 },
+    {
+      id: "inv-broken",
+      type: "http",
+      severity: "hard",
+      status: "fail",
+      score: 0,
+      failures: ["SUPER_SECRET_HOLDOUT_EXPECTATION"],
+      repro: "curl -H 'Authorization: Bearer topsecret999999' https://example.com",
+      metrics: { redacted: true }
+    }
+  ]);
+  assert.equal(failReport.gate.status, "fail");
+  const failEvent: WatchRunEvent = {
+    runIndex: 3,
+    reason: "change",
+    changedFiles: ["src/a.ts", "src/b.ts"],
+    timestamp: "2026-01-01T00:00:02.000Z",
+    durationMs: 125,
+    report: failReport,
+    slices: {
+      total: 2,
+      passed: 1,
+      failed: 1,
+      inProgress: 0,
+      pending: 0,
+      skipped: 0,
+      completionRatio: 0.5,
+      nextSlice: "web-flows",
+      slices: []
+    },
+    newlyFixed: ["inv-fixed"],
+    newlyBroken: ["inv-broken"]
+  };
+  const failPlain = formatPrettyWatchEvent(failEvent, { color: false });
+  const failColor = formatPrettyWatchEvent(failEvent, { color: true });
+  assert.equal(failPlain.includes("\x1b["), false);
+  assert.equal(failColor.includes("\x1b["), true);
+  assert.equal(stripAnsi(failColor), failPlain);
+  assert.ok(failPlain.includes("#3 [change]"));
+  assert.ok(failPlain.includes("[FAIL]"));
+  assert.ok(failPlain.includes("1/2 (50.0%)"));
+  assert.ok(failPlain.includes("score 50.0%"));
+  assert.ok(failPlain.includes("2 files"));
+  assert.ok(failPlain.includes("125ms"));
+  assert.ok(failPlain.includes("+newlyFixed: inv-fixed"));
+  assert.ok(failPlain.includes("-newlyBroken: inv-broken"));
+  assert.ok(failPlain.includes("next slice: web-flows"));
+  assert.ok(failColor.includes("\x1b[32m+newlyFixed: inv-fixed\x1b[0m"));
+  assert.ok(failColor.includes("\x1b[31m-newlyBroken: inv-broken\x1b[0m"));
+  assert.equal(failPlain.includes("SUPER_SECRET_HOLDOUT_EXPECTATION"), false, "must never leak holdout failure details");
+  assert.equal(failPlain.includes("topsecret999999"), false, "must never leak raw secret values");
+
+  const incompleteEvent: WatchRunEvent = {
+    runIndex: 4,
+    reason: "initial",
+    changedFiles: [],
+    timestamp: "2026-01-01T00:00:03.000Z",
+    durationMs: 5,
+    report: reportFor([]),
+    newlyFixed: [],
+    newlyBroken: []
+  };
+  assert.equal(incompleteEvent.report.gate.status, "incomplete");
+  const incPlain = formatPrettyWatchEvent(incompleteEvent, { color: false });
+  const incColor = formatPrettyWatchEvent(incompleteEvent, { color: true });
+  assert.equal(incPlain.includes("\x1b["), false);
+  assert.equal(incColor.includes("\x1b["), true);
+  assert.equal(stripAnsi(incColor), incPlain);
+  assert.ok(incPlain.includes("#4 [initial]"));
+  assert.ok(incPlain.includes("[INCOMPLETE]"));
+  assert.ok(incPlain.includes("0/0"));
+  assert.ok(incPlain.includes("5ms"));
+
+  assert.equal(
+    formatWatchEvent(failEvent),
+    "run #3 [change] gate=fail score=0.500 files=2 newlyFixed=inv-fixed newlyBroken=inv-broken nextSlice=web-flows",
+    "existing formatWatchEvent output must remain 100% unchanged"
+  );
 });

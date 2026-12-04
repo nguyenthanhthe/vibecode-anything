@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { parseYaml } from "../core/yaml.js";
 import { mergeHeaders, redactHeaders } from "./trace.js";
 import type {
   ApiEndpointOption,
@@ -439,27 +440,223 @@ function isOpenApiDoc(doc: unknown): doc is Record<string, unknown> {
   return isObject(doc) && Boolean(doc.openapi || doc.swagger) && isObject(doc.paths);
 }
 
-function scanExportsFromText(text: string): RepoExportEntry[] {
-  const exports: RepoExportEntry[] = [];
-  const push = (name: string | undefined, kind: string): void => {
-    if (name && !exports.some((e) => e.name === name)) exports.push({ name, kind });
-  };
+const EXPORT_CONDITION_PRIORITY = ["import", "default", "node", "require", "module", "main"] as const;
+const FALLBACK_ENTRY_CANDIDATES = [
+  "src/index.ts",
+  "src/index.mts",
+  "src/index.mjs",
+  "src/index.js",
+  "index.ts",
+  "index.mjs",
+  "index.js"
+] as const;
+const MODULE_RESOLVE_EXTENSIONS = [".ts", ".mts", ".cts", ".tsx", ".mjs", ".js", ".cjs"] as const;
+const MAX_EXTRA_SUBPATH_INVARIANTS = 5;
+const DEFAULT_SCAN_MAX_DEPTH = 4;
 
-  // export function foo / export async function foo
-  for (const m of text.matchAll(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) push(m[1], "function");
-  // export class Foo
-  for (const m of text.matchAll(/\bexport\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) push(m[1], "class");
-  // export const/let/var foo
-  for (const m of text.matchAll(/\bexport\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) push(m[1], "const");
-  // export { a, b as c }
-  for (const m of text.matchAll(/\bexport\s*\{([^}]+)\}\s*(?:from\s*['"][^'"]+['"])?/g)) {
-    for (const part of m[1].split(",")) {
-      const name = part.trim().split(/\s+as\s+/i).pop()?.trim();
-      if (name && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) push(name, "unknown");
+interface NamedExportSpecifier {
+  localName: string;
+  exportedName: string;
+}
+
+interface ParsedModuleExports {
+  direct: RepoExportEntry[];
+  starReExports: string[];
+  namedReExports: Array<{ specifier: string; specifiers: NamedExportSpecifier[] }>;
+}
+
+interface ResolvedRepoEntry {
+  subpath: string;
+  file: string;
+  absPath: string;
+}
+
+function isDeclarationFile(filePath: string): boolean {
+  return /\.d\.[cm]?ts$/i.test(filePath);
+}
+
+function isIgnoredExportTarget(filePath: string): boolean {
+  const trimmed = filePath.trim();
+  return !trimmed || trimmed.includes("*") || isDeclarationFile(trimmed) || /\.json$/i.test(trimmed);
+}
+
+function isExistingFile(absPath: string): boolean {
+  try {
+    return fs.existsSync(absPath) && fs.statSync(absPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function canonicalizePath(absPath: string): string {
+  let resolved: string;
+  try {
+    resolved = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(absPath) : fs.realpathSync(absPath);
+  } catch {
+    resolved = path.resolve(absPath);
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function detectModuleLanguage(filePath: string): string {
+  return /\.(?:[cm]?ts|tsx)$/i.test(filePath) ? "ts" : "js";
+}
+
+function slugifySubpath(subpath: string): string {
+  const cleaned = subpath
+    .replace(/^\.+\//, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "subpath";
+}
+
+function collectExportConditionCandidates(value: unknown, depth = 0): string[] {
+  if (depth > 8 || value === null || value === undefined) return [];
+  if (typeof value === "string") {
+    return isIgnoredExportTarget(value) ? [] : [value];
+  }
+  const out: string[] = [];
+  const add = (items: string[]): void => {
+    for (const item of items) {
+      if (!out.includes(item)) out.push(item);
+    }
+  };
+  if (Array.isArray(value)) {
+    for (const item of value) add(collectExportConditionCandidates(item, depth + 1));
+    return out;
+  }
+  if (isObject(value)) {
+    for (const cond of EXPORT_CONDITION_PRIORITY) {
+      if (Object.prototype.hasOwnProperty.call(value, cond)) {
+        add(collectExportConditionCandidates(value[cond], depth + 1));
+      }
+    }
+    for (const [key, val] of Object.entries(value)) {
+      if (key === "types" || (EXPORT_CONDITION_PRIORITY as readonly string[]).includes(key)) continue;
+      add(collectExportConditionCandidates(val, depth + 1));
     }
   }
-  // export default
-  if (/\bexport\s+default\b/.test(text)) push("default", "default");
+  return out;
+}
+
+function resolveRepoEntryCandidate(repoDir: string, relCandidate: string): { file: string; absPath: string } | null {
+  if (isIgnoredExportTarget(relCandidate)) return null;
+  const norm = relCandidate.trim().replace(/^\.\//, "").replace(/\\/g, "/");
+  if (!norm || isIgnoredExportTarget(norm)) return null;
+  const absPath = path.resolve(repoDir, norm);
+  if (!isExistingFile(absPath)) return null;
+  return { file: norm, absPath };
+}
+
+function resolveRelativeModulePath(fromFileAbs: string, specifier: string): string | null {
+  if (!(specifier.startsWith("./") || specifier.startsWith("../") || specifier === "." || specifier === "..")) {
+    return null;
+  }
+  const base = path.resolve(path.dirname(fromFileAbs), specifier);
+  if (!isDeclarationFile(base) && isExistingFile(base)) return base;
+
+  const lower = base.toLowerCase();
+  const extOrder: readonly string[] = lower.endsWith(".mjs")
+    ? [".mts", ".ts", ".mjs", ".js", ".cts", ".cjs", ".tsx"]
+    : lower.endsWith(".cjs")
+      ? [".cts", ".ts", ".cjs", ".js", ".mts", ".mjs", ".tsx"]
+      : MODULE_RESOLVE_EXTENSIONS;
+
+  const stem = base.replace(/\.(?:[cm]?js|jsx)$/i, "");
+  if (stem !== base) {
+    for (const ext of extOrder) {
+      const candidate = `${stem}${ext}`;
+      if (!isDeclarationFile(candidate) && isExistingFile(candidate)) return candidate;
+    }
+  }
+
+  for (const ext of extOrder) {
+    const candidate = `${base}${ext}`;
+    if (!isDeclarationFile(candidate) && isExistingFile(candidate)) return candidate;
+  }
+
+  for (const ext of extOrder) {
+    const indexCandidate = path.join(base, `index${ext}`);
+    if (!isDeclarationFile(indexCandidate) && isExistingFile(indexCandidate)) return indexCandidate;
+  }
+
+  if (stem !== base) {
+    for (const ext of extOrder) {
+      const indexCandidate = path.join(stem, `index${ext}`);
+      if (!isDeclarationFile(indexCandidate) && isExistingFile(indexCandidate)) return indexCandidate;
+    }
+  }
+
+  return null;
+}
+
+function parseNamedExportSpecifiers(specListRaw: string): NamedExportSpecifier[] {
+  const cleaned = specListRaw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\r\n]*/g, " ");
+  const out: NamedExportSpecifier[] = [];
+  for (const rawPart of cleaned.split(",")) {
+    const trimmed = rawPart.trim();
+    if (!trimmed) continue;
+    // Skip TypeScript inline type specifiers: `export { type Foo, type Bar as Baz }`
+    if (/^type\s+(?!as(?:\s|$))(?:[A-Za-z_$]|['"])/.test(trimmed)) continue;
+    const asMatch = trimmed.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/);
+    if (asMatch) {
+      out.push({ localName: asMatch[1], exportedName: asMatch[2] });
+    } else if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(trimmed)) {
+      out.push({ localName: trimmed, exportedName: trimmed });
+    }
+  }
+  return out;
+}
+
+function parseExportsFromText(text: string): ParsedModuleExports {
+  const direct: RepoExportEntry[] = [];
+  const starReExports: string[] = [];
+  const namedReExports: Array<{ specifier: string; specifiers: NamedExportSpecifier[] }> = [];
+
+  const pushDirect = (name: string | undefined, kind: string): void => {
+    if (!name) return;
+    const existing = direct.find((e) => e.name === name);
+    if (!existing) direct.push({ name, kind });
+    else if (existing.kind === "unknown" && kind !== "unknown") existing.kind = kind;
+  };
+
+  // export [async] function [*] foo
+  for (const m of text.matchAll(/(?:^|[;}\r\n]|\*\/)[ \t]*export[ \t]+(?:async[ \t]+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    pushDirect(m[1], "function");
+  }
+  // export [abstract] class Foo
+  for (const m of text.matchAll(/(?:^|[;}\r\n]|\*\/)[ \t]*export[ \t]+(?:abstract[ \t]+)?class[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    pushDirect(m[1], "class");
+  }
+  // export const/let/var foo
+  for (const m of text.matchAll(/(?:^|[;}\r\n]|\*\/)[ \t]*export[ \t]+(?:const|let|var)[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    pushDirect(m[1], "const");
+  }
+  // export * as ns from "./sub.js" (excludes `export type * as ...`)
+  for (const m of text.matchAll(/(?:^|[;}\r\n]|\*\/)[ \t]*export[ \t]+\*[ \t]+as[ \t]+([A-Za-z_$][A-Za-z0-9_$]*)[ \t]+from[ \t]*(['"])([^'"]+)\2/g)) {
+    pushDirect(m[1], "unknown");
+  }
+  // export * from "./sub.js" (excludes `export type * from ...` and `export * as ...`)
+  for (const m of text.matchAll(/(?:^|[;}\r\n]|\*\/)[ \t]*export[ \t]+\*[ \t]+from[ \t]*(['"])([^'"]+)\1/g)) {
+    if (m[2] && !starReExports.includes(m[2])) starReExports.push(m[2]);
+  }
+  // export { a, b as c } [from "./sub.js"] (excludes `export type { ... }`)
+  for (const m of text.matchAll(/(?:^|[;}\r\n]|\*\/)[ \t]*export[ \t\r\n]*\{([^}]+)\}(?:[ \t\r\n]*from[ \t\r\n]*(['"])([^'"]+)\2)?/g)) {
+    const specifiers = parseNamedExportSpecifiers(m[1]);
+    if (specifiers.length === 0) continue;
+    if (m[3]) {
+      namedReExports.push({ specifier: m[3], specifiers });
+    } else {
+      for (const spec of specifiers) {
+        pushDirect(spec.exportedName, spec.exportedName === "default" ? "default" : "unknown");
+      }
+    }
+  }
+  // export default (excludes `export default interface`)
+  if (/(?:^|[;}\r\n]|\*\/)[ \t]*export[ \t]+default(?!\s+interface\b)\b/.test(text)) {
+    pushDirect("default", "default");
+  }
 
   // CJS module.exports = { a, b }
   const modObj = text.match(/\bmodule\.exports\s*=\s*\{([\s\S]*?)\}/m);
@@ -467,12 +664,117 @@ function scanExportsFromText(text: string): RepoExportEntry[] {
     for (const part of modObj[1].split(",")) {
       const kv = part.trim().split(":")[0].trim();
       const name = kv.split(/\s+/)[0];
-      if (name && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) push(name, "unknown");
+      if (name && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) pushDirect(name, "unknown");
     }
   }
-  for (const m of text.matchAll(/\bexports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g)) push(m[1], "unknown");
+  for (const m of text.matchAll(/\bexports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g)) pushDirect(m[1], "unknown");
 
+  return { direct, starReExports, namedReExports };
+}
+
+function scanExportsFromText(text: string): RepoExportEntry[] {
+  const parsed = parseExportsFromText(text);
+  const exports: RepoExportEntry[] = [];
+  const push = (name: string, kind: string): void => {
+    const existing = exports.find((e) => e.name === name);
+    if (!existing) exports.push({ name, kind });
+    else if (existing.kind === "unknown" && kind !== "unknown") existing.kind = kind;
+  };
+  for (const entry of parsed.direct) push(entry.name, entry.kind);
+  for (const re of parsed.namedReExports) {
+    for (const spec of re.specifiers) {
+      push(spec.exportedName, spec.exportedName === "default" ? "default" : "unknown");
+    }
+  }
   return exports;
+}
+
+function scanExportsFromFileInternal(
+  absPath: string,
+  depth: number,
+  maxDepth: number,
+  visitedStack: Set<string>,
+  memo: Map<string, RepoExportEntry[]>
+): { entries: RepoExportEntry[]; truncatedByCycle: boolean } {
+  if (depth > maxDepth) return { entries: [], truncatedByCycle: false };
+  const canonical = canonicalizePath(absPath);
+  if (visitedStack.has(canonical)) return { entries: [], truncatedByCycle: true };
+  if (!isExistingFile(absPath) || isDeclarationFile(absPath)) return { entries: [], truncatedByCycle: false };
+
+  const memoKey = `${canonical}::${maxDepth - depth}`;
+  const cached = memo.get(memoKey);
+  if (cached) return { entries: cached, truncatedByCycle: false };
+
+  const text = fs.readFileSync(absPath, "utf8");
+  const parsed = parseExportsFromText(text);
+  const entries: RepoExportEntry[] = [];
+  const byName = new Map<string, RepoExportEntry>();
+  const push = (entry: RepoExportEntry): void => {
+    const existing = byName.get(entry.name);
+    if (!existing) {
+      const copy = { name: entry.name, kind: entry.kind };
+      byName.set(copy.name, copy);
+      entries.push(copy);
+    } else if (existing.kind === "unknown" && entry.kind !== "unknown") {
+      existing.kind = entry.kind;
+    }
+  };
+
+  for (const entry of parsed.direct) push(entry);
+
+  let truncatedByCycle = false;
+  visitedStack.add(canonical);
+  try {
+    // Named re-exports: `export { a, b as c, default as Foo } from "./sub.js"`
+    for (const re of parsed.namedReExports) {
+      let targetExports: RepoExportEntry[] | null = null;
+      if (depth < maxDepth) {
+        const targetAbs = resolveRelativeModulePath(absPath, re.specifier);
+        if (targetAbs) {
+          const sub = scanExportsFromFileInternal(targetAbs, depth + 1, maxDepth, visitedStack, memo);
+          if (sub.truncatedByCycle) truncatedByCycle = true;
+          targetExports = sub.entries;
+        }
+      }
+      for (const spec of re.specifiers) {
+        const found = targetExports?.find((e) => e.name === spec.localName);
+        let kind: string;
+        if (spec.exportedName === "default") {
+          kind = "default";
+        } else if (found && found.kind !== "default") {
+          kind = found.kind;
+        } else {
+          kind = "unknown";
+        }
+        push({ name: spec.exportedName, kind });
+      }
+    }
+
+    // Star re-exports: `export * from "./sub.js"` (excludes `default` per ESM spec)
+    if (depth < maxDepth) {
+      for (const specifier of parsed.starReExports) {
+        const targetAbs = resolveRelativeModulePath(absPath, specifier);
+        if (!targetAbs) continue;
+        const sub = scanExportsFromFileInternal(targetAbs, depth + 1, maxDepth, visitedStack, memo);
+        if (sub.truncatedByCycle) truncatedByCycle = true;
+        for (const entry of sub.entries) {
+          if (entry.name === "default") continue;
+          push(entry);
+        }
+      }
+    }
+  } finally {
+    visitedStack.delete(canonical);
+  }
+
+  if (!truncatedByCycle) {
+    memo.set(memoKey, entries);
+  }
+  return { entries, truncatedByCycle };
+}
+
+function scanExportsFromFile(absPath: string, maxDepth = DEFAULT_SCAN_MAX_DEPTH): RepoExportEntry[] {
+  return scanExportsFromFileInternal(absPath, 0, maxDepth, new Set<string>(), new Map<string, RepoExportEntry[]>()).entries;
 }
 
 export async function ingestRepo(options: IngestOptions = {}, _deps: IngestDeps = {}): Promise<IngestResult> {
@@ -497,71 +799,162 @@ export async function ingestRepo(options: IngestOptions = {}, _deps: IngestDeps 
     }
   }
 
-  const entryCandidates: string[] = [];
-  if (pkg?.exports) {
-    if (typeof pkg.exports === "string") entryCandidates.push(pkg.exports);
-    else if (isObject(pkg.exports)) {
-      for (const v of Object.values(pkg.exports)) {
-        if (typeof v === "string") entryCandidates.push(v);
-        else if (isObject(v)) for (const vv of Object.values(v)) if (typeof vv === "string") entryCandidates.push(vv);
+  // 1. Collect prioritized primary (".") runtime candidates and extra subpath candidate lists
+  const primaryCandidates: string[] = [];
+  const subpathCandidates: Array<{ subpath: string; candidates: string[] }> = [];
+  const pushPrimary = (candidates: string[]): void => {
+    for (const c of candidates) {
+      if (!primaryCandidates.includes(c)) primaryCandidates.push(c);
+    }
+  };
+
+  if (pkg?.exports !== undefined && pkg?.exports !== null) {
+    if (typeof pkg.exports === "string") {
+      pushPrimary(collectExportConditionCandidates(pkg.exports));
+    } else if (isObject(pkg.exports)) {
+      const exportEntries = Object.entries(pkg.exports);
+      const isSubpathMap = exportEntries.some(([k]) => k.startsWith("."));
+      if (isSubpathMap) {
+        if (Object.prototype.hasOwnProperty.call(pkg.exports, ".")) {
+          pushPrimary(collectExportConditionCandidates(pkg.exports["."]));
+        }
+        for (const [subpath, value] of exportEntries) {
+          if (subpath === "." || !subpath.startsWith(".") || subpath.includes("*") || /\.json$/i.test(subpath)) {
+            continue;
+          }
+          const cands = collectExportConditionCandidates(value);
+          if (cands.length > 0) subpathCandidates.push({ subpath, candidates: cands });
+        }
+      } else {
+        pushPrimary(collectExportConditionCandidates(pkg.exports));
       }
     }
   }
-  if (typeof pkg?.module === "string") entryCandidates.push(pkg.module);
-  if (typeof pkg?.main === "string") entryCandidates.push(pkg.main);
-  for (const c of ["src/index.mjs", "src/index.js", "index.mjs", "index.js"]) entryCandidates.push(c);
+  if (typeof pkg?.module === "string") pushPrimary(collectExportConditionCandidates(pkg.module));
+  if (typeof pkg?.main === "string") pushPrimary(collectExportConditionCandidates(pkg.main));
+  for (const fallback of FALLBACK_ENTRY_CANDIDATES) pushPrimary([fallback]);
 
-  const seen = new Set<string>();
+  // 2. Resolve existing runtime files on disk (primary + additional subpaths)
+  const seenFiles = new Set<string>();
+  let primaryEntry: ResolvedRepoEntry | null = null;
+  for (const cand of primaryCandidates) {
+    const resolved = resolveRepoEntryCandidate(repoDir, cand);
+    if (!resolved) continue;
+    primaryEntry = { subpath: ".", ...resolved };
+    seenFiles.add(resolved.file);
+    break;
+  }
+
+  const extraEntries: ResolvedRepoEntry[] = [];
+  for (const sub of subpathCandidates) {
+    for (const cand of sub.candidates) {
+      const resolved = resolveRepoEntryCandidate(repoDir, cand);
+      if (!resolved) continue;
+      if (seenFiles.has(resolved.file)) break;
+      seenFiles.add(resolved.file);
+      if (!primaryEntry) {
+        primaryEntry = { subpath: sub.subpath, ...resolved };
+      } else {
+        extraEntries.push({ subpath: sub.subpath, ...resolved });
+      }
+      break;
+    }
+  }
+
   const filesPresent: string[] = [];
-  const exports: RepoExportEntry[] = [];
-  for (const rel of entryCandidates) {
-    const norm = rel.replace(/^\.\//, "");
-    if (seen.has(norm)) continue;
-    seen.add(norm);
-    const abs = path.join(repoDir, norm);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
-    filesPresent.push(norm.replace(/\\/g, "/"));
+  if (primaryEntry) filesPresent.push(primaryEntry.file);
+  for (const extra of extraEntries) filesPresent.push(extra.file);
+
+  // 3. Scan ONLY primaryEntry for `inv-repo-exports` (no cross-entrypoint symbol contamination)
+  let primaryExports: RepoExportEntry[] = [];
+  if (primaryEntry) {
     try {
-      const text = fs.readFileSync(abs, "utf8");
-      for (const e of scanExportsFromText(text)) {
-        if (!exports.some((x) => x.name === e.name)) exports.push(e);
-      }
+      primaryExports = scanExportsFromFile(primaryEntry.absPath);
     } catch (err: unknown) {
-      warnings.push({ code: "READ_WARNING", message: `Failed to scan ${norm}: ${errorMessage(err)}` });
+      warnings.push({ code: "READ_WARNING", message: `Failed to scan ${primaryEntry.file}: ${errorMessage(err)}` });
     }
-    if (exports.length >= 50) break;
   }
 
-  if (exports.length === 0) {
+  const invariants: Invariant[] = [
+    {
+      id: "inv-repo-exports",
+      domain: "repo",
+      type: "repo_exports",
+      severity: "hard",
+      description: "Public entrypoint preserves exported symbol contract",
+      tags: ["repo", "exports"],
+      sourceId: "src-1",
+      input: {
+        modulePath: primaryEntry ? primaryEntry.file : "src/index.mjs",
+        language: primaryEntry ? detectModuleLanguage(primaryEntry.file) : "js"
+      },
+      expected: {
+        filesPresent: filesPresent.length
+          ? filesPresent
+          : ["package.json"].filter((f) => fs.existsSync(path.join(repoDir, f))),
+        exports: primaryExports
+      },
+      tolerance: {}
+    }
+  ];
+
+  // 4. Emit separate `repo_exports` invariants for up to 5 extra subpath entrypoints that export symbols
+  const usedIds = new Set<string>(["inv-repo-exports"]);
+  let extraEmitted = 0;
+  for (const extra of extraEntries) {
+    if (extraEmitted >= MAX_EXTRA_SUBPATH_INVARIANTS) break;
+    let extraExports: RepoExportEntry[] = [];
+    try {
+      extraExports = scanExportsFromFile(extra.absPath);
+    } catch (err: unknown) {
+      warnings.push({ code: "READ_WARNING", message: `Failed to scan ${extra.file}: ${errorMessage(err)}` });
+      continue;
+    }
+    if (extraExports.length === 0) continue;
+
+    const slug = slugifySubpath(extra.subpath);
+    let invId = `inv-repo-exports-${slug}`;
+    let suffix = 2;
+    while (usedIds.has(invId)) {
+      invId = `inv-repo-exports-${slug}-${suffix++}`;
+    }
+    usedIds.add(invId);
+
+    invariants.push({
+      id: invId,
+      domain: "repo",
+      type: "repo_exports",
+      severity: "hard",
+      description: `Subpath entrypoint ${extra.subpath} preserves exported symbol contract`,
+      tags: ["repo", "exports", slug],
+      sourceId: "src-1",
+      input: {
+        modulePath: extra.file,
+        language: detectModuleLanguage(extra.file)
+      },
+      expected: {
+        filesPresent: [extra.file],
+        exports: extraExports
+      },
+      tolerance: {}
+    });
+    extraEmitted++;
+  }
+
+  if (primaryExports.length === 0 && extraEmitted === 0) {
     warnings.push({ code: "ADAPTER_DEGRADED", message: "No exports detected; emitting filesPresent-only invariant." });
   }
-
-  const invariant: Invariant = {
-    id: "inv-repo-exports",
-    domain: "repo",
-    type: "repo_exports",
-    severity: "hard",
-    description: "Public entrypoint preserves exported symbol contract",
-    tags: ["repo", "exports"],
-    sourceId: "src-1",
-    input: { modulePath: filesPresent[0] || "src/index.mjs", language: "js" },
-    expected: {
-      filesPresent: filesPresent.length ? filesPresent : ["package.json"].filter((f) => fs.existsSync(path.join(repoDir, f))),
-      exports
-    },
-    tolerance: {}
-  };
 
   return {
     domain: "repo",
     sources: [{ id: "src-1", kind: "repo", ref: source, meta: { repoDir } }],
     artifacts: { root: ".vibecode/artifacts", files: {} },
-    invariants: [invariant],
+    invariants,
     warnings
   };
 }
 
-export { scanExportsFromText };
+export { scanExportsFromText, scanExportsFromFile };
 
 export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
   const source = options.source;
@@ -587,9 +980,13 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
   const isUrl = /^https?:\/\//i.test(source);
   if (!isUrl) {
     const abs = path.resolve(options.cwd || process.cwd(), source);
-    if (fs.existsSync(abs) && abs.toLowerCase().endsWith(".json")) {
+    const lowerAbs = abs.toLowerCase();
+    const isJsonSpec = lowerAbs.endsWith(".json");
+    const isYamlSpec = lowerAbs.endsWith(".yaml") || lowerAbs.endsWith(".yml");
+    if (fs.existsSync(abs) && (isJsonSpec || isYamlSpec)) {
       try {
-        const doc: unknown = JSON.parse(fs.readFileSync(abs, "utf8"));
+        const rawText = fs.readFileSync(abs, "utf8");
+        const doc: unknown = isYamlSpec ? parseYaml(rawText) : JSON.parse(rawText);
         if (isOpenApiDoc(doc)) {
           specDoc = doc;
           baseUrl = pickBaseUrlFromSpec(doc, options);

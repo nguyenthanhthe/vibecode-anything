@@ -182,6 +182,8 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
     if (refDims && candDims && candDims.width > 0 && candDims.height > 0) {
       const failures = checkDimensions(expected.dimensions, { width: candDims.width, height: candDims.height });
       const metrics: Record<string, unknown> = {
+        referencePath: refPath,
+        candidatePath: candPath,
         reference: { width: refDims.width, height: refDims.height },
         candidate: { width: candDims.width, height: candDims.height },
         ...(failures.length ? { dimensionMismatch: true } : {})
@@ -196,6 +198,8 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
 
   const failures: string[] = [];
   const metrics: Record<string, unknown> = {
+    referencePath: refPath,
+    candidatePath: candPath,
     reference: { width: refImg.width, height: refImg.height },
     candidate: { width: candImg.width, height: candImg.height }
   };
@@ -283,6 +287,8 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
   if (diffRes.diffRatio > maxPixelDiffRatio) failures.push(`diffRatio ${diffRes.diffRatio.toFixed(4)} > ${maxPixelDiffRatio}`);
 
   const metrics: Record<string, unknown> = {
+    referencePath: refPath,
+    candidatePath: candPath,
     ssim: ssimRes.ssim,
     diffRatio: diffRes.diffRatio,
     diffPixels: diffRes.diffPixels,

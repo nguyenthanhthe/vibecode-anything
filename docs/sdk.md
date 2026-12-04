@@ -1,0 +1,445 @@
+# Programmatic TypeScript / ESM SDK Guide
+
+`vibecode-anything` exports a zero-dependency ESM + TypeScript SDK alongside its CLI so you can embed deterministic ingestion, differential verification, closed-loop agent automation, visual HTML proof reports, parity badges, watch mode, diagnostics, and custom oracle injection directly into Node.js tools, test suites, and CI scripts.
+
+---
+
+## Installation & Package Entry Points
+
+Requirements: **Node.js `>=20.0.0`** and ESM (`"type": "module"`). Zero runtime dependencies.
+
+```bash
+npm install vibecode-anything
+```
+
+`package.json` exposes two entry points:
+
+| Subpath | Target | Purpose |
+| --- | --- | --- |
+| `"vibecode-anything"` (`"."`) | `./dist/index.js` + `./dist/index.d.ts` | Full programmatic ESM + TypeScript SDK |
+| `"vibecode-anything/cli"` (`"./cli"`) | `./dist/cli.js` | Compiled CLI entrypoint for programmatic spawning |
+
+```ts
+// Main SDK import
+import {
+  parseYaml,
+  detectDomain,
+  ingest,
+  verifyContract,
+  writeHtmlReport,
+  renderParityBadgeSvg,
+  renderPrCommentMarkdown
+} from "vibecode-anything";
+
+// Optional: resolve the bundled CLI path when spawning child processes
+import { fileURLToPath } from "node:url";
+const cliPath = fileURLToPath(import.meta.resolve("vibecode-anything/cli"));
+```
+
+---
+
+## End-to-End Pipeline Example
+
+The following offline-capable pipeline parses an OpenAPI YAML spec with the built-in zero-dependency YAML parser, ingests it into a validated v0.2 contract and `SPEC.md`, verifies a candidate server, and emits `.vibecode/report.html`, a flat-square parity SVG badge, a PR Markdown summary, and a pretty terminal summary:
+
+```ts
+import fs from "node:fs";
+import path from "node:path";
+import {
+  parseYaml,
+  detectDomain,
+  ingest,
+  makeDefaultContract,
+  validateContract,
+  writeContract,
+  readContract,
+  writeSpecFile,
+  verifyContract,
+  writeLastReport,
+  writeHtmlReport,
+  renderParityBadgeSvg,
+  writeParityBadgeSvg,
+  renderPrCommentMarkdown,
+  writePrCommentMarkdown,
+  formatPrettyReport,
+  type BadgeOptions,
+  type ContractV02,
+  type IngestOptions,
+  type OracleContext,
+  type ParityReport,
+  type PrSummaryOptions,
+  type WriteHtmlReportOptions
+} from "vibecode-anything";
+
+const workspaceDir = path.resolve("./my-service");
+const openapiPath = path.join(workspaceDir, "openapi.yaml");
+const baseUrl = "http://127.0.0.1:4000";
+
+// 1. Parse YAML directly (zero external YAML deps)
+const rawYaml = fs.readFileSync(openapiPath, "utf8");
+const parsedSpec = parseYaml(rawYaml) as { openapi?: string; paths?: Record<string, unknown> };
+console.log("OpenAPI version:", parsedSpec.openapi);
+
+// 2. Auto-detect domain and ingest reference into invariants
+const domain = detectDomain(openapiPath); // "api"
+const ingestOpts: IngestOptions = {
+  domain,
+  source: openapiPath,
+  cwd: workspaceDir,
+  baseUrl
+};
+const ingested = await ingest(ingestOpts);
+
+// 3. Assemble, validate, and persist .vibecode/contract.json + .vibecode/SPEC.md
+const contract: ContractV02 = makeDefaultContract({
+  name: "my-service-api",
+  domain: ingested.domain,
+  source: openapiPath
+});
+contract.target.sources = ingested.sources;
+contract.artifacts = ingested.artifacts;
+contract.invariants = ingested.invariants;
+
+const validation = validateContract(contract);
+if (!validation.ok) {
+  throw new Error(`Invalid contract: ${JSON.stringify(validation.errors)}`);
+}
+
+writeContract(contract, workspaceDir, { force: true, replaceHoldouts: true });
+const loaded = readContract(workspaceDir);
+const specPath = writeSpecFile(workspaceDir, { contract: loaded });
+
+// 4. Run differential verification against the candidate target
+const ctx: OracleContext = {
+  target: baseUrl,
+  cwd: workspaceDir,
+  contract: loaded,
+  strict: true,
+  useCache: true
+};
+const report: ParityReport = await verifyContract(loaded, ctx);
+writeLastReport(report, workspaceDir);
+
+// 5. Generate self-contained visual HTML proof report
+const htmlOpts: WriteHtmlReportOptions = {
+  contract: loaded,
+  report,
+  workspaceDir
+};
+const reportHtmlPath = writeHtmlReport(workspaceDir, htmlOpts);
+
+// 6. Render & write parity SVG badge + PR Markdown summary
+const badgeOpts: BadgeOptions = { label: "api parity" };
+const badgeSvg = renderParityBadgeSvg(report, badgeOpts);
+writeParityBadgeSvg(path.join(workspaceDir, ".vibecode", "parity.svg"), report, badgeOpts);
+
+const prOpts: PrSummaryOptions = {
+  contractName: loaded.target.name,
+  target: baseUrl,
+  reportHtmlPath
+};
+const prMarkdown = renderPrCommentMarkdown(report, prOpts);
+writePrCommentMarkdown(path.join(workspaceDir, ".vibecode", "pr-summary.md"), report, prOpts);
+
+// 7. Format terminal summary
+console.log(formatPrettyReport(report, { contractName: loaded.target.name, target: baseUrl, reportHtmlPath }));
+console.log({ specPath, badgeBytes: badgeSvg.length, markdownChars: prMarkdown.length });
+```
+
+---
+
+## Closed-Loop Automation (`runClosedLoop`, `parseAgentSpec`)
+
+Run the stateless Goldfish loop programmatically: each iteration verifies the target, detects contract/spec tampering or parity plateaus, and invokes a fresh coding-agent context with `SPEC.md` and redacted failing diffs.
+
+```ts
+import {
+  parseAgentSpec,
+  detectAvailableAgent,
+  runClosedLoop,
+  readRunHistory,
+  formatPrettyRun,
+  type ParsedAgentSpec,
+  type RunLoopDeps,
+  type RunLoopOptions,
+  type RunLoopResult
+} from "vibecode-anything";
+
+// Parse an agent spec: "auto" | "claude" | "codex" | "agy" | "opencode" | "mock:<script>"
+const spec: ParsedAgentSpec = parseAgentSpec("mock:./scripts/mock-fixer.mjs");
+console.log("Parsed agent:", spec.kind, spec.mockScript);
+
+// Or detect the first available CLI agent on PATH (order: CLI_AGENT_ORDER)
+const detected = detectAvailableAgent();
+console.log("Detected local agent:", detected);
+
+const runOptions: RunLoopOptions = {
+  target: "node ./dist/app.js",
+  cwd: process.cwd(),
+  agent: "auto",
+  maxIterations: 8,
+  maxMinutes: 20,
+  plateauLimit: 3,
+  strict: false,
+  useCache: true,
+  dryRun: false
+};
+
+// Optional dependency injection for offline testing or custom agent runners
+const runDeps: RunLoopDeps = {};
+
+const result: RunLoopResult = await runClosedLoop(runOptions, runDeps);
+console.log(formatPrettyRun(result));
+
+if (!result.ok) {
+  // RunStopReason: "passed" | "dry_run" | "max_iterations" | "max_minutes"
+  // | "plateau" | "quota_exceeded" | "contract_tampered" | "adapter_missing" | "agent_error"
+  console.error("Stopped early:", result.stoppedReason, result.tamperedFiles ?? []);
+}
+
+// Inspect persisted convergence history (.vibecode/history.json)
+const history = readRunHistory(process.cwd());
+console.log("Recorded iterations:", history.length);
+```
+
+Additional closed-loop and adapter utilities exported by `vibecode-anything`:
+- `CLI_AGENT_ORDER` — default detection priority (`["claude", "codex", "agy", "opencode"]`).
+- `QUOTA_EXCEEDED_RE` — regex used to detect rate-limit / quota exhaustion errors.
+- `buildGoldfishPrompt`, `buildAgentCliArgs`, `invokeAgent`, `defaultAgentCommandRunner`, `findExecutableInPath`.
+- `sortSlicesTopologically`, `writeRunHistory`, `resolveHistoryPath`.
+
+---
+
+## Watch, Doctor & Setup (`startWatch`, `runDoctor`, `runSetup`)
+
+### Continuous Watch Mode (`startWatch`)
+
+Re-run differential verification automatically on file changes with debouncing and `newlyFixed` / `newlyBroken` tracking:
+
+```ts
+import {
+  startWatch,
+  formatWatchEvent,
+  type WatchHandle,
+  type WatchOptions
+} from "vibecode-anything";
+
+const controller = new AbortController();
+
+const watchOpts: WatchOptions = {
+  target: "node ./dist/app.js",
+  cwd: process.cwd(),
+  watchPaths: ["src"],
+  debounceMs: 250,
+  strict: false,
+  sliceIds: ["cli-core"],
+  runOnStart: true,
+  signal: controller.signal,
+  onRun: (event) => {
+    console.log(formatWatchEvent(event));
+    if (event.report.gate.passed) {
+      console.log("All invariants passing!");
+    }
+  },
+  onError: (err) => {
+    console.error("Watch verification error:", err);
+  }
+};
+
+const handle: WatchHandle = await startWatch(watchOpts);
+
+// Trigger an on-demand verification cycle or stop cleanly
+handle.trigger(["src/index.ts"]);
+setTimeout(() => controller.abort(), 60_000);
+await handle.done;
+```
+
+### Environment Diagnostics (`runDoctor`)
+
+Inspect Node.js version, optional adapters (`playwright`, `ffmpeg`, `sharp`), external bridge CLIs (`rea`, `cli-anything`), and MCP client registrations:
+
+```ts
+import {
+  runDoctor,
+  type DoctorOptions,
+  type DoctorReport
+} from "vibecode-anything";
+
+const doctorOpts: DoctorOptions = {
+  cwd: process.cwd(),
+  scope: "project",
+  strict: false
+};
+
+const doctor: DoctorReport = await runDoctor(doctorOpts);
+console.log("Doctor OK:", doctor.ok, "Summary:", doctor.summary);
+for (const check of doctor.checks) {
+  console.log(`[${check.status}] ${check.id}: ${check.message}`);
+}
+```
+
+### Client MCP & Skill Registration (`runSetup`)
+
+Register the stdio MCP server (`createMcpServer`) and `SKILL.md` across supported coding agents (`SUPPORTED_CLIENTS`: `"claude-code"`, `"cursor"`, `"antigravity"`, `"codex"`, `"opencode"`, `"windsurf"`, `"cline"`):
+
+```ts
+import {
+  SUPPORTED_CLIENTS,
+  runSetup,
+  type SetupOptions,
+  type SetupReport
+} from "vibecode-anything";
+
+const setupOpts: SetupOptions = {
+  clients: ["claude-code", "cursor", "antigravity"],
+  scope: "project",
+  dryRun: true,
+  cwd: process.cwd()
+};
+
+const plan: SetupReport = await runSetup(setupOpts);
+console.log("Supported clients:", SUPPORTED_CLIENTS);
+console.log("Planned changes:", plan.summary, plan.changes);
+```
+
+---
+
+## Custom Oracle Injection (`VerifyDeps`)
+
+Both `verifyContract(contract, ctx, deps)` and `verifyInvariant(invariant, ctx, deps)` accept a `VerifyDeps` object so you can mock or inject network, browser, image, or video backends without spawning external processes or opening sockets:
+
+```ts
+export interface VerifyDeps {
+  sharp?: SharpLike | null;
+  playwright?: PlaywrightLike | null;
+  ffmpegAdapter?: FfmpegAdapter | null;
+  fetchRoute?: (
+    url: string,
+    timeoutMs?: number,
+    headers?: Record<string, string>
+  ) => Promise<FetchRouteObservation>;
+  fetchWithTimeout?: (
+    url: string,
+    options?: {
+      method?: string;
+      headers?: Record<string, string>;
+      body?: unknown;
+      timeoutMs?: number;
+    }
+  ) => Promise<HttpResponseObservation>;
+}
+```
+
+Example: running an HTTP API contract completely in-memory by injecting `fetchWithTimeout`:
+
+```ts
+import {
+  readContract,
+  verifyContract,
+  type OracleContext,
+  type VerifyDeps
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+
+const deps: VerifyDeps = {
+  fetchWithTimeout: async (url, options) => {
+    const pathname = new URL(url).pathname;
+    if ((options?.method ?? "GET") === "GET" && pathname === "/health") {
+      const payload = { status: "ok", version: "1.0.0" };
+      return {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        text: JSON.stringify(payload),
+        json: payload
+      };
+    }
+    return {
+      status: 404,
+      headers: { "content-type": "application/json" },
+      text: JSON.stringify({ error: "not_found" }),
+      json: { error: "not_found" }
+    };
+  }
+};
+
+const ctx: OracleContext = {
+  target: "http://mock.local",
+  cwd: process.cwd(),
+  contract
+};
+
+const report = await verifyContract(contract, ctx, deps);
+console.log("In-memory gate:", report.gate.status, "Hard parity:", report.hard.parity);
+```
+
+You can also inspect or compose lower-level oracle primitives directly:
+- `getOracle(type)` — resolves the built-in `OracleFn` for any invariant type (`command`, `http`, `repo_exports`, `web_route`, `web_flow`, `web_network`, `image_layout`, `image_perceptual`, `video_timeline`).
+- `verifyInvariant(invariant, ctx, deps)` — executes a single invariant with automatic holdout redaction.
+- `scoreReport(contract, results, options)` and `redactHoldoutResult(invariant, outcome, revealHoldouts)`.
+
+---
+
+## Error Handling (`VibecodeError`, `ERROR_CODES`)
+
+Every SDK module throws structured `VibecodeError` instances that serialize to the shared `Diagnostic` envelope (`{ code, message, adapter?, installHint?, fallbackHint?, details? }`).
+
+### Standard `ERROR_CODES`
+
+| Constant | Value | Typical Cause |
+| --- | --- | --- |
+| `ERROR_CODES.CONTRACT_INVALID` | `"CONTRACT_INVALID"` | Malformed contract JSON, invalid flags, or schema violation |
+| `ERROR_CODES.CONTRACT_NOT_FOUND` | `"CONTRACT_NOT_FOUND"` | Missing `.vibecode/contract.json` or `.vibecode/last-report.json` |
+| `ERROR_CODES.ADAPTER_MISSING` | `"ADAPTER_MISSING"` | Optional runtime (`playwright`, `ffmpeg`, agent CLI) unavailable |
+| `ERROR_CODES.ADAPTER_DEGRADED` | `"ADAPTER_DEGRADED"` | Adapter present but running in degraded fallback mode |
+| `ERROR_CODES.TARGET_MISSING` | `"TARGET_MISSING"` | Required `--target` or `--source` argument missing or empty |
+| `ERROR_CODES.EXEC_TIMEOUT` | `"EXEC_TIMEOUT"` | Candidate command or probe exceeded timeout budget |
+| `ERROR_CODES.UNSUPPORTED_FORMAT` | `"UNSUPPORTED_FORMAT"` | Unsupported media, OpenAPI, or trace file format |
+| `ERROR_CODES.BRIDGE_FORMAT_ERROR` | `"BRIDGE_FORMAT_ERROR"` | Invalid `rea` or `cli-anything` bridge manifest |
+
+### Catching & Serializing Diagnostics
+
+```ts
+import {
+  ERROR_CODES,
+  VibecodeError,
+  errorCode,
+  errorMessage,
+  toDiagnostic,
+  readContract,
+  type Diagnostic
+} from "vibecode-anything";
+
+try {
+  const contract = readContract("./missing-workspace");
+  console.log(contract.target.name);
+} catch (err: unknown) {
+  if (err instanceof VibecodeError && err.code === ERROR_CODES.CONTRACT_NOT_FOUND) {
+    const diag: Diagnostic = err.toJSON();
+    console.error("Contract missing:", diag.message);
+  } else {
+    // Works safely on any unknown thrown value
+    console.error(errorCode(err) ?? "INTERNAL_ERROR", errorMessage(err));
+    console.error(JSON.stringify(toDiagnostic(err), null, 2));
+  }
+}
+```
+
+---
+
+## Complete Exports Reference (`src/index.ts`)
+
+| Category | Exported Functions & Constants | Key Exported Types |
+| --- | --- | --- |
+| **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything`, `ingestCurl`, `isCurlCommandText`, `parseCurlCommands`, `ingestGraphql`, `isGraphqlIntrospectionDoc`, `isGraphqlSchemaText`, `parseGraphqlSchema`, `ingestHttpFile`, `isHttpFileText`, `parseHttpFile` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn`, `ParsedCurlRequest`, `GraphqlArgSpec`, `GraphqlFieldSpec`, `GraphqlInputFieldSpec`, `GraphqlTypeDef`, `GraphqlTypeRef`, `ParsedGraphqlSchema`, `ParsedHttpFileRequest` |
+| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult` |
+| **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
+| **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
+| **Reports, Badges & Formatters** | `buildHtmlReport`, `writeHtmlReport`, `escapeHtml`, `renderParityBadgeSvg`, `writeParityBadgeSvg`, `renderPrCommentMarkdown`, `writePrCommentMarkdown`, `formatPrettyReport`, `formatPrettyRun`, `formatPrettyStatus`, `formatPrettyDiff` | `BuildHtmlReportOptions`, `WriteHtmlReportOptions`, `BadgeOptions`, `PrSummaryOptions`, `FormatPrettyReportOptions`, `FormatPrettyRunOptions`, `FormatPrettyStatusOptions`, `PrettyStatusInput`, `FormatPrettyDiffOptions` |
+| **CI Standards (SARIF & JUnit)** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml` | `SarifReportOptions`, `JunitXmlOptions` |
+| **YAML & Spec Writer** | `parseYaml`, `MAX_GOLDEN_CHARS`, `buildSpecMarkdown`, `writeSpecFile` | `WriteSpecOptions` |
+| **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
+| **Schema & Validation** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult` |
+| **Incremental Slices** | `deriveDefaultSlices`, `getContractSlices`, `addOrUpdateSlice`, `resolveSliceInvariants`, `summarizeSlices`, `updateSliceProgress` | `ContractSlice`, `SliceStatus`, `SliceSummary` |
+| **Watch, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `runDoctor`, `formatPrettyDoctor`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
+| **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |

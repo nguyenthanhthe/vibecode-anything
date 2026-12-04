@@ -4,7 +4,7 @@
 
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
 
-export type IngestDomain = Domain | "script" | "url" | "rea" | "cli-anything";
+export type IngestDomain = Domain | "script" | "url" | "rea" | "cli-anything" | "postman" | "curl" | "graphql" | "http-file";
 
 export type InvariantSeverity = "hard" | "soft";
 
@@ -45,6 +45,7 @@ export type ErrorCode =
   | "CONFIG_INVALID"
   | "NOT_FOUND"
   | "EXEC_ERROR"
+  | "CONTRACT_TAMPERED"
   | "INTERNAL_ERROR"
   | "PARSE_WARNING"
   | "READ_WARNING"
@@ -80,6 +81,8 @@ export interface ValidationResult {
 
 export interface JsonSchema {
   type?: string | string[];
+  nullable?: boolean;
+  format?: string;
   const?: unknown;
   enum?: unknown[];
   minLength?: number;
@@ -87,14 +90,22 @@ export interface JsonSchema {
   pattern?: string;
   minimum?: number;
   maximum?: number;
+  exclusiveMinimum?: number;
+  exclusiveMaximum?: number;
+  multipleOf?: number;
   minItems?: number;
+  maxItems?: number;
+  uniqueItems?: boolean;
   items?: JsonSchema | JsonSchema[];
+  minProperties?: number;
+  maxProperties?: number;
   required?: string[];
   properties?: Record<string, JsonSchema>;
   additionalProperties?: boolean | JsonSchema;
   allOf?: JsonSchema[];
   anyOf?: JsonSchema[];
   oneOf?: JsonSchema[];
+  not?: JsonSchema;
   $ref?: string;
   example?: unknown;
   default?: unknown;
@@ -210,6 +221,8 @@ export interface WorkspacePaths {
   specPath: string;
   holdoutsPath: string;
   legacyHoldoutsPath?: string;
+  reportHtmlPath?: string;
+  historyPath?: string;
 }
 
 export interface AdapterProbeEntry {
@@ -818,6 +831,7 @@ export interface VerifyOptions {
   sliceIds?: string[];
   cwd?: string;
   revealHoldouts?: boolean;
+  useCache?: boolean;
 }
 
 export interface OracleContext {
@@ -832,6 +846,7 @@ export interface OracleContext {
   currentInvariantId?: string;
   runtimeCache?: Record<string, unknown>;
   revealHoldouts?: boolean;
+  useCache?: boolean;
   headers?: Record<string, string>;
   storageState?: string;
 }
