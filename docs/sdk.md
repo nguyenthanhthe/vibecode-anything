@@ -659,12 +659,56 @@ console.log(formatPrettyMutationAudit(strength));
 
 ---
 
+### Latency/Payload Budgets & Persistent Verification Trends (`verifyPerfBudget`, `appendTrendEntry`, `analyzeTrends`)
+
+Enforce live HTTP/CLI latency percentile (`p50`/`p95`/`p99`/`mean`/`max`) and UTF-8 payload byte ceilings (`perf_budget`, never served from replay cache), and track holdout-opaque verification history, Unicode sparklines, latency drift, and flaky hotspots in `.vibecode/trends.ndjson`:
+
+```ts
+import {
+  analyzeTrends,
+  appendTrendEntry,
+  computeLatencyPercentiles,
+  evaluatePerfBudget,
+  formatPrettyTrends,
+  readTrendEntries,
+  verifyPerfBudget,
+  type LatencyPercentiles,
+  type TrendReport
+} from "vibecode-anything";
+
+// 1. Live HTTP or CLI performance budget verification
+const outcome = await verifyPerfBudget(
+  {
+    id: "perf-health",
+    domain: "api",
+    type: "perf_budget",
+    severity: "hard",
+    description: "Health endpoint stays fast and compact",
+    tags: ["perf"],
+    input: { kind: "http", method: "GET", path: "/health", runs: 5, warmupRuns: 1 },
+    expected: { status: 200, maxP95Ms: 100, maxBytes: 4096 },
+    tolerance: {}
+  },
+  { target: "http://127.0.0.1:3000" }
+);
+const pct: LatencyPercentiles = computeLatencyPercentiles([12, 18, 25, 40, 52]);
+const evalRes = evaluatePerfBudget([{ run: 1, durationMs: 12, bytes: 128, ok: true, status: 200 }], { maxP95Ms: 50 });
+console.log({ perfStatus: outcome.status, p95: pct.p95Ms, evalPassed: evalRes.passed });
+
+// 2. Append holdout-opaque run summary and analyze trends
+appendTrendEntry(process.cwd(), report, { mode: "exact" });
+const trends: TrendReport = analyzeTrends(readTrendEntries(process.cwd()), { window: 20 });
+console.log(formatPrettyTrends(trends));
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
 | --- | --- | --- |
 | **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything`, `ingestCurl`, `isCurlCommandText`, `parseCurlCommands`, `ingestGraphql`, `isGraphqlIntrospectionDoc`, `isGraphqlSchemaText`, `parseGraphqlSchema`, `ingestHttpFile`, `isHttpFileText`, `parseHttpFile`, `importInsomniaExport`, `ingestBrunoCollection`, `ingestAsyncApi`, `ingestProto`, `isInsomniaExportDoc`, `isBrunoFileText`, `isBrunoCollectionDir`, `parseBrunoFile`, `isAsyncApiDoc`, `isAsyncApiText`, `parseAsyncApiSpec`, `isProtoSchemaText`, `parseProtoSpec` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn`, `ParsedCurlRequest`, `GraphqlArgSpec`, `GraphqlFieldSpec`, `GraphqlInputFieldSpec`, `GraphqlTypeDef`, `GraphqlTypeRef`, `ParsedGraphqlSchema`, `ParsedHttpFileRequest`, `ParsedBrunoRequest`, `ParsedAsyncApiChannel`, `ParsedAsyncApiSpec`, `ParsedProtoField`, `ParsedProtoMessage`, `ParsedProtoRpc`, `ParsedProtoSpec` |
-| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `redactRuntimeVarsDeep`, `verifyUiStates`, `evaluateStaticUiStates`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult`, `UiStateCheck`, `UiStateCheckKind`, `UiStateTrigger`, `UiStateCheckOutcome`, `StaticUiStatesResult` |
+| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `redactRuntimeVarsDeep`, `verifyUiStates`, `evaluateStaticUiStates`, `DEFAULT_PERF_RUNS`, `MAX_PERF_RUNS`, `DEFAULT_PERF_WARMUP`, `MAX_PERF_WARMUP`, `DEFAULT_PERF_TIMEOUT_MS`, `MAX_PERF_TIMEOUT_MS`, `MAX_PERF_BODY_BYTES`, `computeLatencyPercentiles`, `evaluatePerfBudget`, `verifyPerfBudget`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult`, `UiStateCheck`, `UiStateCheckKind`, `UiStateTrigger`, `UiStateCheckOutcome`, `StaticUiStatesResult`, `PerfBudgetKind`, `PerfSample`, `LatencyPercentiles`, `PerfBudgetSpec`, `PerfBudgetEvaluation`, `PerfBudgetInput` |
 | **Multi-Domain Targets & Runtime Vars** | `MAX_RUNTIME_VARS`, `MAX_RUNTIME_VAR_VALUE_CHARS`, `RUNTIME_VAR_ENV_PREFIX`, `inferDomainForInvariant`, `validateTargetMapObject`, `parseTargetMapEntries`, `resolveTargetForInvariant`, `validateRuntimeVarsObject`, `parseRuntimeVarEntries`, `mergeRuntimeVars`, `collectRuntimeSecretValues`, `redactRuntimeVars` | `TargetMap` |
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
@@ -675,6 +719,6 @@ console.log(formatPrettyMutationAudit(strength));
 | **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `VALID_INVARIANT_TYPES`, `VALID_UI_STATE_CHECK_KINDS`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |
 | **Incremental Slices** | `deriveDefaultSlices`, `getContractSlices`, `addOrUpdateSlice`, `resolveSliceInvariants`, `summarizeSlices`, `updateSliceProgress` | `ContractSlice`, `SliceStatus`, `SliceSummary` |
 | **Watch, Impact, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `MAX_IMPACT_GRAPH_FILES`, `MAX_IMPACT_FILE_BYTES`, `MAX_IMPACT_FILES_INPUT`, `getGitChangedFiles`, `extractLocalImportSpecifiers`, `isImportGraphTruncated`, `buildLocalImportGraph`, `collectTransitiveImporters`, `analyzeImpact`, `formatPrettyImpact`, `runDoctor`, `formatPrettyDoctor`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `ImpactFallbackReason`, `InvariantImpactMatch`, `ImpactAnalysisOptions`, `ImpactAnalysisReport`, `GitChangedFilesOptions`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
-| **Diagnostics & Strength Audit** | `computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`, `computeBBoxShiftVectors`, `classifyFailure`, `buildRepairBrief`, `diagnoseReport`, `formatPrettyDiagnosis`, `detectNondeterminismKinds`, `synthesizeNormalizeRules`, `analyzeFlakes`, `formatPrettyFlake`, `DEFAULT_MAX_HARDENING_BRIEF_CHARS`, `DEFAULT_MIN_STRENGTH_SCORE`, `scoreToGrade`, `auditContractStrength`, `formatPrettyMutationAudit` | `SpatialCell`, `SpatialHeatmapOptions`, `SpatialHeatmapResult`, `SpatialQuadrantId`, `BBoxShiftVector`, `DiagnoseReportOptions`, `DiagnosisConfidence`, `DiagnosisItem`, `DiagnosisReport`, `FailureCategory`, `FailureClassification`, `FormatPrettyDiagnosisOptions`, `AnalyzeFlakesOptions`, `FlakeAnalysisReport`, `FlakeClassification`, `FormatPrettyFlakeOptions`, `InvariantFlakeReport`, `NondeterminismKind`, `SuggestedNormalizeRule`, `StrengthGrade`, `MutationRiskSeverity`, `MutationRisk`, `InvariantStrengthScore`, `MutationAuditOptions`, `MutationAuditReport` |
+| **Diagnostics, Strength Audit & Trends** | `computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`, `computeBBoxShiftVectors`, `classifyFailure`, `buildRepairBrief`, `diagnoseReport`, `formatPrettyDiagnosis`, `detectNondeterminismKinds`, `synthesizeNormalizeRules`, `analyzeFlakes`, `formatPrettyFlake`, `DEFAULT_MAX_HARDENING_BRIEF_CHARS`, `DEFAULT_MIN_STRENGTH_SCORE`, `scoreToGrade`, `auditContractStrength`, `formatPrettyMutationAudit`, `TRENDS_FILE`, `MAX_TREND_ENTRIES`, `MAX_TRENDS_FILE_BYTES`, `DEFAULT_TREND_WINDOW`, `DEFAULT_MAX_TREND_BRIEF_CHARS`, `renderSparkline`, `buildTrendEntry`, `readTrendEntries`, `appendTrendEntry`, `analyzeTrends`, `formatPrettyTrends` | `SpatialCell`, `SpatialHeatmapOptions`, `SpatialHeatmapResult`, `SpatialQuadrantId`, `BBoxShiftVector`, `DiagnoseReportOptions`, `DiagnosisConfidence`, `DiagnosisItem`, `DiagnosisReport`, `FailureCategory`, `FailureClassification`, `FormatPrettyDiagnosisOptions`, `AnalyzeFlakesOptions`, `FlakeAnalysisReport`, `FlakeClassification`, `FormatPrettyFlakeOptions`, `InvariantFlakeReport`, `NondeterminismKind`, `SuggestedNormalizeRule`, `StrengthGrade`, `MutationRiskSeverity`, `MutationRisk`, `InvariantStrengthScore`, `MutationAuditOptions`, `MutationAuditReport`, `TrendInvariantSample`, `TrendEntry`, `HotspotEntry`, `LatencyDriftSummary`, `TrendDirection`, `TrendReport`, `RecordTrendOptions`, `AnalyzeTrendsOptions`, `FormatPrettyTrendsOptions` |
 | **Security Helpers** | `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower`, `stripTerminalEscapes`, `redactSensitiveText`, `hasCrossPlatformPathEscape` | — |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |

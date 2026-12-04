@@ -3037,3 +3037,257 @@ test("Cycle 9 CLI polish: clean single-quoted repro for double-quoted --target-m
     removeDirSafe(tmpDir);
   }
 });
+
+test("Cycle 10 CLI wiring: perf_budget live execution, trends ledger, status --trends, and --affected filter", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c10-cli-"));
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const secret = ["c10", "cli", "secret", "99887766"].join("_");
+  const holdoutSentinel = "HOLDOUT_C10_CLI_SENTINEL_7741";
+  let httpHits = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/fast") {
+      httpHits += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, hit: httpHits }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const apiTarget = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. help output documents status --trends
+    const helpRes = await runCliAsync(["--help"], { cwd: workDir });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /status \[--trends\] \[--pretty\]/);
+
+    // Prepare workspace scripts + git repo for gitSha & consecutive verify --affected tests
+    fs.mkdirSync(path.join(workDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(workDir, "src", "greeter.js"), "export const version = 1;\n");
+    fs.writeFileSync(
+      path.join(workDir, "ok.mjs"),
+      `const args = process.argv.slice(2);\nif (args.includes("--holdout")) { console.log(${JSON.stringify(holdoutSentinel)}); } else { console.log("ok"); }\n`
+    );
+
+    const prevVault = process.env.VIBECODE_VAULT_DIR;
+    process.env.VIBECODE_VAULT_DIR = vaultDir;
+    try {
+      const contract: ContractV02 = {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c10-cli-app", domains: ["cli", "api"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-cmd-ok",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "CLI smoke check mapped to src/greeter.js",
+            tags: ["smoke"],
+            input: { args: ["src/greeter.js"] },
+            expected: { exitCode: 0, stdoutContains: ["ok"] },
+            tolerance: {}
+          },
+          {
+            id: "inv-perf-http",
+            domain: "api",
+            type: "perf_budget",
+            severity: "hard",
+            description: "Fast HTTP latency and payload budget",
+            tags: ["perf"],
+            input: { kind: "http", method: "GET", path: "/fast", runs: 3, warmupRuns: 1 },
+            expected: { status: 200, maxP95Ms: 5000, maxBytes: 1024 },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Hidden holdout check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["--holdout"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      };
+      writeContract(contract, workDir, { force: true, replaceHoldouts: true });
+    } finally {
+      if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+      else process.env.VIBECODE_VAULT_DIR = prevVault;
+    }
+
+    const gitRun = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: workDir, encoding: "utf8" });
+      assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stdout} ${r.stderr}`);
+    };
+    gitRun(["init"]);
+    gitRun(["config", "user.email", "c10@example.com"]);
+    gitRun(["config", "user.name", "C10 Test"]);
+    gitRun(["add", "src/greeter.js", "ok.mjs", ".vibecode/contract.json"]);
+    gitRun(["commit", "-m", "init"]);
+
+    const env: Record<string, string | undefined> = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+    for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+    const cliTarget = `${quote(process.execPath)} ${quote(path.join(workDir, "ok.mjs"))}`;
+    const trendsFile = path.join(workDir, ".vibecode", "trends.ndjson");
+
+    // 2. verify --no-report does NOT create .vibecode/trends.ndjson
+    const noRepRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(noRepRes.status, 0, noRepRes.stdout + noRepRes.stderr);
+    assert.equal(fs.existsSync(trendsFile), false, "--no-report must not write trends.ndjson");
+    assert.equal(httpHits, 4, "expected warmup(1) + runs(3) = 4 HTTP hits");
+
+    // 3. verify --cache (twice!) still executes perf_budget live every time and appends to trends.ndjson safely
+    const cacheRun1 = await runCliAsync(
+      [
+        "verify",
+        "--target-map",
+        `cli=${cliTarget}`,
+        "--target-map",
+        `api=${apiTarget}`,
+        "--cache",
+        "--var",
+        `API_KEY=${secret}`
+      ],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheRun1.status, 0, cacheRun1.stdout + cacheRun1.stderr);
+    assert.equal(httpHits, 8, "perf_budget must execute live on cache run 1");
+    assert.equal(fs.existsSync(trendsFile), true, "verify should create .vibecode/trends.ndjson");
+
+    const cacheRun2 = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--cache", "--mode", "exact"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheRun2.status, 0, cacheRun2.stdout + cacheRun2.stderr);
+    assert.equal(httpHits, 12, "perf_budget must bypass replay cache on cache run 2 without vars");
+
+    const rawTrends = fs.readFileSync(trendsFile, "utf8");
+    assert.equal(rawTrends.includes(holdoutSentinel), false, "trends.ndjson must not leak holdout sentinel");
+    assert.equal(rawTrends.includes("inv-holdout"), false, "trends.ndjson must not leak holdout ID");
+    assert.equal(rawTrends.includes(secret), false, "trends.ndjson must not leak runtime var secret");
+    assert.equal(rawTrends.includes(vaultDir), false, "trends.ndjson must not leak vault path");
+    const trendLines = rawTrends
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as { gitSha?: string; mode?: string; holdoutCount: number; visibleInvariants: Array<{ id: string }> });
+    assert.equal(trendLines.length, 2);
+    assert.match(String(trendLines[0].gitSha), /^[0-9a-f]{4,40}$/i);
+    assert.equal(trendLines[0].mode, undefined);
+    assert.equal(trendLines[1].mode, "exact");
+    assert.equal(trendLines[0].holdoutCount, 1);
+    assert.deepEqual(
+      trendLines[0].visibleInvariants.map((v) => v.id).sort(),
+      ["inv-cmd-ok", "inv-perf-http"]
+    );
+
+    // 4. Consecutive verify --affected runs never trigger false unmapped_code_change from .vibecode/trends.ndjson
+    fs.writeFileSync(path.join(workDir, "src", "greeter.js"), "export const version = 2;\n");
+    const aff1 = await runCliAsync(
+      ["verify", "--affected", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`],
+      { cwd: workDir, env }
+    );
+    assert.equal(aff1.status, 0, aff1.stdout + aff1.stderr);
+    const aff1Json = JSON.parse(aff1.stdout) as ParityReport & {
+      impact?: { fallbackToFull: boolean; fallbackReason: string; changedFiles: string[]; selectedInvariantIds: string[] };
+    };
+    assert.equal(aff1Json.impact?.fallbackToFull, false, JSON.stringify(aff1Json.impact));
+    assert.equal(aff1Json.impact?.fallbackReason, "none");
+    assert.equal(aff1Json.impact?.changedFiles.includes(".vibecode/trends.ndjson"), false);
+
+    const aff2 = await runCliAsync(
+      ["verify", "--affected", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`],
+      { cwd: workDir, env }
+    );
+    assert.equal(aff2.status, 0, aff2.stdout + aff2.stderr);
+    const aff2Json = JSON.parse(aff2.stdout) as ParityReport & {
+      impact?: { fallbackToFull: boolean; fallbackReason: string; changedFiles: string[]; selectedInvariantIds: string[] };
+    };
+    assert.equal(aff2Json.impact?.fallbackToFull, false, JSON.stringify(aff2Json.impact));
+    assert.equal(aff2Json.impact?.fallbackReason, "none");
+    assert.equal(aff2Json.impact?.changedFiles.includes(".vibecode/trends.ndjson"), false);
+    assert.equal(aff2Json.impact?.selectedInvariantIds.includes("inv-cmd-ok"), true);
+
+    // 5. status (no --trends) omits trends; status --trends attaches trends JSON; --pretty renders [TRENDS]
+    const statusPlain = await runCliAsync(["status"], { cwd: workDir, env });
+    assert.equal(statusPlain.status, 0, statusPlain.stderr);
+    assert.equal("trends" in JSON.parse(statusPlain.stdout), false);
+
+    const statusTrends = await runCliAsync(["status", "--trends"], { cwd: workDir, env });
+    assert.equal(statusTrends.status, 0, statusTrends.stderr);
+    assert.equal(statusTrends.stdout.includes(holdoutSentinel), false);
+    assert.equal(statusTrends.stdout.includes("inv-holdout"), false);
+    assert.equal(statusTrends.stdout.includes(secret), false);
+    const statusTrendsJson = JSON.parse(statusTrends.stdout) as {
+      trends?: {
+        runCount: number;
+        windowSize: number;
+        latest?: { affected?: boolean; holdoutCount: number };
+        scoreSparkline: string;
+        durationSparkline: string;
+        hotspots: unknown[];
+        summaryBrief: string;
+      };
+    };
+    assert.equal(statusTrendsJson.trends?.runCount, 4);
+    assert.equal(statusTrendsJson.trends?.windowSize, 4);
+    assert.equal(statusTrendsJson.trends?.latest?.affected, true);
+    assert.equal(statusTrendsJson.trends?.latest?.holdoutCount, 0);
+    assert.equal(statusTrendsJson.trends?.scoreSparkline.length, 4);
+    assert.equal(typeof statusTrendsJson.trends?.summaryBrief, "string");
+
+    const statusPretty = await runCliAsync(["status", "--trends", "--pretty"], { cwd: workDir, env });
+    assert.equal(statusPretty.status, 0, statusPretty.stderr);
+    assert.match(statusPretty.stdout, /\[TRENDS\]/);
+    assert.match(statusPretty.stdout, /Score sparkline:/);
+    assert.match(statusPretty.stdout, /Latency sparkline:/);
+    assert.equal(/\x1b\[/.test(statusPretty.stdout), false, "piped --pretty must omit ANSI escapes");
+    assert.equal(statusPretty.stdout.includes(holdoutSentinel), false);
+    assert.equal(statusPretty.stdout.includes("inv-holdout"), false);
+    assert.equal(statusPretty.stdout.includes(secret), false);
+
+    // 6. Non-fatal trend append when .vibecode/trends.ndjson cannot be written (directory obstruction)
+    fs.rmSync(trendsFile, { force: true });
+    fs.mkdirSync(trendsFile);
+    const obstructedRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`],
+      { cwd: workDir, env }
+    );
+    assert.equal(obstructedRes.status, 0, obstructedRes.stdout + obstructedRes.stderr);
+    assert.equal((JSON.parse(obstructedRes.stdout) as ParityReport).gate.passed, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    removeDirSafe(tmpDir);
+  }
+});

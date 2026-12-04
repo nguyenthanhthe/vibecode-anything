@@ -41,6 +41,7 @@ const LAZY: Record<string, () => Promise<OracleFn>> = {
   http_workflow: async () => (await import("./http-workflow.js")).verifyHttpWorkflow,
   http_stream: async () => (await import("./stream.js")).verifyHttpStream,
   ws_protocol: async () => (await import("./stream.js")).verifyWsProtocol,
+  perf_budget: async () => (await import("./perf-budget.js")).verifyInvariant,
   repo_exports: async () => (await import("./api-repo.js")).verifyInvariant,
   video_timeline: async () => (await import("./video.js")).verifyInvariant
 };
@@ -295,6 +296,7 @@ export async function verifyContract(
   const cachedByIndex = new Map<number, InvariantResult>();
   for (let i = 0; i < evaluatedInvariants.length; i++) {
     const inv = evaluatedInvariants[i];
+    if (inv.type === "perf_budget") continue;
     if (typeof inv.type === "string" && inv.type.startsWith("plugin_")) {
       const registry = ctx.pluginRegistry ?? getDefaultPluginRegistry();
       if (!registry.getOracle(inv.type)) continue;
@@ -320,7 +322,12 @@ export async function verifyContract(
   for (let i = 0; i < evaluatedInvariants.length; i++) {
     const inv = evaluatedInvariants[i];
     const { rawOutcome, fromCache } = executionRecords[i];
-    if (!fromCache && replayCache && storeCachedResult(replayCache, inv, contextForInvariant(inv, ctx), rawOutcome)) {
+    if (
+      !fromCache &&
+      inv.type !== "perf_budget" &&
+      replayCache &&
+      storeCachedResult(replayCache, inv, contextForInvariant(inv, ctx), rawOutcome)
+    ) {
       cacheDirty = true;
     }
     const rawHash = rawOutcome.metrics?.candidateOutputHash;

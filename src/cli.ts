@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readContract, readContractWithHoldouts, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
@@ -71,6 +72,7 @@ import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
 import { analyzeFlakes, formatPrettyFlake } from "./diagnostics/flake.js";
 import { auditContractStrength, formatPrettyMutationAudit, type MutationAuditReport } from "./diagnostics/mutation-audit.js";
+import { analyzeTrends, appendTrendEntry, formatPrettyTrends, readTrendEntries } from "./diagnostics/trends.js";
 import { analyzeImpact, formatPrettyImpact, getGitChangedFiles, type ImpactAnalysisReport } from "./core/impact.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { normalizeConcurrency } from "./core/scheduler.js";
@@ -152,7 +154,7 @@ const VALUE_FLAGS = new Set([
   "target-map",
   "var"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "affected", "smart", "strength", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "affected", "smart", "strength", "trends", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -426,6 +428,22 @@ function buildVerifyRepro(
   // Var placeholders are appended after scrubbing so the literal `<REDACTED>` marker survives.
   const varFlags = rt.varNames.map((name) => ` --var ${name}=<REDACTED>`).join("");
   return (rt.vars ? redactRuntimeVars(head, rt.vars) : head) + varFlags;
+}
+
+function resolveGitShortShaSafe(cwd: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--short=12", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      timeout: 2000,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
+    }).trim();
+    return /^[0-9a-f]{4,40}$/i.test(out) ? out : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function sanitizeReportResult(result: InvariantResult): InvariantResult {
@@ -735,7 +753,9 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     runtimeCache: {}
   };
 
+  const verifyStartedAt = Date.now();
   const report = await verifyContract(contract, ctx, {});
+  const totalDurationMs = Math.max(0, Date.now() - verifyStartedAt);
   const holdouts = readHoldouts(process.cwd());
   const holdoutIds = new Set(
     [...holdouts, ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
@@ -753,6 +773,32 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   }
 
   writeLastReport(report, process.cwd());
+  const noReport = flags["no-report"] === true;
+  if (!noReport) {
+    try {
+      const gitSha = resolveGitShortShaSafe(process.cwd());
+      const reportForTrends: ParityReport =
+        holdoutIds.size > 0
+          ? {
+              ...report,
+              results: (report.results || []).map((r) =>
+                holdoutIds.has(r.id)
+                  ? { ...r, metrics: { ...(r.metrics ?? {}), redacted: true, holdout: true } }
+                  : r
+              )
+            }
+          : report;
+      const safeReportForTrends = rt.vars ? redactRuntimeVarsDeep(reportForTrends, rt.vars) : reportForTrends;
+      appendTrendEntry(process.cwd(), safeReportForTrends, {
+        ...(gitSha ? { gitSha } : {}),
+        ...(mode ? { mode } : {}),
+        ...(flags.affected === true ? { affected: true } : {}),
+        totalDurationMs
+      });
+    } catch {
+      // Best-effort: trend persistence is non-fatal on read-only workspaces or confined symlink errors.
+    }
+  }
   let contractForReport = contract;
   let sliceSummary: ReturnType<typeof summarizeSlices> | undefined;
   if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
@@ -775,7 +821,6 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
           ]
         }
       : contractForReport;
-  const noReport = flags["no-report"] === true;
   const reportHtmlPath = noReport
     ? undefined
     : writeHtmlReport(process.cwd(), {
@@ -1087,6 +1132,25 @@ async function cmdStatus(flags: FlagsMap = {}): Promise<void> {
   const hard = allInvs.filter((i) => i.severity === "hard").length;
   const soft = allInvs.filter((i) => i.severity === "soft").length;
 
+  let trends: ReturnType<typeof analyzeTrends> | undefined;
+  if (flags.trends === true) {
+    const holdoutIds = new Set<string>(holdouts.map((h) => h.id));
+    if (contract) {
+      for (const inv of contract.invariants) {
+        if (inv.holdout === true) holdoutIds.add(inv.id);
+      }
+    }
+    const rawTrendEntries = readTrendEntries(process.cwd());
+    const safeTrendEntries =
+      holdoutIds.size > 0
+        ? rawTrendEntries.map((entry) => ({
+            ...entry,
+            visibleInvariants: entry.visibleInvariants.filter((s) => !holdoutIds.has(s.id))
+          }))
+        : rawTrendEntries;
+    trends = analyzeTrends(safeTrendEntries);
+  }
+
   const statusPayload = {
     ok: true,
     command: "status",
@@ -1116,11 +1180,17 @@ async function cmdStatus(flags: FlagsMap = {}): Promise<void> {
           parity: last.parity,
           nextAction: last.nextAction
         }
-      : null
+      : null,
+    ...(trends ? { trends } : {})
   };
 
   if (flags.pretty === true) {
-    process.stdout.write(formatPrettyStatus(statusPayload, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    const color = Boolean(process.stdout.isTTY);
+    const statusText = formatPrettyStatus(statusPayload, { color }).trimEnd();
+    const combined = trends
+      ? `${statusText}\n\n${formatPrettyTrends(trends, { color }).trimEnd()}`
+      : statusText;
+    process.stdout.write(combined + "\n");
     return;
   }
   emit(statusPayload);
@@ -2138,7 +2208,7 @@ Commands:
   watch --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--slice <id>] [--watch-path <dir>]
         [--debounce <ms>] [--smart] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes (--smart runs only impacted invariants)
-  status [--pretty]                            Show contract metadata, adapters, slices, and last report
+  status [--trends] [--pretty]                 Show contract metadata, adapters, slices, last report & verification trends
   diff [--invariant <id>] [--baseline <report.json>] [--strict] [--pretty]
                                                Compare vs baseline report or show last result/diff
   diagnose [--brief] [--strict] [--pretty]     Root-cause failure triage, spatial heatmap & minimal repair brief

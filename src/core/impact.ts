@@ -66,7 +66,8 @@ const VIBECODE_EPHEMERAL_FILES: ReadonlySet<string> = new Set([
   ".vibecode/last-report.json",
   ".vibecode/report.html",
   ".vibecode/history.json",
-  ".vibecode/cache.json"
+  ".vibecode/cache.json",
+  ".vibecode/trends.ndjson"
 ]);
 const BASE_REF_RE = /^[A-Za-z0-9._/~^-]{1,128}$/;
 const SKIP_DIRS: ReadonlySet<string> = new Set([
@@ -1110,6 +1111,9 @@ function isVibecodeEphemeralOutput(p: string): boolean {
   const lower = p.toLowerCase();
   const base = lower.endsWith(".tmp") ? lower.slice(0, -4) : lower;
   if (VIBECODE_EPHEMERAL_FILES.has(base)) return true;
+  if (lower.startsWith(".vibecode/trends.ndjson.tmp") || (lower.startsWith(".vibecode/trends.ndjson.") && lower.endsWith(".tmp"))) {
+    return true;
+  }
   return lower.startsWith(".vibecode/cache/") || lower.startsWith(".vibecode/artifacts/");
 }
 

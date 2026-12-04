@@ -454,3 +454,28 @@ test("formatPrettyMutationAudit renders summary, domains and risks without ANSI"
   assert.ok(!hostileOut.includes("\u0007"));
   assert.doesNotThrow(() => formatPrettyMutationAudit({} as unknown as MutationAuditReport));
 });
+
+test("Cycle 10 perf_budget mutation audit: PERF_NO_BUDGET (-45 high) and PERF_SINGLE_RUN (-10 low)", () => {
+  const noBudget = single(inv("pf-no-budget", "perf_budget", { status: 200 }, { kind: "http", path: "/h", runs: 5 }));
+  assert.deepEqual(codesOf(noBudget, "pf-no-budget"), ["PERF_NO_BUDGET"]);
+  assert.equal(noBudget.invariants[0].score, 55);
+  assert.equal(noBudget.invariants[0].risks[0].severity, "high");
+  assert.equal(noBudget.invariants[0].risks[0].deduction, 45);
+  assert.equal(noBudget.invariants[0].domain, "api");
+
+  const singleRun = single(inv("pf-single-run", "perf_budget", { maxP95Ms: 100 }, { kind: "http", path: "/h", runs: 1 }));
+  assert.deepEqual(codesOf(singleRun, "pf-single-run"), ["PERF_SINGLE_RUN"]);
+  assert.equal(singleRun.invariants[0].score, 90);
+  assert.equal(singleRun.invariants[0].risks[0].severity, "low");
+  assert.equal(singleRun.invariants[0].risks[0].deduction, 10);
+
+  const bothWeak = single(inv("pf-both", "perf_budget", {}, { kind: "command", args: ["--help"], runs: 1 }, { domain: "cli" }));
+  assert.deepEqual(codesOf(bothWeak, "pf-both"), ["PERF_NO_BUDGET", "PERF_SINGLE_RUN"]);
+  assert.equal(bothWeak.invariants[0].score, 45);
+  assert.equal(bothWeak.invariants[0].domain, "cli");
+
+  const strong = single(inv("pf-strong", "perf_budget", { maxP95Ms: 120, maxBytes: 4096 }, { kind: "http", path: "/h", runs: 5 }));
+  assert.deepEqual(codesOf(strong, "pf-strong"), []);
+  assert.equal(strong.invariants[0].score, 100);
+  assert.equal(strong.invariants[0].grade, "A");
+});

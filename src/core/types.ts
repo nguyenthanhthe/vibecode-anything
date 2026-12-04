@@ -42,6 +42,7 @@ export type InvariantType =
   | "http_workflow"
   | "http_stream"
   | "ws_protocol"
+  | "perf_budget"
   | "repo_exports"
   | "plugin_svg_a11y"
   | "plugin_state_file"
@@ -471,6 +472,9 @@ export interface ImageDimensionsExpected {
 }
 
 export interface InvariantInput {
+  kind?: "http" | "command";
+  runs?: number;
+  warmupRuns?: number;
   args?: string[];
   stdin?: string | null;
   env?: Record<string, string | undefined>;
@@ -522,7 +526,14 @@ export interface InvariantExpected {
   jsonPaths?: JsonPathAssertion[];
   status?: number | number[];
   maxLatencyMs?: number;
+  maxP50Ms?: number;
+  maxP95Ms?: number;
+  maxP99Ms?: number;
+  maxMeanMs?: number;
   maxDurationMs?: number;
+  maxBytes?: number;
+  minBytes?: number;
+  maxErrorRate?: number;
   minEvents?: number;
   maxEvents?: number;
   forbidMalformedEvents?: boolean;

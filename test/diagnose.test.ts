@@ -859,3 +859,77 @@ test("diagnoseReport blocks VIBECODE_VAULT_DIR images inside cwd, supports top-l
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Cycle 10 diagnose: classifies perf_budget & PERFORMANCE_REGRESSION cleanly while preserving holdout opacity", async () => {
+  const perfLatency = classifyFailure({
+    id: "perf-api-search",
+    type: "perf_budget",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["p95 latency 185.4ms > maxP95Ms 100ms"],
+    diff: {
+      code: "PERFORMANCE_REGRESSION",
+      actual: { latency: { p95Ms: 185.4 } },
+      budget: { maxP95Ms: 100 }
+    }
+  });
+  assert.equal(perfLatency.category, "PERFORMANCE_REGRESSION");
+  assert.equal(perfLatency.confidence, "high");
+  assert.match(perfLatency.suggestedFix, /Optimize hot path \/ eliminate N\+1 or payload bloat/);
+
+  const perfBytes = classifyFailure({
+    id: "perf-api-payload",
+    type: "perf_budget",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["payload maxBytes 81920 > maxBytes 16384"]
+  });
+  assert.equal(perfBytes.category, "PERFORMANCE_REGRESSION");
+  assert.equal(perfBytes.confidence, "high");
+
+  const taggedDiff = classifyFailure({
+    id: "custom-perf",
+    type: "http",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["response budget exceeded"],
+    diff: { code: "PERFORMANCE_REGRESSION" }
+  });
+  assert.equal(taggedDiff.category, "PERFORMANCE_REGRESSION");
+  assert.equal(taggedDiff.confidence, "high");
+
+  // Holdout-redacted perf_budget stays strictly opaque
+  const redactedHoldout = classifyFailure({
+    id: "holdout-perf",
+    type: "perf_budget",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["p95 latency 999ms > maxP95Ms 50ms SECRET_ROUTE_XYZ"],
+    diff: { code: "PERFORMANCE_REGRESSION" },
+    metrics: { redacted: true }
+  });
+  assert.equal(redactedHoldout.category, "BEHAVIORAL_MISMATCH");
+  assert.equal(redactedHoldout.headline.includes("SECRET_ROUTE_XYZ"), false);
+
+  // Full diagnoseReport & pretty output surface PERFORMANCE_REGRESSION
+  const report = buildReport([
+    {
+      id: "perf-api-search",
+      type: "perf_budget",
+      severity: "hard",
+      status: "fail",
+      score: 0,
+      failures: ["p95 latency 185.4ms > maxP95Ms 100ms"],
+      diff: { code: "PERFORMANCE_REGRESSION" }
+    }
+  ]);
+  const diag = await diagnoseReport(report);
+  assert.equal(diag.categoryCounts.PERFORMANCE_REGRESSION, 1);
+  assert.match(diag.repairBrief, /PERFORMANCE_REGRESSION/);
+  assert.match(diag.repairBrief, /Optimize hot path \/ eliminate N\+1 or payload bloat/);
+  assert.match(formatPrettyDiagnosis(diag), /\[PERFORMANCE_REGRESSION\]/);
+});

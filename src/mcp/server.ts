@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
@@ -22,6 +23,7 @@ import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js"
 import { diagnoseReport } from "../diagnostics/diagnose.js";
 import { analyzeFlakes } from "../diagnostics/flake.js";
 import { auditContractStrength, type MutationAuditReport } from "../diagnostics/mutation-audit.js";
+import { analyzeTrends, appendTrendEntry, MAX_TREND_ENTRIES, readTrendEntries, type TrendReport } from "../diagnostics/trends.js";
 import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import { isForbiddenObjectKey, redactSensitiveText as redactCoreSensitiveText } from "../core/security.js";
@@ -257,8 +259,24 @@ const TOOLS = [
   },
   {
     name: "vibecode_status",
-    description: "Contract metadata, hard/soft counts, optional adapter availability, slice summary, and the last parity summary.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+    description:
+      "Contract metadata, hard/soft counts, optional adapter availability, slice summary, last parity summary, and optional verification trend & hotspot analytics.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeTrends: {
+          type: "boolean",
+          description: "Include verification trend analytics, sparklines, latency drift, and flaky hotspots from .vibecode/trends.ndjson (default false)."
+        },
+        trendWindow: {
+          type: "integer",
+          minimum: 1,
+          maximum: 200,
+          description: "Sliding window of recent verification runs to analyze when includeTrends is true (1..200, default 20)."
+        }
+      },
+      additionalProperties: false
+    }
   },
   {
     name: "vibecode_diff",
@@ -1161,6 +1179,54 @@ function sanitizeMutationAuditForMcp(report: MutationAuditReport): MutationAudit
   };
 }
 
+function resolveGitShortShaSafe(cwd: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--short=12", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      timeout: 2000,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
+    }).trim();
+    return /^[0-9a-f]{4,40}$/i.test(out) ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeTrendsForMcp(report: TrendReport): TrendReport {
+  return {
+    ...report,
+    ...(report.latest
+      ? {
+          latest: {
+            ...report.latest,
+            timestamp: redactMcpText(report.latest.timestamp),
+            ...(report.latest.gitSha !== undefined ? { gitSha: redactMcpText(report.latest.gitSha) } : {}),
+            ...(report.latest.mode !== undefined ? { mode: redactMcpText(report.latest.mode) } : {}),
+            visibleInvariants: report.latest.visibleInvariants.map((sample) => ({
+              ...sample,
+              id: redactMcpText(sample.id)
+            }))
+          }
+        }
+      : {}),
+    latencyDrift: {
+      ...report.latencyDrift,
+      slowestInvariants: report.latencyDrift.slowestInvariants.map((item) => ({
+        ...item,
+        id: redactMcpText(item.id)
+      }))
+    },
+    hotspots: report.hotspots.map((hotspot) => ({
+      ...hotspot,
+      id: redactMcpText(hotspot.id)
+    })),
+    summaryBrief: redactMcpText(report.summaryBrief)
+  };
+}
+
 function compactReport(report: ParityReport) {
   return {
     schemaVersion: report.schemaVersion,
@@ -1204,7 +1270,33 @@ export function createMcpServer({
     stdout.write(JSON.stringify(message) + "\n");
   };
 
-  async function statusPayload() {
+  async function statusPayload(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_status arguments must be an object.");
+    }
+    const allowedKeys = new Set(["includeTrends", "trendWindow"]);
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_status argument: ${redactMcpText(key)}`);
+      }
+    }
+    const includeTrends = parseMcpBoolean(args.includeTrends, "includeTrends") === true;
+    let trendWindow: number | undefined;
+    if (args.trendWindow !== undefined) {
+      if (
+        typeof args.trendWindow !== "number" ||
+        !Number.isInteger(args.trendWindow) ||
+        args.trendWindow < 1 ||
+        args.trendWindow > MAX_TREND_ENTRIES
+      ) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `trendWindow must be an integer between 1 and ${MAX_TREND_ENTRIES}.`
+        );
+      }
+      trendWindow = args.trendWindow;
+    }
+
     let contract: ContractV02 | null = null;
     let contractError: Diagnostic | null = null;
     try {
@@ -1230,6 +1322,26 @@ export function createMcpServer({
           }))
         }
       : undefined;
+    let trends: TrendReport | undefined;
+    if (includeTrends) {
+      const holdoutIds = new Set<string>(holdouts.map((h) => h.id));
+      if (contract) {
+        for (const inv of contract.invariants) {
+          if (inv.holdout === true) holdoutIds.add(inv.id);
+        }
+      }
+      const rawEntries = readTrendEntries(rootDir);
+      const safeEntries =
+        holdoutIds.size > 0
+          ? rawEntries.map((entry) => ({
+              ...entry,
+              visibleInvariants: entry.visibleInvariants.filter((s) => !holdoutIds.has(s.id))
+            }))
+          : rawEntries;
+      trends = sanitizeTrendsForMcp(
+        analyzeTrends(safeEntries, trendWindow !== undefined ? { window: trendWindow } : undefined)
+      );
+    }
     return {
       ok: true,
       command: "status",
@@ -1262,7 +1374,8 @@ export function createMcpServer({
             parity: last.parity,
             nextAction: typeof last.nextAction === "string" ? redactMcpText(last.nextAction) : last.nextAction
           }
-        : null
+        : null,
+      ...(trends ? { trends } : {})
     };
   }
 
@@ -1501,6 +1614,7 @@ export function createMcpServer({
       }
     }
 
+    const verifyStartedAt = Date.now();
     const report = await verifyContract(
       contract,
       {
@@ -1523,6 +1637,7 @@ export function createMcpServer({
       },
       deps.verifyDeps || {}
     );
+    const totalDurationMs = Math.max(0, Date.now() - verifyStartedAt);
     const quote = (v: string): string => (v.includes('"') && !v.includes("'") ? `'${v}'` : `"${v.replace(/"/g, '\\"')}"`);
     const reproPrefix = [
       "vibecode-anything verify",
@@ -1545,6 +1660,20 @@ export function createMcpServer({
     }
     const safeReport = sanitizeReportForMcp(report, holdoutById);
     writeLastReport(safeReport, rootDir);
+    if (!noReport) {
+      try {
+        const gitSha = resolveGitShortShaSafe(rootDir);
+        const trendInput = vars ? redactRuntimeVarsDeep(safeReport, vars) : safeReport;
+        appendTrendEntry(rootDir, trendInput, {
+          ...(gitSha ? { gitSha } : {}),
+          ...(mode ? { mode } : {}),
+          ...(affected ? { affected: true } : {}),
+          totalDurationMs
+        });
+      } catch {
+        // Best-effort: trend persistence is non-fatal on read-only workspaces or confined symlink errors.
+      }
+    }
     let contractForReport = contract;
     let sliceSummary: ReturnType<typeof summarizeSlices> | undefined;
     if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
@@ -2493,7 +2622,7 @@ export function createMcpServer({
       case "vibecode_verify":
         return toolVerify(args);
       case "vibecode_status":
-        return statusPayload();
+        return statusPayload(args);
       case "vibecode_diff":
         return toolDiff(args);
       case "vibecode_doctor":

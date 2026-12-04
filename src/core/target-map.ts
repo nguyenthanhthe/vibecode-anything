@@ -127,7 +127,7 @@ export function inferDomainForInvariant(invariant: Partial<Pick<Invariant, "doma
   }
   const type = typeof invariant?.type === "string" ? invariant.type.trim() : "";
   if (type === "command") return "cli";
-  if (type === "http" || type === "http_workflow" || type === "http_stream" || type === "ws_protocol") return "api";
+  if (type === "http" || type === "http_workflow" || type === "http_stream" || type === "ws_protocol" || type === "perf_budget") return "api";
   if (type.startsWith("web_")) return "web";
   if (type.startsWith("image_")) return "image";
   if (type.startsWith("video_")) return "video";
