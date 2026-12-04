@@ -811,16 +811,7 @@ test("[DEFENDED] graphql-export: formatPrettyGraphqlExport strips ANSI/newlines/
   assert.ok(pretty.includes("... and 5 more"), "warnings exceeding MAX_PRETTY_WARNINGS must be capped");
 });
 
-test("[FINDING G1] graphql-export: INLINE_SENSITIVE_HEADER_RE consumes auth-scheme prefix before token redactors run, leaking Bearer/Basic/Digest/Cookie secrets", () => {
-  // ROOT CAUSE (src/core/graphql-export.ts:100-101, 261-265):
-  // In sanitizeText(), INLINE_SENSITIVE_HEADER_RE runs at line 261 BEFORE INLINE_BEARER_TOKEN_RE,
-  // INLINE_BASIC_TOKEN_RE, INLINE_SCHEME_TOKEN_RE, and INLINE_DIGEST_TOKEN_RE (lines 262-265).
-  // Because INLINE_SENSITIVE_HEADER_RE matches only one non-whitespace token (`[^\s,;]+`),
-  // "Authorization: Bearer LIVE_JWT_G1_999" is rewritten to "Authorization: [REDACTED] LIVE_JWT_G1_999",
-  // deleting "Bearer" so line 262 can no longer recognize and redact the actual secret token!
-  // Similarly, "Cookie: a=1; session=COOKIE_G1_999" stops at `;`, leaving `session=COOKIE_G1_999` raw.
-  // FIX: Run scheme redactors (Bearer/Basic/Token/ApiKey/Digest) BEFORE INLINE_SENSITIVE_HEADER_RE
-  // and extend INLINE_SENSITIVE_HEADER_RE to redact `<scheme> <credential>` and multi-pair Cookie values.
+test("[HARDENED G1] graphql-export: scheme redactors & cookie-aware INLINE_SENSITIVE_HEADER_RE redact Bearer/Basic/Digest/Cookie secrets", () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-g1-header-order",
@@ -834,22 +825,13 @@ test("[FINDING G1] graphql-export: INLINE_SENSITIVE_HEADER_RE consumes auth-sche
   const sdl = exportGraphqlSchema(contract, { format: "sdl" });
   const intro = exportGraphqlSchema(contract, { format: "introspection" });
 
-  // Reproduces the exact leak on current code:
-  assert.equal(sdl.content.includes("LIVE_JWT_G1_999"), true);
-  assert.equal(sdl.content.includes("dXNlcjpwYXNzRzE="), true);
-  assert.equal(sdl.content.includes("DIGEST_G1_999"), true);
-  assert.equal(sdl.content.includes("COOKIE_G1_999"), true);
-  assert.equal(intro.content.includes("LIVE_JWT_G1_999"), true);
+  for (const secret of ["LIVE_JWT_G1_999", "dXNlcjpwYXNzRzE=", "DIGEST_G1_999", "COOKIE_G1_999"]) {
+    assert.equal(sdl.content.includes(secret), false, `SDL must not leak ${secret}`);
+    assert.equal(intro.content.includes(secret), false, `Introspection must not leak ${secret}`);
+  }
 });
 
-test("[FINDING G2] graphql-export: case-sensitive Basic/Token/ApiKey regexes and missing env-var KV redaction leak lowercase scheme tokens & AWS_SECRET_ACCESS_KEY", () => {
-  // ROOT CAUSE (src/core/graphql-export.ts:94-97, 251-266):
-  // 1) INLINE_BASIC_TOKEN_RE (`Basic|BASIC`) and INLINE_SCHEME_TOKEN_RE (`Token|TOKEN|ApiKey|APIKEY|apiKey`)
-  //    omit the `/i` regex flag, so lowercase `basic ...`, `token ...`, `apikey ...` bypass sanitizeText().
-  // 2) sanitizeText() has no generic sensitive `KEY=VALUE` redactor for mid-name env secrets like
-  //    `AWS_SECRET_ACCESS_KEY=...` or `DB_PASSWORD=...` outside URL query strings.
-  // FIX: Make INLINE_BASIC_TOKEN_RE and INLINE_SCHEME_TOKEN_RE case-insensitive (`/gi`) and add
-  // a sensitive `KEY=VALUE` redactor matching SECRET_FIELD_NAME_RE-style env/config keys.
+test("[HARDENED G2] graphql-export: case-insensitive Basic/Token/ApiKey and env-var KV redaction block lowercase tokens & AWS_SECRET_ACCESS_KEY", () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-g2-case-and-env",
@@ -863,24 +845,13 @@ test("[FINDING G2] graphql-export: case-sensitive Basic/Token/ApiKey regexes and
   const sdl = exportGraphqlSchema(contract, { format: "sdl" });
   const intro = exportGraphqlSchema(contract, { format: "introspection" });
 
-  // Reproduces all 4 leaks on current code:
-  assert.equal(sdl.content.includes("dXNlcjpwYXNzRzI="), true);
-  assert.equal(sdl.content.includes("ghp_secretG2_999"), true);
-  assert.equal(sdl.content.includes("sk_live_G2_999"), true);
-  assert.equal(sdl.content.includes("wJalrXUtnFEMI_G2_SECRET"), true);
-  assert.equal(intro.content.includes("wJalrXUtnFEMI_G2_SECRET"), true);
+  for (const secret of ["dXNlcjpwYXNzRzI=", "ghp_secretG2_999", "sk_live_G2_999", "wJalrXUtnFEMI_G2_SECRET"]) {
+    assert.equal(sdl.content.includes(secret), false, `SDL must not leak ${secret}`);
+    assert.equal(intro.content.includes(secret), false, `Introspection must not leak ${secret}`);
+  }
 });
 
-test("[FINDING G3] graphql-export: multi-@ malformed URL userinfo leaks raw passwords into GraphQL field names and descriptions", () => {
-  // ROOT CAUSE (src/core/graphql-export.ts:92, 228-266, 2174-2202):
-  // URL_BASIC_AUTH_RE uses `([^/\s@"'`<>]+)@`, which stops at the FIRST `@`.
-  // 1) In parseAndSanitizeRestPath() (line 2175), a single `.replace(URL_BASIC_AUTH_RE, "$1")` on a
-  //    malformed multi-@ URL (`http://user@corp:PASS_G3_PATH@host:99999/items`) strips only `user@`;
-  //    `new URL()` then throws on port 99999 and the catch fallback leaves `corp:PASS_G3_PATH@` inside
-  //    `pathname`, which deriveRestFieldName() embeds directly into the GraphQL query field name!
-  // 2) In sanitizeText(), two regex passes still leave the password in a 3-@ malformed URL.
-  // FIX: Match up to the LAST `@` in URL authority (`([^/\s"'`<>]+)@`) and strip `^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*`
-  // in parseAndSanitizeRestPath()'s catch branch before deriving pathname.
+test("[HARDENED G3] graphql-export: greedy multi-@ authority stripping & malformed URL origin cleanup block password leaks into field names and descriptions", () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-g3-multi-at",
@@ -894,25 +865,18 @@ test("[FINDING G3] graphql-export: multi-@ malformed URL userinfo leaks raw pass
   ]);
 
   const sdl = exportGraphqlSchema(contract, { format: "sdl" });
-
-  // Reproduces password leak in GraphQL field name (SDL + Introspection) AND Introspection description on current code:
   const intro = exportGraphqlSchema(contract, { format: "introspection" });
+
   assert.equal(
     sdl.queryFields.some((f) => /passg3path/i.test(f)),
-    true,
-    `Expected field name leak reproducing G3, got: ${sdl.queryFields.join(", ")}`
+    false,
+    `Expected field name to strip userinfo, got: ${sdl.queryFields.join(", ")}`
   );
-  assert.equal(intro.content.includes("PASS_G3_DESC"), true);
+  assert.equal(sdl.content.includes("PASS_G3_PATH"), false);
+  assert.equal(intro.content.includes("PASS_G3_DESC"), false);
 });
 
-test("[FINDING G4] graphql-export: stringified JSON in enum values on non-secret fields leaks embedded secrets into GraphQL enum identifiers", () => {
-  // ROOT CAUSE (src/core/graphql-export.ts:366-394, 1708-1741):
-  // On a non-secret field (`config`), convertJsonSchemaToTypeRef() passes each string enum item
-  // directly to sanitizeEnumValueIdentifier(), which strips punctuation and uppercases the string
-  // without checking for stringified JSON or secret key-value pairs — emitting the raw secret
-  // verbatim as a GraphQL enum value in both SDL and Introspection JSON!
-  // FIX: Reject stringified JSON objects/arrays or values containing secret key names/tokens in
-  // sanitizeEnumValueIdentifier() so the field degrades safely to `String`.
+test("[HARDENED G4] graphql-export: stringified JSON or secret KV in enum values on non-secret fields degrades safely to String", () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-g4-json-enum",
@@ -935,20 +899,11 @@ test("[FINDING G4] graphql-export: stringified JSON in enum values on non-secret
   const sdl = exportGraphqlSchema(contract, { format: "sdl" });
   const intro = exportGraphqlSchema(contract, { format: "introspection" });
 
-  // Reproduces enum secret leak on current code:
-  assert.equal(sdl.content.includes("SK_LIVE_G4_SECRET_999"), true);
-  assert.equal(intro.content.includes("SK_LIVE_G4_SECRET_999"), true);
+  assert.equal(sdl.content.includes("SK_LIVE_G4_SECRET_999"), false);
+  assert.equal(intro.content.includes("SK_LIVE_G4_SECRET_999"), false);
 });
 
-test("[FINDING G5] graphql-export: ensureReferencedInputTypeDefined reuses existing OBJECT type as mutation argument type (spec-invalid GraphQL)", () => {
-  // ROOT CAUSE (src/core/graphql-export.ts:1436-1508):
-  // Line 1443 checks `if (BUILTIN_SCALARS.has(typeName) || builder.types.has(typeName)) return;`
-  // without verifying that the existing type is a valid GraphQL input type (SCALAR, ENUM, or
-  // INPUT_OBJECT). When a query first registers `type User { ... }` (OBJECT) and a mutation
-  // references `$user: User!`, the exporter emits `updateUser(user: User!)` where `User` is an
-  // OBJECT type — invalid under GraphQL spec Section 3.6/3.10.
-  // FIX: When `builder.types.get(typeName)?.kind === "OBJECT"`, register a separate INPUT_OBJECT
-  // (e.g., `${typeName}Input`) and rewrite the argument's GqlTypeRef to reference it.
+test("[HARDENED G5] graphql-export: ensureReferencedInputTypeDefined emits distinct INPUT_OBJECT when OBJECT name collides in mutation argument", () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-g5-query-user",
@@ -1002,24 +957,17 @@ test("[FINDING G5] graphql-export: ensureReferencedInputTypeDefined reuses exist
   };
 
   const userType = doc.__schema.types.find((t) => t.name === "User");
+  const userInputType = doc.__schema.types.find((t) => t.name === "UserInput");
   const mutationType = doc.__schema.types.find((t) => t.name === "Mutation");
   const updateUserArg = mutationType?.fields?.find((f) => f.name === "updateUser")?.args?.[0];
 
-  // Reproduces the GraphQL spec violation: argument type points directly to OBJECT `User`!
   assert.equal(userType?.kind, "OBJECT");
-  assert.equal(updateUserArg?.type.ofType?.name, "User");
-  assert.equal(updateUserArg?.type.ofType?.kind, "OBJECT");
+  assert.equal(userInputType?.kind, "INPUT_OBJECT");
+  assert.equal(updateUserArg?.type.ofType?.name, "UserInput");
+  assert.equal(updateUserArg?.type.ofType?.kind, "INPUT_OBJECT");
 });
 
-test("[FINDING G6] graphql-export: deeply nested GraphQL selection set (>12) causes parser desync and drops valid operation as malformed", () => {
-  // ROOT CAUSE (src/core/graphql-export.ts:922-925):
-  // `children = depth < MAX_SCHEMA_DEPTH ? parseSelectionSet(depth + 1) : [];`
-  // When `depth >= MAX_SCHEMA_DEPTH`, the parser leaves the nested `{ ... }` tokens unconsumed in
-  // the token stream. The enclosing loops then hit stray `}` tokens, return `null` from
-  // parseGraphqlOperationDocument() (line 1042), and DROP the entire valid GraphQL query as
-  // "malformed" instead of flattening deeper levels to String!
-  // FIX: Consume the balanced `{ ... }` block even when `depth >= MAX_SCHEMA_DEPTH` while discarding
-  // the nested children so outer selection parsing stays synchronized.
+test("[HARDENED G6] graphql-export: deeply nested GraphQL selection set (>12) consumes balanced braces safely without desyncing valid operations", () => {
   let nested = "{ deepLeaf }";
   for (let i = 14; i >= 1; i--) {
     nested = `{ level${i} ${nested} }`;
@@ -1036,19 +984,12 @@ test("[FINDING G6] graphql-export: deeply nested GraphQL selection set (>12) cau
 
   const sdl = exportGraphqlSchema(contract, { format: "sdl" });
 
-  // Reproduces parser desync: valid 14-level query is dropped as malformed instead of flattened!
-  assert.equal(sdl.exportedCount, 0);
-  assert.equal(sdl.skippedCount, 1);
-  assert.ok(sdl.warnings.some((w) => /Skipped malformed GraphQL operation/i.test(w)));
+  assert.equal(sdl.exportedCount, 1);
+  assert.equal(sdl.skippedCount, 0);
+  assert.equal(sdl.warnings.some((w) => /Skipped malformed GraphQL operation/i.test(w)), false);
 });
 
-test("[FINDING G7] graphql-export: writeGraphqlSchema throws raw OS error instead of VibecodeError when outPath is an existing directory", async () => {
-  // ROOT CAUSE (src/core/graphql-export.ts:2818-2858):
-  // Unlike writeMcpServer() (src/core/mcp-export.ts:1820), writeGraphqlSchema() does not check
-  // `fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()` before writing a temp
-  // file and calling fs.renameSync(), so passing a directory path throws a raw OS error (EPERM/EISDIR)
-  // instead of a typed VibecodeError("CONTRACT_INVALID").
-  // FIX: Check `fs.statSync(resolvedOut).isDirectory()` upfront and throw VibecodeError("CONTRACT_INVALID").
+test("[HARDENED G7] graphql-export: writeGraphqlSchema rejects directory outPath upfront with typed VibecodeError(CONTRACT_INVALID)", async () => {
   const contract = makeContract([
     makeHttpInvariant({ id: "inv-g7", input: { method: "GET", path: "/v1/ok" } })
   ]);
@@ -1060,9 +1001,8 @@ test("[FINDING G7] graphql-export: writeGraphqlSchema throws raw OS error instea
     } catch (err: unknown) {
       caught = err;
     }
-    assert.ok(caught instanceof Error, "Expected an error when outPath is a directory");
-    assert.equal(caught instanceof VibecodeError, false, "Current code throws raw OS error, not VibecodeError");
-    // Verify temp file cleanup still ran
+    assert.ok(caught instanceof VibecodeError, "Expected typed VibecodeError when outPath is a directory");
+    assert.equal((caught as VibecodeError).code, "CONTRACT_INVALID");
     const leftovers = fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"));
     assert.deepEqual(leftovers, []);
   });
@@ -1663,17 +1603,7 @@ test("[DEFENDED] mcp-export: writeMcpServer atomicity and rejection of empty, wh
   });
 });
 
-test("[FINDING M1] mcp-export: sanitizeText & sanitizeUrlInText leak inline sensitive query params, inline headers/env vars, and malformed-URL/multi-@ secrets", async () => {
-  // ROOT CAUSE (src/core/mcp-export.ts:73, 156-189):
-  // 1) sanitizeText() has NO inline sensitive query param redactor (`?api_key=...`) and NO inline
-  //    header/env-var redactor (`X-API-Key: ...`, `AWS_SECRET_ACCESS_KEY=...`), so these leak into
-  //    descriptions, defaultHeaders, defaultQuery, warnings, comments, formatPrettyMcpExport, and tools/list.
-  // 2) sanitizeUrlInText()'s catch branch (lines 174-177) returns malformed URLs (`http://host:99999/v1?token=...`)
-  //    with the query string completely unredacted.
-  // 3) URL_BASIC_AUTH_RE stops at the FIRST `@`, so multi-@ malformed URLs (`http://u1@u2@corp:PASS@host:99999/v1`)
-  //    survive both regex passes in sanitizeText().
-  // FIX: Strip authority up to the LAST `@`, redact query params on malformed URLs in sanitizeUrlInText(),
-  // and add inline sensitive query, header, and env-var KV redactors to sanitizeText().
+test("[HARDENED M1] mcp-export: sanitizeText & sanitizeUrlInText scrub inline sensitive query params, headers/env vars, and malformed-URL/multi-@ secrets", async () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-m1-leaks-a",
@@ -1711,30 +1641,22 @@ test("[FINDING M1] mcp-export: sanitizeText & sanitizeUrlInText leak inline sens
       await server.close();
     }
 
-    // Reproduces all 6 leaks across generated code and live tools/list on current code:
     for (const secret of [
       "MCP_M1_REL_QKEY",
       "MCP_M1_HDR",
       "MCP_M1_AWS",
       "MCP_M1_BADURL_TOK",
-      "MCP_M1_MULTI_PASS"
+      "MCP_M1_MULTI_PASS",
+      "MCP_M1_HDR_AWS"
     ]) {
-      assert.equal(mjs.content.includes(secret), true, `Expected M1 repro in .mjs: ${secret}`);
-      assert.equal(ts.content.includes(secret), true, `Expected M1 repro in .ts: ${secret}`);
-      assert.equal(listStr.includes(secret), true, `Expected M1 repro in tools/list: ${secret}`);
+      assert.equal(mjs.content.includes(secret), false, `Must not leak in .mjs: ${secret}`);
+      assert.equal(ts.content.includes(secret), false, `Must not leak in .ts: ${secret}`);
+      assert.equal(listStr.includes(secret), false, `Must not leak in tools/list: ${secret}`);
     }
-    assert.equal(mjs.content.includes("MCP_M1_HDR_AWS"), true);
   });
 });
 
-test("[FINDING M2] mcp-export: prefixed space-separated sensitive CLI flags (--db-password, --aws-secret-access-key, --client-token) leak raw secrets into baseArgs", () => {
-  // ROOT CAUSE (src/core/mcp-export.ts:67-68, 874-901):
-  // SENSITIVE_CLI_FLAG_RE is strictly anchored at `^--?(?:token|api[_-]?key|password|secret|...)`
-  // with no prefix tolerance. Prefixed flags like `--db-password`, `--aws-secret-access-key`, or
-  // `--client-token` fail the regex, and when passed as space-separated pairs (without `=`),
-  // isSensitiveCliValue() returns false on both tokens, persisting raw credentials into `baseArgs`!
-  // FIX: Strip leading dashes from any CLI flag token and test with `isSecretFieldName()` so
-  // prefixed secret flags and their following argument values are always stripped.
+test("[HARDENED M2] mcp-export: prefixed space-separated sensitive CLI flags (--db-password, --aws-secret-access-key, --client-token) and values are stripped from baseArgs", () => {
   const contract: ContractV02 = {
     ...makeContract([], { name: "cli-m2", domain: "cli" }),
     target: {
@@ -1763,21 +1685,13 @@ test("[FINDING M2] mcp-export: prefixed space-separated sensitive CLI flags (--d
   const mjs = exportMcpServer(contract, { format: "node-mjs" });
   const ts = exportMcpServer(contract, { format: "ts" });
 
-  // Reproduces all 3 prefixed CLI flag secret leaks on current code:
   for (const secret of ["MCP_M2_DBPASS_999", "MCP_M2_AWSSEC_888", "MCP_M2_CLITOK_777"]) {
-    assert.equal(mjs.content.includes(secret), true);
-    assert.equal(ts.content.includes(secret), true);
+    assert.equal(mjs.content.includes(secret), false);
+    assert.equal(ts.content.includes(secret), false);
   }
 });
 
-test("[FINDING M3] mcp-export: LIVE runtime case-insensitive args.headers smuggles attacker credentials alongside MCP_AUTH_HEADER", async () => {
-  // ROOT CAUSE (src/core/mcp-export.ts:1275-1296, 1357-1376):
-  // executeHttpTool() stores headers in a case-sensitive plain object (`Object.create(null)`).
-  // When MCP_AUTH_HEADER="Bearer REAL_M3_TOKEN" writes `headers["Authorization"]`, a caller passing
-  // lowercase `args.headers: { authorization: "Bearer ATTACKER_M3_TOKEN" }` leaves BOTH keys in
-  // `headers`, causing Node's fetch (Undici) to send `authorization: Bearer ATTACKER_M3_TOKEN, Bearer REAL_M3_TOKEN`!
-  // FIX: Delete any existing case-insensitive matching key in `headers` before writing in applyAuthHeader()
-  // (or construct a `new Headers()` and use `.set()`).
+test("[HARDENED M3] mcp-export: LIVE runtime MCP_AUTH_HEADER cleanly overwrites case-insensitive args.headers without credential smuggling", async () => {
   await withTempDir("vibecode-mcp-m3-", async (dir) => {
     const contract = makeContract([
       makeHttpInvariant({ id: "inv-m3", input: { method: "GET", path: "/v1/me" } })
@@ -1801,9 +1715,8 @@ test("[FINDING M3] mcp-export: LIVE runtime case-insensitive args.headers smuggl
         assert.equal((res.result as { isError?: boolean }).isError, undefined);
         assert.equal(captured.length, 1);
         const sentAuth = String(captured[0]!.headers.authorization || "");
-        // Reproduces live header smuggling: BOTH attacker and server tokens are sent!
-        assert.equal(sentAuth.includes("ATTACKER_M3_TOKEN"), true);
-        assert.equal(sentAuth.includes("REAL_M3_TOKEN"), true);
+        assert.equal(sentAuth, "Bearer REAL_M3_TOKEN");
+        assert.equal(sentAuth.includes("ATTACKER_M3_TOKEN"), false);
       } finally {
         await server.close();
       }
@@ -1811,14 +1724,7 @@ test("[FINDING M3] mcp-export: LIVE runtime case-insensitive args.headers smuggl
   });
 });
 
-test("[FINDING M4] mcp-export: LIVE runtime static route dot-dot segments escape MCP_TARGET_URL base path prefix", async () => {
-  // ROOT CAUSE (src/core/mcp-export.ts:301-310, 1304-1338):
-  // sanitizePathname() preserves `..` path segments verbatim, and executeHttpTool() calls
-  // `new URL(baseUrl + resolvedPath)` without checking that the normalized URL stays inside
-  // MCP_TARGET_URL's base path prefix. A route like `/items/../../tenant-b/secret` escapes
-  // `http://127.0.0.1:<port>/tenant-a/v1` to `/tenant-b/secret`.
-  // FIX: Reject or normalize `..` segments in sanitizePathname() and enforce at runtime that
-  // `url.origin === base.origin` and `url.pathname` starts with the configured base path prefix.
+test("[HARDENED M4] mcp-export: LIVE runtime normalizes dot-dot segments and enforces MCP_TARGET_URL base path containment", async () => {
   await withTempDir("vibecode-mcp-m4-", async (dir) => {
     const contract = makeContract([
       makeHttpInvariant({
@@ -1841,8 +1747,7 @@ test("[FINDING M4] mcp-export: LIVE runtime static route dot-dot segments escape
         });
         assert.equal((res.result as { isError?: boolean }).isError, undefined);
         assert.equal(captured.length, 1);
-        // Reproduces escape out of `/tenant-a/v1` into `/tenant-b/secret`:
-        assert.equal(captured[0]!.url, "/tenant-b/secret");
+        assert.equal(captured[0]!.url, "/tenant-a/v1/tenant-b/secret");
       } finally {
         await server.close();
       }
@@ -1850,15 +1755,7 @@ test("[FINDING M4] mcp-export: LIVE runtime static route dot-dot segments escape
   });
 });
 
-test("[FINDING M5] mcp-export: LIVE runtime JSON-RPC handleSingle accepts prototype-pollution keys in params and invalid non-scalar id types", async () => {
-  // ROOT CAUSE (src/core/mcp-export.ts:1523-1545, 1571-1587):
-  // 1) findForbiddenKey() is only invoked on `rec.params.arguments` (line 1584), NOT on `rec.params`
-  //    or the top-level message object, so `params` containing own `__proto__` / `constructor` keys
-  //    executes the tool instead of failing with `-32602 INVALID_PARAMS`.
-  // 2) Requests with non-JSON-RPC id types (`{"bad":true}` or `true`) are silently coerced to
-  //    `id: null` and return a normal `result` instead of `-32600 INVALID_REQUEST`.
-  // FIX: Validate `findForbiddenKey(rec)` on the parsed request object and reject non-null,
-  // non-string, non-number `id` values with `-32600 INVALID_REQUEST`.
+test("[HARDENED M5] mcp-export: LIVE runtime JSON-RPC handleSingle rejects prototype-pollution keys in params and invalid non-scalar id types", async () => {
   await withTempDir("vibecode-mcp-m5-", async (dir) => {
     const echoScript = path.join(dir, "ok.mjs");
     fs.writeFileSync(echoScript, 'process.stdout.write("ok");\n', "utf8");
@@ -1884,31 +1781,22 @@ test("[FINDING M5] mcp-export: LIVE runtime JSON-RPC handleSingle accepts protot
 
     const server = startSpawnedMcpServer(mjsPath);
     try {
-      // (a) Prototype-pollution own keys in `params` are accepted instead of returning -32602:
       const protoParamsLine = `{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"__proto__":{"polluted":true},"constructor":"bad","name":${JSON.stringify(toolName)},"arguments":{}}}`;
       const protoRes = await server.sendRawLine(protoParamsLine);
-      assert.equal(protoRes?.error, undefined, "Current code accepts __proto__/constructor in params");
-      assert.ok(protoRes?.result, "Current code executes tool despite forbidden keys in params");
+      assert.equal(protoRes?.error?.code, -32602);
+      assert.equal(protoRes?.result, undefined);
 
-      // (b) Invalid object `id` is coerced to `null` and succeeds instead of returning -32600:
       const objIdRes = await server.sendRawLine('{"jsonrpc":"2.0","id":{"bad":true},"method":"ping"}');
-      assert.equal(objIdRes?.error, undefined, "Current code accepts object id instead of -32600");
+      assert.equal(objIdRes?.error?.code, -32600);
       assert.equal(objIdRes?.id, null);
-      assert.deepEqual(objIdRes?.result, {});
+      assert.equal(objIdRes?.result, undefined);
     } finally {
       await server.close();
     }
   });
 });
 
-test("[FINDING M6] mcp-export: LIVE runtime applyAuthHeader silently misroutes forbidden/malformed/empty-value MCP_AUTH_HEADER into Authorization", async () => {
-  // ROOT CAUSE (src/core/mcp-export.ts:1286-1295):
-  // When MCP_AUTH_HEADER contains a colon (`Name: Value`) but fails validation (forbidden header
-  // name like `__proto__`, invalid token chars like `Bad Header!`, or empty value `X-API-Key: `),
-  // applyAuthHeader() falls through to line 1295 and silently sets `headers["Authorization"] = trimmed`
-  // instead of throwing an error!
-  // FIX: When `colonIdx > 0` and the header name is forbidden/invalid or value is empty, fail closed
-  // by throwing `new Error("Invalid MCP_AUTH_HEADER...")` rather than falling back to Authorization.
+test("[HARDENED M6] mcp-export: LIVE runtime applyAuthHeader fails closed on forbidden/malformed/empty-value MCP_AUTH_HEADER", async () => {
   await withTempDir("vibecode-mcp-m6-", async (dir) => {
     const contract = makeContract([
       makeHttpInvariant({ id: "inv-m6", input: { method: "GET", path: "/v1/m6" } })
@@ -1927,10 +1815,8 @@ test("[FINDING M6] mcp-export: LIVE runtime applyAuthHeader silently misroutes f
           name: toolName,
           arguments: {}
         });
-        assert.equal((res.result as { isError?: boolean }).isError, undefined);
-        assert.equal(captured.length, 1);
-        // Reproduces silent fallback into Authorization header instead of failing closed:
-        assert.equal(captured[0]!.headers.authorization, "__proto__: EVIL_M6_VAL");
+        assert.equal((res.result as { isError?: boolean }).isError, true);
+        assert.equal(captured.length, 0);
       } finally {
         await server.close();
       }
@@ -1938,14 +1824,7 @@ test("[FINDING M6] mcp-export: LIVE runtime applyAuthHeader silently misroutes f
   });
 });
 
-test("[FINDING M7] mcp-export & graphql-export: INLINE_DIGEST_TOKEN_RE alternation order leaks RFC 7616 Digest key=value credentials", () => {
-  // ROOT CAUSE (src/core/mcp-export.ts:77-78 & src/core/graphql-export.ts:98-99):
-  // INLINE_DIGEST_TOKEN_RE puts `[A-Za-z0-9._~+/=:-]{6,}` (which includes `=`) BEFORE the RFC 7616
-  // key=value branch! On `Digest username="alice", realm="api", response="RFC7616_DIGEST_LEAK_999"`,
-  // branch 1 matches ONLY `Digest username=` (9 chars including `=`) and replaces it with
-  // `Digest [REDACTED]`, leaving `"alice", realm="api", response="RFC7616_DIGEST_LEAK_999"` verbatim!
-  // FIX: Put the RFC 7616 `key=value(, key=value)*` alternation branch FIRST in INLINE_DIGEST_TOKEN_RE
-  // (or disallow `=` in the opaque-token branch before quotes/commas).
+test("[HARDENED M7] mcp-export & graphql-export: INLINE_DIGEST_TOKEN_RE redacts RFC 7616 Digest key=value credentials across all formats", () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-m7-digest",
@@ -1959,9 +1838,8 @@ test("[FINDING M7] mcp-export & graphql-export: INLINE_DIGEST_TOKEN_RE alternati
   const gqlSdl = exportGraphqlSchema(contract, { format: "sdl" });
   const gqlIntro = exportGraphqlSchema(contract, { format: "introspection" });
 
-  // Reproduces RFC 7616 Digest credential leak across BOTH exporters and ALL formats:
-  assert.equal(mcpMjs.content.includes("RFC7616_DIGEST_LEAK_999"), true);
-  assert.equal(mcpTs.content.includes("RFC7616_DIGEST_LEAK_999"), true);
-  assert.equal(gqlSdl.content.includes("RFC7616_DIGEST_LEAK_999"), true);
-  assert.equal(gqlIntro.content.includes("RFC7616_DIGEST_LEAK_999"), true);
+  assert.equal(mcpMjs.content.includes("RFC7616_DIGEST_LEAK_999"), false);
+  assert.equal(mcpTs.content.includes("RFC7616_DIGEST_LEAK_999"), false);
+  assert.equal(gqlSdl.content.includes("RFC7616_DIGEST_LEAK_999"), false);
+  assert.equal(gqlIntro.content.includes("RFC7616_DIGEST_LEAK_999"), false);
 });

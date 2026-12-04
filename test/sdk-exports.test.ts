@@ -39,10 +39,12 @@ import {
   errorCode,
   errorMessage,
   exportClientCode,
+  exportContractSchemas,
   exportContractTests,
   exportGraphqlSchema,
   exportHarArchive,
   exportHttpCollection,
+  exportLoadSuite,
   exportMcpServer,
   exportOpenApiSpec,
   exportPlaywrightTests,
@@ -55,6 +57,7 @@ import {
   formatPrettyGraphqlExport,
   formatPrettyHarExport,
   formatPrettyLint,
+  formatPrettyLoadExport,
   formatPrettyLock,
   formatPrettyLockCheck,
   formatPrettyMcpExport,
@@ -62,6 +65,7 @@ import {
   formatPrettyReport,
   formatPrettyRegression,
   formatPrettyRun,
+  formatPrettySchemaExport,
   formatPrettyWatchEvent,
   formatWatchEvent,
   getContractSlices,
@@ -131,12 +135,14 @@ import {
   writeGraphqlSchema,
   writeHarArchive,
   writeLastReport,
+  writeLoadSuite,
   writeMcpServer,
   writeOpenApiSpec,
   writeParityBadgeSvg,
   writePlaywrightTests,
   writePrCommentMarkdown,
   writeRunHistory,
+  writeContractSchemas,
   writeSpecFile
 } from "../dist/index.js";
 import type {
@@ -242,6 +248,12 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["exportMcpServer", exportMcpServer],
     ["writeMcpServer", writeMcpServer],
     ["formatPrettyMcpExport", formatPrettyMcpExport],
+    ["exportContractSchemas", exportContractSchemas],
+    ["writeContractSchemas", writeContractSchemas],
+    ["formatPrettySchemaExport", formatPrettySchemaExport],
+    ["exportLoadSuite", exportLoadSuite],
+    ["writeLoadSuite", writeLoadSuite],
+    ["formatPrettyLoadExport", formatPrettyLoadExport],
     ["compileMockRoutes", compileMockRoutes],
     ["createContractMockServer", createContractMockServer],
     ["startContractMockServer", startContractMockServer],
@@ -358,6 +370,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bexportHarArchive\b/);
   assert.match(dtsContent, /\bexportGraphqlSchema\b/);
   assert.match(dtsContent, /\bexportMcpServer\b/);
+  assert.match(dtsContent, /\bexportContractSchemas\b/);
+  assert.match(dtsContent, /\bexportLoadSuite\b/);
   assert.match(dtsContent, /\bstartContractMockServer\b/);
 
   const dynamicMod = await import("../dist/index.js");

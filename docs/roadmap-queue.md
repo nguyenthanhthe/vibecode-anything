@@ -103,3 +103,6 @@
 
 - [x] **104/104 Century Benchmark Milestone, Example 15 Showcase & GitHub Pages 104/104 Refresh**
   - **Scope:** Added `benchmarks/tasks/15-graphql-mcp-export/` (`+2 cli`, `+4 api`, `+2 anticheat`, total **104 / 104** caught vs `0 / 104` across `15` tasks & `9` categories), offline runnable `examples/15-graphql-mcp-export/` (`ingest` + `merge` -> lossless `export-graphql` roundtrip -> live spawned `export-mcp` stdio JSON-RPC 2.0), updated `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and synced `docs/index.html` (`< 90 KB`, zero external assets) + `test/pages-site.test.ts`.
+
+- [x] **Zero-Dep Schema Codegen (`export-schema`), Contract Load Suites (`export-load`) & Cycle 27 Red-Team Hardening**
+  - **Scope:** Built `exportContractSchemas`/`writeContractSchemas`/`formatPrettySchemaExport` (`src/core/schema-export.ts`, CLI `export-schema` for `zod`/`json-schema`/`typescript` + `is<Name>()` guards, `test/schema-export.test.ts`), `exportLoadSuite`/`writeLoadSuite`/`formatPrettyLoadExport` (`src/core/load-export.ts`, CLI `export-load` for `k6`/`artillery`/`node-bench`, `test/load-export.test.ts`), SDK/docs (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle27.test.ts` + 14 hardened security fixes (`G1`–`G7` in `graphql-export.ts`, `M1`–`M7` in `mcp-export.ts`).

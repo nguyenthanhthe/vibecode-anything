@@ -89,17 +89,19 @@ const SECRET_FIELD_NAME_RE =
 const AUTH_SCHEME_VALUE_RE = /^(?:\s*(?:bearer|basic|token|digest|apikey)\s+\S+)|\bbearer\s+\S+/i;
 const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/g;
-const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
+const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
 const INLINE_BASIC_TOKEN_RE =
-  /\b(Basic|BASIC)\s+(?=[A-Za-z0-9._~+/=-]*[0-9A-Z+/=])[A-Za-z0-9._~+/=-]{6,}/g;
+  /\b([bB][aA][sS][iI][cC])\s+(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=-]|[A-Z]))[A-Za-z0-9._~+/=-]{6,}/g;
 const INLINE_SCHEME_TOKEN_RE =
-  /\b(Token|TOKEN|ApiKey|APIKEY|apiKey)\s+(?=[A-Za-z0-9._~+/=:-]*[0-9A-Z._~+/=:-])[A-Za-z0-9._~+/=:-]{6,}/g;
+  /\b([tT][oO][kK][eE][nN]|[aA][pP][iI][kK][eE][yY])\s+(?=[A-Za-z0-9._~+/=:-]*(?:[0-9._~+/=:-]|[A-Z]))[A-Za-z0-9._~+/=:-]{6,}/g;
 const INLINE_DIGEST_TOKEN_RE =
-  /\b(Digest)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*)/gi;
+  /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{6,})/gi;
 const INLINE_SENSITIVE_HEADER_RE =
-  /\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token)\s*[:=]\s*[^\s,;]+/gi;
+  /\b(?:(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;]+(?:\s*;\s*[A-Za-z0-9_.-]+=[^\s,\r\n;]+)*|(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+(?:\[REDACTED\]|[^\s,;]+)|[^\s,;]+))/gi;
 const INLINE_SENSITIVE_QUERY_RE = /([?&])([^=&\s#]+)=([^&\s#]+)/g;
+const INLINE_SENSITIVE_ENV_RE =
+  /\b([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;`"']+)/g;
 
 const GRAPHQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -244,7 +246,11 @@ function sanitizeUrlInText(rawUrl: string): string {
     parsed.hash = "";
     return parsed.toString();
   } catch {
-    return withoutAuth.replace(/#.*$/, "");
+    return withoutAuth
+      .replace(/#.*$/, "")
+      .replace(INLINE_SENSITIVE_QUERY_RE, (match, sep: string, key: string) =>
+        isSensitiveQueryName(key) ? `${sep}${key}=[REDACTED]` : match
+      );
   }
 }
 
@@ -258,11 +264,16 @@ function sanitizeText(raw: string): string {
     (match, sep: string, key: string) =>
       isSensitiveQueryName(key) ? `${sep}${key}=[REDACTED]` : match
   );
-  const noSensHeader = noSensQuery.replace(INLINE_SENSITIVE_HEADER_RE, "$1: [REDACTED]");
-  const noBearer = noSensHeader.replace(INLINE_BEARER_TOKEN_RE, "$1 [REDACTED]");
+  const noBearer = noSensQuery.replace(INLINE_BEARER_TOKEN_RE, "$1 [REDACTED]");
   const noBasic = noBearer.replace(INLINE_BASIC_TOKEN_RE, "$1 [REDACTED]");
   const noScheme = noBasic.replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]");
-  return noScheme.replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
+  const noDigest = noScheme.replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
+  const noSensHeader = noDigest.replace(INLINE_SENSITIVE_HEADER_RE, (_m, cookieHdr, otherHdr) =>
+    `${cookieHdr || otherHdr}: [REDACTED]`
+  );
+  return noSensHeader.replace(INLINE_SENSITIVE_ENV_RE, (match, key: string) =>
+    isSecretFieldName(key) ? `${key}=[REDACTED]` : match
+  );
 }
 
 function sanitizeSingleLineText(raw: string): string {
@@ -363,7 +374,29 @@ function sanitizeTypeIdentifier(raw: string, fallback = "Payload"): string {
   return ident;
 }
 
+function containsEmbeddedJsonOrSecretKv(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed !== null && typeof parsed === "object") return true;
+    } catch {
+      // fall through to key=value / secret checks
+    }
+  }
+  const hasSecretKv = (s: string): boolean => {
+    let found = false;
+    s.replace(INLINE_SENSITIVE_ENV_RE, (match, key: string) => {
+      if (isSecretFieldName(key)) found = true;
+      return match;
+    });
+    return found;
+  };
+  return hasSecretKv(raw);
+}
+
 function sanitizeEnumValueIdentifier(raw: string): string | null {
+  if (containsEmbeddedJsonOrSecretKv(raw)) return null;
   const cleaned = sanitizeSingleLineText(raw);
   if (!cleaned || isForbiddenKey(cleaned)) return null;
   if (GRAPHQL_FORBIDDEN_ENUM_VALUES.has(cleaned)) return null;
@@ -851,6 +884,18 @@ function parseGraphqlOperationDocument(
 
   const fragments = new Map<string, SelectionAst[]>();
 
+  const skipSelectionSet = (): void => {
+    if (!matchPunct("{")) return;
+    let braceDepth = 1;
+    let guard = 0;
+    while (braceDepth > 0 && peek().kind !== "EOF" && guard < 10000) {
+      guard += 1;
+      const tok = next();
+      if (tok.kind === "PUNCT" && tok.value === "{") braceDepth += 1;
+      else if (tok.kind === "PUNCT" && tok.value === "}") braceDepth -= 1;
+    }
+  };
+
   const parseSelectionSet = (depth = 0): SelectionAst[] => {
     if (!matchPunct("{")) return [];
     const selections: SelectionAst[] = [];
@@ -865,7 +910,7 @@ function parseGraphqlOperationDocument(
           if (depth < MAX_SCHEMA_DEPTH) {
             selections.push(...parseSelectionSet(depth + 1));
           } else {
-            parseSelectionSet(depth + 1);
+            skipSelectionSet();
           }
         } else if (peek().kind === "NAME") {
           const fragName = next().value;
@@ -878,7 +923,11 @@ function parseGraphqlOperationDocument(
         } else {
           skipDirectives();
           if (peek().kind === "PUNCT" && peek().value === "{") {
-            selections.push(...parseSelectionSet(depth + 1));
+            if (depth < MAX_SCHEMA_DEPTH) {
+              selections.push(...parseSelectionSet(depth + 1));
+            } else {
+              skipSelectionSet();
+            }
           }
         }
         continue;
@@ -921,7 +970,11 @@ function parseGraphqlOperationDocument(
 
       let children: SelectionAst[] = [];
       if (peek().kind === "PUNCT" && peek().value === "{") {
-        children = depth < MAX_SCHEMA_DEPTH ? parseSelectionSet(depth + 1) : [];
+        if (depth < MAX_SCHEMA_DEPTH) {
+          children = parseSelectionSet(depth + 1);
+        } else {
+          skipSelectionSet();
+        }
       }
 
       selections.push({
@@ -1331,8 +1384,7 @@ function inferTypeFromLiteralAst(
     case "VARIABLE": {
       const declared = variables.get(ast.name);
       if (declared) {
-        ensureReferencedInputTypeDefined(declared, ast.name, runtimeVariables, builder);
-        return declared;
+        return ensureReferencedInputTypeDefined(declared, ast.name, runtimeVariables, builder);
       }
       if (runtimeVariables && !isForbiddenKey(ast.name) && hasOwn(runtimeVariables, ast.name)) {
         const inferred = inferTypeFromConcreteValue(
@@ -1433,14 +1485,34 @@ function inferTypeFromLiteralAst(
   }
 }
 
+function replaceNamedTypeName(ref: GqlTypeRef, nextName: string): GqlTypeRef {
+  if (ref.kind === "NAMED") return { kind: "NAMED", name: nextName };
+  return {
+    kind: ref.kind,
+    ...(ref.ofType ? { ofType: replaceNamedTypeName(ref.ofType, nextName) } : {})
+  };
+}
+
 function ensureReferencedInputTypeDefined(
   ref: GqlTypeRef,
   varName: string,
   runtimeVariables: Record<string, unknown> | undefined,
   builder: SchemaBuilder
-): void {
+): GqlTypeRef {
   const typeName = unwrapNamedTypeName(ref);
-  if (BUILTIN_SCALARS.has(typeName) || builder.types.has(typeName)) return;
+  if (BUILTIN_SCALARS.has(typeName)) return ref;
+  const existingType = builder.types.get(typeName);
+  if (existingType && existingType.kind !== "OBJECT") return ref;
+
+  let targetTypeName = typeName;
+  if (existingType?.kind === "OBJECT") {
+    const candidateInput = `${typeName}Input`;
+    const existingInput = builder.types.get(candidateInput);
+    if (existingInput && existingInput.kind !== "OBJECT") {
+      return replaceNamedTypeName(ref, candidateInput);
+    }
+    targetTypeName = candidateInput;
+  }
 
   let sampleVal: unknown;
   if (runtimeVariables && !isForbiddenKey(varName) && hasOwn(runtimeVariables, varName)) {
@@ -1471,7 +1543,7 @@ function ensureReferencedInputTypeDefined(
         : inferTypeFromConcreteValue(
             v,
             builder,
-            `${typeName}${toPascalCase(fieldName, "Field")}`,
+            `${targetTypeName}${toPascalCase(fieldName, "Field")}`,
             "input",
             1,
             new Set<object>([sampleVal]),
@@ -1483,28 +1555,29 @@ function ensureReferencedInputTypeDefined(
       });
     }
     if (inputFields.length > 0) {
-      builder.registerExplicitType(typeName, {
+      const registeredName = builder.registerExplicitType(targetTypeName, {
         kind: "INPUT_OBJECT",
-        name: typeName,
+        name: targetTypeName,
         inputFields
       });
-      return;
+      return registeredName === typeName ? ref : replaceNamedTypeName(ref, registeredName);
     }
   }
 
   // Fallback definition so SDL & Introspection never reference an undefined type.
-  if (/(?:Input|Filter|Params|Args|Payload)$/i.test(typeName)) {
-    builder.registerExplicitType(typeName, {
+  if (existingType?.kind === "OBJECT" || /(?:Input|Filter|Params|Args|Payload)$/i.test(targetTypeName)) {
+    const registeredName = builder.registerExplicitType(targetTypeName, {
       kind: "INPUT_OBJECT",
-      name: typeName,
+      name: targetTypeName,
       inputFields: [{ name: "value", type: namedType("String") }]
     });
-  } else {
-    builder.registerExplicitType(typeName, {
-      kind: "SCALAR",
-      name: typeName
-    });
+    return registeredName === typeName ? ref : replaceNamedTypeName(ref, registeredName);
   }
+  const registeredName = builder.registerExplicitType(targetTypeName, {
+    kind: "SCALAR",
+    name: targetTypeName
+  });
+  return registeredName === typeName ? ref : replaceNamedTypeName(ref, registeredName);
 }
 
 function mergeAllOfSchemas(
@@ -2196,8 +2269,9 @@ function parseAndSanitizeRestPath(inv: Invariant): ParsedRestPath | null {
       queryEntries.push([key, sanitizeSingleLineText(v)]);
     }
   } catch {
-    const qIdx = cleanedRaw.indexOf("?");
-    pathname = qIdx >= 0 ? cleanedRaw.slice(0, qIdx) : cleanedRaw;
+    const stripped = cleanedRaw.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/, "") || "/";
+    const qIdx = stripped.indexOf("?");
+    pathname = qIdx >= 0 ? stripped.slice(0, qIdx) : stripped;
     if (!pathname.startsWith("/")) pathname = `/${pathname}`;
   }
 
@@ -2827,8 +2901,15 @@ export function writeGraphqlSchema(
     );
   }
 
-  const result = exportGraphqlSchema(contract, options);
   const resolvedOut = path.resolve(outPath.trim());
+  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `Cannot write GraphQL schema: "${resolvedOut}" is a directory.`,
+      { fallbackHint: "Pass a file path (for example `.vibecode/schema.graphql`), not a directory." }
+    );
+  }
+  const result = exportGraphqlSchema(contract, options);
   const parentDir = path.dirname(resolvedOut);
   fs.mkdirSync(parentDir, { recursive: true });
 
