@@ -1,0 +1,1312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pulseboard-fullstack — Vibecode Parity Report</title>
+  <style>
+:root {
+  color-scheme: dark light;
+  --bg: #0a0a0c;
+  --surface: #111114;
+  --surface-2: #17171c;
+  --border: #26262e;
+  --border-strong: #3a3a46;
+  --text: #f4f4f6;
+  --text-muted: #9a9aa8;
+  --accent: #38bdf8;
+  --pass: #22c55e;
+  --pass-bg: rgba(34, 197, 94, 0.14);
+  --fail: #ef4444;
+  --fail-bg: rgba(239, 68, 68, 0.15);
+  --warn: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.15);
+  --skip: #94a3b8;
+  --skip-bg: rgba(148, 163, 184, 0.15);
+  --holdout: #a855f7;
+  --holdout-bg: rgba(168, 85, 247, 0.16);
+  --diff-add-bg: rgba(34, 197, 94, 0.14);
+  --diff-add-fg: #86efac;
+  --diff-del-bg: rgba(239, 68, 68, 0.14);
+  --diff-del-fg: #fca5a5;
+  --diff-hunk-fg: #38bdf8;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #fafafa;
+    --surface: #ffffff;
+    --surface-2: #f4f4f6;
+    --border: #e4e4e7;
+    --border-strong: #d4d4d8;
+    --text: #111114;
+    --text-muted: #52525b;
+    --accent: #0284c7;
+    --pass: #15803d;
+    --pass-bg: rgba(21, 128, 61, 0.12);
+    --fail: #b91c1c;
+    --fail-bg: rgba(185, 28, 28, 0.12);
+    --warn: #b45309;
+    --warn-bg: rgba(180, 83, 9, 0.12);
+    --skip: #475569;
+    --skip-bg: rgba(71, 85, 105, 0.12);
+    --holdout: #7e22ce;
+    --holdout-bg: rgba(126, 34, 206, 0.12);
+    --diff-add-bg: rgba(21, 128, 61, 0.1);
+    --diff-add-fg: #166534;
+    --diff-del-bg: rgba(185, 28, 28, 0.1);
+    --diff-del-fg: #991b1b;
+    --diff-hunk-fg: #0369a1;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --surface-2: #f4f4f6;
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text: #111114;
+  --text-muted: #52525b;
+  --accent: #0284c7;
+  --pass: #15803d;
+  --pass-bg: rgba(21, 128, 61, 0.12);
+  --fail: #b91c1c;
+  --fail-bg: rgba(185, 28, 28, 0.12);
+  --warn: #b45309;
+  --warn-bg: rgba(180, 83, 9, 0.12);
+  --skip: #475569;
+  --skip-bg: rgba(71, 85, 105, 0.12);
+  --holdout: #7e22ce;
+  --holdout-bg: rgba(126, 34, 206, 0.12);
+  --diff-add-bg: rgba(21, 128, 61, 0.1);
+  --diff-add-fg: #166534;
+  --diff-del-bg: rgba(185, 28, 28, 0.1);
+  --diff-del-fg: #991b1b;
+  --diff-hunk-fg: #0369a1;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+.shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 28px 20px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 20px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.meta-row {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+}
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.kpi-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.kpi-value {
+  margin-top: 4px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.badge, .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.badge-pass { background: var(--pass-bg); color: var(--pass); }
+.badge-fail { background: var(--fail-bg); color: var(--fail); }
+.badge-warn { background: var(--warn-bg); color: var(--warn); }
+.badge-skip { background: var(--skip-bg); color: var(--skip); }
+.badge-holdout { background: var(--holdout-bg); color: var(--holdout); }
+.pill-subtle {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  font-weight: 500;
+}
+.btn-ghost {
+  appearance: none;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.btn-ghost:hover { border-color: var(--border-strong); }
+.btn-ghost[aria-pressed="true"], .filter-pill.active {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+.gate-reasons {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--fail);
+  font-size: 13px;
+}
+.slice-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.slice-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.slice-id { font-family: var(--font-mono); font-weight: 600; }
+.slice-meta { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.chart-wrap { width: 100%; overflow-x: auto; }
+.convergence-svg { width: 100%; height: auto; display: block; }
+.chart-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart-axis { fill: var(--text-muted); font-size: 11px; font-family: var(--font-mono); }
+.chart-line-parity { stroke: var(--pass); stroke-width: 2.25; }
+.chart-line-composite { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 3; }
+.chart-dot-parity { fill: var(--pass); }
+.chart-dot-composite { fill: var(--accent); }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-muted); }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.legend-parity { background: var(--pass); }
+.legend-composite { background: var(--accent); }
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.search-input {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  min-width: 200px;
+}
+.inv-list { display: flex; flex-direction: column; gap: 8px; }
+.inv-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.inv-card[hidden] { display: none; }
+.inv-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 11px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.inv-summary::-webkit-details-marker { display: none; }
+.inv-summary-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.inv-id { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; }
+.inv-desc { color: var(--text-muted); font-size: 12.5px; }
+.inv-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.inv-body {
+  border-top: 1px solid var(--border);
+  padding: 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sub-section { display: flex; flex-direction: column; gap: 6px; }
+.sub-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.failure-list { margin: 0; padding-left: 18px; color: var(--fail); font-size: 13px; }
+.reason-text { margin: 0; color: var(--text); font-size: 13px; }
+.muted-note { margin: 0; color: var(--text-muted); font-size: 12px; }
+.holdout-notice {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px dashed var(--holdout);
+  background: var(--holdout-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+.kv-item {
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kv-key { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+.kv-val { font-size: 12.5px; font-family: var(--font-mono); word-break: break-word; }
+.diff-block {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
+  background: var(--bg);
+  padding: 8px 0;
+}
+.diff-line { padding: 1px 12px; white-space: pre; }
+.diff-add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+.diff-del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
+.diff-hunk { color: var(--diff-hunk-fg); font-weight: 600; }
+.diff-meta { color: var(--text-muted); font-weight: 600; }
+.code-block {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.repro-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.repro-cmd {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+.visual-compare {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--surface-2);
+}
+.visual-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.visual-title { font-size: 12px; font-weight: 600; }
+.visual-actions { display: flex; align-items: center; gap: 10px; }
+.visual-split-readout { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); }
+.compare-stage {
+  position: relative;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: repeating-conic-gradient(var(--surface) 0% 25%, var(--bg) 0% 50%) 50% / 16px 16px;
+  user-select: none;
+}
+.compare-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+.compare-overlay {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 calc(100% - var(--pos, 50%)) 0 0);
+}
+.compare-diff-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--bg);
+  z-index: 4;
+}
+.compare-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pos, 50%);
+  width: 2px;
+  background: var(--accent);
+  transform: translateX(-1px);
+  pointer-events: none;
+  z-index: 3;
+}
+.compare-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #0a0a0c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 13px;
+}
+.compare-tag {
+  position: absolute;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(10, 10, 12, 0.72);
+  color: #fff;
+  z-index: 3;
+  pointer-events: none;
+}
+.compare-tag-left { left: 8px; }
+.compare-tag-right { right: 8px; }
+.compare-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  z-index: 5;
+}
+.single-img-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.single-img-card {
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.single-img-card figcaption {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.single-img-card img {
+  width: 100%;
+  height: auto;
+  border-radius: 4px;
+  display: block;
+}
+</style>
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div>
+        <div class="title-row">
+          <h1>pulseboard-fullstack</h1>
+          <span class="badge badge-warn">PASS WITH WARNINGS</span>
+          <span class="badge badge-pass">ANTI-CHEAT: CLEAN</span>
+          <span class="pill pill-subtle">cli</span><span class="pill pill-subtle">web</span><span class="pill pill-subtle">api</span><span class="pill pill-subtle">image</span>
+        </div>
+        <div class="meta-row">
+          <span>Schema 0.2.0</span>
+          <span>&middot;</span>
+          <span>Verified 2026-12-04T12:00:00.000Z</span>
+          <span>&middot;</span>
+          <span>Total duration 906ms</span>
+        </div>
+      </div>
+      <div class="header-controls">
+        <button type="button" id="theme-toggle" class="btn-ghost">Light theme</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid" aria-label="Parity summary">
+      <div class="kpi-card">
+        <div class="kpi-label">Hard Parity</div>
+        <div class="kpi-value">100.0%</div>
+        <div class="kpi-sub">9 / 9 hard passed</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Composite Score</div>
+        <div class="kpi-value">89.6%</div>
+        <div class="kpi-sub">Overall parity 76.9%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Soft Perceptual</div>
+        <div class="kpi-value">65.3%</div>
+        <div class="kpi-sub">1 / 4 soft passed</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Invariants</div>
+        <div class="kpi-value">10 / 13</div>
+        <div class="kpi-sub">3 failed &middot; 5 holdout</div>
+      </div>
+    </section>
+
+    
+    
+    <section class="panel" aria-label="Slice progress">
+      <div class="panel-head">
+        <h2>Slices</h2>
+        <span class="muted-note">4/5 passed</span>
+      </div>
+      <div class="slice-grid">
+        <div class="slice-pill">
+          <span class="badge badge-pass">passed</span>
+          <span class="slice-id">slice-1-cli-core</span>
+          <span class="slice-title">CLI Core &amp; Formatting</span>
+          <span class="slice-meta">2 inv · 94.0%</span>
+        </div>
+      
+        <div class="slice-pill">
+          <span class="badge badge-pass">passed</span>
+          <span class="slice-id">slice-2-api-contract</span>
+          <span class="slice-title">REST API &amp; Secret Redaction</span>
+          <span class="slice-meta">2 inv · 100.0%</span>
+        </div>
+      
+        <div class="slice-pill">
+          <span class="badge badge-pass">passed</span>
+          <span class="slice-id">slice-3-web-flows</span>
+          <span class="slice-title">Web Dashboard Routes</span>
+          <span class="slice-meta">1 inv · 100.0%</span>
+        </div>
+      
+        <div class="slice-pill">
+          <span class="badge badge-warn">in progress</span>
+          <span class="slice-id">slice-4-visual-fidelity</span>
+          <span class="slice-title">480x300 Visual &amp; Perceptual Parity</span>
+          <span class="slice-meta">3 inv · 84.9%</span>
+        </div>
+      
+        <div class="slice-pill">
+          <span class="badge badge-pass">passed</span>
+          <span class="slice-id">slice-5-holdout-vault</span>
+          <span class="slice-title">Holdout Vault Shield (4 passing, 1 redacted)</span>
+          <span class="slice-meta">5 inv · 80.0%</span>
+        </div>
+      </div>
+    </section>
+  
+    
+    <section class="panel" aria-label="Iteration convergence">
+      <div class="panel-head">
+        <h2>Iteration Convergence</h2>
+        <div class="chart-legend">
+          <span class="legend-item"><span class="legend-dot legend-parity"></span>Hard Parity (100.0%, +62.0%)</span>
+          <span class="legend-item"><span class="legend-dot legend-composite"></span>Composite Score (89.6%)</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg viewBox="0 0 760 220" class="convergence-svg" role="img" aria-label="Hard parity and composite score across 4 iterations">
+          <g>
+        <line x1="48" y1="186.0" x2="736" y2="186.0" class="chart-grid" />
+        <text x="40" y="190.0" text-anchor="end" class="chart-axis">0%</text>
+      </g><g>
+        <line x1="48" y1="144.5" x2="736" y2="144.5" class="chart-grid" />
+        <text x="40" y="148.5" text-anchor="end" class="chart-axis">25%</text>
+      </g><g>
+        <line x1="48" y1="103.0" x2="736" y2="103.0" class="chart-grid" />
+        <text x="40" y="107.0" text-anchor="end" class="chart-axis">50%</text>
+      </g><g>
+        <line x1="48" y1="61.5" x2="736" y2="61.5" class="chart-grid" />
+        <text x="40" y="65.5" text-anchor="end" class="chart-axis">75%</text>
+      </g><g>
+        <line x1="48" y1="20.0" x2="736" y2="20.0" class="chart-grid" />
+        <text x="40" y="24.0" text-anchor="end" class="chart-axis">100%</text>
+      </g>
+          <polyline fill="none" class="chart-line-composite" points="48.0,113.0 277.3,66.5 506.7,39.9 736.0,37.3" />
+          <polyline fill="none" class="chart-line-parity" points="48.0,122.9 277.3,71.5 506.7,38.3 736.0,20.0" />
+          <circle cx="48.0" cy="113.0" r="3.5" class="chart-dot-composite"><title>Iter #1: Composite 44.0% (fail)</title></circle><circle cx="277.3" cy="66.5" r="3.5" class="chart-dot-composite"><title>Iter #2: Composite 72.0% (fail)</title></circle><circle cx="506.7" cy="39.9" r="3.5" class="chart-dot-composite"><title>Iter #3: Composite 88.0% (fail)</title></circle><circle cx="736.0" cy="37.3" r="3.5" class="chart-dot-composite"><title>Iter #4: Composite 89.6% (pass_with_warnings)</title></circle>
+          <circle cx="48.0" cy="122.9" r="3.5" class="chart-dot-parity"><title>Iter #1: Hard Parity 38.0% (3/9)</title></circle><circle cx="277.3" cy="71.5" r="3.5" class="chart-dot-parity"><title>Iter #2: Hard Parity 69.0% (6/9)</title></circle><circle cx="506.7" cy="38.3" r="3.5" class="chart-dot-parity"><title>Iter #3: Hard Parity 89.0% (8/9)</title></circle><circle cx="736.0" cy="20.0" r="3.5" class="chart-dot-parity"><title>Iter #4: Hard Parity 100.0% (9/9)</title></circle>
+          <text x="48.0" y="210" text-anchor="middle" class="chart-axis">#1</text><text x="277.3" y="210" text-anchor="middle" class="chart-axis">#2</text><text x="506.7" y="210" text-anchor="middle" class="chart-axis">#3</text><text x="736.0" y="210" text-anchor="middle" class="chart-axis">#4</text>
+        </svg>
+      </div>
+    </section>
+  
+
+    <section class="panel" aria-label="Invariants">
+      <div class="filter-bar">
+        <div class="filter-group" role="tablist" aria-label="Filter invariants">
+          <button type="button" class="btn-ghost filter-pill active" data-filter="all">All (13)</button>
+          <button type="button" class="btn-ghost filter-pill" data-filter="failed">Failed (3)</button>
+          <button type="button" class="btn-ghost filter-pill" data-filter="passed">Passed (10)</button>
+          <button type="button" class="btn-ghost filter-pill" data-filter="holdout">Holdout (5)</button>
+        </div>
+        <input type="search" id="inv-search" class="search-input" placeholder="Filter by id, type, or description..." aria-label="Search invariants">
+      </div>
+      <div class="inv-list">
+        
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="fail"
+      data-failed="true"
+      data-passed="false"
+      data-holdout="false"
+      data-search="inv-img-dashboard-perceptual image_perceptual soft dashboard hero cta, pro chart bars, and card alignment perceptual fidelity"
+       open
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-fail">FAIL</span>
+          <span class="inv-id">inv-img-dashboard-perceptual</span>
+          <span class="pill pill-subtle">soft</span>
+          <span class="pill pill-subtle">image_perceptual</span>
+          
+          <span class="inv-desc">Dashboard hero CTA, Pro chart bars, and card alignment perceptual fidelity</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">84.9%</span>
+          <span class="inv-dur">118ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      <div class="sub-section"><div class="sub-label">Failures</div><ul class="failure-list"><li>ssim 0.8363 &lt; 0.96</li><li>diffRatio 0.1220 &gt; 0.02</li></ul></div>
+      <div class="sub-section"><div class="sub-label">Diagnostic</div><p class="reason-text">Hero CTA shifted left in amber, Pro card badge/chart bars diverged, and Enterprise card shifted 6px down.</p></div>
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">ssim</span><span class="kv-val">0.8363</span></div><div class="kv-item"><span class="kv-key">diffRatio</span><span class="kv-val">0.1220</span></div><div class="kv-item"><span class="kv-key">diffPixels</span><span class="kv-val">17568</span></div><div class="kv-item"><span class="kv-key">totalPixels</span><span class="kv-val">144000</span></div><div class="kv-item"><span class="kv-key">paletteSimilarity</span><span class="kv-val">0.9816</span></div><div class="kv-item"><span class="kv-key">regionIoU</span><span class="kv-val">0.8818</span></div><div class="kv-item"><span class="kv-key">hammingDistance</span><span class="kv-val">4</span></div><div class="kv-item"><span class="kv-key">referenceHash</span><span class="kv-val">420080202092a000</span></div><div class="kv-item"><span class="kv-key">candidateHash</span><span class="kv-val">420080242480a000</span></div><div class="kv-item"><span class="kv-key">dimensionMismatch</span><span class="kv-val">false</span></div></div></div>
+      
+      
+      <div class="visual-compare" data-visual-compare>
+        <div class="visual-toolbar">
+          <span class="visual-title">Visual Comparison</span>
+          <div class="visual-actions">
+            <span class="visual-split-readout" data-split-readout>50%</span>
+            <button type="button" class="btn-ghost diff-toggle-btn" data-diff-toggle aria-pressed="false">Diff Heatmap</button>
+          </div>
+        </div>
+        <div class="compare-stage" style="--pos: 50%;" data-compare-stage>
+          <img class="compare-img compare-base" src="data:image/png;base64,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" alt="Candidate image for inv-img-dashboard-perceptual">
+          <div class="compare-overlay" data-compare-overlay>
+            <img class="compare-img compare-ref" src="data:image/png;base64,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" alt="Reference image for inv-img-dashboard-perceptual">
+          </div>
+          <img class="compare-img compare-diff-layer" src="data:image/png;base64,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" alt="Pixel diff heatmap for inv-img-dashboard-perceptual" hidden>
+          <div class="compare-divider" data-compare-divider aria-hidden="true">
+            <span class="compare-handle">&#8596;</span>
+          </div>
+          <span class="compare-tag compare-tag-left">Reference</span>
+          <span class="compare-tag compare-tag-right">Candidate</span>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            value="50"
+            class="compare-range"
+            data-compare-range
+            aria-label="Before and after comparison slider for inv-img-dashboard-perceptual"
+          >
+        </div>
+        
+      </div>
+    
+      
+      
+      <div class="sub-section">
+          <div class="sub-label">Reproduce</div>
+          <div class="repro-bar">
+            <code class="repro-cmd" data-repro-text>vibecode-anything verify --target ./captures/dashboard-candidate.png --only inv-img-dashboard-perceptual</code>
+            <button type="button" class="btn-ghost copy-btn" data-copy-repro>Copy</button>
+          </div>
+        </div>
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="fail"
+      data-failed="true"
+      data-passed="false"
+      data-holdout="false"
+      data-search="inv-cli-table-format command soft cli billing summary table preserves two-decimal currency alignment"
+       open
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-fail">FAIL</span>
+          <span class="inv-id">inv-cli-table-format</span>
+          <span class="pill pill-subtle">soft</span>
+          <span class="pill pill-subtle">command</span>
+          
+          <span class="inv-desc">CLI billing summary table preserves two-decimal currency alignment</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">88.0%</span>
+          <span class="inv-dur">46ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      <div class="sub-section"><div class="sub-label">Failures</div><ul class="failure-list"><li>stdout differs from golden (2 added, 2 removed)</li></ul></div>
+      <div class="sub-section"><div class="sub-label">Diagnostic</div><p class="reason-text">Currency formatter dropped trailing fractional zero on Pro and TOTAL rows.</p></div>
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">exitCode</span><span class="kv-val">0</span></div><div class="kv-item"><span class="kv-key">addedLines</span><span class="kv-val">2</span></div><div class="kv-item"><span class="kv-key">removedLines</span><span class="kv-val">2</span></div></div></div>
+      
+      
+      <div class="sub-section"><div class="sub-label">Unified Diff</div><div class="diff-block" role="region" aria-label="Unified diff"><div class="diff-line diff-meta">--- expected</div><div class="diff-line diff-meta">+++ actual</div><div class="diff-line diff-hunk">@@</div><div class="diff-line diff-ctx"> PLAN        USERS   MRR         STATUS</div><div class="diff-line diff-ctx"> starter     142     $4,260.00   active</div><div class="diff-line diff-del">-pro         89      $8,811.00   active</div><div class="diff-line diff-add">+pro         89      $8,811.0    active</div><div class="diff-line diff-ctx"> enterprise  14      $6,986.00   active</div><div class="diff-line diff-del">-TOTAL       245     $20,057.00  ok</div><div class="diff-line diff-add">+TOTAL       245     $20,057.0   ok</div></div></div>
+      
+      <div class="sub-section">
+          <div class="sub-label">Reproduce</div>
+          <div class="repro-bar">
+            <code class="repro-cmd" data-repro-text>node dist/cli.js billing summary --format table</code>
+            <button type="button" class="btn-ghost copy-btn" data-copy-repro>Copy</button>
+          </div>
+        </div>
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="false"
+      data-search="inv-cli-help command hard cli --help flag prints usage and subcommands with exit code 0"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-cli-help</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">command</span>
+          
+          <span class="inv-desc">CLI --help flag prints usage and subcommands with exit code 0</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">32ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      
+      
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">exitCode</span><span class="kv-val">0</span></div><div class="kv-item"><span class="kv-key">matchedTokens</span><span class="kv-val">3</span></div></div></div>
+      
+      
+      
+      
+      
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="false"
+      data-search="inv-api-metrics-schema http hard get /v1/metrics?range=7d returns 200 with valid telemetry json schema"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-api-metrics-schema</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">http</span>
+          
+          <span class="inv-desc">GET /v1/metrics?range=7d returns 200 with valid telemetry JSON schema</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">79ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      
+      
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">status</span><span class="kv-val">200</span></div><div class="kv-item"><span class="kv-key">latencyMs</span><span class="kv-val">79</span></div><div class="kv-item"><span class="kv-key">schemaValid</span><span class="kv-val">true</span></div></div></div>
+      <div class="sub-section"><div class="sub-label">Request Headers</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">Authorization</span><span class="kv-val">[REDACTED]</span></div><div class="kv-item"><span class="kv-key">X-API-Key</span><span class="kv-val">[REDACTED]</span></div><div class="kv-item"><span class="kv-key">Accept</span><span class="kv-val">application/json</span></div></div></div>
+      
+      
+      
+      
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="false"
+      data-search="inv-api-invoice-404 http hard get /v1/invoices/missing-999 returns 404 structured error envelope"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-api-invoice-404</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">http</span>
+          
+          <span class="inv-desc">GET /v1/invoices/missing-999 returns 404 structured error envelope</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">38ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      
+      
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">status</span><span class="kv-val">404</span></div><div class="kv-item"><span class="kv-key">latencyMs</span><span class="kv-val">38</span></div><div class="kv-item"><span class="kv-key">errorCode</span><span class="kv-val">INVOICE_NOT_FOUND</span></div></div></div>
+      
+      
+      
+      
+      
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="false"
+      data-search="inv-web-dashboard-route web_route hard get /dashboard renders main landmarks, title, and zero console errors"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-web-dashboard-route</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">web_route</span>
+          
+          <span class="inv-desc">GET /dashboard renders main landmarks, title, and zero console errors</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">214ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      
+      
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">status</span><span class="kv-val">200</span></div><div class="kv-item"><span class="kv-key">landmarksMatched</span><span class="kv-val">5</span></div><div class="kv-item"><span class="kv-key">consoleErrors</span><span class="kv-val">0</span></div><div class="kv-item"><span class="kv-key">pageErrors</span><span class="kv-val">0</span></div></div></div>
+      
+      
+      
+      
+      
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="false"
+      data-search="inv-img-viewport-dimensions image_layout hard dashboard capture matches exact 480x300 viewport and non-blank invariant"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-img-viewport-dimensions</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">image_layout</span>
+          
+          <span class="inv-desc">Dashboard capture matches exact 480x300 viewport and non-blank invariant</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">18ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      
+      
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">reference</span><span class="kv-val">480x300</span></div><div class="kv-item"><span class="kv-key">candidate</span><span class="kv-val">480x300</span></div><div class="kv-item"><span class="kv-key">nonBlank</span><span class="kv-val">true</span></div></div></div>
+      
+      <div class="single-img-grid"><figure class="single-img-card"><figcaption>Reference</figcaption><img src="data:image/png;base64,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" alt="Reference image for inv-img-viewport-dimensions"></figure></div>
+      
+      
+      
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="false"
+      data-search="inv-img-palette-layout image_layout soft dashboard color palette and structural layout regions match reference"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-img-palette-layout</span>
+          <span class="pill pill-subtle">soft</span>
+          <span class="pill pill-subtle">image_layout</span>
+          
+          <span class="inv-desc">Dashboard color palette and structural layout regions match reference</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">88.2%</span>
+          <span class="inv-dur">27ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      
+      
+      <div class="sub-section"><div class="sub-label">Metrics</div><div class="kv-grid"><div class="kv-item"><span class="kv-key">paletteSimilarity</span><span class="kv-val">0.9816</span></div><div class="kv-item"><span class="kv-key">regionIoU</span><span class="kv-val">0.8818</span></div><div class="kv-item"><span class="kv-key">referenceRegions</span><span class="kv-val">3</span></div><div class="kv-item"><span class="kv-key">candidateRegions</span><span class="kv-val">3</span></div></div></div>
+      
+      <div class="single-img-grid"><figure class="single-img-card"><figcaption>Reference</figcaption><img src="data:image/png;base64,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" alt="Reference image for inv-img-palette-layout"></figure></div>
+      
+      
+      
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="true"
+      data-search="inv-holdout-cli-escaping command hard holdout vault shield: cli utf-8 quoting &amp; escape boundary probe"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-holdout-cli-escaping</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">command</span>
+          <span class="badge badge-holdout">HOLDOUT</span>
+          <span class="inv-desc">Holdout Vault Shield: CLI UTF-8 quoting &amp; escape boundary probe</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">28ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      <div class="holdout-notice">
+        <strong>Redacted Holdout Invariant</strong>
+        <p>Holdout Vault Shield: CLI UTF-8 quoting &amp; escape boundary probe</p>
+        
+        <p class="muted-note">Expected outputs, inputs, raw diffs, and repro commands are withheld for holdout integrity.</p>
+      </div>
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="true"
+      data-search="inv-holdout-api-pagination http hard holdout vault shield: api cursor pagination &amp; burst limit contract"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-holdout-api-pagination</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">http</span>
+          <span class="badge badge-holdout">HOLDOUT</span>
+          <span class="inv-desc">Holdout Vault Shield: API cursor pagination &amp; burst limit contract</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">54ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      <div class="holdout-notice">
+        <strong>Redacted Holdout Invariant</strong>
+        <p>Holdout Vault Shield: API cursor pagination &amp; burst limit contract</p>
+        
+        <p class="muted-note">Expected outputs, inputs, raw diffs, and repro commands are withheld for holdout integrity.</p>
+      </div>
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="true"
+      data-search="inv-holdout-web-auth-guard web_flow hard holdout vault shield: web unauthenticated admin redirect guard"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-holdout-web-auth-guard</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">web_flow</span>
+          <span class="badge badge-holdout">HOLDOUT</span>
+          <span class="inv-desc">Holdout Vault Shield: Web unauthenticated admin redirect guard</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">186ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      <div class="holdout-notice">
+        <strong>Redacted Holdout Invariant</strong>
+        <p>Holdout Vault Shield: Web unauthenticated admin redirect guard</p>
+        
+        <p class="muted-note">Expected outputs, inputs, raw diffs, and repro commands are withheld for holdout integrity.</p>
+      </div>
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="pass"
+      data-failed="false"
+      data-passed="true"
+      data-holdout="true"
+      data-search="inv-holdout-img-aspect-lock image_layout hard holdout vault shield: responsive card grid aspect-ratio lock"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-pass">PASS</span>
+          <span class="inv-id">inv-holdout-img-aspect-lock</span>
+          <span class="pill pill-subtle">hard</span>
+          <span class="pill pill-subtle">image_layout</span>
+          <span class="badge badge-holdout">HOLDOUT</span>
+          <span class="inv-desc">Holdout Vault Shield: Responsive card grid aspect-ratio lock</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">100.0%</span>
+          <span class="inv-dur">19ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      <div class="holdout-notice">
+        <strong>Redacted Holdout Invariant</strong>
+        <p>Holdout Vault Shield: Responsive card grid aspect-ratio lock</p>
+        
+        <p class="muted-note">Expected outputs, inputs, raw diffs, and repro commands are withheld for holdout integrity.</p>
+      </div>
+    </div>
+    </details>
+  
+    <details
+      class="inv-card"
+      data-inv-card
+      data-status="fail"
+      data-failed="true"
+      data-passed="false"
+      data-holdout="true"
+      data-search="inv-holdout-api-edge-case http soft holdout vault shield: api malformed cursor fallback probe (details redacted)"
+      
+    >
+      <summary class="inv-summary">
+        <div class="inv-summary-left">
+          <span class="badge badge-fail">FAIL</span>
+          <span class="inv-id">inv-holdout-api-edge-case</span>
+          <span class="pill pill-subtle">soft</span>
+          <span class="pill pill-subtle">http</span>
+          <span class="badge badge-holdout">HOLDOUT</span>
+          <span class="inv-desc">Holdout Vault Shield: API malformed cursor fallback probe (details redacted)</span>
+        </div>
+        <div class="inv-summary-right">
+          <span class="inv-score">0.0%</span>
+          <span class="inv-dur">47ms</span>
+        </div>
+      </summary>
+      <div class="inv-body">
+      <div class="holdout-notice">
+        <strong>Redacted Holdout Invariant</strong>
+        <p>Holdout Vault Shield: API malformed cursor fallback probe (details redacted)</p>
+        <ul class="failure-list"><li>Holdout Vault Shield: API malformed cursor fallback probe (details redacted)</li></ul>
+        <p class="muted-note">Expected outputs, inputs, raw diffs, and repro commands are withheld for holdout integrity.</p>
+      </div>
+    </div>
+    </details>
+  
+      </div>
+    </section>
+  </main>
+  <script id="vibecode-report-meta" type="application/json">{"target":"pulseboard-fullstack","gate":"pass_with_warnings","hardParity":1,"compositeScore":0.8957984757603544,"total":13,"passed":10,"failed":3,"holdout":5,"timestamp":"2026-12-04T12:00:00.000Z"}</script>
+  <script>
+(function () {
+  var root = document.documentElement;
+  var themeBtn = document.getElementById("theme-toggle");
+  try {
+    var saved = localStorage.getItem("vibecode-report-theme");
+    if (saved === "light" || saved === "dark") {
+      root.setAttribute("data-theme", saved);
+    }
+  } catch (e) {}
+
+  function currentTheme() {
+    var attr = root.getAttribute("data-theme");
+    if (attr === "light" || attr === "dark") return attr;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+
+  function syncThemeLabel() {
+    if (!themeBtn) return;
+    themeBtn.textContent = currentTheme() === "dark" ? "Light theme" : "Dark theme";
+  }
+  syncThemeLabel();
+
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function () {
+      var next = currentTheme() === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("vibecode-report-theme", next); } catch (e) {}
+      syncThemeLabel();
+    });
+  }
+
+  var activeFilter = "all";
+  var searchQuery = "";
+  var cards = Array.prototype.slice.call(document.querySelectorAll("[data-inv-card]"));
+  var filterButtons = Array.prototype.slice.call(document.querySelectorAll("[data-filter]"));
+  var searchInput = document.getElementById("inv-search");
+
+  function applyFilters() {
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      var matchFilter =
+        activeFilter === "all" ||
+        (activeFilter === "failed" && card.getAttribute("data-failed") === "true") ||
+        (activeFilter === "passed" && card.getAttribute("data-passed") === "true") ||
+        (activeFilter === "holdout" && card.getAttribute("data-holdout") === "true");
+      var haystack = card.getAttribute("data-search") || "";
+      var matchSearch = !searchQuery || haystack.indexOf(searchQuery) !== -1;
+      card.hidden = !(matchFilter && matchSearch);
+    }
+  }
+
+  for (var f = 0; f < filterButtons.length; f++) {
+    filterButtons[f].addEventListener("click", function (ev) {
+      var btn = ev.currentTarget;
+      activeFilter = btn.getAttribute("data-filter") || "all";
+      for (var j = 0; j < filterButtons.length; j++) {
+        filterButtons[j].classList.toggle("active", filterButtons[j] === btn);
+      }
+      applyFilters();
+    });
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      searchQuery = String(searchInput.value || "").trim().toLowerCase();
+      applyFilters();
+    });
+  }
+
+  var compares = Array.prototype.slice.call(document.querySelectorAll("[data-visual-compare]"));
+  for (var c = 0; c < compares.length; c++) {
+    (function (box) {
+      var range = box.querySelector("[data-compare-range]");
+      var stage = box.querySelector("[data-compare-stage]");
+      var readout = box.querySelector("[data-split-readout]");
+      var diffBtn = box.querySelector("[data-diff-toggle]");
+      var diffLayer = box.querySelector(".compare-diff-layer");
+
+      if (range && stage) {
+        range.addEventListener("input", function () {
+          var val = Number(range.value);
+          if (!Number.isFinite(val)) val = 50;
+          var clamped = Math.max(0, Math.min(100, val));
+          stage.style.setProperty("--pos", clamped + "%");
+          if (readout) readout.textContent = clamped + "%";
+        });
+      }
+      if (diffBtn && diffLayer) {
+        diffBtn.addEventListener("click", function () {
+          var pressed = diffBtn.getAttribute("aria-pressed") === "true";
+          var next = !pressed;
+          diffBtn.setAttribute("aria-pressed", next ? "true" : "false");
+          diffLayer.hidden = !next;
+        });
+      }
+    })(compares[c]);
+  }
+
+  var copyButtons = Array.prototype.slice.call(document.querySelectorAll("[data-copy-repro]"));
+  for (var b = 0; b < copyButtons.length; b++) {
+    copyButtons[b].addEventListener("click", function (ev) {
+      var btn = ev.currentTarget;
+      var bar = btn.parentElement;
+      var codeEl = bar ? bar.querySelector("[data-repro-text]") : null;
+      var text = codeEl ? codeEl.textContent || "" : "";
+      if (!text) return;
+      function markCopied() {
+        var prev = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(function () { btn.textContent = prev || "Copy"; }, 1400);
+      }
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(text).then(markCopied, markCopied);
+      } else {
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          markCopied();
+        } catch (e) {}
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>
