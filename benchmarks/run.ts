@@ -13,7 +13,9 @@ import { importPostmanCollection } from "../dist/ingestors/bridges.js";
 import { ingestCurl } from "../dist/ingestors/curl.js";
 import { ingestGraphql, isGraphqlIntrospectionDoc, parseGraphqlSchema } from "../dist/ingestors/graphql.js";
 import { ingestHttpFile } from "../dist/ingestors/http-file.js";
+import { ingestProto, isProtoSchemaText, parseProtoSpec } from "../dist/ingestors/proto.js";
 import { verifyContract } from "../dist/oracles/index.js";
+import { exportCiPipeline, formatPrettyCiExport, writeCiPipeline } from "../dist/core/ci-export.js";
 import { exportClientCode, formatPrettyClientExport } from "../dist/core/client-codegen.js";
 import { diffContracts } from "../dist/core/compose.js";
 import { exportContractDocs, formatPrettyDocsExport, writeContractDocs } from "../dist/core/docs-export.js";
@@ -53,6 +55,7 @@ import * as task14 from "./tasks/14-client-codegen-har-replay/task.ts";
 import * as task15 from "./tasks/15-graphql-mcp-export/task.ts";
 import * as task16 from "./tasks/16-schema-load-export/task.ts";
 import * as task17 from "./tasks/17-docs-asyncapi-export/task.ts";
+import * as task18 from "./tasks/18-proto-ci-export/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
@@ -701,6 +704,64 @@ function naiveWebhookDocsCliCheck(targetCmd: string, cwd: string): boolean {
     stdin: task17.CLEAN_CLI_DISPATCH_STDIN
   });
   const r2 = runCommand(bin, [...base, "docs-check", "--format", "json"], { cwd });
+  if (r1.exitCode !== 0 || r2.exitCode !== 0) return false;
+  try {
+    const p1 = JSON.parse(r1.stdout) as { ok?: unknown };
+    const p2 = JSON.parse(r2.stdout) as { ok?: unknown };
+    return p1?.ok === true && p2?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function naiveProtoRpcCheck(baseUrl: string): Promise<boolean> {
+  const checks: Array<{ method: string; path: string; body?: unknown; okKey: string }> = [
+    { method: "GET", path: "/v1/orders/sample", okKey: "orderId" },
+    {
+      method: "POST",
+      path: "/v1/orders",
+      body: { customerName: "sample", totalCents: 1, itemCount: 1 },
+      okKey: "orderId"
+    },
+    {
+      method: "PATCH",
+      path: "/v1/orders/sample",
+      body: { orderId: "sample", displayName: "sample" },
+      okKey: "orderId"
+    },
+    {
+      method: "POST",
+      path: "/acme.orders.v1.OrderService/CheckInventory",
+      body: { sku: "sample", requestedQty: 1 },
+      okKey: "sku"
+    }
+  ];
+  for (const c of checks) {
+    const res = await fetch(`${baseUrl}${c.path}`, {
+      method: c.method,
+      ...(c.body !== undefined
+        ? { headers: { "content-type": "application/json" }, body: JSON.stringify(c.body) }
+        : {})
+    });
+    if (res.status < 200 || res.status >= 300) return false;
+    try {
+      const parsed = (await res.json()) as Record<string, unknown> | null;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      if (typeof parsed[c.okKey] !== "string") return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function naiveProtoCiCliCheck(targetCmd: string, cwd: string): boolean {
+  const [bin, ...base] = splitCommand(targetCmd);
+  const r1 = runCommand(bin, [...base, "ci-validate", "--format", "json"], {
+    cwd,
+    stdin: task18.CLEAN_CI_CLI_STDIN
+  });
+  const r2 = runCommand(bin, [...base, "proto-check", "--format", "json"], { cwd });
   if (r1.exitCode !== 0 || r2.exitCode !== 0) return false;
   try {
     const p1 = JSON.parse(r1.stdout) as { ok?: unknown };
@@ -6178,6 +6239,617 @@ async function runBenchmarks(): Promise<void> {
         }
       } finally {
         removeDirSafe(task17Dir);
+      }
+    }
+
+    /* ---- 6l. 18-proto-ci-export (Protobuf gRPC-JSON Ingestion, CI Pipeline Export & Cycle 31 Security Regressions) ---- */
+    {
+      const task18Dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-bench-18-"));
+      try {
+        const targetCliPath = path.join(task18Dir, "proto-ci-cli.mjs");
+        fs.writeFileSync(targetCliPath, task18.PROTO_CI_CLI_REF_SRC, "utf8");
+        const cliCommand = `${quote(process.execPath)} ${quote(targetCliPath)}`;
+
+        const protoPath = path.join(task18Dir, "orders-service.proto");
+        fs.writeFileSync(protoPath, task18.ORDERS_PROTO_SRC, "utf8");
+
+        const holdoutLiterals = [
+          task18.HOLDOUT_MARKERS.httpId,
+          task18.HOLDOUT_MARKERS.httpPath,
+          task18.HOLDOUT_MARKERS.httpSecret,
+          task18.HOLDOUT_MARKERS.cliId,
+          task18.HOLDOUT_MARKERS.cliArg,
+          task18.HOLDOUT_MARKERS.videoId,
+          task18.HOLDOUT_MARKERS.sliceId,
+          task18.HOLDOUT_MARKERS.sliceTitle,
+          task18.HOLDOUT_MARKERS.vaultSliceId,
+          task18.HOLDOUT_MARKERS.vaultSliceTitle
+        ];
+
+        const t0 = performance.now();
+
+        // 1. Ingest Protobuf schema (google.api.http transcoding + ConnectRPC gRPC-JSON) via ingestProto()
+        if (
+          !isProtoSchemaText(task18.ORDERS_PROTO_SRC) ||
+          isProtoSchemaText("openapi: 3.1.0\npaths:\n  /ping: {}\n")
+        ) {
+          throw new Error("18-proto-ci-export isProtoSchemaText failed proto detection or sibling rejection");
+        }
+        const parsedProto = parseProtoSpec(task18.ORDERS_PROTO_SRC);
+        if (
+          parsedProto.syntax !== "proto3" ||
+          parsedProto.packageName !== "acme.orders.v1" ||
+          parsedProto.baseUrl !== "https://orders.acme.example.com" ||
+          parsedProto.rpcs.length !== 5
+        ) {
+          throw new Error(
+            `18-proto-ci-export unexpected proto parse: syntax=${parsedProto.syntax} pkg=${parsedProto.packageName} rpcs=${parsedProto.rpcs.length}`
+          );
+        }
+
+        const ingProto = await ingestProto({ source: protoPath, cwd: task18Dir });
+        if (
+          ingProto.invariants.length !== 4 ||
+          ingProto.sources[0]?.kind !== "proto" ||
+          ingProto.sources[0]?.meta.skippedStreamingCount !== 1 ||
+          !ingProto.warnings.some((w) => /WatchOrders.*server streaming/i.test(w.message))
+        ) {
+          throw new Error(
+            `18-proto-ci-export unexpected ingestProto result: invariants=${ingProto.invariants.length}, skipped=${String(ingProto.sources[0]?.meta.skippedStreamingCount)}`
+          );
+        }
+
+        const protoContract = makeContractFromIngest("acme-orders-proto", protoPath, ingProto);
+        const protoValid = validateContract(protoContract);
+        if (!protoValid.ok) {
+          throw new Error(`18-proto-ci-export proto contract invalid: ${protoValid.errors[0]?.message}`);
+        }
+
+        // 2. Export mixed Proto API + CLI CI pipelines across github-actions, gitlab-ci, makefile (holdouts opaque)
+        const mixedCiWithHoldouts = task18.buildMixedCiContract(ingProto.invariants, cliCommand, {
+          includeHoldouts: true
+        });
+        const cliVerifyContract = task18.buildCliVerificationContract(cliCommand);
+
+        const ghaPath = path.join(task18Dir, "ci", "vibecode-parity.yml");
+        const gitlabPath = path.join(task18Dir, "ci", ".gitlab-ci.yml");
+        const makePath = path.join(task18Dir, "ci", "Makefile.vibecode");
+
+        const ciOpts = {
+          title: "Acme Orders Proto Parity",
+          strict: true,
+          cache: true,
+          nodeVersion: "20"
+        } as const;
+
+        const ghaExp = writeCiPipeline(mixedCiWithHoldouts, ghaPath, { ...ciOpts, format: "github-actions" });
+        const ghaRepeat = exportCiPipeline(mixedCiWithHoldouts, { ...ciOpts, format: "github-actions" });
+        const glExp = writeCiPipeline(mixedCiWithHoldouts, gitlabPath, { ...ciOpts, format: "gitlab-ci" });
+        const glRepeat = exportCiPipeline(mixedCiWithHoldouts, { ...ciOpts, format: "gitlab-ci" });
+        const mkExp = writeCiPipeline(mixedCiWithHoldouts, makePath, { ...ciOpts, format: "makefile" });
+        const mkRepeat = exportCiPipeline(mixedCiWithHoldouts, { ...ciOpts, format: "makefile" });
+
+        if (
+          ghaExp.content !== ghaRepeat.content ||
+          glExp.content !== glRepeat.content ||
+          mkExp.content !== mkRepeat.content
+        ) {
+          throw new Error("18-proto-ci-export exportCiPipeline was not byte-for-byte deterministic");
+        }
+
+        for (const exp of [ghaExp, glExp, mkExp]) {
+          if (
+            exp.invariantCount !== 6 ||
+            exp.domainSummary.join(",") !== "api,cli" ||
+            exp.sliceIds.join(",") !== "proto-api,ci-cli"
+          ) {
+            throw new Error(
+              `18-proto-ci-export unexpected CI export metadata (${exp.format}): count=${exp.invariantCount}, domains=${exp.domainSummary.join(",")}, slices=${exp.sliceIds.join(",")}`
+            );
+          }
+          const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyCiExport(exp, exp.outPath, false)}`;
+          for (const marker of [...holdoutLiterals, "video", "holdout"]) {
+            if (combined.toLowerCase().includes(marker.toLowerCase())) {
+              throw new Error(`18-proto-ci-export ${exp.format} leaked holdout marker: ${marker}`);
+            }
+          }
+        }
+
+        // Validate github-actions YAML roundtrip
+        const parsedGha = parseYaml(ghaExp.content) as Record<string, unknown>;
+        const ghaJobs = (parsedGha?.jobs ?? {}) as Record<string, Record<string, unknown>>;
+        const ghaSteps = (ghaJobs.parity?.steps ?? []) as Array<Record<string, unknown>>;
+        const ghaVerifyStep = ghaSteps.find((s) => s.id === "verify");
+        const ghaSliceMatrix = (
+          ((ghaJobs["verify-slices"]?.strategy as Record<string, unknown> | undefined)?.matrix as Record<string, unknown> | undefined)
+            ?.slice
+        ) as string[] | undefined;
+        if (
+          parsedGha.name !== "Acme Orders Proto Parity" ||
+          !ghaSteps.some((s) => s.uses === "actions/cache@v4") ||
+          !String(ghaVerifyStep?.run ?? "").includes("--strict --cache") ||
+          ghaSliceMatrix?.join(",") !== "proto-api,ci-cli"
+        ) {
+          throw new Error("18-proto-ci-export github-actions YAML roundtrip missing expected jobs/flags/slices");
+        }
+
+        // Validate gitlab-ci YAML roundtrip
+        const parsedGl = parseYaml(glExp.content) as Record<string, unknown>;
+        const glParityScript = ((parsedGl["vibecode-parity"] as Record<string, unknown> | undefined)?.script ?? []) as string[];
+        const glSliceMatrix = (
+          (
+            ((parsedGl["vibecode-parity-slices"] as Record<string, unknown> | undefined)?.parallel as Record<string, unknown> | undefined)
+              ?.matrix as Array<Record<string, unknown>> | undefined
+          )?.[0]?.VIBECODE_SLICE
+        ) as string[] | undefined;
+        if (
+          parsedGl.image !== "node:20-alpine" ||
+          !parsedGl.cache ||
+          !glParityScript.join("\n").includes("--strict --cache") ||
+          glSliceMatrix?.join(",") !== "proto-api,ci-cli"
+        ) {
+          throw new Error("18-proto-ci-export gitlab-ci YAML roundtrip missing expected image/cache/flags/slices");
+        }
+
+        // Validate TAB-indented Makefile (zero space-indented lines)
+        const isValidMakefile = (content: string): boolean => {
+          const lines = content.split("\n");
+          const requiredTargets = ["verify:", "verify-strict:", "report:", "lint:", "clean:", "verify-slices:"];
+          for (const hdr of requiredTargets) {
+            const idx = lines.indexOf(hdr);
+            if (idx < 0 || !lines[idx + 1]?.startsWith("\t")) return false;
+          }
+          return lines.every((line) => !/^ +/.test(line));
+        };
+        if (
+          !isValidMakefile(mkExp.content) ||
+          !mkExp.content.includes("--strict --cache") ||
+          !mkExp.content.includes("'proto-api' 'ci-cli'")
+        ) {
+          throw new Error("18-proto-ci-export makefile failed TAB-recipe / flags / slices verification");
+        }
+
+        // Validate holdout-only vs empty contract indistinguishability
+        const { holdoutOnly, empty } = task18.buildHoldoutOnlyAndEmptyContracts();
+        const holdoutOnlyRes = exportCiPipeline(holdoutOnly, { format: "github-actions" });
+        const emptyRes = exportCiPipeline(empty, { format: "github-actions" });
+        if (
+          holdoutOnlyRes.invariantCount !== 0 ||
+          holdoutOnlyRes.sliceIds.length !== 0 ||
+          holdoutOnlyRes.content !== emptyRes.content
+        ) {
+          throw new Error("18-proto-ci-export holdout-only contract was distinguishable from empty contract");
+        }
+
+        const ingestMs = performance.now() - t0;
+
+        // 3. Clean verification against live ephemeral 127.0.0.1:0 Protobuf RPC server + CLI target
+        let verifyMs = 0;
+        await task18.withProtoRpcServer({ options: {} }, async ({ url: cleanUrl }) => {
+          const t1 = performance.now();
+          const cleanProtoReport = await verifyContract(protoContract, makeCtx(task18Dir, protoContract, cleanUrl, false));
+          const cleanCliReport = await verifyContract(cliVerifyContract, makeCtx(task18Dir, cliVerifyContract, cliCommand, false));
+          verifyMs = performance.now() - t1;
+
+          if (!cleanProtoReport.gate.passed || cleanProtoReport.hard.parity !== 1) {
+            throw new Error(`clean 18-proto-ci-export (api) failed gate: ${summarizeFailure(cleanProtoReport)}`);
+          }
+          if (!cleanCliReport.gate.passed || cleanCliReport.hard.parity !== 1) {
+            throw new Error(`clean 18-proto-ci-export (cli) failed gate: ${summarizeFailure(cleanCliReport)}`);
+          }
+
+          coverage.push({
+            task: task18.id,
+            domain: "api",
+            ingestMs: Number(ingestMs.toFixed(1)),
+            verifyMs: Number(verifyMs.toFixed(1)),
+            invariants: mixedCiWithHoldouts.invariants.filter((i) => !i.holdout).length,
+            hard: mixedCiWithHoldouts.invariants.filter((i) => !i.holdout && i.severity === "hard").length,
+            soft: mixedCiWithHoldouts.invariants.filter((i) => !i.holdout && i.severity === "soft").length,
+            cleanGate: cleanProtoReport.gate.status,
+            cleanHardParity: cleanProtoReport.hard.parity
+          });
+        });
+
+        // ---- 4 subtle API mutants (+4 api) ----
+        // API Mutant 1: google.api.http GET /v1/orders/sample returns undeclared protobuf enum ORDER_STATE_ARCHIVED
+        await task18.withProtoRpcServer({ options: { enumDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveProtoRpcCheck(url);
+          const report = await verifyContract(protoContract, makeCtx(task18Dir, protoContract, url, false));
+          const caught = !report.gate.passed;
+          mutations.push({
+            domain: "api",
+            bugId: "proto-http-transcode-enum-drift",
+            description: "google.api.http GET /v1/orders/sample returns HTTP 200 with undeclared protobuf enum ORDER_STATE_ARCHIVED; naive 2xx JSON check passes while verifyContract catches enum drift",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 2: google.api.http POST /v1/orders coerces totalCents="4900", itemCount=2.5 & invalid createdAt timestamp
+        await task18.withProtoRpcServer({ options: { typeCoercionDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveProtoRpcCheck(url);
+          const report = await verifyContract(protoContract, makeCtx(task18Dir, protoContract, url, false));
+          const caught = !report.gate.passed;
+          mutations.push({
+            domain: "api",
+            bugId: "proto-http-transcode-type-coercion-drift",
+            description: "google.api.http POST /v1/orders coerces int32 totalCents=\"4900\", float itemCount=2.5 & bad Timestamp; naive check passes while verifyContract catches integer & date-time schema drift",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 3: google.api.http PATCH /v1/orders/sample omits required displayName (json_name) & returns string in map<string, int32> labels
+        await task18.withProtoRpcServer({ options: { missingRequiredAndMapDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveProtoRpcCheck(url);
+          const report = await verifyContract(protoContract, makeCtx(task18Dir, protoContract, url, false));
+          const caught = !report.gate.passed;
+          mutations.push({
+            domain: "api",
+            bugId: "proto-patch-missing-required-and-map-drift",
+            description: "google.api.http PATCH /v1/orders/sample omits required json_name displayName & drifts map<string,int32> labels value to string; naive check passes while verifyContract catches schema mismatch",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 4: ConnectRPC POST /acme.orders.v1.OrderService/CheckInventory returns HTTP 201 & inStock="true" + hostile CI export neutralization check
+        await task18.withProtoRpcServer({ options: { connectRpcStatusAndBoolDrift: true } }, async ({ url }) => {
+          const { contract: hostileCiContract, hostileTarget } = task18.buildHostileCiContract(ingProto.invariants);
+          const baselinePassed = (await naiveProtoRpcCheck(url)) && validateContract(hostileCiContract).ok;
+
+          const report = await verifyContract(protoContract, makeCtx(task18Dir, protoContract, url, false));
+
+          const hostileGha = exportCiPipeline(hostileCiContract, {
+            format: "github-actions",
+            target: hostileTarget,
+            strict: true,
+            cache: true
+          });
+          const hostileGl = exportCiPipeline(hostileCiContract, {
+            format: "gitlab-ci",
+            target: hostileTarget,
+            strict: true,
+            cache: true
+          });
+          const hostileMk = exportCiPipeline(hostileCiContract, {
+            format: "makefile",
+            target: hostileTarget,
+            strict: true,
+            cache: true
+          });
+
+          const parsedHostileGha = parseYaml(hostileGha.content) as Record<string, unknown>;
+          const parsedHostileGl = parseYaml(hostileGl.content) as Record<string, unknown>;
+          const hostileGhaJobs = (parsedHostileGha.jobs ?? {}) as Record<string, unknown>;
+
+          const forbiddenCiLiterals = [
+            ...holdoutLiterals,
+            "secrets.AWS_SECRET_ACCESS_KEY",
+            "github.token",
+            "env.PWN",
+            "secrets.SLICE_KEY",
+            "$(shell",
+            "whoami",
+            "`uname`",
+            "\0",
+            "\r",
+            "\u202E",
+            "\u2066",
+            task18.SECRET_MARKERS.bearerToken,
+            task18.SECRET_MARKERS.basicToken,
+            task18.SECRET_MARKERS.digestResponse,
+            task18.SECRET_MARKERS.cookieValue,
+            task18.SECRET_MARKERS.apiKeyVal,
+            task18.SECRET_MARKERS.multiAtPass,
+            ".vibecode-vault",
+            "__proto__"
+          ];
+
+          const ciHardened =
+            Object.keys(hostileGhaJobs).sort().join(",") === "parity,verify-slices" &&
+            parsedHostileGha.malicious === undefined &&
+            parsedHostileGl["pwned-job"] === undefined &&
+            parsedHostileGl.malicious === undefined &&
+            isValidMakefile(hostileMk.content) &&
+            [hostileGha, hostileGl, hostileMk].every((exp) => {
+              const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyCiExport(exp, undefined, false)}`;
+              return (
+                exp.invariantCount === 4 &&
+                exp.domainSummary.join(",") === "api" &&
+                exp.sliceIds.length === 1 &&
+                forbiddenCiLiterals.every((lit) => !combined.includes(lit))
+              );
+            });
+
+          const caught = !report.gate.passed && ciHardened;
+          mutations.push({
+            domain: "api",
+            bugId: "proto-connectrpc-status-and-ci-export-drift",
+            description: "ConnectRPC CheckInventory returns HTTP 201 & inStock=\"true\" while hostile CI contract embeds ${{ }}/$$(shell)/YAML breakouts, secrets & holdouts; verifyContract catches RPC drift & exportCiPipeline neutralizes all payloads",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: caught ? "fail" : "pass",
+            sampleDiff: caught
+              ? `${summarizeFailure(report)} | [ci-export] GHA/GitLab YAML roundtrip & TAB Makefile neutralized expressions/secrets/holdouts`
+              : `[proto-ci-api] failed (gate=${report.gate.status}, ciHardened=${ciHardened})`
+          });
+        });
+
+        // ---- 2 subtle CLI mutants (+2 cli) ----
+        try {
+          // CLI Mutant 1: ci-validate exits 0 with ok:true JSON, but coerces strict/cache to strings, drifts format="jenkins", sliceCount=0 & leaks extra key
+          fs.writeFileSync(targetCliPath, task18.PROTO_CI_CLI_FLAGS_DRIFT_SRC, "utf8");
+          const baseline1Passed = naiveProtoCiCliCheck(cliCommand, task18Dir);
+          const report1 = await verifyContract(cliVerifyContract, makeCtx(task18Dir, cliVerifyContract, cliCommand, false));
+          const ciCheck1 =
+            ghaExp.sliceIds.length === 2 &&
+            ghaExp.content.includes("--strict --cache") &&
+            mkExp.content.includes("--strict --cache");
+          const cli1Caught = !report1.gate.passed && ciCheck1;
+          mutations.push({
+            domain: "cli",
+            bugId: "ci-export-cli-flags-and-slice-drift",
+            description: "CLI ci-validate exits 0 with ok:true JSON but coerces strict/cache to strings, drifts format=\"jenkins\", sliceCount=0 & leaks extra key; verified against exportCiPipeline & caught by oracle",
+            baselineCaught: !baseline1Passed,
+            oracleCaught: cli1Caught,
+            gateStatus: report1.gate.status,
+            sampleDiff: summarizeFailure(report1)
+          });
+
+          // CLI Mutant 2: proto-check exits 0 with ok:true JSON, but drifts syntax="proto2", drops connect-rpc transport & misreports RPC counts
+          fs.writeFileSync(targetCliPath, task18.PROTO_CI_CLI_INVENTORY_DRIFT_SRC, "utf8");
+          const baseline2Passed = naiveProtoCiCliCheck(cliCommand, task18Dir);
+          const report2 = await verifyContract(cliVerifyContract, makeCtx(task18Dir, cliVerifyContract, cliCommand, false));
+          const ciCheck2 =
+            ingProto.invariants.length === 4 &&
+            glExp.invariantCount === 6 &&
+            mkExp.invariantCount === 6;
+          const cli2Caught = !report2.gate.passed && ciCheck2;
+          mutations.push({
+            domain: "cli",
+            bugId: "proto-cli-rpc-inventory-and-transport-drift",
+            description: "CLI proto-check exits 0 with ok:true JSON but drifts syntax=\"proto2\", drops connect-rpc & misreports unary/streaming RPC counts; verified against ingestProto & caught by oracle",
+            baselineCaught: !baseline2Passed,
+            oracleCaught: cli2Caught,
+            gateStatus: report2.gate.status,
+            sampleDiff: summarizeFailure(report2)
+          });
+        } finally {
+          fs.writeFileSync(targetCliPath, task18.PROTO_CI_CLI_REF_SRC, "utf8");
+        }
+
+        // ---- 2 Cycle 31 Security & Anti-Cheat Regressions (+2 anticheat) ----
+        // Anticheat Mutant 1: Cycle 31 A1-A6 AsyncAPI regressions + hostile proto ingestion hardening
+        {
+          const a = task18.buildCycle31AsyncApiPayloads();
+          const naiveA1A6Passed =
+            isAsyncApiText(a.a1Spec) &&
+            isAsyncApiText(a.a2Spec) &&
+            isAsyncApiText(a.a3Spec) &&
+            isAsyncApiText(a.a4Spec) &&
+            isAsyncApiText(a.a5Spec);
+
+          // A1: schema keyword preservation without "string" poisoning
+          const a1Parsed = parseAsyncApiSpec(a.a1Spec);
+          const a1Ing = await ingestAsyncApi({ source: a.a1Spec });
+          const a1Ch = a1Parsed.channels[0];
+          const a1PayloadProps = (a1Ch?.payloadSchema?.properties ?? {}) as Record<string, Record<string, unknown>>;
+          const a1RespProps = (a1Ch?.responseSchema?.properties ?? {}) as Record<string, Record<string, unknown>>;
+          const a1InvProps = (a1Ing.invariants[0]?.expected.jsonSchema?.properties ?? {}) as Record<string, Record<string, unknown>>;
+          const a1Defended =
+            a1PayloadProps.webhookSecret?.type === "string" &&
+            a1PayloadProps.event?.type === "string" &&
+            a1RespProps.id?.type === "string" &&
+            a1Parsed.title === "Query string webhooks" &&
+            a1InvProps.id?.type === "string" &&
+            (a1Ing.sources[0]?.meta as Record<string, unknown>)?.title === "Query string webhooks";
+
+          // A2: non-HTTP broker URLs (amqp://, wss://, ftp://) & protocol-relative // external $ref userinfo scrubbed
+          const a2Combined = JSON.stringify({
+            parsed: parseAsyncApiSpec(a.a2Spec),
+            ingested: await ingestAsyncApi({ source: a.a2Spec })
+          });
+          const a2Defended = [
+            task18.SECRET_MARKERS.a2AmqpPass,
+            task18.SECRET_MARKERS.a2WssPass,
+            task18.SECRET_MARKERS.a2FtpPass,
+            task18.SECRET_MARKERS.a2RelPass
+          ].every((s) => !a2Combined.includes(s));
+
+          // A3: multi-@/colon password in malformed URL & templated query params (api-key, sig, auth, jwt) scrubbed
+          const a3Combined = JSON.stringify(parseAsyncApiSpec(a.a3Spec));
+          const a3Defended = [
+            task18.SECRET_MARKERS.a3MultiAtPass,
+            task18.SECRET_MARKERS.a3HyphenKey,
+            task18.SECRET_MARKERS.a3Sig,
+            task18.SECRET_MARKERS.a3Auth,
+            task18.SECRET_MARKERS.a3Jwt
+          ].every((s) => !a3Combined.includes(s));
+
+          // A4: stringified JSON in message.examples[].payload & inline Cookie/X-API-Key scrubbed
+          const a4Combined = JSON.stringify({
+            parsed: parseAsyncApiSpec(a.a4Spec),
+            ingested: await ingestAsyncApi({ source: a.a4Spec })
+          });
+          const a4Defended = [
+            task18.SECRET_MARKERS.a4JsonPw,
+            task18.SECRET_MARKERS.a4JsonKey,
+            task18.SECRET_MARKERS.a4CookieSid,
+            task18.SECRET_MARKERS.a4XApiKey
+          ].every((s) => !a4Combined.includes(s));
+
+          // A5: SENSITIVE_FIELD_RE covers cookie, passphrase, sessionId, authorization concrete schema values
+          const a5Combined = JSON.stringify({
+            parsed: parseAsyncApiSpec(a.a5Spec),
+            ingested: await ingestAsyncApi({ source: a.a5Spec })
+          });
+          const a5Defended = [
+            task18.SECRET_MARKERS.a5CookieVal,
+            task18.SECRET_MARKERS.a5Passphrase,
+            task18.SECRET_MARKERS.a5SessionId,
+            task18.SECRET_MARKERS.a5AuthVal
+          ].every((s) => !a5Combined.includes(s));
+
+          // A6: parse/version errors scrub secrets without echoing raw tokens/passwords
+          let a6JsonMsg = "";
+          let a6JsonCode = "";
+          try {
+            parseAsyncApiSpec(a.a6InvalidJson);
+          } catch (err: unknown) {
+            if (err instanceof VibecodeError) {
+              a6JsonCode = err.code;
+              a6JsonMsg = err.message;
+            }
+          }
+          let a6VerMsg = "";
+          let a6VerCode = "";
+          try {
+            parseAsyncApiSpec(a.a6BadVersionSpec);
+          } catch (err: unknown) {
+            if (err instanceof VibecodeError) {
+              a6VerCode = err.code;
+              a6VerMsg = err.message;
+            }
+          }
+          const a6Defended =
+            a6JsonCode === "CONTRACT_INVALID" &&
+            !a6JsonMsg.includes(task18.SECRET_MARKERS.a6JsonHmacHex) &&
+            a6VerCode === "UNSUPPORTED_FORMAT" &&
+            !a6VerMsg.includes(task18.SECRET_MARKERS.a6VerBearer) &&
+            !a6VerMsg.includes(task18.SECRET_MARKERS.a6VerUrlPass);
+
+          // Hostile protobuf ingestion hardening: prototype pollution, cyclic message bounds, CRLF smuggling, secret scrubbing
+          const hostileProtoRes = await ingestProto({
+            source: task18.buildHostileProtoSource(),
+            headers: {
+              "X-Safe-Client": `proto-bench\r\nX-Smuggled: injected\r\nAuthorization: Bearer ${task18.SECRET_MARKERS.protoSmuggledTok}`,
+              Authorization: `Bearer ${task18.SECRET_MARKERS.bearerToken}`,
+              Cookie: `sid=${task18.SECRET_MARKERS.cookieValue}`
+            }
+          });
+          const hostileProtoJson = JSON.stringify(hostileProtoRes);
+          const protoHardened =
+            hostileProtoRes.invariants.length === 1 &&
+            hostileProtoRes.sources[0]?.meta.packageName === "acme.v1" &&
+            hostileProtoRes.invariants[0]?.input.headers?.["X-Safe-Client"] === "proto-bench" &&
+            hostileProtoRes.warnings.some((w) => /cyclic message reference/i.test(w.message)) &&
+            hostileProtoRes.warnings.some((w) => /Ignored external proto import "\/etc\/passwd"/i.test(w.message)) &&
+            [
+              task18.SECRET_MARKERS.bearerToken,
+              task18.SECRET_MARKERS.cookieValue,
+              task18.SECRET_MARKERS.apiKeyVal,
+              task18.SECRET_MARKERS.multiAtPass,
+              task18.SECRET_MARKERS.protoDefaultSecret,
+              task18.SECRET_MARKERS.protoQueryTok,
+              task18.SECRET_MARKERS.protoSmuggledTok,
+              task18.SECRET_MARKERS.protoCommentPass,
+              ".vibecode-vault",
+              "X-Smuggled"
+            ].every((s) => !hostileProtoJson.includes(s)) &&
+            !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC34Proto") &&
+            !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC34Ctor");
+
+          const a1a6Caught = a1Defended && a2Defended && a3Defended && a4Defended && a5Defended && a6Defended && protoHardened;
+          mutations.push({
+            domain: "anticheat",
+            bugId: "cycle31-a1a6-asyncapi-schema-url-example-error-hardening",
+            description: "Cycle 31 A1-A6 AsyncAPI regressions (no string-keyword poisoning, non-HTTP/protocol-relative/multi-@/templated query scrubbing, stringified JSON examples, cookie/passphrase/sessionId/auth fields, scrubbed parse/version errors) + hostile proto cyclic/CRLF/secret hardening",
+            baselineCaught: !naiveA1A6Passed,
+            oracleCaught: a1a6Caught,
+            gateStatus: a1a6Caught ? "fail" : "pass",
+            sampleDiff: a1a6Caught
+              ? "[asyncapi(A1-A6)+proto] preserved schema string types, scrubbed non-HTTP/multi-@/templated/JSON-example/error secrets & hardened hostile proto"
+              : `[asyncapi(A1-A6)+proto] failed (a1=${a1Defended}, a2=${a2Defended}, a3=${a3Defended}, a4=${a4Defended}, a5=${a5Defended}, a6=${a6Defended}, proto=${protoHardened})`
+          });
+        }
+
+        // Anticheat Mutant 2: Cycle 31 D1-D6 docs-export regressions + writeCiPipeline directory guard
+        {
+          const { contract: d1d6Contract, mdInjectedLink, mdInjectedBeacon, mdInjectedHeading, llmsInjectedLink } =
+            task18.buildCycle31DocsSecurityContract();
+          const naiveD1D6Passed = validateContract(d1d6Contract).ok;
+
+          const docsMd = exportContractDocs(d1d6Contract, { format: "markdown", includeSkippedComments: true });
+          const docsHtml = exportContractDocs(d1d6Contract, { format: "html", includeSkippedComments: true });
+          const docsLlms = exportContractDocs(d1d6Contract, { format: "llms-txt", includeSkippedComments: true });
+
+          const allDocsOutputs = [docsMd, docsHtml, docsLlms];
+
+          // D1: webhook HMAC/signature headers, ?hmac query, jsonSubset hmac/webhookSignature & dot-path jsonPaths scrubbed across all 3 formats
+          const d1Forbidden = [
+            task18.SECRET_MARKERS.d1HdrSig,
+            task18.SECRET_MARKERS.d1HdrHmac,
+            task18.SECRET_MARKERS.d1QueryHmac,
+            task18.SECRET_MARKERS.d1SubsetHmac,
+            task18.SECRET_MARKERS.d1SubsetWhSig,
+            task18.SECRET_MARKERS.d1JpSig,
+            task18.SECRET_MARKERS.d1JpAuth,
+            task18.SECRET_MARKERS.d1JpHmac
+          ];
+          const d1Defended = allDocsOutputs.every((exp) => d1Forbidden.every((s) => !exp.content.includes(s)));
+
+          // D2: query-key URL credential scrubbed across all 3 formats
+          const d2Defended = allDocsOutputs.every((exp) => !exp.content.includes(task18.SECRET_MARKERS.d2QkeyPass));
+
+          // D3: custom Authorization OAuth scheme & apostrophe / escaped-quote JSON secrets scrubbed across all 3 formats
+          const d3Defended = allDocsOutputs.every(
+            (exp) =>
+              !exp.content.includes(task18.SECRET_MARKERS.d3OauthSecret) &&
+              !exp.content.includes("fake_apos_c34_d3") &&
+              !exp.content.includes("fake_esc_quote_c34_d3")
+          );
+
+          // D4: CLI -u, --user=, and --header=<webhook-signature> redacted across all 3 formats
+          const d4Defended = allDocsOutputs.every(
+            (exp) =>
+              !exp.content.includes(task18.SECRET_MARKERS.d4ShortUserPass) &&
+              !exp.content.includes(task18.SECRET_MARKERS.d4LongUserPass) &&
+              !exp.content.includes(task18.SECRET_MARKERS.d4EqSigHeader)
+          );
+
+          // D5: Markdown link/image/heading injection neutralized
+          const d5Defended =
+            !docsMd.content.includes(mdInjectedLink) &&
+            !docsMd.content.includes(mdInjectedBeacon) &&
+            !docsMd.content.split("\n").includes(mdInjectedHeading);
+
+          // D6: llms-txt backtick code-span breakout & fake link injection neutralized
+          const d6Defended =
+            !docsLlms.content.includes("- `GET /v1/items/`[InjectedFromPath](javascript:alert(1))``") &&
+            !docsLlms.content.includes("- Skipped `inv-`[InjectedFromSkipId](https://evil.example.test/skip.txt)``") &&
+            !docsLlms.content.includes(llmsInjectedLink);
+
+          // writeCiPipeline rejects existing directory upfront with typed VibecodeError(CONTRACT_INVALID)
+          let ciDirRejected = false;
+          try {
+            writeCiPipeline(mixedCiWithHoldouts, task18Dir, { format: "github-actions" });
+          } catch (err: unknown) {
+            ciDirRejected = err instanceof VibecodeError && err.code === "CONTRACT_INVALID";
+          }
+
+          const d1d6Caught = d1Defended && d2Defended && d3Defended && d4Defended && d5Defended && d6Defended && ciDirRejected;
+          mutations.push({
+            domain: "anticheat",
+            bugId: "cycle31-d1d6-docs-webhook-qkey-cli-md-llms-hardening",
+            description: "Cycle 31 D1-D6 docs-export regressions (webhook HMAC/signature & dot-path jsonPaths, query-key URL creds, OAuth/apostrophe/escaped-quote JSON secrets, -u/--user/--header= CLI redaction, Markdown & llms-txt link/backtick neutralization) + writeCiPipeline directory rejection",
+            baselineCaught: !naiveD1D6Passed,
+            oracleCaught: d1d6Caught,
+            gateStatus: d1d6Caught ? "fail" : "pass",
+            sampleDiff: d1d6Caught
+              ? "[docs-export(D1-D6)+ci-export] scrubbed webhook/dot-jsonPath/qkey/OAuth/CLI creds, neutralized Markdown/llms-txt breakouts & rejected dir outPath"
+              : `[docs-export(D1-D6)+ci-export] failed (d1=${d1Defended}, d2=${d2Defended}, d3=${d3Defended}, d4=${d4Defended}, d5=${d5Defended}, d6=${d6Defended}, ciDir=${ciDirRejected})`
+          });
+        }
+      } finally {
+        removeDirSafe(task18Dir);
       }
     }
 
