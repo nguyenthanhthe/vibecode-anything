@@ -3,12 +3,14 @@ import path from "node:path";
 import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
 import { writeSpecFile } from "../core/spec-writer.js";
 import { writeHtmlReport } from "../core/html-report.js";
+import { renderPrCommentMarkdown, writeParityBadgeSvg, writePrCommentMarkdown } from "../core/badge.js";
+import { redactHoldoutResult } from "../core/parity.js";
 import { readRunHistory } from "../core/run.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
 import { redactHeaders } from "../ingestors/trace.js";
 import { verifyContract } from "../oracles/index.js";
 import { probeAdapters } from "../core/adapters.js";
-import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
+import { getContractSlices, resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
 import { runDoctor } from "../core/doctor.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
@@ -18,6 +20,7 @@ import type {
   ContractV02,
   Diagnostic,
   Domain,
+  Invariant,
   InvariantResult,
   McpServerInstance,
   McpServerOptions,
@@ -148,8 +151,71 @@ const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "vibecode_report",
+    description:
+      "Generate a self-contained visual HTML proof report, parity SVG badge, and/or PR Markdown summary from the last parity report.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        outPath: { type: "string", description: "Output HTML path relative to workspace (default .vibecode/report.html)." },
+        badgePath: { type: "string", description: "Optional output parity SVG badge path relative to workspace." },
+        markdownPath: { type: "string", description: "Optional output PR Markdown summary path relative to workspace." },
+        noReport: { type: "boolean", description: "Skip writing HTML report when only badge/markdown is desired." },
+        label: { type: "string", description: "Custom left-side label text for SVG badge." }
+      },
+      additionalProperties: false
+    }
   }
 ];
+
+interface McpPromptArgument {
+  name: string;
+  description: string;
+  required: boolean;
+}
+
+interface McpPromptDefinition {
+  name: string;
+  description: string;
+  arguments: McpPromptArgument[];
+}
+
+const PROMPTS: readonly McpPromptDefinition[] = [
+  {
+    name: "vibecode_rebuild_slice",
+    description:
+      "Generate a deterministic fresh-context rebuild prompt for the next (or specified) contract slice.",
+    arguments: [
+      {
+        name: "sliceId",
+        description: "Optional slice ID (defaults to next incomplete slice)",
+        required: false
+      },
+      {
+        name: "target",
+        description: "Optional target build command or URL",
+        required: false
+      }
+    ]
+  },
+  {
+    name: "vibecode_fix_failures",
+    description:
+      "Generate a focused fresh-context fix prompt summarizing visible failing invariants and repro commands from the last parity report.",
+    arguments: [
+      {
+        name: "target",
+        description: "Optional target build command or URL",
+        required: false
+      }
+    ]
+  }
+];
+
+const MAX_PROMPT_SPEC_CHARS = 12_000;
+const MAX_PROMPT_DIFF_CHARS = 1_500;
 
 const RESOURCES = [
   {
@@ -261,6 +327,214 @@ function parseMcpBoolean(raw: unknown, fieldName: string): boolean | undefined {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a boolean.`);
   }
   return raw;
+}
+
+function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file path string.`);
+  }
+  if (raw.includes("\0")) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
+  }
+  const trimmed = raw.trim();
+  const baseRoot = path.resolve(rootDir);
+  const resolved = path.resolve(baseRoot, trimmed);
+  const rel = path.relative(baseRoot, resolved);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${trimmed}`);
+  }
+  if (fs.existsSync(baseRoot)) {
+    let realBase: string;
+    try {
+      realBase = fs.realpathSync(baseRoot);
+    } catch {
+      realBase = baseRoot;
+    }
+    let existing = resolved;
+    while (!fs.existsSync(existing)) {
+      const parent = path.dirname(existing);
+      if (parent === existing) break;
+      existing = parent;
+    }
+    if (fs.existsSync(existing)) {
+      let realExisting: string;
+      try {
+        realExisting = fs.realpathSync(existing);
+      } catch {
+        realExisting = existing;
+      }
+      const realRel = path.relative(realBase, realExisting);
+      if (realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${trimmed}`);
+      }
+    }
+  }
+  if (fs.existsSync(resolved)) {
+    const st = fs.statSync(resolved);
+    if (st.isDirectory()) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${trimmed}`);
+    }
+  }
+  return resolved;
+}
+
+function redactMcpText(input: string): string {
+  let out = String(input);
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (envVault) {
+    const resolvedVault = path.resolve(envVault);
+    const variants = new Set([envVault, resolvedVault, resolvedVault.replace(/\\/g, "/")]);
+    for (const v of variants) {
+      if (v) out = out.split(v).join("[REDACTED_VAULT_PATH]");
+    }
+  }
+  out = out.replace(/[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
+  out = out.replace(/(?:[A-Za-z]:\\|\/)[^\s"'`<>()[\]{}]*holdouts?(?:-[a-f0-9]+)?\.json/gi, "[REDACTED_VAULT_PATH]");
+  out = out.replace(/\.vibecode[\\/]holdouts\.json/gi, "[REDACTED_VAULT_PATH]");
+  out = out.replace(/(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi, "$1[REDACTED]$3");
+  out = out.replace(
+    /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|client_secret)=)([^&#\s"'`<>]+)/gi,
+    "$1[REDACTED]"
+  );
+  out = out.replace(/(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi, "$1[REDACTED]");
+  out = out.replace(
+    /(["']\s*(?:authorization|proxy-authorization|x-api-key|x-auth-token)\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
+    "$1[REDACTED]"
+  );
+  out = out.replace(
+    /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b["']\s*[:=]\s*["'])(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
+    "$1[REDACTED]"
+  );
+  out = out.replace(
+    /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^\s"'`;&,}\r\n]+)/gi,
+    "$1[REDACTED]"
+  );
+  out = out.replace(/(\bBearer\s+)([A-Za-z0-9._~+/=-]{2,})/gi, "$1[REDACTED]");
+  return out;
+}
+
+function sanitizeHoldoutResultForMcp(result: InvariantResult, holdoutInv?: Invariant): InvariantResult {
+  const isHoldout =
+    Boolean(holdoutInv) ||
+    result.metrics?.redacted === true ||
+    result.metrics?.holdout === true ||
+    (result as unknown as Record<string, unknown>).holdout === true;
+  if (!isHoldout) return result;
+  if (result.status === "pass" || result.status === "skipped") {
+    return {
+      id: result.id,
+      type: result.type,
+      severity: result.severity,
+      status: result.status,
+      score: result.score,
+      metrics: { redacted: true },
+      ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {})
+    };
+  }
+  const base = holdoutInv
+    ? redactHoldoutResult({ ...holdoutInv, holdout: true }, result, false)
+    : {
+        id: result.id,
+        type: result.type,
+        severity: result.severity,
+        status: result.status,
+        score: result.status === "warn" ? result.score : 0,
+        failures:
+          result.metrics?.redacted === true &&
+          Array.isArray(result.failures) &&
+          typeof result.failures[0] === "string" &&
+          result.failures[0].trim() &&
+          !/\.vibecode-vault|holdouts?(?:-[a-f0-9]+)?\.json/i.test(result.failures[0])
+            ? [redactMcpText(result.failures[0].trim())]
+            : ["Holdout invariant failed (expected details redacted)"],
+        metrics: {
+          ...(result.metrics?.exitCode !== undefined ? { exitCode: result.metrics.exitCode } : {}),
+          redacted: true
+        },
+        ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {})
+      };
+  const safeFailures = (base.failures || ["Holdout invariant failed (expected details redacted)"]).map((f) => {
+    const cleaned = redactMcpText(f);
+    return cleaned.includes("[REDACTED_VAULT_PATH]")
+      ? "Holdout invariant failed (expected details redacted)"
+      : cleaned;
+  });
+  return {
+    id: base.id,
+    type: base.type,
+    severity: base.severity,
+    status: base.status,
+    score: base.score,
+    failures: safeFailures,
+    metrics: {
+      ...(base.metrics?.exitCode !== undefined ? { exitCode: base.metrics.exitCode } : {}),
+      redacted: true
+    },
+    ...(base.durationMs !== undefined ? { durationMs: base.durationMs } : {})
+  };
+}
+
+function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
+  const copy: InvariantResult = { ...result };
+  if (Array.isArray(result.failures)) {
+    copy.failures = result.failures.map((f) => redactMcpText(f));
+  }
+  if (typeof result.reason === "string") {
+    copy.reason = redactMcpText(result.reason);
+  }
+  if (typeof result.repro === "string") {
+    copy.repro = redactMcpText(result.repro);
+  }
+  if (result.diagnostic && typeof result.diagnostic.message === "string") {
+    copy.diagnostic = { ...result.diagnostic, message: redactMcpText(result.diagnostic.message) };
+  }
+  return copy;
+}
+
+function sanitizeReportForMcp(report: ParityReport, holdoutById: ReadonlyMap<string, Invariant>): ParityReport {
+  return {
+    ...report,
+    results: (report.results || []).map((r) => {
+      const holdoutInv = holdoutById.get(r.id);
+      const isHoldout =
+        Boolean(holdoutInv) ||
+        r.metrics?.redacted === true ||
+        r.metrics?.holdout === true ||
+        (r as unknown as Record<string, unknown>).holdout === true;
+      return isHoldout ? sanitizeHoldoutResultForMcp(r, holdoutInv) : sanitizeVisibleResultForMcp(r);
+    })
+  };
+}
+
+function formatCompactDiffForPrompt(diff: Record<string, unknown> | undefined): string | undefined {
+  if (!diff || Object.keys(diff).length === 0) return undefined;
+  const golden = diff.goldenStdout as { unified?: unknown } | undefined;
+  const rawUnified =
+    golden && typeof golden.unified === "string" && golden.unified.trim().length > 0
+      ? golden.unified
+      : typeof diff.unified === "string" && diff.unified.trim().length > 0
+        ? diff.unified
+        : undefined;
+  let text: string;
+  if (rawUnified) {
+    text = redactMcpText(rawUnified);
+  } else {
+    try {
+      const serialized = JSON.stringify(diff, null, 2);
+      if (!serialized || serialized === "{}") return undefined;
+      text = redactMcpText(serialized);
+    } catch {
+      return undefined;
+    }
+  }
+  const normalized = text.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return undefined;
+  const truncated =
+    normalized.length > MAX_PROMPT_DIFF_CHARS
+      ? `${normalized.slice(0, MAX_PROMPT_DIFF_CHARS)}\n... [truncated]`
+      : normalized;
+  return truncated.replace(/`{3,}/g, (match) => match.split("").join(" "));
 }
 
 function sanitizeResult(result: InvariantResult): InvariantResult {
@@ -603,6 +877,364 @@ export function createMcpServer({
     return sanitizeResult(result);
   }
 
+  function toolReport(args: Record<string, unknown> = {}) {
+    const outPath = resolveMcpOutputPath(rootDir, args.outPath, "outPath");
+    const badgePath = resolveMcpOutputPath(rootDir, args.badgePath, "badgePath");
+    const markdownPath = resolveMcpOutputPath(rootDir, args.markdownPath, "markdownPath");
+    const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
+    let label: string | undefined;
+    if (args.label !== undefined) {
+      if (typeof args.label !== "string") {
+        throw new VibecodeError("CONTRACT_INVALID", "label must be a string.");
+      }
+      const trimmedLabel = args.label.trim();
+      if (trimmedLabel) label = trimmedLabel;
+    }
+
+    const contract = readContract(rootDir);
+    const report = readLastReport(rootDir);
+    if (!report) {
+      throw new VibecodeError("CONTRACT_NOT_FOUND", "Missing .vibecode/last-report.json. Run 'vibecode_verify' first.");
+    }
+
+    const holdouts = readHoldouts(rootDir);
+    const holdoutById = new Map<string, Invariant>();
+    for (const h of holdouts) holdoutById.set(h.id, h);
+    for (const inv of contract.invariants) {
+      if (inv.holdout === true && !holdoutById.has(inv.id)) holdoutById.set(inv.id, inv);
+    }
+    const safeReport = sanitizeReportForMcp(report, holdoutById);
+
+    const mergedForHtml: ContractV02 =
+      holdouts.length > 0
+        ? {
+            ...contract,
+            invariants: [
+              ...contract.invariants,
+              ...holdouts.filter((h) => !contract.invariants.some((v) => v.id === h.id))
+            ]
+          }
+        : contract;
+    const history = readRunHistory(rootDir);
+    const slices = summarizeSlices(contract);
+
+    const writtenReportPath = noReport
+      ? undefined
+      : writeHtmlReport(rootDir, {
+          contract: mergedForHtml,
+          report: safeReport,
+          history,
+          workspaceDir: rootDir,
+          ...(outPath ? { outPath } : {})
+        });
+
+    const reportTarget = (report as unknown as { target?: unknown }).target;
+    const prOptions = {
+      contractName: contract.target.name,
+      ...(typeof reportTarget === "string" && reportTarget.trim() ? { target: reportTarget.trim() } : {}),
+      ...(slices.total > 0 ? { slices } : {}),
+      ...(writtenReportPath
+        ? { reportHtmlPath: path.relative(rootDir, writtenReportPath).replace(/\\/g, "/") }
+        : {}),
+      holdoutCount: holdouts.length
+    };
+    const markdownSummary = redactMcpText(renderPrCommentMarkdown(safeReport, prOptions));
+    const writtenMarkdownPath = markdownPath
+      ? writePrCommentMarkdown(markdownPath, safeReport, prOptions)
+      : undefined;
+    const writtenBadgePath = badgePath
+      ? writeParityBadgeSvg(badgePath, safeReport, label !== undefined ? { label } : {})
+      : undefined;
+
+    return {
+      ok: true,
+      tool: "vibecode_report",
+      gate: safeReport.gate,
+      ...(writtenReportPath ? { reportHtmlPath: writtenReportPath } : {}),
+      ...(writtenBadgePath ? { badgePath: writtenBadgePath } : {}),
+      ...(writtenMarkdownPath ? { markdownPath: writtenMarkdownPath } : {}),
+      markdownSummary
+    };
+  }
+
+  function loadPromptContext() {
+    let contract: ContractV02 | null = null;
+    try {
+      contract = readContract(rootDir);
+    } catch (err: unknown) {
+      if (errorCode(err) !== "CONTRACT_NOT_FOUND") throw err;
+    }
+    const holdouts = contract ? readHoldouts(rootDir) : [];
+    const holdoutById = new Map<string, Invariant>();
+    for (const h of holdouts) holdoutById.set(h.id, h);
+    if (contract) {
+      for (const inv of contract.invariants) {
+        if (inv.holdout === true && !holdoutById.has(inv.id)) holdoutById.set(inv.id, inv);
+      }
+    }
+    const rawReport = readLastReport(rootDir);
+    const report = rawReport ? sanitizeReportForMcp(rawReport, holdoutById) : null;
+    const { specPath } = resolveWorkspace(rootDir);
+    let specText: string | null = null;
+    if (fs.existsSync(specPath)) {
+      try {
+        const rawSpec = redactMcpText(fs.readFileSync(specPath, "utf8")).trim();
+        if (rawSpec) {
+          specText =
+            rawSpec.length > MAX_PROMPT_SPEC_CHARS
+              ? `${rawSpec.slice(0, MAX_PROMPT_SPEC_CHARS)}\n\n... [truncated; read vibecode://spec for full specification]`
+              : rawSpec;
+        }
+      } catch {
+        specText = null;
+      }
+    }
+    return { contract, holdouts, holdoutById, report, specText };
+  }
+
+  function buildPromptText(
+    promptName: string,
+    args: Record<string, unknown>
+  ): { ok: true; text: string } | { ok: false; message: string } {
+    const parseOptString = (key: string): { ok: true; value?: string } | { ok: false; message: string } => {
+      const val = args[key];
+      if (val === undefined) return { ok: true };
+      if (typeof val !== "string") {
+        return { ok: false, message: `prompts/get argument "${key}" must be a string` };
+      }
+      const trimmed = val.trim();
+      return { ok: true, ...(trimmed ? { value: trimmed } : {}) };
+    };
+
+    const targetRes = parseOptString("target");
+    if (!targetRes.ok) return targetRes;
+    const safeTarget = targetRes.value ? redactMcpText(targetRes.value) : undefined;
+
+    const { contract, holdouts, holdoutById, report, specText } = loadPromptContext();
+
+    if (promptName === "vibecode_rebuild_slice") {
+      const sliceIdRes = parseOptString("sliceId");
+      if (!sliceIdRes.ok) return sliceIdRes;
+      const requestedSliceId = sliceIdRes.value;
+
+      const lines: string[] = ["# Vibecode Fresh-Context Rebuild Prompt", ""];
+      if (!contract) {
+        lines.push(
+          "No `.vibecode/contract.json` found in this workspace yet.",
+          "",
+          "## Next Steps",
+          "- Run `vibecode_ingest` against your reference source first to create `.vibecode/contract.json` and `.vibecode/SPEC.md`.",
+          "- Then call `prompts/get` for `vibecode_rebuild_slice` again to get the slice-scoped rebuild instructions."
+        );
+        return { ok: true, text: `${lines.join("\n")}\n` };
+      }
+
+      const sliceSummary = summarizeSlices(contract);
+      const allSlices = getContractSlices(contract);
+      let selectedSlice = requestedSliceId
+        ? allSlices.find((s) => s.id === requestedSliceId)
+        : sliceSummary.nextSlice
+          ? allSlices.find((s) => s.id === sliceSummary.nextSlice)
+          : allSlices.find((s) => s.status !== "passed");
+
+      if (requestedSliceId && !selectedSlice) {
+        const validIds = allSlices.map((s) => s.id);
+        return {
+          ok: false,
+          message: `Unknown sliceId "${requestedSliceId}". Valid slice IDs: ${validIds.length > 0 ? validIds.join(", ") : "(none)"}`
+        };
+      }
+
+      lines.push(`- Contract: \`${redactMcpText(contract.target.name)}\``);
+      lines.push(`- Domains: ${contract.target.domains.join(", ")}`);
+      if (safeTarget) lines.push(`- Target: \`${safeTarget}\``);
+      lines.push(`- Slices Progress: ${sliceSummary.passed}/${sliceSummary.total} passed`);
+      if (holdouts.length > 0) {
+        lines.push(`- Hidden Holdouts: ${holdouts.length} (details withheld for anti-overfitting integrity)`);
+      }
+      lines.push("");
+
+      lines.push("## Rules");
+      lines.push("- Treat `.vibecode/SPEC.md` and the visible contract invariants as the single source of truth.");
+      lines.push("- Do NOT edit `.vibecode/contract.json`, `.vibecode/SPEC.md`, or search for holdout tests.");
+      lines.push("- Implement general specification-compliant behavior; never hardcode probe outputs.");
+      lines.push("");
+
+      if (sliceSummary.slices.length > 0) {
+        lines.push("## Contract Slices");
+        for (const s of sliceSummary.slices) {
+          const scoreStr = typeof s.lastScore === "number" ? ` (score ${(s.lastScore * 100).toFixed(1)}%)` : "";
+          lines.push(`- \`${redactMcpText(s.id)}\` — ${redactMcpText(s.title)} [${s.status}, ${s.invariantCount} invariants]${scoreStr}`);
+        }
+        lines.push("");
+      }
+
+      if (selectedSlice) {
+        const invById = new Map(contract.invariants.map((inv) => [inv.id, inv]));
+        const visibleSliceInvs = selectedSlice.invariantIds
+          .filter((id) => !holdoutById.has(id))
+          .map((id) => invById.get(id))
+          .filter((inv): inv is Invariant => inv !== undefined && inv.holdout !== true);
+
+        lines.push(`## Target Slice: \`${redactMcpText(selectedSlice.id)}\` (${redactMcpText(selectedSlice.title)})`);
+        lines.push(`- Status: \`${selectedSlice.status}\``);
+        if (selectedSlice.dependsOn && selectedSlice.dependsOn.length > 0) {
+          lines.push(`- Depends On: ${selectedSlice.dependsOn.map((d) => `\`${redactMcpText(d)}\``).join(", ")}`);
+        }
+        lines.push("");
+        if (visibleSliceInvs.length > 0) {
+          lines.push("### Visible Invariants in Slice");
+          for (const inv of visibleSliceInvs) {
+            const desc = inv.description ? ` — ${redactMcpText(inv.description)}` : "";
+            lines.push(`- \`${redactMcpText(inv.id)}\` (${inv.severity}, ${inv.type})${desc}`);
+          }
+          lines.push("");
+        }
+
+        if (report) {
+          const sliceIdSet = new Set(selectedSlice.invariantIds);
+          const sliceFailures = (report.results || []).filter(
+            (r) =>
+              sliceIdSet.has(r.id) &&
+              !holdoutById.has(r.id) &&
+              r.metrics?.redacted !== true &&
+              (r.status === "fail" || r.status === "error" || r.status === "warn")
+          );
+          if (sliceFailures.length > 0) {
+            lines.push("### Current Failures in This Slice");
+            for (const item of sliceFailures) {
+              const reason =
+                (Array.isArray(item.failures) && item.failures[0]) ||
+                item.reason ||
+                item.diagnostic?.message ||
+                `status=${item.status}`;
+              lines.push(`- \`${redactMcpText(item.id)}\` (${item.severity}, ${item.status}): ${redactMcpText(reason)}`);
+              if (item.repro) {
+                lines.push(`  - Repro: \`${redactMcpText(item.repro)}\``);
+              }
+            }
+            lines.push("");
+          }
+        }
+
+        lines.push("## Verification");
+        const verifyTarget = safeTarget ?? "<your-target-command-or-url>";
+        lines.push(
+          `- Run MCP \`vibecode_verify\` with \`{ "target": "${verifyTarget}", "sliceIds": ["${redactMcpText(selectedSlice.id)}"] }\`.`
+        );
+        lines.push("- Use `vibecode_diff` on any failing invariant ID to inspect full metrics and diffs.");
+        lines.push("");
+      } else {
+        lines.push("## All Slices Passed");
+        lines.push("- Every contract slice currently has status `passed`.");
+        lines.push("- Run a full `vibecode_verify` (without `sliceIds`) to verify all visible and hidden holdout invariants.");
+        lines.push("");
+      }
+
+      if (specText) {
+        lines.push("## Workspace Specification (`.vibecode/SPEC.md`)");
+        lines.push("");
+        lines.push(specText);
+        lines.push("");
+      }
+
+      return { ok: true, text: `${lines.join("\n").trimEnd()}\n` };
+    }
+
+    if (promptName === "vibecode_fix_failures") {
+      const lines: string[] = ["# Vibecode Fresh-Context Fix Failures Prompt", ""];
+      if (contract) {
+        lines.push(`- Contract: \`${redactMcpText(contract.target.name)}\``);
+      }
+      if (safeTarget) {
+        lines.push(`- Target: \`${safeTarget}\``);
+      }
+      if (report) {
+        lines.push(
+          `- Last Gate: \`${report.gate.status}\` (hard ${report.hard.passed}/${report.hard.total}, composite ${(report.compositeScore * 100).toFixed(1)}%)`
+        );
+        if (report.nextAction && report.nextAction !== "none") {
+          lines.push(`- Next Action: \`${report.nextAction}\``);
+        }
+      }
+      lines.push("");
+
+      lines.push("## Rules");
+      lines.push("- Read `.vibecode/SPEC.md` (or resource `vibecode://spec`) as the source of truth.");
+      lines.push("- Fix ONLY the target implementation so all failing invariants below pass.");
+      lines.push("- Do NOT edit `.vibecode/contract.json` or `.vibecode/SPEC.md`, and do NOT search for holdout tests.");
+      lines.push("- After fixing, re-run `vibecode_verify` until `gate.passed` is `true`.");
+      lines.push("");
+
+      if (!report) {
+        lines.push("## Last Parity Report");
+        lines.push("No `.vibecode/last-report.json` exists yet. Run `vibecode_verify` first, then request this prompt again.");
+        lines.push("");
+      } else {
+        const issues = (report.results || []).filter(
+          (r) => r.status === "fail" || r.status === "error" || r.status === "warn"
+        );
+        const visibleIssues = issues.filter((r) => !holdoutById.has(r.id) && r.metrics?.redacted !== true);
+        const holdoutIssues = issues.filter((r) => holdoutById.has(r.id) || r.metrics?.redacted === true);
+
+        if (visibleIssues.length === 0 && holdoutIssues.length === 0) {
+          lines.push("## Failing Invariants");
+          lines.push("All evaluated invariants in the last parity report passed.");
+          lines.push("");
+        } else {
+          if (visibleIssues.length > 0) {
+            lines.push(`## Visible Failing & Warned Invariants (${visibleIssues.length})`);
+            for (const item of visibleIssues) {
+              lines.push("", `### \`${redactMcpText(item.id)}\` (${item.severity} | ${item.type} | ${item.status})`);
+              const failures =
+                Array.isArray(item.failures) && item.failures.length > 0
+                  ? item.failures
+                  : [item.reason || item.diagnostic?.message || `Invariant ${item.status}`];
+              for (const f of failures.slice(0, 8)) {
+                lines.push(`- ${redactMcpText(f)}`);
+              }
+              if (typeof item.repro === "string" && item.repro.trim()) {
+                lines.push(`- Repro: \`${redactMcpText(item.repro.trim())}\``);
+              }
+              const diffExcerpt = formatCompactDiffForPrompt(item.diff);
+              if (diffExcerpt) {
+                lines.push("- Diff:");
+                lines.push("```text");
+                lines.push(diffExcerpt);
+                lines.push("```");
+              }
+            }
+            lines.push("");
+          }
+
+          if (holdoutIssues.length > 0) {
+            lines.push(`## Redacted Holdout Failures (${holdoutIssues.length})`);
+            lines.push("Expected values, inputs, diffs, and repro commands are withheld for holdout integrity.");
+            for (const item of holdoutIssues) {
+              const hint =
+                Array.isArray(item.failures) && item.failures[0]
+                  ? redactMcpText(item.failures[0])
+                  : "Holdout invariant failed (expected details redacted)";
+              lines.push(`- \`${redactMcpText(item.id)}\` (${item.severity}, ${item.status}) [holdout redacted]: ${hint}`);
+            }
+            lines.push("");
+          }
+        }
+      }
+
+      if (specText) {
+        lines.push("## Workspace Specification (`.vibecode/SPEC.md`)");
+        lines.push("");
+        lines.push(specText);
+        lines.push("");
+      }
+
+      return { ok: true, text: `${lines.join("\n").trimEnd()}\n` };
+    }
+
+    return { ok: false, message: `Unknown prompt: ${promptName}` };
+  }
+
   async function callTool(name: string, args: Record<string, unknown>) {
     switch (name) {
       case "vibecode_ingest":
@@ -615,6 +1247,8 @@ export function createMcpServer({
         return toolDiff(args);
       case "vibecode_doctor":
         return toolDoctor(args);
+      case "vibecode_report":
+        return toolReport(args);
       default:
         throw new VibecodeError("UNSUPPORTED_FORMAT", `Unknown tool: ${name}`);
     }
@@ -689,7 +1323,8 @@ export function createMcpServer({
           protocolVersion,
           capabilities: {
             tools: { listChanged: false },
-            resources: { subscribe: false, listChanged: false }
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false }
           },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
           instructions: INSTRUCTIONS
@@ -737,6 +1372,50 @@ export function createMcpServer({
         } catch (err: unknown) {
           const diag = toDiagnostic(err);
           return fail(RESOURCE_UNAVAILABLE, diag.message, diag);
+        }
+      }
+      case "prompts/list":
+        return reply({ prompts: PROMPTS });
+      case "prompts/get": {
+        const params = rec.params;
+        if (params === null || typeof params !== "object" || Array.isArray(params)) {
+          return fail(INVALID_PARAMS, "prompts/get params must be an object");
+        }
+        const paramsObj = params as Record<string, unknown>;
+        const name = paramsObj.name;
+        if (typeof name !== "string" || !name) {
+          return fail(INVALID_PARAMS, "prompts/get requires params.name");
+        }
+        const rawArgs = paramsObj.arguments;
+        if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+          return fail(INVALID_PARAMS, "prompts/get params.arguments must be a plain object");
+        }
+        const promptDef = PROMPTS.find((p) => p.name === name);
+        if (!promptDef) {
+          return fail(INVALID_PARAMS, `Unknown prompt: ${name}`);
+        }
+        const promptArgs = (rawArgs as Record<string, unknown> | undefined) || {};
+        try {
+          const rendered = buildPromptText(promptDef.name, promptArgs);
+          if (!rendered.ok) {
+            return fail(INVALID_PARAMS, rendered.message);
+          }
+          return reply({
+            description: promptDef.description,
+            messages: [
+              {
+                role: "user",
+                content: {
+                  type: "text",
+                  text: rendered.text
+                }
+              }
+            ]
+          });
+        } catch (err: unknown) {
+          const diag = toDiagnostic(err);
+          log(`prompt ${name} failed: ${diag.code} ${diag.message}`);
+          return fail(INTERNAL_ERROR, diag.message, diag);
         }
       }
       default:
