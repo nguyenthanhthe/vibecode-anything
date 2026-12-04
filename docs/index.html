@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>vibecode-anything v0.4.0 — Differential Verification Oracle for Coding Agents</title>
-  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 88 / 88 (100%) accuracy, 0 runtime dependencies.">
+  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 96 / 96 (100%) accuracy, 0 runtime dependencies.">
   <meta name="theme-color" content="#0f172a">
   <style>
     :root {
@@ -906,8 +906,8 @@
         <div class="kpi-grid" aria-label="Key metrics">
           <div class="kpi-card" style="--kpi-accent: #16a34a;">
             <div class="kpi-label">Oracle Accuracy</div>
-            <div class="kpi-value">88 / 88</div>
-            <div class="kpi-sub">100.0% caught vs 0 / 88 naive baseline</div>
+            <div class="kpi-value">96 / 96</div>
+            <div class="kpi-sub">100.0% caught vs 0 / 96 naive baseline</div>
           </div>
           <div class="kpi-card" style="--kpi-accent: #38bdf8;">
             <div class="kpi-label">Runtime Dependencies</div>
@@ -1118,8 +1118,8 @@
             <text x="924" y="254" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#93c5fd">action.yml · baseline</text>
             <text x="924" y="271" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">PR regression gate · SVG badge</text>
             <rect x="914" y="290" width="172" height="44" rx="7" fill="#0b1220" stroke="#26334d"/>
-            <text x="924" y="308" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">export-tests · export-openapi</text>
-            <text x="924" y="324" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">mock · export-http · lock · MCP</text>
+            <text x="924" y="308" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">export-tests · export-client</text>
+            <text x="924" y="324" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">openapi · http · har · mock · MCP</text>
 
             <!-- Closed-Loop Feedback Arrow -->
             <path d="M779 345 V380 Q779 388 771 388 H567 Q559 388 559 380 V349" fill="none" stroke="url(#cLoop)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrAmber)"/>
@@ -1228,12 +1228,13 @@
 <span class="tok-com"># Or ingest directly from a recorded browser .har archive</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--from-har</span> ./session.har <span class="tok-flag">--force</span>
 
-<span class="tok-com"># Verify candidate build with optional Playwright storage state &amp; export .spec.ts tests</span>
+<span class="tok-com"># Verify candidate build with optional Playwright storage state &amp; export .spec.ts / W3C HAR 1.2</span>
 <span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--target</span> <span class="tok-str">"http://localhost:4000"</span> <span class="tok-flag">--storage-state</span> ./auth.json <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
-<span class="tok-cmd">vibecode-anything</span> export-tests <span class="tok-flag">--format</span> playwright <span class="tok-flag">--out</span> ./e2e/parity.spec.ts <span class="tok-flag">--target</span> <span class="tok-str">"http://localhost:4000"</span></pre>
+<span class="tok-cmd">vibecode-anything</span> export-tests <span class="tok-flag">--format</span> playwright <span class="tok-flag">--out</span> ./e2e/parity.spec.ts <span class="tok-flag">--target</span> <span class="tok-str">"http://localhost:4000"</span>
+<span class="tok-cmd">vibecode-anything</span> export-har <span class="tok-flag">--out</span> ./trace.har <span class="tok-flag">--base-url</span> <span class="tok-str">"http://localhost:4000"</span> <span class="tok-flag">--pretty</span></pre>
             <div class="tab-footer">
               <span class="check-chip">DOM landmarks &amp; titles</span>
-              <span class="check-chip">web_flow &amp; web_network</span>
+              <span class="check-chip">W3C HAR 1.2 ingest &amp; export-har</span>
               <span class="check-chip">Playwright .spec.ts codegen</span>
               <span class="check-chip">Hidden --holdout-route vault</span>
             </div>
@@ -1256,16 +1257,17 @@
 <span class="tok-com"># Verify live endpoints for status codes, JSON schemas &amp; 404/error invariants</span>
 <span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--target</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
 
-<span class="tok-com"># Reverse-compile HTTP invariants into OpenAPI 3.0.3, .http/cURL/Postman &amp; local mock</span>
+<span class="tok-com"># Reverse-compile HTTP invariants into OpenAPI 3.0.3, typed clients (ts-fetch|python|go), .http &amp; mock</span>
 <span class="tok-cmd">vibecode-anything</span> export-openapi <span class="tok-flag">--format</span> yaml <span class="tok-flag">--out</span> ./openapi.yaml <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
+<span class="tok-cmd">vibecode-anything</span> export-client <span class="tok-flag">--format</span> ts-fetch <span class="tok-flag">--out</span> ./client.ts <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-http <span class="tok-flag">--format</span> http-file <span class="tok-flag">--out</span> ./api.http <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
 <span class="tok-cmd">vibecode-anything</span> mock <span class="tok-flag">--port</span> 4010 <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> report <span class="tok-flag">--badge</span> .vibecode/parity.svg <span class="tok-flag">--markdown</span> .vibecode/pr-summary.md</pre>
             <div class="tab-footer">
               <span class="check-chip">OpenAPI 3.0.3 import &amp; export</span>
+              <span class="check-chip">export-client: ts-fetch, python &amp; go</span>
               <span class="check-chip">export-http: http-file, curl &amp; postman</span>
               <span class="check-chip">Deterministic mock --port &amp; --dry-run</span>
-              <span class="check-chip">Insomnia v4, Bruno .bru, GQL &amp; cURL</span>
             </div>
           </div>
 
@@ -1312,16 +1314,17 @@
 <span class="tok-cmd">vibecode-anything</span> lint <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> merge <span class="tok-flag">--with</span> ./api/.vibecode/contract.json <span class="tok-flag">--prefix</span> api <span class="tok-flag">--on-conflict</span> prefix <span class="tok-flag">--pretty</span>
 
-<span class="tok-com"># 3. Export tests/HTTP (http-file | curl | postman), preview mock &amp; gate PR regressions</span>
+<span class="tok-com"># 3. Export tests, typed SDKs (ts-fetch|python|go), W3C HAR 1.2, preview mock &amp; PR diff</span>
 <span class="tok-cmd">vibecode-anything</span> export-tests <span class="tok-flag">--format</span> vitest <span class="tok-flag">--out</span> ./tests/parity.test.ts <span class="tok-flag">--target</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
-<span class="tok-cmd">vibecode-anything</span> export-http <span class="tok-flag">--format</span> postman <span class="tok-flag">--out</span> ./collection.json <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
+<span class="tok-cmd">vibecode-anything</span> export-client <span class="tok-flag">--format</span> python <span class="tok-flag">--out</span> ./sdk/client.py <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
+<span class="tok-cmd">vibecode-anything</span> export-har <span class="tok-flag">--out</span> ./trace.har <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> mock <span class="tok-flag">--port</span> 4010 <span class="tok-flag">--dry-run</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> diff <span class="tok-flag">--baseline</span> .vibecode/main-report.json <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span></pre>
             <div class="tab-footer">
               <span class="check-chip">discover &amp; lock --check</span>
-              <span class="check-chip">mock --port &amp; --dry-run</span>
-              <span class="check-chip">export-tests, export-http &amp; OpenAPI</span>
-              <span class="check-chip">Lint, merge &amp; baseline diff</span>
+              <span class="check-chip">export-client (ts-fetch, python, go)</span>
+              <span class="check-chip">export-har (W3C HAR 1.2)</span>
+              <span class="check-chip">mock, lint, merge &amp; baseline diff</span>
             </div>
           </div>
 
@@ -1400,9 +1403,9 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
         <div class="section-head">
           <div>
             <div class="section-kicker">Benchmark Evidence</div>
-            <h2>88 / 88 subtle bugs caught vs 0 / 88 naive baseline</h2>
+            <h2>96 / 96 subtle bugs caught vs 0 / 96 naive baseline</h2>
             <p class="section-desc">
-              Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, matching image dimensions). The differential oracle catches 100% across all 13 tasks &amp; 9 categories.
+              Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, matching image dimensions). The differential oracle catches 100% across all 14 tasks &amp; 9 categories.
             </p>
           </div>
           <code class="inline-code">node benchmarks/run.ts</code>
@@ -1412,11 +1415,11 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
           <div class="bench-summary">
             <div class="bench-stat bench-stat-oracle">
               <div class="bench-stat-label">vibecode-anything Oracle</div>
-              <div class="bench-stat-num" style="color: #86efac;">88 / 88 (100.0%)</div>
+              <div class="bench-stat-num" style="color: #86efac;">96 / 96 (100.0%)</div>
             </div>
             <div class="bench-stat bench-stat-base">
               <div class="bench-stat-label">Naive Baseline Caught</div>
-              <div class="bench-stat-num" style="color: #fca5a5;">0 / 88 (0.0%)</div>
+              <div class="bench-stat-num" style="color: #fca5a5;">0 / 96 (0.0%)</div>
             </div>
             <div class="bench-stat">
               <div class="bench-stat-label">Warm --cache Replay</div>
@@ -1454,15 +1457,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">web</span>
-                <span class="bench-cat-note">10 mutants · DOM landmarks, routes, flows, Playwright export &amp; mock server</span>
+                <span class="bench-cat-note">12 mutants · DOM landmarks, routes, flows, Playwright, mock &amp; export-har</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">10 / 10 (100.0%)</div>
-                <div class="score-base">0 / 10 (0.0%)</div>
+                <div class="score-oracle">12 / 12 (100.0%)</div>
+                <div class="score-base">0 / 12 (0.0%)</div>
               </div>
             </div>
 
@@ -1499,15 +1502,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">api</span>
-                <span class="bench-cat-note">38 mutants · OpenAPI, mock server, export-http, Insomnia, Bruno, GQL, .http, Postman &amp; cURL</span>
+                <span class="bench-cat-note">42 mutants · OpenAPI, export-client, export-har, mock, export-http, Insomnia, Bruno &amp; GQL</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">38 / 38 (100.0%)</div>
-                <div class="score-base">0 / 38 (0.0%)</div>
+                <div class="score-oracle">42 / 42 (100.0%)</div>
+                <div class="score-base">0 / 42 (0.0%)</div>
               </div>
             </div>
 
@@ -1529,15 +1532,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">anticheat</span>
-                <span class="bench-cat-note">9 mutants · STUB_CONSTANT_OUTPUT, overfit, lock tamper, holdout mock &amp; secret lint</span>
+                <span class="bench-cat-note">11 mutants · STUB_CONSTANT_OUTPUT, overfit, lock tamper, holdout exports &amp; secret lint</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">9 / 9 (100.0%)</div>
-                <div class="score-base">0 / 9 (0.0%)</div>
+                <div class="score-oracle">11 / 11 (100.0%)</div>
+                <div class="score-base">0 / 11 (0.0%)</div>
               </div>
             </div>
 
@@ -1574,15 +1577,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row bench-row-total" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">Total Across All 9 Categories</span>
-                <span class="bench-cat-note">88 reproducible subtle bugs across 13 tasks · offline zero-dep suite</span>
+                <span class="bench-cat-note">96 reproducible subtle bugs across 14 tasks · offline zero-dep suite</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">88 / 88 (100.0%)</div>
-                <div class="score-base">0 / 88 (0.0%)</div>
+                <div class="score-oracle">96 / 96 (100.0%)</div>
+                <div class="score-base">0 / 96 (0.0%)</div>
               </div>
             </div>
           </div>
