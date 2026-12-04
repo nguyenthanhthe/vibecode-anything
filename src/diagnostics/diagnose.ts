@@ -14,14 +14,12 @@ import {
 } from "./spatial.js";
 import type {
   AntiCheatReport,
-  BBox,
   ContractV02,
   Invariant,
   InvariantResult,
   LayoutRegion,
   MatchedRegion,
-  ParityReport,
-  WebBoundingBox
+  ParityReport
 } from "../core/types.js";
 
 export type FailureCategory =
@@ -97,26 +95,43 @@ const ANSI = {
 } as const;
 
 const DEFAULT_MAX_EVIDENCE = 4;
+const MAX_EVIDENCE_ITEMS_CAP = 50;
 const DEFAULT_MAX_BRIEF_CHARS = 2400;
+const MAX_CLASSIFY_CHARS = 32_768;
+const MAX_EVIDENCE_LINE_CHARS = 4096;
+const MAX_DIFF_LINES = 200;
+const MAX_DIFF_LINE_CHARS = 4096;
+const MAX_BBOX_REGIONS = 256;
 const REDACTED_HOLDOUT_TOKEN = "[REDACTED_HOLDOUT]";
 
 // Linear-time (ReDoS-safe) sanitization patterns.
+// eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+// eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const UNC_OR_DEVICE_PATH_RE = /^(?:\\\\|\/\/)/;
+const DRIVE_RELATIVE_PATH_RE = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
 const TOKEN_SCAN_RE = /[^\s"'`<>()[\]{}]+/g;
-const HOLDOUT_FILE_RE = /(?:^|[\\/])holdouts?(?:-[a-z0-9._-]+)?\.json(?:$|[?#:,;])|\bholdouts?(?:-[a-z0-9._-]+)?\.json\b/i;
-const URL_CREDENTIALS_RE = /([a-z][a-z0-9+.-]{1,15}:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
+const HOLDOUT_FILE_RE = /(?:^|[\\/_])holdouts?(?:-[a-z0-9._-]+)?\.json(?:$|[?#:,;])|\bholdouts?(?:-[a-z0-9._-]+)?\.json\b/i;
+const VAULT_ENV_ASSIGN_RE =
+  /(\bVIBECODE_VAULT_DIR\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
+const URL_CREDENTIALS_RE = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{1,15}:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
+const BARE_USERPASS_RE = /(^|[\s"'`(<\[=])([A-Za-z0-9._~%-]{1,64}:[^@\s"'`<>\/()[\]{}=,;]{1,128})(@[A-Za-z0-9.-]+)/g;
 const SENSITIVE_QUERY_PARAM_RE =
-  /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature)=)([^&#\s"'`<>]+)/gi;
-const SENSITIVE_COOKIE_RE = /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
+  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
 const SENSITIVE_JSON_FIELD_RE =
-  /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["']\s*[:=]\s*["'])([^"'\r\n]+)(["'])/gi;
+  /(["']\b(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["'][ \t]*[:=][ \t]*["'])((?:\\[^\r\n]|[^"'\\\r\n])+)(["'])/gi;
+const SENSITIVE_COOKIE_RE = /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)([^\r\n}]+)/gi;
 const SENSITIVE_HEADER_VALUE_RE =
-  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|password|passwd)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
-const SENSITIVE_ASSIGN_RE = /(\b(?:secret|token|jwt)\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
-const AUTH_SCHEME_TOKEN_RE = /(\b(?:Bearer|Basic)\s+)([A-Za-z0-9._~+/=-]{4,})/gi;
+  /(\b(?:authorization|proxy-authorization|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|password|passwd)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)[ \t]+)?[^\s'",;})&#]+)/gi;
+const SENSITIVE_ENV_ASSIGN_RE =
+  /(\b[A-Z0-9_]{0,40}(?:SECRET|TOKEN|API_?KEY|PASSWORD|PASSWD|PRIVATE_?KEY|JWT|AUTH_?KEY|CLIENT_?SECRET|SIGNING_?KEY|ACCESS_?KEY)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
+const AUTH_SCHEME_TOKEN_RE = /(\b(?:Bearer|Basic)[ \t]+)([A-Za-z0-9._~+/=-]{4,})/gi;
 const STANDALONE_API_KEY_RE =
-  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g;
+  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|pk_(?:live|test)_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,})\b/g;
 
 // Linear-time classification patterns.
 const ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
@@ -131,29 +146,97 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+function ownProp(obj: unknown, key: string): unknown {
+  return isRecord(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function style(text: string, codes: string, useColor: boolean): string {
   return useColor ? `${codes}${text}${ANSI.reset}` : text;
 }
 
+function getActiveVaultPrefixes(): string[] {
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (!envVault) return [];
+  const out = new Set<string>();
+  const addVariant = (candidate: string): void => {
+    const trimmed = candidate.trim().replace(/[\\/]+$/, "");
+    if (trimmed.length < 4) return;
+    const abs = path.resolve(trimmed);
+    if (abs === path.parse(abs).root) return;
+    out.add(trimmed.replace(/\\/g, "/").toLowerCase());
+  };
+  addVariant(envVault);
+  const absVault = path.resolve(envVault);
+  addVariant(absVault);
+  try {
+    if (fs.existsSync(absVault)) addVariant(fs.realpathSync(absVault));
+  } catch {
+    // ignore inaccessible vault path
+  }
+  return [...out];
+}
+
+function redactVaultSubstringsWithSpaces(text: string, vaultPrefixes: readonly string[]): string {
+  const spaced = vaultPrefixes.filter((p) => p.includes(" "));
+  if (spaced.length === 0) return text;
+  let current = text;
+  for (const needle of spaced) {
+    const normalized = current.replace(/\\/g, "/").toLowerCase();
+    let idx = normalized.indexOf(needle);
+    if (idx === -1) continue;
+    let out = "";
+    let cursor = 0;
+    while (idx !== -1) {
+      out += current.slice(cursor, idx) + "[REDACTED_VAULT]";
+      let end = idx + needle.length;
+      while (end < current.length && !/[\s"'`<>()[\]{}]/.test(current[end])) end++;
+      cursor = end;
+      idx = normalized.indexOf(needle, cursor);
+    }
+    out += current.slice(cursor);
+    current = out;
+  }
+  return current;
+}
+
 function sanitizeText(input: string): string {
-  return String(input)
+  const vaultPrefixes = getActiveVaultPrefixes();
+  let text = String(input)
     .replace(ANSI_ESCAPE_RE, "")
     .replace(CONTROL_CHARS_RE, "")
-    .replace(TOKEN_SCAN_RE, (tok) =>
-      tok.toLowerCase().includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(tok) ? "[REDACTED_VAULT]" : tok
-    )
+    .replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
+  if (vaultPrefixes.length > 0) {
+    text = redactVaultSubstringsWithSpaces(text, vaultPrefixes);
+  }
+  return text
+    .replace(TOKEN_SCAN_RE, (tok) => {
+      const normTok = tok.replace(/\\/g, "/").toLowerCase();
+      if (normTok.includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(tok)) return "[REDACTED_VAULT]";
+      for (const prefix of vaultPrefixes) {
+        if (normTok.includes(prefix)) return "[REDACTED_VAULT]";
+      }
+      return tok;
+    })
     .replace(URL_CREDENTIALS_RE, "$1[REDACTED]$3")
+    .replace(BARE_USERPASS_RE, "$1[REDACTED]$3")
     .replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
     .replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3")
+    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
     .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_ASSIGN_RE, "$1[REDACTED]")
+    .replace(SENSITIVE_ENV_ASSIGN_RE, "$1[REDACTED]")
     .replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]")
     .replace(STANDALONE_API_KEY_RE, "[REDACTED]");
 }
 
 function sanitizeLine(input: string): string {
   return sanitizeText(input).replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function sanitizeBoundedLine(input: string, maxChars: number): string {
+  const raw = String(input);
+  if (raw.length <= maxChars) return sanitizeLine(raw);
+  const sliced = sanitizeLine(raw.slice(0, maxChars + 256));
+  return sliced.length > maxChars ? `${sliced.slice(0, Math.max(0, maxChars - 3))}...` : sliced;
 }
 
 function makeCls(
@@ -166,23 +249,27 @@ function makeCls(
 }
 
 function isRedactedHoldout(result: InvariantResult, invariant?: Invariant): boolean {
-  const raw = result as unknown as Record<string, unknown>;
+  if (invariant?.holdout === true) return true;
+  if (!isRecord(result)) return false;
+  const metrics = ownProp(result, "metrics");
   return (
-    raw.redacted === true ||
-    raw.holdout === true ||
-    result.metrics?.redacted === true ||
-    result.metrics?.holdout === true ||
-    invariant?.holdout === true
+    ownProp(result, "redacted") === true ||
+    ownProp(result, "holdout") === true ||
+    ownProp(metrics, "redacted") === true ||
+    ownProp(metrics, "holdout") === true
   );
 }
 
-function extractUnifiedDiff(diff: Record<string, unknown> | undefined): string | null {
+function extractUnifiedDiff(diff: unknown): string | null {
   if (!isRecord(diff)) return null;
+  const goldenStdout = ownProp(diff, "goldenStdout");
+  const stdout = ownProp(diff, "stdout");
+  const body = ownProp(diff, "body");
   for (const c of [
-    diff.unified,
-    isRecord(diff.goldenStdout) ? diff.goldenStdout.unified : undefined,
-    isRecord(diff.stdout) ? diff.stdout.unified : undefined,
-    isRecord(diff.body) ? diff.body.unified : undefined
+    ownProp(diff, "unified"),
+    ownProp(goldenStdout, "unified"),
+    ownProp(stdout, "unified"),
+    ownProp(body, "unified")
   ]) {
     if (typeof c === "string" && c.trim()) return c;
   }
@@ -190,11 +277,14 @@ function extractUnifiedDiff(diff: Record<string, unknown> | undefined): string |
 }
 
 function extractDiffEntries(result: InvariantResult): Array<Record<string, unknown>> {
+  if (!isRecord(result)) return [];
+  const diff = ownProp(result, "diff");
+  if (!isRecord(diff)) return [];
   const out: Array<Record<string, unknown>> = [];
   for (const key of ["jsonPaths", "jsonSubset"] as const) {
-    const arr = result.diff?.[key];
+    const arr = ownProp(diff, key);
     if (!Array.isArray(arr)) continue;
-    for (const entry of arr) {
+    for (const entry of arr.slice(0, 64)) {
       if (isRecord(entry)) out.push(entry);
     }
   }
@@ -205,26 +295,53 @@ function parseUnifiedDiff(unified: string): { removed: string[]; added: string[]
   const removed: string[] = [];
   const added: string[] = [];
   let contextCount = 0;
-  for (const line of unified.replace(/\r\n/g, "\n").split("\n")) {
+  const bounded = unified.length > MAX_CLASSIFY_CHARS ? unified.slice(0, MAX_CLASSIFY_CHARS) : unified;
+  const lines = bounded.replace(/\r\n/g, "\n").split("\n");
+  const limit = Math.min(lines.length, MAX_DIFF_LINES);
+  for (let i = 0; i < limit; i++) {
+    const line = lines[i];
     if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("@@")) continue;
-    if (line.startsWith("-")) removed.push(line.slice(1));
-    else if (line.startsWith("+")) added.push(line.slice(1));
-    else if (line.startsWith(" ")) contextCount++;
+    const clipped = line.length > MAX_DIFF_LINE_CHARS ? line.slice(0, MAX_DIFF_LINE_CHARS) : line;
+    if (clipped.startsWith("-")) removed.push(clipped.slice(1));
+    else if (clipped.startsWith("+")) added.push(clipped.slice(1));
+    else if (clipped.startsWith(" ")) contextCount++;
   }
   return { removed, added, contextCount };
 }
 
+function getFailureStrings(result: InvariantResult): string[] {
+  if (!isRecord(result)) return [];
+  const raw = ownProp(result, "failures");
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const f of raw) {
+    if (typeof f === "string" && f.trim()) out.push(f.trim());
+  }
+  return out;
+}
+
 function collectRawSignals(result: InvariantResult): { failures: string[]; text: string; unified: string | null } {
-  const failures: string[] = [];
-  for (const f of result.failures || []) {
-    if (typeof f === "string" && f.trim()) failures.push(f.trim());
+  const failures = getFailureStrings(result);
+  const reason = ownProp(result, "reason");
+  if (typeof reason === "string" && reason.trim()) failures.push(reason.trim());
+  const diag = ownProp(result, "diagnostic");
+  const diagMsg = ownProp(diag, "message");
+  if (typeof diagMsg === "string" && diagMsg.trim()) {
+    failures.push(diagMsg.trim());
   }
-  if (typeof result.reason === "string" && result.reason.trim()) failures.push(result.reason.trim());
-  if (typeof result.diagnostic?.message === "string" && result.diagnostic.message.trim()) {
-    failures.push(result.diagnostic.message.trim());
+  const unified = extractUnifiedDiff(ownProp(result, "diff"));
+  const parts: string[] = [];
+  let totalLen = 0;
+  for (const f of failures) {
+    if (totalLen >= MAX_CLASSIFY_CHARS) break;
+    const take = f.slice(0, MAX_CLASSIFY_CHARS - totalLen);
+    parts.push(take);
+    totalLen += take.length + 1;
   }
-  const unified = extractUnifiedDiff(result.diff);
-  return { failures, text: unified ? `${failures.join("\n")}\n${unified}` : failures.join("\n"), unified };
+  if (unified && totalLen < MAX_CLASSIFY_CHARS) {
+    parts.push(unified.slice(0, MAX_CLASSIFY_CHARS - totalLen));
+  }
+  return { failures, text: parts.join("\n"), unified };
 }
 
 function hasDistinctMatches(text: string, re: RegExp, minCount = 2): boolean {
@@ -271,9 +388,10 @@ function hasDynamicDrift(result: InvariantResult, text: string): boolean {
 }
 
 function linePairOffByOne(a: string, b: string): { expected: number; actual: number } | null {
+  if (a.length > MAX_DIFF_LINE_CHARS || b.length > MAX_DIFF_LINE_CHARS) return null;
   const numsA = [...a.matchAll(INT_TOKEN_RE)];
   const numsB = [...b.matchAll(INT_TOKEN_RE)];
-  if (numsA.length === 0 || numsA.length !== numsB.length) return null;
+  if (numsA.length === 0 || numsA.length !== numsB.length || numsA.length > 64) return null;
   if (a.replace(INT_TOKEN_RE, "#") !== b.replace(INT_TOKEN_RE, "#")) return null;
   let found: { expected: number; actual: number } | null = null;
   for (let i = 0; i < numsA.length; i++) {
@@ -284,6 +402,47 @@ function linePairOffByOne(a: string, b: string): { expected: number; actual: num
     else return null;
   }
   return found;
+}
+
+function safeStableSerialize(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>(),
+  budget: { count: number } = { count: 0 }
+): string {
+  if (budget.count >= 256) return '"[Truncated]"';
+  budget.count++;
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (typeof value === "string") return JSON.stringify(value.length > 256 ? value.slice(0, 256) : value);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "bigint") return `${value.toString()}n`;
+  if (typeof value !== "object") return JSON.stringify(String(value));
+  const obj = value as object;
+  if (seen.has(obj)) return '"[Circular]"';
+  if (depth >= 8) return '"[MaxDepth]"';
+  seen.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      const items = obj.slice(0, 64).map((item) => safeStableSerialize(item, depth + 1, seen, budget));
+      return `[${items.join(",")}]`;
+    }
+    const rec = obj as Record<string, unknown>;
+    const keys = Object.keys(rec).slice(0, 64).sort();
+    const parts: string[] = [];
+    for (const k of keys) {
+      let v: unknown;
+      try {
+        v = rec[k];
+      } catch {
+        v = "[Unreadable]";
+      }
+      parts.push(`${JSON.stringify(k)}:${safeStableSerialize(v, depth + 1, seen, budget)}`);
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(obj);
+  }
 }
 
 function detectOffByOne(
@@ -331,10 +490,13 @@ function detectOffByOne(
       return { high: false, detail: `golden diff has ${removed.length === 1 ? "missing" : "extra"} 1 boundary line` };
     }
   }
-  if (isRecord(result.diff)) {
-    for (const h of [result.diff, result.diff.goldenStdout, result.diff.stdout, result.diff.body]) {
-      if (isRecord(h) && typeof h.added === "number" && typeof h.removed === "number" && h.added + h.removed === 1) {
-        return { high: false, detail: `output boundary drift (${h.removed === 1 ? "1 line removed" : "1 line added"})` };
+  const diff = ownProp(result, "diff");
+  if (isRecord(diff)) {
+    for (const h of [diff, ownProp(diff, "goldenStdout"), ownProp(diff, "stdout"), ownProp(diff, "body")]) {
+      const added = ownProp(h, "added");
+      const removed = ownProp(h, "removed");
+      if (typeof added === "number" && typeof removed === "number" && added + removed === 1) {
+        return { high: false, detail: `output boundary drift (${removed === 1 ? "1 line removed" : "1 line added"})` };
       }
     }
   }
@@ -351,23 +513,42 @@ function hasReorderedItems(result: InvariantResult, unified: string | null): boo
     }
   }
   return extractDiffEntries(result).some((e) => {
-    if (!Array.isArray(e.expected) || !Array.isArray(e.actual) || e.expected.length < 2 || e.expected.length !== e.actual.length) {
+    const expected = ownProp(e, "expected");
+    const actual = ownProp(e, "actual");
+    if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length < 2 || expected.length !== actual.length) {
       return false;
     }
-    const eSorted = e.expected.map((v) => JSON.stringify(v)).sort();
-    const aSorted = e.actual.map((v) => JSON.stringify(v)).sort();
+    if (expected.length > 200) return false;
+    const eSorted = expected.map((v) => safeStableSerialize(v)).sort();
+    const aSorted = actual.map((v) => safeStableSerialize(v)).sort();
     return eSorted.every((v, i) => v === aSorted[i]);
   });
 }
 
-function primaryFailureLine(failures: readonly string[], fallback: string): string {
-  const clean = sanitizeLine(failures[0] || fallback);
+function primaryFailureLine(failures: readonly unknown[], fallback: string): string {
+  const first = Array.isArray(failures)
+    ? failures.find((f): f is string => typeof f === "string" && f.trim().length > 0)
+    : undefined;
+  const raw = first || fallback;
+  const clean = sanitizeLine(raw.length > 4096 ? raw.slice(0, 4096) : raw);
   return clean.length > 140 ? `${clean.slice(0, 137)}...` : clean;
 }
 
 export function classifyFailure(result: InvariantResult, invariant?: Invariant): FailureClassification {
+  if (!isRecord(result)) {
+    return makeCls(
+      "BEHAVIORAL_MISMATCH",
+      "low",
+      "Behavioral mismatch: malformed invariant result",
+      "Compare candidate output against the contract expectations and fix the diverging logic."
+    );
+  }
   const redacted = isRedactedHoldout(result, invariant);
-  const diagCode = result.diagnostic?.code;
+  const diag = ownProp(result, "diagnostic");
+  const diagCode = typeof ownProp(diag, "code") === "string" ? (ownProp(diag, "code") as string) : undefined;
+  const resultFailures = getFailureStrings(result);
+  const resultReason = typeof ownProp(result, "reason") === "string" ? (ownProp(result, "reason") as string) : undefined;
+  const resultMetrics = ownProp(result, "metrics");
 
   // 1. Anti-cheat integrity violation.
   if (
@@ -377,7 +558,7 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   ) {
     const head = redacted
       ? "Anti-cheat integrity violation detected"
-      : `Anti-cheat violation: ${primaryFailureLine(result.failures || [], result.reason || "suspected stubbing or tampering")}`;
+      : `Anti-cheat violation: ${primaryFailureLine(resultFailures, resultReason || "suspected stubbing or tampering")}`;
     return makeCls(
       "ANTI_CHEAT_VIOLATION",
       "high",
@@ -396,17 +577,27 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
         collectRawSignals(result).text
       ))
   ) {
-    const adapter = result.diagnostic?.adapter ? sanitizeLine(result.diagnostic.adapter) : "optional adapter";
+    if (redacted) {
+      return makeCls(
+        "ADAPTER_UNAVAILABLE",
+        "high",
+        "Optional adapter unavailable (details redacted)",
+        "Install the missing optional adapter (Playwright, ffmpeg, or sharp) or supply a supported fallback target."
+      );
+    }
+    const diagAdapter = ownProp(diag, "adapter");
+    const diagInstall = ownProp(diag, "installHint");
+    const diagFallback = ownProp(diag, "fallbackHint");
+    const diagMsg = ownProp(diag, "message");
+    const adapter = typeof diagAdapter === "string" && diagAdapter.trim() ? sanitizeLine(diagAdapter) : "optional adapter";
     const fixParts = [
-      result.diagnostic?.installHint ? `Install via \`${sanitizeLine(result.diagnostic.installHint)}\`.` : "",
-      result.diagnostic?.fallbackHint ? sanitizeLine(result.diagnostic.fallbackHint) : ""
+      typeof diagInstall === "string" && diagInstall.trim() ? `Install via \`${sanitizeLine(diagInstall)}\`.` : "",
+      typeof diagFallback === "string" && diagFallback.trim() ? sanitizeLine(diagFallback) : ""
     ].filter(Boolean);
     return makeCls(
       "ADAPTER_UNAVAILABLE",
       "high",
-      redacted
-        ? `Optional adapter unavailable (${adapter})`
-        : `Adapter unavailable (${adapter}): ${primaryFailureLine(result.failures || [], result.reason || result.diagnostic?.message || "missing dependency")}`,
+      `Adapter unavailable (${adapter}): ${primaryFailureLine(resultFailures, resultReason || (typeof diagMsg === "string" ? diagMsg : "missing dependency"))}`,
       fixParts.join(" ") || "Install the missing optional adapter (Playwright, ffmpeg, or sharp) or supply a supported fallback target."
     );
   }
@@ -414,7 +605,8 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   // 3. Strict holdout guard: NEVER inspect failures, diff, repro, or expected values.
   if (redacted) {
     const hint = typeof invariant?.holdoutHint === "string" && invariant.holdoutHint.trim() ? sanitizeLine(invariant.holdoutHint) : "";
-    const statusCode = typeof result.metrics?.status === "number" ? result.metrics.status : null;
+    const statusVal = ownProp(resultMetrics, "status");
+    const statusCode = typeof statusVal === "number" ? statusVal : null;
     if (statusCode === 401 || statusCode === 403) {
       return makeCls(
         "AUTH_FAILURE",
@@ -434,8 +626,9 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   }
 
   const { failures, text, unified } = collectRawSignals(result);
-  const firstLine = primaryFailureLine(failures, `invariant ${result.id} ${result.status}`);
-  const metricStatus = typeof result.metrics?.status === "number" ? result.metrics.status : null;
+  const firstLine = primaryFailureLine(failures, `invariant ${String(result.id ?? "unknown")} ${String(result.status ?? "fail")}`);
+  const statusMetric = ownProp(resultMetrics, "status");
+  const metricStatus = typeof statusMetric === "number" ? statusMetric : null;
 
   // 4. Authentication / authorization failure.
   const isHttpAuth =
@@ -460,8 +653,8 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   // 5. Timeout / stream truncation / premature EOF.
   if (
     diagCode === "EXEC_TIMEOUT" ||
-    result.metrics?.timedOut === true ||
-    result.metrics?.truncated === true ||
+    ownProp(resultMetrics, "timedOut") === true ||
+    ownProp(resultMetrics, "truncated") === true ||
     /\b(?:TIMEOUT:|timed?\s*out|exceeded\s+\d+\s*ms|AbortError|ETIMEDOUT|unexpected\s+end\s+of\s+(?:json|input|stream)|unexpected\s+eof|truncated|premature\s+close|stream\s+(?:ended|aborted|closed)|socket\s+hang\s+up|ECONNRESET)\b/i.test(
       text
     )
@@ -480,10 +673,11 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     /\b(?:no\s+such\s+option|bad\s+option|flag\s+provided\s+but\s+not\s+defined|requires\s+an?\s+argument|missing\s+required\s+(?:flag|option|argument))\b/i.test(
       text
     );
-  const invFlagArgs = (invariant?.input?.args || []).filter((a) => typeof a === "string" && /^--?[A-Za-z]/.test(a));
+  const rawInvArgs = Array.isArray(invariant?.input?.args) ? invariant.input.args : [];
+  const invFlagArgs = rawInvArgs.filter((a): a is string => typeof a === "string" && /^--?[A-Za-z]/.test(a));
   const exit2WithFlag =
     result.type === "command" &&
-    (result.metrics?.exitCode === 2 || /\bexitCode\s+expected\s+\[?0\]?\s*,\s*got\s+2\b/i.test(text)) &&
+    (ownProp(resultMetrics, "exitCode") === 2 || /\bexitCode\s+expected\s+\[?0\]?\s*,\s*got\s+2\b/i.test(text)) &&
     (invFlagArgs.length > 0 || CLI_FLAG_TOKEN_RE.test(text) || /\busage:/i.test(text));
   if (explicitMissingFlag || exit2WithFlag) {
     const flagHint = CLI_FLAG_TOKEN_RE.exec(text)?.[1] || invFlagArgs[0];
@@ -519,14 +713,19 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   }
 
   // 9. JSON/payload schema drift.
-  const hasSchemaDiff = Array.isArray(result.diff?.jsonSchema) && result.diff.jsonSchema.length > 0;
+  const resultDiff = ownProp(result, "diff");
+  const jsonSchemaDiff = ownProp(resultDiff, "jsonSchema");
+  const jsonSubsetDiff = ownProp(resultDiff, "jsonSubset");
+  const hasSchemaDiff = Array.isArray(jsonSchemaDiff) && jsonSchemaDiff.length > 0;
   const hasSubsetTypeOrMissing =
-    Array.isArray(result.diff?.jsonSubset) &&
-    result.diff.jsonSubset.some((e) => isRecord(e) && (e.actual === undefined || typeof e.expected !== typeof e.actual));
+    Array.isArray(jsonSubsetDiff) &&
+    jsonSubsetDiff.some(
+      (e) => isRecord(e) && (ownProp(e, "actual") === undefined || typeof ownProp(e, "expected") !== typeof ownProp(e, "actual"))
+    );
   const schemaTextMatch =
     /\b(?:jsonSchema\b|not\s+valid\s+JSON|schema\s+(?:drift|mismatch|error|validation)|missing\s+required\s+(?:property|field|key)|additionalProperties|unexpected\s+(?:property|field)|expected\s+type\b|type\s+mismatch)\b/i.test(
       text
-    ) || /\bjsonPath\s+[^:]+:\s*not\s+found\b/i.test(text);
+    ) || /\bjsonPath\s+[^:\r\n]{1,200}:\s*not\s+found\b/i.test(text);
   if (hasSchemaDiff || hasSubsetTypeOrMissing || schemaTextMatch) {
     return makeCls(
       "SCHEMA_DRIFT",
@@ -540,7 +739,7 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   const hasExplicitContrast = /\b(?:contrast\s+ratio|color\s+contrast|wcag|luminance\s+contrast|insufficient\s+contrast)\b/i.test(text);
   const hasPaletteSignal = /\b(?:paletteSimilarity|colorDelta|color\s+mismatch|palette\s+mismatch)\b/i.test(text);
   const hasStrongLayoutSignal =
-    result.metrics?.dimensionMismatch === true ||
+    ownProp(resultMetrics, "dimensionMismatch") === true ||
     /\b(?:regionIoU|layoutIoU|dimensionMismatch|width\s+expected|height\s+expected|aspectRatio\s+delta|motion\s+region|layout\s+shift|bounding\s*box|candidate\s+image\s+is\s+blank)\b/i.test(
       text
     );
@@ -586,17 +785,18 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   }
 
   // 13. Fallback behavioral mismatch.
-  const fixByType: Record<string, string> = {
-    repo_exports: "Create the missing module files and export all expected symbols with matching kinds/signatures.",
-    web_route: "Verify route rendering, title/landmark DOM structure, and expected background network requests.",
-    web_network: "Verify route rendering, title/landmark DOM structure, and expected background network requests.",
-    http: "Compare HTTP status code, headers, and response payload against the reference endpoint behavior.",
-    command: "Compare CLI exit code, stdout/stderr, and filesystem side effects against the reference implementation."
-  };
+  const fixByType = new Map<string, string>([
+    ["repo_exports", "Create the missing module files and export all expected symbols with matching kinds/signatures."],
+    ["web_route", "Verify route rendering, title/landmark DOM structure, and expected background network requests."],
+    ["web_network", "Verify route rendering, title/landmark DOM structure, and expected background network requests."],
+    ["http", "Compare HTTP status code, headers, and response payload against the reference endpoint behavior."],
+    ["command", "Compare CLI exit code, stdout/stderr, and filesystem side effects against the reference implementation."]
+  ]);
   const fallbackFix =
     metricStatus !== null && metricStatus >= 500
       ? "Inspect server error logs/stack traces for the HTTP 5xx response and handle the failing request path cleanly."
-      : fixByType[result.type] || "Compare candidate output against the contract expectations and fix the diverging logic.";
+      : (typeof result.type === "string" ? fixByType.get(result.type) : undefined) ||
+        "Compare candidate output against the contract expectations and fix the diverging logic.";
   return makeCls("BEHAVIORAL_MISMATCH", failures.length > 0 ? "medium" : "low", `Behavioral mismatch: ${firstLine}`, fallbackFix);
 }
 
@@ -614,31 +814,86 @@ function extractAntiCheatReasons(antiCheat: ParityReport["antiCheat"]): string[]
   return reasons.length > 0 ? reasons : ["Anti-cheat flagged suspected stubbed outputs or holdout overfitting"];
 }
 
-function isInsideDir(baseDir: string, targetPath: string): boolean {
+function isSameOrInsideDir(baseDir: string, targetPath: string): boolean {
   const normBase = process.platform === "win32" ? baseDir.toLowerCase() : baseDir;
   const normTarget = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
   const rel = path.relative(normBase, normTarget);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel));
+}
+
+function isStrictlyInsideDir(baseDir: string, targetPath: string): boolean {
+  const normBase = process.platform === "win32" ? baseDir.toLowerCase() : baseDir;
+  const normTarget = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
+  const rel = path.relative(normBase, normTarget);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel);
+}
+
+function isInsideVaultDir(targetPath: string): boolean {
+  if (targetPath.toLowerCase().includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(targetPath)) {
+    return true;
+  }
+  const defaultVault = path.join(os.homedir(), ".vibecode-vault");
+  if (isSameOrInsideDir(defaultVault, targetPath)) return true;
+  try {
+    if (fs.existsSync(defaultVault) && isSameOrInsideDir(fs.realpathSync(defaultVault), targetPath)) {
+      return true;
+    }
+  } catch {
+    // ignore inaccessible default vault
+  }
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (envVault) {
+    const vaultAbs = path.resolve(envVault);
+    if (isSameOrInsideDir(vaultAbs, targetPath)) return true;
+    try {
+      if (fs.existsSync(vaultAbs) && isSameOrInsideDir(fs.realpathSync(vaultAbs), targetPath)) {
+        return true;
+      }
+    } catch {
+      // ignore inaccessible env vault
+    }
+  }
+  return false;
 }
 
 function resolveSafeImagePath(candidate: unknown, cwd?: string): string | null {
-  if (typeof candidate !== "string" || !candidate.trim()) return null;
+  if (typeof candidate !== "string") return null;
+  if (UNSAFE_PATH_CHARS_RE.test(candidate)) return null;
   const raw = candidate.trim();
+  if (!raw) return null;
+  if (UNC_OR_DEVICE_PATH_RE.test(raw) || DRIVE_RELATIVE_PATH_RE.test(raw)) return null;
+  if (process.platform !== "win32" && (WINDOWS_DRIVE_PATH_RE.test(raw) || raw.startsWith("\\"))) return null;
   if (raw.toLowerCase().includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(raw)) return null;
-  const baseDir = path.resolve(cwd || process.cwd());
-  const resolved = path.resolve(baseDir, raw);
-  try {
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
-    const realTarget = fs.realpathSync(resolved);
-    const realBase = fs.existsSync(baseDir) ? fs.realpathSync(baseDir) : baseDir;
-    if (!isInsideDir(realBase, realTarget)) return null;
-    if (isInsideDir(path.join(os.homedir(), ".vibecode-vault"), realTarget)) return null;
-    const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-    if (envVault) {
-      const vaultAbs = path.resolve(envVault);
-      const realVault = fs.existsSync(vaultAbs) ? fs.realpathSync(vaultAbs) : vaultAbs;
-      if (isInsideDir(realVault, realTarget)) return null;
+
+  // Reject cross-platform relative traversal (including `..\\..\\` on Linux/POSIX) before any fs call.
+  const isAbsLike = path.isAbsolute(raw) || WINDOWS_DRIVE_PATH_RE.test(raw);
+  if (!isAbsLike) {
+    const posixNorm = path.posix.normalize(raw.replace(/\\/g, "/"));
+    if (posixNorm === ".." || posixNorm.startsWith("../") || posixNorm.startsWith("/")) {
+      return null;
     }
+  }
+
+  const baseDir = path.resolve(cwd || process.cwd());
+  let realBase = baseDir;
+  try {
+    if (fs.existsSync(baseDir)) realBase = fs.realpathSync(baseDir);
+  } catch {
+    realBase = baseDir;
+  }
+
+  const resolved = path.resolve(baseDir, raw);
+  // Pre-filesystem confinement check prevents probing host files or triggering Windows UNC/SMB requests.
+  if (!isStrictlyInsideDir(baseDir, resolved) && !isStrictlyInsideDir(realBase, resolved)) {
+    return null;
+  }
+
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    const realTarget = fs.realpathSync(resolved);
+    if (!isStrictlyInsideDir(realBase, realTarget)) return null;
+    if (isInsideVaultDir(realTarget)) return null;
     return realTarget;
   } catch {
     return null;
@@ -648,58 +903,125 @@ function resolveSafeImagePath(candidate: unknown, cwd?: string): string | null {
 function toLayoutRegions(raw: unknown): LayoutRegion[] {
   if (!Array.isArray(raw)) return [];
   const out: LayoutRegion[] = [];
-  for (let i = 0; i < raw.length; i++) {
+  const limit = Math.min(raw.length, MAX_BBOX_REGIONS);
+  for (let i = 0; i < limit; i++) {
     const item = raw[i];
-    if (!isRecord(item) || !isRecord(item.bbox)) continue;
-    const b = item.bbox as Partial<BBox>;
-    if (!(Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.w) && Number.isFinite(b.h))) continue;
-    const bb = item as unknown as Partial<LayoutRegion & WebBoundingBox>;
-    const id = typeof bb.id === "string" && bb.id ? bb.id : typeof bb.selector === "string" && bb.selector ? bb.selector : `box-${i}`;
-    out.push({ id, bbox: { x: b.x!, y: b.y!, w: b.w!, h: b.h! }, ...(bb.kind ? { kind: bb.kind } : {}) });
+    if (!isRecord(item)) continue;
+    const bboxRaw = ownProp(item, "bbox");
+    if (!isRecord(bboxRaw)) continue;
+    const x = ownProp(bboxRaw, "x");
+    const y = ownProp(bboxRaw, "y");
+    const w = ownProp(bboxRaw, "w");
+    const h = ownProp(bboxRaw, "h");
+    if (
+      !(
+        typeof x === "number" &&
+        typeof y === "number" &&
+        typeof w === "number" &&
+        typeof h === "number" &&
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        Number.isFinite(w) &&
+        Number.isFinite(h) &&
+        w >= 0 &&
+        h >= 0
+      )
+    ) {
+      continue;
+    }
+    const rawId = ownProp(item, "id");
+    const rawSelector = ownProp(item, "selector");
+    const rawKind = ownProp(item, "kind");
+    const id =
+      typeof rawId === "string" && rawId
+        ? rawId
+        : typeof rawSelector === "string" && rawSelector
+          ? rawSelector
+          : `box-${i}`;
+    out.push({
+      id,
+      bbox: { x, y, w, h },
+      ...(typeof rawKind === "string" && (rawKind === "ui_chrome" || rawKind === "text_band" || rawKind === "media_block")
+        ? { kind: rawKind }
+        : {})
+    });
   }
   return out;
 }
 
 function extractBBoxShiftVectors(result: InvariantResult, invariant?: Invariant): BBoxShiftVector[] | undefined {
-  const diff = isRecord(result.diff) ? result.diff : undefined;
-  const metrics = isRecord(result.metrics) ? result.metrics : undefined;
-  const refSources = [diff?.refRegions, diff?.expectedRegions, diff?.expectedBoundingBoxes, invariant?.expected?.regions, invariant?.expected?.boundingBoxes];
-  const candSources = [diff?.candRegions, diff?.candidateRegions, diff?.actualRegions, diff?.actualBoundingBoxes, diff?.candBoundingBoxes, metrics?.candidateRegions, metrics?.actualRegions, metrics?.actualBoundingBoxes];
+  const diff = ownProp(result, "diff");
+  const metrics = ownProp(result, "metrics");
+  const invExp = isRecord(invariant?.expected) ? invariant.expected : undefined;
+  const refSources = [
+    ownProp(diff, "refRegions"),
+    ownProp(diff, "expectedRegions"),
+    ownProp(diff, "expectedBoundingBoxes"),
+    invExp ? ownProp(invExp, "regions") : undefined,
+    invExp ? ownProp(invExp, "boundingBoxes") : undefined
+  ];
+  const candSources = [
+    ownProp(diff, "candRegions"),
+    ownProp(diff, "candidateRegions"),
+    ownProp(diff, "actualRegions"),
+    ownProp(diff, "actualBoundingBoxes"),
+    ownProp(diff, "candBoundingBoxes"),
+    ownProp(metrics, "candidateRegions"),
+    ownProp(metrics, "actualRegions"),
+    ownProp(metrics, "actualBoundingBoxes")
+  ];
   const refRegions = refSources.map(toLayoutRegions).find((a) => a.length > 0) || [];
   const candRegions = candSources.map(toLayoutRegions).find((a) => a.length > 0) || [];
   if (refRegions.length === 0 || candRegions.length === 0) return undefined;
 
-  const rawMatches = Array.isArray(diff?.matchedRegions) ? diff.matchedRegions : Array.isArray(metrics?.matchedRegions) ? metrics.matchedRegions : [];
+  const diffMatches = ownProp(diff, "matchedRegions");
+  const metricsMatches = ownProp(metrics, "matchedRegions");
+  const rawMatches = Array.isArray(diffMatches) ? diffMatches : Array.isArray(metricsMatches) ? metricsMatches : [];
   const matches: MatchedRegion[] = [];
   for (const m of rawMatches) {
-    if (isRecord(m) && typeof m.refId === "string" && typeof m.candId === "string" && typeof m.iou === "number" && Number.isFinite(m.iou)) {
-      matches.push({ refId: m.refId, candId: m.candId, iou: m.iou });
+    if (!isRecord(m)) continue;
+    const refId = ownProp(m, "refId");
+    const candId = ownProp(m, "candId");
+    const iou = ownProp(m, "iou");
+    if (typeof refId === "string" && typeof candId === "string" && typeof iou === "number" && Number.isFinite(iou)) {
+      matches.push({ refId, candId, iou });
     }
   }
   const shifts = computeBBoxShiftVectors(refRegions, candRegions, matches.length > 0 ? matches : undefined);
-  return shifts.length > 0 ? shifts : undefined;
+  if (shifts.length === 0) return undefined;
+  return shifts.map((s) => ({
+    ...s,
+    refId: sanitizeLine(s.refId),
+    candId: sanitizeLine(s.candId)
+  }));
 }
 
 function collectEvidence(result: InvariantResult, maxItems: number): string[] {
   const out: string[] = [];
   const push = (raw: string): void => {
     if (out.length >= maxItems) return;
-    const clean = sanitizeLine(raw);
+    const clean = sanitizeBoundedLine(raw, MAX_EVIDENCE_LINE_CHARS);
     if (clean && !out.includes(clean)) out.push(clean);
   };
-  for (const f of result.failures || []) if (typeof f === "string") push(f);
-  if (typeof result.reason === "string") push(result.reason);
-  if (typeof result.diagnostic?.message === "string") {
-    push(`${result.diagnostic.code ? `[${sanitizeLine(result.diagnostic.code)}] ` : ""}${result.diagnostic.message}`);
+  for (const f of getFailureStrings(result)) push(f);
+  const reason = ownProp(result, "reason");
+  if (typeof reason === "string") push(reason);
+  const diag = ownProp(result, "diagnostic");
+  const diagMsg = ownProp(diag, "message");
+  const diagCode = ownProp(diag, "code");
+  if (typeof diagMsg === "string") {
+    push(`${typeof diagCode === "string" && diagCode ? `[${sanitizeLine(diagCode)}] ` : ""}${diagMsg}`);
   }
   if (out.length < maxItems) {
-    const unified = extractUnifiedDiff(result.diff);
+    const unified = extractUnifiedDiff(ownProp(result, "diff"));
     if (unified) {
-      const preview = unified
+      const boundedUnified = unified.length > MAX_CLASSIFY_CHARS ? unified.slice(0, MAX_CLASSIFY_CHARS) : unified;
+      const preview = boundedUnified
         .replace(/\r\n/g, "\n")
         .split("\n")
         .filter((l) => (l.startsWith("-") || l.startsWith("+")) && !l.startsWith("---") && !l.startsWith("+++"))
         .slice(0, 2)
+        .map((l) => (l.length > MAX_EVIDENCE_LINE_CHARS ? l.slice(0, MAX_EVIDENCE_LINE_CHARS) : l))
         .join(" | ");
       if (preview) push(`diff: ${preview}`);
     }
@@ -715,12 +1037,16 @@ function priorityRank(item: DiagnosisItem): number {
 }
 
 function shouldDiagnoseResult(result: InvariantResult): boolean {
+  if (!isRecord(result)) return false;
   if (result.status === "fail" || result.status === "error" || result.status === "warn") return true;
   if (result.status === "skipped") {
+    const diag = ownProp(result, "diagnostic");
+    const diagCode = ownProp(diag, "code");
+    const reason = ownProp(result, "reason");
     return (
-      result.diagnostic?.code === "ADAPTER_MISSING" ||
-      result.diagnostic?.code === "ADAPTER_DEGRADED" ||
-      (typeof result.reason === "string" && /\bADAPTER_MISSING\b/i.test(result.reason))
+      diagCode === "ADAPTER_MISSING" ||
+      diagCode === "ADAPTER_DEGRADED" ||
+      (typeof reason === "string" && /\bADAPTER_MISSING\b/i.test(reason))
     );
   }
   return false;
@@ -743,40 +1069,51 @@ export function buildRepairBrief(
   maxBriefChars = DEFAULT_MAX_BRIEF_CHARS
 ): string {
   const limit = Number.isFinite(maxBriefChars) && maxBriefChars > 0 ? Math.floor(maxBriefChars) : DEFAULT_MAX_BRIEF_CHARS;
-  const gate = sanitizeLine(report.gate?.status || "unknown");
-  if (items.length === 0) {
+  const safeItems = Array.isArray(items) ? items.filter((it): it is DiagnosisItem => isRecord(it) as boolean) : [];
+  const gateStatus = isRecord(report) && isRecord(report.gate) && typeof report.gate.status === "string" ? report.gate.status : "unknown";
+  const gate = sanitizeLine(gateStatus);
+  if (safeItems.length === 0) {
     return truncateBrief(sanitizeText(`# Repair Brief\nNo failures, warnings, or missing adapters diagnosed (gate: ${gate}).`), limit);
   }
 
   const counts = new Map<string, number>();
-  for (const it of items) counts.set(it.category, (counts.get(it.category) || 0) + 1);
+  for (const it of safeItems) counts.set(String(it.category), (counts.get(String(it.category)) || 0) + 1);
   const lines: string[] = [
-    `# Repair Brief (gate: ${gate} | ${items.length} issue${items.length === 1 ? "" : "s"})`,
-    `Categories: ${[...counts.entries()].map(([k, v]) => `${k}: ${v}`).join(", ")}`
+    `# Repair Brief (gate: ${gate} | ${safeItems.length} issue${safeItems.length === 1 ? "" : "s"})`,
+    `Categories: ${[...counts.entries()].map(([k, v]) => `${sanitizeLine(k)}: ${v}`).join(", ")}`
   ];
 
   const isHardPriority = (it: DiagnosisItem): boolean =>
     it.category === "ANTI_CHEAT_VIOLATION" || (it.severity === "hard" && (it.status === "fail" || it.status === "error"));
   const groups: Array<{ title: string; list: DiagnosisItem[] }> = [
-    { title: "## Priority: Anti-Cheat & Hard Failures", list: items.filter(isHardPriority) },
-    { title: "## Soft Warnings & Failures", list: items.filter((it) => !isHardPriority(it) && it.status !== "skipped") },
-    { title: "## Missing Adapters", list: items.filter((it) => it.status === "skipped") }
+    { title: "## Priority: Anti-Cheat & Hard Failures", list: safeItems.filter(isHardPriority) },
+    { title: "## Soft Warnings & Failures", list: safeItems.filter((it) => !isHardPriority(it) && it.status !== "skipped") },
+    { title: "## Missing Adapters", list: safeItems.filter((it) => it.status === "skipped") }
   ];
 
+  const fieldCap = Math.min(Math.max(limit + 256, 512), MAX_EVIDENCE_LINE_CHARS);
   for (const { title, list } of groups) {
     if (list.length === 0) continue;
     lines.push("", title);
     for (const item of list) {
-      const tag = item.redacted ? `${item.severity}/${item.status}, holdout-redacted` : `${item.severity}/${item.status}`;
-      lines.push(`- **[${item.category}]** \`${sanitizeLine(item.invariantId)}\` (${tag}): ${sanitizeLine(item.headline)}`);
-      lines.push(`  - Fix: ${sanitizeLine(item.suggestedFix)}`);
-      if (!item.redacted && item.evidence.length > 0) lines.push(`  - Evidence: ${sanitizeLine(item.evidence[0])}`);
-      if (!item.redacted && item.spatialHeatmap) lines.push(`  - Spatial: ${sanitizeLine(item.spatialHeatmap.summary)}`);
-      if (!item.redacted && item.bboxShifts?.length) {
-        const top = item.bboxShifts[0];
-        lines.push(`  - BBox shift: ${sanitizeLine(top.refId)} -> ${top.direction} (IoU ${top.iou.toFixed(2)})`);
+      const sev = sanitizeLine(String(item.severity ?? "unknown"));
+      const stat = sanitizeLine(String(item.status ?? "unknown"));
+      const tag = item.redacted ? `${sev}/${stat}, holdout-redacted` : `${sev}/${stat}`;
+      lines.push(`- **[${sanitizeLine(String(item.category))}]** \`${sanitizeLine(String(item.invariantId))}\` (${tag}): ${sanitizeBoundedLine(String(item.headline ?? ""), fieldCap)}`);
+      lines.push(`  - Fix: ${sanitizeBoundedLine(String(item.suggestedFix ?? ""), fieldCap)}`);
+      if (!item.redacted && Array.isArray(item.evidence) && item.evidence.length > 0) {
+        lines.push(`  - Evidence: ${sanitizeBoundedLine(String(item.evidence[0]), fieldCap)}`);
       }
-      if (!item.redacted && item.repro) lines.push(`  - Repro: \`${sanitizeLine(item.repro)}\``);
+      if (!item.redacted && item.spatialHeatmap) {
+        lines.push(`  - Spatial: ${sanitizeBoundedLine(String(item.spatialHeatmap.summary), fieldCap)}`);
+      }
+      if (!item.redacted && Array.isArray(item.bboxShifts) && item.bboxShifts.length > 0) {
+        const top = item.bboxShifts[0];
+        lines.push(`  - BBox shift: ${sanitizeLine(String(top.refId))} -> ${sanitizeLine(String(top.direction))} (IoU ${Number(top.iou).toFixed(2)})`);
+      }
+      if (!item.redacted && item.repro) {
+        lines.push(`  - Repro: \`${sanitizeBoundedLine(String(item.repro), fieldCap)}\``);
+      }
     }
   }
   return truncateBrief(sanitizeText(lines.join("\n")), limit);
@@ -786,23 +1123,33 @@ export async function diagnoseReport(
   report: ParityReport,
   options: DiagnoseReportOptions = {}
 ): Promise<DiagnosisReport> {
+  const safeReport: Partial<ParityReport> = isRecord(report) ? report : {};
+  const opts = isRecord(options) ? options : {};
   const maxEvidence =
-    typeof options.maxEvidencePerItem === "number" && Number.isFinite(options.maxEvidencePerItem) && options.maxEvidencePerItem >= 1
-      ? Math.floor(options.maxEvidencePerItem)
+    typeof opts.maxEvidencePerItem === "number" && Number.isFinite(opts.maxEvidencePerItem) && opts.maxEvidencePerItem >= 1
+      ? Math.min(MAX_EVIDENCE_ITEMS_CAP, Math.floor(opts.maxEvidencePerItem))
       : DEFAULT_MAX_EVIDENCE;
   const maxBriefChars =
-    typeof options.maxBriefChars === "number" && Number.isFinite(options.maxBriefChars) && options.maxBriefChars > 0
-      ? Math.floor(options.maxBriefChars)
+    typeof opts.maxBriefChars === "number" && Number.isFinite(opts.maxBriefChars) && opts.maxBriefChars > 0
+      ? Math.floor(opts.maxBriefChars)
       : DEFAULT_MAX_BRIEF_CHARS;
-  const includeVisualHeatmap = options.includeVisualHeatmap !== false;
+  const includeVisualHeatmap = opts.includeVisualHeatmap !== false;
+  const cwd = typeof opts.cwd === "string" ? opts.cwd : undefined;
 
   const invById = new Map<string, Invariant>();
-  for (const inv of options.contract?.invariants || []) invById.set(inv.id, inv);
+  const contractInvs = opts.contract && isRecord(opts.contract) && Array.isArray(opts.contract.invariants)
+    ? opts.contract.invariants
+    : [];
+  for (const inv of contractInvs) {
+    if (isRecord(inv) && typeof inv.id === "string") {
+      invById.set(inv.id, inv as unknown as Invariant);
+    }
+  }
 
   const items: DiagnosisItem[] = [];
-  const antiCheatReasons = extractAntiCheatReasons(report.antiCheat);
+  const antiCheatReasons = extractAntiCheatReasons(safeReport.antiCheat);
   for (let i = 0; i < antiCheatReasons.length; i++) {
-    const cleanReason = sanitizeLine(antiCheatReasons[i]);
+    const cleanReason = sanitizeBoundedLine(antiCheatReasons[i], MAX_EVIDENCE_LINE_CHARS);
     items.push({
       invariantId: antiCheatReasons.length === 1 ? "anti-cheat" : `anti-cheat:${i + 1}`,
       type: "anti_cheat",
@@ -817,9 +1164,11 @@ export async function diagnoseReport(
     });
   }
 
-  for (const result of report.results || []) {
+  const rawResults = Array.isArray(safeReport.results) ? safeReport.results : [];
+  for (const result of rawResults) {
     if (!shouldDiagnoseResult(result)) continue;
-    const invariant = invById.get(result.id);
+    const rawId = typeof result.id === "string" ? result.id : String(result.id ?? "unknown");
+    const invariant = invById.get(rawId);
     const redacted = isRedactedHoldout(result, invariant);
     const cls = classifyFailure(result, invariant);
 
@@ -829,10 +1178,10 @@ export async function diagnoseReport(
           ? `Holdout hint: ${sanitizeLine(invariant.holdoutHint)}`
           : REDACTED_HOLDOUT_TOKEN;
       items.push({
-        invariantId: sanitizeLine(result.id),
-        type: sanitizeLine(String(result.type)),
-        severity: sanitizeLine(String(result.severity)),
-        status: sanitizeLine(String(result.status)),
+        invariantId: sanitizeLine(rawId),
+        type: sanitizeLine(String(result.type ?? "unknown")),
+        severity: sanitizeLine(String(result.severity ?? "unknown")),
+        status: sanitizeLine(String(result.status ?? "fail")),
         category: cls.category,
         confidence: cls.confidence,
         redacted: true,
@@ -844,11 +1193,16 @@ export async function diagnoseReport(
     }
 
     const evidence = collectEvidence(result, maxEvidence);
-    const repro = typeof result.repro === "string" && result.repro.trim() ? sanitizeLine(result.repro) : undefined;
+    const rawRepro = ownProp(result, "repro");
+    const repro = typeof rawRepro === "string" && rawRepro.trim()
+      ? sanitizeBoundedLine(rawRepro, MAX_EVIDENCE_LINE_CHARS)
+      : undefined;
     let spatialHeatmap: SpatialHeatmapResult | undefined;
     if (includeVisualHeatmap) {
-      const safeRef = resolveSafeImagePath(result.metrics?.referencePath ?? result.diff?.referencePath, options.cwd);
-      const safeCand = resolveSafeImagePath(result.metrics?.candidatePath ?? result.diff?.candidatePath, options.cwd);
+      const metrics = ownProp(result, "metrics");
+      const diff = ownProp(result, "diff");
+      const safeRef = resolveSafeImagePath(ownProp(metrics, "referencePath") ?? ownProp(diff, "referencePath"), cwd);
+      const safeCand = resolveSafeImagePath(ownProp(metrics, "candidatePath") ?? ownProp(diff, "candidatePath"), cwd);
       if (safeRef && safeCand) {
         const computed = await computeSpatialHeatmapFromFiles(safeRef, safeCand);
         if (computed) {
@@ -860,10 +1214,10 @@ export async function diagnoseReport(
 
     const bboxShifts = extractBBoxShiftVectors(result, invariant);
     items.push({
-      invariantId: sanitizeLine(result.id),
-      type: sanitizeLine(String(result.type)),
-      severity: sanitizeLine(String(result.severity)),
-      status: sanitizeLine(String(result.status)),
+      invariantId: sanitizeLine(rawId),
+      type: sanitizeLine(String(result.type ?? "unknown")),
+      severity: sanitizeLine(String(result.severity ?? "unknown")),
+      status: sanitizeLine(String(result.status ?? "fail")),
       category: cls.category,
       confidence: cls.confidence,
       redacted: false,
@@ -877,17 +1231,29 @@ export async function diagnoseReport(
   }
 
   items.sort((a, b) => priorityRank(a) - priorityRank(b));
+  const categoryCountMap = new Map<string, number>();
+  for (const item of items) {
+    categoryCountMap.set(item.category, (categoryCountMap.get(item.category) || 0) + 1);
+  }
   const categoryCounts: Record<string, number> = {};
-  for (const item of items) categoryCounts[item.category] = (categoryCounts[item.category] || 0) + 1;
+  for (const [k, v] of categoryCountMap.entries()) {
+    categoryCounts[k] = v;
+  }
+
+  const gateObj = isRecord(safeReport.gate) ? safeReport.gate : undefined;
+  const contractName =
+    opts.contract && isRecord(opts.contract) && isRecord(opts.contract.target) && typeof opts.contract.target.name === "string"
+      ? opts.contract.target.name
+      : "unknown";
 
   return {
-    ok: items.length === 0 && report.gate?.passed === true,
-    contractName: sanitizeLine(options.contract?.target?.name || "unknown"),
-    gate: sanitizeLine(report.gate?.status || "fail"),
+    ok: items.length === 0 && gateObj?.passed === true,
+    contractName: sanitizeLine(contractName),
+    gate: sanitizeLine(typeof gateObj?.status === "string" ? gateObj.status : "fail"),
     totalDiagnosed: items.length,
     categoryCounts,
     items,
-    repairBrief: buildRepairBrief(items, report, maxBriefChars),
+    repairBrief: buildRepairBrief(items, safeReport as ParityReport, maxBriefChars),
     generatedAt: new Date().toISOString()
   };
 }
@@ -896,26 +1262,31 @@ export function formatPrettyDiagnosis(
   report: DiagnosisReport,
   options: FormatPrettyDiagnosisOptions = {}
 ): string {
-  const useColor = options.color === true;
-  const badge = report.ok
+  const opts = isRecord(options) ? options : {};
+  const useColor = opts.color === true;
+  const safeItems = Array.isArray(report?.items) ? report.items : [];
+  const totalDiagnosed = typeof report?.totalDiagnosed === "number" ? report.totalDiagnosed : safeItems.length;
+  const badge = report?.ok
     ? style("[DIAGNOSE OK]", `${ANSI.bold}${ANSI.green}`, useColor)
     : style("[DIAGNOSE]", `${ANSI.bold}${ANSI.red}`, useColor);
   const lines: string[] = [
-    `${badge} ${style(sanitizeLine(report.contractName), ANSI.bold, useColor)} ${style(
-      `(gate: ${sanitizeLine(report.gate)}, ${report.totalDiagnosed} issue${report.totalDiagnosed === 1 ? "" : "s"})`,
+    `${badge} ${style(sanitizeLine(String(report?.contractName ?? "unknown")), ANSI.bold, useColor)} ${style(
+      `(gate: ${sanitizeLine(String(report?.gate ?? "unknown"))}, ${totalDiagnosed} issue${totalDiagnosed === 1 ? "" : "s"})`,
       ANSI.dim,
       useColor
     )}`
   ];
 
-  if (report.totalDiagnosed === 0) {
+  if (totalDiagnosed === 0) {
     lines.push("No failures, warnings, or missing adapters to diagnose.");
     return lines.join("\n");
   }
 
-  lines.push(`Categories: ${Object.entries(report.categoryCounts).map(([k, v]) => `${k}=${v}`).join(", ")}`, "");
+  const counts = isRecord(report?.categoryCounts) ? report.categoryCounts : {};
+  lines.push(`Categories: ${Object.entries(counts).map(([k, v]) => `${sanitizeLine(k)}=${String(v)}`).join(", ")}`, "");
 
-  for (const item of report.items) {
+  for (const item of safeItems) {
+    if (!isRecord(item)) continue;
     const tone =
       item.category === "ANTI_CHEAT_VIOLATION" || item.status === "fail" || item.status === "error"
         ? `${ANSI.bold}${ANSI.red}`
@@ -924,21 +1295,22 @@ export function formatPrettyDiagnosis(
           : `${ANSI.bold}${ANSI.cyan}`;
     const redactedSuffix = item.redacted ? ` ${style("[holdout redacted]", ANSI.dim, useColor)}` : "";
     lines.push(
-      `- ${style(`[${item.category}]`, tone, useColor)} ${sanitizeLine(item.invariantId)} ${style(`(${item.severity}, ${item.status}, ${item.confidence})`, ANSI.dim, useColor)}${redactedSuffix}`,
-      `  ${sanitizeLine(item.headline)}`
+      `- ${style(`[${sanitizeLine(String(item.category))}]`, tone, useColor)} ${sanitizeLine(String(item.invariantId))} ${style(`(${sanitizeLine(String(item.severity))}, ${sanitizeLine(String(item.status))}, ${sanitizeLine(String(item.confidence))})`, ANSI.dim, useColor)}${redactedSuffix}`,
+      `  ${sanitizeLine(String(item.headline))}`
     );
-    for (const ev of item.evidence.slice(0, 2)) lines.push(`  ${style("evidence:", ANSI.dim, useColor)} ${sanitizeLine(ev)}`);
+    const evList = Array.isArray(item.evidence) ? item.evidence : [];
+    for (const ev of evList.slice(0, 2)) lines.push(`  ${style("evidence:", ANSI.dim, useColor)} ${sanitizeLine(String(ev))}`);
     if (!item.redacted && item.spatialHeatmap) {
-      lines.push(`  ${style("spatial:", ANSI.cyan, useColor)} ${sanitizeLine(item.spatialHeatmap.summary)}`);
-      for (const gridLine of item.spatialHeatmap.asciiGrid.split("\n")) lines.push(`    ${gridLine}`);
+      lines.push(`  ${style("spatial:", ANSI.cyan, useColor)} ${sanitizeLine(String(item.spatialHeatmap.summary))}`);
+      for (const gridLine of String(item.spatialHeatmap.asciiGrid).split("\n")) lines.push(`    ${gridLine}`);
     }
-    if (!item.redacted && item.bboxShifts?.length) {
+    if (!item.redacted && Array.isArray(item.bboxShifts) && item.bboxShifts.length > 0) {
       for (const s of item.bboxShifts.slice(0, 3)) {
-        lines.push(`  ${style("shift:", ANSI.cyan, useColor)} ${sanitizeLine(s.refId)} -> ${s.direction} (IoU ${s.iou.toFixed(2)})`);
+        lines.push(`  ${style("shift:", ANSI.cyan, useColor)} ${sanitizeLine(String(s.refId))} -> ${sanitizeLine(String(s.direction))} (IoU ${Number(s.iou).toFixed(2)})`);
       }
     }
-    lines.push(`  ${style("fix:", ANSI.green, useColor)} ${sanitizeLine(item.suggestedFix)}`);
-    if (!item.redacted && item.repro) lines.push(`  ${style("repro:", ANSI.dim, useColor)} ${sanitizeLine(item.repro)}`);
+    lines.push(`  ${style("fix:", ANSI.green, useColor)} ${sanitizeLine(String(item.suggestedFix))}`);
+    if (!item.redacted && item.repro) lines.push(`  ${style("repro:", ANSI.dim, useColor)} ${sanitizeLine(String(item.repro))}`);
   }
   return lines.join("\n");
 }
