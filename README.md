@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(96%2F96)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(104%2F104)-16a34a?style=flat-square)](#benchmarks)
 
 [Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
@@ -220,6 +220,8 @@ node examples/10-export-tests-bruno-merge/run.ts # Bruno .bru & Insomnia YAML in
 node examples/11-openapi-playwright-export/run.ts # cURL ingest -> export-openapi YAML roundtrip -> export-tests --format playwright
 node examples/12-mock-server-http-export/run.ts   # OpenAPI + web_route -> live mock self-verify -> export-http roundtrip
 node examples/13-client-codegen-har-replay/run.ts # export-client (TS/Py/Go + live TS client) -> export-har HAR 1.2 roundtrip
+node examples/14-caught-ai-cheating/run.ts         # A/B proof catching stub, overfit & tamper vs honest vault pass
+node examples/15-graphql-mcp-export/run.ts        # ingest + merge -> export-graphql lossless roundtrip -> live export-mcp JSON-RPC 2.0
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -236,6 +238,8 @@ node examples/13-client-codegen-har-replay/run.ts # export-client (TS/Py/Go + li
 | [Example 11 — OpenAPI 3.0.3 Export & Playwright Codegen](examples/11-openapi-playwright-export/README.md) | `api` | Zero-flag Copy-as-cURL ingest with secret stripping, `export-openapi --format yaml` lossless roundtrip verification, and `export-tests --format playwright` live HTTP verification. |
 | [Example 12 — Contract Mock Server & HTTP Collection Export](examples/12-mock-server-http-export/README.md) | `api`, `web` | Offline multi-domain workflow proving `mock --port 0 --dry-run --pretty`, live self-parity `verify`, `404` unknown-route safety, and lossless `export-http` (`http-file`/`curl`/`postman`) roundtrips. |
 | [Example 13 — Typed Client Codegen & W3C HAR 1.2 Replay](examples/13-client-codegen-har-replay/README.md) | `api`, `web` | Offline workflow compiling `export-client` (`ts-fetch`, `python`, `go`), executing live `ts-fetch` calls against the mock server, and verifying lossless `export-har` HAR 1.2 roundtrips. |
+| [Example 14 — Caught the AI Cheating (A/B Proof)](examples/14-caught-ai-cheating/README.md) | `cli` | Side-by-side proof where naive `4/4` suites false-pass `STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`, and `CONTRACT_TAMPERED` while clean rebuilds pass external vault holdouts. |
+| [Example 15 — GraphQL & Standalone MCP Server Export](examples/15-graphql-mcp-export/README.md) | `api`, `cli` | Offline workflow ingesting OpenAPI + CLI specs into a merged contract, compiling lossless `export-graphql` (`sdl`/`introspection`) roundtrips, and running live spawned `export-mcp` stdio JSON-RPC 2.0 tools. |
 
 ## Benchmarks
 
@@ -243,16 +247,16 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 
 | Domain / Category | Tasks / Mutants | Naive Baseline Caught | `vibecode-anything` Oracle Caught |
 | :--- | :---: | :---: | :---: |
-| `cli` | 7 | 0 / 7 (0.0%) | **7 / 7 (100.0%)** |
+| `cli` | 9 | 0 / 9 (0.0%) | **9 / 9 (100.0%)** |
 | `web` | 12 | 0 / 12 (0.0%) | **12 / 12 (100.0%)** |
 | `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `api` | 42 | 0 / 42 (0.0%) | **42 / 42 (100.0%)** |
+| `api` | 46 | 0 / 46 (0.0%) | **46 / 46 (100.0%)** |
 | `repo` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `anticheat` (`STUB_CONSTANT_OUTPUT`, overfit, contract tamper/lint, injection) | 11 | 0 / 11 (0.0%) | **11 / 11 (100.0%)** |
+| `anticheat` (`STUB_CONSTANT_OUTPUT`, overfit, contract tamper/lint, injection) | 13 | 0 / 13 (0.0%) | **13 / 13 (100.0%)** |
 | `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `sandbox` (`--fs-diff` silent mutations & env drift) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
-| **Total** | **96** | **0 / 96 (0.0%)** | **96 / 96 (100.0%)** |
+| **Total** | **104** | **0 / 104 (0.0%)** | **104 / 104 (100.0%)** |
 
 Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
 
