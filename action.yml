@@ -1,0 +1,192 @@
+name: "Vibecode Anything Parity Gate"
+description: "Differential parity gate for coding agents — verifies CLI, web, API, repo, image, and video builds against a deterministic spec."
+branding:
+  icon: "check-circle"
+  color: "green"
+
+inputs:
+  target:
+    description: "Candidate CLI command, URL, directory, or file to verify."
+    required: true
+  cwd:
+    description: "Workspace directory containing .vibecode/contract.json."
+    required: false
+    default: "."
+  strict:
+    description: "Fail on soft perceptual parity regressions (--strict)."
+    required: false
+    default: "false"
+  slice:
+    description: "Optional vertical slice ID filter (--slice)."
+    required: false
+    default: ""
+  cache:
+    description: "Enable SHA-256 local replay cache (--cache)."
+    required: false
+    default: "false"
+  badge:
+    description: "Optional output path for parity SVG badge (--badge)."
+    required: false
+    default: ""
+  markdown:
+    description: "Output path for PR Markdown summary (--markdown)."
+    required: false
+    default: ".vibecode/pr-summary.md"
+  post-summary:
+    description: "Append Markdown summary to $GITHUB_STEP_SUMMARY."
+    required: false
+    default: "true"
+  node-version:
+    description: "Node.js version to setup."
+    required: false
+    default: "22"
+
+outputs:
+  gate:
+    description: "Parity gate status (pass, pass_with_warnings, fail, incomplete)."
+    value: "${{ steps.verify.outputs.gate }}"
+  hard-parity:
+    description: "Hard behavioral parity score (0..1)."
+    value: "${{ steps.verify.outputs.hard-parity }}"
+  soft-parity:
+    description: "Soft perceptual parity score (0..1)."
+    value: "${{ steps.verify.outputs.soft-parity }}"
+  report-html:
+    description: "Path to generated .vibecode/report.html."
+    value: "${{ steps.verify.outputs.report-html }}"
+  badge-path:
+    description: "Path to generated parity SVG badge, if requested."
+    value: "${{ steps.report.outputs.badge-path }}"
+  markdown-path:
+    description: "Path to generated PR Markdown summary, if requested."
+    value: "${{ steps.report.outputs.markdown-path }}"
+  exit-code:
+    description: "Exit code returned by vibecode-anything verify."
+    value: "${{ steps.verify.outputs.exit-code }}"
+
+runs:
+  using: "composite"
+  steps:
+    - name: "Setup Node.js"
+      uses: actions/setup-node@v4
+      with:
+        node-version: "${{ inputs.node-version }}"
+
+    - name: "Build vibecode-anything CLI"
+      shell: bash
+      env:
+        ACTION_PATH: "${{ github.action_path }}"
+      run: |
+        set -euo pipefail
+        if [ ! -f "${ACTION_PATH}/dist/cli.js" ]; then
+          (cd "${ACTION_PATH}" && npm ci && npm run build)
+        fi
+
+    - id: verify
+      name: "Verify parity"
+      shell: bash
+      env:
+        ACTION_PATH: "${{ github.action_path }}"
+        INPUT_TARGET: "${{ inputs.target }}"
+        INPUT_CWD: "${{ inputs.cwd }}"
+        INPUT_STRICT: "${{ inputs.strict }}"
+        INPUT_SLICE: "${{ inputs.slice }}"
+        INPUT_CACHE: "${{ inputs.cache }}"
+      run: |
+        set -euo pipefail
+        CWD_DIR="${INPUT_CWD:-.}"
+        cd "${CWD_DIR}"
+
+        ARGS=("verify" "--target" "${INPUT_TARGET}" "--pretty")
+        if [ "${INPUT_STRICT}" = "true" ]; then
+          ARGS+=("--strict")
+        fi
+        if [ -n "${INPUT_SLICE}" ]; then
+          ARGS+=("--slice" "${INPUT_SLICE}")
+        fi
+        if [ "${INPUT_CACHE}" = "true" ]; then
+          ARGS+=("--cache")
+        fi
+
+        set +e
+        node "${ACTION_PATH}/dist/cli.js" "${ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          EXIT_CODE="${EXIT_CODE}" node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const reportPath = path.resolve(".vibecode/last-report.json");
+            const htmlPath = path.resolve(".vibecode/report.html");
+            let gate = "fail";
+            let hardParity = "";
+            let softParity = "";
+            if (fs.existsSync(reportPath)) {
+              try {
+                const data = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+                if (data && data.gate && typeof data.gate.status === "string") gate = data.gate.status;
+                if (data && data.hard && typeof data.hard.parity === "number") hardParity = String(data.hard.parity);
+                if (data && data.soft && typeof data.soft.parity === "number") softParity = String(data.soft.parity);
+              } catch {}
+            }
+            const reportHtml = fs.existsSync(htmlPath) ? htmlPath : "";
+            const lines = [
+              `gate=${gate}`,
+              `hard-parity=${hardParity}`,
+              `soft-parity=${softParity}`,
+              `report-html=${reportHtml}`,
+              `exit-code=${process.env.EXIT_CODE || "1"}`
+            ];
+            process.stdout.write(lines.join("\n") + "\n");
+          ' >> "$GITHUB_OUTPUT"
+        fi
+
+    - id: report
+      name: "Generate badge, summary, and enforce gate"
+      shell: bash
+      env:
+        ACTION_PATH: "${{ github.action_path }}"
+        INPUT_CWD: "${{ inputs.cwd }}"
+        INPUT_BADGE: "${{ inputs.badge }}"
+        INPUT_MARKDOWN: "${{ inputs.markdown }}"
+        INPUT_POST_SUMMARY: "${{ inputs.post-summary }}"
+        VERIFY_EXIT_CODE: "${{ steps.verify.outputs.exit-code }}"
+      run: |
+        set -euo pipefail
+        CWD_DIR="${INPUT_CWD:-.}"
+        cd "${CWD_DIR}"
+
+        BADGE_PATH=""
+        MARKDOWN_PATH=""
+
+        if [ -f ".vibecode/last-report.json" ] && { [ -n "${INPUT_BADGE}" ] || [ -n "${INPUT_MARKDOWN}" ]; }; then
+          ARGS=("report" "--no-report")
+          if [ -n "${INPUT_BADGE}" ]; then
+            ARGS+=("--badge" "${INPUT_BADGE}")
+          fi
+          if [ -n "${INPUT_MARKDOWN}" ]; then
+            ARGS+=("--markdown" "${INPUT_MARKDOWN}")
+          fi
+          node "${ACTION_PATH}/dist/cli.js" "${ARGS[@]}"
+        fi
+
+        if [ -n "${INPUT_BADGE}" ] && [ -f "${INPUT_BADGE}" ]; then
+          BADGE_PATH="$(INPUT_FILE="${INPUT_BADGE}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
+        fi
+        if [ -n "${INPUT_MARKDOWN}" ] && [ -f "${INPUT_MARKDOWN}" ]; then
+          MARKDOWN_PATH="$(INPUT_FILE="${INPUT_MARKDOWN}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
+        fi
+
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          {
+            printf 'badge-path=%s\n' "${BADGE_PATH}"
+            printf 'markdown-path=%s\n' "${MARKDOWN_PATH}"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ "${INPUT_POST_SUMMARY}" = "true" ] && [ -n "${MARKDOWN_PATH}" ] && [ -f "${MARKDOWN_PATH}" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "${MARKDOWN_PATH}" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        exit "${VERIFY_EXIT_CODE:-1}"
