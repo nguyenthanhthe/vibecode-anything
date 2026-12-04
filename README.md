@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(72%2F72)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(80%2F80)-16a34a?style=flat-square)](#benchmarks)
 
 [Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
@@ -199,7 +199,7 @@ flowchart LR
 | :--- | :---: | :--- | :--- | :--- |
 | `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probes, `--fs-diff`, `--from-commands` | Exit code, stdout/stderr, JSON schema, `jsonPaths`, fs side-effects, golden diff | None (Node built-in) |
 | `web` / `url` | Verified | Routes (`--crawl-depth`), HTML & interactive landmarks, `--from-har`, `--header`, `--storage-state` | `web_route`, `web_flow`, `web_network`, `pageerror` / HTTP `>= 500` checks | `Playwright` optional (native `fetch` fallback) |
-| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), GraphQL SDL/Introspection (`.graphql`, `.gql`, `__schema`), REST Client (`.http`/`.rest`), Insomnia v4 (`.json`/`.yaml`), Bruno (`.bru` & `bruno.json`), Postman v2.x, Copy-as-cURL & `.har` traces | Status, JSON subset, JSON schema (Draft 2020-12 / OpenAPI 3.0), headers | None (native `fetch` + built-in YAML/GraphQL/Bruno parsers) |
+| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), GraphQL SDL/Introspection (`.graphql`, `.gql`, `__schema`), REST Client (`.http`/`.rest`), Insomnia v4 (`.json`/`.yaml`), Bruno (`.bru` & `bruno.json`), Postman v2.x, Copy-as-cURL & `.har` traces (plus reverse `export-openapi` YAML/JSON) | Status, JSON subset, JSON schema (Draft 2020-12 / OpenAPI 3.0), headers | None (native `fetch` + built-in YAML/GraphQL/Bruno parsers) |
 | `repo` | Verified | Exported symbol scan | `repo_exports` | None (Node built-in) |
 | `image` | Verified | Dimensions, palette, XY-cut layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff PNG, palette, region IoU | `sharp` optional (pure-Node PNG built-in) |
 | `video` | Verified | Scene + periodic keyframes (`--crop`) or PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU + live URL scroll capture | `ffmpeg`/`ffprobe` optional (frame dir works) |
@@ -219,6 +219,7 @@ node examples/07-curl-postman-rebuild/run.ts # Copy-as-cURL & Postman v2.1 auto-
 node examples/08-graphql-api-rebuild/run.ts  # GraphQL SDL auto-ingest -> HTTP 200 errors/non-null drift -> doctor --pretty
 node examples/09-http-file-regression/run.ts # .http file auto-ingest -> secret redaction -> diff --baseline REGRESSION/IMPROVED
 node examples/10-export-tests-bruno-merge/run.ts # Bruno .bru & Insomnia YAML ingest -> merge -> lint -> standalone export-tests
+node examples/11-openapi-playwright-export/run.ts # cURL ingest -> export-openapi YAML roundtrip -> export-tests --format playwright
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -231,7 +232,8 @@ node examples/10-export-tests-bruno-merge/run.ts # Bruno .bru & Insomnia YAML in
 | [Example 07 — Copy-as-cURL & Postman v2.1 Rebuild](examples/07-curl-postman-rebuild/README.md) | `api` | Zero-flag Copy-as-cURL & Postman v2.1 auto-ingest with secret stripping, `--pretty` (`verify`, `status`, `diff`), and HTML/SVG/Markdown/SARIF 2.1.0/JUnit XML exports. |
 | [Example 08 — GraphQL SDL API Rebuild](examples/08-graphql-api-rebuild/README.md) | `api` | Zero-flag GraphQL SDL auto-ingest with secret stripping & mutation skipping, HTTP 200 `errors`/non-null drift detection, `verify --pretty`, and `doctor --pretty`. |
 | [Example 09 — `.http` File & `diff --baseline` Regression](examples/09-http-file-regression/README.md) | `api` | Zero-flag `.http` auto-ingest with secret `@var`/query stripping and CI-ready `diff --baseline --pretty` catching `[REGRESSION]` (`exit 1`) and `[IMPROVED]` (`exit 0`). |
-| [Example 10 — Standalone `export-tests`, Bruno & Insomnia Merge](examples/10-export-tests-bruno-merge/README.md) | `api` | Zero-flag Bruno `.bru` & Insomnia v4 YAML auto-ingest with secret stripping, `merge --with --pretty`, `lint --pretty`, and zero-dep runnable `export-tests --format node-test`. |
+| [Example 10 — Standalone `export-tests`, Bruno & Insomnia Merge](examples/10-export-tests-bruno-merge/README.md) | `api` | Zero-flag Bruno `.bru` & Insomnia v4 YAML auto-ingest with secret stripping, `merge --with`, `lint --pretty`, and zero-dep runnable `export-tests --format node-test`. |
+| [Example 11 — OpenAPI 3.0.3 Export & Playwright Codegen](examples/11-openapi-playwright-export/README.md) | `api` | Zero-flag Copy-as-cURL ingest with secret stripping, `export-openapi --format yaml` lossless roundtrip verification, and `export-tests --format playwright` live HTTP verification. |
 
 ## Benchmarks
 
@@ -240,15 +242,15 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 | Domain / Category | Tasks / Mutants | Naive Baseline Caught | `vibecode-anything` Oracle Caught |
 | :--- | :---: | :---: | :---: |
 | `cli` | 7 | 0 / 7 (0.0%) | **7 / 7 (100.0%)** |
-| `web` | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
+| `web` | 8 | 0 / 8 (0.0%) | **8 / 8 (100.0%)** |
 | `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `api` | 30 | 0 / 30 (0.0%) | **30 / 30 (100.0%)** |
+| `api` | 34 | 0 / 34 (0.0%) | **34 / 34 (100.0%)** |
 | `repo` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `anticheat` (`STUB_CONSTANT_OUTPUT`, overfit, contract tamper/lint) | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
+| `anticheat` (`STUB_CONSTANT_OUTPUT`, overfit, contract tamper/lint, injection) | 7 | 0 / 7 (0.0%) | **7 / 7 (100.0%)** |
 | `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `sandbox` (`--fs-diff` silent mutations & env drift) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
-| **Total** | **72** | **0 / 72 (0.0%)** | **72 / 72 (100.0%)** |
+| **Total** | **80** | **0 / 80 (0.0%)** | **80 / 80 (100.0%)** |
 
 Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
 
@@ -276,7 +278,8 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `run` | Autonomous fresh-context slice loop until parity passes or safe stop | `--target <cmd-or-url>`, `--source <ref>`, `--domain <domain>`, `--agent <auto\|claude\|codex\|agy\|opencode\|mock:script>`, `--max-iterations <n>`, `--max-minutes <m>`, `--slice <id>` (repeatable), `--strict`, `--dry-run`, `--force`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `report` | Generate self-contained HTML report, parity SVG badge, PR Markdown summary, SARIF 2.1.0, or JUnit XML | `--out <file>`, `--badge <file.svg>`, `--markdown <file.md>`, `--sarif <file.sarif>`, `--junit <file.xml>`, `--no-report` |
-| `export-tests` | Export visible contract invariants into standalone zero-dep tests (`node-test`, `vitest`, `pytest`, `shell`) | `--format <node-test\|vitest\|pytest\|shell>`, `--out <file>`, `--target <cmd-or-url>` |
+| `export-tests` | Export visible contract invariants into standalone zero-dep tests (`node-test`, `vitest`, `pytest`, `shell`, `playwright`) | `--format <node-test\|vitest\|pytest\|shell\|playwright>`, `--out <file>`, `--target <cmd-or-url>` |
+| `export-openapi` | Compile visible HTTP invariants into an OpenAPI 3.0.3 YAML or JSON spec (secrets & holdouts stripped) | `--format <yaml\|json>`, `--out <file>`, `--name <title>`, `--base-url <url>` |
 | `merge` | Compose another contract into `.vibecode/contract.json` and inspect structural drift | `--with <contract.json>`, `--out <file>`, `--prefix <p>`, `--on-conflict <prefix\|overwrite\|skip>`, `--dry-run`, `--no-spec`, `--pretty` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable), `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | `--pretty` |

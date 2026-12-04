@@ -1189,6 +1189,76 @@ console.log("patched target");
     const exportInvalid = await runCliAsync(["export-tests", "--format", "bogus"], { cwd: tmpDir, env });
     assert.equal(exportInvalid.status, 2);
 
+    // 14b. export-tests --format playwright + export-openapi (YAML & JSON + CLI roundtrip ingest)
+    const playwrightOutPath = path.join(tmpDir, "exported", "contract.spec.ts");
+    const pwExportRes = await runCliAsync(
+      ["export-tests", "--format", "playwright", "--out", playwrightOutPath, "--target", "http://127.0.0.1:8080"],
+      { cwd: httpDir, env }
+    );
+    assert.equal(pwExportRes.status, 0, pwExportRes.stdout + pwExportRes.stderr);
+    const pwExportJson = JSON.parse(pwExportRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      suggestedFilename: string;
+      exportedCount: number;
+      code: string;
+      outPath: string;
+    };
+    assert.equal(pwExportJson.ok, true);
+    assert.equal(pwExportJson.command, "export-tests");
+    assert.equal(pwExportJson.format, "playwright");
+    assert.equal(pwExportJson.suggestedFilename, "vibecode-contract.spec.ts");
+    assert.ok(pwExportJson.exportedCount >= 1);
+    assert.ok(fs.existsSync(playwrightOutPath));
+    assert.match(fs.readFileSync(playwrightOutPath, "utf8"), /@playwright\/test/);
+
+    const openapiYamlOut = path.join(tmpDir, "exported", "openapi.yaml");
+    const oaYamlRes = await runCliAsync(
+      ["export-openapi", "--out", openapiYamlOut, "--name", "Roundtrip API", "--base-url", "http://127.0.0.1:8080"],
+      { cwd: httpDir, env }
+    );
+    assert.equal(oaYamlRes.status, 0, oaYamlRes.stdout + oaYamlRes.stderr);
+    const oaYamlJson = JSON.parse(oaYamlRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      suggestedFilename: string;
+      endpointCount: number;
+      pathCount: number;
+      outPath: string;
+    };
+    assert.equal(oaYamlJson.ok, true);
+    assert.equal(oaYamlJson.command, "export-openapi");
+    assert.equal(oaYamlJson.format, "yaml");
+    assert.equal(oaYamlJson.suggestedFilename, "openapi.yaml");
+    assert.ok(oaYamlJson.endpointCount >= 1 && oaYamlJson.pathCount >= 1);
+    const openapiText = fs.readFileSync(openapiYamlOut, "utf8");
+    assert.match(openapiText, /openapi:\s*["']?3\.0\.3["']?/);
+    assert.match(openapiText, /title:\s*["']?Roundtrip API["']?/);
+
+    const oaJsonRes = await runCliAsync(["export-openapi", "--format", "json"], { cwd: httpDir, env });
+    assert.equal(oaJsonRes.status, 0, oaJsonRes.stdout + oaJsonRes.stderr);
+    const oaJsonOut = JSON.parse(oaJsonRes.stdout) as { ok: boolean; format: string; spec: { openapi: string } };
+    assert.equal(oaJsonOut.ok, true);
+    assert.equal(oaJsonOut.format, "json");
+    assert.equal(oaJsonOut.spec.openapi, "3.0.3");
+
+    const oaInvalid = await runCliAsync(["export-openapi", "--format", "toml"], { cwd: httpDir, env });
+    assert.equal(oaInvalid.status, 2);
+
+    const roundtripDir = path.join(tmpDir, "openapi-roundtrip");
+    fs.mkdirSync(roundtripDir, { recursive: true });
+    const roundtripIngest = await runCliAsync(
+      ["ingest", "--source", openapiYamlOut, "--force"],
+      { cwd: roundtripDir, env }
+    );
+    assert.equal(roundtripIngest.status, 0, roundtripIngest.stderr);
+    const rtJson = JSON.parse(roundtripIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(rtJson.ok, true);
+    assert.equal(rtJson.domain, "api");
+    assert.ok(rtJson.invariants >= 1);
+
     // merge --with (dry-run --pretty + actual merge updating contract.json and SPEC.md)
     const incomingContractPath = path.join(tmpDir, "incoming-api-contract.json");
     fs.copyFileSync(path.join(httpDir, ".vibecode", "contract.json"), incomingContractPath);

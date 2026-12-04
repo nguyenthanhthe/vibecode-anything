@@ -78,6 +78,14 @@ const SANITIZE_VAULT_FILE_RE = /[^\s"'`<>()[\]{}]*holdouts?(?:-[A-Za-z0-9._-]+)?
 const SANITIZE_URL_AUTH_RE = /([a-z][a-z0-9+.-]*:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
 const SANITIZE_BEARER_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
 const SANITIZE_COOKIE_RE = /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
+const SENSITIVE_ENV_KEY_RE =
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_HEADER|AUTHORIZATION|COOKIE)(?:$|_)/i;
+// eslint-disable-next-line no-control-regex
+const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+// eslint-disable-next-line no-control-regex
+const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -128,6 +136,9 @@ function isSafeCookieValue(raw: string): boolean {
 
 function sanitizeText(text: string): string {
   return text
+    .replace(ANSI_OSC_RE, "")
+    .replace(ANSI_CSI_RE, "")
+    .replace(CONTROL_CHARS_RE, " ")
     .replace(SANITIZE_VAULT_DIR_RE, "[REDACTED_VAULT]")
     .replace(SANITIZE_VAULT_FILE_RE, "[REDACTED_VAULT]")
     .replace(SANITIZE_URL_AUTH_RE, "$1[REDACTED]$3")
@@ -145,7 +156,7 @@ function sanitizeText(text: string): string {
 }
 
 function sanitizeLine(text: string): string {
-  return sanitizeText(text).replace(/\r?\n/g, " ").trim();
+  return sanitizeText(text).replace(/[\r\n\u2028\u2029]+/g, " ").trim();
 }
 
 function canonicalJson(value: unknown, seen = new WeakSet<object>()): string {
@@ -305,7 +316,7 @@ function scanValueForSecrets(
   issues: ContractLintIssue[],
   seen: WeakSet<object>,
   depth = 0,
-  context: { inHeaders?: boolean; inQuery?: boolean; inArgs?: boolean } = {}
+  context: { inHeaders?: boolean; inQuery?: boolean; inArgs?: boolean; inEnv?: boolean } = {}
 ): void {
   if (depth > MAX_WALK_DEPTH || value === null || value === undefined) return;
 
@@ -368,11 +379,31 @@ function scanValueForSecrets(
       }
     }
 
+    if (context.inEnv && (SENSITIVE_ENV_KEY_RE.test(key) || isSensitiveHeaderName(key) || isSensitiveQueryParam(key))) {
+      if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") {
+        const strVal = String(entry);
+        if (strVal.trim().length > 0 && !isSafePlaceholder(strVal)) {
+          issues.push({
+            code: "SECRET_EXPOSED",
+            severity: "error",
+            path: childPath,
+            message: `Sensitive environment variable "${sanitizeLine(key)}" contains an unredacted value.`,
+            suggestion: `Remove "${sanitizeLine(key)}" from input.env or replace its value with "[REDACTED]" or a "{{...}}" placeholder.`
+          });
+          if (typeof entry === "string") {
+            scanStringForSecrets(entry, childPath, issues, { skipRawBearerAndCookie: true });
+          }
+          continue;
+        }
+      }
+    }
+
     const lowerKey = key.toLowerCase();
     scanValueForSecrets(entry, childPath, issues, seen, depth + 1, {
       inHeaders: lowerKey === "headers",
       inQuery: lowerKey === "query",
-      inArgs: lowerKey === "args"
+      inArgs: lowerKey === "args",
+      inEnv: lowerKey === "env"
     });
   }
 
@@ -552,9 +583,12 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
 
   const secretSeen = new WeakSet<object>();
 
-  // b. Secret & vault path scanning across target.sources
+  // b. Secret & vault path scanning across target.sources and artifacts
   if (isObject(contract.target) && contract.target.sources !== undefined) {
     scanValueForSecrets(contract.target.sources, "$.target.sources", issues, secretSeen);
+  }
+  if (contract.artifacts !== undefined) {
+    scanValueForSecrets(contract.artifacts, "$.artifacts", issues, secretSeen);
   }
 
   const rawInvariants = Array.isArray(contract.invariants) ? contract.invariants : null;

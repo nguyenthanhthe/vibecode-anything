@@ -48,15 +48,21 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
 
   // Required links, commands, and benchmark metrics
   assert.ok(html.includes("demo/index.html"), "docs/index.html must link to demo/index.html");
-  assert.ok(html.includes("72 / 72"), "docs/index.html must include 72 / 72 benchmark accuracy");
+  assert.ok(html.includes("80 / 80"), "docs/index.html must include 80 / 80 benchmark accuracy");
   assert.ok(html.includes("100%"), "docs/index.html must include 100% accuracy");
-  assert.ok(html.includes("0 / 72"), "docs/index.html must include 0 / 72 baseline comparison");
+  assert.ok(html.includes("0 / 80"), "docs/index.html must include 0 / 80 baseline comparison");
+  assert.equal(html.includes("72 / 72"), false, "docs/index.html must not contain stale 72 / 72 benchmark counts");
+  assert.equal(html.includes("0 / 72"), false, "docs/index.html must not contain stale 0 / 72 benchmark counts");
   assert.equal(html.includes("64 / 64"), false, "docs/index.html must not contain stale 64 / 64 benchmark counts");
   assert.equal(html.includes("0 / 64"), false, "docs/index.html must not contain stale 0 / 64 benchmark counts");
   assert.equal(html.includes("45 / 45"), false, "docs/index.html must not contain stale 45 / 45 benchmark counts");
   assert.ok(html.includes("vibecode-anything setup"), "docs/index.html must include vibecode-anything setup command");
   assert.ok(html.includes("v0.4.0"), "docs/index.html must display v0.4.0");
   assert.ok(html.includes("export-tests"), "docs/index.html must showcase export-tests workflow");
+  assert.ok(html.includes("export-openapi"), "docs/index.html must showcase export-openapi workflow");
+  assert.ok(html.includes("Playwright"), "docs/index.html must showcase Playwright workflow");
+  assert.ok(html.includes("discover"), "docs/index.html must showcase discover workflow");
+  assert.ok(html.includes("lock"), "docs/index.html must showcase lock workflow");
   assert.ok(html.includes("lint"), "docs/index.html must showcase lint workflow");
   assert.ok(html.includes("merge"), "docs/index.html must showcase merge workflow");
   assert.ok(html.includes("--baseline"), "docs/index.html must showcase diff --baseline workflow");
@@ -72,15 +78,15 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
     assert.ok(html.includes(label), `docs/index.html must include domain tab "${label}"`);
   }
 
-  // All 9 benchmark categories and exact 72-mutant distribution
+  // All 9 benchmark categories and exact 80-mutant distribution
   const expectedCategoryCounts: Array<[string, number]> = [
     ["cli", 7],
-    ["web", 6],
+    ["web", 8],
     ["image", 5],
     ["video", 5],
-    ["api", 30],
+    ["api", 34],
     ["repo", 5],
-    ["anticheat", 5],
+    ["anticheat", 7],
     ["holdout", 6],
     ["sandbox", 3]
   ];

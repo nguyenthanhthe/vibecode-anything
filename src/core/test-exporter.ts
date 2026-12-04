@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError } from "./errors.js";
+import { exportPlaywrightTests } from "./playwright-exporter.js";
 import { isSensitiveHeader } from "../ingestors/trace.js";
 import type {
   ContractV02,
@@ -15,7 +16,7 @@ import type {
   WebLandmark
 } from "./types.js";
 
-export type TestExportFormat = "node-test" | "vitest" | "pytest" | "shell";
+export type TestExportFormat = "node-test" | "vitest" | "pytest" | "shell" | "playwright";
 
 export interface ExportTestsOptions {
   format?: TestExportFormat;
@@ -44,13 +45,14 @@ export interface WriteExportedTestsResult extends ExportTestsResult {
 
 type ExportableType = "command" | "http" | "web_route" | "repo_exports";
 
-const VALID_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell"]);
+const VALID_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell", "playwright"]);
 
 const SUGGESTED_FILENAMES: Record<TestExportFormat, string> = {
   "node-test": "vibecode-contract.test.mjs",
   vitest: "vibecode-contract.test.ts",
   pytest: "test_vibecode_contract.py",
-  shell: "vibecode-contract.sh"
+  shell: "vibecode-contract.sh",
+  playwright: "vibecode-contract.spec.ts"
 };
 
 const EXPORTABLE_TYPES = new Set<string>(["command", "http", "web_route", "repo_exports"]);
@@ -62,7 +64,7 @@ const EXTRA_SENSITIVE_HEADER_RE =
   /^(?:api[_-]?key|apikey|x[_-]api[_-]?key|x[_-]auth[_-]?token|x[_-]access[_-]?token|x[_-]session[_-]?token|x[_-]secret)$/i;
 
 const SENSITIVE_ENV_KEY_RE =
-  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_HEADER|AUTHORIZATION|COOKIE)$/i;
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_HEADER|AUTHORIZATION|COOKIE)(?:$|_)/i;
 
 const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`<>]*\.vibecode-vault[^\s"'`<>]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
@@ -361,6 +363,17 @@ function toStringArray(value: string | string[] | undefined): string[] {
   return [];
 }
 
+function normalizeNumericExpectation(raw: unknown): number | number[] | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    const nums = raw.filter((item): item is number => typeof item === "number" && Number.isFinite(item));
+    return nums.length > 0 ? nums : undefined;
+  }
+  return undefined;
+}
+
 function validateContractInput(contract: unknown): asserts contract is ContractV02 {
   if (!isRecord(contract)) {
     throw new VibecodeError("CONTRACT_INVALID", "Contract must be a non-null object.");
@@ -452,9 +465,10 @@ function prepareInvariant(
           .map((jp) => ({
             path: jp.path,
             ...(Object.prototype.hasOwnProperty.call(jp, "equals") ? { equals: sanitizeDeepValue(jp.equals) } : {}),
-            ...(typeof jp.matches === "string" ? { matches: jp.matches } : {})
+            ...(typeof jp.matches === "string" ? { matches: sanitizeFreeText(jp.matches) } : {})
           }))
       : [];
+    const exitCode = normalizeNumericExpectation(expected.exitCode);
 
     return {
       id: safeId,
@@ -469,13 +483,13 @@ function prepareInvariant(
         ? input.timeoutMs
         : 10000,
       normalize,
-      ...(expected.exitCode !== undefined ? { exitCode: expected.exitCode } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
       ...(expected.stdoutExact !== undefined && expected.stdoutExact !== null
         ? { stdoutExact: sanitizeFreeText(String(expected.stdoutExact)) }
         : {}),
       stdoutContains: toStringArray(expected.stdoutContains).map(sanitizeFreeText),
       stdoutNotContains: toStringArray(expected.stdoutNotContains).map(sanitizeFreeText),
-      stdoutRegex: toStringArray(expected.stdoutRegex),
+      stdoutRegex: toStringArray(expected.stdoutRegex).map(sanitizeFreeText),
       ...(expected.stderrExact !== undefined && expected.stderrExact !== null
         ? { stderrExact: sanitizeFreeText(String(expected.stderrExact)) }
         : {}),
@@ -498,9 +512,10 @@ function prepareInvariant(
           .map((jp) => ({
             path: jp.path,
             ...(Object.prototype.hasOwnProperty.call(jp, "equals") ? { equals: sanitizeDeepValue(jp.equals) } : {}),
-            ...(typeof jp.matches === "string" ? { matches: jp.matches } : {})
+            ...(typeof jp.matches === "string" ? { matches: sanitizeFreeText(jp.matches) } : {})
           }))
       : [];
+    const status = normalizeNumericExpectation(expected.status);
 
     const hasBody = input.body !== undefined && input.body !== null;
     return {
@@ -518,7 +533,7 @@ function prepareInvariant(
       timeoutMs: typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
         ? input.timeoutMs
         : 10000,
-      ...(expected.status !== undefined ? { status: expected.status } : {}),
+      ...(status !== undefined ? { status } : {}),
       ...(typeof expected.maxLatencyMs === "number" && Number.isFinite(expected.maxLatencyMs)
         ? { maxLatencyMs: expected.maxLatencyMs }
         : {}),
@@ -545,6 +560,7 @@ function prepareInvariant(
             ...(typeof lm.textContains === "string" ? { textContains: sanitizeFreeText(lm.textContains) } : {})
           }))
       : [];
+    const status = normalizeNumericExpectation(expected.status);
 
     return {
       id: safeId,
@@ -557,7 +573,7 @@ function prepareInvariant(
       timeoutMs: typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
         ? input.timeoutMs
         : 15000,
-      ...(expected.status !== undefined ? { status: expected.status } : {}),
+      ...(status !== undefined ? { status } : {}),
       ...(typeof expected.titleContains === "string" && expected.titleContains.length > 0
         ? { titleContains: sanitizeFreeText(expected.titleContains) }
         : {}),
@@ -579,7 +595,7 @@ function prepareInvariant(
   const exportsList: RepoExportEntry[] = Array.isArray(expected.exports)
     ? expected.exports
         .filter((e): e is RepoExportEntry => isRecord(e) && typeof e.name === "string" && e.name.trim().length > 0)
-        .map((e) => ({ name: e.name.trim(), kind: typeof e.kind === "string" ? e.kind : "unknown" }))
+        .map((e) => ({ name: sanitizeFreeText(e.name.trim()), kind: typeof e.kind === "string" ? e.kind : "unknown" }))
     : [];
 
   return {
@@ -2086,11 +2102,19 @@ export function exportContractTests(
   if (typeof formatRaw !== "string" || !VALID_FORMATS.has(formatRaw)) {
     throw new VibecodeError(
       "UNSUPPORTED_FORMAT",
-      `Unsupported test export format: ${String(formatRaw)}. Expected one of: node-test, vitest, pytest, shell.`
+      `Unsupported test export format: ${String(formatRaw)}. Expected one of: node-test, vitest, pytest, shell, playwright.`
     );
   }
   const format = formatRaw as TestExportFormat;
   const includeSkippedComments = options.includeSkippedComments !== false;
+
+  if (format === "playwright") {
+    return exportPlaywrightTests(contract, {
+      target: options.target,
+      contractPath: options.contractPath,
+      includeSkippedComments
+    });
+  }
 
   let excludedHoldoutCount = 0;
   const skippedIds: string[] = [];

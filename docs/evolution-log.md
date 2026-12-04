@@ -489,3 +489,63 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **340 / 341 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **72 / 72 subtle bugs caught (100.0%)** across all **11** benchmark tasks & **9** categories vs. **0 / 72 (0.0%)** baseline; warm `--cache` replay achieved **2.35x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **104 files**, `320.0 kB` tarball (`1.5 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 21 — Reverse OpenAPI 3.0.3 YAML/JSON Exporter, Playwright `.spec.ts` Codegen & Cycle 19 Adversarial Hardening
+
+**Theme:** Ship zero-dependency reverse compilation from captured HTTP invariants to OpenAPI 3.0.3 YAML/JSON (`export-openapi`), standalone `@playwright/test` `.spec.ts` codegen (`export-tests --format playwright`), and fix 6 real security/redaction/escaping findings uncovered by the Cycle 19 adversarial torture suite.
+
+### Parallel Agent Swarm Execution (`3 Workers`, `gemini-4-neon-high`, `workspace: "share"`)
+
+| Agent Role | Branch Commit | Key Deliverables |
+| :--- | :---: | :--- |
+| `openapi-export-engine` | `6b343e9` | Built zero-dep `src/core/openapi-export.ts` (`exportOpenApiSpec`, `writeOpenApiSpec`, `serializeYaml`) compiling visible `http` invariants to lossless OpenAPI 3.0.3 YAML/JSON with secret & holdout redaction, operation merging, and `test/openapi-export.test.ts` (`11/11` passing including full YAML -> `ingest()` roundtrip) |
+| `playwright-codegen-exp` | `e77568a` | Built zero-dep `src/core/playwright-exporter.ts` (`exportPlaywrightTests`, `writePlaywrightTests`) emitting standalone `@playwright/test` `.spec.ts` suites for `web_route`, `web_flow`, `web_network`, and `http` with `VIBECODE_TARGET` / `VIBECODE_AUTH_HEADER` / `VIBECODE_STORAGE_STATE` runtime hooks, verified in `test/playwright-exporter.test.ts` (`9/9` passing with `tsc --noEmit` & live HTTP execution) |
+| `adversarial-cycle19-sec` | `5ded4ad` | Built `test/adversarial-cycle19.test.ts` (`19/19` passing) torture-testing `test-exporter.ts`, `api-collections.ts`, `compose.ts`, and `lint.ts` for code injection, prototype pollution, holdout/secret leaks, encoding edge cases, and reporting 6 concrete `src/` fixes |
+
+### Security Fixes & Coordinator Wiring
+
+- **Fixed 6 security & edge-case findings:**
+  1. `src/core/test-exporter.ts`: Validated `expected.exitCode` / `expected.status` as finite numeric expectations (blocking bash `$(id)` and Python f-string injection).
+  2. `src/core/test-exporter.ts`: Anchored `SENSITIVE_ENV_KEY_RE` with `(?:$|_)` (catching `AWS_SECRET_ACCESS_KEY` / `STRIPE_SECRET_KEY`) and redacted vault paths in `stdoutRegex`, `jsonPaths[].matches`, and `exports[].name`.
+  3. `src/ingestors/api-collections.ts`: Added post-interpolation `isUnsafeKey()` check on resolved query parameter names in Insomnia and Bruno ingestors.
+  4. `src/ingestors/api-collections.ts`: Stripped NUL bytes in `normalizeNewlines()`, stripped raw `Bearer`/`Basic`/`Token`/`Digest`/`ApiKey` values in non-standard headers, and scrubbed unseen inline auth schemes in `redactKnownSecrets()`.
+  5. `src/core/lint.ts`: Added `inEnv` scanning for unredacted sensitive environment variables and scanned `contract.artifacts` for vault/secret leaks.
+  6. `src/core/lint.ts`: Stripped ANSI CSI/OSC escapes and control characters inside `sanitizeText()`/`sanitizeLine()`.
+- **CLI, SDK & Docs Wiring:** Wired `"playwright"` into `src/core/test-exporter.ts`, `export-openapi` into `src/cli.ts`, public OpenAPI + Playwright exports/types into `src/index.ts`, CLI + SDK tests into `test/cli.test.ts` & `test/sdk-exports.test.ts`, and updated `README.md`, `skills/vibecode-anything/SKILL.md` (`59` lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+- **Verification Metrics (`Cycle 21`):**
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **379 / 380 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment) — merged PR #6 (`6e26bc3` -> `e3d62a3`, CI run `47343141188` **4/4 green**) reached **407 / 408 passing, 0 failed, 1 auto-skipped** across `114` packed files (`393.5 kB`).
+- **Differential Benchmark (`npm run bench`):** **72 / 72 subtle bugs caught (100.0%)** across all **11** benchmark tasks & **9** categories vs. **0 / 72 (0.0%)** baseline; warm `--cache` replay achieved **2.71x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **108 files**, `341.6 kB` tarball (`1.6 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 22 — 80/80 Subtle-Bug Benchmark Milestone, Example 11 (`export-openapi` + Playwright) & GitHub Pages 80/80 Sync
+
+**Theme:** Prove **80 / 80 (100.0%)** differential oracle accuracy across **12 tasks & 9 categories** (`benchmarks/run.ts`), ship offline runnable `examples/11-openapi-playwright-export/`, and refresh `docs/index.html` (`87,228` bytes `< 90 KB`, zero external assets).
+
+### Parallel Agent Swarm Execution (`3 Workers`, `gemini-4-neon-high`, `workspace: "share"`)
+
+| Agent Role | Branch Commit | Key Deliverables |
+| :--- | :---: | :--- |
+| `viral-pages-80-sync` | `9885df4` | Synced zero-asset `docs/index.html` (`87,228` bytes `< 90 KB`) & `test/pages-site.test.ts` (`2/2` pass) to `80 / 80` vs `0 / 80` baseline, exact 9-category totals, `export-openapi`, `export-tests --format playwright`, `discover`, and `lock --check` |
+| `example-11-showcase` | `2732fbf` | Added offline, `os.tmpdir()`-isolated `examples/11-openapi-playwright-export/` (`traces.curl`, `run.ts`, `README.md`) proving cURL auto-ingest with secret stripping -> `export-openapi --format yaml` -> lossless OpenAPI roundtrip `verify` (`exit 0` vs `exit 1`) -> `export-tests --format playwright` live HTTP execution |
+| `bench-80-milestone` | `6fc842b` | Added Task 12 `benchmarks/tasks/12-openapi-playwright-export/` (`task.ts`, `projects-trace.har`) and 8 new subtle-bug mutants in `benchmarks/run.ts` (4 OpenAPI YAML roundtrip API mutants, 2 Playwright `.spec.ts` `web_flow`/`web_network` mutants, and 2 Cycle 19 secret/injection security-gate mutants), reaching **80 / 80 (`100.0%`)** caught vs **0 / 80 (`0.0%`)** baseline |
+
+### Coordinator Wiring
+
+- Updated `test/examples-docs.test.ts` (+Example 11 E2E runner + `README.md` CLI parity check), `examples/README.md`, `README.md` (`80/80` badge/benchmark table + Example 11), `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 22`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **408 / 409 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **80 / 80 subtle bugs caught (100.0%)** across all **12** benchmark tasks & **9** categories (`cli:7, web:8, image:5, video:5, api:34, repo:5, anticheat:7, holdout:6, sandbox:3`) vs. **0 / 80 (0.0%)** baseline; warm `--cache` replay achieved **2.28x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **114 files**, `393.7 kB` tarball (`1.8 MB` unpacked), zero test/temp leaks.

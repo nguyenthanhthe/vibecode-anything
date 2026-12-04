@@ -61,6 +61,8 @@ const BRUNO_ASSERT_OP_RE =
   /^(eq|neq|gt|gte|lt|lte|in|notIn|contains|notContains|length|matches|notMatches|startsWith|endsWith|between|isEmpty|isNull|isUndefined|isDefined|isTruthy|isFalsy|isJson|isNumber|isString|isBoolean|isArray)(?:\s+(.*))?$/;
 const URL_USERINFO_RE = /(https?:\/\/)([^:@/\s]+):([^@/\s]*)@/gi;
 const URL_USERONLY_RE = /(https?:\/\/)([^:@/\s]+)@/gi;
+const SENSITIVE_HEADER_VALUE_RE = /^\s*(?:Bearer|Basic|Token|Digest|ApiKey)\s+\S+/i;
+const INLINE_AUTH_VALUE_RE = /\b(Bearer|Basic|Token|Digest|ApiKey)\s+([^\s"'`<>]+)/gi;
 const SECRET_SENTINEL = "__VIBECODE_SECRET_SENTINEL__";
 
 export interface ParsedBrunoRequest {
@@ -131,7 +133,7 @@ function stripBom(raw: string): string {
 }
 
 function normalizeNewlines(raw: string): string {
-  return stripBom(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return stripBom(raw).replace(/\0/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
 function isCollectionSensitiveHeader(name: string): boolean {
@@ -197,7 +199,10 @@ function recordSecretValue(secretValues: Set<string>, raw: unknown): void {
 function redactKnownSecrets(text: string, secretValues: ReadonlySet<string>): string {
   let out = text
     .replace(URL_USERINFO_RE, "$1[REDACTED]@")
-    .replace(URL_USERONLY_RE, "$1[REDACTED]@");
+    .replace(URL_USERONLY_RE, "$1[REDACTED]@")
+    .replace(INLINE_AUTH_VALUE_RE, (match, scheme: string, val: string) =>
+      val === "[REDACTED]" || /^\{\{[^{}]+\}\}$/.test(val) ? match : `${scheme} [REDACTED]`
+    );
   const sorted = [...secretValues].filter((s) => s.length > 0).sort((a, b) => b.length - a.length);
   for (const secret of sorted) {
     if (out.includes(secret)) {
@@ -302,7 +307,7 @@ function stripSensitiveHeaders(
     const key = rawKey.trim();
     if (!key || isUnsafeKey(key) || rawVal === undefined || rawVal === null) continue;
     const valStr = String(rawVal);
-    if (isCollectionSensitiveHeader(key)) {
+    if (isCollectionSensitiveHeader(key) || SENSITIVE_HEADER_VALUE_RE.test(valStr)) {
       redacted = true;
       recordSecretValue(secretValues, valStr);
       continue;
@@ -1216,13 +1221,15 @@ export async function importInsomniaExport(
         }
         const kInterp = interpolateSafeVars(rawKey, ctx, SECRET_SENTINEL);
         const vInterp = interpolateSafeVars(rawVal, ctx, SECRET_SENTINEL);
-        if (kInterp.hitSecret || vInterp.hitSecret || isCollectionSensitiveQueryParam(kInterp.value)) {
+        const resolvedKey = kInterp.value.trim();
+        if (resolvedKey && isUnsafeKey(resolvedKey)) continue;
+        if (kInterp.hitSecret || vInterp.hitSecret || isCollectionSensitiveQueryParam(resolvedKey)) {
           anyRedactedSecrets = true;
           recordSecretValue(ctx.secretValues, rawVal);
           continue;
         }
-        if (kInterp.value.trim()) {
-          query[kInterp.value.trim()] = vInterp.value;
+        if (resolvedKey) {
+          query[resolvedKey] = vInterp.value;
         }
       }
     }
@@ -1238,6 +1245,7 @@ export async function importInsomniaExport(
         if (!rawKey || isUnsafeKey(rawKey)) continue;
         if (
           isCollectionSensitiveHeader(rawKey) ||
+          SENSITIVE_HEADER_VALUE_RE.test(rawVal) ||
           containsSecretPlaceholder(rawKey, ctx.secretVarNames) ||
           containsSecretPlaceholder(rawVal, ctx.secretVarNames)
         ) {
@@ -1246,8 +1254,9 @@ export async function importInsomniaExport(
           continue;
         }
         const vInterp = interpolateSafeVars(rawVal, ctx, SECRET_SENTINEL);
-        if (vInterp.hitSecret || vInterp.value.includes(SECRET_SENTINEL)) {
+        if (vInterp.hitSecret || vInterp.value.includes(SECRET_SENTINEL) || SENSITIVE_HEADER_VALUE_RE.test(vInterp.value)) {
           anyRedactedSecrets = true;
+          recordSecretValue(ctx.secretValues, vInterp.value);
           continue;
         }
         rawSafeHeaders[rawKey] = vInterp.value;
@@ -1850,7 +1859,7 @@ function parseBrunoFileInternal(text: string): InternalBrunoParseResult {
 
     if (block.name === "headers") {
       for (const { key, value } of parseBrunoKeyValueBlock(block.content)) {
-        if (isCollectionSensitiveHeader(key)) {
+        if (isCollectionSensitiveHeader(key) || SENSITIVE_HEADER_VALUE_RE.test(value)) {
           hasAuth = true;
           redactedSecrets = true;
           recordSecretValue(secretValues, value);
@@ -2344,26 +2353,29 @@ export async function ingestBrunoCollection(
       }
       const kInterp = interpolateSafeVars(rawKey, reqCtx, SECRET_SENTINEL);
       const vInterp = interpolateSafeVars(rawVal, reqCtx, SECRET_SENTINEL);
-      if (kInterp.hitSecret || vInterp.hitSecret || isCollectionSensitiveQueryParam(kInterp.value)) {
+      const resolvedKey = kInterp.value.trim();
+      if (resolvedKey && isUnsafeKey(resolvedKey)) continue;
+      if (kInterp.hitSecret || vInterp.hitSecret || isCollectionSensitiveQueryParam(resolvedKey)) {
         anyRedactedSecrets = true;
         continue;
       }
-      if (kInterp.value.trim()) {
-        query[kInterp.value.trim()] = vInterp.value;
+      if (resolvedKey) {
+        query[resolvedKey] = vInterp.value;
       }
     }
 
     // Interpolate and sanitize headers
     const rawSafeHeaders: Record<string, string> = {};
     for (const [rawKey, rawVal] of Object.entries(req.headers)) {
-      if (isUnsafeKey(rawKey) || isCollectionSensitiveHeader(rawKey)) {
+      if (isUnsafeKey(rawKey) || isCollectionSensitiveHeader(rawKey) || SENSITIVE_HEADER_VALUE_RE.test(rawVal)) {
         anyRedactedSecrets = true;
         recordSecretValue(reqCtx.secretValues, rawVal);
         continue;
       }
       const vInterp = interpolateSafeVars(rawVal, reqCtx, SECRET_SENTINEL);
-      if (vInterp.hitSecret || vInterp.value.includes(SECRET_SENTINEL)) {
+      if (vInterp.hitSecret || vInterp.value.includes(SECRET_SENTINEL) || SENSITIVE_HEADER_VALUE_RE.test(vInterp.value)) {
         anyRedactedSecrets = true;
+        recordSecretValue(reqCtx.secretValues, vInterp.value);
         continue;
       }
       rawSafeHeaders[rawKey] = vInterp.value;

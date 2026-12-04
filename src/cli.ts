@@ -21,6 +21,7 @@ import type { ProjectDiscoveryReport } from "./discovery/discover.js";
 import { checkLockStatus, formatPrettyLock, formatPrettyLockCheck, lockProject } from "./discovery/lock.js";
 import type { LockDiscoverHint, LockProjectOptions } from "./discovery/lock.js";
 import { exportContractTests, writeExportedTests, type TestExportFormat } from "./core/test-exporter.js";
+import { exportOpenApiSpec, writeOpenApiSpec, type OpenApiExportFormat } from "./core/openapi-export.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
 import { analyzeFlakes, formatPrettyFlake } from "./diagnostics/flake.js";
@@ -1162,7 +1163,8 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
   process.exitCode = result.ok ? 0 : 1;
 }
 
-const VALID_EXPORT_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell"]);
+const VALID_EXPORT_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell", "playwright"]);
+const VALID_OPENAPI_FORMATS = new Set<string>(["yaml", "json"]);
 const VALID_ON_CONFLICT = new Set<string>(["prefix", "overwrite", "skip"]);
 
 function cmdExportTests(flags: FlagsMap): void {
@@ -1172,7 +1174,7 @@ function cmdExportTests(flags: FlagsMap): void {
     if (typeof flags.format !== "string" || !VALID_EXPORT_FORMATS.has(flags.format.trim())) {
       throw new VibecodeError(
         "CONTRACT_INVALID",
-        `Invalid --format value; expected node-test, vitest, pytest, or shell`
+        `Invalid --format value; expected node-test, vitest, pytest, shell, or playwright`
       );
     }
     format = flags.format.trim() as TestExportFormat;
@@ -1192,6 +1194,37 @@ function cmdExportTests(flags: FlagsMap): void {
   }
   const result = exportContractTests(contract, { format, target });
   emit({ ok: true, command: "export-tests", ...result });
+}
+
+function cmdExportOpenApi(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: OpenApiExportFormat = "yaml";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_OPENAPI_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Invalid --format value; expected yaml or json`
+      );
+    }
+    format = flags.format.trim() as OpenApiExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const serverUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
+  if (flags.out !== undefined) {
+    if (typeof flags.out !== "string" || !flags.out.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
+    }
+    const result = writeOpenApiSpec(contract, {
+      format,
+      title,
+      serverUrl,
+      outPath: path.resolve(process.cwd(), flags.out.trim())
+    });
+    emit({ ok: true, command: "export-openapi", ...result });
+    return;
+  }
+  const result = exportOpenApiSpec(contract, { format, title, serverUrl });
+  emit({ ok: true, command: "export-openapi", ...result });
 }
 
 function cmdMerge(flags: FlagsMap): void {
@@ -1387,8 +1420,10 @@ Commands:
                                                Closed-loop fresh-context agent build & verification
   report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]
                                                Generate visual HTML proof, SVG parity badge, PR Markdown, SARIF 2.1.0, or JUnit XML
-  export-tests [--format <node-test|vitest|pytest|shell>] [--out <file>] [--target <cmd-or-url>]
+  export-tests [--format <node-test|vitest|pytest|shell|playwright>] [--out <file>] [--target <cmd-or-url>]
                                                Export visible invariants to standalone zero-dep regression tests
+  export-openapi [--format <yaml|json>] [--out <file>] [--name <title>] [--base-url <url>]
+                                               Compile visible HTTP invariants into OpenAPI 3.0.3 YAML/JSON
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
@@ -1427,6 +1462,7 @@ async function main(): Promise<void> {
     else if (command === "run") await cmdRun(flags);
     else if (command === "report") cmdReport(flags);
     else if (command === "export-tests") cmdExportTests(flags);
+    else if (command === "export-openapi") cmdExportOpenApi(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus(flags);

@@ -282,6 +282,32 @@ test(
   }
 );
 
+test(
+  "examples/11-openapi-playwright-export/run.ts executes cURL ingest, export-openapi roundtrip, and Playwright codegen cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "11-openapi-playwright-export");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(res.status, 0, `11-openapi-playwright-export failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. curl ingest -> ok \(/);
+    assert.match(res.stdout, /2\. export-openapi yaml -> ok \(/);
+    assert.match(res.stdout, /3\. openapi roundtrip ingest & verify -> ok \(clean=exit 0, broken=exit 1\)/);
+    assert.match(
+      res.stdout,
+      /4\. export-tests playwright & live http execution -> ok \(exported 2 tests, pass=ok, mutated=fail\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -301,7 +327,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "07-curl-postman-rebuild", "README.md"),
     path.join(ROOT, "examples", "08-graphql-api-rebuild", "README.md"),
     path.join(ROOT, "examples", "09-http-file-regression", "README.md"),
-    path.join(ROOT, "examples", "10-export-tests-bruno-merge", "README.md")
+    path.join(ROOT, "examples", "10-export-tests-bruno-merge", "README.md"),
+    path.join(ROOT, "examples", "11-openapi-playwright-export", "README.md")
   ];
 
   for (const file of docPaths) {
