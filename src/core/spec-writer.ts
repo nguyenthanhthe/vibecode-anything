@@ -5,6 +5,7 @@ import { redactSensitiveText } from "./security.js";
 import { isSensitiveQueryParam, redactHeaders } from "../ingestors/trace.js";
 import type {
   BBox,
+  ContractFixtures,
   ContractSlice,
   ContractV02,
   FsEffectEntry,
@@ -1029,6 +1030,31 @@ function renderInvariantSection(inv: Invariant): string {
   return lines.join("\n");
 }
 
+function renderFixturesSection(fixtures: ContractFixtures | undefined): string | null {
+  if (!fixtures || typeof fixtures !== "object" || Array.isArray(fixtures)) return null;
+  const seedCount = Array.isArray(fixtures.seedFiles) ? fixtures.seedFiles.length : 0;
+  const snapshotCount = Array.isArray(fixtures.snapshotPaths) ? fixtures.snapshotPaths.length : 0;
+  const httpSetupCount = Array.isArray(fixtures.httpSetup) ? fixtures.httpSetup.length : 0;
+  const httpTeardownCount = Array.isArray(fixtures.httpTeardown) ? fixtures.httpTeardown.length : 0;
+  const cmdSetupCount = Array.isArray(fixtures.commandSetup) ? fixtures.commandSetup.length : 0;
+  const cmdTeardownCount = Array.isArray(fixtures.commandTeardown) ? fixtures.commandTeardown.length : 0;
+  if (seedCount + snapshotCount + httpSetupCount + httpTeardownCount + cmdSetupCount + cmdTeardownCount === 0) {
+    return null;
+  }
+
+  return [
+    "## Fixtures & Rollback",
+    "Declarative workspace fixtures run before verification and roll back afterward (values, file contents, and sensitive headers are omitted from this spec).",
+    "",
+    "| Phase | Count |",
+    "| :--- | :--- |",
+    `| Seed Files | ${seedCount} |`,
+    `| Snapshot Paths | ${snapshotCount} |`,
+    `| HTTP Setup / Teardown Hooks | ${httpSetupCount} / ${httpTeardownCount} |`,
+    `| Command Setup / Teardown Hooks | ${cmdSetupCount} / ${cmdTeardownCount} |`
+  ].join("\n");
+}
+
 function renderSlicesSection(slices: ContractSlice[], holdoutIds: Set<string>): string {
   const lines: string[] = ["## Slices"];
   if (slices.length === 0) {
@@ -1094,6 +1120,7 @@ export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number):
 
   const slices = Array.isArray(contract.slices) ? contract.slices : [];
   const slicesSection = renderSlicesSection(slices, holdoutIds);
+  const fixturesSection = renderFixturesSection(contract.fixtures);
 
   const visibleLines = ["## Visible Invariants"];
   if (visible.length === 0) {
@@ -1113,6 +1140,7 @@ export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number):
     headerLines.join("\n"),
     rulesLines.join("\n"),
     slicesSection,
+    ...(fixturesSection ? [fixturesSection] : []),
     visibleLines.join("\n\n"),
     holdoutLines.join("\n")
   ];

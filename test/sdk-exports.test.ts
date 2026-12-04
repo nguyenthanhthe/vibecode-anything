@@ -1313,3 +1313,105 @@ test("Cycle 10 SDK: perf-budget oracle and trends ledger public symbols & types 
   assert.match(sdk.formatPrettyTrends(trendReport, prettyOpts), /\[TRENDS\]/);
   assert.ok(recOpts.mode === "exact");
 });
+
+test("Cycle 11 SDK: test-importer and fixtures public symbols & types are exported cleanly", async () => {
+  const importerMod = await import("../dist/discovery/test-importer.js");
+  const fixturesMod = await import("../dist/core/fixtures.js");
+  const exported = sdk as unknown as Record<string, unknown>;
+
+  for (const name of Object.keys(importerMod)) {
+    assert.equal(exported[name], (importerMod as Record<string, unknown>)[name], `SDK must re-export test-importer symbol ${name}`);
+  }
+  for (const name of Object.keys(fixturesMod)) {
+    assert.equal(exported[name], (fixturesMod as Record<string, unknown>)[name], `SDK must re-export fixtures symbol ${name}`);
+  }
+
+  const dtsContent = fs.readFileSync(path.join(REPO_ROOT, "dist", "index.d.ts"), "utf8");
+  for (const sym of [
+    "MAX_IMPORT_TEST_FILES",
+    "MAX_IMPORT_TEST_FILE_BYTES",
+    "MAX_IMPORT_INVARIANTS",
+    "MAX_IMPORT_SCAN_DEPTH",
+    "detectTestFramework",
+    "parseTestSuiteText",
+    "scanTestSuitePath",
+    "buildContractFromTests",
+    "ingestFromTests",
+    "formatPrettyTestImport",
+    "MAX_FIXTURE_SEED_FILES",
+    "MAX_FIXTURE_SEED_BYTES",
+    "MAX_FIXTURE_SNAPSHOT_PATHS",
+    "MAX_FIXTURE_SNAPSHOT_FILES",
+    "MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES",
+    "MAX_FIXTURE_HOOKS",
+    "DEFAULT_FIXTURE_HOOK_TIMEOUT_MS",
+    "MAX_FIXTURE_HOOK_TIMEOUT_MS",
+    "isSensitiveHeaderName",
+    "validateContractFixtures",
+    "captureWorkspaceSnapshots",
+    "restoreWorkspaceSnapshots",
+    "runWithFixtures",
+    "formatPrettyFixtureSummary"
+  ]) {
+    assert.match(dtsContent, new RegExp(`\\b${sym}\\b`), `dist/index.d.ts missing ${sym}`);
+  }
+
+  // Runtime + compile-time type checks for Cycle 11 test-importer & fixtures exports
+  const fw: import("../dist/index.js").TestFramework = sdk.detectTestFramework(
+    'import test from "node:test"; test("ok", async () => { const res = await fetch("/health"); assert.equal(res.status, 200); });',
+    "health.test.ts"
+  );
+  assert.equal(fw, "node-test");
+  const parsed: import("../dist/index.js").ParsedTestFile = sdk.parseTestSuiteText(
+    'import test from "node:test"; import assert from "node:assert/strict"; test("health ok", async () => { const res = await fetch("http://127.0.0.1:3000/health"); assert.equal(res.status, 200); });',
+    "health.test.ts"
+  );
+  const cases: import("../dist/index.js").ImportedTestCase[] = parsed.cases;
+  assert.equal(cases.length, 1);
+  const importOpts: import("../dist/index.js").ImportTestsOptions = { name: "c11-sdk" };
+  const built = sdk.buildContractFromTests([parsed], importOpts);
+  const mockImportResult: import("../dist/index.js").ImportTestsResult = {
+    contract: built.contract,
+    holdoutCount: built.holdouts.length,
+    filesScanned: 1,
+    frameworks: built.frameworks,
+    warnings: built.warnings,
+    importedCount: built.contract.invariants.length + built.holdouts.length
+  };
+  assert.match(sdk.formatPrettyTestImport(mockImportResult, { color: false }), /import-tests/);
+
+  const fixtures: import("../dist/index.js").ContractFixtures = {
+    seedFiles: [{ path: "data/seed.json", content: '{"ok":true}', encoding: "utf8" }],
+    snapshotPaths: ["data"],
+    httpSetup: [{ method: "POST", path: "/__reset", expectStatus: 200 }],
+    httpTeardown: [{ method: "POST", path: "/__cleanup", expectStatus: 200 }]
+  };
+  const valRes: import("../dist/index.js").FixtureValidationResult = sdk.validateContractFixtures(fixtures);
+  assert.equal(valRes.valid, true);
+  assert.equal(sdk.isSensitiveHeaderName("Authorization"), true);
+  assert.equal(sdk.isSensitiveHeaderName("Accept"), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c11-sdk-"));
+  try {
+    const execOpts: import("../dist/index.js").FixtureExecutionOptions = { cwd: tmpDir, skipFixtures: false };
+    const { result, fixtureSummary } = await sdk.runWithFixtures(
+      { seedFiles: [{ path: "state/hello.txt", content: "hi" }], snapshotPaths: ["state"] },
+      execOpts,
+      async () => fs.readFileSync(path.join(tmpDir, "state", "hello.txt"), "utf8")
+    );
+    const typedSummary: import("../dist/index.js").FixtureRunSummary = fixtureSummary;
+    assert.equal(result, "hi");
+    assert.equal(typedSummary.applied, true);
+    assert.equal(typedSummary.rolledBack, true);
+    assert.equal(fs.existsSync(path.join(tmpDir, "state", "hello.txt")), false);
+    assert.match(sdk.formatPrettyFixtureSummary(typedSummary, { color: false }), /\[FIXTURES\] ROLLED BACK/);
+
+    const _contractWithFixtures: ContractV02 = { ...built.contract, fixtures };
+    const _ctxWithFixtures: OracleContext = { target: "http://127.0.0.1:3000", skipFixtures: true, allowFixtureCommands: false };
+    const _watchWithFixtures: WatchOptions = { target: "http://127.0.0.1:3000", skipFixtures: true, allowFixtureCommands: false };
+    const _ingestWithTests: IngestOptions = { fromTests: "./tests" };
+    assert.ok(_contractWithFixtures.fixtures && _ctxWithFixtures.skipFixtures && _watchWithFixtures.skipFixtures && _ingestWithTests.fromTests);
+  } finally {
+    rmTempDir(tmpDir);
+  }
+});

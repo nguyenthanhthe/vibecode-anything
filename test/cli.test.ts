@@ -3396,3 +3396,268 @@ test("Cycle 10 CLI wiring: perf_budget live execution, trends ledger, status --t
     removeDirSafe(tmpDir);
   }
 });
+
+test("Cycle 11 CLI: ingest --from-tests (dir/file/--pretty/mutual-exclusivity) + verify/flake/watch fixtures & rollback", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c11-cli-"));
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(path.join(workDir, "tests"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const env: Record<string, string | undefined> = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+
+  const leakedTestToken = ["sk", "live", "FromTestsSecretHeader998877"].join("_");
+  fs.writeFileSync(
+    path.join(workDir, "tests", "api.test.ts"),
+    [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'test("GET /health returns ok", async () => {',
+      `  const res = await fetch("http://127.0.0.1:4000/health", { headers: { Authorization: "Bearer ${leakedTestToken}" } });`,
+      "  assert.equal(res.status, 200);",
+      "  const data = await res.json();",
+      '  assert.equal(data.status, "ok");',
+      "});",
+      'test("GET /version returns 200", async () => {',
+      '  const res = await fetch("http://127.0.0.1:4000/version");',
+      "  assert.equal(res.status, 200);",
+      "});",
+      'test("GET /missing returns 404 not found", async () => {',
+      '  const res = await fetch("http://127.0.0.1:4000/missing");',
+      "  assert.equal(res.status, 404);",
+      "});",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(path.join(workDir, "cmds.txt"), "echo hello\n", "utf8");
+
+  let setupCalls = 0;
+  let teardownCalls = 0;
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (req.method === "POST" && pathname === "/__setup") {
+      setupCalls++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "POST" && pathname === "/__teardown") {
+      teardownCalls++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ status: "ok" }));
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as AddressInfo;
+    const apiTarget = `http://127.0.0.1:${addr.port}`;
+
+    // 1. ingest --from-tests with a directory succeeds and partitions holdouts while scrubbing secrets
+    const dirIngest = await runCliAsync(["ingest", "--from-tests", "tests", "--name", "c11-imported", "--force"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(dirIngest.status, 0, dirIngest.stdout + dirIngest.stderr);
+    const dirJson = JSON.parse(dirIngest.stdout) as {
+      ok: boolean;
+      command: string;
+      invariants: number;
+      visibleInvariants: number;
+      holdouts: number;
+      filesScanned: number;
+      frameworks: string[];
+    };
+    assert.equal(dirJson.ok, true);
+    assert.equal(dirJson.command, "ingest");
+    assert.equal(dirJson.filesScanned, 1);
+    assert.ok(dirJson.invariants >= 2);
+    assert.ok(dirJson.holdouts >= 1);
+    assert.ok(dirJson.frameworks.includes("node-test"));
+    const contractText = fs.readFileSync(path.join(workDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(contractText.includes(leakedTestToken), false, "contract must not contain raw test token");
+
+    // 2. ingest --from-tests with a single file + --pretty formats cleanly without ANSI in pipes
+    const filePretty = await runCliAsync(["ingest", "--from-tests", "tests/api.test.ts", "--pretty", "--force"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(filePretty.status, 0, filePretty.stdout + filePretty.stderr);
+    assert.match(filePretty.stdout, /vibecode-anything import-tests \[OK\]/);
+    assert.equal(/\x1b\[/.test(filePretty.stdout), false);
+
+    // 3. Mutual exclusivity: combining --from-tests and --from-commands fails with exit 2 CONTRACT_INVALID
+    const conflict = await runCliAsync(["ingest", "--from-tests", "tests", "--from-commands", "cmds.txt"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(conflict.status, 2, conflict.stdout + conflict.stderr);
+    assert.match(conflict.stderr, /CONTRACT_INVALID/);
+    assert.match(conflict.stderr, /Cannot combine --from-commands, --from-har, and --from-tests/);
+
+    // 4. Declarative fixtures on verify + rollback + SPEC.md secret redaction
+    const seedSentinel = "SEED_MARKER_OK_112233";
+    const seedPrivateBody = "PRIVATE_SEED_ONLY_CONTENT_998877";
+    const httpSetupHeaderSecret = ["fixture", "setup", "token", "776655"].join("_");
+    fs.writeFileSync(
+      path.join(workDir, "check-seed.mjs"),
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'const seedFile = path.join(process.cwd(), "data", "seed.json");',
+        'const markerFile = path.join(process.cwd(), "data", "ephemeral.txt");',
+        'if (!fs.existsSync(seedFile)) { console.error("missing seed"); process.exit(1); }',
+        'const parsed = JSON.parse(fs.readFileSync(seedFile, "utf8"));',
+        'fs.writeFileSync(markerFile, "dirty-during-run", "utf8");',
+        'process.stdout.write(`seeded=${parsed.marker}\\n`);'
+      ].join("\n"),
+      "utf8"
+    );
+
+    const prevVault = process.env.VIBECODE_VAULT_DIR;
+    process.env.VIBECODE_VAULT_DIR = vaultDir;
+    try {
+      const fixtureContract: ContractV02 = {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c11-fixture-app", domains: ["cli", "api"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        fixtures: {
+          seedFiles: [{ path: "data/seed.json", content: JSON.stringify({ marker: seedSentinel, secret: seedPrivateBody }) }],
+          snapshotPaths: ["data"],
+          httpSetup: [
+            {
+              method: "POST",
+              path: "/__setup",
+              headers: { Authorization: `Bearer ${httpSetupHeaderSecret}` },
+              expectStatus: 200,
+              targetDomain: "api"
+            }
+          ],
+          httpTeardown: [{ method: "POST", path: "/__teardown", expectStatus: 200, targetDomain: "api" }]
+        },
+        invariants: [
+          {
+            id: "inv-check-seed",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Reads fixture seed and writes ephemeral file",
+            tags: ["fixture"],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutContains: [`seeded=${seedSentinel}`] },
+            tolerance: {}
+          }
+        ]
+      };
+      writeContract(fixtureContract, workDir, { force: true, replaceHoldouts: true });
+      const { writeSpecFile } = await import("../dist/core/spec-writer.js");
+      const specPath = writeSpecFile(workDir, { contract: fixtureContract });
+      const specText = fs.readFileSync(specPath, "utf8");
+      assert.match(specText, /## Fixtures & Rollback/);
+      assert.match(specText, /\| Seed Files \| 1 \|/);
+      assert.match(specText, /\| HTTP Setup \/ Teardown Hooks \| 1 \/ 1 \|/);
+      assert.equal(specText.includes(seedPrivateBody), false, "SPEC.md must never echo raw seedFiles content");
+      assert.equal(specText.includes(httpSetupHeaderSecret), false, "SPEC.md must never echo sensitive fixture headers");
+    } finally {
+      if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+      else process.env.VIBECODE_VAULT_DIR = prevVault;
+    }
+
+    const cliTarget = `${quote(process.execPath)} ${quote(path.join(workDir, "check-seed.mjs"))}`;
+
+    // 4a. verify --pretty applies fixtures, prints [FIXTURES] ROLLED BACK, and restores workspace cleanly
+    const prettyVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--pretty", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(prettyVerify.status, 0, prettyVerify.stdout + prettyVerify.stderr);
+    assert.match(prettyVerify.stdout, /\[FIXTURES\] ROLLED BACK/);
+    assert.equal(setupCalls, 1);
+    assert.equal(teardownCalls, 1);
+    assert.equal(fs.existsSync(path.join(workDir, "data", "seed.json")), false, "seeded file must be rolled back");
+    assert.equal(fs.existsSync(path.join(workDir, "data", "ephemeral.txt")), false, "created file must be removed on rollback");
+
+    // 4b. verify --no-fixtures skips setup/teardown and omits fixtureSummary
+    const skipVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--no-fixtures", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(skipVerify.status, 1, "without fixtures seed file is missing so invariant fails");
+    const skipReport = JSON.parse(skipVerify.stdout) as ParityReport;
+    assert.equal(skipReport.fixtureSummary, undefined);
+    assert.equal(setupCalls, 1, "httpSetup must not run when --no-fixtures is passed");
+    assert.equal(teardownCalls, 1, "httpTeardown must not run when --no-fixtures is passed");
+
+    // 5. Command hooks require explicit --allow-fixture-commands on verify and flake
+    const cmdContract = readContract(workDir);
+    cmdContract.fixtures = {
+      ...cmdContract.fixtures,
+      commandSetup: [{ command: process.execPath, args: ["-e", "process.exit(0)"] }],
+      commandTeardown: [{ command: process.execPath, args: ["-e", "process.exit(0)"] }]
+    };
+    writeContract(cmdContract, workDir, { force: true, preserveHoldouts: true });
+
+    const deniedVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(deniedVerify.status, 2, deniedVerify.stdout + deniedVerify.stderr);
+    assert.match(deniedVerify.stderr, /CONFIG_INVALID/);
+
+    const allowedVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--allow-fixture-commands", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(allowedVerify.status, 0, allowedVerify.stdout + allowedVerify.stderr);
+    const allowedReport = JSON.parse(allowedVerify.stdout) as ParityReport;
+    assert.equal(allowedReport.fixtureSummary?.applied, true);
+    assert.equal(allowedReport.fixtureSummary?.commandSetupCount, 1);
+    assert.equal(allowedReport.fixtureSummary?.commandTeardownCount, 1);
+
+    const flakeAllowed = await runCliAsync(
+      ["flake", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--runs", "2", "--allow-fixture-commands"],
+      { cwd: workDir, env }
+    );
+    assert.equal(flakeAllowed.status, 0, flakeAllowed.stdout + flakeAllowed.stderr);
+
+    // 6. startWatch threads skipFixtures cleanly
+    const watchEvents: ParityReport[] = [];
+    const handle = await startWatch({
+      targets: { cli: cliTarget, api: apiTarget },
+      cwd: workDir,
+      skipFixtures: true,
+      maxRuns: 1,
+      onRun: (ev) => watchEvents.push(ev.report)
+    });
+    await handle.done;
+    assert.equal(watchEvents.length, 1);
+    assert.equal(watchEvents[0].fixtureSummary, undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    removeDirSafe(tmpDir);
+  }
+});

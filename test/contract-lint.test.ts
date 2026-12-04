@@ -1291,3 +1291,105 @@ test("Cycle 10 lint: perf_budget flags weak expectations and literal secrets in 
     assert.equal(serialized.includes(s), false, `Lint report leaked secret ${s}`);
   }
 });
+
+test("Cycle 11 lint: fixtures validation (FIXTURE_INVALID), secret redaction (SECRET_EXPOSED), and teardown warning (FIXTURE_NO_TEARDOWN)", () => {
+  const dynHeaderSecret = ["webhook", "secret", "fixture", "991122"].join("_");
+  const dynStripeSeed = ["sk", "live", "FixtureSeedSecret88776655"].join("_");
+  const dynB64Secret = ["ghp", "FixtureB64Token1234567890abcdef123456"].join("_");
+  const dynCmdSecret = ["cmd", "env", "secret", "554433"].join("_");
+
+  // 1. Clean balanced fixtures with {{vars.*}} placeholders produce zero lint issues
+  const clean = makeCleanContract();
+  clean.slices = undefined;
+  clean.fixtures = {
+    seedFiles: [{ path: "data/seed.json", content: '{"ready":true}' }],
+    snapshotPaths: ["data"],
+    httpSetup: [
+      {
+        method: "POST",
+        path: "/__test/reset",
+        headers: { Authorization: "Bearer {{vars.ADMIN_TOKEN}}", "X-Webhook-Secret": "{{vars.HOOK_SECRET}}" },
+        expectStatus: 200
+      }
+    ],
+    httpTeardown: [{ method: "POST", path: "/__test/cleanup", expectStatus: 200 }],
+    commandSetup: [{ command: "node", args: ["scripts/seed.mjs"], env: { API_TOKEN: "{{vars.API_TOKEN}}" } }],
+    commandTeardown: [{ command: "node", args: ["scripts/cleanup.mjs"] }]
+  };
+  const cleanReport = lintContract(clean);
+  assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport.issues));
+  assert.deepEqual(cleanReport.issues, []);
+
+  // 2. Invalid paths/URLs produce FIXTURE_INVALID (without duplicate SCHEMA_INVALID)
+  const invalid = makeCleanContract();
+  invalid.slices = undefined;
+  invalid.fixtures = {
+    seedFiles: [
+      { path: "../escape.txt", content: "bad" },
+      { path: ".env", content: "SECRET=1" }
+    ],
+    httpSetup: [{ method: "POST", path: "http://evil.example/ssrf" }],
+    httpTeardown: [{ method: "POST", path: "/__ok" }]
+  };
+  const invalidReport = lintContract(invalid);
+  assert.equal(invalidReport.ok, false);
+  const invalidFixtureIssues = invalidReport.issues.filter((i) => i.code === "FIXTURE_INVALID");
+  assert.ok(invalidFixtureIssues.length >= 3, JSON.stringify(invalidReport.issues));
+  assert.equal(
+    invalidReport.issues.some((i) => i.code === "SCHEMA_INVALID" && i.path.startsWith("$.fixtures")),
+    false,
+    "fixtures errors must be reported as FIXTURE_INVALID rather than duplicated as SCHEMA_INVALID"
+  );
+
+  // 3. Literal secrets in fixtures headers, seedFiles (utf8 & base64), and commandSetup env emit SECRET_EXPOSED without leaking
+  const leaky = makeCleanContract();
+  leaky.slices = undefined;
+  leaky.fixtures = {
+    seedFiles: [
+      { path: "data/utf8.json", content: JSON.stringify({ key: dynStripeSeed }) },
+      { path: "data/b64.txt", content: Buffer.from(`token=${dynB64Secret}`, "utf8").toString("base64"), encoding: "base64" }
+    ],
+    httpSetup: [
+      {
+        method: "POST",
+        path: "/__seed",
+        headers: { "X-Webhook-Secret": dynHeaderSecret }
+      }
+    ],
+    httpTeardown: [{ method: "POST", path: "/__cleanup" }],
+    commandSetup: [{ command: "node", args: ["seed.mjs"], env: { API_SECRET: dynCmdSecret } }],
+    commandTeardown: [{ command: "node", args: ["cleanup.mjs"] }]
+  };
+  const leakyReport = lintContract(leaky);
+  assert.equal(leakyReport.ok, false);
+  const secretPaths = leakyReport.issues.filter((i) => i.code === "SECRET_EXPOSED").map((i) => i.path);
+  assert.ok(secretPaths.includes("$.fixtures.seedFiles[0].content"), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes("$.fixtures.seedFiles[1].content"), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes('$.fixtures.httpSetup[0].headers.X-Webhook-Secret'), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes("$.fixtures.commandSetup[0].env.API_SECRET"), JSON.stringify(secretPaths));
+
+  const blob = JSON.stringify(leakyReport) + "\n" + formatPrettyLint(leakyReport, { color: false });
+  for (const s of [dynHeaderSecret, dynStripeSeed, dynB64Secret, dynCmdSecret]) {
+    assert.equal(blob.includes(s), false, `Lint output leaked fixture secret ${s}`);
+  }
+
+  // 4. Setup hooks without teardown emit FIXTURE_NO_TEARDOWN warnings (exit 0 default, exit 1 --strict)
+  const unbalanced = makeCleanContract();
+  unbalanced.slices = undefined;
+  unbalanced.fixtures = {
+    httpSetup: [{ method: "POST", path: "/__seed" }],
+    commandSetup: [{ command: "node", args: ["seed.mjs"] }]
+  };
+  const warnReport = lintContract(unbalanced);
+  assert.equal(warnReport.ok, true, JSON.stringify(warnReport.issues));
+  assert.equal(warnReport.exitCode, 0);
+  const noTeardown = warnReport.issues.filter((i) => i.code === "FIXTURE_NO_TEARDOWN");
+  assert.equal(noTeardown.length, 2, JSON.stringify(warnReport.issues));
+  assert.deepEqual(
+    noTeardown.map((i) => i.path).sort(),
+    ["$.fixtures.commandSetup", "$.fixtures.httpSetup"]
+  );
+  const strictWarnReport = lintContract(unbalanced, { strict: true });
+  assert.equal(strictWarnReport.ok, false);
+  assert.equal(strictWarnReport.exitCode, 1);
+});

@@ -479,3 +479,56 @@ test("Cycle 10 perf_budget mutation audit: PERF_NO_BUDGET (-45 high) and PERF_SI
   assert.equal(strong.invariants[0].score, 100);
   assert.equal(strong.invariants[0].grade, "A");
 });
+
+test("Cycle 11 fixtures mutation audit: FIXTURE_UNBALANCED_LIFECYCLE (-5 low) for setup without teardown", () => {
+  const baseInvs = [STRONG_CLI, STRONG_CLI_ERR, STRONG_HTTP];
+
+  const balanced = auditContractStrength(
+    {
+      ...contract(baseInvs),
+      fixtures: {
+        seedFiles: [{ path: "data/state.json", content: "{}" }],
+        httpSetup: [{ method: "POST", path: "/__reset" }],
+        httpTeardown: [{ method: "POST", path: "/__cleanup" }],
+        commandSetup: [{ command: "node", args: ["seed.mjs"] }],
+        commandTeardown: [{ command: "node", args: ["cleanup.mjs"] }]
+      }
+    },
+    { holdoutCount: 2, strict: true }
+  );
+  assert.deepEqual(balanced.contractRisks, []);
+  assert.equal(balanced.score, 100);
+  assert.equal(balanced.grade, "A");
+
+  const seedOnly = auditContractStrength(
+    {
+      ...contract(baseInvs),
+      fixtures: { seedFiles: [{ path: "data/state.json", content: "{}" }] }
+    },
+    { holdoutCount: 2 }
+  );
+  assert.deepEqual(seedOnly.contractRisks, []);
+  assert.equal(seedOnly.score, 100);
+
+  const httpUnbalanced = auditContractStrength(
+    {
+      ...contract(baseInvs),
+      fixtures: { httpSetup: [{ method: "POST", path: "/__reset" }] }
+    },
+    { holdoutCount: 2 }
+  );
+  assert.deepEqual(httpUnbalanced.contractRisks.map((r) => r.code), ["FIXTURE_UNBALANCED_LIFECYCLE"]);
+  assert.equal(httpUnbalanced.contractRisks[0].severity, "low");
+  assert.equal(httpUnbalanced.contractRisks[0].deduction, 5);
+  assert.equal(httpUnbalanced.score, 95);
+
+  const cmdUnbalanced = auditContractStrength(
+    {
+      ...contract(baseInvs),
+      fixtures: { commandSetup: [{ command: "node", args: ["seed.mjs"] }] }
+    },
+    { holdoutCount: 2 }
+  );
+  assert.deepEqual(cmdUnbalanced.contractRisks.map((r) => r.code), ["FIXTURE_UNBALANCED_LIFECYCLE"]);
+  assert.equal(cmdUnbalanced.score, 95);
+});

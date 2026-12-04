@@ -2375,3 +2375,228 @@ test("Cycle 10 MCP wiring: vibecode_verify trends ledger & vibecode_status inclu
     cleanupDir(tmpDir);
   }
 });
+
+test("Cycle 11 MCP: vibecode_ingest fromTests (confined/redacted) + vibecode_verify skipFixtures & command-hook denial", async () => {
+  const tmpDir = makeTempDir("vibecode-c11-mcp-");
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  const outsideFile = path.join(tmpDir, "outside.test.ts");
+  fs.mkdirSync(path.join(workDir, "tests"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.writeFileSync(outsideFile, 'test("outside", () => {});\n', "utf8");
+  fs.writeFileSync(path.join(workDir, ".env"), "SECRET=1\n", "utf8");
+  fs.writeFileSync(path.join(workDir, "cmds.txt"), "echo ok\n", "utf8");
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+
+  try {
+    const { writeContract } = await import("../dist/core/store.js");
+    fs.writeFileSync(
+      path.join(workDir, "tests", "suite.test.ts"),
+      [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'test("GET /items returns 200", async () => {',
+        '  const res = await fetch("http://127.0.0.1:4000/items");',
+        "  assert.equal(res.status, 200);",
+        "});",
+        'test("GET /health returns 200", async () => {',
+        '  const res = await fetch("http://127.0.0.1:4000/health");',
+        "  assert.equal(res.status, 200);",
+        "});",
+        'test("GET /invalid returns 400 error", async () => {',
+        '  const res = await fetch("http://127.0.0.1:4000/invalid");',
+        "  assert.equal(res.status, 400);",
+        "});",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+
+    const mcp = createMcpServer({ cwd: workDir });
+    let id = 0;
+
+    // 1. tools/list advertises fromTests on vibecode_ingest, skipFixtures on vibecode_verify, and NEVER allowFixtureCommands
+    const listRes = (await mcp.handleMessage({
+      jsonrpc: "2.0",
+      id: ++id,
+      method: "tools/list"
+    })) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema?: { properties?: Record<string, Record<string, unknown>> };
+        }>;
+      };
+    };
+    const ingestTool = listRes.result.tools.find((t) => t.name === "vibecode_ingest");
+    const verifyTool = listRes.result.tools.find((t) => t.name === "vibecode_verify");
+    assert.equal(ingestTool?.inputSchema?.properties?.fromTests?.type, "string");
+    assert.equal(verifyTool?.inputSchema?.properties?.skipFixtures?.type, "boolean");
+    assert.equal(verifyTool?.inputSchema?.properties?.allowFixtureCommands, undefined);
+    assert.equal(verifyTool?.inputSchema?.properties?.allowCommandHooks, undefined);
+
+    const callTool = async (name: string, args: Record<string, unknown>) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++id,
+        method: "tools/call",
+        params: { name, arguments: args }
+      })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    // 2. vibecode_ingest rejects traversal, secret paths, and combined sources
+    for (const badArgs of [
+      { fromTests: "../outside.test.ts" },
+      { fromTests: ".env" },
+      { fromTests: "tests", fromCommands: "cmds.txt" }
+    ]) {
+      const badRes = await callTool("vibecode_ingest", badArgs);
+      assert.equal(badRes.result.isError, true, JSON.stringify(badArgs));
+      const err = badRes.result.structuredContent.error as { code?: string };
+      assert.equal(err?.code, "CONTRACT_INVALID", JSON.stringify(badRes.result.structuredContent));
+    }
+
+    // 3. vibecode_ingest fromTests succeeds on workspace-confined directory and hides holdout IDs/vault paths
+    const imported = await callTool("vibecode_ingest", { fromTests: "tests", name: "mcp-imported", force: true });
+    assert.notEqual(imported.result.isError, true, imported.result.content[0].text);
+    assert.equal(imported.result.structuredContent.ok, true);
+    assert.equal(imported.result.structuredContent.filesScanned, 1);
+    assert.ok(Number(imported.result.structuredContent.holdouts) >= 1);
+    assert.equal(imported.result.content[0].text.includes(vaultDir), false);
+    assert.equal(imported.result.content[0].text.includes(".vibecode-vault"), false);
+
+    // 4. vibecode_verify applies disk fixtures + rollback, honors skipFixtures, and strictly forbids command hooks
+    fs.writeFileSync(
+      path.join(workDir, "read-seed.mjs"),
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'const p = path.join(process.cwd(), "data", "seed.txt");',
+        'if (!fs.existsSync(p)) process.exit(1);',
+        'process.stdout.write(fs.readFileSync(p, "utf8") + "\\n");'
+      ].join("\n"),
+      "utf8"
+    );
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(workDir, "read-seed.mjs"))}`;
+
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c11-mcp-fixtures", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        fixtures: {
+          seedFiles: [{ path: "data/seed.txt", content: "mcp-fixture-ready" }],
+          snapshotPaths: ["data"]
+        },
+        invariants: [
+          {
+            id: "inv-seed",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "reads seeded fixture file",
+            tags: ["fixture"],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutContains: ["mcp-fixture-ready"] },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+
+    const applied = await callTool("vibecode_verify", { target: targetCmd, noReport: true });
+    assert.notEqual(applied.result.isError, true, applied.result.content[0].text);
+    const appliedGate = applied.result.structuredContent.gate as { passed: boolean };
+    const appliedSummary = applied.result.structuredContent.fixtureSummary as { applied: boolean; rolledBack: boolean; seededFiles: number };
+    assert.equal(appliedGate.passed, true);
+    assert.equal(appliedSummary?.applied, true);
+    assert.equal(appliedSummary?.rolledBack, true);
+    assert.equal(appliedSummary?.seededFiles, 1);
+    assert.equal(fs.existsSync(path.join(workDir, "data", "seed.txt")), false, "seed file must be rolled back");
+
+    const skipped = await callTool("vibecode_verify", { target: targetCmd, skipFixtures: true, noReport: true });
+    assert.notEqual(skipped.result.isError, true, skipped.result.content[0].text);
+    const skippedGate = skipped.result.structuredContent.gate as { passed: boolean };
+    assert.equal(skippedGate.passed, false);
+    assert.equal("fixtureSummary" in skipped.result.structuredContent, false);
+
+    // 5. Security mandate: allowFixtureCommands / allowCommandHooks rejected over MCP, and contract commandSetup fails closed
+    for (const badArg of [{ target: targetCmd, allowFixtureCommands: true }, { target: targetCmd, allowCommandHooks: true }]) {
+      const denied = await callTool("vibecode_verify", badArg);
+      assert.equal(denied.result.isError, true);
+      const err = denied.result.structuredContent.error as { code?: string };
+      assert.equal(err?.code, "CONFIG_INVALID");
+    }
+
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c11-mcp-cmd-denied", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        fixtures: {
+          commandSetup: [{ command: process.execPath, args: ["-e", "process.exit(0)"] }]
+        },
+        invariants: [
+          {
+            id: "inv-seed",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "reads seeded fixture file",
+            tags: ["fixture"],
+            input: { args: [] },
+            expected: { exitCode: 0 },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+    const cmdBlocked = await callTool("vibecode_verify", { target: targetCmd, noReport: true });
+    assert.equal(cmdBlocked.result.isError, true);
+    const cmdErr = cmdBlocked.result.structuredContent.error as { code?: string };
+    assert.equal(cmdErr?.code, "CONFIG_INVALID");
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(tmpDir);
+  }
+});

@@ -286,6 +286,12 @@ const RISKS: Record<string, RiskTemplate> = {
     message: "Performance budget executes only a single measured run (runs: 1).",
     mutantScenario: "A single noisy sample hides tail-latency regressions or produces unstable p95/p99 measurements.",
     recommendation: "Set input.runs >= 3 (default 5) with warmupRuns >= 1 for stable latency percentiles."
+  },
+  FIXTURE_UNBALANCED_LIFECYCLE: {
+    severity: "low", deduction: 5,
+    message: "Contract fixtures declare setup hooks without matching teardown hooks.",
+    mutantScenario: "Stateful mutations from fixture setup leak across verification runs and cause order-dependent false passes or flakes.",
+    recommendation: "Pair fixtures.httpSetup with fixtures.httpTeardown and fixtures.commandSetup with fixtures.commandTeardown so runs stay idempotent."
   }
 };
 
@@ -714,6 +720,16 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
         }
       });
       if (!errorPath) contractRisks.push(makeRisk("CLI_NO_ERROR_PATH"));
+    }
+    const rawFixtures = own(contract, "fixtures");
+    if (isObj(rawFixtures)) {
+      const hasHttpSetup = arr(own(rawFixtures, "httpSetup")).length > 0;
+      const hasHttpTeardown = arr(own(rawFixtures, "httpTeardown")).length > 0;
+      const hasCmdSetup = arr(own(rawFixtures, "commandSetup")).length > 0;
+      const hasCmdTeardown = arr(own(rawFixtures, "commandTeardown")).length > 0;
+      if ((hasHttpSetup && !hasHttpTeardown) || (hasCmdSetup && !hasCmdTeardown)) {
+        contractRisks.push(makeRisk("FIXTURE_UNBALANCED_LIFECYCLE"));
+      }
     }
 
     let score = 0;

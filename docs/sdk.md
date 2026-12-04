@@ -726,6 +726,40 @@ console.log(formatPrettyTrends(trends));
 
 ---
 
+### Static Test-Suite Importer & Stateful Fixtures with Guaranteed Rollback (`ingestFromTests`, `runWithFixtures`)
+
+Statically import existing JS/TS (`node:test`, Jest, Vitest, Supertest) and Python (`pytest`) test suites into contracts and isolated vault holdouts without executing untrusted test files, and declare workspace file seeds, snapshots, HTTP setup/teardown hooks, and opt-in shell-free command hooks that roll back after verification:
+
+```ts
+import {
+  formatPrettyFixtureSummary,
+  formatPrettyTestImport,
+  ingestFromTests,
+  runWithFixtures,
+  validateContractFixtures,
+  type ContractFixtures
+} from "vibecode-anything";
+
+// 1. Static zero-execution test-suite import into .vibecode/contract.json + SPEC.md + vault holdouts
+const imported = await ingestFromTests("./tests", { cwd: process.cwd(), force: true });
+console.log(formatPrettyTestImport(imported));
+
+// 2. Validate & execute declarative fixtures with guaranteed teardown and disk rollback
+const fixtures: ContractFixtures = {
+  seedFiles: [{ path: "data/state.json", content: JSON.stringify({ seeded: true }) }],
+  snapshotPaths: ["data"],
+  httpSetup: [{ method: "POST", path: "/__test/reset", expectStatus: 200 }],
+  httpTeardown: [{ method: "POST", path: "/__test/cleanup", expectStatus: 200 }]
+};
+const check = validateContractFixtures(fixtures);
+if (!check.valid) throw new Error(check.errors.join("; "));
+
+const { fixtureSummary } = await runWithFixtures(fixtures, { cwd: process.cwd(), target: "http://127.0.0.1:3000" }, async () => "ok");
+console.log(formatPrettyFixtureSummary(fixtureSummary));
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -743,5 +777,7 @@ console.log(formatPrettyTrends(trends));
 | **Incremental Slices** | `deriveDefaultSlices`, `getContractSlices`, `addOrUpdateSlice`, `resolveSliceInvariants`, `summarizeSlices`, `updateSliceProgress` | `ContractSlice`, `SliceStatus`, `SliceSummary` |
 | **Watch, Impact, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `MAX_IMPACT_GRAPH_FILES`, `MAX_IMPACT_FILE_BYTES`, `MAX_IMPACT_FILES_INPUT`, `getGitChangedFiles`, `extractLocalImportSpecifiers`, `isImportGraphTruncated`, `buildLocalImportGraph`, `collectTransitiveImporters`, `analyzeImpact`, `formatPrettyImpact`, `runDoctor`, `formatPrettyDoctor`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `ImpactFallbackReason`, `InvariantImpactMatch`, `ImpactAnalysisOptions`, `ImpactAnalysisReport`, `GitChangedFilesOptions`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
 | **Diagnostics, Strength Audit & Trends** | `computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`, `computeBBoxShiftVectors`, `classifyFailure`, `buildRepairBrief`, `diagnoseReport`, `formatPrettyDiagnosis`, `detectNondeterminismKinds`, `synthesizeNormalizeRules`, `analyzeFlakes`, `formatPrettyFlake`, `DEFAULT_MAX_HARDENING_BRIEF_CHARS`, `DEFAULT_MIN_STRENGTH_SCORE`, `scoreToGrade`, `auditContractStrength`, `formatPrettyMutationAudit`, `TRENDS_FILE`, `MAX_TREND_ENTRIES`, `MAX_TRENDS_FILE_BYTES`, `DEFAULT_TREND_WINDOW`, `DEFAULT_MAX_TREND_BRIEF_CHARS`, `renderSparkline`, `buildTrendEntry`, `readTrendEntries`, `appendTrendEntry`, `analyzeTrends`, `formatPrettyTrends` | `SpatialCell`, `SpatialHeatmapOptions`, `SpatialHeatmapResult`, `SpatialQuadrantId`, `BBoxShiftVector`, `DiagnoseReportOptions`, `DiagnosisConfidence`, `DiagnosisItem`, `DiagnosisReport`, `FailureCategory`, `FailureClassification`, `FormatPrettyDiagnosisOptions`, `AnalyzeFlakesOptions`, `FlakeAnalysisReport`, `FlakeClassification`, `FormatPrettyFlakeOptions`, `InvariantFlakeReport`, `NondeterminismKind`, `SuggestedNormalizeRule`, `StrengthGrade`, `MutationRiskSeverity`, `MutationRisk`, `InvariantStrengthScore`, `MutationAuditOptions`, `MutationAuditReport`, `TrendInvariantSample`, `TrendEntry`, `HotspotEntry`, `LatencyDriftSummary`, `TrendDirection`, `TrendReport`, `RecordTrendOptions`, `AnalyzeTrendsOptions`, `FormatPrettyTrendsOptions` |
+| **Test-Suite Importer** | `MAX_IMPORT_TEST_FILES`, `MAX_IMPORT_TEST_FILE_BYTES`, `MAX_IMPORT_INVARIANTS`, `MAX_IMPORT_SCAN_DEPTH`, `detectTestFramework`, `parseTestSuiteText`, `scanTestSuitePath`, `buildContractFromTests`, `ingestFromTests`, `formatPrettyTestImport` | `TestFramework`, `ImportedTestCase`, `ParsedTestFile`, `ImportTestsOptions`, `ImportTestsResult` |
+| **Stateful Fixtures & Rollback** | `MAX_FIXTURE_SEED_FILES`, `MAX_FIXTURE_SEED_BYTES`, `MAX_FIXTURE_SNAPSHOT_PATHS`, `MAX_FIXTURE_SNAPSHOT_FILES`, `MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES`, `MAX_FIXTURE_HOOKS`, `DEFAULT_FIXTURE_HOOK_TIMEOUT_MS`, `MAX_FIXTURE_HOOK_TIMEOUT_MS`, `isSensitiveHeaderName`, `validateContractFixtures`, `captureWorkspaceSnapshots`, `restoreWorkspaceSnapshots`, `runWithFixtures`, `formatPrettyFixtureSummary` | `FixtureSeedFile`, `FixtureHttpHook`, `FixtureCommandHook`, `ContractFixtures`, `FixturePhaseKind`, `FixturePhaseRecord`, `FixtureRunSummary`, `FixtureExecutionOptions`, `FixtureValidationResult`, `WorkspaceSnapshotFileEntry`, `WorkspaceSnapshotDirEntry`, `WorkspaceSnapshotEntry`, `WorkspaceSnapshot`, `RestoreWorkspaceSnapshotsResult`, `FormatPrettyFixtureSummaryOptions` |
 | **Security Helpers** | `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower`, `stripTerminalEscapes`, `redactSensitiveText`, `hasCrossPlatformPathEscape` | — |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |

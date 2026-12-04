@@ -62,6 +62,8 @@ export interface WatchOptions {
   useCache?: boolean;
   headers?: Record<string, string>;
   storageState?: string;
+  skipFixtures?: boolean;
+  allowFixtureCommands?: boolean;
   onRun?: (event: WatchRunEvent) => void;
   onError?: (error: unknown) => void;
   signal?: AbortSignal;
@@ -312,7 +314,9 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
         ...(effectiveInvariantIds.length > 0 ? { invariantIds: effectiveInvariantIds } : {}),
         ...(options.useCache ? { useCache: true } : {}),
         ...(options.headers ? { headers: options.headers } : {}),
-        ...(options.storageState ? { storageState: options.storageState } : {})
+        ...(options.storageState ? { storageState: options.storageState } : {}),
+        ...(options.skipFixtures ? { skipFixtures: true } : {}),
+        ...(options.allowFixtureCommands ? { allowFixtureCommands: true } : {})
       };
       const rawReport = await verify(contract, ctx, {});
       if (closed) return;

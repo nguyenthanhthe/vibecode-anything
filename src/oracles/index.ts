@@ -1,6 +1,7 @@
 import { scoreReport, redactHoldoutResult } from "../core/parity.js";
 import { evaluateAntiCheat } from "../core/anti-cheat.js";
 import { loadReplayCache, lookupCachedResult, saveReplayCache, storeCachedResult, type ReplayCacheStore } from "../core/cache.js";
+import { runWithFixtures, type FixtureExecutionOptions } from "../core/fixtures.js";
 import { readHoldouts } from "../core/store.js";
 import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
 import { redactSensitiveText } from "../core/security.js";
@@ -17,6 +18,7 @@ import type { PluginRegistry } from "../plugins/registry.js";
 import { verifyInvariant as verifyCli } from "./cli.js";
 import type {
   ContractV02,
+  FixtureRunSummary,
   Invariant,
   InvariantResult,
   OracleContext,
@@ -68,6 +70,18 @@ const SCRUB_FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constru
 
 function hasRuntimeVars(ctx: OracleContext): ctx is OracleContext & { vars: Record<string, string> } {
   return Boolean(ctx.vars && typeof ctx.vars === "object" && Object.keys(ctx.vars).length > 0);
+}
+
+function hasConfiguredContractFixtures(fixtures: ContractV02["fixtures"]): boolean {
+  if (!fixtures || typeof fixtures !== "object") return false;
+  return Boolean(
+    (Array.isArray(fixtures.seedFiles) && fixtures.seedFiles.length > 0) ||
+    (Array.isArray(fixtures.snapshotPaths) && fixtures.snapshotPaths.length > 0) ||
+    (Array.isArray(fixtures.httpSetup) && fixtures.httpSetup.length > 0) ||
+    (Array.isArray(fixtures.httpTeardown) && fixtures.httpTeardown.length > 0) ||
+    (Array.isArray(fixtures.commandSetup) && fixtures.commandSetup.length > 0) ||
+    (Array.isArray(fixtures.commandTeardown) && fixtures.commandTeardown.length > 0)
+  );
 }
 
 /** Validate optional ctx.targets / ctx.vars once, returning a context holding validated copies. */
@@ -286,62 +300,94 @@ export async function verifyContract(
   }
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
   const evaluatedInvariants = mergedInvariants.filter((inv) => !ids || ids.has(inv.id));
-  // Runtime vars (secrets) bypass the replay cache entirely so they never taint .vibecode/cache.json
-  // and never replay stale results computed with different secrets.
-  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact" && !hasRuntimeVars(ctx));
-  const replayCache: ReplayCacheStore | null = useReplayCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;
+  const shouldRunFixtures = contract.fixtures !== undefined && !ctx.skipFixtures;
+  const fixturesActive = shouldRunFixtures && hasConfiguredContractFixtures(contract.fixtures);
+  // Runtime vars (secrets) and stateful contract fixtures bypass the replay cache so secrets
+  // never taint .vibecode/cache.json and mutated fixture states never replay stale passes.
+  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact" && !hasRuntimeVars(ctx) && !fixturesActive);
 
-  // Perform replay-cache lookups sequentially before launching bounded parallel workers
-  // so replayCache is never mutated concurrently.
-  const cachedByIndex = new Map<number, InvariantResult>();
-  for (let i = 0; i < evaluatedInvariants.length; i++) {
-    const inv = evaluatedInvariants[i];
-    if (inv.type === "perf_budget") continue;
-    if (typeof inv.type === "string" && inv.type.startsWith("plugin_")) {
-      const registry = ctx.pluginRegistry ?? getDefaultPluginRegistry();
-      if (!registry.getOracle(inv.type)) continue;
+  const executeEvaluation = async (): Promise<ParityReport> => {
+    const replayCache: ReplayCacheStore | null = useReplayCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;
+
+    // Perform replay-cache lookups sequentially before launching bounded parallel workers
+    // so replayCache is never mutated concurrently.
+    const cachedByIndex = new Map<number, InvariantResult>();
+    for (let i = 0; i < evaluatedInvariants.length; i++) {
+      const inv = evaluatedInvariants[i];
+      if (inv.type === "perf_budget") continue;
+      if (typeof inv.type === "string" && inv.type.startsWith("plugin_")) {
+        const registry = ctx.pluginRegistry ?? getDefaultPluginRegistry();
+        if (!registry.getOracle(inv.type)) continue;
+      }
+      const hit = replayCache ? lookupCachedResult(replayCache, inv, contextForInvariant(inv, ctx)) : null;
+      if (hit) cachedByIndex.set(i, hit);
     }
-    const hit = replayCache ? lookupCachedResult(replayCache, inv, contextForInvariant(inv, ctx)) : null;
-    if (hit) cachedByIndex.set(i, hit);
+
+    const executionRecords = await runBoundedParallel(
+      evaluatedInvariants,
+      async (inv, idx): Promise<{ rawOutcome: InvariantResult; fromCache: boolean }> => {
+        const cached = cachedByIndex.get(idx);
+        if (cached) return { rawOutcome: cached, fromCache: true };
+        const rawOutcome = await executeInvariantRaw(inv, ctx, deps);
+        return { rawOutcome, fromCache: false };
+      },
+      { concurrency }
+    );
+
+    const results: InvariantResult[] = [];
+    const candidateHashes = new Map<string, string>();
+    let cacheDirty = false;
+    for (let i = 0; i < evaluatedInvariants.length; i++) {
+      const inv = evaluatedInvariants[i];
+      const { rawOutcome, fromCache } = executionRecords[i];
+      if (
+        !fromCache &&
+        inv.type !== "perf_budget" &&
+        replayCache &&
+        storeCachedResult(replayCache, inv, contextForInvariant(inv, ctx), rawOutcome)
+      ) {
+        cacheDirty = true;
+      }
+      const rawHash = rawOutcome.metrics?.candidateOutputHash;
+      if (typeof rawHash === "string" && rawHash.length > 0) {
+        candidateHashes.set(inv.id, rawHash);
+      }
+      results.push(scrubRuntimeResult(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)), ctx));
+    }
+    if (replayCache && cacheDirty && ctx.cwd) {
+      saveReplayCache(ctx.cwd, replayCache);
+    }
+    const antiCheat = evaluateAntiCheat(evaluatedInvariants, results, candidateHashes);
+    return scoreReport({ ...contract, invariants: mergedInvariants }, results, {
+      strict: Boolean(ctx.strict),
+      antiCheat
+    });
+  };
+
+  if (!shouldRunFixtures) {
+    return executeEvaluation();
   }
 
-  const executionRecords = await runBoundedParallel(
-    evaluatedInvariants,
-    async (inv, idx): Promise<{ rawOutcome: InvariantResult; fromCache: boolean }> => {
-      const cached = cachedByIndex.get(idx);
-      if (cached) return { rawOutcome: cached, fromCache: true };
-      const rawOutcome = await executeInvariantRaw(inv, ctx, deps);
-      return { rawOutcome, fromCache: false };
-    },
-    { concurrency }
-  );
+  const fixtureOpts: FixtureExecutionOptions = {
+    cwd: ctx.cwd ?? process.cwd(),
+    target: ctx.target,
+    ...(ctx.targets ? { targets: ctx.targets } : {}),
+    ...(ctx.vars ? { vars: ctx.vars } : {}),
+    ...(ctx.headers ? { headers: ctx.headers } : {}),
+    allowCommandHooks: Boolean(ctx.allowFixtureCommands),
+    skipFixtures: Boolean(ctx.skipFixtures),
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})
+  };
 
-  const results: InvariantResult[] = [];
-  const candidateHashes = new Map<string, string>();
-  let cacheDirty = false;
-  for (let i = 0; i < evaluatedInvariants.length; i++) {
-    const inv = evaluatedInvariants[i];
-    const { rawOutcome, fromCache } = executionRecords[i];
-    if (
-      !fromCache &&
-      inv.type !== "perf_budget" &&
-      replayCache &&
-      storeCachedResult(replayCache, inv, contextForInvariant(inv, ctx), rawOutcome)
-    ) {
-      cacheDirty = true;
-    }
-    const rawHash = rawOutcome.metrics?.candidateOutputHash;
-    if (typeof rawHash === "string" && rawHash.length > 0) {
-      candidateHashes.set(inv.id, rawHash);
-    }
-    results.push(scrubRuntimeResult(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)), ctx));
+  const { result: report, fixtureSummary } = await runWithFixtures(contract.fixtures, fixtureOpts, executeEvaluation);
+  if (!fixtureSummary.applied) {
+    return report;
   }
-  if (replayCache && cacheDirty && ctx.cwd) {
-    saveReplayCache(ctx.cwd, replayCache);
-  }
-  const antiCheat = evaluateAntiCheat(evaluatedInvariants, results, candidateHashes);
-  return scoreReport({ ...contract, invariants: mergedInvariants }, results, {
-    strict: Boolean(ctx.strict),
-    antiCheat
-  });
+  const safeSummary: FixtureRunSummary = hasRuntimeVars(ctx)
+    ? (scrubRuntimeValue(fixtureSummary, ctx.vars) as FixtureRunSummary)
+    : fixtureSummary;
+  return {
+    ...report,
+    fixtureSummary: safeSummary
+  };
 }

@@ -7,6 +7,7 @@
  */
 
 import { validateContract } from "./schema.js";
+import { isSensitiveHeaderName as isFixtureSensitiveHeaderName, validateContractFixtures } from "./fixtures.js";
 import { redactSensitiveText } from "./security.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 
@@ -702,7 +703,197 @@ function auditPerfBudgetSecrets(
   }
 }
 
+function auditFixtureStringSecret(
+  value: unknown,
+  path: string,
+  label: string,
+  issues: ContractLintIssue[],
+  alreadyFlagged: (p: string) => boolean
+): void {
+  if (typeof value !== "string" || value.trim().length === 0 || isSafePlaceholder(value)) return;
+  if (alreadyFlagged(path)) return;
+  if (redactSensitiveText(value) !== value) {
+    issues.push({
+      code: "SECRET_EXPOSED",
+      severity: "error",
+      path,
+      message: `${label} contains an unredacted secret value.`,
+      suggestion: 'Replace literal secrets with "{{vars.NAME}}" placeholders and supply them at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+    });
+  }
+}
+
+function walkFixtureBodySecrets(
+  value: unknown,
+  path: string,
+  issues: ContractLintIssue[],
+  alreadyFlagged: (p: string) => boolean,
+  seen: WeakSet<object>,
+  depth = 0
+): void {
+  if (depth > MAX_WALK_DEPTH || value === null || value === undefined) return;
+  if (typeof value === "string") {
+    auditFixtureStringSecret(value, path, "Fixture HTTP body field", issues, alreadyFlagged);
+    return;
+  }
+  if (typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        walkFixtureBodySecrets(value[i], `${path}[${i}]`, issues, alreadyFlagged, seen, depth + 1);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      walkFixtureBodySecrets(v, formatPropPath(path, k), issues, alreadyFlagged, seen, depth + 1);
+    }
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function auditFixtures(rawFixtures: unknown, issues: ContractLintIssue[], secretSeen: WeakSet<object>): void {
+  const validation = validateContractFixtures(rawFixtures);
+  if (!validation.valid) {
+    for (const rawErr of validation.errors) {
+      const match = rawErr.match(/^(fixtures(?:\.[A-Za-z0-9_]+|\[\d+\]|\[[^\]]+\])*):\s*(.*)$/);
+      const errPath = match ? `$.${match[1]}` : "$.fixtures";
+      const errMsg = match && match[2] ? match[2] : rawErr;
+      issues.push({
+        code: "FIXTURE_INVALID",
+        severity: "error",
+        path: errPath,
+        message: sanitizeLine(errMsg),
+        suggestion: "Fix contract.fixtures so all paths stay inside the workspace, HTTP hooks use relative origin paths, and hook limits are satisfied."
+      });
+    }
+  }
+
+  if (!isObject(rawFixtures)) return;
+
+  // Generic secret & vault path sweep (headers, query, args, env, Bearer, Cookie, vault paths)
+  try {
+    scanValueForSecrets(rawFixtures, "$.fixtures", issues, secretSeen);
+  } catch {
+    // Ignore hostile accessor traps already reported by validateContractFixtures.
+  }
+
+  const alreadyFlagged = (p: string): boolean => issues.some((i) => i.code === "SECRET_EXPOSED" && i.path === p);
+  const bodySeen = new WeakSet<object>();
+
+  try {
+    for (const section of ["httpSetup", "httpTeardown"] as const) {
+      const hooks = rawFixtures[section];
+      if (!Array.isArray(hooks)) continue;
+      hooks.forEach((hook, i) => {
+        if (!isObject(hook)) return;
+        const hp = `$.fixtures.${section}[${i}]`;
+        auditFixtureStringSecret(hook.path, `${hp}.path`, `fixtures.${section} path`, issues, alreadyFlagged);
+        if (isObject(hook.headers)) {
+          for (const [k, v] of Object.entries(hook.headers)) {
+            if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") continue;
+            const strVal = String(v);
+            if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
+            const childPath = formatPropPath(`${hp}.headers`, k);
+            if (alreadyFlagged(childPath)) continue;
+            if (isFixtureSensitiveHeaderName(k) || redactSensitiveText(strVal) !== strVal) {
+              issues.push({
+                code: "SECRET_EXPOSED",
+                severity: "error",
+                path: childPath,
+                message: `Sensitive fixture HTTP header "${sanitizeLine(k)}" contains an unredacted value.`,
+                suggestion: 'Replace literal header secrets with "{{vars.NAME}}" and pass values at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+              });
+            }
+          }
+        }
+        if (hook.body !== undefined) {
+          walkFixtureBodySecrets(hook.body, `${hp}.body`, issues, alreadyFlagged, bodySeen);
+        }
+      });
+    }
+
+    if (Array.isArray(rawFixtures.seedFiles)) {
+      rawFixtures.seedFiles.forEach((seed, i) => {
+        if (!isObject(seed) || typeof seed.content !== "string") return;
+        const cp = `$.fixtures.seedFiles[${i}].content`;
+        auditFixtureStringSecret(seed.content, cp, "fixtures.seedFiles content", issues, alreadyFlagged);
+        if (seed.encoding === "base64" && !alreadyFlagged(cp)) {
+          const compact = seed.content.replace(/\s+/g, "");
+          if (compact.length > 0 && compact.length <= 350_000) {
+            try {
+              const decoded = Buffer.from(compact, "base64").toString("utf8");
+              scanStringForSecrets(decoded, cp, issues);
+              auditFixtureStringSecret(decoded, cp, "fixtures.seedFiles base64 content", issues, alreadyFlagged);
+            } catch {
+              // Invalid base64 is already reported by FIXTURE_INVALID.
+            }
+          }
+        }
+      });
+    }
+
+    for (const section of ["commandSetup", "commandTeardown"] as const) {
+      const hooks = rawFixtures[section];
+      if (!Array.isArray(hooks)) continue;
+      hooks.forEach((hook, i) => {
+        if (!isObject(hook)) return;
+        const hp = `$.fixtures.${section}[${i}]`;
+        if (Array.isArray(hook.args)) {
+          hook.args.forEach((arg, j) => {
+            auditFixtureStringSecret(arg, `${hp}.args[${j}]`, `fixtures.${section} arg`, issues, alreadyFlagged);
+          });
+        }
+        if (isObject(hook.env)) {
+          for (const [k, v] of Object.entries(hook.env)) {
+            if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") continue;
+            const strVal = String(v);
+            if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
+            const childPath = formatPropPath(`${hp}.env`, k);
+            if (alreadyFlagged(childPath)) continue;
+            if (isFixtureSensitiveHeaderName(k) || redactSensitiveText(strVal) !== strVal) {
+              issues.push({
+                code: "SECRET_EXPOSED",
+                severity: "error",
+                path: childPath,
+                message: `Sensitive fixture command env "${sanitizeLine(k)}" contains an unredacted value.`,
+                suggestion: 'Replace literal env secrets with "{{vars.NAME}}" and pass values at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+              });
+            }
+          }
+        }
+      });
+    }
+
+    if (isNonEmptyArray(rawFixtures.httpSetup) && !isNonEmptyArray(rawFixtures.httpTeardown)) {
+      issues.push({
+        code: "FIXTURE_NO_TEARDOWN",
+        severity: "warn",
+        path: "$.fixtures.httpSetup",
+        message: "fixtures.httpSetup is defined without fixtures.httpTeardown.",
+        suggestion: "Add fixtures.httpTeardown hooks so external HTTP state is cleaned up after verification."
+      });
+    }
+    if (isNonEmptyArray(rawFixtures.commandSetup) && !isNonEmptyArray(rawFixtures.commandTeardown)) {
+      issues.push({
+        code: "FIXTURE_NO_TEARDOWN",
+        severity: "warn",
+        path: "$.fixtures.commandSetup",
+        message: "fixtures.commandSetup is defined without fixtures.commandTeardown.",
+        suggestion: "Add fixtures.commandTeardown hooks so setup side effects are rolled back after verification."
+      });
+    }
+  } catch {
+    // Ignore hostile accessor traps already reported by validateContractFixtures.
+  }
+}
+
 function isHandledByDedicatedRule(path: string, message: string): boolean {
+  if (path === "$.fixtures" || path.startsWith("$.fixtures.")) {
+    return true;
+  }
   if (/^\$\.invariants\[\d+\]\.id$/.test(path) && message.startsWith("Duplicate invariant id:")) {
     return true;
   }
@@ -756,6 +947,9 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
   }
   if (contract.artifacts !== undefined) {
     scanValueForSecrets(contract.artifacts, "$.artifacts", issues, secretSeen);
+  }
+  if (contract.fixtures !== undefined) {
+    auditFixtures(contract.fixtures, issues, secretSeen);
   }
 
   const rawInvariants = Array.isArray(contract.invariants) ? contract.invariants : null;

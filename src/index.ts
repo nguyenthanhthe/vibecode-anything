@@ -654,6 +654,62 @@ export type {
   LockProjectResult
 } from "./discovery/lock.js";
 
+// Static test-suite-to-contract importer
+export {
+  MAX_IMPORT_INVARIANTS,
+  MAX_IMPORT_SCAN_DEPTH,
+  MAX_IMPORT_TEST_FILE_BYTES,
+  MAX_IMPORT_TEST_FILES,
+  buildContractFromTests,
+  detectTestFramework,
+  formatPrettyTestImport,
+  ingestFromTests,
+  parseTestSuiteText,
+  scanTestSuitePath
+} from "./discovery/test-importer.js";
+export type {
+  ImportTestsOptions,
+  ImportTestsResult,
+  ImportedTestCase,
+  ParsedTestFile,
+  TestFramework
+} from "./discovery/test-importer.js";
+
+// Declarative stateful fixtures & guaranteed rollback
+export {
+  DEFAULT_FIXTURE_HOOK_TIMEOUT_MS,
+  MAX_FIXTURE_HOOK_TIMEOUT_MS,
+  MAX_FIXTURE_HOOKS,
+  MAX_FIXTURE_SEED_BYTES,
+  MAX_FIXTURE_SEED_FILES,
+  MAX_FIXTURE_SNAPSHOT_FILES,
+  MAX_FIXTURE_SNAPSHOT_PATHS,
+  MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES,
+  captureWorkspaceSnapshots,
+  formatPrettyFixtureSummary,
+  isSensitiveHeaderName,
+  restoreWorkspaceSnapshots,
+  runWithFixtures,
+  validateContractFixtures
+} from "./core/fixtures.js";
+export type {
+  ContractFixtures,
+  FixtureCommandHook,
+  FixtureExecutionOptions,
+  FixtureHttpHook,
+  FixturePhaseKind,
+  FixturePhaseRecord,
+  FixtureRunSummary,
+  FixtureSeedFile,
+  FixtureValidationResult,
+  FormatPrettyFixtureSummaryOptions,
+  RestoreWorkspaceSnapshotsResult,
+  WorkspaceSnapshot,
+  WorkspaceSnapshotDirEntry,
+  WorkspaceSnapshotEntry,
+  WorkspaceSnapshotFileEntry
+} from "./core/fixtures.js";
+
 // Diagnostics: spatial visual analysis, root-cause failure triage & flake detection
 export {
   computeBBoxShiftVectors,

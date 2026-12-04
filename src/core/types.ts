@@ -5,10 +5,11 @@
 import type { HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
 import type { StreamEventExpectation } from "../oracles/stream.js";
 import type { PluginRegistry } from "../plugins/registry.js";
+import type { ContractFixtures, FixtureRunSummary } from "./fixtures.js";
 import type { TargetMap } from "./target-map.js";
 import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
 
-export type { VerifyMode, WcagLevel };
+export type { ContractFixtures, FixtureRunSummary, VerifyMode, WcagLevel };
 
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
 
@@ -652,6 +653,7 @@ export interface ContractV02 {
   thresholds: ParityThresholds;
   invariants: Invariant[];
   slices?: ContractSlice[];
+  fixtures?: ContractFixtures;
 }
 
 export interface InvariantResult {
@@ -712,6 +714,7 @@ export interface ParityReport {
   };
   nextAction: NextAction;
   antiCheat?: AntiCheatReport;
+  fixtureSummary?: FixtureRunSummary;
   results: InvariantResult[];
 }
 
@@ -781,6 +784,7 @@ export interface IngestOptions {
   storageState?: string;
   fromCommands?: string;
   fromHar?: string;
+  fromTests?: string;
 }
 
 export interface IngestResult {
@@ -947,12 +951,15 @@ export interface OracleContext {
   useCache?: boolean;
   headers?: Record<string, string>;
   storageState?: string;
+  skipFixtures?: boolean;
+  allowFixtureCommands?: boolean;
 }
 
 export interface VerifyDeps {
   sharp?: SharpLike | null;
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
+  fetchImpl?: typeof fetch;
   fetchRoute?: (
     url: string,
     timeoutMs?: number,
