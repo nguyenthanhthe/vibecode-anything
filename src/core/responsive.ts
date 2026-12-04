@@ -92,8 +92,10 @@ const DEFAULTS = {
   minTouchTargetPx: 24,
   narrowMaxPx: 768,
   maxElements: 500,
+  maxElementsHardCap: 2000,
   maxOverlapIssues: 250,
   maxHtmlBytes: 512 * 1024,
+  maxCssNesting: 256,
   maxSyntheticElements: 50,
   maxCssEntries: 100,
   maxPrettyIssues: 30
@@ -101,19 +103,22 @@ const DEFAULTS = {
 
 const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m" } as const;
 // eslint-disable-next-line no-control-regex
-const UNSAFE_TERMINAL_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f]/g;
+const UNSAFE_TERMINAL_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*(?:\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]{0,4}[0-~]|\x9b[0-?]*[ -/]*[@-~]|\x9d[^\x07\x1b\x9c\x9d]*(?:\x07|\x9c)|[\x00-\x1f\x7f-\x9f]/g;
 const POSITIVE_PX_RE = /^(\d+(?:\.\d+)?)px$/;
 const INTERACTIVE_TAGS = new Set(["a", "button", "input", "select", "textarea"]);
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const hasBBox = (b: BBox | null | undefined): b is BBox => Boolean(b) && isNum(b!.x) && isNum(b!.y) && isNum(b!.w) && isNum(b!.h);
 const isVisible = (el: ResponsiveElementBox | null | undefined): el is ResponsiveElementBox => Boolean(el) && el!.visible !== false;
-const round2 = (n: number): number => (Number.isFinite(n * 100) ? Math.round(n * 100) / 100 : n);
-const round3 = (n: number): number => (Number.isFinite(n * 1000) ? Math.round(n * 1000) / 1000 : n);
-const clean = (s: string): string => s.replace(UNSAFE_TERMINAL_RE, " ").trim();
-const vpNameOf = (vp: ResponsiveViewportSpec | null | undefined): string => (typeof vp?.name === "string" && vp.name.trim() ? clean(vp.name) : "unknown");
-const elLabel = (el: ResponsiveElementBox): string => clean(el.id || el.selector || el.tag || "element") || "element";
-const resolveCap = (n: number | undefined): number => (isNum(n) ? Math.max(0, Math.floor(n)) : DEFAULTS.maxElements);
+const round2 = (n: number): number => (isNum(n) && Number.isFinite(n * 100) ? Math.round(n * 100) / 100 : isNum(n) ? n : 0);
+const round3 = (n: number): number => (isNum(n) && Number.isFinite(n * 1000) ? Math.round(n * 1000) / 1000 : isNum(n) ? n : 0);
+const clean = (s: unknown): string => (typeof s === "string" ? s : "").replace(UNSAFE_TERMINAL_RE, " ").trim();
+const vpNameOf = (vp: ResponsiveViewportSpec | null | undefined): string => clean(vp?.name) || "unknown";
+const elIdOf = (el: ResponsiveElementBox): string | undefined => (typeof el.id === "string" ? el.id : undefined);
+const elLabel = (el: ResponsiveElementBox): string => clean(el.id) || clean(el.selector) || clean(el.tag) || "element";
+const resolveCap = (n: number | undefined): number =>
+  isNum(n) ? Math.max(0, Math.min(DEFAULTS.maxElementsHardCap, Math.floor(n))) : DEFAULTS.maxElements;
+const asciiLower = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 
 function takeVisible(elements: readonly ResponsiveElementBox[] | null | undefined, cap: number): ResponsiveElementBox[] {
   const out: ResponsiveElementBox[] = [];
@@ -162,7 +167,7 @@ export function detectHorizontalOverflow(snapshot: ResponsiveViewportSnapshot, t
       viewport: vpName,
       kind: "ELEMENT_OVERFLOW",
       severity: "error",
-      elementId: el.id,
+      elementId: elIdOf(el),
       message: `Element "${elLabel(el)}" overflows ${vpName} ${side} by ${overflowPx}px`,
       metrics: { x: round2(x), width: round2(w), right: round2(right), viewportWidth: round2(vw), overflowPx }
     });
@@ -193,7 +198,7 @@ export function detectElementOverlaps(
     }
   }
 
-  boxes.sort((a, b) => a.x1 - b.x1 || a.y1 - b.y1 || a.idx - b.idx);
+  boxes.sort((a, b) => (a.x1 < b.x1 ? -1 : a.x1 > b.x1 ? 1 : a.y1 < b.y1 ? -1 : a.y1 > b.y1 ? 1 : a.idx - b.idx));
   const issues: ResponsiveIssue[] = [];
 
   for (let i = 0; i < boxes.length && issues.length < DEFAULTS.maxOverlapIssues; i++) {
@@ -202,9 +207,9 @@ export function detectElementOverlaps(
       const b = boxes[j];
       if (b.x1 >= a.x2) break;
       const iy = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
-      if (iy <= 0) continue;
+      if (!Number.isFinite(iy) || iy <= 0) continue;
       const ix = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
-      if (ix <= 0) continue;
+      if (!Number.isFinite(ix) || ix <= 0) continue;
       const interArea = ix * iy;
       const minArea = Math.min(a.area, b.area);
       if (!Number.isFinite(interArea) || minArea <= 0) continue;
@@ -215,8 +220,8 @@ export function detectElementOverlaps(
         viewport: vpName,
         kind: "ELEMENT_OVERLAP",
         severity: bothInteractive || ratio >= DEFAULTS.siblingErrorRatio ? "error" : "warn",
-        elementId: a.el.id,
-        otherElementId: b.el.id,
+        elementId: elIdOf(a.el),
+        otherElementId: elIdOf(b.el),
         message: `${bothInteractive ? "Interactive targets" : "Elements"} "${elLabel(a.el)}" and "${elLabel(b.el)}" overlap (${Math.round(ratio * 100)}%)`,
         metrics: { overlapRatio: round3(ratio), intersectionArea: round2(interArea), intersectionWidth: round2(ix), intersectionHeight: round2(iy) }
       });
@@ -247,7 +252,7 @@ export function detectClippedOrTinyTargets(
         viewport: vpName,
         kind: "CLIPPED_OR_COLLAPSED",
         severity: "error",
-        elementId: el.id,
+        elementId: elIdOf(el),
         message: collapsed
           ? `Element "${elLabel(el)}" is collapsed (${round2(w)}x${round2(h)}px) on ${vpName}`
           : `Element "${elLabel(el)}" is off-canvas at (${round2(x)}, ${round2(y)}) on ${vpName}`,
@@ -258,7 +263,7 @@ export function detectClippedOrTinyTargets(
         viewport: vpName,
         kind: "INTERACTIVE_TARGET_TOO_SMALL",
         severity: "warn",
-        elementId: el.id,
+        elementId: elIdOf(el),
         message: `Interactive target "${elLabel(el)}" is ${round2(w)}x${round2(h)}px on ${vpName} (min ${round2(minTouch)}px)`,
         metrics: { width: round2(w), height: round2(h), minTouchTargetPx: round2(minTouch) }
       });
@@ -269,8 +274,8 @@ export function detectClippedOrTinyTargets(
 
 /** Audit a single viewport snapshot across all responsive detectors. */
 export function auditResponsiveViewport(snapshot: ResponsiveViewportSnapshot, options?: ResponsiveAuditOptions): ViewportAuditResult {
-  const vw = isNum(snapshot?.viewport?.width) ? snapshot.viewport.width : 0;
-  const vh = isNum(snapshot?.viewport?.height) ? snapshot.viewport.height : 0;
+  const vw = isNum(snapshot?.viewport?.width) && snapshot.viewport.width > 0 ? snapshot.viewport.width : 0;
+  const vh = isNum(snapshot?.viewport?.height) && snapshot.viewport.height > 0 ? snapshot.viewport.height : 0;
   const vp: ResponsiveViewportSpec = { name: vpNameOf(snapshot?.viewport), width: vw, height: vh };
   const rawElements = Array.isArray(snapshot?.elements) ? snapshot.elements : [];
   const cap = resolveCap(options?.maxElements);
@@ -281,8 +286,20 @@ export function auditResponsiveViewport(snapshot: ResponsiveViewportSnapshot, op
   if (checkMeta && snapshot?.hasViewportMeta === false) {
     issues.push({ viewport: vp.name, kind: "MISSING_VIEWPORT_META", severity: "error", message: `Missing <meta name="viewport"> tag on ${vp.name} (${round2(vw)}x${round2(vh)})` });
   }
+  const safeScrollWidth = isNum(snapshot?.scrollWidth) && snapshot.scrollWidth >= 0 ? snapshot.scrollWidth : vw;
+  const safeScrollHeight = isNum(snapshot?.scrollHeight) && snapshot.scrollHeight >= 0 ? snapshot.scrollHeight : vh;
   issues.push(
-    ...detectHorizontalOverflow({ ...snapshot, viewport: vp, elements: bounded }, options?.overflowTolerancePx),
+    ...detectHorizontalOverflow(
+      {
+        viewport: vp,
+        scrollWidth: isNum(snapshot?.scrollWidth) ? snapshot.scrollWidth : 0,
+        scrollHeight: safeScrollHeight,
+        elements: bounded,
+        hasViewportMeta: snapshot?.hasViewportMeta,
+        cssFixedWidthOverflowPx: snapshot?.cssFixedWidthOverflowPx
+      },
+      options?.overflowTolerancePx
+    ),
     ...detectElementOverlaps(bounded, vp.name, { minOverlapRatio: options?.minOverlapRatio, maxElements: cap }),
     ...detectClippedOrTinyTargets(bounded, vp, { minTouchTargetPx: options?.minTouchTargetPx, checkTouchTargets: options?.checkTouchTargets })
   );
@@ -294,7 +311,7 @@ export function auditResponsiveViewport(snapshot: ResponsiveViewportSnapshot, op
     errorCount,
     warningCount: issues.length - errorCount,
     elementCount: rawElements.length,
-    scrollWidth: isNum(snapshot?.scrollWidth) ? snapshot.scrollWidth : vw,
+    scrollWidth: safeScrollWidth,
     issues
   };
 }
@@ -338,16 +355,19 @@ function parsePositivePx(raw: string): number | null {
 
 function stripCssComments(css: string): string {
   if (!css.includes("/*")) return css;
-  let out = "";
+  const parts: string[] = [];
   for (let i = 0; i < css.length; ) {
     const s = css.indexOf("/*", i);
-    if (s === -1) return out + css.slice(i);
-    out += css.slice(i, s);
+    if (s === -1) {
+      parts.push(css.slice(i));
+      break;
+    }
+    if (s > i) parts.push(css.slice(i, s));
     const e = css.indexOf("*/", s + 2);
-    if (e === -1) return out;
+    if (e === -1) break;
     i = e + 2;
   }
-  return out;
+  return parts.join("");
 }
 
 function extractCssDeclarationOverflows(declBlock: string, vw: number): number[] {
@@ -358,9 +378,9 @@ function extractCssDeclarationOverflows(declBlock: string, vw: number): number[]
   for (const part of stripCssComments(declBlock).split(";")) {
     const colon = part.indexOf(":");
     if (colon === -1) continue;
-    const prop = part.slice(0, colon).trim().toLowerCase();
+    const prop = asciiLower(part.slice(0, colon)).trim();
     if (prop !== "width" && prop !== "min-width" && prop !== "max-width" && prop !== "display") continue;
-    let val = part.slice(colon + 1).trim().toLowerCase();
+    let val = asciiLower(part.slice(colon + 1)).trim();
     if (val.endsWith("!important")) val = val.slice(0, -10).trim();
     if (prop === "display" && val === "none") hidden = true;
     else if (prop === "width") { const px = parsePositivePx(val); if (px !== null && px > vw) fixed.push(px); }
@@ -371,24 +391,27 @@ function extractCssDeclarationOverflows(declBlock: string, vw: number): number[]
 }
 
 function matchesMediaPrelude(prelude: string, vw: number): boolean {
-  const rest = prelude.slice(6).trim().toLowerCase();
+  const rest = asciiLower(prelude.slice(6)).trim();
   if (!rest) return true;
   for (const raw of rest.split(",")) {
     const branch = raw.trim();
     if (!branch || branch === "print" || branch.startsWith("print ") || branch.startsWith("only print")) continue;
     let matched = true;
-    for (let pos = 0; pos < branch.length; ) {
-      const open = branch.indexOf("(", pos);
-      const close = open === -1 ? -1 : branch.indexOf(")", open + 1);
-      if (close === -1) break;
-      const clause = branch.slice(open + 1, close);
-      const colon = clause.indexOf(":");
-      if (colon !== -1) {
-        const feat = clause.slice(0, colon).trim();
-        const px = parsePositivePx(clause.slice(colon + 1));
-        if (px !== null && ((feat === "min-width" && vw < px) || (feat === "max-width" && vw > px))) matched = false;
+    let lastOpen = -1;
+    for (let pos = 0; pos < branch.length; pos++) {
+      const ch = branch.charCodeAt(pos);
+      if (ch === 40) {
+        lastOpen = pos;
+      } else if (ch === 41 && lastOpen !== -1) {
+        const clause = branch.slice(lastOpen + 1, pos);
+        lastOpen = -1;
+        const colon = clause.indexOf(":");
+        if (colon !== -1) {
+          const feat = clause.slice(0, colon).trim();
+          const px = parsePositivePx(clause.slice(colon + 1));
+          if (px !== null && ((feat === "min-width" && vw < px) || (feat === "max-width" && vw > px))) matched = false;
+        }
       }
-      pos = close + 1;
     }
     if (branch.startsWith("not ") ? !matched : matched) return true;
   }
@@ -398,27 +421,42 @@ function matchesMediaPrelude(prelude: string, vw: number): boolean {
 function scanStyleSheet(css: string, vw: number, recordWidth: (px: number) => void): void {
   const cleaned = stripCssComments(css);
   const stack: Array<{ active: boolean; isAtRule: boolean }> = [];
+  let excessDepth = 0;
   let segStart = 0;
   let quote = "";
   for (let i = 0; i < cleaned.length; i++) {
     const ch = cleaned[i];
     if (quote) { if (ch === "\\") i++; else if (ch === quote) quote = ""; continue; }
     if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === ";" && (stack.length === 0 || stack[stack.length - 1].isAtRule)) {
+    if (ch === ";" && excessDepth === 0 && (stack.length === 0 || stack[stack.length - 1].isAtRule)) {
       segStart = i + 1;
     } else if (ch === "{") {
+      if (excessDepth > 0 || stack.length >= DEFAULTS.maxCssNesting) {
+        excessDepth++;
+        segStart = i + 1;
+        continue;
+      }
       const parent = stack.length > 0 ? stack[stack.length - 1] : null;
-      if (parent && parent.active && !parent.isAtRule) for (const px of extractCssDeclarationOverflows(cleaned.slice(segStart, i), vw)) recordWidth(px);
-      const prelude = cleaned.slice(segStart, i).trim();
-      const lower = prelude.toLowerCase();
+      if (parent && parent.active && !parent.isAtRule && i > segStart) {
+        for (const px of extractCssDeclarationOverflows(cleaned.slice(segStart, i), vw)) recordWidth(px);
+      }
+      const prelude = i > segStart ? cleaned.slice(segStart, i).trim() : "";
+      const lower = asciiLower(prelude);
       const parentActive = parent === null || parent.active;
       const isKeyframes = lower.startsWith("@keyframes") || lower.startsWith("@-webkit-keyframes");
       const active = lower.startsWith("@media") ? parentActive && matchesMediaPrelude(prelude, vw) : isKeyframes ? false : parentActive;
       stack.push({ active, isAtRule: lower.startsWith("@") });
       segStart = i + 1;
     } else if (ch === "}") {
+      if (excessDepth > 0) {
+        excessDepth--;
+        segStart = i + 1;
+        continue;
+      }
       const frame = stack.pop();
-      if (frame && frame.active && !frame.isAtRule) for (const px of extractCssDeclarationOverflows(cleaned.slice(segStart, i), vw)) recordWidth(px);
+      if (frame && frame.active && !frame.isAtRule && i > segStart) {
+        for (const px of extractCssDeclarationOverflows(cleaned.slice(segStart, i), vw)) recordWidth(px);
+      }
       segStart = i + 1;
     }
   }
@@ -426,8 +464,23 @@ function scanStyleSheet(css: string, vw: number, recordWidth: (px: number) => vo
 
 const isSpace = (c: number): boolean => c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
 
-function scanTagAttrs(src: string, lower: string, start: number, tag: string): { endPos: number; metaName: string; styleAttr: string; idAttr: string } {
+function findRawCloseTag(lower: string, needle: string, from: number): number {
+  let pos = from;
+  while (pos < lower.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx === -1) return -1;
+    const after = idx + needle.length;
+    if (after >= lower.length) return idx;
+    const c = lower.charCodeAt(after);
+    if (c === 62 || c === 47 || isSpace(c)) return idx;
+    pos = after;
+  }
+  return -1;
+}
+
+function scanTagAttrs(src: string, lower: string, start: number, tag: string): { endPos: number; closed: boolean; metaName: string; styleAttr: string; idAttr: string } {
   let pos = start;
+  let closed = false;
   let metaName = "";
   let styleAttr = "";
   let idAttr = "";
@@ -435,7 +488,7 @@ function scanTagAttrs(src: string, lower: string, start: number, tag: string): {
     while (pos < src.length && isSpace(src.charCodeAt(pos))) pos++;
     if (pos >= src.length) break;
     const ch = src.charCodeAt(pos);
-    if (ch === 62) { pos++; break; }
+    if (ch === 62) { pos++; closed = true; break; }
     if (ch === 47) { pos++; continue; }
     const kStart = pos;
     while (pos < src.length && !isSpace(src.charCodeAt(pos)) && src.charCodeAt(pos) !== 61 && src.charCodeAt(pos) !== 62 && src.charCodeAt(pos) !== 47) pos++;
@@ -456,11 +509,11 @@ function scanTagAttrs(src: string, lower: string, start: number, tag: string): {
         val = src.slice(vStart, pos);
       }
     }
-    if (tag === "meta" && key === "name") metaName = val.trim().toLowerCase();
+    if (tag === "meta" && key === "name") metaName = asciiLower(val).trim();
     else if (key === "style") styleAttr = val;
     else if (key === "id") idAttr = val.trim();
   }
-  return { endPos: pos, metaName, styleAttr, idAttr };
+  return { endPos: pos, closed, metaName, styleAttr, idAttr };
 }
 
 /** Linear-time O(N), ReDoS-free static HTML/CSS fallback synthesizing a viewport snapshot without Playwright. */
@@ -468,8 +521,9 @@ export function extractResponsiveSnapshotFromHtml(html: string, viewport: Respon
   const vw = isNum(viewport?.width) && viewport.width > 0 ? viewport.width : 0;
   const vh = isNum(viewport?.height) && viewport.height > 0 ? viewport.height : 0;
   const vp: ResponsiveViewportSpec = { name: vpNameOf(viewport), width: vw, height: vh };
-  const source = typeof html === "string" ? (html.length > DEFAULTS.maxHtmlBytes ? html.slice(0, DEFAULTS.maxHtmlBytes) : html) : "";
-  const lower = source.toLowerCase();
+  let source = typeof html === "string" ? (html.length > DEFAULTS.maxHtmlBytes ? html.slice(0, DEFAULTS.maxHtmlBytes) : html) : "";
+  if (source.charCodeAt(0) === 0xfeff) source = source.slice(1);
+  const lower = asciiLower(source);
 
   let hasViewportMeta = false;
   let maxWidth = vw;
@@ -492,10 +546,10 @@ export function extractResponsiveSnapshotFromHtml(html: string, viewport: Respon
     let nameEnd = lt + 1;
     while (nameEnd < source.length && /[a-z0-9:_-]/.test(lower[nameEnd])) nameEnd++;
     const tag = lower.slice(lt + 1, nameEnd);
-    const { endPos, metaName, styleAttr, idAttr } = scanTagAttrs(source, lower, nameEnd, tag);
+    const { endPos, closed, metaName, styleAttr, idAttr } = scanTagAttrs(source, lower, nameEnd, tag);
 
-    if (tag === "meta" && metaName === "viewport") hasViewportMeta = true;
-    if (styleAttr && vw > 0) {
+    if (closed && tag === "meta" && metaName === "viewport") hasViewportMeta = true;
+    if (closed && styleAttr && vw > 0) {
       let maxInline = 0;
       for (const px of extractCssDeclarationOverflows(styleAttr, vw)) { recordWidth(px); if (px > maxInline) maxInline = px; }
       if (maxInline > vw && elements.length < DEFAULTS.maxSyntheticElements) {
@@ -504,9 +558,9 @@ export function extractResponsiveSnapshotFromHtml(html: string, viewport: Respon
       }
     }
 
-    if (tag === "script" || tag === "style") {
+    if (closed && (tag === "script" || tag === "style")) {
       const needle = tag === "script" ? "</script" : "</style";
-      const closeIdx = lower.indexOf(needle, endPos);
+      const closeIdx = findRawCloseTag(lower, needle, endPos);
       const bodyEnd = closeIdx === -1 ? source.length : closeIdx;
       if (tag === "style" && vw > 0 && bodyEnd > endPos) scanStyleSheet(source.slice(endPos, bodyEnd), vw, recordWidth);
       if (closeIdx === -1) break;
@@ -527,35 +581,40 @@ const statusBadge = (passed: boolean, warns: number, c: boolean): string =>
 /** Format a responsive audit report for terminal display (plain or ANSI colored). */
 export function formatPrettyResponsive(report: ResponsiveAuditReport, options?: { color?: boolean }): string {
   const c = options?.color === true;
-  const scorePct = `${(Math.max(0, Math.min(1, isNum(report.score) ? report.score : 0)) * 100).toFixed(1)}%`;
-  const failedNote = report.failedViewports.length > 0 ? ` | Failed: ${report.failedViewports.map(clean).join(", ")}` : "";
+  const scorePct = `${(Math.max(0, Math.min(1, isNum(report?.score) ? report.score : 0)) * 100).toFixed(1)}%`;
+  const failedList = Array.isArray(report?.failedViewports) ? report.failedViewports : [];
+  const viewports = Array.isArray(report?.viewports) ? report.viewports : [];
+  const issues = Array.isArray(report?.issues) ? report.issues : [];
+  const failedNote = failedList.length > 0 ? ` | Failed: ${failedList.map(clean).join(", ")}` : "";
   const lines: string[] = [
-    `${style("vibecode-anything responsive", `${ANSI.bold}${ANSI.cyan}`, c)} ${statusBadge(report.passed, report.totalWarnings, c)}`,
-    `Score: ${style(scorePct, ANSI.bold, c)} | Viewports: ${report.viewportsChecked} checked | Errors: ${report.totalErrors}, Warnings: ${report.totalWarnings}${failedNote}`
+    `${style("vibecode-anything responsive", `${ANSI.bold}${ANSI.cyan}`, c)} ${statusBadge(Boolean(report?.passed), isNum(report?.totalWarnings) ? report.totalWarnings : 0, c)}`,
+    `Score: ${style(scorePct, ANSI.bold, c)} | Viewports: ${isNum(report?.viewportsChecked) ? report.viewportsChecked : 0} checked | Errors: ${isNum(report?.totalErrors) ? report.totalErrors : 0}, Warnings: ${isNum(report?.totalWarnings) ? report.totalWarnings : 0}${failedNote}`
   ];
 
-  if (report.viewports.length > 0) {
+  if (viewports.length > 0) {
     lines.push("");
-    for (const vp of report.viewports) {
+    for (const vp of viewports) {
       lines.push(
-        `  ${statusBadge(vp.passed, vp.warningCount, c)} ${clean(vp.viewport.name)} (${round2(vp.viewport.width)}x${round2(vp.viewport.height)}) scrollWidth=${round2(vp.scrollWidth)}px elements=${vp.elementCount} (${vp.errorCount} errors, ${vp.warningCount} warnings)`
+        `  ${statusBadge(Boolean(vp?.passed), isNum(vp?.warningCount) ? vp.warningCount : 0, c)} ${vpNameOf(vp?.viewport)} (${round2(vp?.viewport?.width)}x${round2(vp?.viewport?.height)}) scrollWidth=${round2(vp?.scrollWidth)}px elements=${isNum(vp?.elementCount) ? vp.elementCount : 0} (${isNum(vp?.errorCount) ? vp.errorCount : 0} errors, ${isNum(vp?.warningCount) ? vp.warningCount : 0} warnings)`
       );
     }
   }
 
-  if (report.issues.length === 0) {
-    lines.push("", report.passed ? style("No responsive layout issues detected.", ANSI.green, c) : style("No viewports audited.", ANSI.yellow, c));
+  if (issues.length === 0) {
+    lines.push("", report?.passed ? style("No responsive layout issues detected.", ANSI.green, c) : style("No viewports audited.", ANSI.yellow, c));
     return lines.join("\n");
   }
 
-  lines.push("", style(`Issues (${report.issues.length}):`, ANSI.bold, c));
-  for (const issue of report.issues.slice(0, DEFAULTS.maxPrettyIssues)) {
-    const sev = issue.severity === "error" ? style("[ERROR]", `${ANSI.bold}${ANSI.red}`, c) : style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, c);
-    const target = issue.elementId ? (issue.otherElementId ? ` (${clean(issue.elementId)} <-> ${clean(issue.otherElementId)})` : ` (${clean(issue.elementId)})`) : "";
-    lines.push(`  ${sev} ${style(issue.kind, ANSI.bold, c)} [${style(clean(issue.viewport), ANSI.dim, c)}]${target} - ${clean(issue.message)}`);
+  lines.push("", style(`Issues (${issues.length}):`, ANSI.bold, c));
+  for (const issue of issues.slice(0, DEFAULTS.maxPrettyIssues)) {
+    const sev = issue?.severity === "error" ? style("[ERROR]", `${ANSI.bold}${ANSI.red}`, c) : style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, c);
+    const elA = clean(issue?.elementId);
+    const elB = clean(issue?.otherElementId);
+    const target = elA ? (elB ? ` (${elA} <-> ${elB})` : ` (${elA})`) : "";
+    lines.push(`  ${sev} ${style(clean(issue?.kind) || "ISSUE", ANSI.bold, c)} [${style(clean(issue?.viewport) || "unknown", ANSI.dim, c)}]${target} - ${clean(issue?.message)}`);
   }
-  if (report.issues.length > DEFAULTS.maxPrettyIssues) {
-    lines.push(style(`  ... and ${report.issues.length - DEFAULTS.maxPrettyIssues} more issues`, ANSI.dim, c));
+  if (issues.length > DEFAULTS.maxPrettyIssues) {
+    lines.push(style(`  ... and ${issues.length - DEFAULTS.maxPrettyIssues} more issues`, ANSI.dim, c));
   }
   return lines.join("\n");
 }
