@@ -1,0 +1,214 @@
+/**
+ * Public programmatic ESM + TypeScript SDK entry point for vibecode-anything.
+ */
+
+// Ingestors
+export {
+  detectDomain,
+  getIngestor,
+  ingest,
+  listDomains
+} from "./ingestors/index.js";
+
+// Oracles
+export {
+  getOracle,
+  verifyContract,
+  verifyInvariant
+} from "./oracles/index.js";
+
+// Parity scoring & holdout redaction
+export {
+  redactHoldoutResult,
+  scoreReport
+} from "./core/parity.js";
+
+// Closed-loop runner
+export {
+  readRunHistory,
+  resolveHistoryPath,
+  runClosedLoop,
+  sortSlicesTopologically,
+  writeRunHistory
+} from "./core/run.js";
+export type {
+  PlannedSliceInfo,
+  RunHistoryEntry,
+  RunLoopDeps,
+  RunLoopOptions,
+  RunLoopResult,
+  RunStopReason
+} from "./core/run.js";
+
+// Agent adapters
+export {
+  CLI_AGENT_ORDER,
+  QUOTA_EXCEEDED_RE,
+  buildAgentCliArgs,
+  buildGoldfishPrompt,
+  defaultAgentCommandRunner,
+  detectAvailableAgent,
+  findExecutableInPath,
+  invokeAgent,
+  parseAgentSpec
+} from "./core/agent-adapter.js";
+export type {
+  AgentCommandRunInput,
+  AgentCommandRunner,
+  AgentFailingSummaryItem,
+  AgentInvokeContext,
+  AgentInvokeResult,
+  AgentKind,
+  CliAgentKind,
+  DetectAgentOptions,
+  InvokeAgentOptions,
+  ParsedAgentSpec
+} from "./core/agent-adapter.js";
+
+// HTML report
+export {
+  buildHtmlReport,
+  escapeHtml,
+  writeHtmlReport
+} from "./core/html-report.js";
+export type {
+  BuildHtmlReportOptions,
+  WriteHtmlReportOptions
+} from "./core/html-report.js";
+
+// Badges & PR summaries
+export {
+  renderParityBadgeSvg,
+  renderPrCommentMarkdown,
+  writeParityBadgeSvg,
+  writePrCommentMarkdown
+} from "./core/badge.js";
+export type {
+  BadgeOptions,
+  PrSummaryOptions
+} from "./core/badge.js";
+
+// Terminal formatters
+export {
+  formatPrettyReport,
+  formatPrettyRun
+} from "./core/format.js";
+export type {
+  FormatPrettyReportOptions,
+  FormatPrettyRunOptions
+} from "./core/format.js";
+
+// Zero-dependency YAML parser
+export {
+  parseYaml
+} from "./core/yaml.js";
+
+// Deterministic SPEC.md generator
+export {
+  MAX_GOLDEN_CHARS,
+  buildSpecMarkdown,
+  writeSpecFile
+} from "./core/spec-writer.js";
+export type {
+  WriteSpecOptions
+} from "./core/spec-writer.js";
+
+// Workspace & contract store
+export {
+  ARTIFACTS_DIR,
+  CACHE_DIR,
+  CONTRACT_DIR,
+  CONTRACT_FILE,
+  HISTORY_FILE,
+  HOLDOUTS_FILE,
+  LAST_REPORT_FILE,
+  REPORT_HTML_FILE,
+  SPEC_FILE,
+  artifactPath,
+  ensureDir,
+  readContract,
+  readContractWithHoldouts,
+  readHoldouts,
+  readLastReport,
+  readRawContract,
+  resolveHoldoutVaultPath,
+  resolveWorkspace,
+  saveArtifact,
+  writeContract,
+  writeLastReport
+} from "./core/store.js";
+
+// Contract schema & validation
+export {
+  SCHEMA_VERSION,
+  VALID_DOMAINS,
+  VALID_SEVERITIES,
+  VALID_SLICE_STATUSES,
+  VALID_TYPES,
+  assertValidContract,
+  makeDefaultContract,
+  normalizeContract,
+  queryJsonPath,
+  validateContract,
+  validateJsonSchema
+} from "./core/schema.js";
+
+// Incremental slices
+export {
+  addOrUpdateSlice,
+  deriveDefaultSlices,
+  getContractSlices,
+  resolveSliceInvariants,
+  summarizeSlices,
+  updateSliceProgress
+} from "./core/slices.js";
+
+// Watch mode
+export {
+  formatWatchEvent,
+  startWatch
+} from "./core/watch.js";
+export type {
+  WatchDeps,
+  WatchFsWatcher,
+  WatchHandle,
+  WatchOptions,
+  WatchRunEvent,
+  WatchRunReason
+} from "./core/watch.js";
+
+// Environment diagnostics (doctor)
+export {
+  runDoctor
+} from "./core/doctor.js";
+export type {
+  BinaryProbeResult,
+  DoctorCheck,
+  DoctorCheckStatus,
+  DoctorDeps,
+  DoctorOptions,
+  DoctorReport
+} from "./core/doctor.js";
+
+// Client MCP + skill setup
+export {
+  SUPPORTED_CLIENTS,
+  runSetup
+} from "./setup/index.js";
+
+// MCP server
+export {
+  createMcpServer
+} from "./mcp/server.js";
+
+// Structured errors & diagnostics
+export {
+  ERROR_CODES,
+  VibecodeError,
+  errorCode,
+  errorMessage,
+  toDiagnostic
+} from "./core/errors.js";
+
+// Core shared types
+export type * from "./core/types.js";
