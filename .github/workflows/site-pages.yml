@@ -5,11 +5,13 @@ on:
     branches: [master]
     paths:
       - "site/**"
+      - "docs/demo/index.html"
       - ".github/workflows/site-pages.yml"
   pull_request:
     branches: [master]
     paths:
       - "site/**"
+      - "docs/demo/index.html"
       - ".github/workflows/site-pages.yml"
   workflow_dispatch:
 
@@ -43,6 +45,9 @@ jobs:
         run: npm run typecheck
 
       - name: Build production bundle
+        env:
+          VITE_BASE_PATH: "/"
+          VITE_SITE_URL: "https://vibecode-anything.pages.dev/"
         run: npm run build
 
       - name: Upload built site artifact

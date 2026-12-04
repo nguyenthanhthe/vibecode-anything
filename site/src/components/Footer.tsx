@@ -5,6 +5,8 @@ interface FooterProps {
 }
 
 export function Footer({ onOpenPalette }: FooterProps) {
+  const siteHost = __SITE_URL__.replace(/^https?:\/\//, "").replace(/\/$/, "");
+
   return (
     <footer className="border-t border-slate-800/80 bg-[#04060A] py-12">
       <div className="mx-auto flex max-w-7xl flex-col justify-between gap-8 px-4 sm:px-6 md:flex-row md:items-center lg:px-8">
@@ -16,8 +18,8 @@ export function Footer({ onOpenPalette }: FooterProps) {
             <span className="font-mono text-xs text-emerald-400">v0.4.0</span>
           </div>
           <p className="mt-2 max-w-md text-sm text-slate-400">
-            Local-first differential parity oracle for AI coding agents. Zero runtime dependencies,
-            isolated vault holdouts, MIT licensed.
+            Local-first open-source CLI &amp; MCP differential verification engine for AI coding
+            agents. Zero runtime dependencies, isolated vault holdouts, MIT licensed.
           </p>
         </div>
 
@@ -32,6 +34,14 @@ export function Footer({ onOpenPalette }: FooterProps) {
           </button>
 
           <a
+            href={`${import.meta.env.BASE_URL}demo/`}
+            className="inline-flex items-center gap-1.5 font-mono text-emerald-300 transition-colors hover:text-emerald-200"
+          >
+            <span>Visual Proof Report (/demo/)</span>
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+
+          <a
             href="https://github.com/nguyenthanhthe/vibecode-anything"
             target="_blank"
             rel="noreferrer"
@@ -42,13 +52,10 @@ export function Footer({ onOpenPalette }: FooterProps) {
           </a>
 
           <a
-            href="https://vibecode-anything.pages.dev/"
-            target="_blank"
-            rel="noreferrer"
+            href={__SITE_URL__}
             className="inline-flex items-center gap-1.5 font-mono text-cyan-300 transition-colors hover:text-cyan-200"
           >
-            <span>vibecode-anything.pages.dev</span>
-            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{siteHost}</span>
           </a>
         </div>
       </div>

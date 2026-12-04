@@ -438,19 +438,29 @@ export function ThreeOracleHero({
 
       {/* Centered Monumental Stage */}
       <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center px-4 text-center sm:px-6 lg:px-8">
+        <motion.div
+          initial={reducedMotion ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, ease: [0.23, 1, 0.32, 1] }}
+          className="mb-5 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-emerald-500/35 bg-[#08131E]/85 px-3.5 py-1.5 font-mono text-xs text-emerald-300 backdrop-blur-md"
+        >
+          <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+          <span>Open-source local CLI &amp; MCP differential oracle · not a hosted app builder</span>
+        </motion.div>
+
         <motion.h1
           initial={reducedMotion ? false : { opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55, ease: [0.23, 1, 0.32, 1] }}
-          className="max-w-5xl text-4xl font-bold leading-[0.98] tracking-[-0.04em] text-slate-50 sm:text-6xl md:text-7xl lg:text-[5.25rem]"
+          className="max-w-5xl text-4xl font-bold leading-[0.98] tracking-[-0.04em] text-slate-50 sm:text-6xl md:text-7xl lg:text-[4.85rem]"
         >
-          Prove every rebuild{" "}
+          Stop letting AI agents{" "}
           <span
             className={`transition-colors duration-300 ${
               bugInjected ? "text-rose-400" : "text-emerald-400"
             }`}
           >
-            matches the reference.
+            grade their own homework.
           </span>
         </motion.h1>
 
@@ -460,9 +470,10 @@ export function ThreeOracleHero({
           transition={{ duration: 0.55, delay: 0.08, ease: [0.23, 1, 0.32, 1] }}
           className="mt-6 max-w-2xl text-base leading-relaxed text-slate-300 sm:text-lg"
         >
-          Turn any live CLI, REST/OpenAPI, GraphQL, Web UI, video flow, or Git repo into a
-          machine-checkable differential oracle—with isolated vault holdouts and zero runtime
-          dependencies.
+          Turn any live CLI, OpenAPI, GraphQL, Bruno/Insomnia collection, Web UI, media flow, or Git
+          repo into a differential oracle with isolated{" "}
+          <code className="font-mono text-cyan-300">~/.vibecode-vault/</code> holdouts and zero
+          runtime dependencies.
         </motion.p>
 
         {/* Primary Action Cluster + Live Shader Morph Toggle */}
@@ -470,7 +481,7 @@ export function ThreeOracleHero({
           initial={reducedMotion ? false : { opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55, delay: 0.14, ease: [0.23, 1, 0.32, 1] }}
-          className="mt-9 flex flex-wrap items-center justify-center gap-3.5"
+          className="mt-9 flex flex-wrap items-center justify-center gap-3"
         >
           <button
             type="button"
@@ -503,6 +514,13 @@ export function ThreeOracleHero({
             <span>Open Live Playground</span>
             <ArrowDownRight className="h-4 w-4" aria-hidden="true" />
           </button>
+
+          <a
+            href={`${import.meta.env.BASE_URL}demo/`}
+            className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-500/14 px-5 py-3 text-sm font-semibold text-emerald-100 transition-[background-color,border-color,transform] duration-200 hover:border-emerald-300/75 hover:bg-emerald-500/25 active:scale-[0.97]"
+          >
+            <span>Live Proof Report (/demo/)</span>
+          </a>
 
           <button
             type="button"

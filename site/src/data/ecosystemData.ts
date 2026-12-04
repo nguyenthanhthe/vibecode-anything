@@ -28,40 +28,52 @@ export interface McpToolSpec {
 
 export const MCP_TOOLS: McpToolSpec[] = [
   {
+    name: "vibecode_discover",
+    purpose: "Scan workspace ecosystems, entrypoints, HTTP/web routes, API specs, and suggested contract slices",
+    params: "{ dir?, maxDepth?, maxFiles? }",
+    safetyNote: "Strictly workspace-contained read-only scan with zero mutations",
+  },
+  {
+    name: "vibecode_lock",
+    purpose: "Snapshot working behavior into contract.json + SPEC.md + lock.json or run check=true tamper/drift audit",
+    params: "{ check?, source?, domain?, target?, force?, strict?, noSpec?, noVerify? }",
+    safetyNote: "Detects silent contract tampering and baseline drift before refactors",
+  },
+  {
     name: "vibecode_ingest",
-    purpose: "Probe any reference (CLI, Web, OpenAPI, GraphQL, Media, Repo) into .vibecode/contract.json + SPEC.md",
-    params: "{ source, domain?, force?, routes?, crawlDepth? }",
+    purpose: "Probe any reference (CLI, Web, OpenAPI, AsyncAPI, Protobuf, OpenRPC, GraphQL, Bruno, Insomnia, Media, Repo) into contract.json + SPEC.md",
+    params: "{ source?, domain?, force?, routes?, crawlDepth?, holdoutRoutes?, fromHar? }",
     safetyNote: "Seals boundary holdouts in ~/.vibecode-vault/ outside MCP read scope",
   },
   {
     name: "vibecode_verify",
     purpose: "Run differential oracle against candidate target with slice filtering & SHA-256 cache replay",
-    params: "{ target, strict?, sliceIds?, useCache?, noReport? }",
+    params: "{ target, strict?, invariantIds?, sliceIds?, useCache?, noReport? }",
     safetyNote: "Auto-redacts secrets & vault holdout inputs before returning compact diff",
-  },
-  {
-    name: "vibecode_diff",
-    purpose: "Inspect exact failing invariant diff or compare current report against a baseline report",
-    params: "{ invariantId?, baseline?, strict? }",
-    safetyNote: "Token-efficient failure output built for Goldfish fresh-context iterations",
   },
   {
     name: "vibecode_status",
     purpose: "Return contract metadata, adapter availability, per-slice progress, and latest parity gate",
-    params: "{ cwd? }",
+    params: "{}",
     safetyNote: "Includes slice dependency DAG status without leaking vault paths",
   },
   {
-    name: "vibecode_report",
-    purpose: "Emit offline report.html, flat-square parity SVG badge, PR Markdown, SARIF 2.1.0, or JUnit XML",
-    params: "{ out?, badge?, markdown?, sarif?, junit? }",
-    safetyNote: "Zero external assets, strict HTML/XSS escaping, secret redaction",
+    name: "vibecode_diff",
+    purpose: "Inspect exact failing invariant diff or compare current report against a baseline ParityReport JSON",
+    params: "{ invariantId?, baselinePath?, strict? }",
+    safetyNote: "Token-efficient failure output built for Goldfish fresh-context iterations",
   },
   {
     name: "vibecode_doctor",
     purpose: "Verify Node >=20 runtime, optional Playwright/sharp/ffmpeg adapters, and MCP registration health",
-    params: "{ scope?, strict? }",
+    params: "{ scope?, antigravityDir?, strict? }",
     safetyNote: "Reports graceful fallback capability when optional adapters are absent",
+  },
+  {
+    name: "vibecode_report",
+    purpose: "Emit offline report.html, flat-square parity SVG badge, PR Markdown, SARIF 2.1.0, or JUnit XML",
+    params: "{ outPath?, badgePath?, markdownPath?, sarifPath?, junitPath?, noReport?, label? }",
+    safetyNote: "Zero external assets, strict HTML/XSS escaping, secret redaction",
   },
 ];
 
@@ -87,7 +99,7 @@ export const ECOSYSTEM_TABS: EcosystemTab[] = [
     highlights: [
       "Idempotent .mcp.json merge without clobbering existing servers",
       "Installs SKILL.md workflow automatically for slice-by-slice builds",
-      "Native Goldfish loop adapter (--agent claude) with quota & plateau guards",
+      "Native Goldfish loop adapter (--agent claude) with quota & tamper guards",
     ],
   },
   {
@@ -177,18 +189,18 @@ vibecode-anything setup --clients all --scope project`,
   {
     id: "mcp",
     label: "MCP Server",
-    tagline: "Newline-delimited JSON-RPC 2.0 over stdio: 6 tools, 4 live resources, 2 workflow prompts.",
+    tagline: "Newline-delimited JSON-RPC 2.0 over stdio: 8 tools, 4 live resources, 2 workflow prompts.",
     installCmd: "vibecode-anything mcp",
     configTitle: "MCP Capabilities Manifest",
     language: "text",
     code: `Transport:  stdio (newline-delimited JSON-RPC 2.0, zero stdout log noise)
-Tools (6):  vibecode_ingest · vibecode_verify · vibecode_diff · vibecode_status · vibecode_report · vibecode_doctor
+Tools (8):  vibecode_discover · vibecode_lock · vibecode_ingest · vibecode_verify · vibecode_status · vibecode_diff · vibecode_doctor · vibecode_report
 Resources:  vibecode://contract · vibecode://spec · vibecode://last-report · vibecode://report
 Prompts:    vibecode_rebuild_slice · vibecode_fix_failures
 Security:   ~/.vibecode-vault/ holdouts are strictly isolated from MCP reads`,
     highlights: [
       "Zero runtime dependencies — pure Node.js >=20 stdio server",
-      "vibecode_verify supports sliceIds, useCache, and noReport options",
+      "vibecode_discover & vibecode_lock enable instant refactor safety locks",
       "vibecode://report returns self-contained HTML visual proof directly",
     ],
   },
@@ -196,7 +208,7 @@ Security:   ~/.vibecode-vault/ holdouts are strictly isolated from MCP reads`,
     id: "github-action",
     label: "GitHub Action",
     tagline: "Enforce behavioral + visual parity on every PR with regression baselines and badges.",
-    installCmd: "uses: nguyenthanhthe/vibecode-anything@master",
+    installCmd: "uses: nguyenthanhthe/vibecode-anything@v0.4.0",
     configTitle: ".github/workflows/parity-gate.yml",
     language: "yaml",
     code: `name: Differential Parity Gate
@@ -207,7 +219,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: nguyenthanhthe/vibecode-anything@master
+      - uses: nguyenthanhthe/vibecode-anything@v0.4.0
         with:
           target: "node ./dist/server.js"
           strict: "true"
@@ -223,7 +235,7 @@ jobs:
   {
     id: "sdk",
     label: "TypeScript SDK",
-    tagline: "Embed ingestion, verification, HTML proof reports, and badge rendering directly in Node.js >=20.",
+    tagline: "Embed ingestion, verification, codegen exporters, HTML proof reports, and badges directly in Node.js >=20.",
     installCmd: "npm install vibecode-anything",
     configTitle: "verify-parity.ts",
     language: "typescript",
@@ -249,7 +261,7 @@ const badgeSvg = renderParityBadgeSvg(report);`,
     highlights: [
       "100% strict TypeScript with full declaration types (./dist/index.d.ts)",
       "0 runtime dependencies — safe for lean tooling & CI runners",
-      "Programmatic access to YAML/GraphQL parsers, SSIM engine & SARIF exporters",
+      "Programmatic access to YAML/GraphQL/AsyncAPI/Protobuf/OpenRPC parsers, SSIM engine & all 12 exporters",
     ],
   },
 ];

@@ -1,6 +1,9 @@
 name: Deploy GitHub Pages
 
 on:
+  push:
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
@@ -22,13 +25,38 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+
+      - name: Typecheck site
+        working-directory: site
+        run: npm run typecheck
+
+      - name: Build GitHub Pages bundle
+        working-directory: site
+        env:
+          VITE_BASE_PATH: "/vibecode-anything/"
+          VITE_SITE_URL: "https://nguyenthanhthe.github.io/vibecode-anything/"
+        run: npm run build
+
+      - name: Verify Pages artifacts
+        run: test -f site/dist/index.html && test -f site/dist/demo/index.html && test -f site/dist/og-image.png
+
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: site/dist
 
       - name: Deploy to GitHub Pages
         id: deployment
