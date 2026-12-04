@@ -469,6 +469,32 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/16-schema-load-export/run.ts executes ingest+merge, export-schema guards, and live export-load benchmarks cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "16-schema-load-export");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `16-schema-load-export failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ingest openapi\.yaml \+ cli-tool\.mjs & merge -> ok \(/);
+    assert.match(res.stdout, /2\. export-schema \(zod, json-schema, typescript --strict\) & live Node 24 guards -> ok \(/);
+    assert.match(res.stdout, /3\. export-load \(k6, artillery YAML, live node-bench\) -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -493,7 +519,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "12-mock-server-http-export", "README.md"),
     path.join(ROOT, "examples", "13-client-codegen-har-replay", "README.md"),
     path.join(ROOT, "examples", "14-caught-ai-cheating", "README.md"),
-    path.join(ROOT, "examples", "15-graphql-mcp-export", "README.md")
+    path.join(ROOT, "examples", "15-graphql-mcp-export", "README.md"),
+    path.join(ROOT, "examples", "16-schema-load-export", "README.md")
   ];
 
   for (const file of docPaths) {

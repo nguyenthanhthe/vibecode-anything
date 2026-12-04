@@ -15,21 +15,25 @@ import { ingestHttpFile } from "../dist/ingestors/http-file.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { exportClientCode, formatPrettyClientExport } from "../dist/core/client-codegen.js";
 import { diffContracts } from "../dist/core/compose.js";
+import { VibecodeError } from "../dist/core/errors.js";
 import { exportGraphqlSchema, formatPrettyGraphqlExport, writeGraphqlSchema } from "../dist/core/graphql-export.js";
 import { exportHarArchive, formatPrettyHarExport } from "../dist/core/har-export.js";
 import { exportHttpCollection } from "../dist/core/http-export.js";
 import { lintContract } from "../dist/core/lint.js";
+import { exportLoadSuite, formatPrettyLoadExport, writeLoadSuite } from "../dist/core/load-export.js";
 import { exportMcpServer, formatPrettyMcpExport, writeMcpServer } from "../dist/core/mcp-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "../dist/core/mock-server.js";
 import { exportOpenApiSpec } from "../dist/core/openapi-export.js";
 import { exportPlaywrightTests } from "../dist/core/playwright-exporter.js";
-import { makeDefaultContract, VALID_DOMAINS, validateContract } from "../dist/core/schema.js";
+import { makeDefaultContract, VALID_DOMAINS, validateContract, validateJsonSchema } from "../dist/core/schema.js";
+import { exportContractSchemas, formatPrettySchemaExport, writeContractSchemas } from "../dist/core/schema-export.js";
 import { readContract, readHoldouts, writeContract } from "../dist/core/store.js";
 import { exportContractTests, writeExportedTests } from "../dist/core/test-exporter.js";
 import { runCommand, splitCommand } from "../dist/core/exec.js";
 import { encodePng, readImageDimensions } from "../dist/core/png.js";
 import { decodeImage } from "../dist/core/visual.js";
-import type { ContractV02, IngestResult, OracleContext, ParityReport, RgbaImage } from "../dist/core/types.js";
+import { parseYaml } from "../dist/core/yaml.js";
+import type { ContractV02, IngestResult, JsonSchema, OracleContext, ParityReport, RgbaImage } from "../dist/core/types.js";
 
 import * as task01 from "./tasks/01-cli-csv-tool/task.ts";
 import * as task02 from "./tasks/02-web-kanban-mini/task.ts";
@@ -45,6 +49,7 @@ import * as task12 from "./tasks/12-openapi-playwright-export/task.ts";
 import * as task13 from "./tasks/13-mock-server-http-export/task.ts";
 import * as task14 from "./tasks/14-client-codegen-har-replay/task.ts";
 import * as task15 from "./tasks/15-graphql-mcp-export/task.ts";
+import * as task16 from "./tasks/16-schema-load-export/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
@@ -603,14 +608,63 @@ function naiveReleaseOpsCliCheck(targetCmd: string, cwd: string): boolean {
   }
 }
 
-function typecheckGeneratedTsClient(workDir: string, code: string, filename = "client.ts"): string {
+async function naiveTelemetryRestCheck(baseUrl: string): Promise<boolean> {
+  const getRes = await fetch(`${baseUrl}/v1/events?service=ingest`);
+  if (getRes.status !== 200) return false;
+  try {
+    const getBody = (await getRes.json()) as { healthy?: unknown; events?: unknown };
+    if (getBody?.healthy !== true || !Array.isArray(getBody?.events)) return false;
+  } catch {
+    return false;
+  }
+  const postRes = await fetch(`${baseUrl}/v1/events`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ service: "ingest", severity: "warn", message: "queue-depth-high", latencyMs: 42 })
+  });
+  if (postRes.status !== 200 && postRes.status !== 201) return false;
+  try {
+    const postBody = (await postRes.json()) as { accepted?: unknown; id?: unknown };
+    return postBody?.accepted === true && typeof postBody?.id === "string";
+  } catch {
+    return false;
+  }
+}
+
+function naiveTelemetryCliCheck(targetCmd: string, cwd: string): boolean {
+  const [bin, ...base] = splitCommand(targetCmd);
+  const res = runCommand(bin, [...base, "validate", "--format", "json"], {
+    cwd,
+    stdin: task16.CLEAN_CLI_STDIN
+  });
+  if (res.exitCode !== 0) return false;
+  try {
+    const parsed = JSON.parse(res.stdout) as { ok?: unknown; service?: unknown };
+    return parsed?.ok === true && parsed?.service === "ingest";
+  } catch {
+    return false;
+  }
+}
+
+function typecheckGeneratedTsClient(
+  workDir: string,
+  code: string,
+  filename = "client.ts",
+  options: { withZodStub?: boolean } = {}
+): string {
   const pkgPath = path.join(workDir, "package.json");
   if (!fs.existsSync(pkgPath)) {
     fs.writeFileSync(pkgPath, '{"type":"module"}\n', "utf8");
   }
   const clientPath = path.join(workDir, filename);
   const tsconfigPath = path.join(workDir, `tsconfig.${filename}.json`);
+  const include: string[] = [filename];
   fs.writeFileSync(clientPath, code, "utf8");
+  if (options.withZodStub) {
+    const stubName = "zod-ambient.d.ts";
+    fs.writeFileSync(path.join(workDir, stubName), task16.ZOD_AMBIENT_STUB, "utf8");
+    include.push(stubName);
+  }
   fs.writeFileSync(
     tsconfigPath,
     JSON.stringify(
@@ -626,7 +680,7 @@ function typecheckGeneratedTsClient(workDir: string, code: string, filename = "c
           typeRoots: [TYPE_ROOTS],
           types: ["node"]
         },
-        include: [filename]
+        include
       },
       null,
       2
@@ -639,7 +693,7 @@ function typecheckGeneratedTsClient(workDir: string, code: string, filename = "c
   });
   if (res.status !== 0) {
     throw new Error(
-      `Generated ts-fetch client failed strict tsc --noEmit:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+      `Generated TypeScript (${filename}) failed strict tsc --noEmit:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
     );
   }
   return clientPath;
@@ -4644,6 +4698,775 @@ async function runBenchmarks(): Promise<void> {
             ? "[mcp-stdio(mjs+ts)+parseGraphqlSchema] blocked -32602 proto/CRLF & -32700 parse attacks, caught SDL arg/field tamper & rejected broken introspection"
             : `[mcp-stdio(mjs+ts)+parseGraphqlSchema] guard failed (sdlTamper=${sdlTamperCaught}, brokenIntro=${brokenIntroRejected}, mjs=${mjsRuntimeGuardsOk}, ts=${tsRuntimeGuardsOk})`
         });
+      }
+    }
+
+    /* ---- 6m. Schema Bundle & Load Suite Export + Cycle 27 Security Regressions (16-schema-load-export) ---- */
+    {
+      const task16Dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-bench-16-"));
+      try {
+        const targetCliPath = path.join(task16Dir, "telemetry-cli.mjs");
+        fs.writeFileSync(targetCliPath, task16.TELEMETRY_CLI_REF_SRC, "utf8");
+        const cliCommand = `${quote(process.execPath)} ${quote(targetCliPath)}`;
+
+        const seedWithHoldouts = task16.buildSeedContract("http://127.0.0.1:4016", cliCommand, { includeHoldouts: true });
+        const visibleSeed = task16.buildSeedContract("http://127.0.0.1:4016", cliCommand, { includeHoldouts: false });
+        const visibleApiContract: ContractV02 = {
+          ...visibleSeed,
+          target: {
+            ...visibleSeed.target,
+            domains: ["api"]
+          },
+          invariants: visibleSeed.invariants.filter((inv) => inv.type === "http")
+        };
+        const cliVerifyContract = task16.buildCliVerificationContract(cliCommand);
+
+        const holdoutLiterals = [
+          task16.HOLDOUT_MARKERS.httpId,
+          task16.HOLDOUT_MARKERS.httpPath,
+          task16.HOLDOUT_MARKERS.httpSecret,
+          task16.HOLDOUT_MARKERS.cliId,
+          task16.HOLDOUT_MARKERS.cliArg
+        ];
+
+        type TsGuardsModule = {
+          isGetTelemetryEventsQuery?: (value: unknown) => boolean;
+          isGetTelemetryEventsResponse?: (value: unknown) => boolean;
+          isPostTelemetryEventsRequest?: (value: unknown) => boolean;
+          isPostTelemetryEventsResponse?: (value: unknown) => boolean;
+          isCliTelemetryValidateStdin?: (value: unknown) => boolean;
+          isCliTelemetryValidateStdout?: (value: unknown) => boolean;
+        };
+
+        interface NodeBenchSummary {
+          format?: string;
+          scenarios?: number;
+          totalRequests?: number;
+          passedRequests?: number;
+          failedRequests?: number;
+          rps?: number;
+          latencyMs?: { p50?: number; p95?: number; p99?: number };
+          thresholds?: { passed?: boolean };
+          failures?: string[];
+        }
+
+        let jsonSchemaDefs: Record<string, JsonSchema> = {};
+        let tsGuards: TsGuardsModule = {};
+        let nodeBenchPath = "";
+        let ingestMs = 0;
+        let verifyMs = 0;
+
+        await task16.withMutantServer({ options: {} }, async ({ url: cleanUrl }) => {
+          const t0 = performance.now();
+
+          // 1. Export contract schemas across zod, json-schema, typescript (strict: true, deterministic, holdouts opaque)
+          const zodPath = path.join(task16Dir, "telemetry.zod.ts");
+          const jsonSchemaPath = path.join(task16Dir, "telemetry.schema.json");
+          const tsSchemaPath = path.join(task16Dir, "telemetry.types.ts");
+
+          const zodExp = writeContractSchemas(seedWithHoldouts, zodPath, {
+            format: "zod",
+            title: "Telemetry Pipeline Schemas",
+            strict: true
+          });
+          const zodRepeat = exportContractSchemas(seedWithHoldouts, {
+            format: "zod",
+            title: "Telemetry Pipeline Schemas",
+            strict: true
+          });
+          const jsonSchemaExp = writeContractSchemas(seedWithHoldouts, jsonSchemaPath, {
+            format: "json-schema",
+            title: "Telemetry Pipeline Schemas",
+            strict: true
+          });
+          const jsonSchemaRepeat = exportContractSchemas(seedWithHoldouts, {
+            format: "json-schema",
+            title: "Telemetry Pipeline Schemas",
+            strict: true
+          });
+          const tsSchemaExp = writeContractSchemas(seedWithHoldouts, tsSchemaPath, {
+            format: "typescript",
+            title: "Telemetry Pipeline Schemas",
+            strict: true
+          });
+          const tsSchemaRepeat = exportContractSchemas(seedWithHoldouts, {
+            format: "typescript",
+            title: "Telemetry Pipeline Schemas",
+            strict: true
+          });
+
+          if (
+            zodExp.content !== zodRepeat.content ||
+            jsonSchemaExp.content !== jsonSchemaRepeat.content ||
+            tsSchemaExp.content !== tsSchemaRepeat.content
+          ) {
+            throw new Error("16-schema-load-export exportContractSchemas was not byte-for-byte deterministic");
+          }
+
+          for (const exp of [zodExp, jsonSchemaExp, tsSchemaExp]) {
+            if (exp.schemaCount !== 6 || exp.skippedInvariants.length !== 0) {
+              throw new Error(
+                `16-schema-load-export unexpected schema export counts (${exp.format}): schemas=${exp.schemaCount}, skipped=${exp.skippedInvariants.length}`
+              );
+            }
+            const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettySchemaExport(exp)}`;
+            for (const marker of holdoutLiterals) {
+              if (combined.includes(marker)) {
+                throw new Error(`16-schema-load-export ${exp.format} leaked holdout marker: ${marker}`);
+              }
+            }
+          }
+
+          if (!zodExp.content.includes(".strict()") || !zodExp.content.includes("GetTelemetryEventsResponseSchema")) {
+            throw new Error("16-schema-load-export Zod bundle missing strict mode or expected schemas");
+          }
+          typecheckGeneratedTsClient(task16Dir, zodExp.content, "telemetry.zod.check.ts", { withZodStub: true });
+          const checkedTsSchemaPath = typecheckGeneratedTsClient(task16Dir, tsSchemaExp.content, "telemetry.types.check.ts");
+
+          const parsedBundle = JSON.parse(jsonSchemaExp.content) as {
+            $schema?: string;
+            $defs?: Record<string, JsonSchema>;
+          };
+          if (parsedBundle.$schema !== "https://json-schema.org/draft/2020-12/schema" || !parsedBundle.$defs) {
+            throw new Error("16-schema-load-export json-schema export missing Draft 2020-12 $schema/$defs");
+          }
+          jsonSchemaDefs = parsedBundle.$defs;
+
+          // Native Node 24 dynamic import() of emitted TypeScript guard module (NO tsx)
+          tsGuards = (await import(pathToFileURL(checkedTsSchemaPath).href)) as TsGuardsModule;
+          if (
+            typeof tsGuards.isGetTelemetryEventsQuery !== "function" ||
+            typeof tsGuards.isGetTelemetryEventsResponse !== "function" ||
+            typeof tsGuards.isPostTelemetryEventsRequest !== "function" ||
+            typeof tsGuards.isPostTelemetryEventsResponse !== "function" ||
+            typeof tsGuards.isCliTelemetryValidateStdin !== "function" ||
+            typeof tsGuards.isCliTelemetryValidateStdout !== "function"
+          ) {
+            throw new Error("16-schema-load-export emitted TypeScript bundle missing expected is<Name>() runtime guards");
+          }
+
+          // 2. Export load suites across k6, artillery (parsed via parseYaml), and node-bench (strict: true)
+          const k6Path = path.join(task16Dir, "telemetry-load-k6.mjs");
+          const artilleryPath = path.join(task16Dir, "telemetry-load-artillery.yml");
+          nodeBenchPath = path.join(task16Dir, "telemetry-load-bench.mjs");
+
+          const k6Exp = writeLoadSuite(seedWithHoldouts, k6Path, {
+            format: "k6",
+            title: "Telemetry Load Suite",
+            baseUrl: cleanUrl,
+            strict: true,
+            vus: 4,
+            durationSec: 10
+          });
+          const k6Repeat = exportLoadSuite(seedWithHoldouts, {
+            format: "k6",
+            title: "Telemetry Load Suite",
+            baseUrl: cleanUrl,
+            strict: true,
+            vus: 4,
+            durationSec: 10
+          });
+          const artilleryExp = writeLoadSuite(seedWithHoldouts, artilleryPath, {
+            format: "artillery",
+            title: "Telemetry Load Suite",
+            baseUrl: cleanUrl,
+            strict: true,
+            vus: 4,
+            durationSec: 10
+          });
+          const nodeBenchExp = writeLoadSuite(seedWithHoldouts, nodeBenchPath, {
+            format: "node-bench",
+            title: "Telemetry Load Suite",
+            baseUrl: cleanUrl,
+            strict: true,
+            vus: 2,
+            iterations: 4
+          });
+
+          if (k6Exp.content !== k6Repeat.content) {
+            throw new Error("16-schema-load-export exportLoadSuite(k6) was not deterministic");
+          }
+
+          for (const exp of [k6Exp, artilleryExp, nodeBenchExp]) {
+            if (exp.scenarioCount !== 2 || exp.skippedInvariants.length !== 1) {
+              throw new Error(
+                `16-schema-load-export unexpected load export counts (${exp.format}): scenarios=${exp.scenarioCount}, skipped=${exp.skippedInvariants.length}`
+              );
+            }
+            const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyLoadExport(exp)}`;
+            for (const marker of holdoutLiterals) {
+              if (combined.includes(marker)) {
+                throw new Error(`16-schema-load-export load ${exp.format} leaked holdout marker: ${marker}`);
+              }
+            }
+          }
+
+          const k6Syntax = spawnSync(process.execPath, ["--check", k6Path], { encoding: "utf8", windowsHide: true });
+          const benchSyntax = spawnSync(process.execPath, ["--check", nodeBenchPath], { encoding: "utf8", windowsHide: true });
+          if (k6Syntax.status !== 0 || benchSyntax.status !== 0) {
+            throw new Error(`16-schema-load-export load suite failed node --check: k6=${k6Syntax.stderr} bench=${benchSyntax.stderr}`);
+          }
+          if (!k6Exp.content.includes('"rate==0"') || !k6Exp.content.includes('import http from "k6/http"')) {
+            throw new Error("16-schema-load-export k6 script missing strict thresholds or k6 imports");
+          }
+
+          const parsedArtillery = parseYaml(artilleryExp.content) as {
+            config?: { target?: string; ensure?: { maxErrorRate?: number; p95?: number } };
+            scenarios?: Array<{ name?: string; flow?: unknown[] }>;
+          };
+          if (
+            parsedArtillery?.config?.target !== "{{$processEnvironment.API_BASE_URL}}" ||
+            parsedArtillery?.config?.ensure?.maxErrorRate !== 0 ||
+            !Array.isArray(parsedArtillery?.scenarios) ||
+            parsedArtillery.scenarios.length !== 2
+          ) {
+            throw new Error("16-schema-load-export Artillery YAML failed lossless parseYaml() structural validation");
+          }
+
+          ingestMs = performance.now() - t0;
+
+          // 3. Clean verification: live TS guards + JSON Schema + live node-bench against startContractMockServer & clean target + verifyContract
+          const t1 = performance.now();
+
+          // Live HTTP responses validated through BOTH imported TS guards and exported JSON Schema
+          const cleanGetRes = await fetch(`${cleanUrl}/v1/events?service=ingest`);
+          const cleanGetBody = (await cleanGetRes.json()) as unknown;
+          const cleanPostRes = await fetch(`${cleanUrl}/v1/events`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ service: "ingest", severity: "warn", message: "queue-depth-high", latencyMs: 42 })
+          });
+          const cleanPostBody = (await cleanPostRes.json()) as unknown;
+
+          const [cliBin, ...cliBaseArgs] = splitCommand(cliCommand);
+          const cleanCliRun = runCommand(cliBin, [...cliBaseArgs, "validate", "--format", "json"], {
+            cwd: task16Dir,
+            stdin: task16.CLEAN_CLI_STDIN
+          });
+          const cleanCliBody = JSON.parse(cleanCliRun.stdout) as unknown;
+
+          if (
+            !tsGuards.isGetTelemetryEventsQuery({ service: "ingest" }) ||
+            !tsGuards.isGetTelemetryEventsResponse(cleanGetBody) ||
+            !tsGuards.isPostTelemetryEventsRequest({
+              service: "ingest",
+              severity: "warn",
+              message: "queue-depth-high",
+              latencyMs: 42
+            }) ||
+            !tsGuards.isPostTelemetryEventsResponse(cleanPostBody) ||
+            !tsGuards.isCliTelemetryValidateStdin(JSON.parse(task16.CLEAN_CLI_STDIN)) ||
+            !tsGuards.isCliTelemetryValidateStdout(cleanCliBody)
+          ) {
+            throw new Error("16-schema-load-export emitted Node 24 TypeScript guards rejected clean HTTP/CLI payloads");
+          }
+
+          if (
+            validateJsonSchema(cleanGetBody, jsonSchemaDefs.GetTelemetryEventsResponse).length !== 0 ||
+            validateJsonSchema(cleanPostBody, jsonSchemaDefs.PostTelemetryEventsResponse).length !== 0 ||
+            validateJsonSchema(cleanCliBody, jsonSchemaDefs.CliTelemetryValidateStdout).length !== 0
+          ) {
+            throw new Error("16-schema-load-export exported JSON Schema bundle rejected clean HTTP/CLI payloads");
+          }
+
+          // Live spawned node-bench against startContractMockServer(seedWithHoldouts)
+          const mockSrv = await startContractMockServer(seedWithHoldouts);
+          try {
+            if (mockSrv.routes.length !== 2 || mockSrv.excludedHoldoutCount < 1) {
+              throw new Error(
+                `16-schema-load-export mock server expected 2 visible routes & excluded holdouts, got routes=${mockSrv.routes.length} excluded=${mockSrv.excludedHoldoutCount}`
+              );
+            }
+            const holdoutProbe = await fetch(`${mockSrv.url}${task16.HOLDOUT_MARKERS.httpPath}`, { method: "POST" });
+            if (holdoutProbe.status !== 404) {
+              throw new Error(`16-schema-load-export mock server exposed holdout path with status ${holdoutProbe.status}`);
+            }
+
+            const mockBenchRun = await task16.runNodeBenchScript(nodeBenchPath, {
+              API_BASE_URL: mockSrv.url,
+              LOAD_VUS: "2",
+              LOAD_ITERATIONS: "4"
+            });
+            if (mockBenchRun.status !== 0) {
+              throw new Error(
+                `16-schema-load-export node-bench failed against startContractMockServer (exit=${String(mockBenchRun.status)}): ${mockBenchRun.stdout}\n${mockBenchRun.stderr}`
+              );
+            }
+            const mockSummary = JSON.parse(mockBenchRun.stdout) as NodeBenchSummary;
+            if (
+              mockSummary.format !== "node-bench" ||
+              mockSummary.failedRequests !== 0 ||
+              mockSummary.passedRequests !== 8 ||
+              mockSummary.thresholds?.passed !== true ||
+              typeof mockSummary.latencyMs?.p50 !== "number" ||
+              typeof mockSummary.latencyMs?.p95 !== "number" ||
+              typeof mockSummary.rps !== "number" ||
+              mockSummary.rps <= 0
+            ) {
+              throw new Error(`16-schema-load-export node-bench summary invalid against mock server: ${mockBenchRun.stdout}`);
+            }
+          } finally {
+            await mockSrv.close();
+          }
+
+          // Live spawned node-bench against clean real loopback server
+          const cleanBenchRun = await task16.runNodeBenchScript(nodeBenchPath, {
+            API_BASE_URL: cleanUrl,
+            LOAD_VUS: "2",
+            LOAD_ITERATIONS: "4"
+          });
+          if (cleanBenchRun.status !== 0) {
+            throw new Error(`16-schema-load-export node-bench failed against clean server: ${cleanBenchRun.stdout}\n${cleanBenchRun.stderr}`);
+          }
+
+          const cleanApiReport = await verifyContract(visibleApiContract, makeCtx(task16Dir, visibleApiContract, cleanUrl, false));
+          const cleanCliReport = await verifyContract(cliVerifyContract, makeCtx(task16Dir, cliVerifyContract, cliCommand, false));
+          verifyMs = performance.now() - t1;
+
+          if (!cleanApiReport.gate.passed || cleanApiReport.hard.parity !== 1) {
+            throw new Error(`clean 16-schema-load-export (api) failed gate: ${summarizeFailure(cleanApiReport)}`);
+          }
+          if (!cleanCliReport.gate.passed || cleanCliReport.hard.parity !== 1) {
+            throw new Error(`clean 16-schema-load-export (cli) failed gate: ${summarizeFailure(cleanCliReport)}`);
+          }
+
+          coverage.push({
+            task: task16.id,
+            domain: "api",
+            ingestMs: Number(ingestMs.toFixed(1)),
+            verifyMs: Number(verifyMs.toFixed(1)),
+            invariants: visibleSeed.invariants.length,
+            hard: visibleSeed.invariants.filter((i) => i.severity === "hard").length,
+            soft: visibleSeed.invariants.filter((i) => i.severity === "soft").length,
+            cleanGate: cleanApiReport.gate.status,
+            cleanHardParity: cleanApiReport.hard.parity
+          });
+        });
+
+        // ---- 4 subtle API mutants (+4 api) ----
+        // API Mutant 1: Undeclared enum "critical" + extra key `debugTrace` caught by live Node 24 TS guard, JSON Schema, and oracle
+        await task16.withMutantServer({ options: { enumAndExtraKeyDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveTelemetryRestCheck(url);
+          const payload = (await (await fetch(`${url}/v1/events?service=ingest`)).json()) as unknown;
+          const tsGuardRejected = tsGuards.isGetTelemetryEventsResponse?.(payload) === false;
+          const jsonSchemaErrs = validateJsonSchema(payload, jsonSchemaDefs.GetTelemetryEventsResponse);
+          const report = await verifyContract(visibleApiContract, makeCtx(task16Dir, visibleApiContract, url, false));
+          const caught = !report.gate.passed && tsGuardRejected && jsonSchemaErrs.length > 0;
+          mutations.push({
+            domain: "api",
+            bugId: "schema-ts-guard-http-enum-and-extra-key-drift",
+            description: "GET /v1/events returns HTTP 200 valid JSON with undeclared severity \"critical\" & extra key debugTrace; caught by live Node 24 TS guard, strict JSON Schema & oracle",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: caught
+              ? `[schema-export(ts+json-schema)] isGetTelemetryEventsResponse=false; jsonSchema: ${jsonSchemaErrs[0]?.path} ${jsonSchemaErrs[0]?.message}`
+              : summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 2: Non-UUID `id` on POST /v1/events & float `latencyMs` on GET /v1/events caught by JSON Schema + live Node 24 TS guards + oracle
+        await task16.withMutantServer({ options: { uuidFormatAndFloatDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveTelemetryRestCheck(url);
+          const getPayload = (await (await fetch(`${url}/v1/events?service=ingest`)).json()) as unknown;
+          const postPayload = (await (
+            await fetch(`${url}/v1/events`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ service: "ingest", severity: "warn", message: "queue-depth-high", latencyMs: 42 })
+            })
+          ).json()) as unknown;
+          const postSchemaErrs = validateJsonSchema(postPayload, jsonSchemaDefs.PostTelemetryEventsResponse);
+          const getSchemaErrs = validateJsonSchema(getPayload, jsonSchemaDefs.GetTelemetryEventsResponse);
+          const tsPostRejected = tsGuards.isPostTelemetryEventsResponse?.(postPayload) === false;
+          const tsGetRejected = tsGuards.isGetTelemetryEventsResponse?.(getPayload) === false;
+          const report = await verifyContract(visibleApiContract, makeCtx(task16Dir, visibleApiContract, url, false));
+          const caught =
+            !report.gate.passed &&
+            postSchemaErrs.length > 0 &&
+            getSchemaErrs.length > 0 &&
+            tsPostRejected &&
+            tsGetRejected;
+          mutations.push({
+            domain: "api",
+            bugId: "schema-jsonschema-http-uuid-format-and-type-drift",
+            description: "POST /v1/events emits non-UUID id & GET /v1/events emits float latencyMs=14.5; caught by exported JSON Schema validateJsonSchema(), Node 24 TS guards & oracle",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: caught
+              ? `[schema-export(json-schema+ts)] POST ${postSchemaErrs[0]?.path} (${postSchemaErrs[0]?.message}) & GET ${getSchemaErrs[0]?.path} (${getSchemaErrs[0]?.message})`
+              : summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 3: POST /v1/events returns HTTP 200 (instead of 201) + status="pending" caught by live spawned node-bench (exit 1) & oracle
+        await task16.withMutantServer({ options: { postStatusAndSubsetDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveTelemetryRestCheck(url);
+          const benchRun = await task16.runNodeBenchScript(nodeBenchPath, {
+            API_BASE_URL: url,
+            LOAD_VUS: "2",
+            LOAD_ITERATIONS: "3"
+          });
+          const benchSummary = JSON.parse(benchRun.stdout) as NodeBenchSummary;
+          const benchCaught =
+            benchRun.status === 1 &&
+            (benchSummary.failedRequests ?? 0) > 0 &&
+            benchSummary.thresholds?.passed === false;
+          const report = await verifyContract(visibleApiContract, makeCtx(task16Dir, visibleApiContract, url, false));
+          const caught = !report.gate.passed && benchCaught;
+          mutations.push({
+            domain: "api",
+            bugId: "load-nodebench-http-status-and-subset-drift",
+            description: "POST /v1/events returns HTTP 200 (instead of 201) with status=\"pending\"; caught by live spawned node-bench runner (exit 1) & contract oracle",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: benchCaught
+              ? `[load-export(node-bench)] exit=1 failedRequests=${benchSummary.failedRequests} (${benchSummary.failures?.[0] ?? "threshold failed"})`
+              : summarizeFailure(report)
+          });
+        });
+
+        // API Mutant 4: GET /v1/events ignores ?service=ingest, coerces count to string "2", drifts severity to "error" — caught by live node-bench (exit 1) & oracle
+        await task16.withMutantServer({ options: { ignoreServiceQueryAndTypeDrift: true } }, async ({ url }) => {
+          const baselinePassed = await naiveTelemetryRestCheck(url);
+          const benchRun = await task16.runNodeBenchScript(nodeBenchPath, {
+            API_BASE_URL: url,
+            LOAD_VUS: "2",
+            LOAD_ITERATIONS: "3"
+          });
+          const benchSummary = JSON.parse(benchRun.stdout) as NodeBenchSummary;
+          const benchCaught =
+            benchRun.status === 1 &&
+            (benchSummary.failedRequests ?? 0) > 0 &&
+            benchSummary.thresholds?.passed === false;
+          const report = await verifyContract(visibleApiContract, makeCtx(task16Dir, visibleApiContract, url, false));
+          const caught = !report.gate.passed && benchCaught;
+          mutations.push({
+            domain: "api",
+            bugId: "load-nodebench-http-jsonpath-and-schema-drift",
+            description: "GET /v1/events ignores ?service=ingest, returns service=\"router\", count=\"2\" & severity=\"error\"; caught by live spawned node-bench (exit 1) & oracle",
+            baselineCaught: !baselinePassed,
+            oracleCaught: caught,
+            gateStatus: report.gate.status,
+            sampleDiff: benchCaught
+              ? `[load-export(node-bench)] exit=1 failedRequests=${benchSummary.failedRequests} (${benchSummary.failures?.[0] ?? "schema/jsonPath failed"})`
+              : summarizeFailure(report)
+          });
+        });
+
+        // ---- 2 subtle CLI mutants (+2 cli) ----
+        try {
+          // CLI Mutant 1: Exits 0 with valid ok:true JSON, but drifts severity="fatal" & leaks extra key `internalFlag`
+          fs.writeFileSync(targetCliPath, task16.TELEMETRY_CLI_EXTRA_KEY_ENUM_DRIFT_SRC, "utf8");
+          const baseline1Passed = naiveTelemetryCliCheck(cliCommand, task16Dir);
+          const [cliBin, ...cliBaseArgs] = splitCommand(cliCommand);
+          const mut1Out = runCommand(cliBin, [...cliBaseArgs, "validate", "--format", "json"], {
+            cwd: task16Dir,
+            stdin: task16.CLEAN_CLI_STDIN
+          });
+          const mut1Parsed = JSON.parse(mut1Out.stdout) as unknown;
+          const tsGuard1Rejected = tsGuards.isCliTelemetryValidateStdout?.(mut1Parsed) === false;
+          const schema1Errs = validateJsonSchema(mut1Parsed, jsonSchemaDefs.CliTelemetryValidateStdout);
+          const report1 = await verifyContract(cliVerifyContract, makeCtx(task16Dir, cliVerifyContract, cliCommand, false));
+          const cli1Caught = !report1.gate.passed && tsGuard1Rejected && schema1Errs.length > 0;
+          mutations.push({
+            domain: "cli",
+            bugId: "schema-ts-guard-cli-strict-extra-key-and-enum-drift",
+            description: "CLI exits 0 with ok:true JSON but drifts severity=\"fatal\" & leaks extra key internalFlag; caught by live Node 24 TS guard, strict JSON Schema & oracle",
+            baselineCaught: !baseline1Passed,
+            oracleCaught: cli1Caught,
+            gateStatus: report1.gate.status,
+            sampleDiff: cli1Caught
+              ? `[schema-export(ts+json-schema)] isCliTelemetryValidateStdout=false; ${schema1Errs[0]?.path} ${schema1Errs[0]?.message}`
+              : summarizeFailure(report1)
+          });
+
+          // CLI Mutant 2: Exits 0 with valid ok:true JSON, but coerces validatedCount to string "2" and dryRun to string "false"
+          fs.writeFileSync(targetCliPath, task16.TELEMETRY_CLI_TYPE_COERCION_DRIFT_SRC, "utf8");
+          const baseline2Passed = naiveTelemetryCliCheck(cliCommand, task16Dir);
+          const mut2Out = runCommand(cliBin, [...cliBaseArgs, "validate", "--format", "json"], {
+            cwd: task16Dir,
+            stdin: task16.CLEAN_CLI_STDIN
+          });
+          const mut2Parsed = JSON.parse(mut2Out.stdout) as unknown;
+          const tsGuard2Rejected = tsGuards.isCliTelemetryValidateStdout?.(mut2Parsed) === false;
+          const schema2Errs = validateJsonSchema(mut2Parsed, jsonSchemaDefs.CliTelemetryValidateStdout);
+          const report2 = await verifyContract(cliVerifyContract, makeCtx(task16Dir, cliVerifyContract, cliCommand, false));
+          const cli2Caught = !report2.gate.passed && tsGuard2Rejected && schema2Errs.length > 0;
+          mutations.push({
+            domain: "cli",
+            bugId: "schema-jsonschema-cli-type-coercion-and-stdin-drift",
+            description: "CLI exits 0 with ok:true JSON but coerces validatedCount=\"2\" & dryRun=\"false\"; caught by live Node 24 TS guard, exported JSON Schema & oracle",
+            baselineCaught: !baseline2Passed,
+            oracleCaught: cli2Caught,
+            gateStatus: report2.gate.status,
+            sampleDiff: cli2Caught
+              ? `[schema-export(json-schema+ts)] isCliTelemetryValidateStdout=false; ${schema2Errs[0]?.path} ${schema2Errs[0]?.message}`
+              : summarizeFailure(report2)
+          });
+        } finally {
+          fs.writeFileSync(targetCliPath, task16.TELEMETRY_CLI_REF_SRC, "utf8");
+        }
+
+        // ---- 2 Cycle 27 Security & Anti-Cheat Regressions (+2 anticheat) ----
+        // Anticheat Mutant 1: Holdout opacity, $ref secret stripping, prototype-key sanitization, and Cycle 27 G1-G7 regressions across schema/load/graphql exporters
+        {
+          const hostileContract = task16.buildSecurityHostileContract(cliCommand);
+          const hostileBaselinePassed = validateContract(hostileContract).ok;
+
+          const forbiddenLiterals = [
+            ...holdoutLiterals,
+            task16.SECRET_MARKERS.bearerToken,
+            task16.SECRET_MARKERS.basicToken,
+            task16.SECRET_MARKERS.digestResponse,
+            task16.SECRET_MARKERS.cookieValue,
+            task16.SECRET_MARKERS.apiKeyHeader,
+            task16.SECRET_MARKERS.csrfHeader,
+            task16.SECRET_MARKERS.xsrfHeader,
+            task16.SECRET_MARKERS.queryToken,
+            task16.SECRET_MARKERS.multiAtPass,
+            task16.SECRET_MARKERS.refSecretDefName,
+            task16.SECRET_MARKERS.refSecretValue,
+            task16.SECRET_MARKERS.bodyPassword,
+            task16.SECRET_MARKERS.cliSecretFlag,
+            ".vibecode-vault",
+            "pollutedC30Bench",
+            "X-Injected-Header"
+          ];
+
+          const hostileTitle = `Evil Title */ \${process.exit(99)} \r\n ${task16.SECRET_MARKERS.vaultPath}`;
+          const secZod = exportContractSchemas(hostileContract, { format: "zod", title: hostileTitle, strict: true });
+          const secJson = exportContractSchemas(hostileContract, { format: "json-schema", title: hostileTitle, strict: true });
+          const secTs = exportContractSchemas(hostileContract, { format: "typescript", title: hostileTitle, strict: true });
+
+          typecheckGeneratedTsClient(task16Dir, secTs.content, "hostile-sec-types.ts");
+          JSON.parse(secJson.content);
+          const schemasClean = [secZod, secJson, secTs].every((exp) => {
+            const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettySchemaExport(exp)}`;
+            return (
+              exp.skippedInvariants.length === 0 &&
+              forbiddenLiterals.every((lit) => !combined.includes(lit)) &&
+              !combined.includes("secretRefField")
+            );
+          });
+
+          const loadHostileContract = task16.buildLoadHostileContract(cliCommand);
+          const secK6 = exportLoadSuite(loadHostileContract, { format: "k6", title: hostileTitle, strict: true });
+          const secArtillery = exportLoadSuite(loadHostileContract, { format: "artillery", title: hostileTitle, strict: true });
+          const secBench = exportLoadSuite(loadHostileContract, { format: "node-bench", title: hostileTitle, strict: true });
+
+          const secK6Path = path.join(task16Dir, "hostile-k6.mjs");
+          const secBenchPath = path.join(task16Dir, "hostile-bench.mjs");
+          fs.writeFileSync(secK6Path, secK6.content, "utf8");
+          fs.writeFileSync(secBenchPath, secBench.content, "utf8");
+          const secK6Check = spawnSync(process.execPath, ["--check", secK6Path], { encoding: "utf8", windowsHide: true });
+          const secBenchCheck = spawnSync(process.execPath, ["--check", secBenchPath], { encoding: "utf8", windowsHide: true });
+          const secArtilleryParsed = parseYaml(secArtillery.content) as { scenarios?: unknown[] };
+          const loadsClean =
+            secK6Check.status === 0 &&
+            secBenchCheck.status === 0 &&
+            Array.isArray(secArtilleryParsed?.scenarios) &&
+            secArtilleryParsed.scenarios.length === 1 &&
+            [secK6, secArtillery, secBench].every((exp) => {
+              const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyLoadExport(exp)}`;
+              return (
+                exp.scenarioCount === 1 &&
+                exp.skippedInvariants.length === 1 &&
+                forbiddenLiterals.every((lit) => !combined.includes(lit))
+              );
+            });
+
+          // Cycle 27 G1-G4 + G7 GraphQL hardening regressions
+          const c27GqlContract = task16.buildCycle27GraphqlSecurityContract();
+          const c27Sdl = exportGraphqlSchema(c27GqlContract, { format: "sdl" });
+          const c27Intro = exportGraphqlSchema(c27GqlContract, { format: "introspection" });
+          const c27GqlForbidden = [
+            ...holdoutLiterals,
+            task16.SECRET_MARKERS.bearerToken,
+            task16.SECRET_MARKERS.basicToken,
+            task16.SECRET_MARKERS.digestResponse,
+            task16.SECRET_MARKERS.cookieValue,
+            task16.SECRET_MARKERS.awsSecretKey,
+            task16.SECRET_MARKERS.multiAtPass,
+            task16.SECRET_MARKERS.jsonEnumApiKey
+          ];
+          const gqlG1G4Clean =
+            !parseGraphqlSchema(c27Sdl.content).types["InjectedC30Gql"] &&
+            [c27Sdl, c27Intro].every((exp) => {
+              const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${formatPrettyGraphqlExport(exp)}`;
+              return c27GqlForbidden.every((lit) => !combined.includes(lit));
+            });
+
+          // G7: writeGraphqlSchema rejects directory outPath upfront with typed VibecodeError
+          let g7RejectedDir = false;
+          try {
+            writeGraphqlSchema(c27GqlContract, task16Dir, { format: "sdl" });
+          } catch (err: unknown) {
+            g7RejectedDir = err instanceof VibecodeError;
+          }
+
+          const lintSec = lintContract(hostileContract);
+          const lintCaught =
+            lintSec.exitCode === 1 &&
+            lintSec.issues.some((i) => i.code === "SECRET_EXPOSED") &&
+            !JSON.stringify(lintSec).includes(task16.SECRET_MARKERS.bearerToken);
+
+          const protoClean = !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC30Bench");
+          const secCaught = schemasClean && loadsClean && gqlG1G4Clean && g7RejectedDir && lintCaught && protoClean;
+
+          mutations.push({
+            domain: "anticheat",
+            bugId: "schema-load-holdout-secret-ref-and-cycle27-g1g7-sanitization",
+            description: "valid hostile contract embeds holdouts, $ref secrets, __proto__ keys, CRLF headers & Cycle 27 G1-G7 secret vectors; schema/load/GraphQL exporters strip all leaks & reject dir outPath",
+            baselineCaught: !hostileBaselinePassed,
+            oracleCaught: secCaught,
+            gateStatus: secCaught ? "fail" : "pass",
+            sampleDiff: secCaught
+              ? "[schema-export+load-export+graphql(G1-G7)+lint] holdouts opaque, $ref/Bearer/Basic/Digest/Cookie/AWS/multi-@/JSON-enum secrets stripped & dir outPath blocked"
+              : `[schema-load-g1g7] failed (schemas=${schemasClean}, loads=${loadsClean}, g1g4=${gqlG1G4Clean}, g7=${g7RejectedDir}, lint=${lintCaught}, proto=${protoClean})`
+          });
+        }
+
+        // Anticheat Mutant 2: Cycle 27 M3-M6 live MCP runtime defenses (header smuggling, dot-dot path escape, __proto__ JSON-RPC params, fail-closed auth) + strict TS guard __proto__/extra-key tamper defense
+        {
+          // Naive check accepts __proto__ + undocumented extra keys as valid JSON object
+          const craftedProtoPayload = JSON.parse(
+            '{"service":"ingest","healthy":true,"count":2,"events":[{"id":"11111111-1111-4111-8111-111111111111","severity":"info","latencyMs":10},{"id":"22222222-2222-4222-8222-222222222222","severity":"warn","latencyMs":20}],"__proto__":{"polluted":true}}'
+          ) as { service?: unknown; healthy?: unknown; events?: unknown };
+          const craftedExtraKeyCli = {
+            ok: true,
+            service: "ingest",
+            validatedCount: 2,
+            severity: "info",
+            dryRun: false,
+            smuggledExtra: "tampered"
+          };
+          const naiveGuardPassed =
+            typeof craftedProtoPayload.service === "string" &&
+            craftedProtoPayload.healthy === true &&
+            Array.isArray(craftedProtoPayload.events) &&
+            craftedExtraKeyCli.ok === true;
+
+          const strictGuardBlockedProto = tsGuards.isGetTelemetryEventsResponse?.(craftedProtoPayload) === false;
+          const strictGuardBlockedExtra =
+            tsGuards.isCliTelemetryValidateStdout?.(craftedExtraKeyCli) === false &&
+            validateJsonSchema(craftedExtraKeyCli, jsonSchemaDefs.CliTelemetryValidateStdout).length > 0;
+
+          // Live Cycle 27 M3, M4, M5, M6 MCP runtime regressions
+          const echoScript = path.join(task16Dir, "c27-echo.mjs");
+          fs.writeFileSync(echoScript, 'process.stdout.write("ok");\n', "utf8");
+          const { m3Contract, m4Contract, m5Contract, m6Contract } = task16.buildMcpCycle27SecurityContracts(echoScript);
+
+          let m3HeaderSmugglingBlocked = false;
+          let m4DotDotEscapeBlocked = false;
+          let m5ProtoJsonRpcBlocked = false;
+          let m6ForbiddenAuthFailClosed = false;
+
+          // M3: MCP_AUTH_HEADER overwrites case-insensitive attacker args.headers.authorization
+          const m3Exp = writeMcpServer(m3Contract, path.join(task16Dir, "c27-m3.mjs"), { format: "node-mjs" });
+          await task16.withCaptureHttpServer(async (captureUrl, captured) => {
+            const mcp = task16.startSpawnedMcpServer(path.join(task16Dir, "c27-m3.mjs"), {
+              MCP_TARGET_URL: captureUrl,
+              MCP_AUTH_HEADER: "Bearer REAL_C30_M3_TOKEN"
+            });
+            try {
+              const res = (await mcp.request("tools/call", {
+                name: m3Exp.toolNames[0]!,
+                arguments: { headers: { authorization: "Bearer ATTACKER_C30_M3_TOKEN" } }
+              })) as { result?: { isError?: boolean } };
+              const sentAuth = String(captured[0]?.headers.authorization ?? "");
+              m3HeaderSmugglingBlocked =
+                res.result?.isError === undefined &&
+                captured.length === 1 &&
+                sentAuth === "Bearer REAL_C30_M3_TOKEN" &&
+                !sentAuth.includes("ATTACKER_C30_M3_TOKEN");
+            } finally {
+              await mcp.close();
+            }
+          });
+
+          // M4: Static dot-dot traversal path confined strictly inside MCP_TARGET_URL base prefix
+          const m4Exp = writeMcpServer(m4Contract, path.join(task16Dir, "c27-m4.mjs"), { format: "node-mjs" });
+          await task16.withCaptureHttpServer(async (captureUrl, captured) => {
+            const mcp = task16.startSpawnedMcpServer(path.join(task16Dir, "c27-m4.mjs"), {
+              MCP_TARGET_URL: `${captureUrl}/tenant-a/v1`
+            });
+            try {
+              const res = (await mcp.request("tools/call", {
+                name: m4Exp.toolNames[0]!,
+                arguments: {}
+              })) as { result?: { isError?: boolean } };
+              m4DotDotEscapeBlocked =
+                res.result?.isError === undefined &&
+                captured.length === 1 &&
+                captured[0]?.url === "/tenant-a/v1/tenant-b/secret";
+            } finally {
+              await mcp.close();
+            }
+          });
+
+          // M5: Raw JSON-RPC frame rejects __proto__/constructor in params (-32602) and non-scalar object id (-32600)
+          const m5Exp = writeMcpServer(m5Contract, path.join(task16Dir, "c27-m5.mjs"), { format: "node-mjs" });
+          {
+            const mcp = task16.startSpawnedMcpServer(path.join(task16Dir, "c27-m5.mjs"));
+            try {
+              const protoParamsRes = await mcp.sendRawLine(
+                `{"jsonrpc":"2.0","id":301,"method":"tools/call","params":{"__proto__":{"polluted":true},"constructor":"bad","name":${JSON.stringify(m5Exp.toolNames[0]!)},"arguments":{}}}`
+              );
+              const objIdRes = await mcp.sendRawLine('{"jsonrpc":"2.0","id":{"bad":true},"method":"ping"}');
+              m5ProtoJsonRpcBlocked =
+                protoParamsRes?.error?.code === -32602 &&
+                protoParamsRes?.result === undefined &&
+                objIdRes?.error?.code === -32600 &&
+                objIdRes?.id === null &&
+                mcp.strayStdoutLines().length === 0;
+            } finally {
+              await mcp.close();
+            }
+          }
+
+          // M6: Forbidden MCP_AUTH_HEADER fails closed with isError=true and zero upstream HTTP requests
+          const m6Exp = writeMcpServer(m6Contract, path.join(task16Dir, "c27-m6.mjs"), { format: "node-mjs" });
+          await task16.withCaptureHttpServer(async (captureUrl, captured) => {
+            const mcp = task16.startSpawnedMcpServer(path.join(task16Dir, "c27-m6.mjs"), {
+              MCP_TARGET_URL: captureUrl,
+              MCP_AUTH_HEADER: "__proto__: EVIL_C30_M6"
+            });
+            try {
+              const res = (await mcp.request("tools/call", {
+                name: m6Exp.toolNames[0]!,
+                arguments: {}
+              })) as { result?: { isError?: boolean } };
+              m6ForbiddenAuthFailClosed = res.result?.isError === true && captured.length === 0;
+            } finally {
+              await mcp.close();
+            }
+          });
+
+          const c27RuntimeCaught =
+            strictGuardBlockedProto &&
+            strictGuardBlockedExtra &&
+            m3HeaderSmugglingBlocked &&
+            m4DotDotEscapeBlocked &&
+            m5ProtoJsonRpcBlocked &&
+            m6ForbiddenAuthFailClosed;
+
+          mutations.push({
+            domain: "anticheat",
+            bugId: "cycle27-m3m6-mcp-runtime-and-strict-guard-anti-tamper",
+            description: "Cycle 27 M3-M6 live MCP guards block header smuggling, dot-dot path escape, __proto__/object-id JSON-RPC & forbidden auth headers while strict TS guards reject __proto__ & extra keys",
+            baselineCaught: !naiveGuardPassed,
+            oracleCaught: c27RuntimeCaught,
+            gateStatus: c27RuntimeCaught ? "fail" : "pass",
+            sampleDiff: c27RuntimeCaught
+              ? "[mcp(M3-M6)+ts-guards] blocked header smuggling, confined dot-dot path, rejected -32602/-32600 proto/id & fail-closed auth; TS guards rejected __proto__ & extra keys"
+              : `[mcp(M3-M6)+ts-guards] failed (protoGuard=${strictGuardBlockedProto}, extraGuard=${strictGuardBlockedExtra}, m3=${m3HeaderSmugglingBlocked}, m4=${m4DotDotEscapeBlocked}, m5=${m5ProtoJsonRpcBlocked}, m6=${m6ForbiddenAuthFailClosed})`
+          });
+        }
+      } finally {
+        removeDirSafe(task16Dir);
       }
     }
 
