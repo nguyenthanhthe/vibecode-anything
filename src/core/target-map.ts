@@ -262,22 +262,42 @@ export function collectRuntimeSecretValues(vars?: Record<string, string>): strin
 }
 
 /** Raw value plus the encodings it commonly leaks under (URL component upper/lower hex, form `+`, encodeURI, JSON-escaped). */
-function secretVariants(val: string): string[] {
+function secretVariants(val: string, hasPercent: boolean, hasPlus: boolean, hasBackslash: boolean): string[] {
   const out = [val];
   const add = (make: () => string): void => {
     try {
       const v = make();
-      if (v.length >= 4) out.push(v);
+      if (v.length >= 4 && v !== val) out.push(v);
     } catch {
       // Lone UTF-16 surrogates cannot be URI-encoded; the raw and JSON forms are still scrubbed.
     }
   };
-  add(() => encodeURIComponent(val));
-  add(() => encodeURIComponent(val).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()));
-  add(() => encodeURIComponent(val).replaceAll("%20", "+"));
-  add(() => new URLSearchParams([["", val]]).toString().slice(1));
-  add(() => encodeURI(val));
-  add(() => JSON.stringify(val).slice(1, -1));
+  if (hasPercent || hasPlus) {
+    let encoded: string | undefined;
+    try {
+      encoded = encodeURIComponent(val);
+    } catch {
+      // Lone UTF-16 surrogates cannot be URI-encoded.
+    }
+    if (encoded !== undefined && encoded !== val) {
+      if (hasPercent && encoded.length >= 4) {
+        out.push(encoded);
+        const lower = encoded.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+        if (lower !== encoded) out.push(lower);
+      }
+      if (hasPlus) {
+        const plus = encoded.replaceAll("%20", "+");
+        if (plus.length >= 4 && (hasPercent || !plus.includes("%"))) out.push(plus);
+      }
+    }
+    add(() => {
+      const form = new URLSearchParams([["", val]]).toString().slice(1);
+      if ((!hasPercent && form.includes("%")) || (!hasPlus && form.includes("+"))) return "";
+      return form;
+    });
+    if (hasPercent) add(() => encodeURI(val));
+  }
+  if (hasBackslash) add(() => JSON.stringify(val).slice(1, -1));
   return out;
 }
 
@@ -293,33 +313,38 @@ export function redactRuntimeVars(text: string, vars?: Record<string, string>): 
 
   const baseValues = collectRuntimeSecretValues(vars);
   if (baseValues.length === 0) return redactSensitiveText(out);
+  const hasPercent = out.includes("%");
+  const hasPlus = out.includes("+");
+  const hasBackslash = out.includes("\\");
   const needleSet = new Set<string>();
-  for (const val of baseValues) for (const v of secretVariants(val)) needleSet.add(v);
+  for (const val of baseValues) {
+    for (const v of secretVariants(val, hasPercent, hasPlus, hasBackslash)) needleSet.add(v);
+  }
 
   const n = out.length;
-  const covered = new Uint8Array(n);
-  let any = false;
+  let covered: Uint8Array | null = null;
   for (const needle of needleSet) {
     // ponytail: non-overlapping scan per needle (like split) keeps worst case linear for periodic needles;
     // a self-overlapping repeat of one high-entropy secret is not a realistic leak.
-    for (let idx = out.indexOf(needle); idx !== -1; idx = out.indexOf(needle, idx + needle.length)) {
-      covered.fill(1, idx, idx + needle.length);
-      any = true;
+    let idx = out.indexOf(needle);
+    if (idx === -1) continue;
+    if (covered === null) covered = new Uint8Array(n);
+    const len = needle.length;
+    for (; idx !== -1; idx = out.indexOf(needle, idx + len)) {
+      covered.fill(1, idx, idx + len);
     }
   }
-  if (!any) return redactSensitiveText(out);
+  if (covered === null) return redactSensitiveText(out);
 
   const parts: string[] = [];
   for (let i = 0; i < n; ) {
     if (covered[i] === 1) {
       parts.push(REDACTED_VAR_TOKEN);
-      const next = covered.indexOf(0, i);
-      i = next === -1 ? n : next;
+      while (i < n && covered[i] === 1) i++;
     } else {
-      const next = covered.indexOf(1, i);
-      const end = next === -1 ? n : next;
-      parts.push(out.slice(i, end));
-      i = end;
+      const start = i;
+      while (i < n && covered[i] === 0) i++;
+      parts.push(out.slice(start, i));
     }
   }
   return redactSensitiveText(parts.join(""));
