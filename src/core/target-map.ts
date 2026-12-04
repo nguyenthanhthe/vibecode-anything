@@ -300,41 +300,30 @@ function secretVariants(val: string, hasPercent: boolean, hasPlus: boolean, hasB
   return out;
 }
 
-/**
- * Scrub runtime var values (raw & encoded) in O(N) per needle, then apply standard secret/vault redaction.
- * All needles are located in the ORIGINAL text and their spans unioned before any replacement, so a
- * replacement token can never be re-matched (sentinel collisions such as a var equal to "REDACTED") and
- * overlapping/prefix-colliding secrets (e.g. "supersecret" + "supersecret_admin") never leave fragments.
- */
-export function redactRuntimeVars(text: string, vars?: Record<string, string>): string {
-  // Strip terminal/bidi escapes BEFORE matching needles so ANSI-split runtime secrets cannot bypass redaction.
-  const out = stripTerminalEscapes(String(text ?? ""));
-  if (!out) return "";
-
-  const baseValues = collectRuntimeSecretValues(vars);
-  if (baseValues.length === 0) return redactSensitiveText(out);
-  const hasPercent = out.includes("%");
-  const hasPlus = out.includes("+");
-  const hasBackslash = out.includes("\\");
+function replaceVarSpans(text: string, baseValues: readonly string[]): string {
+  if (!text) return "";
+  const hasPercent = text.includes("%");
+  const hasPlus = text.includes("+");
+  const hasBackslash = text.includes("\\");
   const needleSet = new Set<string>();
   for (const val of baseValues) {
     for (const v of secretVariants(val, hasPercent, hasPlus, hasBackslash)) needleSet.add(v);
   }
 
-  const n = out.length;
+  const n = text.length;
   let covered: Uint8Array | null = null;
   for (const needle of needleSet) {
     // ponytail: non-overlapping scan per needle (like split) keeps worst case linear for periodic needles;
     // a self-overlapping repeat of one high-entropy secret is not a realistic leak.
-    let idx = out.indexOf(needle);
+    let idx = text.indexOf(needle);
     if (idx === -1) continue;
     if (covered === null) covered = new Uint8Array(n);
     const len = needle.length;
-    for (; idx !== -1; idx = out.indexOf(needle, idx + len)) {
+    for (; idx !== -1; idx = text.indexOf(needle, idx + len)) {
       covered.fill(1, idx, idx + len);
     }
   }
-  if (covered === null) return redactSensitiveText(out);
+  if (covered === null) return text;
 
   const parts: string[] = [];
   for (let i = 0; i < n; ) {
@@ -344,8 +333,31 @@ export function redactRuntimeVars(text: string, vars?: Record<string, string>): 
     } else {
       const start = i;
       while (i < n && covered[i] === 0) i++;
-      parts.push(out.slice(start, i));
+      parts.push(text.slice(start, i));
     }
   }
-  return redactSensitiveText(parts.join(""));
+  return parts.join("");
+}
+
+/**
+ * Scrub runtime var values (raw & encoded) in O(N) per needle, then apply standard secret/vault redaction.
+ * All needles are located in the ORIGINAL text and their spans unioned before any replacement, so a
+ * replacement token can never be re-matched (sentinel collisions such as a var equal to "REDACTED") and
+ * overlapping/prefix-colliding secrets (e.g. "supersecret" + "supersecret_admin") never leave fragments.
+ */
+export function redactRuntimeVars(text: string, vars?: Record<string, string>): string {
+  const raw = String(text ?? "");
+  if (!raw) return "";
+
+  const baseValues = collectRuntimeSecretValues(vars);
+  if (baseValues.length === 0) return redactSensitiveText(raw);
+
+  // If any var value itself contains stripped control/escape chars, match raw spans first so
+  // control-char values are explicitly marked [REDACTED_VAR] before terminal-escape stripping
+  // reassembles ANSI-split secrets for the main pass.
+  const hasControlVar = baseValues.some((v) => stripTerminalEscapes(v) !== v);
+  const preScrubbed = hasControlVar ? replaceVarSpans(raw, baseValues) : raw;
+  const cleaned = stripTerminalEscapes(preScrubbed);
+  if (!cleaned) return "";
+  return redactSensitiveText(replaceVarSpans(cleaned, baseValues));
 }
