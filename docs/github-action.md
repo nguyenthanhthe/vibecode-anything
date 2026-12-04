@@ -47,7 +47,7 @@ jobs:
 1. **Setup Node.js** — Runs `actions/setup-node@v4` with `inputs.node-version` (default `22`).
 2. **Build CLI (if needed)** — If `${{ github.action_path }}/dist/cli.js` is not prebuilt, installs dev dependencies and compiles `dist/cli.js` inside the action directory (`vibecode-anything` has zero runtime dependencies).
 3. **Verify Parity (`steps.verify`)** — Runs `node "${ACTION_PATH}/dist/cli.js" verify --target <target> --pretty` with optional `--strict`, `--slice`, and `--cache` flags, records `.vibecode/last-report.json` and `.vibecode/report.html`, and captures `gate`, `hard-parity`, `soft-parity`, `report-html`, and `exit-code` in `$GITHUB_OUTPUT`.
-4. **Report & Enforce Gate (`steps.report`)** — Runs `report --no-report` with `--badge` and/or `--markdown` when requested (preserving `.vibecode/report.html` untouched), appends the Markdown summary to `$GITHUB_STEP_SUMMARY` when `post-summary` is `"true"`, and exits with the exact exit code returned by `verify`.
+4. **Report & Enforce Gate (`steps.report`)** — Runs `report --no-report` with `--badge`, `--markdown`, `--sarif`, and/or `--junit` when requested (preserving `.vibecode/report.html` untouched), optionally runs `diff --baseline <path>` (plus `--strict` when `strict: "true"`) to detect parity regressions against a saved baseline `ParityReport` JSON, writes `regressed` (`true`, `false`, or empty) to `$GITHUB_OUTPUT`, appends the PR Markdown summary and redacted regression comparison table to `$GITHUB_STEP_SUMMARY` when `post-summary` is `"true"`, and fails the step if `verify` failed or a regression was detected.
 
 > **Security note:** All action inputs are passed via `env:` variables rather than interpolated directly into `run:` scripts to prevent shell injection. Holdout expected outputs, probe arguments, auth headers, and vault paths are redacted from CLI logs, `.vibecode/report.html`, SVG badges, and PR Markdown summaries.
 
@@ -66,7 +66,8 @@ jobs:
 | `markdown` | No | `".vibecode/pr-summary.md"` | Output path for PR Markdown summary (`--markdown`). Set to `""` to skip generating Markdown. |
 | `sarif` | No | `""` | Optional output path for SARIF 2.1.0 JSON report (`--sarif`, GitHub Code Scanning compatible). |
 | `junit` | No | `""` | Optional output path for JUnit XML test report (`--junit`, GitLab CI / Jenkins / Azure DevOps compatible). |
-| `post-summary` | No | `"true"` | Append the generated Markdown summary to `$GITHUB_STEP_SUMMARY`. |
+| `baseline` | No | `""` | Optional path to a baseline `ParityReport` JSON for regression gating (`diff --baseline`). Skipped cleanly if empty or file does not exist yet. |
+| `post-summary` | No | `"true"` | Append the generated Markdown summary (and regression comparison when `baseline` is active) to `$GITHUB_STEP_SUMMARY`. |
 | `node-version` | No | `"22"` | Node.js version passed to `actions/setup-node@v4`. |
 
 ---
@@ -83,6 +84,7 @@ jobs:
 | `markdown-path` | Resolved path to generated PR Markdown summary, if `markdown` was requested and written. |
 | `sarif-path` | Resolved path to generated SARIF 2.1.0 report, if `sarif` was requested and written. |
 | `junit-path` | Resolved path to generated JUnit XML report, if `junit` was requested and written. |
+| `regressed` | Whether a parity regression was detected against `baseline` (`"true"`, `"false"`, or `""` when no baseline report was compared). |
 | `exit-code` | Exit code returned by `vibecode-anything verify` (`0` = pass / pass with warnings, `1` = gate failed, `2` = missing contract / target / adapter / incomplete). |
 
 ---
@@ -149,6 +151,51 @@ vibecode-anything report --badge .vibecode/parity.svg --markdown .vibecode/pr-su
 ```
 
 Upload `.vibecode/parity.sarif` directly to `github/codeql-action/upload-sarif@v3` or publish `.vibecode/junit.xml` in CI test tabs.
+
+---
+
+## Baseline Regression Gating on Pull Requests
+
+Pass `baseline` pointing to a previously saved `ParityReport` JSON (for example, a committed `.vibecode/baseline-report.json` or a report restored from your default branch via `actions/cache@v4` or artifacts) to block pull requests that regress parity — even if `verify` alone passes with warnings:
+
+```yaml
+name: PR Baseline Regression Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  parity-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore main branch baseline report
+        uses: actions/cache@v4
+        with:
+          path: .vibecode/baseline-report.json
+          key: vibecode-baseline-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            vibecode-baseline-main-
+
+      - name: Verify parity & check regressions
+        id: parity
+        uses: nguyenthanhthe/vibecode-anything@master
+        with:
+          target: "node ./dist/app.js"
+          baseline: ".vibecode/baseline-report.json"
+          strict: "false"
+          post-summary: "true"
+
+      - name: Refresh baseline on main
+        if: github.ref == 'refs/heads/main' && steps.parity.outputs.gate == 'pass'
+        run: cp .vibecode/last-report.json .vibecode/baseline-report.json
+```
+
+- When `baseline` is empty or the file does not exist yet (such as on the first run), regression comparison is skipped and `steps.parity.outputs.regressed` is `""`.
+- When the baseline file exists, the action runs `vibecode-anything diff --baseline <path>` (adding `--strict` when `strict: "true"`), sets `steps.parity.outputs.regressed` to `"true"` or `"false"`, appends a redacted regression comparison table (`Newly Broken`, `Newly Fixed`, `Still Failing`, score deltas) to `$GITHUB_STEP_SUMMARY`, and fails with exit code `1` if a regression is detected.
 
 ---
 

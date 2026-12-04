@@ -40,6 +40,10 @@ inputs:
     description: "Optional output path for JUnit XML test report (--junit)."
     required: false
     default: ""
+  baseline:
+    description: "Optional path to a baseline ParityReport JSON for regression gating (diff --baseline)."
+    required: false
+    default: ""
   post-summary:
     description: "Append Markdown summary to $GITHUB_STEP_SUMMARY."
     required: false
@@ -74,6 +78,9 @@ outputs:
   junit-path:
     description: "Path to generated JUnit XML report, if requested."
     value: "${{ steps.report.outputs.junit-path }}"
+  regressed:
+    description: "Whether a parity regression was detected against the baseline report (true/false/empty)."
+    value: "${{ steps.report.outputs.regressed }}"
   exit-code:
     description: "Exit code returned by vibecode-anything verify."
     value: "${{ steps.verify.outputs.exit-code }}"
@@ -162,6 +169,8 @@ runs:
       env:
         ACTION_PATH: "${{ github.action_path }}"
         INPUT_CWD: "${{ inputs.cwd }}"
+        INPUT_STRICT: "${{ inputs.strict }}"
+        INPUT_BASELINE: "${{ inputs.baseline }}"
         INPUT_BADGE: "${{ inputs.badge }}"
         INPUT_MARKDOWN: "${{ inputs.markdown }}"
         INPUT_SARIF: "${{ inputs.sarif }}"
@@ -177,6 +186,9 @@ runs:
         MARKDOWN_PATH=""
         SARIF_PATH=""
         JUNIT_PATH=""
+        REGRESSED=""
+        DIFF_EXIT=0
+        DIFF_JSON=""
 
         if [ -f ".vibecode/last-report.json" ] && { [ -n "${INPUT_BADGE}" ] || [ -n "${INPUT_MARKDOWN}" ] || [ -n "${INPUT_SARIF}" ] || [ -n "${INPUT_JUNIT}" ]; }; then
           ARGS=("report" "--no-report")
@@ -208,17 +220,61 @@ runs:
           JUNIT_PATH="$(INPUT_FILE="${INPUT_JUNIT}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
         fi
 
+        if [ -f ".vibecode/last-report.json" ] && [ -n "${INPUT_BASELINE}" ] && [ -f "${INPUT_BASELINE}" ]; then
+          DIFF_ARGS=("diff" "--baseline" "${INPUT_BASELINE}")
+          if [ "${INPUT_STRICT}" = "true" ]; then
+            DIFF_ARGS+=("--strict")
+          fi
+          set +e
+          DIFF_JSON="$(node "${ACTION_PATH}/dist/cli.js" "${DIFF_ARGS[@]}")"
+          DIFF_EXIT=$?
+          set -e
+          if [ "${DIFF_EXIT}" -ne 0 ]; then
+            REGRESSED="true"
+          else
+            REGRESSED="false"
+          fi
+        fi
+
         if [ -n "${GITHUB_OUTPUT:-}" ]; then
           {
             printf 'badge-path=%s\n' "${BADGE_PATH}"
             printf 'markdown-path=%s\n' "${MARKDOWN_PATH}"
             printf 'sarif-path=%s\n' "${SARIF_PATH}"
             printf 'junit-path=%s\n' "${JUNIT_PATH}"
+            printf 'regressed=%s\n' "${REGRESSED}"
           } >> "$GITHUB_OUTPUT"
         fi
 
-        if [ "${INPUT_POST_SUMMARY}" = "true" ] && [ -n "${MARKDOWN_PATH}" ] && [ -f "${MARKDOWN_PATH}" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          cat "${MARKDOWN_PATH}" >> "$GITHUB_STEP_SUMMARY"
+        if [ "${INPUT_POST_SUMMARY}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          if [ -n "${MARKDOWN_PATH}" ] && [ -f "${MARKDOWN_PATH}" ]; then
+            cat "${MARKDOWN_PATH}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${DIFF_JSON}" ]; then
+            printf '%s\n' "${DIFF_JSON}" | ACTION_PATH="${ACTION_PATH}" node -e '
+              const path = require("node:path");
+              const { pathToFileURL } = require("node:url");
+              (async () => {
+                const chunks = [];
+                for await (const chunk of process.stdin) chunks.push(chunk);
+                const raw = Buffer.concat(chunks).toString("utf8").trim();
+                if (!raw) return;
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== "object" || typeof parsed.regressed !== "boolean") return;
+                const modUrl = pathToFileURL(path.join(process.env.ACTION_PATH, "dist", "core", "regression.js")).href;
+                const { renderRegressionMarkdown } = await import(modUrl);
+                const md = renderRegressionMarkdown(parsed);
+                if (md) process.stdout.write("\n" + md);
+              })().catch(() => {});
+            ' >> "$GITHUB_STEP_SUMMARY"
+          fi
         fi
 
-        exit "${VERIFY_EXIT_CODE:-1}"
+        VERIFY_EXIT="${VERIFY_EXIT_CODE:-1}"
+        if [ "${VERIFY_EXIT}" -ne 0 ]; then
+          exit "${VERIFY_EXIT}"
+        fi
+        if [ "${DIFF_EXIT}" -ne 0 ]; then
+          exit 1
+        fi
+        exit 0

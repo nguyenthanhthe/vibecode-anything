@@ -87,6 +87,7 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
     "markdown",
     "sarif",
     "junit",
+    "baseline",
     "post-summary",
     "node-version"
   ];
@@ -105,6 +106,7 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
     markdown: ".vibecode/pr-summary.md",
     sarif: "",
     junit: "",
+    baseline: "",
     "post-summary": "true",
     "node-version": "22"
   };
@@ -169,6 +171,7 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
     "markdown-path": { stepId: "report", outName: "markdown-path" },
     "sarif-path": { stepId: "report", outName: "sarif-path" },
     "junit-path": { stepId: "report", outName: "junit-path" },
+    regressed: { stepId: "report", outName: "regressed" },
     "exit-code": { stepId: "verify", outName: "exit-code" }
   };
   assert.deepEqual(Object.keys(outputs).sort(), Object.keys(expectedOutputs).sort());
@@ -213,6 +216,8 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
   assert.ok(reportStep);
   const reportEnv = asRecord(reportStep.env, "steps.report.env");
   assert.equal(reportEnv.INPUT_CWD, "${{ inputs.cwd }}");
+  assert.equal(reportEnv.INPUT_STRICT, "${{ inputs.strict }}");
+  assert.equal(reportEnv.INPUT_BASELINE, "${{ inputs.baseline }}");
   assert.equal(reportEnv.INPUT_BADGE, "${{ inputs.badge }}");
   assert.equal(reportEnv.INPUT_MARKDOWN, "${{ inputs.markdown }}");
   assert.equal(reportEnv.INPUT_SARIF, "${{ inputs.sarif }}");
@@ -223,8 +228,13 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
   assert.match(reportRun, /"report"\s+"--no-report"/);
   assert.match(reportRun, /"--badge"/);
   assert.match(reportRun, /"--markdown"/);
+  assert.match(reportRun, /"diff"\s+"--baseline"/);
+  assert.match(reportRun, /"--strict"/);
+  assert.match(reportRun, /renderRegressionMarkdown/);
+  assert.match(reportRun, /regressed=/);
   assert.match(reportRun, /GITHUB_STEP_SUMMARY/);
-  assert.match(reportRun, /exit\s+"\$\{VERIFY_EXIT_CODE:-1\}"/);
+  assert.match(reportRun, /VERIFY_EXIT="\$\{VERIFY_EXIT_CODE:-1\}"/);
+  assert.match(reportRun, /DIFF_EXIT/);
 });
 
 test(".github/workflows/ci.yml parses cleanly via parseYaml and preserves required CI gates", () => {
@@ -492,6 +502,245 @@ test("simulated action steps 3 & 4 emit report, SVG badge, and PR Markdown for p
     } finally {
       safeRmDir(emptyDir);
     }
+  } finally {
+    safeRmDir(tmpDir);
+    safeRmDir(vaultDir);
+  }
+});
+
+test("simulated action baseline regression gate handles improvement (exit 0), regression (exit 1), missing baseline, $GITHUB_STEP_SUMMARY, and zero holdout/secret leaks", () => {
+  const tmpDir = makeTempDir("vc-action-baseline-");
+  const vaultDir = makeTempDir("vc-action-baseline-vault-");
+  const holdoutSecret = "HOLDOUT_BASELINE_CANARY_55913";
+  const holdoutArg = "--baseline-secret-probe";
+  const leakedBearer = "SECRET_BEARER_TOKEN_77419";
+  const leakedApiKey = "sk-live-secret1234567890abcdef";
+
+  try {
+    const passScript = path.join(tmpDir, "pass-target.mjs");
+    fs.writeFileSync(
+      passScript,
+      [
+        "const arg = process.argv[2] || '';",
+        "if (arg === '--hello') { console.log('hello-world-ok'); process.exit(0); }",
+        "if (arg === '--soft') { console.log('soft-polish-ok'); process.exit(0); }",
+        `if (arg === '${holdoutArg}') { console.log('${holdoutSecret}'); process.exit(0); }`,
+        "console.error('unknown'); process.exit(2);"
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const softRegressScript = path.join(tmpDir, "soft-regress-target.mjs");
+    fs.writeFileSync(
+      softRegressScript,
+      [
+        "const arg = process.argv[2] || '';",
+        "if (arg === '--hello') { console.log('hello-world-ok'); process.exit(0); }",
+        "if (arg === '--soft') { console.log('soft-polish-drift'); process.exit(0); }",
+        `if (arg === '${holdoutArg}') { console.log('${holdoutSecret}'); process.exit(0); }`,
+        "console.error('unknown'); process.exit(2);"
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const failScript = path.join(tmpDir, "fail-target.mjs");
+    fs.writeFileSync(
+      failScript,
+      [
+        "const arg = process.argv[2] || '';",
+        `if (arg === '--hello') { console.log('Authorization: Bearer ${leakedBearer} key=${leakedApiKey}'); process.exit(1); }`,
+        "if (arg === '--soft') { console.log('soft-polish-drift'); process.exit(1); }",
+        `if (arg === '${holdoutArg}') { console.log('wrong-hidden-output'); process.exit(1); }`,
+        "console.error('unknown'); process.exit(2);"
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const passTarget = `${quoteArg(process.execPath)} ${quoteArg(passScript)}`;
+    const softRegressTarget = `${quoteArg(process.execPath)} ${quoteArg(softRegressScript)}`;
+    const failTarget = `${quoteArg(process.execPath)} ${quoteArg(failScript)}`;
+
+    const contract: ContractV02 = makeDefaultContract({
+      name: "action-baseline-fixture",
+      domain: "cli",
+      source: passTarget
+    });
+    contract.invariants = [
+      makeCliInvariant({
+        id: "inv-visible-hello",
+        description: "Prints greeting on --hello",
+        severity: "hard",
+        input: { args: ["--hello"] },
+        expected: { exitCode: 0, stdoutContains: ["hello-world-ok"] }
+      }),
+      makeCliInvariant({
+        id: "inv-soft-polish",
+        description: "Prints soft polish token on --soft",
+        severity: "soft",
+        input: { args: ["--soft"] },
+        expected: { exitCode: 0, stdoutContains: ["soft-polish-ok"] }
+      }),
+      makeCliInvariant({
+        id: "inv-hidden-canary",
+        description: "Secret holdout probe",
+        severity: "hard",
+        holdout: true,
+        holdoutHint: "Holdout baseline edge-case failed",
+        input: { args: [holdoutArg] },
+        expected: { exitCode: 0, stdoutContains: [holdoutSecret] }
+      })
+    ];
+
+    const env = { VIBECODE_VAULT_DIR: vaultDir };
+    const prevVault = process.env.VIBECODE_VAULT_DIR;
+    process.env.VIBECODE_VAULT_DIR = vaultDir;
+    try {
+      writeContract(contract, tmpDir, { force: true, replaceHoldouts: true });
+    } finally {
+      if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+      else process.env.VIBECODE_VAULT_DIR = prevVault;
+    }
+
+    // Extract the embedded regression Markdown node -e snippet directly from action.yml
+    const actionDoc = asRecord(parseYaml(fs.readFileSync(ACTION_YML_PATH, "utf8")), "action.yml");
+    const actionRuns = asRecord(actionDoc.runs, "action.yml runs");
+    const actionSteps = actionRuns.steps as Array<Record<string, unknown>>;
+    const reportStep = actionSteps.find((s) => s.id === "report");
+    assert.ok(reportStep && typeof reportStep.run === "string");
+    const regressionSnippetMatch =
+      /ACTION_PATH="\$\{ACTION_PATH\}"\s+node -e '([\s\S]+?)' >> "\$GITHUB_STEP_SUMMARY"/.exec(reportStep.run);
+    assert.ok(
+      regressionSnippetMatch,
+      "report step must contain embedded node -e regression Markdown snippet writing to $GITHUB_STEP_SUMMARY"
+    );
+    const regressionSnippet = regressionSnippetMatch[1];
+
+    const lastReportPath = path.join(tmpDir, ".vibecode", "last-report.json");
+    const failingBaselinePath = path.join(tmpDir, "baseline-failing.json");
+    const passingBaselinePath = path.join(tmpDir, "baseline-passing.json");
+    const missingBaselinePath = path.join(tmpDir, "does-not-exist-baseline.json");
+
+    // Helper mirroring action.yml step `report` baseline gating logic
+    const runReportBaselineGate = (verifyExit: number, baselinePath: string, strict: boolean, summaryFile: string) => {
+      const mdOut = path.join(tmpDir, ".vibecode", "pr-summary.md");
+      const rep = runCli(["report", "--no-report", "--markdown", mdOut], tmpDir, env);
+      assert.equal(rep.status, 0, `report step failed: ${rep.stderr}`);
+      fs.writeFileSync(summaryFile, fs.readFileSync(mdOut, "utf8"), "utf8");
+
+      let diffExit = 0;
+      let regressed = "";
+      let diffStdout = "";
+      let diffStderr = "";
+
+      if (fs.existsSync(lastReportPath) && baselinePath.length > 0 && fs.existsSync(baselinePath)) {
+        const diffArgs = ["diff", "--baseline", baselinePath, ...(strict ? ["--strict"] : [])];
+        const diffRun = runCli(diffArgs, tmpDir, env);
+        diffExit = diffRun.status ?? 1;
+        diffStdout = diffRun.stdout ?? "";
+        diffStderr = diffRun.stderr ?? "";
+        regressed = diffExit !== 0 ? "true" : "false";
+
+        if (diffStdout.trim().length > 0) {
+          const mdRender = spawnSync(process.execPath, ["-e", regressionSnippet], {
+            cwd: tmpDir,
+            encoding: "utf8",
+            input: diffStdout,
+            env: { ...process.env, ACTION_PATH: REPO_ROOT }
+          });
+          assert.equal(mdRender.status, 0, `regression Markdown snippet failed: ${mdRender.stderr}`);
+          fs.appendFileSync(summaryFile, mdRender.stdout, "utf8");
+        }
+      }
+
+      const finalExit = verifyExit !== 0 ? verifyExit : diffExit !== 0 ? 1 : 0;
+      return { regressed, diffExit, finalExit, diffStdout, diffStderr, summary: fs.readFileSync(summaryFile, "utf8") };
+    };
+
+    // 1. Seed a failing baseline report
+    const seedFail = runCli(["verify", "--target", failTarget, "--pretty"], tmpDir, env);
+    assert.equal(seedFail.status, 1);
+    fs.copyFileSync(lastReportPath, failingBaselinePath);
+
+    // 2. Missing baseline file -> regressed === "" and exit follows verify (0)
+    const passVerifyForMissing = runCli(["verify", "--target", passTarget, "--pretty"], tmpDir, env);
+    assert.equal(passVerifyForMissing.status, 0);
+    const missingSummaryPath = path.join(tmpDir, "summary-missing.md");
+    const missingGate = runReportBaselineGate(passVerifyForMissing.status ?? 1, missingBaselinePath, false, missingSummaryPath);
+    assert.equal(missingGate.regressed, "");
+    assert.equal(missingGate.finalExit, 0);
+    assert.equal(missingGate.summary.includes("Vibecode Regression Comparison"), false);
+
+    // 3. Passing improvement against saved failing baseline -> regressed === "false", exit 0
+    const improveSummaryPath = path.join(tmpDir, "summary-improve.md");
+    const improveGate = runReportBaselineGate(passVerifyForMissing.status ?? 1, failingBaselinePath, false, improveSummaryPath);
+    assert.equal(improveGate.diffExit, 0, `Expected diff exit 0 on improvement: ${improveGate.diffStdout}\n${improveGate.diffStderr}`);
+    assert.equal(improveGate.regressed, "false");
+    assert.equal(improveGate.finalExit, 0);
+    const improveJson = JSON.parse(improveGate.diffStdout) as {
+      ok: boolean;
+      regressed: boolean;
+      improved: boolean;
+      newlyFixed: Array<{ id: string }>;
+    };
+    assert.equal(improveJson.ok, true);
+    assert.equal(improveJson.regressed, false);
+    assert.equal(improveJson.improved, true);
+    assert.ok(improveJson.newlyFixed.length >= 2);
+    assert.match(improveGate.summary, /### Vibecode Regression Comparison/);
+    assert.match(improveGate.summary, /IMPROVED/);
+    assert.match(improveGate.summary, /Newly Fixed/);
+
+    // Save passing report as baseline for regression checks
+    fs.copyFileSync(lastReportPath, passingBaselinePath);
+
+    // 4. Failing regression against saved passing baseline (hard + holdout + secret-bearing output) -> regressed === "true", exit 1
+    const failVerify = runCli(["verify", "--target", failTarget, "--pretty"], tmpDir, env);
+    assert.equal(failVerify.status, 1);
+    const regressSummaryPath = path.join(tmpDir, "summary-regress.md");
+    const regressGate = runReportBaselineGate(failVerify.status ?? 1, passingBaselinePath, false, regressSummaryPath);
+    assert.equal(regressGate.diffExit, 1);
+    assert.equal(regressGate.regressed, "true");
+    assert.equal(regressGate.finalExit, 1);
+    const regressJson = JSON.parse(regressGate.diffStdout) as {
+      ok: boolean;
+      regressed: boolean;
+      newlyBroken: Array<{ id: string; redacted?: boolean }>;
+    };
+    assert.equal(regressJson.ok, false);
+    assert.equal(regressJson.regressed, true);
+    assert.ok(regressJson.newlyBroken.some((c) => c.id === "inv-visible-hello"));
+    assert.ok(regressJson.newlyBroken.some((c) => c.id === "inv-hidden-canary" && c.redacted === true));
+    assert.match(regressGate.summary, /### Vibecode Regression Comparison/);
+    assert.match(regressGate.summary, /REGRESSION/);
+    assert.match(regressGate.summary, /Newly Broken/);
+    assert.match(regressGate.summary, /\[REDACTED_HOLDOUT\]/);
+
+    // Zero holdout/vault/secret leakage across diff output and $GITHUB_STEP_SUMMARY
+    const combinedRegressionOutputs = [
+      improveGate.diffStdout,
+      improveGate.diffStderr,
+      improveGate.summary,
+      regressGate.diffStdout,
+      regressGate.diffStderr,
+      regressGate.summary
+    ].join("\n");
+    assert.equal(combinedRegressionOutputs.includes(holdoutSecret), false, "Holdout expected stdout must never leak");
+    assert.equal(combinedRegressionOutputs.includes(holdoutArg), false, "Holdout probe args must never leak");
+    assert.equal(combinedRegressionOutputs.includes(vaultDir), false, "Holdout vault path must never leak");
+    assert.equal(combinedRegressionOutputs.includes(".vibecode-vault"), false, "Holdout vault dir must never leak");
+    assert.equal(combinedRegressionOutputs.includes(leakedBearer), false, "Bearer token must never leak in regression output");
+    assert.equal(combinedRegressionOutputs.includes(leakedApiKey), false, "API key must never leak in regression output");
+
+    // 5. Verify exits 0 (pass_with_warnings on soft invariant), but baseline diff detects regression -> regressed === "true", exit 1
+    const softVerify = runCli(["verify", "--target", softRegressTarget, "--pretty"], tmpDir, env);
+    assert.equal(softVerify.status, 0, `Soft-only drift without --strict should exit 0, got ${softVerify.status}`);
+    const softSummaryPath = path.join(tmpDir, "summary-soft-regress.md");
+    const softGate = runReportBaselineGate(softVerify.status ?? 1, passingBaselinePath, true, softSummaryPath);
+    assert.equal(softGate.diffExit, 1, "Strict baseline diff should exit 1 on pass -> pass_with_warnings regression");
+    assert.equal(softGate.regressed, "true");
+    assert.equal(softGate.finalExit, 1, "Action must fail with exit 1 when regression is detected even if verify exited 0");
+    assert.match(softGate.summary, /### Vibecode Regression Comparison/);
+    assert.match(softGate.summary, /REGRESSION/);
   } finally {
     safeRmDir(tmpDir);
     safeRmDir(vaultDir);
