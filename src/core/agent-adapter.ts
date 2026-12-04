@@ -101,12 +101,13 @@ function isCliAgentKind(value: string): value is CliAgentKind {
 
 function getPathEnvValue(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   if (platform === "win32") {
+    let resolved = "";
     for (const key of Object.keys(env)) {
-      if (key.toLowerCase() === "path") {
-        return env[key] ?? "";
+      if (key.toLowerCase() === "path" && env[key]) {
+        resolved = env[key]!;
       }
     }
-    return "";
+    return resolved;
   }
   return env.PATH ?? "";
 }
@@ -116,7 +117,6 @@ function getPathExtList(env: NodeJS.ProcessEnv): string[] {
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "pathext" && env[key]) {
       raw = env[key]!;
-      break;
     }
   }
   const exts = raw

@@ -21,7 +21,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 3. **Verify or Run Closed Loop Against the Oracle**
    - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]`
    - `vibecode-anything run --target "<cmd-or-url>" [--source <ref>] [--domain <domain>] [--agent <auto|claude|codex|agy|opencode|mock:script>] [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force] [--no-report] [--cache] [--pretty]`
-   - `vibecode-anything report [--out <file>]` generates the self-contained `.vibecode/report.html` visual diff slider & convergence report.
+   - `vibecode-anything report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--no-report]` generates `.vibecode/report.html`, parity SVG badges, and PR Markdown summaries.
    - `--strict` promotes soft perceptual mismatches to exit `1`; `--cache` reuses SHA-256 passing local results; `--pretty` prints human terminal summaries; `--reveal-holdouts` is CLI-only (never exposed over MCP).
    - Visible failures include copy-pasteable `repro` commands and `antiCheat` diagnostics.
 

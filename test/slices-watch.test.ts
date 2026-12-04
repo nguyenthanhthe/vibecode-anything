@@ -53,8 +53,7 @@ async function waitForRun(events: WatchRunEvent[], count: number, label: string)
   const deadline = Date.now() + 3000;
   while (events.length < count && Date.now() < deadline) {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 5);
-      timer.unref?.();
+      setTimeout(resolve, 5);
     });
   }
   if (events.length < count) throw new Error(`timeout waiting for ${label}`);
@@ -66,13 +65,15 @@ function tempDir(): string {
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
     new Promise<never>((_resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), ms);
-      timer.unref?.();
+      timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), ms);
     })
-  ]);
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 test("deriveDefaultSlices groups multi-domain invariants with deterministic IDs and dependencies", () => {
@@ -315,8 +316,7 @@ test("startWatch runs immediately, persists reports and slice progress, and igno
   fake.emit(".vibecode/contract.json");
   fake.emit("node_modules/pkg/index.js");
   await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 60);
-    timer.unref?.();
+    setTimeout(resolve, 60);
   });
   assert.equal(handle.runCount(), 1, "ignored paths must not trigger a rerun");
 
@@ -428,8 +428,7 @@ test("startWatch cleans up on maxRuns, AbortSignal and close() without extra run
   await withTimeout(limitedHandle.done, 3000, "maxRuns completion");
   limitedHandle.trigger();
   await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 30);
-    timer.unref?.();
+    setTimeout(resolve, 30);
   });
   assert.equal(limitedHandle.runCount(), 1);
   assert.equal(limited.closed(), 1);

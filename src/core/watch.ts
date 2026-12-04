@@ -197,7 +197,6 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
       return;
     }
     timer = setTimeout(launch, debounceMs);
-    timer.unref?.();
   };
 
   const executeRun = async (reason: WatchRunReason, files: string[]): Promise<void> => {

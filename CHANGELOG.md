@@ -24,6 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **37-mutant 6-domain & anti-cheat benchmark suite (`benchmarks/run.ts`):** Adds `06-repo-sdk-exports` (`repo` domain), 11 anti-cheat/holdout/sandbox evasion mutants (`37 / 37` oracle caught vs `0 / 37` baseline), and SHA-256 `--cache` cold-vs-warm speedup measurements.
 - **Flagship repository & community assets:** Added `assets/report-preview.svg`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, and `.github/ISSUE_TEMPLATE/`.
 - **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated typecheck, build, test, and benchmark runs across `ubuntu-latest` (Node 20/22) and `windows-latest` (Node 22).
+- **7-client MCP + skill onboarding (`src/setup/index.ts`, `src/core/doctor.ts`):** Added `codex`, `opencode`, `windsurf`, and `cline` alongside `claude-code`, `cursor`, and `antigravity` with smart `--clients auto` / `--clients all`.
+- **Zero-dep OpenAPI `.yaml`/`.yml` parser (`src/core/yaml.ts`), `--pretty` terminal formatter (`src/core/format.ts`), & CI badge/PR Markdown (`src/core/badge.ts`, `report --badge --markdown`):** Auto-detects `.har` and OpenAPI `.yaml`/`.yml`, renders clean human summaries, and exports flat-square SVG badges + redacted PR Markdown summaries.
+- **Adversarial security hardening (`test/adversarial-hardening.test.ts`):** Hardened PNG CRC32/dimension/zlib-bomb checks, fixed `.har` URL query secret token leaks, verified HTML XSS escaping, and added compiled full-journey E2E coverage (`test/v04-full-journey-e2e.test.ts`).
 
 ### Changed
 - Replaced Windows `.cmd`/`.bat` `shell: true` invocation with `cmd.exe /d /s /c` + `windowsVerbatimArguments: true` (`src/core/exec.ts`, `src/core/adapters.ts`, `src/ingestors/video.ts`), eliminating Node `DEP0190` deprecation warnings.

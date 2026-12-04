@@ -885,6 +885,60 @@ console.log("patched target");
       harServer.closeAllConnections?.();
       await new Promise<void>((resolve) => harServer.close(() => resolve()));
     }
+
+    // 8. report --badge <file.svg> --markdown <file.md> + direct OpenAPI .yaml ingest
+    const cleanVerifyForReport = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(cleanVerifyForReport.status, 0, cleanVerifyForReport.stderr);
+    const badgeFile = path.join(tmpDir, "parity.svg");
+    const mdFile = path.join(tmpDir, "summary.md");
+    const badgeReport = await runCliAsync(
+      ["report", "--badge", badgeFile, "--markdown", mdFile, "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(badgeReport.status, 0, badgeReport.stderr);
+    const badgeJson = JSON.parse(badgeReport.stdout) as { ok: boolean; badgeSvgPath?: string; markdownPath?: string; reportHtmlPath?: string };
+    assert.equal(badgeJson.ok, true);
+    assert.equal(badgeJson.badgeSvgPath, badgeFile);
+    assert.equal(badgeJson.markdownPath, mdFile);
+    assert.equal(badgeJson.reportHtmlPath, undefined);
+    assert.match(fs.readFileSync(badgeFile, "utf8"), /<svg[^>]*>[\s\S]*PASS/);
+    assert.match(fs.readFileSync(mdFile, "utf8"), /Hard Parity/);
+
+    const yamlDir = path.join(tmpDir, "yaml-api");
+    fs.mkdirSync(yamlDir, { recursive: true });
+    const yamlFile = path.join(tmpDir, "openapi.yaml");
+    fs.writeFileSync(
+      yamlFile,
+      [
+        "openapi: 3.0.3",
+        "info:",
+        "  title: YamlDemo",
+        "  version: 1.0.0",
+        "servers:",
+        "  - url: http://127.0.0.1:8080",
+        "paths:",
+        "  /ping:",
+        "    get:",
+        "      responses:",
+        '        "200":',
+        "          description: ok",
+        "          content:",
+        "            application/json:",
+        "              schema:",
+        "                type: object",
+        "                required: [ok]",
+        "                properties:",
+        "                  ok:",
+        "                    type: boolean"
+      ].join("\n"),
+      "utf8"
+    );
+    const yamlIngest = await runCliAsync(["ingest", "--source", yamlFile, "--force"], { cwd: yamlDir, env });
+    assert.equal(yamlIngest.status, 0, yamlIngest.stderr);
+    const yamlJson = JSON.parse(yamlIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(yamlJson.ok, true);
+    assert.equal(yamlJson.domain, "api");
+    assert.ok(yamlJson.invariants >= 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

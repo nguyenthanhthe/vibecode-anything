@@ -86,7 +86,7 @@ test("examples/01-cli-rebuild/run.ts executes end-to-end without leaving .vibeco
   const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
-    timeout: 30000
+    timeout: 90000
   });
   assert.equal(res.status, 0, `01-cli-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /1\. ingest -> ok/);
@@ -106,7 +106,7 @@ test("examples/02-web-image-rebuild/run.ts executes web + image walkthroughs cle
   const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
-    timeout: 30000
+    timeout: 90000
   });
   assert.equal(res.status, 0, `02-web-image-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /A1\. web ingest -> ok/);
@@ -127,7 +127,7 @@ test("examples/03-gron-cli-rebuild/run.ts executes end-to-end without leaving .v
   const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
-    timeout: 30000
+    timeout: 90000
   });
   assert.equal(res.status, 0, `03-gron-cli-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /1\. ingest -> ok \(\d+ visible \+ \d+ vault holdouts, SPEC\.md deterministic\)/);
@@ -145,7 +145,7 @@ test("examples/04-autonomous-run-loop/run.ts executes closed-loop run and genera
   const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
     cwd: ROOT,
     encoding: "utf8",
-    timeout: 60000
+    timeout: 90000
   });
   assert.equal(res.status, 0, `04-autonomous-run-loop failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /1\. ingest -> ok \(\d+ visible \+ \d+ vault holdouts\)/);

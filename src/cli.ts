@@ -4,6 +4,7 @@ import path from "node:path";
 import { readContract, readContractWithHoldouts, readHoldouts, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
 import { writeSpecFile } from "./core/spec-writer.js";
 import { writeHtmlReport } from "./core/html-report.js";
+import { writeParityBadgeSvg, writePrCommentMarkdown } from "./core/badge.js";
 import { formatPrettyReport, formatPrettyRun } from "./core/format.js";
 import { readRunHistory, runClosedLoop } from "./core/run.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
@@ -65,7 +66,9 @@ const VALUE_FLAGS = new Set([
   "agent",
   "max-iterations",
   "max-minutes",
-  "out"
+  "out",
+  "badge",
+  "markdown"
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
 
@@ -507,17 +510,47 @@ function cmdReport(flags: FlagsMap): void {
     }
     outPath = path.resolve(process.cwd(), flags.out.trim());
   }
-  const reportHtmlPath = writeHtmlReport(process.cwd(), {
-    contract,
-    report: last,
-    history: readRunHistory(process.cwd()),
-    workspaceDir: process.cwd(),
-    ...(outPath ? { outPath } : {})
-  });
+  let badgeOutPath: string | undefined;
+  if (flags.badge !== undefined) {
+    if (typeof flags.badge !== "string" || !flags.badge.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--badge requires a non-empty file path.");
+    }
+    badgeOutPath = path.resolve(process.cwd(), flags.badge.trim());
+  }
+  let markdownOutPath: string | undefined;
+  if (flags.markdown !== undefined) {
+    if (typeof flags.markdown !== "string" || !flags.markdown.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--markdown requires a non-empty file path.");
+    }
+    markdownOutPath = path.resolve(process.cwd(), flags.markdown.trim());
+  }
+
+  const noReport = flags["no-report"] === true;
+  const reportHtmlPath = noReport
+    ? undefined
+    : writeHtmlReport(process.cwd(), {
+        contract,
+        report: last,
+        history: readRunHistory(process.cwd()),
+        workspaceDir: process.cwd(),
+        ...(outPath ? { outPath } : {})
+      });
+  const badgeSvgPath = badgeOutPath ? writeParityBadgeSvg(badgeOutPath, last) : undefined;
+  const markdownPath = markdownOutPath
+    ? writePrCommentMarkdown(markdownOutPath, last, {
+        contractName: contract.target.name,
+        ...(contract.slices?.length ? { slices: summarizeSlices(contract) } : {}),
+        ...(reportHtmlPath ? { reportHtmlPath } : {}),
+        holdoutCount: readHoldouts(process.cwd()).length
+      })
+    : undefined;
+
   emit({
     ok: true,
     command: "report",
-    reportHtmlPath,
+    ...(reportHtmlPath ? { reportHtmlPath } : {}),
+    ...(badgeSvgPath ? { badgeSvgPath } : {}),
+    ...(markdownPath ? { markdownPath } : {}),
     gate: last.gate
   });
 }
@@ -753,7 +786,8 @@ Commands:
       [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force]
       [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Closed-loop fresh-context agent build & verification
-  report [--out <file>]                        Generate self-contained visual HTML proof (.vibecode/report.html)
+  report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--no-report]
+                                               Generate visual HTML proof, SVG parity badge, or PR Markdown summary
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
                                                Re-run verification automatically on file changes
   status                                       Show contract metadata, adapters, slices, and last report

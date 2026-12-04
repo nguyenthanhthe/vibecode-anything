@@ -178,3 +178,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **191 / 192 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup.
 - **Package Dry-Run (`npm pack --dry-run`):** **80 files**, `175.4 kB` tarball, zero test/temp leaks.
+
+---
+
+## Cycle 8 — Zero-Dep OpenAPI YAML Parser, CI Parity Badge/Markdown, Full-Journey E2E & Cross-Node CI Fixes (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `openapi-yaml` | `24a1214` | Created zero-dep YAML 1.2 subset parser (`src/core/yaml.ts`, `parseYaml`), wired `.yaml`/`.yml` OpenAPI parsing into `src/ingestors/api-repo.ts`, and added `test/openapi-yaml.test.ts` (`21/21` tests) | Swarm `openapi-yaml` (`gemini-4-neon-high`) — succeeded cleanly |
+| `badge-summary` | `e7c873c` | Created zero-dep parity SVG badge & PR Markdown summary generators (`src/core/badge.ts`) with XML/Markdown escaping and strict holdout/secret redaction (`test/badge-summary.test.ts`, `7/7` tests) | Swarm `badge-summary` (`gemini-4-neon-high`) — succeeded cleanly |
+| `v04-journey-e2e` | `0f62ea2` | Added compiled CLI + stdio MCP full-journey E2E suite (`test/v04-full-journey-e2e.test.ts`, 4 journeys covering 7-client setup, HAR ingest, image slider HTML, closed-loop `run` + `--cache` + MCP) | Swarm `v04-journey-e2e` (`gemini-4-neon-medium`) — succeeded cleanly |
+| Cycle 8 Wiring & CI Fixes | Coordinator | Wired `report --badge`, `--markdown`, `--no-report` (`src/cli.ts`), aligned `README.md`/`SKILL.md`/`CHANGELOG.md`, and fixed 3 cross-Node CI failures: Node 22 watch timer `unref()` drain (`src/core/watch.ts`, `test/slices-watch.test.ts`), Windows `Path`/`PATH` override precedence (`src/core/agent-adapter.ts`), and Node 20 compiled-JS + Node 22/24 CI jobs (`.github/workflows/ci.yml`) | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 8`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **208 / 209 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.43x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run`):** **84 files**, `187.6 kB` tarball, zero test/temp leaks.

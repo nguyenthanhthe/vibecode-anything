@@ -41,5 +41,5 @@
 - [x] **Multi-Client Ecosystem (`codex`/`opencode`/`windsurf`/`cline`) & Adversarial Hardening**
   - **Scope:** Expanded `src/setup/index.ts` & `src/core/doctor.ts` to 7 AI clients (`auto` + `all`), added adversarial fuzz suite `test/adversarial-hardening.test.ts` + security/parser fixes in `png.ts`/`visual.ts`/`trace.ts`/`fs-snapshot.ts`, added `.har`/OpenAPI YAML auto-detection (`src/ingestors/index.ts`), and wired `--pretty` terminal dashboard (`src/core/format.ts`, `src/cli.ts`).
 
-- [ ] **Zero-Dep OpenAPI YAML Parser, CI Parity Badge/PR Markdown Summary & Full-Journey E2E**
+- [x] **Zero-Dep OpenAPI YAML Parser, CI Parity Badge/PR Markdown Summary & Full-Journey E2E**
   - **Scope:** Zero-dependency YAML 1.2 subset parser (`src/core/yaml.ts`) wired into `ingestApi()`, GitHub parity SVG badge + PR summary Markdown generator (`src/core/badge.ts`, `report --badge`/`--markdown`), and full-journey offline E2E suite (`test/v04-full-journey-e2e.test.ts`).

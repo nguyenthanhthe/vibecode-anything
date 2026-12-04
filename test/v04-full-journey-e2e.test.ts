@@ -13,6 +13,18 @@ import { encodePng } from "../dist/core/png.js";
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const quote = (s: string) => `"${s}"`;
 
+function cleanupDir(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "ENOTEMPTY")) {
+      return;
+    }
+    throw err;
+  }
+}
+
 interface CliResult {
   status: number | null;
   stdout: string;
@@ -241,7 +253,7 @@ test("Journey 1: 7-client ecosystem onboarding via setup --clients all --scope p
     assert.ok(mcpCheck, "doctor report should include mcp check");
     assert.equal(mcpCheck.status, "ok");
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    cleanupDir(tmpDir);
   }
 });
 
@@ -374,7 +386,7 @@ test("Journey 2: direct HAR auto-ingest + secret redaction + live verify --prett
   } finally {
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    cleanupDir(tmpDir);
   }
 });
 
@@ -438,7 +450,7 @@ test("Journey 3: visual image verification generates interactive HTML slider & d
     assert.equal(/<script\b[^>]*\bsrc=/i.test(html), false, "report.html must not load external scripts");
     assert.equal(/<link\b[^>]*\bhref=["']https?:/i.test(html), false, "report.html must not load external stylesheets");
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    cleanupDir(tmpDir);
   }
 });
 
@@ -666,6 +678,6 @@ console.log("mock-agent: patched sum and status");
     );
   } finally {
     if (mcp) await mcp.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    cleanupDir(tmpDir);
   }
 });
