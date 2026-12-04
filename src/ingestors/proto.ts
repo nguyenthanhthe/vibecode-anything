@@ -51,35 +51,42 @@ const SCALAR_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f]+/g;
+const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
+const BIDI_AND_BOM_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
+const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f-\x9f]+/g;
 
 const SENSITIVE_HEADER_RE =
-  /(?:^x-hub-signature(?:-256)?$|^x-signature(?:-256|-sha256|-hmac)?$|^x-webhook-signature$|^x-webhook-secret$|^x-hmac(?:-signature|-sha256)?$|signature|hmac|secret|token|password|passwd|api[-_]?key|apikey|auth|jwt|cookie|csrf|xsrf|private[-_]?key|signing[-_]?key|credential)/i;
+  /(?:^x-hub-signature(?:-256)?$|^x-signature(?:-256|-sha256|-hmac)?$|^x-webhook-signature$|^x-webhook-secret$|^x-hmac(?:-signature|-sha256)?$|signature|hmac|secret|token|password|passwd|passphrase|api[-_]?key|apikey|auth|jwt|cookie|csrf|xsrf|private[-_]?key|signing[-_]?key|credential)/i;
 
 const SENSITIVE_FIELD_RE =
-  /(?:secret|hmac|signature|signing[-_]?key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|password|passwd|private[-_]?key|client[-_]?secret|webhook[-_]?secret|vault[-_]?path|bearer|jwt|cookie|credential)/i;
+  /(?:secret|hmac|signature|signing[-_]?key|api[-_]?key|apikey|token|password|passwd|passphrase|private[-_]?key|client[-_]?secret|webhook[-_]?secret|vault[-_]?path|bearer|jwt|cookie|csrf|xsrf|session[-_]?id|authorization|proxy[-_]?authorization|credential)/i;
 
 const SENSITIVE_QUERY_RE =
-  /(?:hmac|webhook[-_]?secret|signing[-_]?key|secret|token|signature|sig|api[-_]?key|apikey|password|passwd|auth|jwt|cookie|credential)/i;
+  /(?:hmac|webhook[-_]?secret|signing[-_]?key|secret|token|signature|sig|api[-_]?key|apikey|password|passwd|passphrase|auth|jwt|cookie|credential)/i;
 
 const SENSITIVE_HEADER_VALUE_RE =
-  /^\s*(?:Bearer|Basic|Token|Digest|ApiKey|HMAC)\s+\S+|^(?:hmac-)?(?:sha512|sha256|sha1)=[0-9a-fA-F]{8,}|^t=\d+,v\d+=[0-9a-fA-F]{8,}|\b(?:whsec|sk_live|sk_test|pk_live|gh[pousr])_[A-Za-z0-9_=-]{4,}|\bxox[baprs]-[A-Za-z0-9-]{8,}|\bAIza[0-9A-Za-z_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/i;
+  /^\s*(?:Bearer|Basic|Token|Digest|ApiKey|HMAC|OAuth)\s+\S+|^(?:hmac-)?(?:sha512|sha256|sha1)=[0-9a-fA-F]{8,}|^t=\d+,v\d+=[0-9a-fA-F]{8,}|\b(?:whsec|sk_live|sk_test|pk_live|gh[pousr])_[A-Za-z0-9_=-]{4,}|\bxox[baprs]-[A-Za-z0-9-]{8,}|\bAIza[0-9A-Za-z_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/i;
 
-const INLINE_AUTH_VALUE_RE = /\b(Bearer|Basic|Token|Digest|ApiKey|HMAC)\s+([^\s"'`<>,;]+)/gi;
+const INLINE_DIGEST_RE =
+  /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"(?:\\.|[^"\\\r\n])*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"(?:\\.|[^"\\\r\n])*"))*|[A-Za-z0-9._~+/:-]{6,}={0,2})/gi;
+const INLINE_AUTH_VALUE_RE = /\b(Bearer|Basic|Token|Digest|ApiKey|HMAC|OAuth)\s+([^\s"'`<>,;]+)/gi;
 const INLINE_COOKIE_HEADER_RE = /\b(Cookie|Set-Cookie)\s*:\s*([^\r\n"'`]+)/gi;
 const INLINE_HEADER_SECRET_RE =
-  /\b(Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Webhook-Secret)\s*:\s*([^\r\n"'`]+)/gi;
+  /\b(Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Webhook-Secret|X-Hub-Signature(?:-256)?|X-Signature(?:-256|-sha256|-hmac)?|X-Webhook-Signature|X-Hmac(?:-Signature|-Sha256)?)\s*:\s*(?:(?:[A-Za-z][A-Za-z0-9._-]{1,31})\s+(?:\[REDACTED\]|[^\s,;|"'`]+)|[^\r\n"'`]+)/gi;
+const INLINE_KV_SECRET_RE =
+  /\b([A-Za-z0-9_.-]*(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|aws[_-]?session[_-]?token|stripe[_-]?secret[_-]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|access[_-]?key|secret[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|session[_-]?id|session[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|password|passwd|passphrase|secret|token|jwt|hmac|signature|credentials?|authorization|cookie|csrf[_-]?token|xsrf[_-]?token)[A-Za-z0-9_.-]*)(["']?)\s*([:=])\s*(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s,;&"'`<>]+))/gi;
 const INLINE_TOKEN_RE =
   /\b(?:whsec|sk_live|sk_test|pk_live|gh[pousr])_[A-Za-z0-9_=-]{4,}|\bxox[baprs]-[A-Za-z0-9-]{8,}|\bAIza[0-9A-Za-z_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const INLINE_HMAC_SIG_RE = /\b(?:hmac-)?(?:sha512|sha256|sha1)=[0-9a-fA-F]{8,}|\bt=\d+,v\d+=[0-9a-fA-F]{8,}/gi;
 const VAULT_PATH_RE =
   /(?:file:\/\/)?(?:[A-Za-z]:)?(?:[\\/][^\\/\s"'`<>|]*)*[\\/]?\.vibecode-vault(?:[\\/][^\\/\s"'`<>|]*)*/gi;
-const URL_USERINFO_RE = /(https?:\/\/)([^:@/\s]+):([^@/\s]*)@/gi;
-const URL_USERONLY_RE = /(https?:\/\/)([^:@/\s]+)@/gi;
-const INLINE_URL_RE = /https?:\/\/[^\s"'`<>)\]}]+/gi;
+const URL_AUTH_RE =
+  /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?<=^|[\s"'`(\[{=,;|])\/\/)([^/?#\s"'`<>]+)@/g;
+const INLINE_URL_RE =
+  /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?<=^|[\s"'`(\[{=,;|])\/\/)(?:[^\s"'`<>)\]{}]+|\{[^{}\s"'`<>]*\}|\[[0-9a-fA-F:.]+\])+/g;
 const ENV_SECRET_ASSIGN_RE =
-  /\b([A-Z0-9_]*(?:SECRET|HMAC|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|SIGNING_KEY|WEBHOOK_KEY|COOKIE|CREDENTIAL)[A-Z0-9_]*)\s*=\s*([^\s"'`,;]+)/gi;
+  /\b([A-Z0-9_]*(?:SECRET|HMAC|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PASSPHRASE|PRIVATE_KEY|SIGNING_KEY|WEBHOOK_KEY|COOKIE|CREDENTIAL)[A-Z0-9_]*)\s*=\s*([^\s"'`,;]+)/gi;
 
 // Detection patterns for rejecting sibling formats cleanly
 const YAML_HEADER_RE = /^\s*['"]?(?:openapi|swagger|asyncapi|_type)['"]?\s*:/m;
@@ -272,14 +279,25 @@ function isProtoSensitiveQueryParam(name: string): boolean {
   return isSensitiveQueryParam(trimmed) || SENSITIVE_QUERY_RE.test(trimmed);
 }
 
+function sanitizeDecodedControlText(raw: string): string {
+  return String(raw)
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(BIDI_AND_BOM_RE, "")
+    .replace(CONTROL_CHAR_GLOBAL_RE, "");
+}
+
 function recordSecretValue(secretValues: Set<string>, raw: unknown): void {
   if (typeof raw !== "string") return;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed === "[REDACTED]") return;
+  if (!trimmed || trimmed === "[REDACTED]" || trimmed === "[REDACTED_VAULT]" || trimmed === "[REDACTED_URL]") {
+    return;
+  }
   if (trimmed.length >= 3) {
     secretValues.add(trimmed);
   }
-  const schemeMatch = /^(?:Bearer|Basic|Token|Digest|ApiKey|HMAC)\s+(.+)$/i.exec(trimmed);
+  const schemeMatch = /^(?:Bearer|Basic|Token|Digest|ApiKey|HMAC|OAuth|[A-Za-z][A-Za-z0-9._-]{1,31})\s+(.+)$/i.exec(
+    trimmed
+  );
   if (schemeMatch && schemeMatch[1].trim().length >= 3) {
     secretValues.add(schemeMatch[1].trim());
   }
@@ -300,10 +318,32 @@ function recordSecretValue(secretValues: Set<string>, raw: unknown): void {
   }
 }
 
+function recordUserInfoSecrets(secretValues: Set<string>, rawUserinfo: string): void {
+  let decoded = rawUserinfo;
+  try {
+    decoded = decodeURIComponent(rawUserinfo);
+  } catch {
+    decoded = rawUserinfo;
+  }
+  for (const candidate of new Set([rawUserinfo, decoded])) {
+    const colonIdx = candidate.indexOf(":");
+    if (colonIdx >= 0) {
+      const pass = candidate.slice(colonIdx + 1);
+      recordSecretValue(secretValues, pass);
+      const lastColon = candidate.lastIndexOf(":");
+      if (lastColon > colonIdx) {
+        recordSecretValue(secretValues, candidate.slice(lastColon + 1));
+      }
+    } else if (candidate.length >= 5) {
+      recordSecretValue(secretValues, candidate);
+    }
+  }
+}
+
 function sanitizeUrlString(
   rawUrl: string,
   secretValues: Set<string>,
-  options: { requireHttp?: boolean } = {}
+  options: { requireHttp?: boolean; allowMalformed?: boolean } = {}
 ): {
   safeUrl: string;
   origin: string;
@@ -312,31 +352,15 @@ function sanitizeUrlString(
   valid: boolean;
 } {
   let redacted = false;
-  let cleaned = rawUrl.trim().replace(CONTROL_CHAR_GLOBAL_RE, "");
+  let cleaned = sanitizeDecodedControlText(rawUrl).trim();
   if (!cleaned) {
     return { safeUrl: "", origin: "", pathname: "", redacted: false, valid: false };
   }
 
-  cleaned = cleaned.replace(URL_USERINFO_RE, (_m, scheme: string, user: string, pass: string) => {
+  cleaned = cleaned.replace(URL_AUTH_RE, (_m, prefix: string, userinfo: string) => {
     redacted = true;
-    try {
-      recordSecretValue(secretValues, decodeURIComponent(user));
-      recordSecretValue(secretValues, decodeURIComponent(pass));
-    } catch {
-      recordSecretValue(secretValues, user);
-      recordSecretValue(secretValues, pass);
-    }
-    return scheme;
-  });
-
-  cleaned = cleaned.replace(URL_USERONLY_RE, (_m, scheme: string, user: string) => {
-    redacted = true;
-    try {
-      recordSecretValue(secretValues, decodeURIComponent(user));
-    } catch {
-      recordSecretValue(secretValues, user);
-    }
-    return scheme;
+    recordUserInfoSecrets(secretValues, userinfo);
+    return prefix;
   });
 
   if (cleaned.includes("#")) {
@@ -349,16 +373,77 @@ function sanitizeUrlString(
     cleaned = cleaned.slice(0, hashIdx);
   }
 
+  const hasVaultPath = /\.vibecode-vault/i.test(cleaned);
+  if (hasVaultPath) {
+    redacted = true;
+    cleaned = cleaned.replace(VAULT_PATH_RE, (vaultHit) => {
+      const afterVault = vaultHit.split(/\.vibecode-vault[\\/]?/i)[1] ?? "";
+      for (const seg of afterVault.split(/[\\/]+/)) {
+        if (seg.length >= 3) recordSecretValue(secretValues, seg);
+      }
+      return "[REDACTED]";
+    });
+  }
+
+  const filterRawQueryString = (rawQuery: string): string => {
+    const keptParts: string[] = [];
+    for (const part of rawQuery.split("&")) {
+      if (!part) continue;
+      const eqIdx = part.indexOf("=");
+      const rawK = eqIdx >= 0 ? part.slice(0, eqIdx) : part;
+      const rawV = eqIdx >= 0 ? part.slice(eqIdx + 1) : "";
+      let k = rawK;
+      let v = rawV;
+      try {
+        k = decodeURIComponent(rawK.replace(/\+/g, " "));
+      } catch {
+        k = rawK;
+      }
+      try {
+        v = decodeURIComponent(rawV.replace(/\+/g, " "));
+      } catch {
+        v = rawV;
+      }
+      if (isUnsafeKey(k)) continue;
+      const cleanK = k.trim();
+      const scrubbedK = scrubText(cleanK, secretValues);
+      const scrubbedV = scrubText(v, secretValues);
+      if (
+        isProtoSensitiveQueryParam(cleanK) ||
+        SENSITIVE_HEADER_VALUE_RE.test(v) ||
+        scrubbedK.redacted ||
+        scrubbedV.redacted ||
+        scrubbedK.value !== cleanK ||
+        scrubbedV.value !== v
+      ) {
+        redacted = true;
+        recordSecretValue(secretValues, v);
+        continue;
+      }
+      keptParts.push(part);
+    }
+    return keptParts.join("&");
+  };
+
+  const isProtoRelative = cleaned.startsWith("//");
+
   try {
-    const normalized = /^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    const normalized = isProtoRelative
+      ? `https:${cleaned}`
+      : /^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned)
+        ? cleaned
+        : `https://${cleaned}`;
     const parsed = new URL(normalized);
     if (options.requireHttp !== false && parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       return { safeUrl: "", origin: "", pathname: "", redacted, valid: false };
     }
     if (parsed.username || parsed.password) {
       redacted = true;
-      recordSecretValue(secretValues, parsed.username);
-      recordSecretValue(secretValues, parsed.password);
+      if (parsed.password) {
+        recordSecretValue(secretValues, parsed.password);
+      } else if (parsed.username) {
+        recordSecretValue(secretValues, parsed.username);
+      }
       parsed.username = "";
       parsed.password = "";
     }
@@ -370,52 +455,95 @@ function sanitizeUrlString(
     const safeParams = new URLSearchParams();
     for (const [k, v] of parsed.searchParams.entries()) {
       if (isUnsafeKey(k)) continue;
-      if (isProtoSensitiveQueryParam(k) || SENSITIVE_HEADER_VALUE_RE.test(v)) {
+      const scrubbedK = scrubText(k, secretValues);
+      const scrubbedV = scrubText(v, secretValues);
+      if (
+        isProtoSensitiveQueryParam(k) ||
+        SENSITIVE_HEADER_VALUE_RE.test(v) ||
+        scrubbedK.redacted ||
+        scrubbedV.redacted ||
+        scrubbedK.value !== k ||
+        scrubbedV.value !== v
+      ) {
         redacted = true;
         recordSecretValue(secretValues, v);
         continue;
       }
       safeParams.append(k, v);
     }
+    if (hasVaultPath && options.requireHttp !== false) {
+      return { safeUrl: "", origin: "", pathname: "", redacted: true, valid: false };
+    }
     const queryStr = safeParams.toString();
     const basePath = parsed.pathname.replace(/\/+$/, "");
-    const safeUrl = `${parsed.origin}${basePath}${queryStr ? `?${queryStr}` : ""}`;
+    const protoOrigin = isProtoRelative
+      ? `//${parsed.host}`
+      : parsed.host
+        ? `${parsed.protocol}//${parsed.host}`
+        : parsed.origin !== "null"
+          ? parsed.origin
+          : "";
+    const safeUrl = `${protoOrigin}${basePath}${queryStr ? `?${queryStr}` : ""}`;
     return {
       safeUrl,
-      origin: parsed.origin,
+      origin: protoOrigin,
       pathname: parsed.pathname || "/",
       redacted,
       valid: true
     };
   } catch {
-    return { safeUrl: "", origin: "", pathname: "", redacted, valid: false };
+    const qIdx = cleaned.indexOf("?");
+    const basePart = qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned;
+    const rawQuery = qIdx >= 0 ? cleaned.slice(qIdx + 1) : "";
+    const filteredQuery = rawQuery ? filterRawQueryString(rawQuery) : "";
+    if (!options.allowMalformed) {
+      return { safeUrl: "", origin: "", pathname: "", redacted, valid: false };
+    }
+    const fallbackUrl = filteredQuery ? `${basePart}?${filteredQuery}` : basePart;
+    const strippedAuthority = basePart.replace(/^(?:[a-z][a-z0-9+.-]*:)?\/\/[^/]*/i, "");
+    const fallbackPathname = strippedAuthority || "/";
+    return {
+      safeUrl: fallbackUrl,
+      origin: "",
+      pathname: fallbackPathname,
+      redacted,
+      valid: true
+    };
   }
 }
 
 function scrubText(text: string, secretValues: Set<string>): { value: string; redacted: boolean } {
   let redacted = false;
-  let out = text.replace(VAULT_PATH_RE, () => {
+  let out = text.replace(VAULT_PATH_RE, (match) => {
     redacted = true;
+    const afterVault = match.split(/\.vibecode-vault[\\/]?/i)[1] ?? "";
+    for (const seg of afterVault.split(/[\\/]+/)) {
+      if (seg.length >= 3) recordSecretValue(secretValues, seg);
+    }
     return "[REDACTED]";
   });
 
   out = out.replace(INLINE_URL_RE, (rawMatch) => {
-    const res = sanitizeUrlString(rawMatch, secretValues, { requireHttp: true });
+    const res = sanitizeUrlString(rawMatch, secretValues, { requireHttp: false, allowMalformed: true });
     if (res.redacted) redacted = true;
     return res.valid && res.redacted ? res.safeUrl : rawMatch;
   });
 
-  out = out.replace(URL_USERINFO_RE, (_m, scheme: string, user: string, pass: string) => {
+  out = out.replace(URL_AUTH_RE, (_m, prefix: string, userinfo: string) => {
     redacted = true;
-    recordSecretValue(secretValues, user);
-    recordSecretValue(secretValues, pass);
-    return `${scheme}[REDACTED]@`;
+    recordUserInfoSecrets(secretValues, userinfo);
+    return `${prefix}[REDACTED]@`;
   });
 
-  out = out.replace(URL_USERONLY_RE, (_m, scheme: string, user: string) => {
+  out = out.replace(INLINE_DIGEST_RE, (match) => {
     redacted = true;
-    recordSecretValue(secretValues, user);
-    return `${scheme}[REDACTED]@`;
+    const rest = match.replace(/^Digest\s+/i, "");
+    recordSecretValue(secretValues, rest);
+    for (const kvMatch of rest.matchAll(/([A-Za-z0-9_-]+)=("([^"]*)"|'([^']*)'|([^\s,]+))/g)) {
+      const kvVal = kvMatch[3] ?? kvMatch[4] ?? kvMatch[5] ?? "";
+      if (kvVal.length >= 4) recordSecretValue(secretValues, kvVal);
+    }
+    return "Digest [REDACTED]";
   });
 
   out = out.replace(INLINE_COOKIE_HEADER_RE, (match, hdrName: string, val: string) => {
@@ -426,11 +554,12 @@ function scrubText(text: string, secretValues: Set<string>): { value: string; re
     return `${hdrName}: [REDACTED]`;
   });
 
-  out = out.replace(INLINE_HEADER_SECRET_RE, (match, hdrName: string, val: string) => {
-    const trimmed = val.trim();
-    if (!trimmed || trimmed === "[REDACTED]") return match;
+  out = out.replace(INLINE_HEADER_SECRET_RE, (match, hdrName: string, val?: string) => {
+    const rawRest = match.slice(match.indexOf(":") + 1).trim();
+    if (!rawRest || rawRest === "[REDACTED]") return match;
     redacted = true;
-    recordSecretValue(secretValues, trimmed);
+    recordSecretValue(secretValues, val ?? rawRest);
+    recordSecretValue(secretValues, rawRest);
     return `${hdrName}: [REDACTED]`;
   });
 
@@ -453,6 +582,21 @@ function scrubText(text: string, secretValues: Set<string>): { value: string; re
     return "[REDACTED]";
   });
 
+  out = out.replace(
+    INLINE_KV_SECRET_RE,
+    (full: string, key: string, q: string, sep: string, dq?: string, sq?: string, bare?: string) => {
+      const val = dq ?? sq ?? bare ?? "";
+      if (!val || val === "[REDACTED]" || val === "[REDACTED_VAULT]") return full;
+      redacted = true;
+      recordSecretValue(secretValues, val);
+      const unescapedVal = val.replace(/\\"/g, '"').replace(/\\'/g, "'");
+      if (unescapedVal !== val) recordSecretValue(secretValues, unescapedVal);
+      if (dq !== undefined) return `${key}${q}${sep}"[REDACTED]"`;
+      if (sq !== undefined) return `${key}${q}${sep}'[REDACTED]'`;
+      return `${key}${q}${sep}[REDACTED]`;
+    }
+  );
+
   out = out.replace(ENV_SECRET_ASSIGN_RE, (match, envName: string, envVal: string) => {
     if (envVal === "[REDACTED]") return match;
     redacted = true;
@@ -470,6 +614,51 @@ function scrubText(text: string, secretValues: Set<string>): { value: string; re
     }
   }
 
+  return { value: out, redacted };
+}
+
+function scrubSchemaDeep(
+  value: unknown,
+  secretValues: Set<string>,
+  depth = 0
+): { value: unknown; redacted: boolean } {
+  if (depth >= MAX_SANITIZE_DEPTH) return { value: null, redacted: false };
+  if (typeof value === "string") {
+    return scrubText(value, secretValues);
+  }
+  if (value === null || typeof value !== "object") {
+    return { value, redacted: false };
+  }
+  if (Array.isArray(value)) {
+    let redacted = false;
+    const arr = value.map((item) => {
+      const res = scrubSchemaDeep(item, secretValues, depth + 1);
+      if (res.redacted) redacted = true;
+      return res.value;
+    });
+    return { value: arr, redacted };
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  let redacted = false;
+  for (const key of Object.keys(src)) {
+    if (isUnsafeKey(key)) continue;
+    const child = src[key];
+    // Preserve JSON Schema structural keywords without recording or redacting type/format strings.
+    if (
+      key === "type" ||
+      key === "format" ||
+      key === "$schema" ||
+      key === "required" ||
+      (key === "additionalProperties" && typeof child === "boolean")
+    ) {
+      out[key] = child;
+      continue;
+    }
+    const res = scrubSchemaDeep(child, secretValues, depth + 1);
+    if (res.redacted) redacted = true;
+    out[key] = res.value;
+  }
   return { value: out, redacted };
 }
 
@@ -937,9 +1126,17 @@ function tokenizeProto(rawText: string, ctx: ParseContext): ProtoToken[] {
       if (text[i] === "0" && (text[i + 1] === "x" || text[i + 1] === "X")) {
         i += 2;
         col += 2;
+        const hexStart = i;
         while (i < len && isHexDigit(text.charCodeAt(i))) {
           i += 1;
           col += 1;
+        }
+        if (i === hexStart) {
+          throw new VibecodeError(
+            "CONTRACT_INVALID",
+            `Malformed hexadecimal literal at line ${startLine}, column ${startCol}.`,
+            { fallbackHint: "Hexadecimal literals must include at least one hex digit after 0x." }
+          );
         }
       } else {
         while (i < len && isDigit(text.charCodeAt(i))) {
@@ -995,11 +1192,11 @@ function normalizeHttpPathTemplate(
   ctx: ParseContext
 ): { path: string; boundFields: Set<string> } {
   const boundFields = new Set<string>();
-  let working = rawTemplate.trim().replace(CONTROL_CHAR_GLOBAL_RE, "");
+  let working = sanitizeDecodedControlText(rawTemplate).trim();
   if (!working) return { path: "/", boundFields };
 
-  if (/^https?:\/\//i.test(working)) {
-    const sanitized = sanitizeUrlString(working, ctx.secretValues, { requireHttp: true });
+  if (/^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/)/i.test(working)) {
+    const sanitized = sanitizeUrlString(working, ctx.secretValues, { requireHttp: false, allowMalformed: true });
     if (sanitized.redacted) ctx.redactedSecrets = true;
     working = sanitized.valid ? sanitized.pathname : "/";
   } else {
@@ -1017,7 +1214,9 @@ function normalizeHttpPathTemplate(
       const rawQuery = working.slice(queryIdx + 1);
       const params = new URLSearchParams(rawQuery);
       for (const [k, v] of params.entries()) {
-        if (isProtoSensitiveQueryParam(k) || SENSITIVE_HEADER_VALUE_RE.test(v)) {
+        const sk = scrubText(k, ctx.secretValues);
+        const sv = scrubText(v, ctx.secretValues);
+        if (isProtoSensitiveQueryParam(k) || SENSITIVE_HEADER_VALUE_RE.test(v) || sk.redacted || sv.redacted) {
           ctx.redactedSecrets = true;
           recordSecretValue(ctx.secretValues, v);
         }
@@ -1094,7 +1293,10 @@ function normalizeHttpPathTemplate(
   if (scrubbed.redacted) ctx.redactedSecrets = true;
   working = scrubbed.value;
 
-  const rawSegments = working.split("/").filter((s) => s.length > 0 && s !== "." && s !== "..");
+  const rawSegments = working
+    .split("/")
+    .filter((s) => s.length > 0 && s !== "." && s !== "..")
+    .map((s) => s.replace(/\s+/g, "%20"));
   if (rawSegments.length === 0) return { path: "/", boundFields };
   return { path: `/${rawSegments.join("/")}`, boundFields };
 }
@@ -1543,7 +1745,10 @@ function extractHttpRulesFromOption(
   const obj = optValue as ProtoOptionObject;
   const rules: HttpRuleSpec[] = [];
 
-  const bodyRaw = hasOwn(obj, "body") && typeof obj.body === "string" ? obj.body.trim() : undefined;
+  const bodyRaw =
+    hasOwn(obj, "body") && typeof obj.body === "string"
+      ? sanitizeDecodedControlText(obj.body).trim()
+      : undefined;
   const methodKeys: ReadonlyArray<readonly [string, string]> = [
     ["get", "GET"],
     ["post", "POST"],
@@ -1648,11 +1853,32 @@ function parseProtoInternal(rawText: string): InternalParseResult {
   };
 
   const fail = (message: string, tok: ProtoToken = peek()): never => {
+    const safeMsgRaw = scrubText(
+      sanitizeDecodedControlText(message).replace(/\s+/g, " ").trim(),
+      ctx.secretValues
+    ).value;
+    const safeMsg = safeMsgRaw.length > 220 ? `${safeMsgRaw.slice(0, 217)}...` : safeMsgRaw;
     throw new VibecodeError(
       "CONTRACT_INVALID",
-      `Protobuf syntax error at line ${tok.line}, column ${tok.col}: ${message}`,
+      `Protobuf syntax error at line ${tok.line}, column ${tok.col}: ${safeMsg}`,
       { fallbackHint: "Verify the input is a valid proto2 or proto3 .proto schema." }
     );
+  };
+
+  const parseProtoFieldNumber = (numTok: ProtoToken, fieldLabel: string): number => {
+    if (numTok.kind !== "INT") {
+      fail(`expected field number for '${fieldLabel}'`, numTok);
+    }
+    const parsedNum = Number(numTok.value);
+    if (
+      !Number.isSafeInteger(parsedNum) ||
+      parsedNum < 1 ||
+      parsedNum > 536870911 ||
+      (parsedNum >= 19000 && parsedNum <= 19999)
+    ) {
+      fail(`invalid protobuf field number '${numTok.value}' for '${fieldLabel}'`, numTok);
+    }
+    return parsedNum;
   };
 
   const matchPunct = (val: string): boolean => {
@@ -1956,7 +2182,7 @@ function parseProtoInternal(rawText: string): InternalParseResult {
       }
       if (hasOwn(opts, "default")) {
         const rawDef = opts.default;
-        const defStr = typeof rawDef === "string" ? rawDef : String(rawDef);
+        const defStr = typeof rawDef === "string" ? sanitizeDecodedControlText(rawDef) : String(rawDef);
         const sensitiveField = isSensitiveFieldName(field.name) || isSensitiveFieldName(field.jsonName);
         if (sensitiveField || SENSITIVE_HEADER_VALUE_RE.test(defStr)) {
           ctx.redactedSecrets = true;
@@ -1985,8 +2211,7 @@ function parseProtoInternal(rawText: string): InternalParseResult {
         next();
         expectIdent("group name");
         expectPunct("=");
-        if (peek().kind !== "INT") fail("expected group field number");
-        next();
+        parseProtoFieldNumber(next(), "group");
         parseFieldOptions();
         skipBalancedBlock("{", "}");
         return;
@@ -1996,10 +2221,8 @@ function parseProtoInternal(rawText: string): InternalParseResult {
       const fieldName = expectIdent("field name");
       expectPunct("=");
       const numTok = peek();
-      if (numTok.kind !== "INT") {
-        fail(`expected field number for '${fieldName}'`, numTok);
-      }
-      const fieldNumber = Number(next().value);
+      const fieldNumber = parseProtoFieldNumber(numTok, fieldName);
+      next();
       const opts = parseFieldOptions();
       expectPunct(";");
 
@@ -2108,8 +2331,8 @@ function parseProtoInternal(rawText: string): InternalParseResult {
         const fieldName = expectIdent("map field name");
         expectPunct("=");
         const numTok = peek();
-        if (numTok.kind !== "INT") fail(`expected field number for map '${fieldName}'`, numTok);
-        const fieldNumber = Number(next().value);
+        const fieldNumber = parseProtoFieldNumber(numTok, `map ${fieldName}`);
+        next();
         const opts = parseFieldOptions();
         expectPunct(";");
 
@@ -2520,10 +2743,12 @@ function parseProtoInternal(rawText: string): InternalParseResult {
         samplePayload !== undefined ? scrubValueDeep(samplePayload, ctx.secretValues) : undefined;
       if (scrubbedSample?.redacted) ctx.redactedSecrets = true;
 
-      const scrubbedReqSchema = requestSchema
-        ? (scrubValueDeep(requestSchema, ctx.secretValues).value as JsonSchema)
-        : undefined;
-      const scrubbedResSchema = scrubValueDeep(responseSchema, ctx.secretValues).value as JsonSchema;
+      const reqSchemaRes = requestSchema ? scrubSchemaDeep(requestSchema, ctx.secretValues) : undefined;
+      if (reqSchemaRes?.redacted) ctx.redactedSecrets = true;
+      const scrubbedReqSchema = reqSchemaRes ? (reqSchemaRes.value as JsonSchema) : undefined;
+      const resSchemaRes = scrubSchemaDeep(responseSchema, ctx.secretValues);
+      if (resSchemaRes.redacted) ctx.redactedSecrets = true;
+      const scrubbedResSchema = resSchemaRes.value as JsonSchema;
 
       const idSeed =
         bIdx === 0 ? `${decl.service}-${decl.name}` : `${decl.service}-${decl.name}-binding-${bIdx + 1}`;
@@ -2539,7 +2764,7 @@ function parseProtoInternal(rawText: string): InternalParseResult {
         serverStreaming: decl.serverStreaming,
         method,
         path: scrubText(httpPath, ctx.secretValues).value,
-        ...(bodyField ? { bodyField: scrubText(bodyField, ctx.secretValues).value } : {}),
+        ...(bodyField ? { bodyField: scrubText(sanitizeDecodedControlText(bodyField), ctx.secretValues).value } : {}),
         ...(scrubbedReqSchema ? { requestSchema: scrubbedReqSchema } : {}),
         ...(scrubbedSample !== undefined ? { samplePayload: scrubbedSample.value } : {}),
         responseSchema: scrubbedResSchema
@@ -2553,15 +2778,17 @@ function parseProtoInternal(rawText: string): InternalParseResult {
   const finalRpcs = rpcs.map((rpc) => ({
     ...rpc,
     path: scrubText(rpc.path, ctx.secretValues).value,
-    ...(rpc.bodyField ? { bodyField: scrubText(rpc.bodyField, ctx.secretValues).value } : {}),
+    ...(rpc.bodyField
+      ? { bodyField: scrubText(sanitizeDecodedControlText(rpc.bodyField), ctx.secretValues).value }
+      : {}),
     ...(rpc.samplePayload !== undefined
       ? { samplePayload: scrubValueDeep(rpc.samplePayload, ctx.secretValues).value }
       : {}),
     ...(rpc.requestSchema
-      ? { requestSchema: scrubValueDeep(rpc.requestSchema, ctx.secretValues).value as JsonSchema }
+      ? { requestSchema: scrubSchemaDeep(rpc.requestSchema, ctx.secretValues).value as JsonSchema }
       : {}),
     ...(rpc.responseSchema
-      ? { responseSchema: scrubValueDeep(rpc.responseSchema, ctx.secretValues).value as JsonSchema }
+      ? { responseSchema: scrubSchemaDeep(rpc.responseSchema, ctx.secretValues).value as JsonSchema }
       : {})
   }));
 
@@ -2820,9 +3047,11 @@ export async function ingestProto(options: IngestOptions = {}, _deps: IngestDeps
       finalHeaders["content-type"] = "application/json";
     }
 
-    const responseSchemaValue = rpc.responseSchema
-      ? (scrubValueDeep(rpc.responseSchema, secretValues).value as JsonSchema)
+    const resSchemaRes = rpc.responseSchema
+      ? scrubSchemaDeep(rpc.responseSchema, secretValues)
       : undefined;
+    if (resSchemaRes?.redacted) redactedSecrets = true;
+    const responseSchemaValue = resSchemaRes ? (resSchemaRes.value as JsonSchema) : undefined;
 
     const safePath = scrubText(rpc.path, secretValues).value;
     const input: InvariantInput = {
@@ -2860,9 +3089,10 @@ export async function ingestProto(options: IngestOptions = {}, _deps: IngestDeps
 
   validateInvariantsOrThrow(invariants);
 
-  const safeRef = isFileSource
-    ? scrubText(trimmedSource, secretValues).value
-    : safeBaseUrl || "inline";
+  const safeRef = scrubText(
+    isFileSource ? trimmedSource : safeBaseUrl || "inline",
+    secretValues
+  ).value;
 
   const finalWarnings: Diagnostic[] = warnings.map((w) => ({
     ...w,

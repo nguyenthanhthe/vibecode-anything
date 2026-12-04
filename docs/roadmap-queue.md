@@ -121,3 +121,9 @@
 
 - [x] **128/128 Benchmark Milestone, Example 18 Showcase & GitHub Pages 128/128 Refresh**
   - **Scope:** Added `benchmarks/tasks/18-proto-ci-export/` (`+2 cli`, `+4 api`, `+2 anticheat`, total **128 / 128** caught vs `0 / 128` across `18` tasks & `9` categories), offline runnable `examples/18-proto-ci-export/` (`orders.proto` + `cli-tool.mjs` `ingest`/`merge` -> live gRPC-JSON `verify` -> `export-ci` `github-actions`/`gitlab-ci`/`makefile`), updated `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and synced `docs/index.html` (`89,077` bytes, `< 90 KB`, zero external assets) + `test/pages-site.test.ts`.
+
+- [x] **Zero-Dep OpenRPC 1.x Ingestor (`openrpc`), Server Scaffold Generator (`export-server`) & Cycle 33 Security Hardening**
+  - **Scope:** Built zero-dep `ingestOpenRpc`/`parseOpenRpcSpec`/`isOpenRpcDoc`/`isOpenRpcText` (`src/ingestors/openrpc.ts`, auto-detected via `src/ingestors/index.ts`, `test/openrpc-ingestor.test.ts`), runnable server scaffold exporter `exportServerScaffold`/`writeServerScaffold`/`formatPrettyServerExport` (`src/core/server-export.ts`, CLI `export-server` for `node-http`/`express-ts`/`python-http`, `test/server-export.test.ts`), SDK/docs (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle33.test.ts` + all 13 hardened security fixes (`P1`–`P7` in `proto.ts`, `C1`–`C6` in `ci-export.ts`).
+
+- [ ] **136/136 Benchmark Milestone, Example 19 Showcase & GitHub Pages 136/136 Refresh** (Cycle 36)
+  - **Scope:** Add `benchmarks/tasks/19-openrpc-server-export/` (+8 mutants -> **136 / 136** caught across `19` tasks & `9` categories), offline runnable `examples/19-openrpc-server-export/`, update `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and sync `docs/index.html` (`< 90 KB`, zero external assets) + `test/pages-site.test.ts`.

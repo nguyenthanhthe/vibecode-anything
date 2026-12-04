@@ -25,7 +25,8 @@ export type IngestDomain =
   | "insomnia"
   | "bruno"
   | "asyncapi"
-  | "proto";
+  | "proto"
+  | "openrpc";
 
 export type InvariantSeverity = "hard" | "soft";
 

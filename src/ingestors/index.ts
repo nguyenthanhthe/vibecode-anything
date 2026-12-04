@@ -8,6 +8,7 @@ import { isGraphqlIntrospectionDoc, isGraphqlSchemaText } from "./graphql.js";
 import { isHttpFileText } from "./http-file.js";
 import { isBrunoCollectionDir, isBrunoFileText, isInsomniaExportDoc } from "./api-collections.js";
 import { isAsyncApiDoc, isAsyncApiText } from "./asyncapi.js";
+import { isOpenRpcDoc, isOpenRpcText } from "./openrpc.js";
 import { isProtoSchemaText } from "./proto.js";
 import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
@@ -73,6 +74,7 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
     return (options = {}, deps = {}) => mod.ingestBrunoCollection(options.source || "", options, deps);
   },
   asyncapi: async () => (await import("./asyncapi.js")).ingestAsyncApi,
+  openrpc: async () => (await import("./openrpc.js")).ingestOpenRpc,
   proto: async () => (await import("./proto.js")).ingestProto
 };
 
@@ -125,6 +127,7 @@ export function detectDomain(source: unknown): Domain {
     if (ext === ".yaml" || ext === ".yml") {
       try {
         const head = stripBomText(readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES));
+        if (isOpenRpcText(head)) return "api";
         if (isAsyncApiText(head)) return "api";
         if (OPENAPI_YAML_HEADER_RE.test(head) && OPENAPI_YAML_PATHS_RE.test(head)) return "api";
         if (INSOMNIA_YAML_TYPE_RE.test(head) && INSOMNIA_YAML_FORMAT_RE.test(head)) return "api";
@@ -137,6 +140,7 @@ export function detectDomain(source: unknown): Domain {
         const doc: unknown = JSON.parse(stripBomText(fs.readFileSync(s, "utf8")));
         if (doc && typeof doc === "object" && !Array.isArray(doc)) {
           const rec = doc as Record<string, unknown>;
+          if (isOpenRpcDoc(doc)) return "api";
           if (isAsyncApiDoc(doc)) return "api";
           if ((rec.openapi || rec.swagger) && rec.paths) return "api";
           if (isPostmanCollectionDoc(doc)) return "api";
@@ -152,11 +156,13 @@ export function detectDomain(source: unknown): Domain {
   if (isHttpFileText(s)) return "api";
   if (isBrunoFileText(s)) return "api";
   if (isGraphqlSchemaText(s)) return "api";
+  if (isOpenRpcText(s)) return "api";
   if (isAsyncApiText(s)) return "api";
   if (isProtoSchemaText(s)) return "api";
   if (s.startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(s);
+      if (isOpenRpcDoc(parsed)) return "api";
       if (isAsyncApiDoc(parsed)) return "api";
       if (isInsomniaExportDoc(parsed)) return "api";
     } catch {
@@ -218,6 +224,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     let postmanSource: string | null = null;
     let insomniaSource: string | null = null;
     let asyncapiSource: string | null = null;
+    let openrpcSource: string | null = null;
     if (
       typeof options.source === "string" &&
       options.source.trim().length > 0 &&
@@ -225,14 +232,31 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     ) {
       const trimmed = options.source.trim();
       const hasNewline = /[\r\n]/.test(trimmed);
-      if (!hasNewline) {
+      if (trimmed.startsWith("{")) {
+        try {
+          const parsed: unknown = JSON.parse(stripBomText(trimmed));
+          if (isOpenRpcDoc(parsed)) {
+            openrpcSource = trimmed;
+          } else if (isAsyncApiDoc(parsed)) {
+            asyncapiSource = trimmed;
+          } else if (isPostmanCollectionDoc(parsed)) {
+            postmanSource = trimmed;
+          } else if (isInsomniaExportDoc(parsed)) {
+            insomniaSource = trimmed;
+          }
+        } catch {
+          // fall through
+        }
+      } else if (!hasNewline) {
         const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
         const ext = path.extname(candidate).toLowerCase();
         if (ext === ".json") {
           try {
             if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
               const parsed: unknown = JSON.parse(stripBomText(fs.readFileSync(candidate, "utf8")));
-              if (isAsyncApiDoc(parsed)) {
+              if (isOpenRpcDoc(parsed)) {
+                openrpcSource = candidate;
+              } else if (isAsyncApiDoc(parsed)) {
                 asyncapiSource = candidate;
               } else if (isPostmanCollectionDoc(parsed)) {
                 postmanSource = candidate;
@@ -247,7 +271,9 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           try {
             if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
               const head = stripBomText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES));
-              if (isAsyncApiText(head)) {
+              if (isOpenRpcText(head)) {
+                openrpcSource = candidate;
+              } else if (isAsyncApiText(head)) {
                 asyncapiSource = candidate;
               } else if (INSOMNIA_YAML_TYPE_RE.test(head) && INSOMNIA_YAML_FORMAT_RE.test(head)) {
                 insomniaSource = candidate;
@@ -257,26 +283,19 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
             // ignore read errors here
           }
         }
-      } else if (trimmed.startsWith("{")) {
-        try {
-          const parsed: unknown = JSON.parse(stripBomText(trimmed));
-          if (isAsyncApiDoc(parsed)) {
-            asyncapiSource = trimmed;
-          } else if (isPostmanCollectionDoc(parsed)) {
-            postmanSource = trimmed;
-          } else if (isInsomniaExportDoc(parsed)) {
-            insomniaSource = trimmed;
-          }
-        } catch {
-          // fall through
-        }
+      } else if (isOpenRpcText(trimmed)) {
+        openrpcSource = trimmed;
       } else if (isAsyncApiText(trimmed)) {
         asyncapiSource = trimmed;
       } else if (INSOMNIA_YAML_TYPE_RE.test(trimmed) && INSOMNIA_YAML_FORMAT_RE.test(trimmed)) {
         insomniaSource = trimmed;
       }
     }
-    if (asyncapiSource) {
+    if (openrpcSource) {
+      domain = "api";
+      const { ingestOpenRpc } = await import("./openrpc.js");
+      result = await ingestOpenRpc(options, deps);
+    } else if (asyncapiSource) {
       domain = "api";
       const { ingestAsyncApi } = await import("./asyncapi.js");
       result = await ingestAsyncApi(options, deps);

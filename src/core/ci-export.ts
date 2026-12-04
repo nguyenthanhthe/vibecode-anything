@@ -65,35 +65,37 @@ const BIDI_AND_BOM_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const CONTROL_CHAR_RE = /[\0\r\n\u0085\u2028\u2029\x00-\x1f\x7f-\x9f]+/g;
 
 const SENSITIVE_HEADER_NAME_RE =
-  /(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|api[-_]?key|apikey|token|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session[-_]?id|jwt|(?:^|[-_])auth(?:$|[-_]))/i;
+  /(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|api[-_]?key|apikey|token|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session[-_]?id|jwt|hmac|signature|signing[-_]?key|webhook[-_]?secret|(?:^|[-_])auth(?:$|[-_]))/i;
 
 const SENSITIVE_QUERY_NAME_RE =
-  /(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|passphrase|jwt|session[_-]?id|private[_-]?key|authorization|cookie|csrf|xsrf|bearer|credential|(?:^|[_-])(?:auth|sig|signature)(?:$|[_-]))/i;
+  /(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|secret|client[_-]?secret|webhook[-_]?secret|signing[_-]?key|password|passwd|passphrase|jwt|session[_-]?id|private[_-]?key|authorization|cookie|csrf|xsrf|bearer|credential|hmac|(?:^|[_-])(?:auth|sig|signature)(?:$|[_-]))/i;
 
 const AUTH_SCHEME_VALUE_RE =
-  /(?:^|\s)(?:bearer|basic|token|apikey)\s+\S+|(?:^|\s)digest\s+(?:[a-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")|[a-z0-9._~+/:-]{6,})/i;
+  /(?:^|\s)(?:bearer|basic|token|apikey|oauth|hmac)\s+\S+|(?:^|\s)digest\s+(?:[a-z0-9_-]+=(?:[^\s,"'`<>]+|"(?:\\.|[^"\\\r\n])*")|[a-z0-9._~+/:-]{6,})/i;
 
 const VAULT_PATH_RE =
   /(?:~|[A-Za-z]:|\\\\[^\s"'`<>]+)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 
-const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
+const URL_IN_TEXT_RE =
+  /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?<=^|[\s"'`(\[{=,;|])\/\/)[^\s"'`<>]+/g;
 // Greedy match up to the final `@` in the authority (before `/`, `?`, or `#`) so multi-`@` passwords are fully stripped.
-const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#\s"'`<>]+)@/g;
+const URL_BASIC_AUTH_RE =
+  /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?<=^|[\s"'`(\[{=,;|])\/\/)([^/?#\s"'`<>]+)@/g;
 
 // Scheme-before-header inline redaction patterns.
 // Digest kv-first branch matches multi-pair RFC 7616 params before falling back to single token.
 const INLINE_DIGEST_RE =
-  /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{6,}={0,2})/gi;
+  /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"(?:\\.|[^"\\\r\n])*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"(?:\\.|[^"\\\r\n])*"))*|[A-Za-z0-9._~+/:-]{6,}={0,2})/gi;
 const INLINE_BEARER_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
 const INLINE_BASIC_RE = /\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
-const INLINE_SCHEME_TOKEN_RE = /\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{4,}/gi;
+const INLINE_SCHEME_TOKEN_RE = /\b(Token|ApiKey|OAuth)\s+[A-Za-z0-9._~+/=:-]{4,}/gi;
 const INLINE_COOKIE_RE =
   /\b(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;|]+(?:\s*;\s*[A-Za-z0-9_.-]+(?:=[^\s,\r\n;|]+)?)*/gi;
 const INLINE_SENSITIVE_HEADER_RE =
-  /\b(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+(?:\[REDACTED\]|[^\s,;|]+)|[^\s,;|]+)/gi;
+  /\b(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-Webhook-Secret|X-Hub-Signature(?:-256)?|X-Webhook-Signature|X-Signature(?:-256|-sha256|-hmac)?|X-Hmac(?:-Signature|-Sha256)?|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token)\s*[:=]\s*(?:(?:[A-Za-z][A-Za-z0-9._-]{1,31})\s+(?:\[REDACTED\]|[^\s,;|]+)|[^\s,;|]+)/gi;
 const INLINE_SENSITIVE_QUERY_RE = /([?&])([^=&\s#]+)=([^&\s#]+)/g;
 const INLINE_KV_SECRET_RE =
-  /\b([A-Za-z0-9_.-]*(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|aws[_-]?session[_-]?token|stripe[_-]?secret[_-]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|access[_-]?key|secret[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|session[_-]?id|session[_-]?secret|jwt[_-]?secret|password|passwd|passphrase|secret|token|jwt|credentials?|authorization|cookie|csrf[_-]?token|xsrf[_-]?token)[A-Za-z0-9_.-]*)(["']?)\s*([:=])\s*(?:"([^"]*)"|'([^']*)'|([^\s,;&"'`<>]+))/gi;
+  /\b([A-Za-z0-9_.-]*(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|aws[_-]?session[_-]?token|stripe[_-]?secret[_-]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|access[_-]?key|secret[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|session[_-]?id|session[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|password|passwd|passphrase|secret|token|jwt|hmac|signature|credentials?|authorization|cookie|csrf[_-]?token|xsrf[_-]?token)[A-Za-z0-9_.-]*)(["']?)\s*([:=])\s*(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s,;&"'`<>]+))/gi;
 const BARE_SECRET_TOKEN_RE =
   /\b(?:sk_(?:live|test)_[A-Za-z0-9]{8,}|pk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g;
 
@@ -159,19 +161,26 @@ function redactVaultPaths(text: string): string {
 
 function stripUntrustedExpressions(text: string): string {
   let out = text;
-  let prev = "";
-  while (out !== prev) {
-    prev = out;
-    out = out.replace(/\$\{\{[\s\S]*?\}\}/g, "");
-    out = out.replace(/\$\([^()]*\)/g, "");
-    out = out.replace(/\$\{[^{}]*\}/g, "");
-    out = out.replace(/`[^`]*`/g, "");
+  let outerPrev = "";
+  while (out !== outerPrev) {
+    outerPrev = out;
+    // Strip complete expressions to fixed-point first so nested payloads like
+    // `${$(shell id){ secrets.PWN }}` collapse to `${{ secrets.PWN }}` before opener stripping.
+    let closedPrev = "";
+    while (out !== closedPrev) {
+      closedPrev = out;
+      out = out.replace(/\$\{\{[\s\S]*?\}\}/g, "");
+      out = out.replace(/\$\([^()]*\)/g, "");
+      out = out.replace(/\$\{[^{}]*\}/g, "");
+      out = out.replace(/`[^`]*`/g, "");
+    }
+    out = out
+      .replace(/\$\{\{/g, "")
+      .replace(/\$\(/g, "")
+      .replace(/\$\{/g, "")
+      .replace(/`/g, "");
   }
-  return out
-    .replace(/\$\{\{/g, "")
-    .replace(/\$\(/g, "")
-    .replace(/\$\{/g, "")
-    .replace(/`/g, "");
+  return out;
 }
 
 function scrubInlineKvSecrets(text: string): string {
@@ -180,9 +189,20 @@ function scrubInlineKvSecrets(text: string): string {
     (full: string, key: string, q: string, sep: string, dq?: string, sq?: string, bare?: string) => {
       const val = dq ?? sq ?? bare ?? "";
       if (val === "[REDACTED]" || val === "[REDACTED_VAULT]") return full;
-      return q ? `${key}${q}${sep}"[REDACTED]"` : `${key}${sep}[REDACTED]`;
+      if (dq !== undefined) return `${key}${q}${sep}"[REDACTED]"`;
+      if (sq !== undefined) return `${key}${q}${sep}'[REDACTED]'`;
+      return `${key}${q}${sep}[REDACTED]`;
     }
   );
+}
+
+function hasEmbeddedCredentialOrVault(text: string): boolean {
+  const clean = stripControlsAndBidi(text);
+  if (!clean) return false;
+  if (/\.vibecode-vault/i.test(clean)) return true;
+  if (clean.search(URL_BASIC_AUTH_RE) >= 0) return true;
+  if (hasAuthSchemeValue(clean)) return true;
+  return false;
 }
 
 function sanitizeUrlInText(rawUrl: string): string {
@@ -194,20 +214,19 @@ function sanitizeUrlInText(rawUrl: string): string {
     for (const [k, v] of entries) {
       const cleanK = stripControlsAndBidi(k).trim();
       if (!cleanK || isForbiddenKey(cleanK) || isSensitiveQueryName(cleanK)) continue;
-      if (hasAuthSchemeValue(v) || /\.vibecode-vault/i.test(v)) continue;
-      const scrubbedVal = scrubInlineKvSecrets(redactVaultPaths(v)).replace(
-        BARE_SECRET_TOKEN_RE,
-        "[REDACTED]"
-      );
+      if (hasEmbeddedCredentialOrVault(cleanK) || hasEmbeddedCredentialOrVault(v)) continue;
+      const scrubbedVal = scrubSecrets(v);
       if (/\[REDACTED/i.test(scrubbedVal)) continue;
       safeParams.append(cleanK, scrubbedVal);
     }
     return safeParams.toString();
   };
 
+  const isProtoRelative = withoutAuth.startsWith("//");
+
   try {
-    const parsed = new URL(withoutAuth);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    const parsed = new URL(isProtoRelative ? `https:${withoutAuth}` : withoutAuth);
+    if (!isProtoRelative && parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       return "[REDACTED_URL]";
     }
     parsed.username = "";
@@ -215,6 +234,10 @@ function sanitizeUrlInText(rawUrl: string): string {
     const serialized = filterParams(parsed.searchParams.entries());
     parsed.search = serialized ? `?${serialized}` : "";
     parsed.hash = "";
+    if (isProtoRelative) {
+      const basePath = parsed.pathname === "/" && !parsed.search && !withoutAuth.endsWith("/") ? "" : parsed.pathname;
+      return `//${parsed.host}${basePath}${parsed.search}`;
+    }
     const formatted = parsed.toString();
     // Preserve compact origin form when original had no trailing slash on root path.
     if (parsed.pathname === "/" && !parsed.search && !withoutAuth.endsWith("/")) {
@@ -222,8 +245,8 @@ function sanitizeUrlInText(rawUrl: string): string {
     }
     return formatted;
   } catch {
-    const cleanFallback = withoutAuth.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#\s"'`<>]*@+/, "$1");
-    if (!/^https?:\/\//i.test(cleanFallback)) {
+    const cleanFallback = withoutAuth.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^/?#\s"'`<>]*@+/, "$1");
+    if (!/^(?:https?:)?\/\//i.test(cleanFallback)) {
       return "[REDACTED_URL]";
     }
     const hashIdx = cleanFallback.indexOf("#");
@@ -257,8 +280,10 @@ function scrubSecrets(raw: string): string {
 }
 
 function sanitizeUntrustedSingleLine(raw: string, maxLen: number): string {
-  const noExpr = stripUntrustedExpressions(String(raw));
-  const cleaned = scrubSecrets(stripControlsAndBidi(noExpr))
+  const noControls = stripControlsAndBidi(String(raw));
+  const noExpr = stripUntrustedExpressions(noControls);
+  const scrubbed = scrubSecrets(noExpr);
+  const cleaned = stripUntrustedExpressions(scrubbed)
     .replace(CONTROL_CHAR_RE, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -318,12 +343,21 @@ function sanitizeTargetOption(
   const trimmed = String(rawTarget).trim();
   if (!trimmed) return undefined;
 
+  const compactRaw = stripControlsAndBidi(trimmed).replace(/\s+/g, "");
+  if (/^(?:javascript|data|vbscript):/i.test(compactRaw)) {
+    warnings.push(
+      "Rejected unsafe URI scheme in target option; falling back to VIBECODE_TARGET environment variable."
+    );
+    return undefined;
+  }
+
   const cleaned = sanitizeUntrustedSingleLine(trimmed, MAX_TARGET_LEN);
   if (
     !cleaned ||
     cleaned === "[REDACTED]" ||
-    cleaned === "[REDACTED_VAULT]" ||
-    cleaned === "[REDACTED_URL]"
+    /\[REDACTED_VAULT\]/i.test(cleaned) ||
+    /\[REDACTED_URL\]/i.test(cleaned) ||
+    /^(?:javascript|data|vbscript):/i.test(cleaned)
   ) {
     warnings.push(
       "Rejected unsafe or fully redacted target option; falling back to VIBECODE_TARGET environment variable."
@@ -615,8 +649,11 @@ function emitGitlabCi(model: NormalizedCiModel): string {
 function emitMakefile(model: NormalizedCiModel): string {
   const safeTitle = sanitizeMakefileComment(model.title) || DEFAULT_TITLE;
   const quotedTitle = makefileShellSingleQuote(safeTitle);
+  const safeMakeVarTitle = quotedTitle.replace(/#/g, "\\#");
   const domainsLabel =
-    model.domainSummary.length > 0 ? model.domainSummary.join(", ") : "none";
+    model.domainSummary.length > 0
+      ? sanitizeMakefileComment(model.domainSummary.join(", ")) || "none"
+      : "none";
 
   const verifyFlagsParts: string[] = [];
   if (model.strict) verifyFlagsParts.push("--strict");
@@ -651,7 +688,7 @@ function emitMakefile(model: NormalizedCiModel): string {
     `# Node.js: ${model.nodeVersion}`,
     "",
     "VIBECODE_BIN ?= npx vibecode-anything",
-    `VIBECODE_TITLE := ${quotedTitle}`,
+    `VIBECODE_TITLE := ${safeMakeVarTitle}`,
     `VIBECODE_NODE_VERSION := ${model.nodeVersion}`,
     "",
     ".PHONY: verify verify-strict report lint clean",
@@ -709,7 +746,16 @@ export function exportCiPipeline(
     );
   }
 
-  const formatRaw = options.format ?? DEFAULT_FORMAT;
+  if (options !== undefined && !isRecord(options)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      "exportCiPipeline options must be a plain object when provided.",
+      { fallbackHint: 'Pass an options object such as { format: "github-actions" } or omit options.' }
+    );
+  }
+  const opts: ExportCiOptions = options ?? {};
+
+  const formatRaw = opts.format ?? DEFAULT_FORMAT;
   if (typeof formatRaw !== "string" || !VALID_FORMATS.has(formatRaw)) {
     throw new VibecodeError(
       "UNSUPPORTED_FORMAT",
@@ -718,9 +764,9 @@ export function exportCiPipeline(
     );
   }
   const format = formatRaw as CiExportFormat;
-  const strict = options.strict === true;
-  const cache = options.cache === true;
-  const nodeVersion = validateNodeVersion(options.nodeVersion);
+  const strict = opts.strict === true;
+  const cache = opts.cache === true;
+  const nodeVersion = validateNodeVersion(opts.nodeVersion);
 
   const warnings: string[] = [];
 
@@ -733,14 +779,14 @@ export function exportCiPipeline(
   const contractName = sanitizeUntrustedSingleLine(contractNameRaw, MAX_TITLE_LEN);
 
   const rawTitle =
-    typeof options.title === "string" && options.title.trim()
-      ? options.title.trim()
+    typeof opts.title === "string" && opts.title.trim()
+      ? opts.title.trim()
       : contractName
         ? `${contractName} Parity`
         : DEFAULT_TITLE;
   const title = sanitizeUntrustedSingleLine(rawTitle, MAX_TITLE_LEN) || DEFAULT_TITLE;
 
-  const target = sanitizeTargetOption(options.target, warnings);
+  const target = sanitizeTargetOption(opts.target, warnings);
 
   // 100% Holdout Invisibility: holdout invariants never contribute to counts, domains, slices, or warnings.
   const visibleInvariantIds = new Set<string>();
@@ -784,7 +830,8 @@ export function exportCiPipeline(
         isForbiddenKey(cleanId) ||
         seenSliceIds.has(cleanId) ||
         cleanId === "[REDACTED]" ||
-        cleanId === "[REDACTED_VAULT]"
+        cleanId === "[REDACTED_VAULT]" ||
+        cleanId === "[REDACTED_URL]"
       ) {
         continue;
       }
@@ -859,7 +906,7 @@ export function writeCiPipeline(
   if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
-      `Cannot write CI pipeline: "${resolvedOut}" is a directory.`,
+      `Cannot write CI pipeline: "${sanitizeUntrustedSingleLine(resolvedOut, 240)}" is a directory.`,
       { fallbackHint: "Pass a file path rather than a directory." }
     );
   }
