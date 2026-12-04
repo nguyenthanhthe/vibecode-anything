@@ -250,6 +250,29 @@ export type {
   WriteExportedTestsResult
 } from "./core/test-exporter.js";
 export {
+  exportPlaywrightTests,
+  writePlaywrightTests
+} from "./core/playwright-exporter.js";
+export type {
+  ExportPlaywrightOptions,
+  ExportPlaywrightResult,
+  WritePlaywrightOptions,
+  WritePlaywrightResult
+} from "./core/playwright-exporter.js";
+export {
+  exportOpenApiSpec,
+  serializeYaml,
+  writeOpenApiSpec
+} from "./core/openapi-export.js";
+export type {
+  ExportOpenApiOptions,
+  ExportOpenApiResult,
+  OpenApiExportFormat,
+  SerializeYamlOptions,
+  WriteOpenApiOptions,
+  WriteOpenApiResult
+} from "./core/openapi-export.js";
+export {
   diffContracts,
   formatPrettyContractDiff,
   mergeContracts,

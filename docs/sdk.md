@@ -427,6 +427,37 @@ try {
 
 ---
 
+### Reverse OpenAPI 3.0.3 & Playwright `.spec.ts` Export (`exportOpenApiSpec`, `exportPlaywrightTests`)
+
+Compile captured HTTP traffic cleanly back into an OpenAPI 3.0.3 YAML/JSON spec, or generate a standalone `@playwright/test` suite (`web_route`, `web_flow`, `web_network`, `http`):
+
+```ts
+import {
+  exportContractTests,
+  exportOpenApiSpec,
+  exportPlaywrightTests,
+  readContract,
+  serializeYaml,
+  writeOpenApiSpec,
+  writePlaywrightTests
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+
+// 1. Reverse-compile HTTP invariants into lossless OpenAPI 3.0.3 YAML (or format: "json")
+const specResult = exportOpenApiSpec(contract, { format: "yaml", serverUrl: "http://127.0.0.1:3000" });
+writeOpenApiSpec(contract, { format: "yaml", outPath: "./openapi.yaml" });
+const roundtripYaml = serializeYaml(specResult.spec);
+
+// 2. Generate standalone @playwright/test .spec.ts suite (via format: "playwright" or direct helper)
+const pwViaGeneric = exportContractTests(contract, { format: "playwright", target: "http://127.0.0.1:3000" });
+const pwDirect = exportPlaywrightTests(contract, { target: "http://127.0.0.1:3000" });
+writePlaywrightTests(contract, { outPath: "./tests/vibecode-contract.spec.ts" });
+console.log({ yamlBytes: roundtripYaml.length, pwGeneric: pwViaGeneric.exportedCount, pwDirect: pwDirect.exportedCount });
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -436,8 +467,8 @@ try {
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
 | **Reports, Badges & Formatters** | `buildHtmlReport`, `writeHtmlReport`, `escapeHtml`, `renderParityBadgeSvg`, `writeParityBadgeSvg`, `renderPrCommentMarkdown`, `writePrCommentMarkdown`, `formatPrettyReport`, `formatPrettyRun`, `formatPrettyStatus`, `formatPrettyDiff` | `BuildHtmlReportOptions`, `WriteHtmlReportOptions`, `BadgeOptions`, `PrSummaryOptions`, `FormatPrettyReportOptions`, `FormatPrettyRunOptions`, `FormatPrettyStatusOptions`, `PrettyStatusInput`, `FormatPrettyDiffOptions` |
-| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult` |
-| **YAML & Spec Writer** | `parseYaml`, `MAX_GOLDEN_CHARS`, `buildSpecMarkdown`, `writeSpecFile` | `WriteSpecOptions` |
+| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult` |
+| **YAML & Spec Writer** | `parseYaml`, `serializeYaml`, `MAX_GOLDEN_CHARS`, `buildSpecMarkdown`, `writeSpecFile` | `SerializeYamlOptions`, `WriteSpecOptions` |
 | **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
 | **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |
 | **Incremental Slices** | `deriveDefaultSlices`, `getContractSlices`, `addOrUpdateSlice`, `resolveSliceInvariants`, `summarizeSlices`, `updateSliceProgress` | `ContractSlice`, `SliceStatus`, `SliceSummary` |

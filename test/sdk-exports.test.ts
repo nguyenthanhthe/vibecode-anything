@@ -29,6 +29,8 @@ import {
   errorCode,
   errorMessage,
   exportContractTests,
+  exportOpenApiSpec,
+  exportPlaywrightTests,
   formatPrettyContractDiff,
   formatPrettyDoctor,
   formatPrettyLint,
@@ -82,6 +84,7 @@ import {
   runDoctor,
   runSetup,
   scoreReport,
+  serializeYaml,
   startWatch,
   summarizeSlices,
   toDiagnostic,
@@ -93,7 +96,9 @@ import {
   writeExportedTests,
   writeHtmlReport,
   writeLastReport,
+  writeOpenApiSpec,
   writeParityBadgeSvg,
+  writePlaywrightTests,
   writePrCommentMarkdown,
   writeRunHistory,
   writeSpecFile
@@ -183,6 +188,11 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["formatPrettyLint", formatPrettyLint],
     ["exportContractTests", exportContractTests],
     ["writeExportedTests", writeExportedTests],
+    ["exportPlaywrightTests", exportPlaywrightTests],
+    ["writePlaywrightTests", writePlaywrightTests],
+    ["exportOpenApiSpec", exportOpenApiSpec],
+    ["writeOpenApiSpec", writeOpenApiSpec],
+    ["serializeYaml", serializeYaml],
     ["mergeContracts", mergeContracts],
     ["diffContracts", diffContracts],
     ["formatPrettyContractDiff", formatPrettyContractDiff],
@@ -268,6 +278,9 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bwriteHtmlReport\b/);
   assert.match(dtsContent, /\brenderParityBadgeSvg\b/);
   assert.match(dtsContent, /\bparseYaml\b/);
+  assert.match(dtsContent, /\bserializeYaml\b/);
+  assert.match(dtsContent, /\bexportOpenApiSpec\b/);
+  assert.match(dtsContent, /\bexportPlaywrightTests\b/);
 
   const dynamicMod = await import("../dist/index.js");
   assert.equal(dynamicMod.ingest, sdk.ingest);

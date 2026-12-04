@@ -343,11 +343,10 @@ test("test-exporter adversarial [BUG-PROBE]: unvalidated non-numeric expected.ex
   const shellRes = exportContractTests(hostileStatusContract, { format: "shell" });
   const pyRes = exportContractTests(hostileStatusContract, { format: "pytest" });
 
-  // BUG in src/core/test-exporter.ts:472,521,1916,1739 — exitCode/status are not validated as finite numbers,
-  // so $(id) lands inside a double-quoted bash string and {__import__(...)} lands inside a Python f-string.
-  // TODO(coordinator-fix): tighten assertion once src/core/test-exporter.ts is patched to assert `false` for both below.
-  assert.equal(shellRes.code.includes('"expected exit code $(id), got $rc"'), true);
-  assert.equal(pyRes.code.includes('f"expected status {__import__(\'os\')._exit(99)}, got {status}"'), true);
+  assert.equal(shellRes.code.includes('"expected exit code $(id), got $rc"'), false);
+  assert.equal(pyRes.code.includes('f"expected status {__import__(\'os\')._exit(99)}, got {status}"'), false);
+  assert.equal(shellRes.code.includes("$(id)"), false);
+  assert.equal(pyRes.code.includes("__import__('os')._exit(99)"), false);
 });
 
 test("test-exporter adversarial: zero-secret persistence across all 4 formats", () => {
@@ -502,12 +501,9 @@ test("test-exporter adversarial [BUG-PROBE]: mid-name sensitive env keys (AWS_SE
 
   const res = exportContractTests(c, { format: "node-test" });
 
-  // BUG in src/core/test-exporter.ts:64-65,478 — SENSITIVE_ENV_KEY_RE is anchored with `$` so AWS_SECRET_ACCESS_KEY
-  // and STRIPE_SECRET_KEY are not stripped; stdoutRegex is not passed through sanitizeFreeText.
-  // TODO(coordinator-fix): tighten assertion once src/core/test-exporter.ts is patched to assert `false` for all three.
-  assert.equal(res.code.includes("aws_secret_midname_leak_777"), true);
-  assert.equal(res.code.includes("stripe_secret_midname_leak_888"), true);
-  assert.equal(res.code.includes(".vibecode-vault"), true);
+  assert.equal(res.code.includes("aws_secret_midname_leak_777"), false);
+  assert.equal(res.code.includes("stripe_secret_midname_leak_888"), false);
+  assert.equal(res.code.includes(".vibecode-vault"), false);
 });
 
 test("test-exporter adversarial: zero holdout leakage across exportable and unsupported invariant types", () => {
@@ -791,9 +787,7 @@ test("api-collections adversarial [BUG-PROBE]: post-interpolation isUnsafeKey by
   assertObjectPrototypeClean("post-interpolation insomnia");
   const insQuery = insRes.invariants[0].input.query ?? {};
 
-  // BUG in src/ingestors/api-collections.ts:1224-1226 — isUnsafeKey is not re-checked after interpolateSafeVars.
-  // TODO(coordinator-fix): tighten assertion once src/ingestors/api-collections.ts is patched to assert `false`.
-  assert.equal(Object.prototype.hasOwnProperty.call(insQuery, "constructor"), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(insQuery, "constructor"), false);
 
   const brunoBypass = [
     "meta {",
@@ -814,9 +808,7 @@ test("api-collections adversarial [BUG-PROBE]: post-interpolation isUnsafeKey by
   assertObjectPrototypeClean("post-interpolation bruno");
   const bruQuery = bruRes.invariants[0].input.query ?? {};
 
-  // BUG in src/ingestors/api-collections.ts:2351-2353 — isUnsafeKey is not re-checked after interpolateSafeVars.
-  // TODO(coordinator-fix): tighten assertion once src/ingestors/api-collections.ts is patched to assert `false`.
-  assert.equal(Object.prototype.hasOwnProperty.call(bruQuery, "constructor"), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(bruQuery, "constructor"), false);
 });
 
 test("api-collections adversarial: BOM, CRLF, NUL paths, unterminated Bruno blocks, missing seq/type, duplicate env keys, deep/cyclic folders", async () => {
@@ -1246,12 +1238,8 @@ test("api-collections adversarial [BUG-PROBE]: raw Bearer value in non-standard 
   const res = await ingestBrunoCollection(bruWithRawBearerAndNul, { offline: true });
   const serialized = JSON.stringify(res.invariants[0].input);
 
-  // BUG in src/ingestors/api-collections.ts:133-135,197-208,1851-1865 — non-standard header names carrying raw `Bearer ...`
-  // values are not redacted by value, normalizeNewlines does not strip NUL (\0) bytes, and redactKnownSecrets does not
-  // scrub generic `Bearer <token>` literals echoed in upstream probe errors when not previously seen in secretValues.
-  // TODO(coordinator-fix): tighten assertion once src/ingestors/api-collections.ts is patched to assert `false` for all three.
-  assert.equal(serialized.includes("raw_nonstd_header_tok_999"), true);
-  assert.equal(res.invariants[0].input.headers?.["X-Nul-Header"]?.includes("\0"), true);
+  assert.equal(serialized.includes("raw_nonstd_header_tok_999"), false);
+  assert.equal(Boolean(res.invariants[0].input.headers?.["X-Nul-Header"]?.includes("\0")), false);
 
   const probeErrRes = await importInsomniaExport(
     JSON.stringify({
@@ -1268,7 +1256,7 @@ test("api-collections adversarial [BUG-PROBE]: raw Bearer value in non-standard 
       }
     }
   );
-  assert.equal(JSON.stringify(probeErrRes.warnings).includes("upstream_unseen_tok_555555"), true);
+  assert.equal(JSON.stringify(probeErrRes.warnings).includes("upstream_unseen_tok_555555"), false);
 });
 
 // ============================================================================
@@ -1926,16 +1914,9 @@ test("lint adversarial [BUG-PROBE]: sensitive env keys, artifacts vault path, an
   );
   const prettyPlain = formatPrettyLint(report, { color: false });
 
-  // BUG in src/core/lint.ts:308,331-377 — scanValueForSecrets lacks `inEnv` scanning for sensitive env keys
-  // and lintContract does not scan `contract.artifacts`.
-  // BUG in src/core/lint.ts:129-149 — sanitizeLine does not strip ANSI escape sequences when color: false.
-  // TODO(coordinator-fix): tighten assertions once src/core/lint.ts is patched:
-  //   - envSecretIssues.length >= 3
-  //   - artifactSecretIssues.length >= 1
-  //   - prettyPlain.includes("\x1b") === false
-  assert.equal(envSecretIssues.length, 0);
-  assert.equal(artifactSecretIssues.length, 0);
-  assert.equal(prettyPlain.includes("\x1b[31m"), true);
+  assert.ok(envSecretIssues.length >= 3, `Expected >= 3 env SECRET_EXPOSED issues, got ${envSecretIssues.length}`);
+  assert.ok(artifactSecretIssues.length >= 1, `Expected >= 1 artifact SECRET_EXPOSED issue, got ${artifactSecretIssues.length}`);
+  assert.equal(prettyPlain.includes("\x1b"), false);
 });
 
 test("lint adversarial: structural rules (weak checks, dangling slice IDs, slice cycles, duplicate IDs, inline holdouts) and --strict promotion", () => {
