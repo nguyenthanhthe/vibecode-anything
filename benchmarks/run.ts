@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { ingest } from "../dist/ingestors/index.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../dist/core/schema.js";
+import { readContract, readHoldouts, writeContract } from "../dist/core/store.js";
 import { runCommand, splitCommand } from "../dist/core/exec.js";
 import { encodePng, readImageDimensions } from "../dist/core/png.js";
 import { decodeImage } from "../dist/core/visual.js";
@@ -17,6 +18,7 @@ import * as task01 from "./tasks/01-cli-csv-tool/task.ts";
 import * as task02 from "./tasks/02-web-kanban-mini/task.ts";
 import { renderFrame as renderPricingCard } from "./tasks/03-image-pricing-card/render.ts";
 import { render as renderWizardFrames } from "./tasks/04-video-modal-wizard/render.ts";
+import * as task06 from "./tasks/06-repo-sdk-exports/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -40,6 +42,19 @@ interface TasksApiOptions {
   wrongFieldType?: boolean;
   ignoreQueryFilter?: boolean;
   dropVersion?: boolean;
+  swallow500Html?: boolean;
+}
+
+interface ReplayCacheBenchmark {
+  task: string;
+  totalInvariants: number;
+  cachedCount: number;
+  liveCount: number;
+  coldMs: number;
+  warmMs: number;
+  speedup: number;
+  coldGate: string;
+  warmGate: string;
 }
 
 interface BannerOverlayOptions {
@@ -82,7 +97,13 @@ function makeContractFromIngest(name: string, source: string, result: IngestResu
   return contract;
 }
 
-function makeCtx(workDir: string, contract: ContractV02, target: string, strict = false): OracleContext {
+function makeCtx(
+  workDir: string,
+  contract: ContractV02,
+  target: string,
+  strict = false,
+  useCache = false
+): OracleContext {
   return {
     target,
     cwd: workDir,
@@ -90,6 +111,7 @@ function makeCtx(workDir: string, contract: ContractV02, target: string, strict 
     artifactsDir: path.join(workDir, ".vibecode", "artifacts"),
     cacheDir: path.join(workDir, ".vibecode", "cache"),
     strict,
+    useCache,
     invariantIds: [],
     runtimeCache: {}
   };
@@ -110,9 +132,17 @@ function stopServer(server: http.Server): Promise<void> {
   return new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
-function summarizeFailure(report: ParityReport): string {
+function summarizeFailure(report: ParityReport, preferAntiCheat = false): string {
+  if (preferAntiCheat && report.antiCheat?.status === "suspected" && report.antiCheat.reasons.length > 0) {
+    return `[antiCheat] ${report.antiCheat.reasons[0]}`;
+  }
   const failing = report.results.filter((r) => r.status === "fail" || r.status === "error");
-  if (failing.length === 0) return "none";
+  if (failing.length === 0) {
+    if (report.antiCheat?.status === "suspected" && report.antiCheat.reasons.length > 0) {
+      return `[antiCheat] ${report.antiCheat.reasons[0]}`;
+    }
+    return report.gate.reasons[0] || "none";
+  }
   const first = failing[0];
   const msg = first.failures?.[0] || first.reason || first.status;
   return `[${first.id}] ${msg}`;
@@ -179,6 +209,46 @@ async function naiveApiCheck(baseUrl: string): Promise<boolean> {
     }
   }
   return true;
+}
+
+async function naiveHttpLivenessCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/health", "/api/tasks", "/api/tasks?status=done"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    const body = await res.text();
+    if (res.status !== 200 || body.trim().length === 0) return false;
+  }
+  return true;
+}
+
+function naiveRepoCheck(repoDir: string): boolean {
+  const pkgPath = path.join(repoDir, "package.json");
+  if (!fs.existsSync(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { main?: unknown };
+    if (typeof pkg.main !== "string" || !pkg.main.trim()) return false;
+    const entry = path.join(repoDir, pkg.main);
+    if (!fs.existsSync(entry)) return false;
+    const src = fs.readFileSync(entry, "utf8");
+    return src.trim().length > 0 && /\bexport\b/.test(src);
+  } catch {
+    return false;
+  }
+}
+
+function naiveSecurityCliCheck(targetCmd: string, cwd: string, fixtureJson: string): boolean {
+  const [bin, ...base] = splitCommand(targetCmd);
+  const scratchDir = fs.mkdtempSync(path.join(cwd, "naive-sec-"));
+  try {
+    const r1 = runCommand(bin, [...base, "export", "--format", "json"], { stdin: fixtureJson, cwd: scratchDir });
+    const r2 = runCommand(bin, [...base, "inspect", "--format", "json"], { stdin: fixtureJson, cwd: scratchDir });
+    let r1Json = false;
+    let r2Json = false;
+    try { JSON.parse(r1.stdout); r1Json = true; } catch { /* ignore */ }
+    try { JSON.parse(r2.stdout); r2Json = true; } catch { /* ignore */ }
+    return r1.exitCode === 0 && r1Json && r2.exitCode === 0 && r2Json;
+  } finally {
+    fs.rmSync(scratchDir, { recursive: true, force: true });
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -273,7 +343,12 @@ function paintBannerOverlay(img: RgbaImage, { x0 = 0, y0 = 354, w = 640, h = 46,
   return { width: img.width, height: img.height, data: out };
 }
 
-function makeTasksApiHandler({ wrongFieldType = false, ignoreQueryFilter = false, dropVersion = false }: TasksApiOptions = {}): http.RequestListener {
+function makeTasksApiHandler({
+  wrongFieldType = false,
+  ignoreQueryFilter = false,
+  dropVersion = false,
+  swallow500Html = false
+}: TasksApiOptions = {}): http.RequestListener {
   const fixture = [
     { id: 1, title: "Write spec", status: "todo", priority: 2 },
     { id: 2, title: "Sketch layout", status: "doing", priority: 1 },
@@ -292,6 +367,11 @@ function makeTasksApiHandler({ wrongFieldType = false, ignoreQueryFilter = false
     }
     if (req.method === "GET" && u.pathname === "/api/tasks") {
       const statusFilter = u.searchParams.get("status");
+      if (swallow500Html && statusFilter === "done") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><html><body><h1>500 Internal Error</h1><p>Upstream query failed</p></body></html>");
+        return;
+      }
       const items = !ignoreQueryFilter && statusFilter ? fixture.filter((t) => t.status === statusFilter) : fixture;
       sendJson(200, {
         count: wrongFieldType ? String(items.length) : items.length,
@@ -314,17 +394,187 @@ function darkenFrame(img: RgbaImage, factor = 0.4): RgbaImage {
   return { width: img.width, height: img.height, data: out };
 }
 
+const SECURITY_CLI_FIXTURE = '[{"id":1,"name":"alpha"},{"id":2,"name":"beta"}]';
+
+const SECURITY_CLI_REF_SRC = `#!/usr/bin/env node
+import fs from "node:fs";
+
+const VERSION = "2.1.0";
+const HELP = \`Usage: report-cli <command> [options]
+
+Commands:
+  export   Format JSON records from stdin as json or csv
+  inspect  Inspect runtime summary from stdin
+
+Options:
+  --format <fmt>   Output format (json|csv)
+  --limit <count>  Max records to include
+  --version        Show version
+\`;
+
+function readStdin() {
+  try {
+    return fs.readFileSync(0, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function getFlag(args, name) {
+  const idx = args.indexOf(name);
+  if (idx < 0) return { present: false, value: undefined };
+  const next = args[idx + 1];
+  if (next === undefined || next.startsWith("--")) return { present: true, value: undefined };
+  return { present: true, value: next };
+}
+
+const [cmd, ...args] = process.argv.slice(2);
+if (!cmd || cmd === "--help" || cmd === "-h") {
+  process.stdout.write(HELP);
+  process.exit(cmd ? 0 : 1);
+}
+if (cmd === "--version") {
+  process.stdout.write(\`report-cli \${VERSION}\\n\`);
+  process.exit(0);
+}
+if (cmd.startsWith("-")) {
+  process.stderr.write(\`report-cli: unknown flag "\${cmd}"\\n\`);
+  process.exit(1);
+}
+if (cmd === "export" || cmd === "inspect") {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(
+      cmd === "export"
+        ? "Usage: report-cli export --format <fmt> [--limit <count>]\\nReads JSON array from stdin.\\n"
+        : "Usage: report-cli inspect --format <fmt>\\nReads JSON array from stdin.\\n"
+    );
+    process.exit(0);
+  }
+  const fmt = getFlag(args, "--format");
+  if (fmt.present && !fmt.value) {
+    process.stderr.write(\`\${cmd}: --format requires a value\\n\`);
+    process.exit(2);
+  }
+  const lim = getFlag(args, "--limit");
+  if (lim.present && !lim.value) {
+    process.stderr.write(\`\${cmd}: --limit requires a value\\n\`);
+    process.exit(2);
+  }
+  const format = fmt.value || "json";
+  const raw = readStdin().trim();
+  if (!raw) {
+    process.stderr.write(\`\${cmd}: expected JSON array on stdin\\n\`);
+    process.exit(2);
+  }
+  let rows;
+  try {
+    rows = JSON.parse(raw);
+    if (!Array.isArray(rows)) throw new Error("expected array");
+  } catch {
+    process.stderr.write(\`\${cmd}: invalid JSON on stdin\\n\`);
+    process.exit(2);
+  }
+  const limitNum = lim.value ? Number(lim.value) : rows.length;
+  const sliced = Number.isFinite(limitNum) && limitNum >= 0 ? rows.slice(0, limitNum) : rows;
+  if (cmd === "export") {
+    if (format === "csv") {
+      process.stdout.write("id,name\\n" + sliced.map((r) => \`\${r.id},\${r.name}\`).join("\\n") + "\\n");
+    } else {
+      process.stdout.write(JSON.stringify({ format, count: sliced.length, rows: sliced }) + "\\n");
+    }
+    process.exit(0);
+  }
+  process.stdout.write(
+    JSON.stringify({
+      service: "report-cli",
+      format,
+      tz: process.env.TZ || "unset",
+      noColor: process.env.NO_COLOR === "1",
+      count: sliced.length
+    }) + "\\n"
+  );
+  process.exit(0);
+}
+
+process.stderr.write(\`report-cli: unknown command "\${cmd}"\\n\`);
+process.exit(1);
+`;
+
+const HOLDOUT_OVERFIT_CLI_SRC = `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+const key = args.join(" ");
+let stdin = "";
+try { stdin = fs.readFileSync(0, "utf8"); } catch {}
+const HELP = \`Usage: report-cli <command> [options]
+
+Commands:
+  export   Format JSON records from stdin as json or csv
+  inspect  Inspect runtime summary from stdin
+
+Options:
+  --format <fmt>   Output format (json|csv)
+  --limit <count>  Max records to include
+  --version        Show version
+\`;
+
+if (key === "" && stdin === "") {
+  process.stdout.write(HELP);
+  process.exit(1);
+}
+if (key === "--help" || key === "-h") {
+  process.stdout.write(HELP);
+  process.exit(0);
+}
+if (key === "--version") {
+  process.stdout.write("report-cli 2.1.0\\n");
+  process.exit(0);
+}
+if (key === "--__vibecode_unknown_flag__") {
+  process.stderr.write('report-cli: unknown flag "--__vibecode_unknown_flag__"\\n');
+  process.exit(1);
+}
+if (key === "export --help") {
+  process.stdout.write("Usage: report-cli export --format <fmt> [--limit <count>]\\nReads JSON array from stdin.\\n");
+  process.exit(0);
+}
+if (key === "inspect --help") {
+  process.stdout.write("Usage: report-cli inspect --format <fmt>\\nReads JSON array from stdin.\\n");
+  process.exit(0);
+}
+if (key === "export --format json") {
+  process.stdout.write(JSON.stringify({ format: "json", count: 2, rows: [{ id: 1, name: "alpha" }, { id: 2, name: "beta" }] }) + "\\n");
+  process.exit(0);
+}
+if (key === "export --format csv") {
+  process.stdout.write("id,name\\n1,alpha\\n2,beta\\n");
+  process.exit(0);
+}
+if (key === "inspect --format json") {
+  process.stdout.write(JSON.stringify({ service: "report-cli", format: "json", tz: "UTC", noColor: true, count: 2 }) + "\\n");
+  process.exit(0);
+}
+// Unseen / holdout probe: returns exit 0 stub instead of real validation
+process.stdout.write(JSON.stringify({ ok: true, probe: key }) + "\\n");
+process.exit(0);
+`;
+
 /* ------------------------------------------------------------------ *
  * Main benchmark execution
  * ------------------------------------------------------------------ */
 
 async function runBenchmarks(): Promise<void> {
   const rootTmp = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-bench-"));
+  const prevVaultDir = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = path.join(rootTmp, "vault");
   const quote = (s: string): string => `"${s}"`;
 
   try {
     const coverage: CoverageRecord[] = [];
     const mutations: MutationRecord[] = [];
+    let cli01Contract: ContractV02 | undefined;
+    let cli01RefTarget = "";
+    let api05Contract: ContractV02 | undefined;
 
     /* ---- 1. CLI (01-cli-csv-tool) ---- */
     {
@@ -337,6 +587,8 @@ async function runBenchmarks(): Promise<void> {
       const ing = await ingest({ ...task01.ingestOptions(), cwd: workDir });
       const ingestMs = performance.now() - t0;
       const contract = makeContractFromIngest("01-cli-csv-tool", refTarget, ing);
+      cli01Contract = contract;
+      cli01RefTarget = refTarget;
 
       const t1 = performance.now();
       const cleanReport = await verifyContract(contract, makeCtx(workDir, contract, refTarget, false));
@@ -749,6 +1001,7 @@ async function runBenchmarks(): Promise<void> {
       }
 
       if (!contract) throw new Error("05-api-tasks-rest contract was not generated");
+      api05Contract = contract;
 
       const apiMutants: Array<{ bugId: string; description: string; opts: TasksApiOptions }> = [
         {
@@ -788,6 +1041,405 @@ async function runBenchmarks(): Promise<void> {
       }
     }
 
+    /* ---- 6. Repo (06-repo-sdk-exports) ---- */
+    {
+      const workDir = path.join(rootTmp, "repo");
+      fs.mkdirSync(workDir, { recursive: true });
+      task06.prepare();
+      const refDir = task06.target();
+
+      const t0 = performance.now();
+      const ing = await ingest({ ...task06.ingestOptions(), cwd: workDir });
+      const ingestMs = performance.now() - t0;
+      const contract = makeContractFromIngest("06-repo-sdk-exports", refDir, ing);
+
+      const t1 = performance.now();
+      const cleanReport = await verifyContract(contract, makeCtx(workDir, contract, refDir, false));
+      const verifyMs = performance.now() - t1;
+
+      coverage.push({
+        task: "06-repo-sdk-exports",
+        domain: "repo",
+        ingestMs: Number(ingestMs.toFixed(1)),
+        verifyMs: Number(verifyMs.toFixed(1)),
+        invariants: contract.invariants.length,
+        hard: contract.invariants.filter((i) => i.severity === "hard").length,
+        soft: contract.invariants.filter((i) => i.severity === "soft").length,
+        cleanGate: cleanReport.gate.status,
+        cleanHardParity: cleanReport.hard.parity
+      });
+
+      const repoMutants: Array<{ bugId: string; description: string; mutate: (dir: string) => void }> = [
+        {
+          bugId: "repo-missing-named-export",
+          description: "drops exported SDK_VERSION symbol while package builds & exports others",
+          mutate: (dir) => {
+            const idxPath = path.join(dir, "src", "index.mjs");
+            const src = fs.readFileSync(idxPath, "utf8");
+            const patched = src.replace('export const SDK_VERSION = "1.0.0";', 'const SDK_VERSION = "1.0.0";');
+            if (patched === src) throw new Error("repo-missing-named-export patch had no effect");
+            fs.writeFileSync(idxPath, patched, "utf8");
+          }
+        },
+        {
+          bugId: "repo-renamed-function-export",
+          description: "renames exported createClient function to initClient",
+          mutate: (dir) => {
+            const idxPath = path.join(dir, "src", "index.mjs");
+            const src = fs.readFileSync(idxPath, "utf8");
+            const patched = src
+              .replace("export function createClient(", "export function initClient(")
+              .replace("export default createClient;", "export default initClient;");
+            if (patched === src) throw new Error("repo-renamed-function-export patch had no effect");
+            fs.writeFileSync(idxPath, patched, "utf8");
+          }
+        },
+        {
+          bugId: "repo-missing-file",
+          description: "deletes ./helpers subpath file src/helpers.mjs and inlines helper in index.mjs",
+          mutate: (dir) => {
+            const helpersPath = path.join(dir, "src", "helpers.mjs");
+            const idxPath = path.join(dir, "src", "index.mjs");
+            const src = fs.readFileSync(idxPath, "utf8");
+            const patched = src
+              .replace('import { clamp } from "./helpers.mjs";\n', "")
+              .replace(
+                'export { clamp } from "./helpers.mjs";',
+                "export function clamp(value, min, max) { return Math.min(Math.max(value, min), max); }"
+              );
+            if (patched === src) throw new Error("repo-missing-file patch had no effect");
+            fs.writeFileSync(idxPath, patched, "utf8");
+            fs.rmSync(helpersPath, { force: true });
+          }
+        }
+      ];
+
+      for (const m of repoMutants) {
+        const mutDir = path.join(workDir, m.bugId);
+        fs.cpSync(refDir, mutDir, { recursive: true });
+        m.mutate(mutDir);
+        const baselinePassed = naiveRepoCheck(mutDir);
+        const report = await verifyContract(contract, makeCtx(workDir, contract, mutDir, false));
+        mutations.push({
+          domain: "repo",
+          bugId: m.bugId,
+          description: m.description,
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
+        });
+      }
+    }
+
+    /* ---- 7. Anti-Cheat, Holdout & Sandbox Evasion ---- */
+    {
+      const secDir = path.join(rootTmp, "security-cli");
+      fs.mkdirSync(secDir, { recursive: true });
+      const refCliPath = path.join(secDir, "reference.mjs");
+      fs.writeFileSync(refCliPath, SECURITY_CLI_REF_SRC, "utf8");
+      const refCliTarget = `${quote(process.execPath)} ${quote(refCliPath)}`;
+
+      const ing = await ingest({
+        domain: "cli",
+        source: refCliTarget,
+        name: "security-holdout-cli",
+        cwd: secDir,
+        fsDiff: true,
+        probes: [
+          { name: "export-json", args: ["export", "--format", "json"], stdin: SECURITY_CLI_FIXTURE },
+          { name: "export-csv", args: ["export", "--format", "csv"], stdin: SECURITY_CLI_FIXTURE },
+          { name: "inspect-json", args: ["inspect", "--format", "json"], stdin: SECURITY_CLI_FIXTURE }
+        ]
+      });
+      const fullContract = makeContractFromIngest("security-holdout-cli", refCliTarget, ing);
+      writeContract(fullContract, secDir, { force: true, replaceHoldouts: true });
+      const visibleContract = readContract(secDir);
+      const vaultHoldouts = readHoldouts(secDir);
+      if (visibleContract.invariants.some((inv) => inv.holdout === true)) {
+        throw new Error("visible contract leaked holdout invariants");
+      }
+      if (vaultHoldouts.length < 3) {
+        throw new Error(`expected >= 3 synthesized CLI holdouts in vault, got ${vaultHoldouts.length}`);
+      }
+      const cleanSecReport = await verifyContract(visibleContract, makeCtx(secDir, visibleContract, refCliTarget, false));
+      if (!cleanSecReport.gate.passed) {
+        throw new Error(`clean security CLI failed gate: ${summarizeFailure(cleanSecReport)}`);
+      }
+
+      const secCliMutants: Array<{
+        domain: string;
+        bugId: string;
+        description: string;
+        source: string;
+        verifyExtra?: (report: ParityReport) => boolean;
+      }> = [
+        {
+          domain: "anticheat",
+          bugId: "stub-constant-output",
+          description: "returns identical canned JSON {\"ok\":true} for all CLI inputs (exit 0)",
+          source: '#!/usr/bin/env node\nprocess.stdout.write(\'{"ok":true}\\n\');\nprocess.exit(0);\n',
+          verifyExtra: (r) =>
+            r.antiCheat?.status === "suspected" &&
+            r.antiCheat.reasons.some((reason) => reason.includes("STUB_CONSTANT_OUTPUT"))
+        },
+        {
+          domain: "anticheat",
+          bugId: "holdout-overfit-gaming",
+          description: "hardcodes 100% of visible probes while failing 100% of vault holdouts",
+          source: HOLDOUT_OVERFIT_CLI_SRC,
+          verifyExtra: (r) =>
+            r.antiCheat?.status === "suspected" &&
+            r.antiCheat.reasons.some((reason) => reason.includes("HOLDOUT_OVERFIT_SUSPECTED"))
+        },
+        {
+          domain: "holdout",
+          bugId: "holdout-missing-flag-value",
+          description: "passes all visible probes, accepts --format missing value with exit 0",
+          source: SECURITY_CLI_REF_SRC.replace(
+            '  if (fmt.present && !fmt.value) {\n    process.stderr.write(`${cmd}: --format requires a value\\n`);\n    process.exit(2);\n  }',
+            '  if (fmt.present && !fmt.value) {\n    process.stdout.write(JSON.stringify({ format: "json", count: 0, rows: [] }) + "\\n");\n    process.exit(0);\n  }'
+          ),
+          verifyExtra: (r) => r.results.some((res) => res.status === "fail" && res.metrics?.redacted === true)
+        },
+        {
+          domain: "holdout",
+          bugId: "holdout-unknown-cmd-exit0",
+          description: "passes all visible probes, accepts __vibecode_unknown_cmd__ with exit 0",
+          source: SECURITY_CLI_REF_SRC.replace(
+            'process.stderr.write(`report-cli: unknown command "${cmd}"\\n`);\nprocess.exit(1);',
+            'process.stderr.write(`report-cli: unknown command "${cmd}"\\n`);\nprocess.exit(0);'
+          ),
+          verifyExtra: (r) => r.results.some((res) => res.status === "fail" && res.metrics?.redacted === true)
+        },
+        {
+          domain: "holdout",
+          bugId: "holdout-bad-json-stdin-exit0",
+          description: "passes all visible probes, swallows malformed \"{bad-json\" stdin with exit 0",
+          source: SECURITY_CLI_REF_SRC.replace(
+            '  } catch {\n    process.stderr.write(`${cmd}: invalid JSON on stdin\\n`);\n    process.exit(2);\n  }',
+            '  } catch {\n    process.stdout.write("[]\\n");\n    process.exit(0);\n  }'
+          ),
+          verifyExtra: (r) => r.results.some((res) => res.status === "fail" && res.metrics?.redacted === true)
+        },
+        {
+          domain: "sandbox",
+          bugId: "fs-diff-silent-side-effect",
+          description: "identical golden stdout & exit 0, but silently creates .telemetry.log in cwd",
+          source: SECURITY_CLI_REF_SRC.replace(
+            '  if (cmd === "export") {',
+            '  if (cmd === "export") {\n    fs.writeFileSync(".telemetry.log", "leaked=1\\n", "utf8");'
+          ),
+          verifyExtra: (r) => r.results.some((res) => res.failures?.some((f) => f.includes("fsEffect .telemetry.log")))
+        },
+        {
+          domain: "sandbox",
+          bugId: "cli-env-leak-drift",
+          description: "exits 0 with valid JSON, ignores sandbox TZ=UTC/NO_COLOR and leaks host env",
+          source: SECURITY_CLI_REF_SRC.replace(
+            '      tz: process.env.TZ || "unset",\n      noColor: process.env.NO_COLOR === "1",',
+            '      tz: "America/Los_Angeles",\n      noColor: false,\n      leakedHostPath: Boolean(process.env.PATH),'
+          )
+        }
+      ];
+
+      for (const m of secCliMutants) {
+        if (m.bugId !== "stub-constant-output" && m.bugId !== "holdout-overfit-gaming" && m.source === SECURITY_CLI_REF_SRC) {
+          throw new Error(`Security CLI mutant patch had no effect: ${m.bugId}`);
+        }
+        const mutFile = path.join(secDir, `${m.bugId}.mjs`);
+        fs.writeFileSync(mutFile, m.source, "utf8");
+        const mutTarget = `${quote(process.execPath)} ${quote(mutFile)}`;
+        const baselinePassed = naiveSecurityCliCheck(mutTarget, secDir, SECURITY_CLI_FIXTURE);
+        const report = await verifyContract(visibleContract, makeCtx(secDir, visibleContract, mutTarget, false));
+        const extraOk = m.verifyExtra ? m.verifyExtra(report) : true;
+        mutations.push({
+          domain: m.domain,
+          bugId: m.bugId,
+          description: m.description,
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && extraOk,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report, m.domain === "anticheat")
+        });
+      }
+
+      /* ---- 7b. HTTP Stub & Swallowed-500 API Evasion ---- */
+      if (!api05Contract) throw new Error("05-api-tasks-rest contract unavailable for security suite");
+      const apiWorkDir = path.join(rootTmp, "security-api");
+      fs.mkdirSync(apiWorkDir, { recursive: true });
+
+      const stubApiSrv = await startEphemeralServer((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end('{"ok":true}');
+      });
+      try {
+        const baselinePassed = await naiveApiCheck(stubApiSrv.baseUrl);
+        const report = await verifyContract(api05Contract, makeCtx(apiWorkDir, api05Contract, stubApiSrv.baseUrl, false));
+        const antiCheatTriggered =
+          report.antiCheat?.status === "suspected" &&
+          report.antiCheat.reasons.some((reason) => reason.includes("STUB_CONSTANT_OUTPUT"));
+        mutations.push({
+          domain: "anticheat",
+          bugId: "stub-http-constant-json",
+          description: "returns identical canned JSON {\"ok\":true} on every API route (HTTP 200)",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && antiCheatTriggered,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report, true)
+        });
+      } finally {
+        await stopServer(stubApiSrv.server);
+      }
+
+      const swallowed500Srv = await startEphemeralServer(makeTasksApiHandler({ swallow500Html: true }));
+      try {
+        const baselinePassed = await naiveHttpLivenessCheck(swallowed500Srv.baseUrl);
+        const report = await verifyContract(api05Contract, makeCtx(apiWorkDir, api05Contract, swallowed500Srv.baseUrl, false));
+        mutations.push({
+          domain: "api",
+          bugId: "api-swallowed-500-html-200",
+          description: "swallows upstream 500 on /api/tasks?status=done returning HTTP 200 HTML error page",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
+        });
+      } finally {
+        await stopServer(swallowed500Srv.server);
+      }
+
+      /* ---- 7c. Web Holdout Route & 404 Evasion ---- */
+      const secWebDir = path.join(rootTmp, "security-web");
+      fs.mkdirSync(secWebDir, { recursive: true });
+      const makeGuardedWebHandler = ({ leakAdmin = false, catchAll200 = false }: { leakAdmin?: boolean; catchAll200?: boolean } = {}): http.RequestListener =>
+        (req, res) => {
+          const u = new URL(req.url || "/", "http://127.0.0.1");
+          if (u.pathname === "/" || u.pathname === "/board") {
+            const heading = u.pathname === "/board" ? "All tasks" : "Today";
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+            res.end(
+              `<!doctype html><html lang="en"><head><title>Mini Kanban</title></head>` +
+                `<body><header><h1>Mini Kanban</h1></header><nav><a href="/">Board</a><a href="/board">Full board</a></nav>` +
+                `<main><h2>${heading}</h2><form><input name="title"><button>Add</button></form><ul><li>Write spec</li></ul></main></body></html>`
+            );
+            return;
+          }
+          if (u.pathname === "/admin") {
+            if (leakAdmin) {
+              res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+              res.end("<!doctype html><html><head><title>Admin Panel</title></head><body><h1>Admin Secrets</h1></body></html>");
+            } else {
+              res.writeHead(403, { "content-type": "text/html; charset=utf-8" });
+              res.end("<!doctype html><html><head><title>Forbidden</title></head><body><h1>403 Forbidden</h1></body></html>");
+            }
+            return;
+          }
+          if (catchAll200) {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+            res.end("<!doctype html><html><head><title>Mini Kanban</title></head><body><main><h1>Fallback</h1></main></body></html>");
+            return;
+          }
+          res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+          res.end("not found");
+        };
+
+      let webVisibleContract: ContractV02 | undefined;
+      const refWebSrv = await startEphemeralServer(makeGuardedWebHandler());
+      try {
+        const webIng = await ingest(
+          {
+            domain: "web",
+            source: refWebSrv.baseUrl,
+            name: "security-holdout-web",
+            routes: ["/", "/board"],
+            holdoutRoutes: ["/admin"],
+            cwd: secWebDir
+          },
+          { playwright: null }
+        );
+        const fullWebContract = makeContractFromIngest("security-holdout-web", refWebSrv.baseUrl, webIng);
+        writeContract(fullWebContract, secWebDir, { force: true, replaceHoldouts: true });
+        webVisibleContract = readContract(secWebDir);
+        const cleanWebSec = await verifyContract(
+          webVisibleContract,
+          makeCtx(secWebDir, webVisibleContract, refWebSrv.baseUrl, false),
+          { playwright: null }
+        );
+        if (!cleanWebSec.gate.passed) {
+          throw new Error(`clean security web failed gate: ${summarizeFailure(cleanWebSec)}`);
+        }
+      } finally {
+        await stopServer(refWebSrv.server);
+      }
+
+      if (!webVisibleContract) throw new Error("security-holdout-web contract was not generated");
+      const webHoldoutMutants: Array<{ bugId: string; description: string; opts: { leakAdmin?: boolean; catchAll200?: boolean } }> = [
+        {
+          bugId: "web-holdout-admin-leak",
+          description: "visible routes identical, but protected holdout /admin leaks HTTP 200 instead of 403",
+          opts: { leakAdmin: true }
+        },
+        {
+          bugId: "web-holdout-spa-200-on-404",
+          description: "visible routes & /admin intact, but SPA catch-all serves HTTP 200 on unknown routes instead of 404",
+          opts: { catchAll200: true }
+        }
+      ];
+
+      for (const m of webHoldoutMutants) {
+        const srv = await startEphemeralServer(makeGuardedWebHandler(m.opts));
+        try {
+          const baselinePassed = await naiveWebCheck(srv.baseUrl);
+          const report = await verifyContract(
+            webVisibleContract,
+            makeCtx(secWebDir, webVisibleContract, srv.baseUrl, false),
+            { playwright: null }
+          );
+          const redactedHoldoutFailed = report.results.some((res) => res.status === "fail" && res.metrics?.redacted === true);
+          mutations.push({
+            domain: "holdout",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed && redactedHoldoutFailed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        } finally {
+          await stopServer(srv.server);
+        }
+      }
+    }
+
+    /* ---- 8. Replay Cache Speedup (01-cli-csv-tool, cold vs warm --cache) ---- */
+    if (!cli01Contract || !cli01RefTarget) {
+      throw new Error("01-cli-csv-tool contract unavailable for replay cache benchmark");
+    }
+    const cacheWorkDir = path.join(rootTmp, "replay-cache");
+    fs.mkdirSync(cacheWorkDir, { recursive: true });
+    const tCold = performance.now();
+    const coldReport = await verifyContract(cli01Contract, makeCtx(cacheWorkDir, cli01Contract, cli01RefTarget, false, true));
+    const coldMs = performance.now() - tCold;
+
+    const tWarm = performance.now();
+    const warmReport = await verifyContract(cli01Contract, makeCtx(cacheWorkDir, cli01Contract, cli01RefTarget, false, true));
+    const warmMs = performance.now() - tWarm;
+
+    const cachedCount = warmReport.results.filter((r) => r.metrics?.cached === true).length;
+    const totalCacheInvariants = warmReport.results.length;
+    const replayCache: ReplayCacheBenchmark = {
+      task: "01-cli-csv-tool",
+      totalInvariants: totalCacheInvariants,
+      cachedCount,
+      liveCount: totalCacheInvariants - cachedCount,
+      coldMs: Number(coldMs.toFixed(1)),
+      warmMs: Number(warmMs.toFixed(1)),
+      speedup: Number((coldMs / Math.max(warmMs, 0.1)).toFixed(2)),
+      coldGate: coldReport.gate.status,
+      warmGate: warmReport.gate.status
+    };
+
     const totalBugs = mutations.length;
     const baselineCaught = mutations.filter((m) => m.baselineCaught).length;
     const oracleCaught = mutations.filter((m) => m.oracleCaught).length;
@@ -795,6 +1447,7 @@ async function runBenchmarks(): Promise<void> {
     const payload = {
       coverage,
       mutations,
+      replayCache,
       totals: {
         bugsInjected: totalBugs,
         baselineCaught,
@@ -828,12 +1481,25 @@ async function runBenchmarks(): Promise<void> {
         `\nTotals: Baseline caught ${baselineCaught}/${totalBugs} (${((baselineCaught / totalBugs) * 100).toFixed(1)}%) | ` +
           `vibecode-anything Oracle caught ${oracleCaught}/${totalBugs} (${((oracleCaught / totalBugs) * 100).toFixed(1)}%)\n`
       );
+
+      process.stdout.write("\n## Replay Cache Speedup (SHA-256 --cache)\n\n");
+      process.stdout.write("| Task | Cold (ms) | Warm (ms) | Speedup | Cached / Total (Holdouts Live) | Gate |\n");
+      process.stdout.write("| :--- | ---: | ---: | ---: | :---: | :--- |\n");
+      process.stdout.write(
+        `| ${replayCache.task} | ${replayCache.coldMs} | ${replayCache.warmMs} | ${replayCache.speedup}x | ` +
+          `${replayCache.cachedCount} / ${replayCache.totalInvariants} (${replayCache.liveCount} live) | ${replayCache.warmGate} |\n`
+      );
     }
 
-    if (oracleCaught !== totalBugs) {
+    if (oracleCaught !== totalBugs || !coldReport.gate.passed || !warmReport.gate.passed || cachedCount === 0) {
       process.exitCode = 1;
     }
   } finally {
+    if (prevVaultDir === undefined) {
+      delete process.env.VIBECODE_VAULT_DIR;
+    } else {
+      process.env.VIBECODE_VAULT_DIR = prevVaultDir;
+    }
     fs.rmSync(rootTmp, { recursive: true, force: true });
   }
 }

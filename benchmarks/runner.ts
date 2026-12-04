@@ -93,7 +93,7 @@ Usage:
   node benchmarks/runner.ts --results <dir> [--out <summary.json>]
 
 Modes:
-  --list                 Show the 4 reference tasks and their domains.
+  --list                 Show the reference tasks and their domains.
   --prepare              Ingest each reference and write a held-out golden contract
                          to benchmarks/golden/<task>.contract.json (+ golden report).
   --results <dir>        Aggregate run JSON files, write benchmarks/summary.json,
