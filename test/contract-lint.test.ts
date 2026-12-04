@@ -1044,8 +1044,14 @@ test("Cycle 8 lint --strength: combines contract lint with oracle strength audit
     });
     assert.equal(weakPretty.status, 1);
     assert.equal(ANSI_RE.test(weakPretty.stdout), false, "piped --pretty must emit zero ANSI");
+    assert.match(weakPretty.stdout, /vibecode-anything lint \[PASS\]/);
     assert.match(weakPretty.stdout, /Oracle strength audit:/);
     assert.match(weakPretty.stdout, /CLI_EXIT_ONLY/);
+    assert.match(
+      weakPretty.stdout,
+      /Combined Gate: FAIL \(lint passed, strength audit failed; exit 1\)/,
+      "lint --strength --strict --pretty must emit an unmistakable combined verdict banner when lint passes but strength fails"
+    );
 
     // 2. Strong contract with vault holdout passes lint --strength --strict with exit 0
     const strongDir = path.join(tmpDir, "strong");
@@ -1110,6 +1116,65 @@ test("Cycle 8 lint --strength: combines contract lint with oracle strength audit
     assert.equal(strongJson.strength?.ok, true);
     assert.equal(strongJson.strength?.summary.holdouts, 1);
     assert.ok((strongJson.strength?.score ?? 0) >= 80);
+
+    const strongPretty = spawnSync(process.execPath, [cliPath, "lint", "--strength", "--strict", "--pretty"], {
+      cwd: strongDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(strongPretty.status, 0, strongPretty.stdout + strongPretty.stderr);
+    assert.equal(ANSI_RE.test(strongPretty.stdout), false);
+    assert.match(strongPretty.stdout, /vibecode-anything lint \[PASS\]/);
+    assert.match(strongPretty.stdout, /Oracle strength audit:/);
+    assert.match(strongPretty.stdout, /Combined Gate: PASS \(exit 0\)/);
+
+    // 3. Structural lint failure with passing strength audit emits combined FAIL banner
+    const lintFailDir = path.join(tmpDir, "lint-fail");
+    fs.mkdirSync(path.join(lintFailDir, ".vibecode"), { recursive: true });
+    const lintFailContract = makeCleanContract();
+    lintFailContract.invariants = [
+      ...strongContract.invariants.filter((i) => i.holdout !== true),
+      { ...strongContract.invariants[0] }
+    ];
+    fs.writeFileSync(
+      path.join(lintFailDir, ".vibecode", "contract.json"),
+      JSON.stringify(lintFailContract, null, 2) + "\n",
+      "utf8"
+    );
+    const lintFailPretty = spawnSync(process.execPath, [cliPath, "lint", "--strength", "--pretty"], {
+      cwd: lintFailDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(lintFailPretty.status, 1, lintFailPretty.stdout + lintFailPretty.stderr);
+    assert.equal(ANSI_RE.test(lintFailPretty.stdout), false);
+    assert.match(lintFailPretty.stdout, /vibecode-anything lint \[FAIL\]/);
+    assert.match(lintFailPretty.stdout, /Combined Gate: FAIL \(lint failed, strength audit passed; exit 1\)/);
+
+    // 4. Both structural lint and strict strength failing emits combined FAIL banner
+    const bothFailDir = path.join(tmpDir, "both-fail");
+    fs.mkdirSync(path.join(bothFailDir, ".vibecode"), { recursive: true });
+    const bothFailContract = makeCleanContract();
+    bothFailContract.slices = undefined;
+    bothFailContract.target.domains = ["cli"];
+    bothFailContract.invariants = [
+      { ...weakContract.invariants[0] },
+      { ...weakContract.invariants[0] }
+    ];
+    fs.writeFileSync(
+      path.join(bothFailDir, ".vibecode", "contract.json"),
+      JSON.stringify(bothFailContract, null, 2) + "\n",
+      "utf8"
+    );
+    const bothFailPretty = spawnSync(process.execPath, [cliPath, "lint", "--strength", "--strict", "--pretty"], {
+      cwd: bothFailDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(bothFailPretty.status, 1, bothFailPretty.stdout + bothFailPretty.stderr);
+    assert.equal(ANSI_RE.test(bothFailPretty.stdout), false);
+    assert.match(bothFailPretty.stdout, /vibecode-anything lint \[FAIL\]/);
+    assert.match(bothFailPretty.stdout, /Combined Gate: FAIL \(lint and strength audit failed; exit 1\)/);
   } finally {
     if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
     else process.env.VIBECODE_VAULT_DIR = prevVault;

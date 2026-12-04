@@ -383,6 +383,23 @@ const TOOLS = [
   }
 ];
 
+const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
+  "target",
+  "targets",
+  "vars",
+  "mode",
+  "concurrency",
+  "strict",
+  "affected",
+  "invariantIds",
+  "sliceIds",
+  "useCache",
+  "noReport",
+  "headers",
+  "storageState",
+  "revealHoldouts"
+]);
+
 interface McpPromptArgument {
   name: string;
   description: string;
@@ -1302,11 +1319,23 @@ export function createMcpServer({
   }
 
   async function toolVerify(args: Record<string, unknown> = {}) {
-    if (args.plugin !== undefined || args.plugins !== undefined || args.pluginRegistry !== undefined) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONFIG_INVALID", "vibecode_verify arguments must be an object.");
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "plugin") ||
+      Object.prototype.hasOwnProperty.call(args, "plugins") ||
+      Object.prototype.hasOwnProperty.call(args, "pluginRegistry")
+    ) {
       throw new VibecodeError(
         "CONFIG_INVALID",
         "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
       );
+    }
+    for (const key of Object.keys(args)) {
+      if (!ALLOWED_VERIFY_KEYS.has(key)) {
+        throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_verify argument: ${redactMcpText(key)}`);
+      }
     }
     const rawTargets = args.targets !== undefined ? validateTargetMapObject(args.targets) : undefined;
     const targets = rawTargets && Object.keys(rawTargets).length > 0 ? rawTargets : undefined;
@@ -1351,6 +1380,7 @@ export function createMcpServer({
     const strict = Boolean(args.strict);
     const affected = parseMcpBoolean(args.affected, "affected") === true;
     const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
+    const cacheBypassedReason = useCache && vars ? "runtime_vars_present" : undefined;
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
     const contract = readContract(rootDir);
     const { artifactsDir, cacheDir } = resolveWorkspace(rootDir);
@@ -1427,6 +1457,7 @@ export function createMcpServer({
           };
           return {
             ...compactReport(noImpactReport),
+            ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
             note: "No impacted invariants to re-run",
             impact
           };
@@ -1456,7 +1487,7 @@ export function createMcpServer({
       },
       deps.verifyDeps || {}
     );
-    const quote = (v: string): string => `"${v.replace(/"/g, '\\"')}"`;
+    const quote = (v: string): string => (v.includes('"') && !v.includes("'") ? `'${v}'` : `"${v.replace(/"/g, '\\"')}"`);
     const reproPrefix = [
       "vibecode-anything verify",
       ...(target ? [`--target ${quote(target)}`] : []),
@@ -1504,6 +1535,7 @@ export function createMcpServer({
         });
     return {
       ...compactReport(report),
+      ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
       ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
       ...(reportHtmlPath ? { reportHtmlPath } : {})

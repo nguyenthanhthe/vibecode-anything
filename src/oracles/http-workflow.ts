@@ -909,7 +909,7 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
       stepSummaries.push(summary);
       if (!summary.passed) {
         failedStepId = step.id;
-        summary.failures.forEach((f, i) => topFailures.push(redactText(`step ${step.id} failed${i === 0 ? " (STATE_ORDER_BROKEN)" : ""}: ${f}`, secrets)));
+        for (const f of summary.failures) topFailures.push(redactText(`step ${step.id} failed: ${f}`, secrets));
         break;
       }
     }

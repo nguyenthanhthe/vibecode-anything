@@ -389,6 +389,9 @@ function requireTargetOrMap(rt: RuntimeTargetFlags, what: string): void {
 }
 
 function quoteArg(value: string): string {
+  if (value.includes('"') && !value.includes("'")) {
+    return `'${value}'`;
+  }
   return `"${value.replace(/"/g, '\\"')}"`;
 }
 
@@ -632,6 +635,11 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     }
   }
 
+  const cacheBypassedReason = flags.cache === true && rt.vars ? "runtime_vars_present" : undefined;
+  const cacheBypassNote = cacheBypassedReason
+    ? `Note: replay cache bypassed (${cacheBypassedReason}) for secret safety.`
+    : undefined;
+
   let impact: ImpactAnalysisReport | undefined;
   let effectiveInvariantIds = invariantIds;
   if (flags.affected === true) {
@@ -678,11 +686,13 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
             target: target || Object.entries(rt.targets ?? {}).map(([d, t]) => `${d}=${t}`).join(", "),
             contractName: contract.target.name,
             color
-          });
-          process.stdout.write(scrubOutput(`${impactText}\n\n${reportText}`) + "\n");
+          }).trimEnd();
+          const combined = `${impactText}\n\n${reportText}` + (cacheBypassNote ? `\n${cacheBypassNote}` : "");
+          process.stdout.write(scrubOutput(combined) + "\n");
         } else {
           emit({
             ...noImpactReport,
+            ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
             note: "No impacted invariants to re-run",
             impact
           });
@@ -765,12 +775,15 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
       ...(reportHtmlPath ? { reportHtmlPath } : {}),
       color,
       ...(sliceSummary ? { slices: sliceSummary } : {})
-    });
-    const combined = impact ? `${formatPrettyImpact(impact, { color }).trimEnd()}\n\n${reportText}` : reportText;
+    }).trimEnd();
+    const combined =
+      (impact ? `${formatPrettyImpact(impact, { color }).trimEnd()}\n\n${reportText}` : reportText) +
+      (cacheBypassNote ? `\n${cacheBypassNote}` : "");
     process.stdout.write(scrubOutput(combined) + "\n");
   } else {
     emit({
       ...report,
+      ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
       ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
       ...(reportHtmlPath ? { reportHtmlPath } : {})
@@ -1154,6 +1167,21 @@ function cmdDiff(flags: FlagsMap): void {
   emit(sanitized);
 }
 
+function formatLintStrengthBanner(lintOk: boolean, strengthOk: boolean, exitCode: number, color: boolean): string {
+  const combinedOk = lintOk && strengthOk;
+  const label = combinedOk ? "PASS" : "FAIL";
+  const detail = combinedOk
+    ? `exit ${exitCode}`
+    : lintOk && !strengthOk
+      ? `lint passed, strength audit failed; exit ${exitCode}`
+      : !lintOk && strengthOk
+        ? `lint failed, strength audit passed; exit ${exitCode}`
+        : `lint and strength audit failed; exit ${exitCode}`;
+  if (!color) return `Combined Gate: ${label} (${detail})`;
+  const badge = combinedOk ? `\x1b[1m\x1b[32m${label}\x1b[0m` : `\x1b[1m\x1b[31m${label}\x1b[0m`;
+  return `\x1b[1mCombined Gate:\x1b[0m ${badge} (${detail})`;
+}
+
 function cmdLint(flags: FlagsMap): void {
   let rawContract: unknown;
   try {
@@ -1190,7 +1218,9 @@ function cmdLint(flags: FlagsMap): void {
     const color = Boolean(process.stdout.isTTY);
     const lintText = formatPrettyLint(report, { color });
     if (strength) {
-      process.stdout.write(`${lintText}\n\n${formatPrettyMutationAudit(strength, { color }).trimEnd()}\n`);
+      const strengthText = formatPrettyMutationAudit(strength, { color }).trimEnd();
+      const banner = formatLintStrengthBanner(report.ok, strength.ok, combinedExitCode, color);
+      process.stdout.write(`${lintText}\n\n${strengthText}\n\n${banner}\n`);
     } else {
       process.stdout.write(`${lintText}\n`);
     }
