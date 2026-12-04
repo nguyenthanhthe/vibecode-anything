@@ -238,6 +238,8 @@ function resolveSchema(
       out[k] = resolveSchema(v, doc, stack, memo);
     } else if (k === "additionalProperties" && isObject(v)) {
       out[k] = resolveSchema(v, doc, stack, memo);
+    } else if (k === "not" && isObject(v)) {
+      out[k] = resolveSchema(v, doc, stack, memo);
     } else if ((k === "anyOf" || k === "oneOf") && Array.isArray(v)) {
       out[k] = v.map((x) => resolveSchema(x, doc, stack, memo));
     } else {

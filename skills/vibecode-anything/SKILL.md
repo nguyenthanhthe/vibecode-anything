@@ -37,7 +37,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 ## MCP & Setup
 
 - Start stdio JSON-RPC 2.0 server: `vibecode-anything mcp` (no stdout log noise).
-- Tools: `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace options), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_report`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`.
+- Tools: `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace & API domains), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_report` (`sarifPath`, `junitPath`), `vibecode_status`, `vibecode_diff` (`invariantId` or `baselinePath`), `vibecode_doctor`.
 - Prompts: `vibecode_rebuild_slice`, `vibecode_fix_failures` (`prompts/list`, `prompts/get`).
 - Resources: `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`.
 - Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.

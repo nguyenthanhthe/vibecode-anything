@@ -67,3 +67,6 @@
 
 - [x] **JSON Schema / OpenAPI 3.0 Oracle Upgrade, `.http`/`.rest` File Ingestor & `diff --baseline` Regression Gate**
   - **Scope:** Upgraded `validateJsonSchema()` (`src/core/schema.ts`, `test/schema-validator.test.ts`), added auto-detected `ingestHttpFile()` (`src/ingestors/http-file.ts`, `test/http-file-ingest.test.ts`) with `@var` & secret stripping, and added `compareReports()` / `diff --baseline` (`src/core/regression.ts`, `src/cli.ts`, `test/regression.test.ts`).
+
+- [x] **64/64 Subtle-Bug Benchmark Milestone, MCP v0.4 Full Parity & Example 09 (`.http` + `diff --baseline`)**
+  - **Scope:** Added `benchmarks/tasks/10-http-file-schema-api` + 8 `.http` & JSON Schema mutants reaching `64 / 64` (`100.0%`) vs `0 / 64` baseline (`benchmarks/run.ts`), added `sarifPath`/`junitPath` (`vibecode_report`), `baselinePath`/`strict` (`vibecode_diff`), & `postman`/`curl`/`graphql`/`http-file` (`vibecode_ingest`) in `src/mcp/server.ts`, added offline `examples/09-http-file-regression`, and added `not` `$ref` resolution in `src/ingestors/api-repo.ts`.

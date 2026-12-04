@@ -376,3 +376,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **294 / 295 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **56 / 56 subtle bugs caught (100.0%)** across all 9 benchmark tasks & 9 categories vs. **0 / 56 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **96 files**, `258.0 kB` tarball (`1.1 MB` unpacked), includes `dist/core/regression.js` + `dist/ingestors/http-file.js`, zero test/temp leaks.
+
+---
+
+## Cycle 17 — `64 / 64` Subtle-Bug Benchmark Milestone, MCP v0.4 Full Parity & Example 09 (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `bench-64-milestone` | `a0ddd39` | Added `benchmarks/tasks/10-http-file-schema-api` (`.http` + strict OpenAPI 3.0 YAML) and 8 `.http`/JSON Schema mutants (`httpfile-missing-key`, `httpfile-nested-type-drift`, `httpfile-subset-value-drift`, `httpfile-wrong-content-type-html`, `schema-invalid-uuid-format`, `schema-invalid-date-format`, `schema-additional-property-leak`, `schema-duplicate-unique-items`), reaching **64 / 64 (`100.0%`)** caught vs `0 / 64` baseline across 10 coverage tasks | Swarm `bench-64-milestone` (`gemini-4-neon-high`) — succeeded cleanly |
+| `mcp-v04-parity` | `391b78e` | Upgraded `src/mcp/server.ts` (`test/mcp.test.ts`, `16/16` combined MCP pass): added `sarifPath`/`junitPath` workspace-contained outputs to `vibecode_report`, `baselinePath`/`strict` regression comparison to `vibecode_diff`, and `postman`/`curl`/`graphql`/`http-file` to `vibecode_ingest` | Swarm `mcp-v04-parity` (`gemini-4-neon-high`) — succeeded cleanly |
+| `http-regression-showcase` | `f535fda` | Created offline `examples/09-http-file-regression/` proving zero-flag `.http` auto-ingest, `@var` secret stripping, and `diff --baseline --pretty` (`[REGRESSION]` exit `1` -> `[IMPROVED]` exit `0`) (`test/examples-docs.test.ts`, `11/11` pass) | Swarm `http-regression-showcase` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 17 Polish & Docs | Coordinator | Resolved `$ref` inside `not` schemas (`src/ingestors/api-repo.ts`), synced **64 / 64** badges/tables across `README.md`, `docs/index.html`, `test/pages-site.test.ts`, `SKILL.md` (55 lines), `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 17`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **296 / 297 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **64 / 64 subtle bugs caught (100.0%)** across all 10 benchmark tasks & 9 categories vs. **0 / 64 (0.0%)** baseline; warm `--cache` replay achieved **2.36x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **96 files**, `259.6 kB` tarball (`1.2 MB` unpacked), zero test/temp leaks.
