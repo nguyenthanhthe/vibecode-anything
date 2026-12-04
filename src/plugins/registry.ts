@@ -94,7 +94,7 @@ export const MAX_PLUGIN_TIMEOUT_MS = 60_000;
 export const RESERVED_CORE_INVARIANT_TYPES: ReadonlySet<string> = new Set([
   "command", "web_route", "web_flow", "web_network", "web_ui_states",
   "image_layout", "image_perceptual", "video_timeline",
-  "http", "http_workflow", "http_stream", "ws_protocol", "repo_exports"
+  "http", "http_workflow", "http_stream", "ws_protocol", "perf_budget", "repo_exports"
 ]);
 
 export const RESERVED_CORE_DOMAINS: ReadonlySet<string> = new Set([

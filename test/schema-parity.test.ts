@@ -955,3 +955,272 @@ test("Cycle 7 stream: http_stream interpolates {{vars.*}} in headers/body/path a
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("Cycle 10 schema/registry/target-map/impact/spec: perf_budget validation, domain inference, trends ephemeral filter, and secret-safe SPEC.md", async () => {
+  const { VALID_INVARIANT_TYPES } = await import("../dist/core/schema.js");
+  const { RESERVED_CORE_INVARIANT_TYPES } = await import("../dist/plugins/registry.js");
+  const { inferDomainForInvariant } = await import("../dist/core/target-map.js");
+  const { analyzeImpact } = await import("../dist/core/impact.js");
+
+  assert.equal(VALID_TYPES.has("perf_budget"), true);
+  assert.equal(VALID_INVARIANT_TYPES.has("perf_budget"), true);
+  assert.equal(RESERVED_CORE_INVARIANT_TYPES.has("perf_budget"), true);
+
+  // Domain inference: defaults to "api" when omitted, explicit domain still wins
+  assert.equal(inferDomainForInvariant({ type: "perf_budget" }), "api");
+  assert.equal(inferDomainForInvariant({ type: "perf_budget", domain: "cli" }), "cli");
+  assert.equal(inferDomainForInvariant({ type: "perf_budget", domain: "web" }), "web");
+
+  // Ephemeral trends files never trigger unmapped_code_change in analyzeImpact
+  const impactContract = makeDefaultContract({ name: "impact-trends", domain: "api", source: "http://127.0.0.1:3000" });
+  impactContract.invariants = [
+    {
+      id: "inv-health",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "Health latency",
+      tags: ["perf"],
+      input: { kind: "http", method: "GET", path: "/health", runs: 3, warmupRuns: 1 },
+      expected: { status: 200, maxP95Ms: 100, maxBytes: 1024 },
+      tolerance: {}
+    }
+  ];
+  const trendsImpact = analyzeImpact(
+    impactContract,
+    [
+      ".vibecode/trends.ndjson",
+      ".vibecode/trends.ndjson.tmp",
+      ".vibecode/trends.ndjson.tmp1234",
+      ".vibecode/trends.ndjson.9999.abcdef012345.tmp"
+    ],
+    { graph: new Map() }
+  );
+  assert.equal(trendsImpact.fallbackToFull, false);
+  assert.equal(trendsImpact.fallbackReason, "none");
+  assert.deepEqual(trendsImpact.changedFiles, []);
+  assert.deepEqual(trendsImpact.selectedInvariantIds, []);
+
+  // Schema validation: valid HTTP & CLI perf_budget pass
+  const dynSecret = ["sk", "live", "Cycle10SpecSecret9988"].join("_");
+  const validContract = makeDefaultContract({ name: "perf-suite", domain: "api", source: "http://127.0.0.1:3000" });
+  validContract.target.domains = ["api", "cli"];
+  validContract.invariants = [
+    {
+      id: "inv-perf-http",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "Fast health endpoint",
+      tags: ["perf"],
+      input: {
+        kind: "http",
+        method: "GET",
+        path: "/health",
+        runs: 5,
+        warmupRuns: 1,
+        timeoutMs: 5000,
+        query: { format: "json", api_key: dynSecret },
+        headers: { Authorization: `Bearer ${dynSecret}`, Accept: "application/json" }
+      },
+      expected: { status: 200, maxP50Ms: 50, maxP95Ms: 120, maxP99Ms: 200, maxMeanMs: 60, maxDurationMs: 250, minBytes: 2, maxBytes: 4096, maxErrorRate: 0 },
+      tolerance: {}
+    },
+    {
+      id: "inv-perf-cli",
+      domain: "cli",
+      type: "perf_budget",
+      severity: "hard",
+      description: "Fast CLI startup",
+      tags: ["perf"],
+      input: {
+        kind: "command",
+        args: ["--version"],
+        runs: 3,
+        warmupRuns: 0,
+        env: { NODE_ENV: "production", API_TOKEN: dynSecret }
+      },
+      expected: { exitCode: 0, maxP95Ms: 500, maxBytes: 512 },
+      tolerance: {}
+    }
+  ];
+  const validRes = validateContract(validContract);
+  assert.deepEqual(validRes.errors, []);
+  assert.equal(validRes.ok, true);
+
+  // SPEC.md renders perf_budget cleanly without leaking secrets
+  const specMd = buildSpecMarkdown(validContract);
+  assert.match(specMd, /inv-perf-http \(perf_budget, hard\)/);
+  assert.match(specMd, /inv-perf-cli \(perf_budget, hard\)/);
+  assert.match(specMd, /\*\*Kind:\*\* `http`/);
+  assert.match(specMd, /\*\*Kind:\*\* `command`/);
+  assert.match(specMd, /\*\*Runs:\*\* `5`/);
+  assert.match(specMd, /\*\*Max P95 Latency \(ms\):\*\* `120`/);
+  assert.match(specMd, /\*\*Max Payload Bytes:\*\* `4096`/);
+  assert.equal(specMd.includes(dynSecret), false, "perf_budget SPEC.md must never leak secrets");
+
+  // Schema validation rejects invalid budgets and runs < 1
+  const invalidContract = makeDefaultContract({ name: "perf-bad", domain: "api", source: "http://127.0.0.1:3000" });
+  invalidContract.invariants = [
+    {
+      id: "bad-perf-1",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "Invalid budgets",
+      tags: [],
+      input: { kind: "graphql" as unknown as "http", runs: 0, warmupRuns: -1, timeoutMs: 0 },
+      expected: {
+        maxP50Ms: -5,
+        maxP95Ms: "fast" as unknown as number,
+        maxP99Ms: Number.NaN,
+        maxMeanMs: -1,
+        maxDurationMs: Number.POSITIVE_INFINITY,
+        maxBytes: -10,
+        minBytes: "none" as unknown as number,
+        maxErrorRate: 1.5
+      },
+      tolerance: {}
+    },
+    {
+      id: "bad-perf-range",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "minBytes > maxBytes",
+      tags: [],
+      input: { runs: 1.5 },
+      expected: { minBytes: 500, maxBytes: 100 },
+      tolerance: {}
+    }
+  ];
+  const badRes = validateContract(invalidContract);
+  assert.equal(badRes.ok, false);
+  const paths = badRes.errors.map((e) => e.path);
+  for (const expectedPath of [
+    "$.invariants[0].input.kind",
+    "$.invariants[0].input.runs",
+    "$.invariants[0].input.warmupRuns",
+    "$.invariants[0].input.timeoutMs",
+    "$.invariants[0].expected.maxP50Ms",
+    "$.invariants[0].expected.maxP95Ms",
+    "$.invariants[0].expected.maxP99Ms",
+    "$.invariants[0].expected.maxMeanMs",
+    "$.invariants[0].expected.maxDurationMs",
+    "$.invariants[0].expected.maxBytes",
+    "$.invariants[0].expected.minBytes",
+    "$.invariants[0].expected.maxErrorRate",
+    "$.invariants[1].input.runs",
+    "$.invariants[1].expected.minBytes"
+  ]) {
+    assert.ok(paths.includes(expectedPath), `Missing expected validation error path ${expectedPath}; got ${JSON.stringify(paths)}`);
+  }
+});
+
+test("Cycle 10 oracle dispatch: perf_budget executes live via verifyContract, always bypasses replay cache, and redacts holdouts", async () => {
+  assert.equal(typeof (await getOracle("perf_budget")), "function");
+
+  let perfHits = 0;
+  const server = http.createServer((req, res) => {
+    const reqPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (reqPath === "/fast") {
+      perfHits++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, n: perfHits }));
+      return;
+    }
+    if (reqPath === "/secret-slow-holdout") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("x".repeat(512));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c10-oracle-"));
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    fs.writeFileSync(path.join(tmpDir, "ok.mjs"), 'process.stdout.write("hi\\n");\n', "utf8");
+
+    const contract = makeDefaultContract({ name: "c10-live", domain: "api", source: baseUrl });
+    contract.target.domains = ["api", "cli"];
+    contract.invariants = [
+      {
+        id: "inv-perf-live",
+        domain: "api",
+        type: "perf_budget",
+        severity: "hard",
+        description: "Fast endpoint budget",
+        tags: ["perf"],
+        input: { kind: "http", method: "GET", path: "/fast", runs: 2, warmupRuns: 0 },
+        expected: { status: 200, maxP95Ms: 2000, maxBytes: 256 },
+        tolerance: {}
+      },
+      {
+        id: "inv-cli-cacheable",
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        description: "Normal CLI check",
+        tags: [],
+        input: { args: [] },
+        expected: { exitCode: 0, stdoutExact: "hi\n" },
+        tolerance: {}
+      }
+    ];
+
+    const cliTarget = `"${process.execPath}" "${path.join(tmpDir, "ok.mjs")}"`;
+    const run1 = await verifyContract(contract, {
+      target: baseUrl,
+      targets: { api: baseUrl, cli: cliTarget },
+      cwd: tmpDir,
+      useCache: true
+    });
+    assert.equal(run1.gate.passed, true, JSON.stringify(run1));
+    assert.equal(perfHits, 2, "run1 executes 2 measured HTTP requests");
+
+    // Second run with useCache: true must cache CLI check but STILL execute perf_budget live
+    const run2 = await verifyContract(contract, {
+      target: baseUrl,
+      targets: { api: baseUrl, cli: cliTarget },
+      cwd: tmpDir,
+      useCache: true
+    });
+    assert.equal(run2.gate.passed, true, JSON.stringify(run2));
+    assert.equal(perfHits, 4, "perf_budget must NEVER be served from replay cache");
+    assert.notEqual(run2.results[0].metrics?.cached, true);
+    assert.equal(run2.results[1].metrics?.cached, true);
+
+    // Holdout perf_budget failure stays strictly redacted
+    const holdoutContract: ContractV02 = {
+      ...contract,
+      invariants: [
+        {
+          id: "inv-perf-holdout",
+          domain: "api",
+          type: "perf_budget",
+          severity: "hard",
+          description: "Hidden perf check",
+          tags: ["holdout"],
+          holdout: true,
+          holdoutHint: "Reduce hidden endpoint response size",
+          input: { kind: "http", method: "GET", path: "/secret-slow-holdout", runs: 2, warmupRuns: 0 },
+          expected: { status: 200, maxBytes: 10 },
+          tolerance: {}
+        }
+      ]
+    };
+    const holdoutReport = await verifyContract(holdoutContract, { target: baseUrl, cwd: tmpDir });
+    assert.equal(holdoutReport.gate.passed, false);
+    const hidden = holdoutReport.results[0];
+    assert.equal(hidden.metrics?.redacted, true);
+    assert.deepEqual(hidden.failures, ["Reduce hidden endpoint response size"]);
+    assert.equal(JSON.stringify(hidden).includes("secret-slow-holdout"), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

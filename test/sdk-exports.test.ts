@@ -1216,3 +1216,84 @@ test("Cycle 9 SDK: unified security helpers are exported and typed cleanly", asy
   const dynKey = ["sk", "live", "Cycle9SdkSmoke012345"].join("_");
   assert.equal(sdk.redactSensitiveText(`prefix_${dynKey}.ts`), "prefix_[REDACTED].ts");
 });
+
+test("Cycle 10 SDK: perf-budget oracle and trends ledger public symbols & types are exported cleanly", async () => {
+  const perfMod = await import("../dist/oracles/perf-budget.js");
+  const trendsMod = await import("../dist/diagnostics/trends.js");
+  const exported = sdk as unknown as Record<string, unknown>;
+
+  for (const name of Object.keys(perfMod).filter((n) => n !== "verifyInvariant")) {
+    assert.equal(exported[name], (perfMod as Record<string, unknown>)[name], `SDK must re-export perf-budget symbol ${name}`);
+  }
+  for (const name of Object.keys(trendsMod)) {
+    assert.equal(exported[name], (trendsMod as Record<string, unknown>)[name], `SDK must re-export trends symbol ${name}`);
+  }
+  assert.equal(sdk.VALID_TYPES.has("perf_budget"), true);
+  assert.equal(sdk.VALID_INVARIANT_TYPES.has("perf_budget"), true);
+  assert.equal(sdk.RESERVED_CORE_INVARIANT_TYPES.has("perf_budget"), true);
+
+  const dtsContent = fs.readFileSync(path.join(REPO_ROOT, "dist", "index.d.ts"), "utf8");
+  for (const sym of [
+    "DEFAULT_PERF_RUNS",
+    "MAX_PERF_RUNS",
+    "DEFAULT_PERF_WARMUP",
+    "MAX_PERF_WARMUP",
+    "DEFAULT_PERF_TIMEOUT_MS",
+    "MAX_PERF_TIMEOUT_MS",
+    "MAX_PERF_BODY_BYTES",
+    "computeLatencyPercentiles",
+    "evaluatePerfBudget",
+    "verifyPerfBudget",
+    "TRENDS_FILE",
+    "MAX_TREND_ENTRIES",
+    "MAX_TRENDS_FILE_BYTES",
+    "DEFAULT_TREND_WINDOW",
+    "DEFAULT_MAX_TREND_BRIEF_CHARS",
+    "renderSparkline",
+    "buildTrendEntry",
+    "readTrendEntries",
+    "appendTrendEntry",
+    "analyzeTrends",
+    "formatPrettyTrends"
+  ]) {
+    assert.match(dtsContent, new RegExp(`\\b${sym}\\b`), `dist/index.d.ts missing ${sym}`);
+  }
+
+  // Runtime + compile-time type smoke checks for Cycle 10 exports
+  const kind: import("../dist/index.js").PerfBudgetKind = "http";
+  const sample: import("../dist/index.js").PerfSample = { run: 1, durationMs: 12, bytes: 64, ok: true, status: 200 };
+  const pct: import("../dist/index.js").LatencyPercentiles = sdk.computeLatencyPercentiles([10, 20, 30]);
+  const spec: import("../dist/index.js").PerfBudgetSpec = { maxP95Ms: 50, maxBytes: 128 };
+  const evalRes: import("../dist/index.js").PerfBudgetEvaluation = sdk.evaluatePerfBudget([sample], spec);
+  const perfIn: import("../dist/index.js").PerfBudgetInput = { kind, path: "/health", runs: 3 };
+  assert.equal(pct.p50Ms, 20);
+  assert.equal(evalRes.passed, true);
+  assert.ok(perfIn.runs === 3);
+
+  const invSample: import("../dist/index.js").TrendInvariantSample = { id: "inv-1", status: "pass", durationMs: 15 };
+  const trendEntry: import("../dist/index.js").TrendEntry = {
+    timestamp: new Date().toISOString(),
+    gateStatus: "pass",
+    compositeScore: 1,
+    hardPassed: 1,
+    hardTotal: 1,
+    hardParity: 1,
+    softPassed: 0,
+    softTotal: 0,
+    totalDurationMs: 15,
+    holdoutCount: 0,
+    visibleInvariants: [invSample]
+  };
+  const recOpts: import("../dist/index.js").RecordTrendOptions = { mode: "exact" };
+  const analyzeOpts: import("../dist/index.js").AnalyzeTrendsOptions = { window: 10 };
+  const prettyOpts: import("../dist/index.js").FormatPrettyTrendsOptions = { color: false };
+  const trendReport: import("../dist/index.js").TrendReport = sdk.analyzeTrends([trendEntry], analyzeOpts);
+  const dir: import("../dist/index.js").TrendDirection = trendReport.direction;
+  const drift: import("../dist/index.js").LatencyDriftSummary = trendReport.latencyDrift;
+  const hotspots: import("../dist/index.js").HotspotEntry[] = trendReport.hotspots;
+  assert.equal(dir, "insufficient_data");
+  assert.equal(drift.regressed, false);
+  assert.deepEqual(hotspots, []);
+  assert.match(sdk.formatPrettyTrends(trendReport, prettyOpts), /\[TRENDS\]/);
+  assert.ok(recOpts.mode === "exact");
+});

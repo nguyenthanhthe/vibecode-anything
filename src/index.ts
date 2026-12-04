@@ -147,6 +147,26 @@ export type {
   WsProtocolInput,
   WsProtocolStep
 } from "./oracles/stream.js";
+export {
+  DEFAULT_PERF_RUNS,
+  DEFAULT_PERF_TIMEOUT_MS,
+  DEFAULT_PERF_WARMUP,
+  MAX_PERF_BODY_BYTES,
+  MAX_PERF_RUNS,
+  MAX_PERF_TIMEOUT_MS,
+  MAX_PERF_WARMUP,
+  computeLatencyPercentiles,
+  evaluatePerfBudget,
+  verifyPerfBudget
+} from "./oracles/perf-budget.js";
+export type {
+  LatencyPercentiles,
+  PerfBudgetEvaluation,
+  PerfBudgetInput,
+  PerfBudgetKind,
+  PerfBudgetSpec,
+  PerfSample
+} from "./oracles/perf-budget.js";
 
 // Parity scoring & holdout redaction
 export {
@@ -671,6 +691,30 @@ export type {
   MutationRiskSeverity,
   StrengthGrade
 } from "./diagnostics/mutation-audit.js";
+export {
+  DEFAULT_MAX_TREND_BRIEF_CHARS,
+  DEFAULT_TREND_WINDOW,
+  MAX_TRENDS_FILE_BYTES,
+  MAX_TREND_ENTRIES,
+  TRENDS_FILE,
+  analyzeTrends,
+  appendTrendEntry,
+  buildTrendEntry,
+  formatPrettyTrends,
+  readTrendEntries,
+  renderSparkline
+} from "./diagnostics/trends.js";
+export type {
+  AnalyzeTrendsOptions,
+  FormatPrettyTrendsOptions,
+  HotspotEntry,
+  LatencyDriftSummary,
+  RecordTrendOptions,
+  TrendDirection,
+  TrendEntry,
+  TrendInvariantSample,
+  TrendReport
+} from "./diagnostics/trends.js";
 
 // Client MCP + skill setup
 export {

@@ -79,6 +79,7 @@ const KNOWN_INVARIANT_TYPES: ReadonlySet<string> = new Set([
   "http_workflow",
   "http_stream",
   "ws_protocol",
+  "perf_budget",
   "web_route",
   "web_flow",
   "web_network",
@@ -273,6 +274,18 @@ const RISKS: Record<string, RiskTemplate> = {
     message: "SVG security/accessibility guards are disabled.",
     mutantScenario: "An SVG with inline <script> or no accessible name passes.",
     recommendation: "Remove allowScripts and keep requireAccessibleName enabled."
+  },
+  PERF_NO_BUDGET: {
+    severity: "high", deduction: 45,
+    message: "Performance budget invariant declares neither a latency nor a payload byte budget.",
+    mutantScenario: "A slow or bloated regression passes because no latency percentile or byte ceiling is enforced.",
+    recommendation: "Set latency budgets (maxP95Ms, maxP50Ms, maxMeanMs, maxDurationMs) and/or payload bounds (maxBytes, minBytes)."
+  },
+  PERF_SINGLE_RUN: {
+    severity: "low", deduction: 10,
+    message: "Performance budget executes only a single measured run (runs: 1).",
+    mutantScenario: "A single noisy sample hides tail-latency regressions or produces unstable p95/p99 measurements.",
+    recommendation: "Set input.runs >= 3 (default 5) with warmupRuns >= 1 for stable latency percentiles."
   }
 };
 
@@ -504,6 +517,19 @@ function auditStateFile(expected: unknown, input: unknown, codes: Set<string>): 
   if (!hasAny(expected, ["jsonSchema", "jsonSubset", "expectedJson", "jsonPaths", "jsonPath"])) codes.add("STATE_NO_ASSERTIONS");
 }
 
+const PERF_BUDGET_KEYS = [
+  "maxP50Ms", "maxP95Ms", "maxP99Ms", "maxMeanMs", "maxDurationMs", "maxBytes", "minBytes"
+] as const;
+
+function auditPerfBudget(expected: unknown, input: unknown, codes: Set<string>): void {
+  const hasBudget = PERF_BUDGET_KEYS.some((k) => {
+    const v = num(own(expected, k));
+    return v !== undefined && v >= 0;
+  });
+  if (!hasBudget) codes.add("PERF_NO_BUDGET");
+  if (num(own(input, "runs")) === 1) codes.add("PERF_SINGLE_RUN");
+}
+
 function auditSvg(expected: unknown, input: unknown, codes: Set<string>): void {
   if (own(expected, "allowScripts") === true || own(input, "allowScripts") === true || own(expected, "requireAccessibleName") === false) {
     codes.add("SVG_WEAK_GUARD");
@@ -542,6 +568,7 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     else if (t === "http") auditHttp(expected, codes);
     else if (t === "http_workflow") auditWorkflow(input, codes);
     else if (t === "http_stream" || t === "ws_protocol") auditStream(t, expected, input, codes);
+    else if (t === "perf_budget") auditPerfBudget(expected, input, codes);
     else if (t === "web_route") auditWebRoute(expected, codes);
     else if (t === "web_flow") auditWebFlow(expected, input, codes);
     else if (t === "web_ui_states") auditUiStates(expected, input, codes);

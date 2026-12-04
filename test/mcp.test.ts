@@ -2143,3 +2143,235 @@ test("Cycle 9 MCP polish: vibecode_verify enforces ALLOWED_VERIFY_KEYS, preserve
     cleanupDir(tmpDir);
   }
 });
+
+test("Cycle 10 MCP wiring: vibecode_verify trends ledger & vibecode_status includeTrends/trendWindow with holdout/vault opacity", async () => {
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-c10-mcp-");
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const runtimeSecret = ["c10", "mcp", "tok", "55443322"].join("_");
+  const holdoutSentinel = "HOLDOUT_C10_MCP_SENTINEL_8831";
+
+  try {
+    fs.writeFileSync(
+      path.join(workDir, "ok.mjs"),
+      `const args = process.argv.slice(2);\nif (args.includes("--holdout")) { console.log(${JSON.stringify(holdoutSentinel)}); } else { console.log("ok-fast"); }\n`
+    );
+
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c10-mcp-app", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-ok",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "visible check",
+            tags: ["smoke"],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutContains: ["ok-fast"] },
+            tolerance: {}
+          },
+          {
+            id: "inv-perf-cmd",
+            domain: "cli",
+            type: "perf_budget",
+            severity: "hard",
+            description: "command latency and byte budget",
+            tags: ["perf"],
+            input: { kind: "command", args: [], runs: 2, warmupRuns: 0 },
+            expected: { exitCode: 0, maxP95Ms: 5000, maxBytes: 1024 },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "hidden check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["--holdout"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+
+    const mcp = createMcpServer({ cwd: workDir });
+    let id = 0;
+
+    // 1. tools/list advertises includeTrends and trendWindow on vibecode_status
+    const listRes = (await mcp.handleMessage({
+      jsonrpc: "2.0",
+      id: ++id,
+      method: "tools/list"
+    })) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema?: { properties?: Record<string, Record<string, unknown>> };
+        }>;
+      };
+    };
+    const statusTool = listRes.result.tools.find((t) => t.name === "vibecode_status");
+    assert.ok(statusTool, "vibecode_status tool missing");
+    assert.equal(statusTool.inputSchema?.properties?.includeTrends?.type, "boolean");
+    assert.equal(statusTool.inputSchema?.properties?.trendWindow?.type, "integer");
+    assert.equal(statusTool.inputSchema?.properties?.trendWindow?.minimum, 1);
+    assert.equal(statusTool.inputSchema?.properties?.trendWindow?.maximum, 200);
+
+    const callTool = async (name: string, args: Record<string, unknown>) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++id,
+        method: "tools/call",
+        params: { name, arguments: args }
+      })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(workDir, "ok.mjs"))}`;
+    const trendsFile = path.join(workDir, ".vibecode", "trends.ndjson");
+
+    // 2. vibecode_verify with noReport: true does not write trends.ndjson
+    const noRepRes = await callTool("vibecode_verify", { target: targetCmd, noReport: true });
+    assert.notEqual(noRepRes.result.isError, true, noRepRes.result.content[0].text);
+    assert.equal(fs.existsSync(trendsFile), false, "noReport: true must not write trends.ndjson");
+
+    // 3. vibecode_verify appends to trends.ndjson without leaking holdouts, vault, or runtime vars
+    for (let i = 0; i < 3; i++) {
+      const vRes = await callTool("vibecode_verify", {
+        target: targetCmd,
+        vars: { API_TOKEN: runtimeSecret }
+      });
+      assert.notEqual(vRes.result.isError, true, vRes.result.content[0].text);
+      assert.equal(vRes.result.content[0].text.includes(runtimeSecret), false);
+      assert.equal(vRes.result.content[0].text.includes(holdoutSentinel), false);
+    }
+    assert.equal(fs.existsSync(trendsFile), true);
+    const rawTrends = fs.readFileSync(trendsFile, "utf8");
+    assert.equal(rawTrends.includes(holdoutSentinel), false, "trends.ndjson must not leak holdout sentinel");
+    assert.equal(rawTrends.includes("inv-holdout"), false, "trends.ndjson must not leak holdout id");
+    assert.equal(rawTrends.includes(runtimeSecret), false, "trends.ndjson must not leak runtime secret");
+    assert.equal(rawTrends.includes(vaultDir), false, "trends.ndjson must not leak vault dir");
+
+    // 4. vibecode_status without includeTrends omits trends
+    const statusPlain = await callTool("vibecode_status", {});
+    assert.notEqual(statusPlain.result.isError, true, statusPlain.result.content[0].text);
+    assert.equal("trends" in statusPlain.result.structuredContent, false);
+
+    // 5. vibecode_status with includeTrends + trendWindow returns bounded redacted trends
+    const statusTrends = await callTool("vibecode_status", { includeTrends: true, trendWindow: 2 });
+    assert.notEqual(statusTrends.result.isError, true, statusTrends.result.content[0].text);
+    assert.equal(statusTrends.result.content[0].text.includes(holdoutSentinel), false);
+    assert.equal(statusTrends.result.content[0].text.includes("inv-holdout"), false);
+    assert.equal(statusTrends.result.content[0].text.includes(vaultDir), false);
+    const trends = statusTrends.result.structuredContent.trends as {
+      runCount: number;
+      windowSize: number;
+      scoreSparkline: string;
+      durationSparkline: string;
+      latest?: { holdoutCount: number; visibleInvariants: Array<{ id: string }> };
+      hotspots: Array<{ id: string }>;
+      summaryBrief: string;
+    };
+    assert.equal(trends.runCount, 3);
+    assert.equal(trends.windowSize, 2);
+    assert.equal(trends.scoreSparkline.length, 2);
+    assert.equal(trends.durationSparkline.length, 2);
+    assert.equal(trends.latest?.holdoutCount, 1);
+    assert.deepEqual(
+      trends.latest?.visibleInvariants.map((v) => v.id).sort(),
+      ["inv-ok", "inv-perf-cmd"]
+    );
+    assert.equal(typeof trends.summaryBrief, "string");
+
+    // 6. Defense-in-depth: manually injected holdout ID and vault-like path in trends.ndjson are stripped/redacted
+    const syntheticVaultLeak = ".vibecode-vault/holdouts-deadbeef.json";
+    fs.appendFileSync(
+      trendsFile,
+      `${JSON.stringify({
+        timestamp: "2026-12-05T00:00:00.000Z",
+        gateStatus: "fail",
+        compositeScore: 0.5,
+        hardPassed: 1,
+        hardTotal: 2,
+        hardParity: 0.5,
+        softPassed: 0,
+        softTotal: 0,
+        totalDurationMs: 25,
+        holdoutCount: 1,
+        visibleInvariants: [
+          { id: "inv-ok", status: "pass", durationMs: 5 },
+          { id: "inv-holdout", status: "fail", durationMs: 12 },
+          { id: `inv-path-${syntheticVaultLeak}`, status: "fail", durationMs: 8 }
+        ]
+      })}\n`,
+      "utf8"
+    );
+    const scrubbedStatus = await callTool("vibecode_status", { includeTrends: true });
+    assert.notEqual(scrubbedStatus.result.isError, true, scrubbedStatus.result.content[0].text);
+    const scrubbedText = scrubbedStatus.result.content[0].text;
+    assert.equal(scrubbedText.includes("inv-holdout"), false, "injected holdout ID must be stripped");
+    assert.equal(scrubbedText.includes(".vibecode-vault"), false, "vault path must be redacted");
+    assert.equal(scrubbedText.includes("holdouts-deadbeef.json"), false, "holdout filename must be redacted");
+    const scrubbedTrends = scrubbedStatus.result.structuredContent.trends as {
+      latest?: { visibleInvariants: Array<{ id: string }> };
+      hotspots: Array<{ id: string }>;
+    };
+    assert.equal(
+      scrubbedTrends.latest?.visibleInvariants.some((v) => v.id === "inv-holdout"),
+      false
+    );
+    assert.equal(
+      scrubbedTrends.hotspots.some((h) => h.id === "inv-holdout"),
+      false
+    );
+
+    // 7. Strict argument validation rejects malformed includeTrends / trendWindow / unknown keys
+    for (const [label, badArgs] of [
+      ["string includeTrends", { includeTrends: "yes" }],
+      ["zero trendWindow", { includeTrends: true, trendWindow: 0 }],
+      ["huge trendWindow", { includeTrends: true, trendWindow: 201 }],
+      ["fractional trendWindow", { includeTrends: true, trendWindow: 1.5 }],
+      ["unknown revealHoldouts", { revealHoldouts: true }]
+    ] as const) {
+      const res = await callTool("vibecode_status", badArgs as Record<string, unknown>);
+      assert.equal(res.result.isError, true, `${label} should fail`);
+      const err = res.result.structuredContent.error as { code?: string };
+      assert.equal(err?.code, "CONTRACT_INVALID", `${label}: ${JSON.stringify(err)}`);
+    }
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(tmpDir);
+  }
+});

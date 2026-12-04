@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, resolveWorkspace } from "./store.js";
 import { redactSensitiveText } from "./security.js";
-import { redactHeaders } from "../ingestors/trace.js";
+import { isSensitiveQueryParam, redactHeaders } from "../ingestors/trace.js";
 import type {
   BBox,
   ContractSlice,
@@ -840,6 +840,114 @@ function renderWebUiStatesInvariant(lines: string[], inv: Invariant): void {
   checks.forEach((check, i) => lines.push(`  - ${describeUiStateCheck(check, i)}`));
 }
 
+function redactSpecQuery(query: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(query)) {
+    if (FORBIDDEN_SPEC_KEYS.has(k) || v === undefined) continue;
+    if (isSensitiveQueryParam(k) || SENSITIVE_SPEC_VAR_RE.test(k)) {
+      out[k] = "[REDACTED]";
+    } else if (typeof v === "string") {
+      out[k] = redactSensitiveText(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function renderPerfBudgetInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  const kind =
+    input.kind === "http" || input.kind === "command"
+      ? input.kind
+      : inv.domain === "cli" || (Array.isArray(input.args) && typeof input.path !== "string")
+        ? "command"
+        : "http";
+
+  lines.push(`- **Kind:** ${inlineCode(kind)}`);
+  if (kind === "http") {
+    if (typeof input.method === "string" && input.method.trim().length > 0) {
+      lines.push(`- **Method:** ${inlineCode(redactSensitiveText(input.method.trim().toUpperCase()))}`);
+    }
+    if (typeof input.path === "string" && input.path.trim().length > 0) {
+      lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+    }
+    if (hasNonEmptyRecord(input.query)) {
+      lines.push("- **Query:**");
+      lines.push(renderJsonBlock(redactSpecQuery(input.query as Record<string, unknown>)));
+    }
+    if (hasNonEmptyRecord(input.headers)) {
+      const safeHeaders = redactSpecHeaders(input.headers);
+      if (hasNonEmptyRecord(safeHeaders)) {
+        lines.push("- **Request Headers:**");
+        lines.push(renderJsonBlock(safeHeaders));
+      }
+    }
+    if (input.body !== undefined && input.body !== null) {
+      if (typeof input.body === "string") {
+        pushTextAssertionBlock(lines, "Request Body", redactSensitiveText(input.body));
+      } else {
+        lines.push("- **Request Body:**");
+        lines.push(renderJsonBlock(redactPluginSpecValue(input.body), true));
+      }
+    }
+  } else {
+    if (Array.isArray(input.args)) {
+      const argsText =
+        input.args.length > 0
+          ? input.args.map((a) => inlineCode(redactSensitiveText(String(a)))).join(" ")
+          : "`(none)`";
+      lines.push(`- **Args:** ${argsText}`);
+    }
+    if (hasNonEmptyRecord(input.env)) {
+      lines.push("- **Env:**");
+      lines.push(renderJsonBlock(redactPluginSpecValue(input.env)));
+    }
+    if (typeof input.cwd === "string" && input.cwd.length > 0) {
+      lines.push(`- **Working Directory:** ${inlineCode(redactSensitiveText(input.cwd))}`);
+    }
+  }
+  if (hasNonEmptyRecord(input.vars)) {
+    const safeVars: Record<string, string> = {};
+    for (const [k, v] of Object.entries(redactSpecVars(input.vars as Record<string, string>))) {
+      safeVars[k] = redactSensitiveText(v);
+    }
+    lines.push("- **Variables:**");
+    lines.push(renderJsonBlock(safeVars));
+  }
+  if (typeof input.runs === "number" && Number.isFinite(input.runs)) {
+    lines.push(`- **Runs:** \`${input.runs}\``);
+  }
+  if (typeof input.warmupRuns === "number" && Number.isFinite(input.warmupRuns)) {
+    lines.push(`- **Warmup Runs:** \`${input.warmupRuns}\``);
+  }
+  if (typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)) {
+    lines.push(`- **Timeout (ms):** \`${input.timeoutMs}\``);
+  }
+  if (expected.status !== undefined) {
+    lines.push(`- **Expected Status:** ${formatNumberOrArray(expected.status)}`);
+  }
+  if (expected.exitCode !== undefined) {
+    lines.push(`- **Expected Exit Code:** ${formatNumberOrArray(expected.exitCode)}`);
+  }
+  const budgetLabels: Array<[keyof typeof expected, string]> = [
+    ["maxP50Ms", "Max P50 Latency (ms)"],
+    ["maxP95Ms", "Max P95 Latency (ms)"],
+    ["maxP99Ms", "Max P99 Latency (ms)"],
+    ["maxMeanMs", "Max Mean Latency (ms)"],
+    ["maxDurationMs", "Max Duration (ms)"],
+    ["minBytes", "Min Payload Bytes"],
+    ["maxBytes", "Max Payload Bytes"],
+    ["maxErrorRate", "Max Error Rate"]
+  ];
+  for (const [key, label] of budgetLabels) {
+    const val = expected[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      lines.push(`- **${label}:** \`${val}\``);
+    }
+  }
+}
+
 function renderGenericPluginInvariant(lines: string[], inv: Invariant): void {
   const { input, expected, tolerance } = inv;
   if (typeof input.path === "string" && input.path.trim().length > 0) {
@@ -892,6 +1000,9 @@ function renderInvariantSection(inv: Invariant): string {
       break;
     case "ws_protocol":
       renderWsProtocolInvariant(lines, inv);
+      break;
+    case "perf_budget":
+      renderPerfBudgetInvariant(lines, inv);
       break;
     case "image_layout":
     case "image_perceptual":

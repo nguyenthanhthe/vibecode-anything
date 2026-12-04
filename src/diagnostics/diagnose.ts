@@ -38,6 +38,7 @@ export type FailureCategory =
   | "STATE_ORDER_BROKEN"
   | "STREAM_TRUNCATED"
   | "FLAKY_NONDETERMINISM"
+  | "PERFORMANCE_REGRESSION"
   | "ANTI_CHEAT_VIOLATION"
   | "ADAPTER_UNAVAILABLE"
   | "BEHAVIORAL_MISMATCH";
@@ -604,6 +605,25 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
         );
   }
 
+  // 3c. Performance / payload budget regression.
+  const perfDiff = ownProp(result, "diff");
+  if (
+    ownProp(perfDiff, "code") === "PERFORMANCE_REGRESSION" ||
+    result.type === "perf_budget" ||
+    /\b(?:p50|p95|p99|mean|maxDuration)\s+latency\s+[0-9.]+ms\s*>\s*max(?:P50|P95|P99|Mean|Duration)Ms\b/i.test(text) ||
+    /\bpayload\s+(?:maxBytes\s+[0-9.]+\s*>\s*maxBytes|minBytes\s+[0-9.]+\s*<\s*minBytes)\b/i.test(text)
+  ) {
+    const highConf =
+      ownProp(perfDiff, "code") === "PERFORMANCE_REGRESSION" ||
+      /\b(?:latency|maxBytes|minBytes|errorRate|timed?\s*out)\b/i.test(text);
+    return makeCls(
+      "PERFORMANCE_REGRESSION",
+      highConf ? "high" : "medium",
+      `Performance budget regression: ${firstLine}`,
+      "Optimize hot path / eliminate N+1 or payload bloat; profile slow handlers/queries, trim oversized responses, and ensure latency percentiles and byte sizes stay within budget."
+    );
+  }
+
   // 4. Authentication / authorization failure.
   const workflowStepSummaries = ownProp(resultMetrics, "stepSummaries");
   const workflowAuthStepFailed =
@@ -865,6 +885,10 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     [
       "ws_protocol",
       "Inspect the WebSocket upgrade handshake, RFC 6455 frame handling, message payloads, and closing handshake behavior."
+    ],
+    [
+      "perf_budget",
+      "Optimize hot path / eliminate N+1 or payload bloat and verify latency percentiles and byte budgets."
     ],
     ["command", "Compare CLI exit code, stdout/stderr, and filesystem side effects against the reference implementation."]
   ]);

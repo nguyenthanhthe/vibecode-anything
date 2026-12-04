@@ -1181,3 +1181,113 @@ test("Cycle 8 lint --strength: combines contract lint with oracle strength audit
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Cycle 10 lint: perf_budget flags weak expectations and literal secrets in headers/env/query without leaking values", () => {
+  const dynStripe = ["sk", "live", "LintPerfBudgetSecret9911"].join("_");
+  const dynGhp = ["ghp", "LintPerfBudgetToken1234567890abcdef123456"].join("_");
+  const dynEnvSecret = ["vc", "env", "secret", "887766"].join("_");
+
+  // 1. Clean perf_budget invariants with placeholders and latency/byte/status/exitCode expectations pass with 0 issues
+  const clean = makeCleanContract();
+  clean.slices = undefined;
+  clean.target.domains = ["api", "cli"];
+  clean.invariants = [
+    {
+      id: "perf-http-clean",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "Latency + bytes budget with safe template",
+      tags: ["perf"],
+      input: {
+        kind: "http",
+        method: "GET",
+        path: "/items",
+        runs: 5,
+        headers: { Authorization: "Bearer {{vars.API_TOKEN}}" },
+        query: { api_key: "{{vars.API_KEY}}" }
+      },
+      expected: { maxP95Ms: 120, maxBytes: 4096 },
+      tolerance: {}
+    },
+    {
+      id: "perf-cli-clean",
+      domain: "cli",
+      type: "perf_budget",
+      severity: "hard",
+      description: "CLI exitCode + latency budget with safe env placeholder",
+      tags: ["perf"],
+      input: {
+        kind: "command",
+        args: ["--help"],
+        runs: 3,
+        env: { API_TOKEN: "{{vars.API_TOKEN}}", MODE: "fast" }
+      },
+      expected: { exitCode: 0, maxP50Ms: 250 },
+      tolerance: {}
+    }
+  ];
+  const cleanReport = lintContract(clean);
+  assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport.issues));
+  assert.deepEqual(cleanReport.issues, []);
+
+  // 2. Weak perf_budget (no latency/byte/status/exitCode) + secret literals in headers/env/query
+  const bad = makeCleanContract();
+  bad.slices = undefined;
+  bad.target.domains = ["api", "cli"];
+  bad.invariants = [
+    {
+      id: "perf-weak-leaky",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "Empty expectations + leaked header/query secrets",
+      tags: [],
+      input: {
+        kind: "http",
+        method: "GET",
+        path: "/leaky",
+        runs: 3,
+        headers: { Authorization: `Bearer ${dynGhp}`, "X-Custom-Header": dynStripe },
+        query: { api_key: dynEnvSecret, custom: dynStripe }
+      },
+      expected: { maxErrorRate: 0 },
+      tolerance: {}
+    },
+    {
+      id: "perf-cli-leaky-env",
+      domain: "cli",
+      type: "perf_budget",
+      severity: "hard",
+      description: "Leaked env secrets",
+      tags: [],
+      input: {
+        kind: "command",
+        args: ["--run"],
+        runs: 3,
+        env: { API_TOKEN: dynEnvSecret, CUSTOM_FLAG: dynStripe }
+      },
+      expected: { maxBytes: 1024 },
+      tolerance: {}
+    }
+  ];
+  const badReport = lintContract(bad);
+  assert.equal(badReport.ok, false);
+  const weakIssues = badReport.issues.filter((i) => i.code === "WEAK_INVARIANT");
+  assert.equal(weakIssues.length, 1);
+  assert.equal(weakIssues[0].path, "$.invariants[0].expected");
+
+  const secretPaths = badReport.issues.filter((i) => i.code === "SECRET_EXPOSED").map((i) => i.path);
+  assert.ok(secretPaths.includes("$.invariants[0].input.headers.Authorization"), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes("$.invariants[0].input.headers.X-Custom-Header"), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes("$.invariants[0].input.query.api_key"), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes("$.invariants[0].input.query.custom"), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes("$.invariants[1].input.env.API_TOKEN"), JSON.stringify(secretPaths));
+  assert.ok(secretPaths.includes("$.invariants[1].input.env.CUSTOM_FLAG"), JSON.stringify(secretPaths));
+
+  // Lint output must never echo raw secret values
+  const serialized = JSON.stringify(badReport) + "\n" + formatPrettyLint(badReport);
+  for (const s of [dynStripe, dynGhp, dynEnvSecret]) {
+    assert.equal(serialized.includes(s), false, `Lint report leaked secret ${s}`);
+  }
+});

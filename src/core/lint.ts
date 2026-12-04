@@ -523,6 +523,21 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
       );
     }
 
+    case "perf_budget":
+      return (
+        (typeof expected.maxP50Ms === "number" && Number.isFinite(expected.maxP50Ms) && expected.maxP50Ms >= 0) ||
+        (typeof expected.maxP95Ms === "number" && Number.isFinite(expected.maxP95Ms) && expected.maxP95Ms >= 0) ||
+        (typeof expected.maxP99Ms === "number" && Number.isFinite(expected.maxP99Ms) && expected.maxP99Ms >= 0) ||
+        (typeof expected.maxMeanMs === "number" && Number.isFinite(expected.maxMeanMs) && expected.maxMeanMs >= 0) ||
+        (typeof expected.maxDurationMs === "number" && Number.isFinite(expected.maxDurationMs) && expected.maxDurationMs >= 0) ||
+        (typeof expected.maxBytes === "number" && Number.isFinite(expected.maxBytes) && expected.maxBytes >= 0) ||
+        (typeof expected.minBytes === "number" && Number.isFinite(expected.minBytes) && expected.minBytes >= 0) ||
+        typeof expected.status === "number" ||
+        isNonEmptyArray(expected.status) ||
+        typeof expected.exitCode === "number" ||
+        isNonEmptyArray(expected.exitCode)
+      );
+
     case "web_route":
       return (
         typeof expected.status === "number" ||
@@ -656,6 +671,37 @@ function auditUiStatesChecks(input: Record<string, unknown>, inputPath: string, 
   });
 }
 
+/** Audit perf_budget headers/env/query for embedded secret tokens even under non-standard key names. */
+function auditPerfBudgetSecrets(
+  input: Record<string, unknown>,
+  inputPath: string,
+  invId: string,
+  issues: ContractLintIssue[]
+): void {
+  const alreadyFlagged = (p: string): boolean => issues.some((i) => i.code === "SECRET_EXPOSED" && i.path === p);
+  for (const section of ["headers", "env", "query"] as const) {
+    const rec = input[section];
+    if (!isObject(rec)) continue;
+    const sectionPath = `${inputPath}.${section}`;
+    for (const [key, entry] of Object.entries(rec)) {
+      if (typeof entry !== "string" && typeof entry !== "number" && typeof entry !== "boolean") continue;
+      const strVal = String(entry);
+      if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
+      const childPath = formatPropPath(sectionPath, key);
+      if (alreadyFlagged(childPath)) continue;
+      if (redactSensitiveText(strVal) !== strVal) {
+        issues.push({
+          code: "SECRET_EXPOSED",
+          severity: "error",
+          path: childPath,
+          message: `perf_budget input.${section} entry "${sanitizeLine(key)}" in "${sanitizeLine(invId)}" contains a literal secret value.`,
+          suggestion: 'Replace the literal with a "{{vars.NAME}}" placeholder and supply it at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+        });
+      }
+    }
+  }
+}
+
 function isHandledByDedicatedRule(path: string, message: string): boolean {
   if (/^\$\.invariants\[\d+\]\.id$/.test(path) && message.startsWith("Duplicate invariant id:")) {
     return true;
@@ -779,6 +825,9 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
       }
       if (inv.type === "web_ui_states" && isObject(inv.input)) {
         auditUiStatesChecks(inv.input, `${basePath}.input`, invId, issues);
+      }
+      if (inv.type === "perf_budget" && isObject(inv.input)) {
+        auditPerfBudgetSecrets(inv.input, `${basePath}.input`, invId, issues);
       }
 
       // e. DUPLICATE_PROBE

@@ -40,8 +40,19 @@ const VALID_TYPES: Set<string> = new Set([
   "http_workflow",
   "http_stream",
   "ws_protocol",
+  "perf_budget",
   "repo_exports"
 ]);
+const VALID_PERF_BUDGET_KINDS: Set<string> = new Set(["http", "command"]);
+const PERF_BUDGET_NONNEG_KEYS = [
+  "maxP50Ms",
+  "maxP95Ms",
+  "maxP99Ms",
+  "maxMeanMs",
+  "maxDurationMs",
+  "maxBytes",
+  "minBytes"
+] as const;
 const PLUGIN_INVARIANT_TYPE_RE = /^plugin_[a-z][a-z0-9_-]{0,47}$/;
 
 function isValidInvariantType(type: unknown): type is InvariantType {
@@ -423,11 +434,64 @@ export function validateContract(contract: unknown): ValidationResult {
           if (typeof inv.input.format !== "string" || !VALID_STREAM_FORMATS.has(inv.input.format)) {
             errors.push({ path: `${p}.input.format`, message: "http_stream format must be 'sse', 'ndjson', or 'auto'" });
           }
+        } else if (inv.type === "perf_budget") {
+          if (inv.input.kind !== undefined && (typeof inv.input.kind !== "string" || !VALID_PERF_BUDGET_KINDS.has(inv.input.kind))) {
+            errors.push({ path: `${p}.input.kind`, message: "perf_budget kind must be 'http' or 'command'" });
+          }
+          if (
+            inv.input.runs !== undefined &&
+            (typeof inv.input.runs !== "number" || !Number.isInteger(inv.input.runs) || inv.input.runs < 1)
+          ) {
+            errors.push({ path: `${p}.input.runs`, message: "perf_budget runs must be an integer >= 1" });
+          }
+          if (
+            inv.input.warmupRuns !== undefined &&
+            (typeof inv.input.warmupRuns !== "number" || !Number.isInteger(inv.input.warmupRuns) || inv.input.warmupRuns < 0)
+          ) {
+            errors.push({ path: `${p}.input.warmupRuns`, message: "perf_budget warmupRuns must be an integer >= 0" });
+          }
+          if (
+            inv.input.timeoutMs !== undefined &&
+            (typeof inv.input.timeoutMs !== "number" || !Number.isFinite(inv.input.timeoutMs) || inv.input.timeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.timeoutMs`, message: "perf_budget timeoutMs must be a positive finite number" });
+          }
         }
       }
       if (!isObject(inv.expected)) {
         errors.push({ path: `${p}.expected`, message: "expected must be an object" });
-      } else if (inv.expected.fsEffects !== undefined) {
+      } else {
+        if (inv.type === "perf_budget") {
+          for (const key of PERF_BUDGET_NONNEG_KEYS) {
+            const v = inv.expected[key];
+            if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v) || v < 0)) {
+              errors.push({ path: `${p}.expected.${key}`, message: `perf_budget ${key} must be a finite number >= 0` });
+            }
+          }
+          const minB = inv.expected.minBytes;
+          const maxB = inv.expected.maxBytes;
+          if (
+            typeof minB === "number" &&
+            Number.isFinite(minB) &&
+            minB >= 0 &&
+            typeof maxB === "number" &&
+            Number.isFinite(maxB) &&
+            maxB >= 0 &&
+            minB > maxB
+          ) {
+            errors.push({ path: `${p}.expected.minBytes`, message: `perf_budget minBytes (${minB}) cannot exceed maxBytes (${maxB})` });
+          }
+          if (
+            inv.expected.maxErrorRate !== undefined &&
+            (typeof inv.expected.maxErrorRate !== "number" ||
+              !Number.isFinite(inv.expected.maxErrorRate) ||
+              inv.expected.maxErrorRate < 0 ||
+              inv.expected.maxErrorRate > 1)
+          ) {
+            errors.push({ path: `${p}.expected.maxErrorRate`, message: "perf_budget maxErrorRate must be a finite number in [0, 1]" });
+          }
+        }
+        if (inv.expected.fsEffects !== undefined) {
         if (!Array.isArray(inv.expected.fsEffects)) {
           errors.push({ path: `${p}.expected.fsEffects`, message: "fsEffects must be an array" });
         } else {
@@ -456,6 +520,7 @@ export function validateContract(contract: unknown): ValidationResult {
               errors.push({ path: `${ep}.preview`, message: "preview must be a string" });
             }
           });
+        }
         }
       }
       if (inv.holdout !== undefined && typeof inv.holdout !== "boolean") {
