@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { probeAdapters } from "./adapters.js";
+import { CLI_AGENT_ORDER, findExecutableInPath, type CliAgentKind } from "./agent-adapter.js";
 import { VibecodeError, errorMessage } from "./errors.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
 import type { AdapterProbeEntry, AdapterProbeResults, SetupScope } from "./types.js";
@@ -44,11 +45,28 @@ export interface BinaryProbeResult {
   error?: string;
 }
 
+export interface DoctorAgentEntry {
+  agent: CliAgentKind;
+  available: boolean;
+  path?: string;
+  installHint?: string;
+}
+
+export interface DoctorAgentsSummary {
+  detected: CliAgentKind[];
+  entries: DoctorAgentEntry[];
+}
+
+export interface FormatPrettyDoctorOptions {
+  color?: boolean;
+}
+
 export interface DoctorDeps {
   nodeVersion?: string;
   tsStrippingSupported?: boolean;
   probeAdapters?: (options?: { cwd?: string }) => Promise<AdapterProbeResults>;
   probeBinary?: (bin: string, args: readonly string[]) => BinaryProbeResult | Promise<BinaryProbeResult>;
+  findExecutable?: (name: string) => string | null;
 }
 
 export interface DoctorReport {
@@ -65,6 +83,7 @@ export interface DoctorReport {
     requiredFailed: number;
   };
   checks: DoctorCheck[];
+  agents: DoctorAgentsSummary;
 }
 
 interface ClientLayout {
@@ -96,6 +115,27 @@ const CLI_ANYTHING_INSTALL_HINT = "Install cli-anything CLI on PATH or set VIBEC
 const CLI_ANYTHING_FALLBACK =
   "Offline 'vibecode-anything ingest --domain cli-anything --source <spec.json>' still works without the cli-anything binary.";
 const MCP_FALLBACK = "CLI commands (ingest/verify/watch/status/diff) work directly without MCP registration.";
+
+const AGENT_INSTALL_HINTS: Record<CliAgentKind, string> = {
+  claude: "npm install -g @anthropic-ai/claude-code",
+  codex: "npm install -g @openai/codex",
+  agy: "Install Antigravity CLI (agy)",
+  opencode: "npm install -g opencode-ai"
+};
+
+const ANSI = {
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  red: "\x1b[31m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  cyan: "\x1b[36m"
+} as const;
+
+function style(text: string, codes: string, useColor: boolean): string {
+  return useColor ? `${codes}${text}${ANSI.reset}` : text;
+}
 
 function describeType(value: unknown): string {
   if (value === null) return "null";
@@ -442,6 +482,27 @@ function playwrightCheck(pw: AdapterProbeEntry): DoctorCheck {
   };
 }
 
+function inspectCodingAgents(findExecutable: (name: string) => string | null): DoctorAgentsSummary {
+  const detected: CliAgentKind[] = [];
+  const entries: DoctorAgentEntry[] = [];
+  for (const agent of CLI_AGENT_ORDER) {
+    let resolved: string | null = null;
+    try {
+      resolved = findExecutable(agent);
+    } catch {
+      resolved = null;
+    }
+    const resolvedPath = typeof resolved === "string" && resolved.trim().length > 0 ? resolved : undefined;
+    if (resolvedPath) {
+      detected.push(agent);
+      entries.push({ agent, available: true, path: resolvedPath });
+    } else {
+      entries.push({ agent, available: false, installHint: AGENT_INSTALL_HINTS[agent] });
+    }
+  }
+  return { detected, entries };
+}
+
 /** Run all seven environment checks and produce a single doctor report. */
 export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = {}): Promise<DoctorReport> {
   const scopeInput = options.scope ?? "project";
@@ -457,6 +518,7 @@ export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = 
   const homeDir = options.homeDir ?? os.homedir();
   const adapters = deps.probeAdapters ? await deps.probeAdapters({ cwd }) : await probeAdapters({ cwd });
   const probe = deps.probeBinary ?? defaultProbeBinary;
+  const findExecutable = deps.findExecutable ?? ((name: string) => findExecutableInPath(name));
 
   const pw = adapters.playwright;
   const ffmpegMissing: string[] = [];
@@ -517,5 +579,94 @@ export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = 
     requiredFailed: checks.filter((check) => check.required && check.status === "fail").length
   };
   const exitCode = summary.fail > 0 || summary.requiredFailed > 0 || (strict && summary.warn > 0) ? 1 : 0;
-  return { ok: exitCode === 0, command: "doctor", scope, strict, exitCode, summary, checks };
+  const agents = inspectCodingAgents(findExecutable);
+  return { ok: exitCode === 0, command: "doctor", scope, strict, exitCode, summary, checks, agents };
+}
+
+function checkStatusBadge(status: DoctorCheckStatus, useColor: boolean): string {
+  switch (status) {
+    case "ok":
+      return `${style("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)}  `;
+    case "warn":
+      return style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+    case "fail":
+      return style("[FAIL]", `${ANSI.bold}${ANSI.red}`, useColor);
+  }
+}
+
+/** Render a clean terminal dashboard for `vibecode-anything doctor --pretty`. */
+export function formatPrettyDoctor(report: DoctorReport, options: FormatPrettyDoctorOptions = {}): string {
+  const useColor = options.color === true;
+  const lines: string[] = [];
+
+  const overallStatus =
+    report.summary.fail > 0 || report.summary.requiredFailed > 0 || !report.ok
+      ? { label: "FAIL", color: `${ANSI.bold}${ANSI.red}` }
+      : report.summary.warn > 0
+        ? { label: "WARNINGS", color: `${ANSI.bold}${ANSI.yellow}` }
+        : { label: "HEALTHY", color: `${ANSI.bold}${ANSI.green}` };
+
+  lines.push(
+    `${style("vibecode-anything doctor", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(`[${overallStatus.label}]`, overallStatus.color, useColor)}`
+  );
+  lines.push(`Scope: ${report.scope} | Strict: ${report.strict ? "on" : "off"}`);
+  lines.push("");
+
+  lines.push(style("Environment Checks:", ANSI.bold, useColor));
+  for (const check of report.checks) {
+    const badge = checkStatusBadge(check.status, useColor);
+    let detail = check.message.trim();
+    if (check.version && !detail.includes(check.version)) {
+      detail = `${detail} (${check.version})`;
+    }
+    if (check.path && !detail.includes(check.path)) {
+      detail = `${detail} [${check.path}]`;
+    }
+    lines.push(`  ${badge} ${check.name.padEnd(17)} ${detail}`);
+
+    if (check.id === "mcp" && Array.isArray(check.details?.clients) && check.details.clients.length > 0) {
+      const clients = check.details.clients as Array<{ client?: unknown; registered?: unknown }>;
+      const registeredNames = clients
+        .filter((c) => c && c.registered === true && typeof c.client === "string")
+        .map((c) => c.client as string);
+      const registeredSuffix = registeredNames.length > 0 ? ` (${registeredNames.join(", ")})` : "";
+      lines.push(
+        `         ${style("clients:", ANSI.dim, useColor)} ${registeredNames.length}/${clients.length} registered${registeredSuffix}`
+      );
+    }
+
+    if (check.status === "warn" || check.status === "fail") {
+      const hint = check.installHint || check.fallbackHint;
+      if (hint) {
+        lines.push(`         ${style("hint:", ANSI.dim, useColor)} ${hint}`);
+      }
+    }
+  }
+  lines.push("");
+
+  const agentEntries = report.agents?.entries ?? [];
+  const detectedAgents = report.agents?.detected ?? [];
+  lines.push(
+    `${style("Autonomous Coding Agents (vibecode-anything run):", ANSI.bold, useColor)} ${detectedAgents.length}/${agentEntries.length} detected`
+  );
+  for (const entry of agentEntries) {
+    if (entry.available) {
+      lines.push(
+        `  ${style("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)}   ${entry.agent.padEnd(10)} ${entry.path ?? "available"}`
+      );
+    } else {
+      const hintSuffix = entry.installHint ? ` (${entry.installHint})` : "";
+      lines.push(
+        `  ${style("[--]", ANSI.dim, useColor)}   ${entry.agent.padEnd(10)} ${style("not found", ANSI.dim, useColor)}${hintSuffix}`
+      );
+    }
+  }
+  lines.push("");
+
+  const okPart = style(`${report.summary.ok} ok`, ANSI.green, useColor);
+  const warnPart = style(`${report.summary.warn} warn`, report.summary.warn > 0 ? ANSI.yellow : ANSI.dim, useColor);
+  const failPart = style(`${report.summary.fail} fail`, report.summary.fail > 0 ? ANSI.red : ANSI.dim, useColor);
+  lines.push(`Summary: ${okPart}, ${warnPart}, ${failPart} (${report.summary.total} checks, exit ${report.exitCode})`);
+
+  return lines.join("\n");
 }
