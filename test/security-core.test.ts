@@ -16,20 +16,28 @@ import {
 import { scoreReport } from "../dist/core/parity.js";
 import { makeDefaultContract } from "../dist/core/schema.js";
 import {
+  FORBIDDEN_OBJECT_KEYS,
+  asciiLower,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
+  isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
   isSecretRelativePath,
   redactSensitiveText,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  stripTerminalEscapes
 } from "../dist/core/security.js";
 import { updateSliceProgress } from "../dist/core/slices.js";
 import { readContract, writeContract } from "../dist/core/store.js";
 import {
+  FORBIDDEN_OBJECT_KEYS as sdkForbiddenObjectKeys,
+  asciiLower as sdkAsciiLower,
   computeCanonicalContractSha256 as sdkComputeCanonicalContractSha256,
   hasCrossPlatformPathEscape as sdkHasCrossPlatformPathEscape,
-  redactSensitiveText as sdkRedactSensitiveText
+  isForbiddenObjectKey as sdkIsForbiddenObjectKey,
+  redactSensitiveText as sdkRedactSensitiveText,
+  stripTerminalEscapes as sdkStripTerminalEscapes
 } from "../dist/index.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import {
@@ -857,10 +865,135 @@ test("CI exporters (SARIF 2.1.0, JUnit XML, SVG badge, PR Markdown) redact Strip
   );
 });
 
-test("SDK entry point exports redactSensitiveText, hasCrossPlatformPathEscape, and computeCanonicalContractSha256", () => {
+test("Cycle 9 unified security primitives: forbidden keys, asciiLower, stripTerminalEscapes, underscore/ANSI-split secrets, vault caching, and sanitizeSingleLine", async () => {
+  // 1. FORBIDDEN_OBJECT_KEYS & isForbiddenObjectKey
+  assert.ok(FORBIDDEN_OBJECT_KEYS instanceof Set);
+  assert.deepEqual([...FORBIDDEN_OBJECT_KEYS].sort(), ["__proto__", "constructor", "prototype"]);
+  assert.equal(isForbiddenObjectKey("__proto__"), true);
+  assert.equal(isForbiddenObjectKey("constructor"), true);
+  assert.equal(isForbiddenObjectKey("prototype"), true);
+  assert.equal(isForbiddenObjectKey("toString"), false);
+  assert.equal(isForbiddenObjectKey("safeKey"), false);
+  assert.equal(isForbiddenObjectKey(null as unknown as string), false);
+
+  // 2. asciiLower preserves exact UTF-16 length (immune to Turkish İ expansion)
+  const turkish = "İTEST-İ-ABC";
+  const lowered = asciiLower(turkish);
+  assert.equal(lowered, "İtest-İ-abc");
+  assert.equal(lowered.length, turkish.length);
+  assert.notEqual(turkish.toLowerCase().length, turkish.length);
+  assert.equal(asciiLower(""), "");
+  const tAscii = performance.now();
+  const bigAscii = asciiLower("AbCdEfGhIj".repeat(25_000));
+  assert.ok(performance.now() - tAscii < 50);
+  assert.equal(bigAscii.length, 250_000);
+
+  // 3. stripTerminalEscapes removes CSI, OSC, DCS/APC/PM/SOS, standalone ESC, C1, C0 non-ws, and bidi overrides while keeping \t\r\n
+  const poisoned =
+    "ok\t\n" +
+    "\x1b[31mRED\x1b[0m" +
+    "\x9b32mC1CSI\x9b0m" +
+    "\x1b]0;PWNED\x07" +
+    "\x1b]8;;https://evil.test\x1b\\link\x1b]8;;\x1b\\" +
+    "\x9d0;C1OSC\x9c" +
+    "\x1bP+q544e\x1b\\\x1b_apc\x1b\\\x1b^pm\x1b\\\x1bXsos\x1b\\" +
+    "\x1bc\x1b(B\x1b7" +
+    "\x00\x07\x08\x1f\x7f\x85" +
+    "\u202a\u202e\u2066\u2069\u200e\u200f\u061c\u2028\u2029" +
+    "end\r\n";
+  const stripped = stripTerminalEscapes(poisoned);
+  assert.equal(stripped, "ok\t\nREDC1CSIlinkend\r\n");
+
+  // 250KB O(N) ReDoS check for stripTerminalEscapes
+  for (const [label, payload] of [
+    ["250KB unterminated OSC", "\x1b]0;" + "a".repeat(250_000)],
+    ["250KB unterminated CSI", "\x1b[" + "0".repeat(250_000)],
+    ["250KB ESC storm", "\x1b ".repeat(125_000)],
+    ["250KB C1 storm", "\x9d".repeat(250_000)]
+  ] as const) {
+    const t0 = performance.now();
+    stripTerminalEscapes(payload);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 50, `${label} exceeded 50ms SLA: ${ms.toFixed(1)}ms`);
+  }
+
+  // 4. redactSensitiveText catches ANSI-split secrets, underscore-prefixed synthetic secrets, and holdout dir segments
+  const stripeTok = ["sk", "live", "Cycle9SyntheticSecret012345"].join("_");
+  const ghTok = ["ghp", "Cycle9GithubSecret0123456"].join("_");
+  const awsTok = ["AK", "IA", "IOSFODNN7CYCLE9X"].join("");
+  const ansiSplit = ["sk", "_", "\x1b[31m", "live", "_", "\x9b0m", "SplitCycle9Secret012345"].join("");
+
+  const sample = [
+    `users_${stripeTok}.ts`,
+    `foo_${ghTok}_bar.ts`,
+    `key_${awsTok}_extra.ts`,
+    `split=${ansiSplit}`,
+    "tests/holdout/secret-probe",
+    "No holdout invariants in src/holdout-cli.mjs"
+  ].join("\n");
+  const scrubbed = redactSensitiveText(sample);
+  for (const secret of [stripeTok, ghTok, awsTok, "SplitCycle9Secret012345", "holdout/secret-probe"]) {
+    assert.equal(scrubbed.includes(secret), false, `redactSensitiveText leaked: ${secret}`);
+  }
+  assert.ok(scrubbed.includes("No holdout invariants in src/holdout-cli.mjs"));
+
+  // 5. sanitizeSingleLine trims & strips escapes before truncating (no space/ANSI-padded secret leak) and enforces maxChars <= 3
+  const padded = `${" ".repeat(450)}${stripeTok} trailing`;
+  const cleanPadded = sanitizeSingleLine(padded, 40);
+  assert.equal(cleanPadded.includes(stripeTok), false);
+  assert.ok(cleanPadded.includes("[REDACTED]"));
+  assert.ok(cleanPadded.length <= 40);
+
+  const ansiPadded = `${"\x1b[31m".repeat(14_000)}${" ".repeat(500)}${stripeTok}`;
+  const cleanAnsiPadded = sanitizeSingleLine(ansiPadded, 40);
+  assert.equal(cleanAnsiPadded, "[REDACTED]");
+
+  assert.equal(sanitizeSingleLine("ABCDEF", 1), "A");
+  assert.equal(sanitizeSingleLine("ABCDEF", 2), "AB");
+  assert.equal(sanitizeSingleLine("ABCDEF", 3), "ABC");
+  assert.equal(sanitizeSingleLine("ABCDEF", 4), "A...");
+  assert.equal(sanitizeSingleLine("AB", 3), "AB");
+
+  // 6. Vault prefix cache invalidation when VIBECODE_VAULT_DIR is created later + fast path on path-free IDs
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c9-vaultcache-"));
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  try {
+    const realTarget = path.join(root, "real-vault-target");
+    const aliasDir = path.join(root, "vault-alias");
+    process.env.VIBECODE_VAULT_DIR = aliasDir;
+
+    // First call before aliasDir exists on disk
+    assert.equal(redactSensitiveText(`read ${aliasDir}/a.json`).includes("a.json"), false);
+
+    // Now create realTarget and link aliasDir -> realTarget; subsequent call MUST resolve realpathSync!
+    fs.mkdirSync(realTarget, { recursive: true });
+    fs.symlinkSync(realTarget, aliasDir, process.platform === "win32" ? "junction" : "dir");
+    const afterCreate = redactSensitiveText(`leak ${path.join(realTarget, "hidden.json")}`);
+    assert.equal(afterCreate.includes("hidden.json"), false, "vault cache must detect newly created symlink target");
+
+    // Fast path: 5,000 path-free IDs with active VIBECODE_VAULT_DIR stay well under 50ms
+    const tIds = performance.now();
+    for (let i = 0; i < 5000; i++) {
+      assert.equal(sanitizeSingleLine(`inv-http-${i}`, 120), `inv-http-${i}`);
+    }
+    const idMs = performance.now() - tIds;
+    assert.ok(idMs < 50, `5,000 path-free IDs took ${idMs.toFixed(1)}ms (expected < 50ms)`);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
+
+test("SDK entry point exports security helpers and computeCanonicalContractSha256", () => {
+  assert.equal(sdkForbiddenObjectKeys, FORBIDDEN_OBJECT_KEYS);
+  assert.equal(sdkIsForbiddenObjectKey, isForbiddenObjectKey);
+  assert.equal(sdkAsciiLower, asciiLower);
+  assert.equal(sdkStripTerminalEscapes, stripTerminalEscapes);
   assert.equal(sdkRedactSensitiveText, redactSensitiveText);
   assert.equal(sdkHasCrossPlatformPathEscape, hasCrossPlatformPathEscape);
   assert.equal(sdkComputeCanonicalContractSha256, computeCanonicalContractSha256);
-  assert.equal(sdkRedactSensitiveText("key sk_live_sdkExportCheck12345"), "key [REDACTED]");
+  const sdkTok = ["sk", "live", "sdkExportCheck12345"].join("_");
+  assert.equal(sdkRedactSensitiveText(`key ${sdkTok}`), "key [REDACTED]");
   assert.equal(sdkHasCrossPlatformPathEscape("sub\\..\\..\\evil"), true);
 });

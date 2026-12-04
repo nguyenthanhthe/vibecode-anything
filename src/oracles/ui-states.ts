@@ -1,6 +1,6 @@
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
-import { redactSensitiveText } from "../core/security.js";
+import { asciiLower, isForbiddenObjectKey, redactSensitiveText } from "../core/security.js";
 import type { Invariant, OracleContext, OracleInvariantOutcome, PlaywrightLike, PlaywrightPageLike, VerifyDeps } from "../core/types.js";
 import { filterRuntimeHeaders, mergeHeaders } from "../ingestors/trace.js";
 import { gotoWithSpaFallback, openBrowserPage, stripTags } from "../ingestors/web.js";
@@ -18,7 +18,6 @@ const MAX_TEXT_NEEDLES = 32;
 const MAX_ID_CHARS = 200;
 const CLOSE_TIMEOUT_MS = 5_000;
 const REDACTED_STORAGE_VALUE = "[REDACTED_STORAGE_VALUE]";
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const VOID_TAGS: ReadonlySet<string> = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const VALID_CHECK_KINDS: ReadonlySet<UiStateCheckKind> = new Set(["hover", "focus", "keyboard_tab", "disabled", "empty_state", "error_state", "storage"]);
 const SENSITIVE_STORAGE_KEY_RE = /token|auth|secret|session|password|passwd|cookie|jwt|key|credential|bearer|private/i;
@@ -56,7 +55,6 @@ interface DomCheckSnapshot {
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const isSpace = (c: number): boolean => c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
-const asciiLower = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 const isValidCheck = (v: unknown): v is UiStateCheck => isObject(v) && typeof v.kind === "string" && VALID_CHECK_KINDS.has(v.kind as UiStateCheckKind);
 const requiresPlaywright = (c: UiStateCheck): boolean => c.kind === "hover" || c.kind === "focus" || c.kind === "storage" || (c.kind === "error_state" && isObject(c.trigger));
 /** String() that never throws (null-prototype objects, hostile toString/Proxy traps). */
@@ -327,7 +325,7 @@ function evaluateDomSnapshot(check: UiStateCheck, snap: DomCheckSnapshot, failur
     }
     if (isObject(check.expectAttr)) {
       for (const [k, v] of Object.entries(check.expectAttr)) {
-        if (FORBIDDEN_KEYS.has(k)) continue;
+        if (isForbiddenObjectKey(k)) continue;
         const actual = snap.getAttr(k);
         if (actual !== safeString(v)) failures.push(`attribute ${k} on ${check.selector}: expected ${JSON.stringify(safeString(v))}, got ${JSON.stringify(actual)}`);
       }
@@ -446,7 +444,7 @@ async function runPlaywrightCheck(
 ): Promise<{ outcome: UiStateCheckOutcome; diffEntry?: Record<string, unknown> }> {
   const failures: string[] = [];
   let diffEntry: Record<string, unknown> | undefined;
-  const attrKeys = isObject(check.expectAttr) ? Object.keys(check.expectAttr).filter((k) => !FORBIDDEN_KEYS.has(k)) : [];
+  const attrKeys = isObject(check.expectAttr) ? Object.keys(check.expectAttr).filter((k) => !isForbiddenObjectKey(k)) : [];
   try {
     if (check.kind === "keyboard_tab") {
       const expectedOrder = focusOrderOf(check, failures);
@@ -611,7 +609,7 @@ function assembleOutcome(
     if (o.status !== "fail") continue;
     for (const f of o.failures) failures.push(redactSensitiveText(`[${o.id}] ${f}`));
     const safeKey = redactSensitiveText(o.id);
-    if (!FORBIDDEN_KEYS.has(safeKey)) {
+    if (!isForbiddenObjectKey(safeKey)) {
       const extra = extraDiffs.get(o.id);
       Object.defineProperty(diffChecks, safeKey, { value: extra ? { kind: o.kind, ...extra, failures: o.failures } : { kind: o.kind, failures: o.failures }, enumerable: true, writable: true, configurable: true });
     }

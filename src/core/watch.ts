@@ -3,6 +3,7 @@ import path from "node:path";
 import { VibecodeError, errorMessage, errorCode } from "./errors.js";
 import { analyzeImpact, type ImpactAnalysisReport } from "./impact.js";
 import { scoreReport } from "./parity.js";
+import { sanitizeSingleLine } from "./security.js";
 import { readContract, writeContract, writeLastReport, resolveWorkspace } from "./store.js";
 import { redactRuntimeVars, type TargetMap } from "./target-map.js";
 import { verifyContract as defaultVerifyContract } from "../oracles/index.js";
@@ -481,7 +482,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
 
 function formatSmartImpactTag(impact: ImpactAnalysisReport): string {
   if (impact.fallbackToFull) {
-    return `smart=full(${sanitizeWatchText(impact.fallbackReason)})`;
+    return `smart=full(${sanitizeSingleLine(impact.fallbackReason)})`;
   }
   if (impact.docsOnly && impact.selectedInvariantIds.length === 0) {
     return "smart=docs-only";
@@ -497,9 +498,9 @@ function formatSmartImpactTag(impact: ImpactAnalysisReport): string {
 
 /** Concise one-line summary of a watch run, with follow-up details when relevant. */
 export function formatWatchEvent(event: WatchRunEvent, options: { vars?: Record<string, string> } = {}): string {
-  const fixed = event.newlyFixed.length > 0 ? event.newlyFixed.map(sanitizeWatchText).join(", ") : "none";
-  const broken = event.newlyBroken.length > 0 ? event.newlyBroken.map(sanitizeWatchText).join(", ") : "none";
-  const next = event.slices?.nextSlice ? sanitizeWatchText(event.slices.nextSlice) : "none";
+  const fixed = event.newlyFixed.length > 0 ? event.newlyFixed.map((s) => sanitizeSingleLine(s)).join(", ") : "none";
+  const broken = event.newlyBroken.length > 0 ? event.newlyBroken.map((s) => sanitizeSingleLine(s)).join(", ") : "none";
+  const next = event.slices?.nextSlice ? sanitizeSingleLine(event.slices.nextSlice) : "none";
   const files = event.changedFiles.length > 0 ? String(event.changedFiles.length) : "0";
   const score = Number.isFinite(event.report.compositeScore) ? event.report.compositeScore.toFixed(3) : "0.000";
   const smartSuffix = event.impact ? ` ${formatSmartImpactTag(event.impact)}` : "";
@@ -522,17 +523,6 @@ const ANSI = {
   cyan: "\x1b[36m"
 } as const;
 
-const VAULT_DIR_RE = /[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
-const VAULT_PATH_RE = /(?:[A-Za-z]:\\|\/|\.?\.?[\\/])[^\s"'`<>()[\]{}]*holdouts?(?:-[a-f0-9]+)?\.json/gi;
-const URL_CREDENTIALS_RE = /(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
-const SENSITIVE_QUERY_PARAM_RE =
-  /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature)=)([^&#\s"'`<>]+)/gi;
-const SENSITIVE_COOKIE_RE =
-  /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
-const SENSITIVE_HEADER_VALUE_RE =
-  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
-const BEARER_TOKEN_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
-
 function style(text: string, codes: string, useColor: boolean): string {
   return useColor ? `${codes}${text}${ANSI.reset}` : text;
 }
@@ -544,19 +534,6 @@ function clamp01(value: number): number {
 
 function formatPercent(ratio: number): string {
   return `${(clamp01(ratio) * 100).toFixed(1)}%`;
-}
-
-function sanitizeWatchText(text: string): string {
-  return text
-    .replace(VAULT_DIR_RE, "[REDACTED_VAULT]")
-    .replace(VAULT_PATH_RE, "[REDACTED_VAULT]")
-    .replace(URL_CREDENTIALS_RE, "$1[REDACTED]$3")
-    .replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]")
-    .replace(BEARER_TOKEN_RE, "$1[REDACTED]")
-    .replace(/\r?\n/g, " ")
-    .trim();
 }
 
 function watchGateBadge(status: GateStatus, useColor: boolean): string {
@@ -607,16 +584,16 @@ export function formatPrettyWatchEvent(
   ];
 
   if (event.newlyFixed.length > 0) {
-    const fixed = event.newlyFixed.map(sanitizeWatchText).join(", ");
+    const fixed = event.newlyFixed.map((s) => sanitizeSingleLine(s)).join(", ");
     lines.push(`  ${style(`+newlyFixed: ${fixed}`, ANSI.green, useColor)}`);
   }
   if (event.newlyBroken.length > 0) {
-    const broken = event.newlyBroken.map(sanitizeWatchText).join(", ");
+    const broken = event.newlyBroken.map((s) => sanitizeSingleLine(s)).join(", ");
     lines.push(`  ${style(`-newlyBroken: ${broken}`, ANSI.red, useColor)}`);
   }
   if (event.slices?.nextSlice) {
     lines.push(
-      `  ${style("next slice:", ANSI.dim, useColor)} ${style(sanitizeWatchText(event.slices.nextSlice), ANSI.cyan, useColor)}`
+      `  ${style("next slice:", ANSI.dim, useColor)} ${style(sanitizeSingleLine(event.slices.nextSlice), ANSI.cyan, useColor)}`
     );
   }
 

@@ -1180,3 +1180,25 @@ test("Cycle 8 SDK: impact analyzer and mutation strength auditor symbols & types
   assert.match(sdk.formatPrettyMutationAudit(auditReport, { color: false }), /Oracle strength audit:/);
   assert.ok(gitOpts && sev);
 });
+
+test("Cycle 9 SDK: unified security helpers are exported and typed cleanly", async () => {
+  const secMod = await import("../dist/core/security.js");
+  assert.equal(sdk.FORBIDDEN_OBJECT_KEYS, secMod.FORBIDDEN_OBJECT_KEYS);
+  assert.equal(sdk.isForbiddenObjectKey, secMod.isForbiddenObjectKey);
+  assert.equal(sdk.asciiLower, secMod.asciiLower);
+  assert.equal(sdk.stripTerminalEscapes, secMod.stripTerminalEscapes);
+  assert.equal(sdk.redactSensitiveText, secMod.redactSensitiveText);
+  assert.equal(sdk.hasCrossPlatformPathEscape, secMod.hasCrossPlatformPathEscape);
+
+  const dtsContent = fs.readFileSync(path.join(REPO_ROOT, "dist", "index.d.ts"), "utf8");
+  for (const sym of ["FORBIDDEN_OBJECT_KEYS", "isForbiddenObjectKey", "asciiLower", "stripTerminalEscapes"]) {
+    assert.match(dtsContent, new RegExp(`\\b${sym}\\b`), `dist/index.d.ts missing ${sym}`);
+  }
+
+  assert.equal(sdk.isForbiddenObjectKey("__proto__"), true);
+  assert.equal(sdk.isForbiddenObjectKey("normal"), false);
+  assert.equal(sdk.asciiLower("İABC"), "İabc");
+  assert.equal(sdk.stripTerminalEscapes("ok\x1b[31m\x1b]0;title\x07\u202e"), "ok");
+  const dynKey = ["sk", "live", "Cycle9SdkSmoke012345"].join("_");
+  assert.equal(sdk.redactSensitiveText(`prefix_${dynKey}.ts`), "prefix_[REDACTED].ts");
+});

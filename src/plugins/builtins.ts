@@ -12,8 +12,10 @@ import { diffJsonSubset } from "../core/diff.js";
 import { errorMessage } from "../core/errors.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import {
+  asciiLower,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
+  isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
   isSecretRelativePath,
@@ -28,7 +30,6 @@ const MAX_DEPTH = 64;
 const MAX_JSON_NODES = 100_000;
 const MAX_REDACT_NODES = 4096;
 
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const GRAPHICAL_SVG_TAGS: ReadonlySet<string> = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "g"]);
 const FORBIDDEN_SVG_ELEMENTS: ReadonlySet<string> = new Set([
   "foreignobject",
@@ -80,10 +81,6 @@ function safeString(v: unknown): string {
   if (v === null || v === undefined) return "";
   if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
   try { return String(v); } catch { return "[Unserializable]"; }
-}
-
-function asciiLower(s: string): string {
-  return s.toLowerCase();
 }
 
 function localTagName(rawName: string): string {
@@ -637,7 +634,7 @@ function safeCloneJson(
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
       if (budget.remaining <= 0) break;
-      if (!FORBIDDEN_KEYS.has(key)) {
+      if (!isForbiddenObjectKey(key)) {
         Object.defineProperty(out, key, {
           value: safeCloneJson((value as Record<string, unknown>)[key], depth + 1, seen, budget),
           enumerable: true,
@@ -692,13 +689,13 @@ function redactJsonValue(
         Object.defineProperty(out, "_truncated", { value: true, enumerable: true, writable: true, configurable: true });
         break;
       }
-      if (FORBIDDEN_KEYS.has(key)) continue;
+      if (isForbiddenObjectKey(key)) continue;
       let safeKey = cache.get(key);
       if (safeKey === undefined) {
         safeKey = redactSensitiveText(key);
         if (cache.size < MAX_REDACT_NODES) cache.set(key, safeKey);
       }
-      if (FORBIDDEN_KEYS.has(safeKey)) continue;
+      if (isForbiddenObjectKey(safeKey)) continue;
       const sensitive = forceRedactString || SENSITIVE_FIELD_KEY_RE.test(key);
       Object.defineProperty(out, safeKey, {
         value: redactJsonValue((value as Record<string, unknown>)[key], depth + 1, sensitive, seen, budget, cache),
@@ -730,7 +727,7 @@ function canonicalJson(
     try {
       if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item, depth + 1, seen, budget)).join(",")}]`;
       const obj = value as Record<string, unknown>;
-      const keys = Object.keys(obj).filter((k) => !FORBIDDEN_KEYS.has(k) && obj[k] !== undefined).sort();
+      const keys = Object.keys(obj).filter((k) => !isForbiddenObjectKey(k) && obj[k] !== undefined).sort();
       return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k], depth + 1, seen, budget)}`).join(",")}}`;
     } finally {
       seen.delete(value);
@@ -750,7 +747,7 @@ function hasForbiddenJsonPathSegment(expr: string): boolean {
       return /\b(?:__proto__|constructor|prototype)\b/.test(expr);
     }
     const key = m[1] ?? m[3] ?? m[4];
-    if (key !== undefined && FORBIDDEN_KEYS.has(key)) return true;
+    if (key !== undefined && isForbiddenObjectKey(key)) return true;
     idx = JSON_PATH_TOKEN_RE.lastIndex;
   }
   return false;
@@ -781,7 +778,7 @@ function tokenizeIgnorePath(expr: string): Array<string | number> | null {
     if (!m || m.index !== idx) return null;
     const key = m[1] ?? m[3] ?? m[4];
     if (key !== undefined) {
-      if (FORBIDDEN_KEYS.has(key)) return null;
+      if (isForbiddenObjectKey(key)) return null;
       tokens.push(key);
     } else if (m[2] !== undefined) {
       tokens.push(m[2] === "*" ? "*" : Number(m[2]));
@@ -802,7 +799,7 @@ function deleteAtTokens(node: unknown, tokens: readonly (string | number)[], pos
     } else {
       const rec = node as Record<string, unknown>;
       for (const k of Object.keys(rec)) {
-        if (FORBIDDEN_KEYS.has(k)) continue;
+        if (isForbiddenObjectKey(k)) continue;
         if (isLeaf) delete rec[k];
         else deleteAtTokens(rec[k], tokens, pos + 1);
       }
@@ -815,7 +812,7 @@ function deleteAtTokens(node: unknown, tokens: readonly (string | number)[], pos
     else deleteAtTokens(node[tok], tokens, pos + 1);
     return;
   }
-  if (Array.isArray(node) || FORBIDDEN_KEYS.has(tok)) return;
+  if (Array.isArray(node) || isForbiddenObjectKey(tok)) return;
   const rec = node as Record<string, unknown>;
   if (!Object.prototype.hasOwnProperty.call(rec, tok)) return;
   if (isLeaf) delete rec[tok];

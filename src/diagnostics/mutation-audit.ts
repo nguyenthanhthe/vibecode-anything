@@ -7,7 +7,7 @@
  * `hardeningBrief` for agents. Pure function of its input: never throws, never does I/O.
  */
 
-import { hasVaultOrHoldoutSegment, redactSensitiveText } from "../core/security.js";
+import { isForbiddenObjectKey, redactSensitiveText, sanitizeSingleLine } from "../core/security.js";
 import { inferDomainForInvariant } from "../core/target-map.js";
 import type { ContractV02, Domain } from "../core/types.js";
 
@@ -73,7 +73,6 @@ const MAX_CONTRACT_PENALTY = 60;
 const MAX_ID_CHARS = 120;
 const MAX_BRIEF_CHARS_CAP = 1_000_000;
 const SEVERITY_RANK: Record<MutationRiskSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 };
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const KNOWN_INVARIANT_TYPES: ReadonlySet<string> = new Set([
   "command",
   "http",
@@ -91,19 +90,6 @@ const KNOWN_INVARIANT_TYPES: ReadonlySet<string> = new Set([
   "plugin_svg_a11y",
   "plugin_state_file"
 ]);
-// eslint-disable-next-line no-control-regex
-const TERMINAL_STRING_SEQ_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c)?/g;
-// eslint-disable-next-line no-control-regex
-const TERMINAL_CSI_RE = /(?:\x1b\[|\x9b)[0-?]{0,64}[ -/]{0,16}[@-~]/g;
-// eslint-disable-next-line no-control-regex
-const TERMINAL_ESC_OTHER_RE = /\x1b(?:[ -/]{1,4}[0-~]|[@-Z\\-_])/g;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CONTROLS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
-const EXTRA_SECRET_TOKEN_RE =
-  /(^|[^A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9-])/g;
-const SIMPLE_SAFE_ID_RE = /^[A-Za-z0-9._-]{1,120}$/;
-const MAYBE_SENSITIVE_SLUG_RE =
-  /holdout|vault|sk[-_]|pk_|rk_|whsec_|gh[pousr]_|github_pat_|aiza|akia|asia|xox|glpat-|eyj/i;
 
 interface RiskTemplate {
   severity: MutationRiskSeverity;
@@ -326,55 +312,6 @@ function safeString(v: unknown): string {
   }
 }
 
-function stripTerminalEscapes(text: string): string {
-  let out = text;
-  // eslint-disable-next-line no-control-regex
-  if (out.includes("\x1b") || /[\x80-\x9f]/.test(out)) {
-    out = out.replace(TERMINAL_STRING_SEQ_RE, "");
-    out = out.replace(TERMINAL_CSI_RE, "");
-    out = out.replace(TERMINAL_ESC_OTHER_RE, "");
-  }
-  return out.replace(UNSAFE_CONTROLS_RE, "");
-}
-
-function scrubText(text: string): string {
-  if (!text) return "";
-  let out = stripTerminalEscapes(text);
-  if (!out) return "";
-  out = redactSensitiveText(out);
-  out = out.replace(EXTRA_SECRET_TOKEN_RE, "$1[REDACTED]");
-  if (out.includes("/") || out.includes("\\")) {
-    const lower = out.toLowerCase();
-    if (lower.includes("holdout") || lower.includes(".vibecode-vault")) {
-      out = out.replace(/[^\s"'`<>()[\]{}=]+/g, (tok) =>
-        (tok.includes("/") || tok.includes("\\")) && hasVaultOrHoldoutSegment(tok) ? "[REDACTED_VAULT]" : tok
-      );
-    }
-  }
-  return out;
-}
-
-function scrubSingleLine(text: string, maxChars?: number): string {
-  if (!text) return "";
-  if (
-    SIMPLE_SAFE_ID_RE.test(text) &&
-    !MAYBE_SENSITIVE_SLUG_RE.test(text) &&
-    (maxChars === undefined || text.length <= maxChars)
-  ) {
-    const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-    if (!envVault || !text.toLowerCase().includes(envVault.toLowerCase())) {
-      return text;
-    }
-  }
-  const trimmed = text.trim();
-  const bounded = trimmed.length > 65_536 ? trimmed.slice(0, 65_536) : trimmed;
-  const clean = scrubText(bounded).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
-  if (typeof maxChars === "number" && maxChars > 0 && clean.length > maxChars) {
-    return maxChars <= 3 ? clean.slice(0, maxChars) : `${clean.slice(0, maxChars - 3)}...`;
-  }
-  return clean;
-}
-
 function has(o: unknown, key: string): boolean {
   const v = own(o, key);
   if (v === undefined || v === null) return false;
@@ -580,14 +517,14 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     return { id: fallbackId, type: "unknown", domain: "cli", severity: "hard", score: 0, grade: "F", risks };
   }
   const rawId = own(raw, "id");
-  const scrubbedId = typeof rawId === "string" || typeof rawId === "number" ? scrubSingleLine(String(rawId), MAX_ID_CHARS) : "";
+  const scrubbedId = typeof rawId === "string" || typeof rawId === "number" ? sanitizeSingleLine(String(rawId), MAX_ID_CHARS) : "";
   const id = scrubbedId || fallbackId;
   const rawType = own(raw, "type");
   const trimmedType = typeof rawType === "string" ? rawType.trim() : "";
   const type = trimmedType
     ? KNOWN_INVARIANT_TYPES.has(trimmedType)
       ? trimmedType
-      : scrubSingleLine(trimmedType, 64) || "unknown"
+      : sanitizeSingleLine(trimmedType, 64) || "unknown"
     : "unknown";
   const rawDomain = own(raw, "domain");
   const domain = inferDomainForInvariant({
@@ -615,7 +552,7 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     } else if (t === "plugin_state_file") auditStateFile(expected, input, codes);
     else if (t === "plugin_svg_a11y") auditSvg(expected, input, codes);
     else if (!t) codes.add("MALFORMED_INVARIANT");
-    else if (!isObj(expected) || Object.keys(expected).filter((k) => !FORBIDDEN_KEYS.has(k)).length === 0) {
+    else if (!isObj(expected) || Object.keys(expected).filter((k) => !isForbiddenObjectKey(k)).length === 0) {
       codes.add("NO_ASSERTIONS");
     }
   } catch {
@@ -684,7 +621,7 @@ function buildBrief(report: Omit<MutationAuditReport, "hardeningBrief">, maxChar
     lines.push("No mutation risks found; keep holdouts rotating.");
   }
   let out = "";
-  for (const line of lines.map((l) => scrubSingleLine(l))) {
+  for (const line of lines.map((l) => sanitizeSingleLine(l))) {
     const next = out ? `${out}\n${line}` : line;
     if (next.length > maxChars) {
       if (!out) out = line.slice(0, maxChars);
@@ -693,7 +630,7 @@ function buildBrief(report: Omit<MutationAuditReport, "hardeningBrief">, maxChar
     out = next;
   }
   // Redaction may change lengths; re-scrub and hard-cap so the bound is unconditional.
-  return scrubText(out).slice(0, maxChars);
+  return redactSensitiveText(out).slice(0, maxChars);
 }
 
 function failClosedReport(strict: boolean, maxChars: number): MutationAuditReport {
@@ -800,7 +737,7 @@ const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", red: "\x1b[31m", green: "\x1b[
 export function formatPrettyMutationAudit(report: MutationAuditReport, options: { color?: boolean } = {}): string {
   const color = own(options, "color") === true;
   const paint = (code: string, text: string): string => (color ? `${code}${text}${ANSI.reset}` : text);
-  const clean = (v: unknown, max = 240): string => scrubSingleLine(safeString(v), max);
+  const clean = (v: unknown, max = 240): string => sanitizeSingleLine(safeString(v), max);
   const gradeColor = (g: string): string => (g === "A" || g === "B" ? ANSI.green : g === "C" ? ANSI.yellow : ANSI.red);
 
   const r = isObj(report) ? report : {};
@@ -821,7 +758,7 @@ export function formatPrettyMutationAudit(report: MutationAuditReport, options: 
   let domains: string[] = [];
   if (isObj(rawByDomain)) {
     try {
-      domains = Object.keys(rawByDomain).filter((k) => !FORBIDDEN_KEYS.has(k)).sort();
+      domains = Object.keys(rawByDomain).filter((k) => !isForbiddenObjectKey(k)).sort();
     } catch {
       domains = [];
     }

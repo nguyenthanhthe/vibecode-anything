@@ -6,6 +6,7 @@
  */
 
 import { VibecodeError } from "./errors.js";
+import { isForbiddenObjectKey, stripTerminalEscapes } from "./security.js";
 import { extractLayoutRegions } from "./visual.js";
 import type { BBox, Invariant, LayoutRegion, PaletteEntry, RgbaImage } from "./types.js";
 
@@ -62,7 +63,6 @@ const MAX_IMAGE_PIXELS = 33_554_432;
 const DEFAULT_MAX_REGIONS = 32;
 const MAX_REGIONS_CAP = 128;
 const MAX_CLONE_DEPTH = 32;
-const DANGEROUS_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const PERCEPTUAL_TOLERANCE_KEYS = [
   "minSSIM", "maxPixelDiffRatio", "colorDelta", "minPaletteSimilarity", "maxHammingDistance", "minKeyframeSSIM"
 ] as const;
@@ -70,11 +70,9 @@ const ANSI = {
   reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m",
   red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m"
 } as const;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_TERMINAL_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*(?:\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]{0,4}[0-~]|\x9b[0-?]*[ -/]*[@-~]|\x9d[^\x07\x1b\x9c\x9d]*(?:\x07|\x9c)|[\x00-\x1f\x7f-\x9f]/g;
 
 function cleanTerminal(value: unknown): string {
-  return typeof value === "string" ? value.replace(UNSAFE_TERMINAL_RE, " ").trim() : "";
+  return typeof value === "string" ? stripTerminalEscapes(value).replace(/[\r\n]+/g, " ").trim() : "";
 }
 
 function safeDescribe(value: unknown): string {
@@ -590,7 +588,7 @@ function deepCloneSafe<T>(value: T, seen: WeakMap<object, unknown> = new WeakMap
   const out: Record<string, unknown> = {};
   seen.set(value as object, out);
   for (const key of Object.keys(value as Record<string, unknown>)) {
-    if (DANGEROUS_KEYS.has(key)) continue;
+    if (isForbiddenObjectKey(key)) continue;
     const cloned = deepCloneSafe((value as Record<string, unknown>)[key], seen, depth + 1);
     Object.defineProperty(out, key, { value: cloned, enumerable: true, writable: true, configurable: true });
   }

@@ -12,6 +12,7 @@ import { VibecodeError, toDiagnostic } from "../core/errors.js";
 import {
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
+  isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
   isSecretRelativePath,
@@ -109,7 +110,6 @@ const MAX_REDACT_NODES = 2048;
 const MAX_OUTCOME_FAILURES = 256;
 const PLUGIN_ID_RE = /^[a-z][a-z0-9_.:-]{0,63}$/;
 const ALLOWED_PLUGIN_EXTS: ReadonlySet<string> = new Set([".mjs", ".js"]);
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const FORBIDDEN_IDS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -220,13 +220,13 @@ function redactValue(
         Object.defineProperty(out, "_truncated", { value: true, enumerable: true, writable: true, configurable: true });
         break;
       }
-      if (FORBIDDEN_KEYS.has(key)) continue;
+      if (isForbiddenObjectKey(key)) continue;
       let safeKey = cache.get(key);
       if (safeKey === undefined) {
         safeKey = redactSensitiveText(key);
         if (cache.size < MAX_REDACT_NODES) cache.set(key, safeKey);
       }
-      if (FORBIDDEN_KEYS.has(safeKey)) continue;
+      if (isForbiddenObjectKey(safeKey)) continue;
       const sensitiveField = forceRedactString || SENSITIVE_OBJECT_KEY_RE.test(key);
       const child = redactValue((value as Record<string, unknown>)[key], depth + 1, seen, budget, cache, sensitiveField);
       Object.defineProperty(out, safeKey, { value: child, enumerable: true, writable: true, configurable: true });

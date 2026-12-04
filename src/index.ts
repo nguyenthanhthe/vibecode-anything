@@ -558,8 +558,12 @@ export type {
 
 // Security helpers
 export {
+  FORBIDDEN_OBJECT_KEYS,
+  asciiLower,
   hasCrossPlatformPathEscape,
-  redactSensitiveText
+  isForbiddenObjectKey,
+  redactSensitiveText,
+  stripTerminalEscapes
 } from "./core/security.js";
 
 // Refactor safety lock

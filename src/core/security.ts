@@ -8,12 +8,49 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+export function isForbiddenObjectKey(key: string): boolean {
+  return typeof key === "string" && FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
+const ASCII_UPPER_RE = /[A-Z]+/g;
+
+/** Strictly length-preserving ASCII-only lowercase (`A-Z` -> `a-z`), immune to Unicode expansion (e.g. Turkish `İ`). */
+export function asciiLower(value: string): string {
+  if (typeof value !== "string" || !value) return "";
+  return value.replace(ASCII_UPPER_RE, (m) => m.toLowerCase());
+}
+
 // eslint-disable-next-line no-control-regex
-const ANSI_CSI_RE = /\x1b\[[0-?]{0,64}[ -/]{0,16}[@-~]/g;
+const TERMINAL_STRING_SEQ_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c)?/g;
 // eslint-disable-next-line no-control-regex
-const CONTROL_CHARS_NON_WS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g;
+const TERMINAL_CSI_RE = /(?:\x1b\[|\x9b)[0-?]{0,64}[ -/]{0,16}[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const TERMINAL_ESC_OTHER_RE = /\x1b[ -/]{0,4}[0-~]/g;
+// eslint-disable-next-line no-control-regex
+const C1_CONTROL_RE = /[\x80-\x9f]/;
+// eslint-disable-next-line no-control-regex
+const HAS_UNSAFE_TERMINAL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_TERMINAL_CONTROLS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
 // eslint-disable-next-line no-control-regex
 const UNSAFE_PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Strictly O(N) linear-time stripper for ANSI CSI/OSC/DCS/APC/PM/SOS, standalone ESC,
+ * 8-bit C1 controls, C0 non-whitespace controls, and Trojan Source Unicode bidi/line overrides.
+ */
+export function stripTerminalEscapes(value: string): string {
+  let out = typeof value === "string" ? value : String(value ?? "");
+  if (!out || !HAS_UNSAFE_TERMINAL_RE.test(out)) return out;
+  if (out.includes("\x1b") || C1_CONTROL_RE.test(out)) {
+    out = out.replace(TERMINAL_STRING_SEQ_RE, "");
+    out = out.replace(TERMINAL_CSI_RE, "");
+    out = out.replace(TERMINAL_ESC_OTHER_RE, "");
+  }
+  return out.replace(UNSAFE_TERMINAL_CONTROLS_RE, "");
+}
 
 const UNC_OR_DEVICE_PATH_RE = /^[\\/]{2}/;
 const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
@@ -50,7 +87,7 @@ const DIGEST_AUTH_RE =
 const AUTH_SCHEME_TOKEN_RE =
   /(\b(?:Bearer|Basic|Token|ApiKey)[ \t]+)(?:[^:\s"'`<>]{1,128}:[^\s"'`<>]{1,256}|[A-Za-z0-9._~+/=-]{3,})/gi;
 const STANDALONE_API_KEY_RE =
-  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9_-])/g;
+  /(?<![A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9-])/g;
 
 const ENV_EXAMPLE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template"]);
 const SECRET_EXACT_NAMES: ReadonlySet<string> = new Set([
@@ -67,28 +104,10 @@ function fastLowerSlash(value: string): string {
   return lowered.includes("\\") ? lowered.replaceAll("\\", "/") : lowered;
 }
 
-/** ASCII-only lowercase + backslash-to-slash preserving exact UTF-16 indices (used only when splicing spaced vault prefixes). */
+/** ASCII-only lowercase + backslash-to-slash preserving exact UTF-16 indices (used when splicing spaced vault prefixes). */
 function asciiLowerSlashExact(value: string): string {
-  const len = value.length;
-  const codes = new Uint16Array(len);
-  let changed = false;
-  for (let i = 0; i < len; i++) {
-    let c = value.charCodeAt(i);
-    if (c >= 65 && c <= 90) {
-      c += 32;
-      changed = true;
-    } else if (c === 92) {
-      c = 47;
-      changed = true;
-    }
-    codes[i] = c;
-  }
-  if (!changed) return value;
-  const chunks: string[] = [];
-  for (let i = 0; i < len; i += 32768) {
-    chunks.push(String.fromCharCode(...codes.subarray(i, Math.min(len, i + 32768))));
-  }
-  return chunks.join("");
+  const lowered = asciiLower(value);
+  return lowered.includes("\\") ? lowered.replaceAll("\\", "/") : lowered;
 }
 
 function isTrivialVaultPath(raw: string): boolean {
@@ -103,24 +122,38 @@ function isTrivialVaultPath(raw: string): boolean {
   return false;
 }
 
-function getActiveVaultPrefixes(): string[] {
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (!envVault || isTrivialVaultPath(envVault)) return [];
+let cachedVault: { envVault: string; cwd: string; prefixes: string[]; realResolved: boolean } | null = null;
+
+function getActiveVaultPrefixes(rawEnvVault?: string): string[] {
+  const envVault = (rawEnvVault ?? process.env.VIBECODE_VAULT_DIR?.trim()) ?? "";
+  if (!envVault || isTrivialVaultPath(envVault)) {
+    cachedVault = envVault ? { envVault, cwd: "", prefixes: [], realResolved: true } : null;
+    return [];
+  }
+  const cwd = path.isAbsolute(envVault) ? "" : process.cwd();
+  if (cachedVault && cachedVault.envVault === envVault && cachedVault.cwd === cwd && cachedVault.realResolved) {
+    return cachedVault.prefixes;
+  }
   const out = new Set<string>();
   const addVariant = (candidate: string): void => {
     if (isTrivialVaultPath(candidate)) return;
-    const trimmed = candidate.trim().replace(/[\\/]+$/, "");
-    out.add(asciiLowerSlashExact(trimmed));
+    out.add(asciiLowerSlashExact(candidate.trim().replace(/[\\/]+$/, "")));
   };
   addVariant(envVault);
   const absVault = path.resolve(envVault);
   addVariant(absVault);
+  let realResolved = false;
   try {
-    if (fs.existsSync(absVault)) addVariant(fs.realpathSync(absVault));
+    if (fs.existsSync(absVault)) {
+      addVariant(fs.realpathSync(absVault));
+      realResolved = true;
+    }
   } catch {
     // ignore inaccessible vault path
   }
-  return [...out].sort((a, b) => b.length - a.length);
+  const prefixes = [...out].sort((a, b) => b.length - a.length);
+  cachedVault = { envVault, cwd, prefixes, realResolved };
+  return prefixes;
 }
 
 function redactSpacedVaultPrefixes(text: string, spacedPrefixes: readonly string[]): string {
@@ -150,14 +183,14 @@ function redactSpacedVaultPrefixes(text: string, spacedPrefixes: readonly string
  * in strict O(N) linear time (ReDoS-proof).
  */
 export function redactSensitiveText(text: string): string {
-  let out = String(text ?? "");
+  let out = stripTerminalEscapes(String(text ?? ""));
   if (!out) return "";
 
-  if (out.includes("\x1b")) out = out.replace(ANSI_CSI_RE, "");
-  out = out.replace(CONTROL_CHARS_NON_WS_RE, "");
-
   let norm = fastLowerSlash(out);
-  const vaultPrefixes = getActiveVaultPrefixes();
+  const rawEnvVault = process.env.VIBECODE_VAULT_DIR?.trim() ?? "";
+  const needsVaultCheck =
+    rawEnvVault.length > 0 && (norm.includes("/") || (!rawEnvVault.includes("/") && !rawEnvVault.includes("\\")));
+  const vaultPrefixes = needsVaultCheck ? getActiveVaultPrefixes(rawEnvVault) : [];
   const matchedPrefixes = vaultPrefixes.length > 0 ? vaultPrefixes.filter((p) => norm.includes(p)) : [];
   if (matchedPrefixes.length > 0) {
     const spaced = matchedPrefixes.filter((p) => p.includes(" "));
@@ -177,7 +210,12 @@ export function redactSensitiveText(text: string): string {
     out = out.replace(TOKEN_RE, (tok) => {
       const normTok = fastLowerSlash(tok);
       if (normTok.includes(".vibecode-vault")) return "[REDACTED_VAULT]";
-      if (normTok.includes("holdout") && HOLDOUT_TOKEN_RE.test(tok)) return "[REDACTED_VAULT]";
+      if (
+        normTok.includes("holdout") &&
+        ((normTok.includes("/") && hasVaultOrHoldoutSegment(tok)) || HOLDOUT_TOKEN_RE.test(tok))
+      ) {
+        return "[REDACTED_VAULT]";
+      }
       for (const prefix of tokenPrefixes) {
         if (normTok.includes(prefix)) return "[REDACTED_VAULT]";
       }
@@ -231,19 +269,20 @@ export function redactSensitiveText(text: string): string {
   ) {
     out = out.replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]");
   }
-  return out.replace(STANDALONE_API_KEY_RE, "[REDACTED]");
+  return out.length >= 15 ? out.replace(STANDALONE_API_KEY_RE, "[REDACTED]") : out;
 }
 
-/** Redacts text, collapses whitespace/newlines to a single line, and optionally bounds length. */
+/** Redacts text, strips escapes, collapses whitespace to a single line, and optionally bounds length. */
 export function sanitizeSingleLine(text: string, maxChars?: number): string {
-  const raw = String(text ?? "");
-  const boundedInput =
-    typeof maxChars === "number" && maxChars > 0 && raw.length > maxChars
-      ? raw.slice(0, maxChars + 256)
-      : raw;
-  const clean = redactSensitiveText(boundedInput).replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
-  if (typeof maxChars === "number" && maxChars > 0 && clean.length > maxChars) {
-    return `${clean.slice(0, Math.max(0, maxChars - 3))}...`;
+  const stripped = stripTerminalEscapes(String(text ?? "")).trim();
+  if (!stripped) return "";
+  const hasMax = typeof maxChars === "number" && Number.isFinite(maxChars) && maxChars > 0;
+  const limit = hasMax ? Math.floor(maxChars) : 0;
+  const bufLimit = hasMax ? Math.max(limit + 256, 65_536) : 0;
+  const bounded = hasMax && stripped.length > bufLimit ? stripped.slice(0, bufLimit) : stripped;
+  const clean = redactSensitiveText(bounded).replace(/\s+/g, " ").trim();
+  if (hasMax && clean.length > limit) {
+    return limit <= 3 ? clean.slice(0, limit) : `${clean.slice(0, limit - 3)}...`;
   }
   return clean;
 }

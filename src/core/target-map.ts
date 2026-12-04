@@ -4,7 +4,7 @@
 
 import { VibecodeError, errorMessage } from "./errors.js";
 import { VALID_DOMAINS } from "./schema.js";
-import { redactSensitiveText } from "./security.js";
+import { isForbiddenObjectKey, redactSensitiveText } from "./security.js";
 import type { Domain, Invariant } from "./types.js";
 
 export type TargetMap = Partial<Record<Domain, string>>;
@@ -14,7 +14,6 @@ export const MAX_RUNTIME_VAR_VALUE_CHARS = 16_384;
 export const RUNTIME_VAR_ENV_PREFIX = "VIBECODE_VAR_";
 
 const REDACTED_VAR_TOKEN = "[REDACTED_VAR]";
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 // C0/DEL/C1 controls, Unicode line separators, and bidi overrides (Trojan Source spoofing of targets in reports).
 // eslint-disable-next-line no-control-regex
 const TARGET_CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
@@ -64,7 +63,7 @@ function stringDataEntries(source: unknown): Array<[string, string]> {
   if (!source || typeof source !== "object") return [];
   const out: Array<[string, string]> = [];
   for (const key of Object.keys(source)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (isForbiddenObjectKey(key)) continue;
     const desc = Object.getOwnPropertyDescriptor(source, key);
     if (desc && "value" in desc && typeof desc.value === "string") out.push([key, desc.value]);
   }
@@ -72,7 +71,7 @@ function stringDataEntries(source: unknown): Array<[string, string]> {
 }
 
 function validateDomainKey(key: string): Domain {
-  if (FORBIDDEN_KEYS.has(key) || !VALID_DOMAINS.has(key)) {
+  if (isForbiddenObjectKey(key) || !VALID_DOMAINS.has(key)) {
     throw configError(
       `Invalid target domain ${JSON.stringify(key)}: expected one of ${VALID_DOMAIN_LIST}.`,
       { domain: key, validDomains: [...VALID_DOMAINS] }
@@ -90,7 +89,7 @@ function validateTargetValue(domain: Domain, value: unknown): string {
 }
 
 function validateVarName(name: string, source: string): void {
-  if (!name || FORBIDDEN_KEYS.has(name) || !RUNTIME_VAR_NAME_RE.test(name)) {
+  if (!name || isForbiddenObjectKey(name) || !RUNTIME_VAR_NAME_RE.test(name)) {
     throw configError(
       `Invalid runtime variable name ${JSON.stringify(name)} in ${source}: must match /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.`,
       { name, source }

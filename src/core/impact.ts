@@ -16,7 +16,8 @@ import {
   hasVaultOrHoldoutSegment,
   isInsideVaultDirectory,
   isPathWithinDir,
-  redactSensitiveText
+  redactSensitiveText,
+  sanitizeSingleLine
 } from "./security.js";
 import { inferDomainForInvariant } from "./target-map.js";
 import type { ContractV02, Domain, Invariant } from "./types.js";
@@ -119,20 +120,7 @@ const HTTP_TYPES: ReadonlySet<string> = new Set(["http", "http_workflow", "http_
 const TRUNCATED_GRAPHS = new WeakSet<object>();
 
 // eslint-disable-next-line no-control-regex
-const TERMINAL_STRING_SEQ_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c)?/g;
-// eslint-disable-next-line no-control-regex
-const TERMINAL_CSI_RE = /(?:\x1b\[|\x9b)[0-?]{0,64}[ -/]{0,16}[@-~]/g;
-// eslint-disable-next-line no-control-regex
-const TERMINAL_ESC_OTHER_RE = /\x1b(?:[ -/]{1,4}[0-~]|[@-Z\\-_])/g;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CONTROLS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
-// eslint-disable-next-line no-control-regex
 const PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
-const EXTRA_SECRET_TOKEN_RE =
-  /(^|[^A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9-])/g;
-const SIMPLE_SAFE_TEXT_RE = /^[A-Za-z0-9._-]{1,120}$/;
-const MAYBE_SENSITIVE_SLUG_RE =
-  /holdout|vault|sk[-_]|pk_|rk_|whsec_|gh[pousr]_|github_pat_|aiza|akia|asia|xox|glpat-|eyj/i;
 const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
   "return",
   "throw",
@@ -184,55 +172,6 @@ function safeString(value: unknown): string {
   } catch {
     return "[unprintable]";
   }
-}
-
-function stripTerminalEscapes(text: string): string {
-  let out = text;
-  // eslint-disable-next-line no-control-regex
-  if (out.includes("\x1b") || /[\x80-\x9f]/.test(out)) {
-    out = out.replace(TERMINAL_STRING_SEQ_RE, "");
-    out = out.replace(TERMINAL_CSI_RE, "");
-    out = out.replace(TERMINAL_ESC_OTHER_RE, "");
-  }
-  return out.replace(UNSAFE_CONTROLS_RE, "");
-}
-
-function scrubText(text: string): string {
-  if (!text) return "";
-  let out = stripTerminalEscapes(text);
-  if (!out) return "";
-  out = redactSensitiveText(out);
-  out = out.replace(EXTRA_SECRET_TOKEN_RE, "$1[REDACTED]");
-  if (out.includes("/") || out.includes("\\")) {
-    const lower = out.toLowerCase();
-    if (lower.includes("holdout") || lower.includes(".vibecode-vault")) {
-      out = out.replace(/[^\s"'`<>()[\]{}=]+/g, (tok) =>
-        (tok.includes("/") || tok.includes("\\")) && hasVaultOrHoldoutSegment(tok) ? "[REDACTED_VAULT]" : tok
-      );
-    }
-  }
-  return out;
-}
-
-function scrubSingleLine(text: string, maxChars?: number): string {
-  if (!text) return "";
-  if (
-    SIMPLE_SAFE_TEXT_RE.test(text) &&
-    !MAYBE_SENSITIVE_SLUG_RE.test(text) &&
-    (maxChars === undefined || text.length <= maxChars)
-  ) {
-    const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-    if (!envVault || !text.toLowerCase().includes(envVault.toLowerCase())) {
-      return text;
-    }
-  }
-  const trimmed = text.trim();
-  const bounded = trimmed.length > 65_536 ? trimmed.slice(0, 65_536) : trimmed;
-  const clean = scrubText(bounded).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
-  if (typeof maxChars === "number" && maxChars > 0 && clean.length > maxChars) {
-    return maxChars <= 3 ? clean.slice(0, maxChars) : `${clean.slice(0, maxChars - 3)}...`;
-  }
-  return clean;
 }
 
 function safeInferDomain(inv: unknown): Domain {
@@ -336,7 +275,7 @@ function runGit(cwd: string, args: string[]): string {
   } catch (err: unknown) {
     const stderr = (err as { stderr?: unknown })?.stderr;
     const detail = typeof stderr === "string" && stderr.trim() ? stderr : errorMessage(err);
-    throw new VibecodeError("EXEC_ERROR", `git ${args[0]} failed: ${scrubSingleLine(detail, 300)}`);
+    throw new VibecodeError("EXEC_ERROR", `git ${args[0]} failed: ${sanitizeSingleLine(detail, 300)}`);
   }
 }
 
@@ -381,7 +320,7 @@ export function getGitChangedFiles(cwd: string, options: GitChangedFilesOptions 
       baseRef.endsWith(".") ||
       baseRef.endsWith(".lock")
     ) {
-      const preview = typeof baseRef === "string" ? scrubSingleLine(baseRef, 80) : typeof baseRef;
+      const preview = typeof baseRef === "string" ? sanitizeSingleLine(baseRef, 80) : typeof baseRef;
       throw configError(
         `Invalid git baseRef ${JSON.stringify(preview)}: must match /^[A-Za-z0-9._/~^-]{1,128}$/ and must not start with "-".`
       );
@@ -1261,10 +1200,10 @@ export function analyzeImpact(
       const rec = records.get(i);
       if (!rec) return;
       matches.push({
-        id: scrubSingleLine(entry.id, 240) || `invariant-${i + 1}`,
+        id: sanitizeSingleLine(entry.id, 240) || `invariant-${i + 1}`,
         domain: entry.domain,
         matchedBy: MATCH_KIND_ORDER.filter((k) => rec.kinds.has(k)),
-        files: sortedUnique([...rec.files].map(scrubText))
+        files: sortedUnique([...rec.files].map((f) => redactSensitiveText(f)))
       });
     });
     const affectedSliceIds: string[] = [];
@@ -1300,8 +1239,8 @@ export function analyzeImpact(
     const total = entries.length;
     const skipped = skippedInvariantIds.length;
     return {
-      changedFiles: changed.map(scrubText),
-      transitiveFiles: transitive.map(scrubText),
+      changedFiles: changed.map((f) => redactSensitiveText(f)),
+      transitiveFiles: transitive.map((f) => redactSensitiveText(f)),
       selectedInvariantIds,
       skippedInvariantIds,
       affectedSliceIds,
@@ -1399,7 +1338,7 @@ const ANSI = { bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32
 export function formatPrettyImpact(report: ImpactAnalysisReport, options: { color?: boolean } = {}): string {
   const color = own(options, "color") === true;
   const paint = (code: string, text: string): string => (color ? `${code}${text}${ANSI.reset}` : text);
-  const clean = (v: unknown, max = 240): string => scrubSingleLine(safeString(v), max);
+  const clean = (v: unknown, max = 240): string => sanitizeSingleLine(safeString(v), max);
   const list = (items: unknown): string[] => {
     if (!safeIsArray(items)) return [];
     const out: string[] = [];

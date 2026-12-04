@@ -2,6 +2,7 @@
  * Zero-dependency multi-viewport responsive overflow, overlap & breakpoint audit engine.
  */
 
+import { asciiLower, stripTerminalEscapes } from "./security.js";
 import type { BBox, Viewport } from "./types.js";
 
 export type ResponsiveViewportName = "mobile" | "tablet" | "desktop" | (string & {});
@@ -102,8 +103,6 @@ const DEFAULTS = {
 } as const;
 
 const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m" } as const;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_TERMINAL_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*(?:\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]{0,4}[0-~]|\x9b[0-?]*[ -/]*[@-~]|\x9d[^\x07\x1b\x9c\x9d]*(?:\x07|\x9c)|[\x00-\x1f\x7f-\x9f]/g;
 const POSITIVE_PX_RE = /^(\d+(?:\.\d+)?)px$/;
 const INTERACTIVE_TAGS = new Set(["a", "button", "input", "select", "textarea"]);
 
@@ -112,13 +111,12 @@ const hasBBox = (b: BBox | null | undefined): b is BBox => Boolean(b) && isNum(b
 const isVisible = (el: ResponsiveElementBox | null | undefined): el is ResponsiveElementBox => Boolean(el) && el!.visible !== false;
 const round2 = (n: number): number => (isNum(n) && Number.isFinite(n * 100) ? Math.round(n * 100) / 100 : isNum(n) ? n : 0);
 const round3 = (n: number): number => (isNum(n) && Number.isFinite(n * 1000) ? Math.round(n * 1000) / 1000 : isNum(n) ? n : 0);
-const clean = (s: unknown): string => (typeof s === "string" ? s : "").replace(UNSAFE_TERMINAL_RE, " ").trim();
+const clean = (s: unknown): string => (typeof s === "string" ? stripTerminalEscapes(s).replace(/[\r\n]+/g, " ").trim() : "");
 const vpNameOf = (vp: ResponsiveViewportSpec | null | undefined): string => clean(vp?.name) || "unknown";
 const elIdOf = (el: ResponsiveElementBox): string | undefined => (typeof el.id === "string" ? el.id : undefined);
 const elLabel = (el: ResponsiveElementBox): string => clean(el.id) || clean(el.selector) || clean(el.tag) || "element";
 const resolveCap = (n: number | undefined): number =>
   isNum(n) ? Math.max(0, Math.min(DEFAULTS.maxElementsHardCap, Math.floor(n))) : DEFAULTS.maxElements;
-const asciiLower = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 
 function takeVisible(elements: readonly ResponsiveElementBox[] | null | undefined, cap: number): ResponsiveElementBox[] {
   const out: ResponsiveElementBox[] = [];
