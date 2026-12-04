@@ -1,0 +1,274 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything v0.4.0 Closed-Loop Architecture</title>
+  <desc id="desc">Five-stage closed-loop architecture diagram for vibecode-anything v0.4.0: Any Reference, Deterministic Ingest with isolated holdout vault, Goldfish Run Loop with fresh context per iteration and guards, Differential Oracle with hard/soft gates, anti-cheat detector and SHA-256 cache, and Proof and CI Outputs including HTML report, SVG badge, GitHub Action, and stdio MCP.</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="55%" stop-color="#0d1320"/>
+      <stop offset="100%" stop-color="#0a0f1a"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="72%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.14"/>
+      <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#090d16" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="accentTeal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="loopStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <marker id="arrowHead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowLoop" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="430" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="430" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="428" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V56 H1 V16 A15 15 0 0 1 16 1 Z" fill="#111827"/>
+  <line x1="1" y1="56" x2="1119" y2="56" stroke="#1f2937" stroke-width="1"/>
+
+  <circle cx="26" cy="29" r="5" fill="#10b981" filter="url(#softGlow)"/>
+  <text x="42" y="34" class="sans" font-size="16" font-weight="700" fill="#f8fafc">vibecode-anything</text>
+  <rect x="190" y="18" width="54" height="21" rx="10.5" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
+  <text x="217" y="32" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#6ee7b7">v0.4.0</text>
+  <text x="258" y="33" class="sans" font-size="12.5" fill="#94a3b8">Closed-Loop Differential Verification Architecture</text>
+
+  <!-- Header Right Badges -->
+  <rect x="752" y="18" width="122" height="22" rx="11" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="813" y="32.5" text-anchor="middle" class="mono" font-size="10" fill="#cbd5e1">Zero Runtime Deps</text>
+
+  <rect x="884" y="18" width="96" height="22" rx="11" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="932" y="32.5" text-anchor="middle" class="mono" font-size="10" fill="#7dd3fc">Node 20+ ESM</text>
+
+  <rect x="990" y="18" width="106" height="22" rx="11" fill="#0c4a6e" fill-opacity="0.55" stroke="#38bdf8" stroke-width="1"/>
+  <text x="1043" y="32.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#e0f2fe">Vault Redacted</text>
+
+  <!-- ==================== COLUMN 1: ANY REFERENCE ==================== -->
+  <rect x="23" y="74" width="194" height="278" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="23" y="74" width="194" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="35" y="88" width="26" height="18" rx="5" fill="#0c4a6e"/>
+  <text x="48" y="100.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7dd3fc">01</text>
+  <text x="69" y="101.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">Any Reference</text>
+  <text x="35" y="118" class="mono" font-size="9.5" fill="#64748b">Auto-detected input domains</text>
+  <line x1="35" y1="126" x2="205" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="34" y="136" width="172" height="36" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="46" cy="154" r="3" fill="#38bdf8"/>
+  <text x="56" y="151" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">CLI / Script</text>
+  <text x="56" y="164" class="mono" font-size="9" fill="#94a3b8">probes · --from-commands</text>
+
+  <rect x="34" y="179" width="172" height="36" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="46" cy="197" r="3" fill="#38bdf8"/>
+  <text x="56" y="194" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">Web URL &amp; .har</text>
+  <text x="56" y="207" class="mono" font-size="9" fill="#94a3b8">routes · flows · --from-har</text>
+
+  <rect x="34" y="222" width="172" height="36" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="46" cy="240" r="3" fill="#38bdf8"/>
+  <text x="56" y="237" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">OpenAPI .yaml / .json</text>
+  <text x="56" y="250" class="mono" font-size="9" fill="#94a3b8">zero-dep YAML · schemas</text>
+
+  <rect x="34" y="265" width="172" height="36" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="46" cy="283" r="3" fill="#38bdf8"/>
+  <text x="56" y="280" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">Repo Exports</text>
+  <text x="56" y="293" class="mono" font-size="9" fill="#94a3b8">ESM/TS surface · bridges</text>
+
+  <rect x="34" y="308" width="172" height="36" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="46" cy="326" r="3" fill="#38bdf8"/>
+  <text x="56" y="323" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">PNG / Video</text>
+  <text x="56" y="336" class="mono" font-size="9" fill="#94a3b8">XY-Cut · keyframes · SSIM</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="218" y1="213" x2="239" y2="213" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowHead)"/>
+
+  <!-- ==================== COLUMN 2: DETERMINISTIC INGEST ==================== -->
+  <rect x="243" y="74" width="194" height="278" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="243" y="74" width="194" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="255" y="88" width="26" height="18" rx="5" fill="#1e1b4b"/>
+  <text x="268" y="100.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#a5b4fc">02</text>
+  <text x="289" y="101.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">Deterministic Ingest</text>
+  <text x="255" y="118" class="mono" font-size="9.5" fill="#64748b">Contract · spec · vault split</text>
+  <line x1="255" y1="126" x2="425" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Item 2.1 -->
+  <rect x="254" y="138" width="172" height="58" rx="8" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="265" y="157" class="mono" font-size="10.5" font-weight="700" fill="#c7d2fe">.vibecode/contract.json</text>
+  <text x="265" y="173" class="sans" font-size="10" fill="#94a3b8">Hard &amp; soft invariants</text>
+  <text x="265" y="187" class="mono" font-size="9" fill="#64748b">v0.2 schema · vertical slices</text>
+
+  <!-- Item 2.2 -->
+  <rect x="254" y="206" width="172" height="58" rx="8" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="265" y="225" class="mono" font-size="10.5" font-weight="700" fill="#e2e8f0">.vibecode/SPEC.md</text>
+  <text x="265" y="241" class="sans" font-size="10" fill="#94a3b8">Deterministic build spec</text>
+  <text x="265" y="255" class="mono" font-size="9" fill="#64748b">golden traces · zero LLM</text>
+
+  <!-- Item 2.3: Vault Shield -->
+  <rect x="254" y="274" width="172" height="68" rx="8" fill="#0c192c" stroke="#38bdf8" stroke-width="1.2"/>
+  <g transform="translate(263, 284)">
+    <path d="M7 1 L13 3.4 V8 C13 11.8 10.4 14.8 7 16 C3.6 14.8 1 11.8 1 8 V3.4 Z" fill="#0ea5e9" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+    <path d="M4.6 8.2 L6.3 9.9 L9.6 6.5" fill="none" stroke="#38bdf8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="283" y="296" class="mono" font-size="10.5" font-weight="700" fill="#7dd3fc">~/.vibecode-vault/</text>
+  <text x="265" y="314" class="sans" font-size="10.5" font-weight="600" fill="#e0f2fe">Isolated Holdouts</text>
+  <text x="265" y="330" class="mono" font-size="9" fill="#94a3b8">Outside repo · redacted diffs</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="438" y1="213" x2="459" y2="213" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowHead)"/>
+
+  <!-- ==================== COLUMN 3: GOLDFISH RUN LOOP ==================== -->
+  <rect x="463" y="74" width="194" height="278" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="463" y="74" width="194" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="475" y="88" width="26" height="18" rx="5" fill="#451a03"/>
+  <text x="488" y="100.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#fbbf24">03</text>
+  <text x="509" y="101.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">Goldfish Run Loop</text>
+  <text x="475" y="118" class="mono" font-size="9.5" fill="#64748b">Stateless iterative repair</text>
+  <line x1="475" y1="126" x2="645" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Fresh Context Card -->
+  <rect x="474" y="138" width="172" height="58" rx="8" fill="#17140d" stroke="#78350f" stroke-width="1.1"/>
+  <text x="485" y="157" class="sans" font-size="11" font-weight="700" fill="#fde68a">Fresh Context / Iteration</text>
+  <text x="485" y="173" class="sans" font-size="10" fill="#cbd5e1">Reads SPEC.md + failures</text>
+  <text x="485" y="187" class="mono" font-size="9" fill="#94a3b8">No context rot · slice order</text>
+
+  <!-- Agent Adapters Card -->
+  <rect x="474" y="206" width="172" height="66" rx="8" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <text x="485" y="222" class="mono" font-size="9.5" font-weight="600" fill="#94a3b8">AGENT ADAPTERS (--agent)</text>
+
+  <rect x="484" y="230" width="48" height="17" rx="4" fill="#1e293b" stroke="#334155" stroke-width="0.9"/>
+  <text x="508" y="241.5" text-anchor="middle" class="mono" font-size="9.5" fill="#f8fafc">claude</text>
+
+  <rect x="537" y="230" width="46" height="17" rx="4" fill="#1e293b" stroke="#334155" stroke-width="0.9"/>
+  <text x="560" y="241.5" text-anchor="middle" class="mono" font-size="9.5" fill="#f8fafc">codex</text>
+
+  <rect x="588" y="230" width="48" height="17" rx="4" fill="#1e293b" stroke="#334155" stroke-width="0.9"/>
+  <text x="612" y="241.5" text-anchor="middle" class="mono" font-size="9.5" fill="#f8fafc">agy</text>
+
+  <rect x="484" y="251" width="74" height="17" rx="4" fill="#1e293b" stroke="#334155" stroke-width="0.9"/>
+  <text x="521" y="262.5" text-anchor="middle" class="mono" font-size="9.5" fill="#f8fafc">opencode</text>
+
+  <rect x="564" y="251" width="72" height="17" rx="4" fill="#0f172a" stroke="#f59e0b" stroke-width="0.9"/>
+  <text x="600" y="262.5" text-anchor="middle" class="mono" font-size="9.5" fill="#fbbf24">mock:</text>
+
+  <!-- Guards Card -->
+  <rect x="474" y="282" width="172" height="60" rx="8" fill="#0b1220" stroke="#334155" stroke-width="1"/>
+  <text x="485" y="300" class="sans" font-size="11" font-weight="700" fill="#f1f5f9">Plateau &amp; Tamper Guards</text>
+  <text x="485" y="316" class="mono" font-size="9" fill="#94a3b8">SHA-256 contract/spec lock</text>
+  <text x="485" y="330" class="mono" font-size="9" fill="#64748b">max-iterations · max-minutes</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="658" y1="213" x2="679" y2="213" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowHead)"/>
+
+  <!-- ==================== COLUMN 4: DIFFERENTIAL ORACLE ==================== -->
+  <rect x="683" y="74" width="194" height="278" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="683" y="74" width="194" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="695" y="88" width="26" height="18" rx="5" fill="#064e3b"/>
+  <text x="708" y="100.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6ee7b7">04</text>
+  <text x="729" y="101.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">Differential Oracle</text>
+  <text x="695" y="118" class="mono" font-size="9.5" fill="#64748b">Automated parity scoring</text>
+  <line x1="695" y1="126" x2="865" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Hard Gate -->
+  <rect x="694" y="136" width="172" height="46" rx="7" fill="#092119" stroke="#10b981" stroke-width="1.1"/>
+  <text x="704" y="154" class="sans" font-size="11" font-weight="700" fill="#ecfdf5">Hard Gate</text>
+  <rect x="814" y="142" width="44" height="16" rx="4" fill="#059669"/>
+  <text x="836" y="153.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#ffffff">100%</text>
+  <text x="704" y="172" class="mono" font-size="9" fill="#a7f3d0">exit · JSON · DOM · fs-diff</text>
+
+  <!-- Soft / strict perceptual -->
+  <rect x="694" y="190" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="704" y="208" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">Soft / --strict Perceptual</text>
+  <text x="704" y="225" class="mono" font-size="9" fill="#94a3b8">SSIM · Layout IoU · Pixel-Diff</text>
+
+  <!-- Anti-Cheat Detector -->
+  <rect x="694" y="244" width="172" height="46" rx="7" fill="#1a1025" stroke="#a21caf" stroke-width="1"/>
+  <text x="704" y="262" class="sans" font-size="11" font-weight="600" fill="#f5d0fe">Anti-Cheat Detector</text>
+  <text x="704" y="279" class="mono" font-size="9" fill="#e879f9">stub · overfit · secret strip</text>
+
+  <!-- SHA-256 replay cache -->
+  <rect x="694" y="298" width="172" height="44" rx="7" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <text x="704" y="316" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">SHA-256 --cache</text>
+  <text x="704" y="332" class="mono" font-size="9" fill="#94a3b8">Content-addressed replay</text>
+
+  <!-- Connector 4 -> 5 -->
+  <line x1="878" y1="213" x2="899" y2="213" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowHead)"/>
+
+  <!-- ==================== COLUMN 5: PROOF & CI OUTPUTS ==================== -->
+  <rect x="903" y="74" width="194" height="278" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="903" y="74" width="194" height="4" rx="2" fill="url(#accentTeal)"/>
+  <rect x="915" y="88" width="26" height="18" rx="5" fill="#134e4a"/>
+  <text x="928" y="100.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#5eead4">05</text>
+  <text x="949" y="101.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">Proof &amp; CI Outputs</text>
+  <text x="915" y="118" class="mono" font-size="9.5" fill="#64748b">Human, CI &amp; agent surfaces</text>
+  <line x1="915" y1="126" x2="1085" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- report.html -->
+  <rect x="914" y="136" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="924" y="154" class="mono" font-size="10.5" font-weight="700" fill="#5eead4">.vibecode/report.html</text>
+  <text x="924" y="171" class="mono" font-size="9" fill="#94a3b8">offline split diff &amp; chart</text>
+
+  <!-- Flat-Square SVG Badge -->
+  <rect x="914" y="190" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="924" y="208" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">Flat-Square SVG Badge</text>
+  <rect x="924" y="216" width="52" height="13" rx="2" fill="#555555"/>
+  <text x="950" y="225.5" text-anchor="middle" class="mono" font-size="8" fill="#ffffff">parity</text>
+  <rect x="976" y="216" width="60" height="13" rx="2" fill="#16a34a"/>
+  <text x="1006" y="225.5" text-anchor="middle" class="mono" font-size="8" font-weight="700" fill="#ffffff">100% PASS</text>
+
+  <!-- action.yml PR Gate -->
+  <rect x="914" y="244" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="924" y="262" class="mono" font-size="10.5" font-weight="700" fill="#93c5fd">action.yml PR Gate</text>
+  <text x="924" y="279" class="mono" font-size="9" fill="#94a3b8">$GITHUB_STEP_SUMMARY</text>
+
+  <!-- stdio MCP -->
+  <rect x="914" y="298" width="172" height="44" rx="7" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="924" y="316" class="sans" font-size="11" font-weight="600" fill="#e2e8f0">stdio MCP Server</text>
+  <text x="924" y="332" class="mono" font-size="9" fill="#7dd3fc">vibecode://report · 5 tools</text>
+
+  <!-- ==================== CLOSED-LOOP FEEDBACK ARROW (COL 4 -> COL 3) ==================== -->
+  <path d="M780 353 V388 Q780 396 772 396 H568 Q560 396 560 388 V357" fill="none" stroke="url(#loopStroke)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrowLoop)"/>
+  <rect x="580" y="384" width="180" height="24" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="670" y="399.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#fde68a">Fail -&gt; Redacted Diff -&gt; Retry</text>
+
+  <!-- Footer Metadata -->
+  <text x="24" y="401" class="mono" font-size="10" fill="#64748b">CLI · Programmatic TS SDK · GitHub Action · MCP</text>
+  <text x="1096" y="401" text-anchor="end" class="mono" font-size="10" fill="#64748b">Pass Gate -&gt; Exit 0 · Ship with Proof</text>
+</svg>
