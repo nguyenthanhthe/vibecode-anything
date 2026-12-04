@@ -118,3 +118,6 @@
 
 - [x] **Zero-Dep Protobuf `.proto` Ingestor (`proto`), CI Pipeline Exporter (`export-ci`) & Cycle 31 Security Hardening**
   - **Scope:** Built zero-dep `.proto` ingestor `ingestProto`/`parseProtoSpec`/`isProtoSchemaText` (`src/ingestors/proto.ts`, auto-detected via `src/ingestors/index.ts`, `test/proto-ingestor.test.ts`), CI pipeline exporter `exportCiPipeline`/`writeCiPipeline`/`formatPrettyCiExport` (`src/core/ci-export.ts`, CLI `export-ci` for `github-actions`/`gitlab-ci`/`makefile`, `test/ci-export.test.ts`), SDK/docs (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle31.test.ts` + all 12 hardened security fixes (`A1`–`A6` in `asyncapi.ts`, `D1`–`D6` in `docs-export.ts`).
+
+- [x] **128/128 Benchmark Milestone, Example 18 Showcase & GitHub Pages 128/128 Refresh**
+  - **Scope:** Added `benchmarks/tasks/18-proto-ci-export/` (`+2 cli`, `+4 api`, `+2 anticheat`, total **128 / 128** caught vs `0 / 128` across `18` tasks & `9` categories), offline runnable `examples/18-proto-ci-export/` (`orders.proto` + `cli-tool.mjs` `ingest`/`merge` -> live gRPC-JSON `verify` -> `export-ci` `github-actions`/`gitlab-ci`/`makefile`), updated `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and synced `docs/index.html` (`89,077` bytes, `< 90 KB`, zero external assets) + `test/pages-site.test.ts`.
