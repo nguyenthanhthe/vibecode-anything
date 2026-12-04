@@ -327,8 +327,11 @@ function normalizeOutcome(raw: unknown, pluginName: string): OracleInvariantOutc
 }
 
 /**
- * Runs a sync/async plugin task with a bounded timeout, unreffing & clearing the timer
- * in settlement so zero timers linger and late rejections never go unhandled.
+ * Runs a sync/async plugin task with a bounded timeout, clearing the timer on
+ * settlement so zero timers linger and late rejections never go unhandled.
+ * The timeout timer intentionally stays ref'd until settlement so an unresolved
+ * promise with no active I/O handles (e.g. `new Promise(() => {})`) still triggers
+ * `EXEC_TIMEOUT` cleanly instead of letting Node 22 exit the event loop early.
  */
 export async function runWithPluginTimeout<T>(
   label: string,
@@ -361,7 +364,6 @@ export async function runWithPluginTimeout<T>(
         )
       );
     }, effectiveMs);
-    timer.unref?.();
 
     let result: Promise<T> | T;
     try {

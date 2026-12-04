@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { VibecodeError } from "../dist/core/errors.js";
 import { scoreReport } from "../dist/core/parity.js";
@@ -314,6 +316,27 @@ test("Timeout guard terminates hanging plugins with EXEC_TIMEOUT in <400ms and l
   );
   const reporterElapsed = performance.now() - t2;
   assert.ok(reporterElapsed < 400, `Expected reporter timeout <400ms, got ${reporterElapsed.toFixed(1)}ms`);
+
+  // Bare Node process regression (Node 22 exits early if the timeout handle is unref'd):
+  // an unresolved promise with zero active I/O handles MUST still reject with EXEC_TIMEOUT.
+  const registryUrl = pathToFileURL(path.resolve("dist/plugins/registry.js")).href;
+  const bareScript = [
+    `import { runWithPluginTimeout } from ${JSON.stringify(registryUrl)};`,
+    "let code = null;",
+    "try {",
+    '  await runWithPluginTimeout("bare-hang", 60, () => new Promise(() => {}));',
+    "} catch (err) {",
+    "  code = err && typeof err === 'object' ? err.code : null;",
+    "}",
+    'if (code !== "EXEC_TIMEOUT") { console.error("UNEXPECTED:", code); process.exit(2); }',
+    'console.log("BARE_TIMEOUT_OK");'
+  ].join("\n");
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", bareScript], {
+    encoding: "utf8",
+    timeout: 5_000
+  });
+  assert.equal(child.status, 0, `Bare Node timeout process failed (stderr=${child.stderr}, stdout=${child.stdout})`);
+  assert.match(child.stdout, /BARE_TIMEOUT_OK/);
 });
 
 test("loadLocalPlugins loads workspace .mjs plugins and blocks escapes, vault links, and non-JS files", async () => {
