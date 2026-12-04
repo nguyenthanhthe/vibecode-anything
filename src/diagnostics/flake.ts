@@ -2,9 +2,8 @@
  * Zero-dependency multi-run flake & nondeterminism detector for vibecode-anything.
  */
 
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "../core/errors.js";
+import { sanitizeSingleLine } from "../core/security.js";
 import { resolveWorkspace } from "../core/store.js";
 import { verifyContract } from "../oracles/index.js";
 import type { ContractV02, Invariant, NormalizeMode, OracleContext, VerifyDeps } from "../core/types.js";
@@ -115,34 +114,11 @@ const UNIX_TEMP_PATH_RE = /(?:^|[\s"'`(=:,])(?:\/private\/tmp\/|\/tmp\/|\/var\/t
 const WIN_TEMP_PATH_RE = /[A-Za-z]:[\\/](?:Users[\\/][^\\/"'`<>\r\n]{1,64}[\\/](?:AppData[\\/]Local[\\/])?Temp|Windows[\\/]Temp|Temp)[\\/][^\s"'`<>]+/i;
 const PID_RE = /\b(?:(?:pid|ppid|process[_-]?id)["']?\s*[:=]\s*["']?\d{2,7}|pid\s+#?\d{2,7})\b/i;
 // eslint-disable-next-line no-control-regex
-const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_SIGNAL_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\\u001b\[|\\x1b\[/i;
 const CRLF_MENTION_RE = /\bcrlf\b|line endings?/i;
 const LATENCY_JITTER_RE = /\blatency\s+\d+(?:\.\d+)?\s*ms\s*>\s*maxLatencyMs(?:\s+\d+(?:\.\d+)?\s*ms)?\b/i;
 const ORDER_MISMATCH_RE = /\b(?:order(?:ing)?\s+mismatch|out\s+of\s+order|array\s+order|line\s+order|index\s+mismatch)\b/i;
 const EXPECTED_ARRAY_PAIR_RE = /expected\s+(\[[^\r\n]{1,500}\]),\s*got\s+(\[[^\r\n]{1,500}\])/i;
-
-// Linear-time secret & vault path sanitizers.
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
-const TOKEN_RE = /[^\s"'`<>()[\]{}=]+/g;
-const HOLDOUT_FILE_RE = /(?:^|[\\/_])holdouts?(?:-[A-Za-z0-9._-]+)?\.json(?:$|[?#:,;])|\bholdouts?(?:-[A-Za-z0-9._-]+)?\.json\b/i;
-const VAULT_ENV_ASSIGN_RE =
-  /(\bVIBECODE_VAULT_DIR\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
-const URL_CREDS_RE = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{1,15}:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
-const BARE_USERPASS_RE = /(^|[\s"'`(<\[=])([A-Za-z0-9._~%-]{1,64}:[^@\s"'`<>\/()[\]{}=,;]{1,128})(@[A-Za-z0-9.-]+)/g;
-const SENSITIVE_QUERY_PARAM_RE =
-  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
-const SENSITIVE_JSON_FIELD_RE =
-  /(["']\b(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["'][ \t]*[:=][ \t]*["'])((?:\\[^\r\n]|[^"'\\\r\n])+)(["'])/gi;
-const SENSITIVE_COOKIE_RE = /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)([^\r\n}]+)/gi;
-const SENSITIVE_HEADER_VALUE_RE =
-  /(\b(?:authorization|proxy-authorization|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|password|passwd|secret)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)[ \t]+)?[^\s'",;})&#]+)/gi;
-const SENSITIVE_ENV_ASSIGN_RE =
-  /(\b[A-Z0-9_]{0,40}(?:SECRET|TOKEN|API_?KEY|PASSWORD|PASSWD|PRIVATE_?KEY|JWT|AUTH_?KEY|CLIENT_?SECRET|SIGNING_?KEY|ACCESS_?KEY)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
-const AUTH_SCHEME_TOKEN_RE = /(\b(?:Bearer|Basic|Digest|Token)[ \t]+)([A-Za-z0-9._~+/=-]{4,})/gi;
-const STANDALONE_API_KEY_RE =
-  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|pk_(?:live|test)_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,})\b/g;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -150,90 +126,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function ownProp(obj: unknown, key: string): unknown {
   return isRecord(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function getActiveVaultPrefixes(): string[] {
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (!envVault) return [];
-  const out = new Set<string>();
-  const addVariant = (candidate: string): void => {
-    const trimmed = candidate.trim().replace(/[\\/]+$/, "");
-    if (trimmed.length < 4) return;
-    const abs = path.resolve(trimmed);
-    if (abs === path.parse(abs).root) return;
-    out.add(trimmed.replace(/\\/g, "/").toLowerCase());
-  };
-  addVariant(envVault);
-  const absVault = path.resolve(envVault);
-  addVariant(absVault);
-  try {
-    if (fs.existsSync(absVault)) addVariant(fs.realpathSync(absVault));
-  } catch {
-    // ignore inaccessible vault path
-  }
-  return [...out];
-}
-
-function redactVaultSubstringsWithSpaces(text: string, vaultPrefixes: readonly string[]): string {
-  const spaced = vaultPrefixes.filter((p) => p.includes(" "));
-  if (spaced.length === 0) return text;
-  let current = text;
-  for (const needle of spaced) {
-    const normalized = current.replace(/\\/g, "/").toLowerCase();
-    let idx = normalized.indexOf(needle);
-    if (idx === -1) continue;
-    let out = "";
-    let cursor = 0;
-    while (idx !== -1) {
-      out += current.slice(cursor, idx) + "[REDACTED_VAULT]";
-      let end = idx + needle.length;
-      while (end < current.length && !/[\s"'`<>()[\]{}=]/.test(current[end])) end++;
-      cursor = end;
-      idx = normalized.indexOf(needle, cursor);
-    }
-    out += current.slice(cursor);
-    current = out;
-  }
-  return current;
-}
-
-function sanitizeLine(input: string): string {
-  const vaultPrefixes = getActiveVaultPrefixes();
-  let text = String(input)
-    .replace(ANSI_CSI_RE, "")
-    .replace(CONTROL_CHARS_RE, "")
-    .replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
-  if (vaultPrefixes.length > 0) {
-    text = redactVaultSubstringsWithSpaces(text, vaultPrefixes);
-  }
-  return text
-    .replace(TOKEN_RE, (tok) => {
-      const normTok = tok.replace(/\\/g, "/").toLowerCase();
-      if (normTok.includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(tok)) return "[REDACTED_VAULT]";
-      for (const prefix of vaultPrefixes) {
-        if (normTok.includes(prefix)) return "[REDACTED_VAULT]";
-      }
-      return tok;
-    })
-    .replace(URL_CREDS_RE, "$1[REDACTED]$3")
-    .replace(BARE_USERPASS_RE, "$1[REDACTED]$3")
-    .replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3")
-    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_ENV_ASSIGN_RE, "$1[REDACTED]")
-    .replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]")
-    .replace(STANDALONE_API_KEY_RE, "[REDACTED]")
-    .replace(/\r?\n/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function sanitizeBoundedLine(input: string, maxChars: number): string {
-  const raw = String(input);
-  if (raw.length <= maxChars) return sanitizeLine(raw);
-  const sliced = sanitizeLine(raw.slice(0, maxChars + 256));
-  return sliced.length > maxChars ? `${sliced.slice(0, Math.max(0, maxChars - 3))}...` : sliced;
 }
 
 function isPermutation(a: readonly string[], b: readonly string[]): boolean {
@@ -412,7 +304,7 @@ export function synthesizeNormalizeRules(
     seen.add(rawKind);
     const spec = RULE_SPECS[rawKind];
     const normalizeModes = spec.modes.filter((m) => !existing.has(m));
-    const contractHint = sanitizeLine(
+    const contractHint = sanitizeSingleLine(
       normalizeModes.length > 0 ? spec.hintMissing(normalizeModes) : spec.hintConfigured
     );
     rules.push({ kind: rawKind, normalizeModes, description: spec.description, contractHint });
@@ -638,7 +530,7 @@ export async function analyzeFlakes(
         if (status !== "warn" || strict) {
           for (const line of failureLines) {
             if (acc.sampleFailures.length >= MAX_SAMPLE_FAILURES) break;
-            const clean = sanitizeBoundedLine(line, MAX_SAMPLE_FAILURE_CHARS);
+            const clean = sanitizeSingleLine(line, MAX_SAMPLE_FAILURE_CHARS);
             if (clean.length > 0 && !acc.sampleFailureSet.has(clean)) {
               acc.sampleFailureSet.add(clean);
               acc.sampleFailures.push(clean);
@@ -696,9 +588,9 @@ export async function analyzeFlakes(
 
     for (const rule of suggestedRules) for (const m of rule.normalizeModes) allSuggestedModes.add(m);
     invariants.push({
-      id: sanitizeLine(acc.id),
-      type: sanitizeLine(acc.type),
-      severity: sanitizeLine(acc.severity),
+      id: sanitizeSingleLine(acc.id),
+      type: sanitizeSingleLine(acc.type),
+      severity: sanitizeSingleLine(acc.severity),
       redacted: acc.redacted,
       runs,
       passCount: acc.passCount,
@@ -720,7 +612,7 @@ export async function analyzeFlakes(
       : "unknown";
   return {
     ok: !hasFlakes && deterministicFail === 0,
-    contractName: sanitizeLine(targetName),
+    contractName: sanitizeSingleLine(targetName),
     runs,
     evaluated: invariants.length - skipped,
     deterministicPass,
@@ -756,13 +648,13 @@ export function formatPrettyFlake(report: FlakeAnalysisReport, options: FormatPr
   const bannerText = report?.ok ? "STABLE" : report?.hasFlakes ? "FLAKY" : "DETERMINISTIC FAIL";
   const bannerColor = report?.ok ? `${ANSI.bold}${ANSI.green}` : report?.hasFlakes ? `${ANSI.bold}${ANSI.yellow}` : `${ANSI.bold}${ANSI.red}`;
   const lines = [
-    `${style(`[${bannerText}]`, bannerColor, useColor)} ${style(sanitizeLine(String(report?.contractName ?? "unknown")), ANSI.bold, useColor)} (${report?.runs ?? 0} runs)`,
+    `${style(`[${bannerText}]`, bannerColor, useColor)} ${style(sanitizeSingleLine(String(report?.contractName ?? "unknown")), ANSI.bold, useColor)} (${report?.runs ?? 0} runs)`,
     `Summary:         evaluated=${report?.evaluated ?? 0}, pass=${report?.deterministicPass ?? 0}, fail=${report?.deterministicFail ?? 0}, flaky=${report?.flakyIntermittent ?? 0}, nondeterministic=${report?.nondeterministicOutput ?? 0}, skipped=${report?.skipped ?? 0}`
   ];
 
   const suggestedModes = Array.isArray(report?.suggestedNormalizeModes) ? report.suggestedNormalizeModes : [];
   if (suggestedModes.length > 0) {
-    lines.push(`Normalize Modes: ${style(suggestedModes.map((m) => sanitizeLine(String(m))).join(", "), ANSI.cyan, useColor)}`);
+    lines.push(`Normalize Modes: ${style(suggestedModes.map((m) => sanitizeSingleLine(String(m))).join(", "), ANSI.cyan, useColor)}`);
   }
   const invs = Array.isArray(report?.invariants) ? report.invariants : [];
   if (invs.length > 0) {
@@ -771,7 +663,7 @@ export function formatPrettyFlake(report: FlakeAnalysisReport, options: FormatPr
       if (!isRecord(inv)) continue;
       const counts = `${inv.passCount}/${inv.runs} pass, ${inv.failCount} fail${inv.skippedCount > 0 ? `, ${inv.skippedCount} skipped` : ""}`;
       const redactedTag = inv.redacted ? ` ${style("[holdout redacted]", ANSI.dim, useColor)}` : "";
-      lines.push(`  - ${classificationBadge(inv.classification, useColor)} ${sanitizeLine(String(inv.id))} ${style(`(${sanitizeLine(String(inv.type))}, ${sanitizeLine(String(inv.severity))})`, ANSI.dim, useColor)} ${counts}${redactedTag}`);
+      lines.push(`  - ${classificationBadge(inv.classification, useColor)} ${sanitizeSingleLine(String(inv.id))} ${style(`(${sanitizeSingleLine(String(inv.type))}, ${sanitizeSingleLine(String(inv.severity))})`, ANSI.dim, useColor)} ${counts}${redactedTag}`);
       if (inv.redacted) continue;
       const signals: string[] = [];
       if (inv.distinctOutputHashes > 1) signals.push(`hashes=${inv.distinctOutputHashes}`);
@@ -780,10 +672,10 @@ export function formatPrettyFlake(report: FlakeAnalysisReport, options: FormatPr
       if (signals.length > 0) lines.push(`    ${style("signals:", ANSI.dim, useColor)} ${signals.join("; ")}`);
       const rules = Array.isArray(inv.suggestedRules) ? inv.suggestedRules : [];
       for (const rule of rules) {
-        if (isRecord(rule)) lines.push(`    ${style("hint:", ANSI.dim, useColor)} ${sanitizeLine(String(rule.contractHint ?? ""))}`);
+        if (isRecord(rule)) lines.push(`    ${style("hint:", ANSI.dim, useColor)} ${sanitizeSingleLine(String(rule.contractHint ?? ""))}`);
       }
       const samples = Array.isArray(inv.sampleFailures) ? inv.sampleFailures : [];
-      for (const sample of samples) lines.push(`    ${style("failure:", ANSI.dim, useColor)} ${sanitizeLine(String(sample))}`);
+      for (const sample of samples) lines.push(`    ${style("failure:", ANSI.dim, useColor)} ${sanitizeSingleLine(String(sample))}`);
     }
   }
   return lines.join("\n");
