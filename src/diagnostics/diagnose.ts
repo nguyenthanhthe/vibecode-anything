@@ -735,18 +735,26 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     );
   }
 
-  // 11. Visual / layout shift.
+  // 11. Visual / layout shift (including multi-viewport responsive failures).
+  const hasResponsiveSignal =
+    Array.isArray(ownProp(resultDiff, "responsiveIssues")) ||
+    /\b(?:HORIZONTAL_OVERFLOW|ELEMENT_OVERFLOW|ELEMENT_OVERLAP|CLIPPED_OR_COLLAPSED|INTERACTIVE_TARGET_TOO_SMALL|MISSING_VIEWPORT_META)\b|\bresponsive\s*\[/i.test(
+      text
+    );
   if (
     hasStrongLayoutSignal ||
+    hasResponsiveSignal ||
     /\b(?:ssim\s+[0-9.]+\s*<|diffRatio\s+[0-9.]+\s*>|hammingDistance\s+\d+\s*>|overlap|misalign)\b/i.test(text) ||
     result.type === "image_layout" ||
     result.type === "image_perceptual"
   ) {
     return makeCls(
       "LAYOUT_SHIFT",
-      hasStrongLayoutSignal || /\b(?:ssim|diffRatio)\b/i.test(text) ? "high" : "medium",
+      hasStrongLayoutSignal || hasResponsiveSignal || /\b(?:ssim|diffRatio)\b/i.test(text) ? "high" : "medium",
       `Visual/layout shift detected: ${firstLine}`,
-      "Inspect the spatial heatmap quadrants and bbox shift vectors; fix element positioning, dimensions, spacing, and responsive layout."
+      hasResponsiveSignal
+        ? "Fix responsive viewport overflow, missing viewport meta, overlapping interactive controls, or undersized touch targets across mobile/tablet/desktop breakpoints."
+        : "Inspect the spatial heatmap quadrants and bbox shift vectors; fix element positioning, dimensions, spacing, and responsive layout."
     );
   }
 

@@ -145,3 +145,38 @@ Build **Deep Real-World Stateful API Workflows & Streaming Parity Oracles** (`ht
 
 ### Top Next-Cycle Hypothesis (Cycle 5)
 Build **Pure-Node WCAG 2.1 AA/AAA Design-Token Contrast Audit, Multi-Viewport Responsive Layout Verification & Semantic Visual Verification Modes (`--mode exact | structural | functional | reskin`)** so teams and AI agents can verify exact functional/structural parity and WCAG accessibility even during dark-mode or full visual reskins.
+
+---
+
+## Cycle 5 — Pure-Node WCAG 2.1 AA/AAA Contrast, Multi-Viewport Responsive Audits & Semantic Verification Modes (`--mode`)
+
+- **Date:** 2026-12-04
+- **Base `origin/master` synced:** `8831c3c` (v0.4.0, Cycles 25–26 — typed TS/Python/Go client codegen, HAR 1.2 export, 96/96 benchmarks, Example 13 preserved 100%)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Pure-Node WCAG 2.1 AA/AAA Contrast, Design-Token Extractor & Semantic Modes (`src/core/visual-semantic.ts`)**
+   - Exact W3C WCAG 2.1 relative luminance & contrast ratio math (`parseHexColor`, `rgbToHex`, `computeRelativeLuminance`, `computeContrastRatio`).
+   - Fast pure-Node color-role extractor (`extractDesignTokens` — `<17ms` on 1920×1080) identifying `background`, `surface`, `foreground`, `accent`, `muted`, and `theme` (`light`/`dark`), plus `auditWcagContrast` with recursive XY sub-region refinement catching low-contrast regions with exact pixel `bbox`es across AA (`4.5:1` / large `3.0:1`) and AAA (`7.0:1` / large `4.5:1`).
+   - Semantic verification modes (`applyVerifyModeToInvariant`): `exact` (default), `structural` (layout + behavioral, relaxing color identity), `functional` (behavioral only, skipping purely perceptual visual checks), and `reskin` (full behavioral + layout IoU + WCAG 2.1 AA contrast health while allowing full dark-mode / brand reskins!).
+2. **Zero-Dep Multi-Viewport Responsive Overflow, Overlap & Breakpoint Engine (`src/core/responsive.ts`)**
+   - Default mobile (`390×844`), tablet (`768×1024`), and desktop (`1440×900`) specs with `detectHorizontalOverflow`, X-axis sweep-and-prune `detectElementOverlaps` (skipping ≥95% non-interactive parent-child containment while flagging interactive collisions), `detectClippedOrTinyTargets` (WCAG 2.2 AA `24px` mobile touch target floor), `auditResponsiveViewports`, and linear-time HTML5/CSS static fallback `extractResponsiveSnapshotFromHtml` (offline without Playwright!).
+3. **Full Oracle, CLI, MCP, Diagnose, SDK & Dogfood Wiring**
+   - Wired `--mode <exact|structural|functional|reskin>` (1 single new flag) across `src/cli.ts` (`verify`/`watch`), `src/mcp/server.ts` (`vibecode_verify`), `src/oracles/index.ts` (non-exact replay cache isolation), `src/oracles/image.ts` (WCAG contrast + reskin/structural modes), `src/oracles/web.ts` (`responsiveViewports` in both Playwright and offline HTTP fallback), `src/diagnostics/diagnose.ts` (classifying responsive failures as `LAYOUT_SHIFT`), `src/index.ts`, `README.md`, and `skills/vibecode-anything/SKILL.md` (**68 lines**, `< 80`).
+   - Added offline walkthrough `examples/reskin-wcag-responsive/run.ts` + CLI/MCP E2E test suite `test/reskin-responsive-e2e.test.ts`.
+
+### Real Red-Team & Dogfood Bugs Caught and Fixed (`red-team-c5` + `dogfood-c5`)
+- **Unicode `.toLowerCase()` Offset-Shift Corruption (`red-team-c5`):** `İ` (`\u0130`, len 1→2) shifted HTML/style/script tag indices; replaced with length-preserving `asciiLower` + UTF-8 BOM stripping.
+- **Premature `</scripting>` Close & Nested `@media` Bugs (`red-team-c5`):** Replaced raw close-tag scan with HTML5-compliant `findRawCloseTag` and single-pass innermost `@media` clause scan; cut 250 KB open-brace scan from 49ms to **2.4ms**.
+- **Sweep-and-Prune DoS & Noise Scaling (`red-team-c5`):** Added hard `maxElementsHardCap: 2000` (10k stacked elements cut from 119ms to **~7ms**), bounded `splitSubRegions` work budget (1200×800 pure noise cut from 61ms to **~22ms**), and added cycle-safe recursive `deepCloneSafe` in `applyVerifyModeToInvariant`.
+- **Phantom Self-Contrast & Terminal Escapes (`red-team-c5`):** Guarded near-uniform canvas fallback (`fg !== bg`), clamped negative viewport dimensions, and stripped 8-bit C1 CSI/OSC/ESC sequences in pretty formatters.
+- **Responsive Failure Triage (`dogfood-c5`):** Wired `HORIZONTAL_OVERFLOW`/`ELEMENT_OVERFLOW`/`CLIPPED_OR_COLLAPSED`/`INTERACTIVE_TARGET_TOO_SMALL`/`MISSING_VIEWPORT_META`/`responsive [` directly into `diagnose`'s `LAYOUT_SHIFT` classifier.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **597 passed, 0 failed, 1 skipped** (598 total tests; 100% CLI/README/SKILL parity verified)
+- `npm run bench`: **96 / 96 (100.0%)** subtle bugs caught vs `0 / 96` baseline (`2.22x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **68 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 6 — Mandatory 3rd-Cycle Universal Plugin SDK, Parallel Deterministic Scheduler & Deep Red-Team Audit)
+Build a **Zero-Dep Typed Local Plugin SDK (`src/plugins/`)** with timeout-guarded `IngestorPlugin` / `OraclePlugin` / `ReporterPlugin` registration + built-in reference plugins (**Pure-Node SVG DOM & Accessibility Verifier** + **JSON State-File Diff Verifier**), plus a **Bounded Parallel Deterministic Invariant Scheduler (`src/core/scheduler.ts`)** wired into `verifyContract()` for fast concurrent verification with guaranteed deterministic ordering, followed by full adversarial red-teaming and cross-feature gauntlet verification.
