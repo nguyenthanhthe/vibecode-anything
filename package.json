@@ -3,7 +3,15 @@
   "version": "0.4.0",
   "description": "Vibecode any app from any reference — piece by piece, differentially verified against an automated oracle at every step.",
   "type": "module",
-  "main": "./dist/cli.js",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./cli": "./dist/cli.js"
+  },
   "bin": {
     "vibecode-anything": "dist/cli.js"
   },
