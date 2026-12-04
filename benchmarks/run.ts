@@ -4,12 +4,15 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ingest } from "../dist/ingestors/index.js";
+import { importInsomniaExport } from "../dist/ingestors/api-collections.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { diffContracts } from "../dist/core/compose.js";
 import { lintContract } from "../dist/core/lint.js";
+import { exportOpenApiSpec } from "../dist/core/openapi-export.js";
+import { exportPlaywrightTests } from "../dist/core/playwright-exporter.js";
 import { makeDefaultContract, VALID_DOMAINS, validateContract } from "../dist/core/schema.js";
 import { readContract, readHoldouts, writeContract } from "../dist/core/store.js";
 import { exportContractTests, writeExportedTests } from "../dist/core/test-exporter.js";
@@ -28,6 +31,7 @@ import * as task08 from "./tasks/08-postman-collection-api/task.ts";
 import * as task09 from "./tasks/09-graphql-api/task.ts";
 import * as task10 from "./tasks/10-http-file-schema-api/task.ts";
 import * as task11 from "./tasks/11-bruno-insomnia-export/task.ts";
+import * as task12 from "./tasks/12-openapi-playwright-export/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -419,6 +423,295 @@ function summarizeNodeTestFailure(stdout: string, stderr: string): string {
     lines[0] ||
     "standalone node --test failed";
   return `[node --test] ${picked.slice(0, 160)}`;
+}
+
+async function naiveProjectsApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/projects", "/v1/projects?status=active"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  const created = await fetch(`${baseUrl}/v1/projects`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "Project Nova", owner: "core-platform" })
+  });
+  if (created.status !== 200 && created.status !== 201) return false;
+  try {
+    const body = await created.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+async function naiveProjectsWebCheck(baseUrl: string): Promise<boolean> {
+  for (const route of ["/", "/projects"]) {
+    const res = await fetch(`${baseUrl}${route}`);
+    const body = await res.text();
+    if (res.status !== 200 || !body.includes("<title>Projects Hub</title>")) return false;
+  }
+  const apiRes = await fetch(`${baseUrl}/api/projects`);
+  if (apiRes.status !== 200) return false;
+  try {
+    const body = await apiRes.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+const PLAYWRIGHT_MOCK_SHIM_SRC = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+function headersToRecord(headers) {
+  const out = {};
+  headers.forEach((value, key) => {
+    out[key.toLowerCase()] = value;
+  });
+  return out;
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&");
+}
+
+function stripTags(html) {
+  const bodyMatch = /<body[^>]*>([\\s\\S]*?)<\\/body>/i.exec(html);
+  const raw = bodyMatch ? bodyMatch[1] : html;
+  return raw.replace(/<[^>]+>/g, " ").replace(/\\s+/g, " ").trim();
+}
+
+function countSelector(html, selector) {
+  const sel = String(selector || "").trim();
+  if (!sel) return 0;
+  if (sel.startsWith("#")) {
+    const id = escapeRegExp(sel.slice(1));
+    const re = new RegExp(\`\\\\bid\\\\s*=\\\\s*["']\${id}["']\`, "g");
+    return (html.match(re) || []).length;
+  }
+  if (sel.startsWith(".")) {
+    const cls = escapeRegExp(sel.slice(1));
+    const re = new RegExp(\`\\\\bclass\\\\s*=\\\\s*["'][^"']*\\\\b\${cls}\\\\b[^"']*["']\`, "g");
+    return (html.match(re) || []).length;
+  }
+  const tag = escapeRegExp(sel);
+  const re = new RegExp(\`<\${tag}(?:\\\\s|>)\`, "gi");
+  return (html.match(re) || []).length;
+}
+
+function createMockPage() {
+  let currentUrl = "";
+  let html = "";
+  let extraHeaders = {};
+  const filledValues = new Map();
+  const listeners = { console: [], pageerror: [], response: [] };
+
+  const emitResponse = (url, method, status, headersObj, bodyText) => {
+    const rec = {
+      url: () => url,
+      status: () => status,
+      request: () => ({ method: () => method }),
+      headers: () => headersObj,
+      json: async () => JSON.parse(bodyText)
+    };
+    for (const fn of listeners.response) fn(rec);
+  };
+
+  const fetchUrl = async (targetUrl) => {
+    const res = await fetch(targetUrl, { headers: extraHeaders });
+    const bodyText = await res.text();
+    const resHeaders = headersToRecord(res.headers);
+    currentUrl = res.url || targetUrl;
+    html = bodyText;
+    emitResponse(currentUrl, "GET", res.status, resHeaders, bodyText);
+
+    const apiMatches = [...bodyText.matchAll(/data-api\\s*=\\s*["']([^"']+)["']/gi)];
+    for (const m of apiMatches) {
+      const apiUrl = new URL(m[1], currentUrl).toString();
+      const apiRes = await fetch(apiUrl, { headers: extraHeaders });
+      const apiBody = await apiRes.text();
+      emitResponse(apiUrl, "GET", apiRes.status, headersToRecord(apiRes.headers), apiBody);
+    }
+    return {
+      status: () => res.status,
+      headers: () => resHeaders
+    };
+  };
+
+  return {
+    on(event, fn) {
+      if (listeners[event]) listeners[event].push(fn);
+    },
+    async setViewportSize() {},
+    async setExtraHTTPHeaders(headers) {
+      extraHeaders = { ...extraHeaders, ...headers };
+    },
+    async goto(url) {
+      return await fetchUrl(url);
+    },
+    async fill(selector, value) {
+      if (countSelector(html, selector) === 0) {
+        throw new Error(\`Element not found for fill: \${selector}\`);
+      }
+      filledValues.set(selector, String(value));
+    },
+    async click(selector) {
+      if (countSelector(html, selector) === 0) {
+        throw new Error(\`Element not found for click: \${selector}\`);
+      }
+      if (selector === "#apply-filter" && currentUrl) {
+        const nextUrl = new URL(currentUrl);
+        const q = filledValues.get("#project-search");
+        if (q !== undefined) nextUrl.searchParams.set("q", q);
+        await fetchUrl(nextUrl.toString());
+      }
+    },
+    async waitForSelector(selector) {
+      if (countSelector(html, selector) === 0) {
+        throw new Error(\`waitForSelector timed out waiting for "\${selector}"\`);
+      }
+    },
+    url() {
+      return currentUrl;
+    },
+    async title() {
+      const m = /<title[^>]*>([\\s\\S]*?)<\\/title>/i.exec(html);
+      return m ? m[1].trim() : "";
+    },
+    locator(selector) {
+      return {
+        async innerText() {
+          return stripTags(html);
+        },
+        async count() {
+          return countSelector(html, selector);
+        },
+        async allInnerTexts() {
+          return countSelector(html, selector) > 0 ? [stripTags(html)] : [];
+        }
+      };
+    }
+  };
+}
+
+function createMockRequest() {
+  return {
+    async fetch(url, opts = {}) {
+      const headers = { ...(opts.headers || {}) };
+      const init = { method: opts.method || "GET", headers };
+      if (opts.data !== undefined && init.method !== "GET" && init.method !== "HEAD") {
+        init.body = typeof opts.data === "string" ? opts.data : JSON.stringify(opts.data);
+      }
+      const res = await fetch(url, init);
+      const bodyText = await res.text();
+      return {
+        status: () => res.status,
+        headers: () => headersToRecord(res.headers),
+        text: async () => bodyText
+      };
+    }
+  };
+}
+
+function makeMatchers(actual, negated = false) {
+  const check = (cond, msg) => {
+    if (negated ? cond : !cond) {
+      assert.fail(msg);
+    }
+  };
+  return {
+    toBe(expected) {
+      if (negated) assert.notStrictEqual(actual, expected);
+      else assert.strictEqual(actual, expected);
+    },
+    toEqual(expected) {
+      if (negated) assert.notDeepStrictEqual(actual, expected);
+      else assert.deepStrictEqual(actual, expected);
+    },
+    toContain(needle) {
+      const has = typeof actual === "string" || Array.isArray(actual) ? actual.includes(needle) : false;
+      check(has, \`Expected \${JSON.stringify(actual)} \${negated ? "not " : ""}to contain \${JSON.stringify(needle)}\`);
+    },
+    toBeDefined() {
+      check(actual !== undefined, \`Expected value \${negated ? "not " : ""}to be defined\`);
+    },
+    toBeGreaterThan(n) {
+      check(typeof actual === "number" && actual > n, \`Expected \${actual} > \${n}\`);
+    },
+    toBeGreaterThanOrEqual(n) {
+      check(typeof actual === "number" && actual >= n, \`Expected \${actual} >= \${n}\`);
+    },
+    toBeLessThan(n) {
+      check(typeof actual === "number" && actual < n, \`Expected \${actual} < \${n}\`);
+    },
+    toBeLessThanOrEqual(n) {
+      check(typeof actual === "number" && actual <= n, \`Expected \${actual} <= \${n}\`);
+    },
+    toMatch(re) {
+      const ok = re instanceof RegExp ? re.test(String(actual)) : String(actual).includes(String(re));
+      check(ok, \`Expected \${JSON.stringify(actual)} to match \${String(re)}\`);
+    }
+  };
+}
+
+export function expect(actual) {
+  const api = makeMatchers(actual, false);
+  api.not = makeMatchers(actual, true);
+  return api;
+}
+
+export function test(name, fn) {
+  it(name, async () => {
+    const page = createMockPage();
+    const request = createMockRequest();
+    await fn({ page, request });
+  });
+}
+
+test.describe = (name, fn) => describe(name, fn);
+test.use = () => {};
+`;
+
+async function runExportedPlaywrightSpec(
+  specCode: string,
+  scratchDir: string,
+  targetUrl: string
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const shimPath = path.join(scratchDir, "playwright-mock-shim.mjs");
+  if (!fs.existsSync(shimPath)) {
+    fs.writeFileSync(shimPath, PLAYWRIGHT_MOCK_SHIM_SRC, "utf8");
+  }
+  const rewritten = specCode.replace(
+    'from "@playwright/test";',
+    `from ${JSON.stringify(pathToFileURL(shimPath).href)};`
+  );
+  if (rewritten === specCode) {
+    throw new Error("Exported Playwright spec did not contain expected @playwright/test import");
+  }
+  const specPath = path.join(scratchDir, "vibecode-contract.spec.ts");
+  fs.writeFileSync(specPath, rewritten, "utf8");
+  return await runStandaloneNodeTest(specPath, { VIBECODE_TARGET: targetUrl });
+}
+
+function summarizePlaywrightFailure(stdout: string, stderr: string): string {
+  const lines = `${stdout}\n${stderr}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const picked =
+    lines.find((l) => /waitForSelector|expected type|AssertionError|Expected .* to contain/i.test(l) && !/^#/.test(l)) ||
+    lines.find((l) => /Error:|mismatch|not ok\b/i.test(l) && !/^#/.test(l)) ||
+    lines[0] ||
+    "exported Playwright spec failed";
+  return `[playwright] ${picked.replace(/^[-+]\s*/, "").slice(0, 160)}`;
 }
 
 function naiveRepoCheck(repoDir: string): boolean {
@@ -2298,6 +2591,202 @@ async function runBenchmarks(): Promise<void> {
       }
     }
 
+    /* ---- 6i. Reverse OpenAPI 3.0.3 & Playwright Export Roundtrip (12-openapi-playwright-export) ---- */
+    {
+      const workDir = path.join(rootTmp, "openapi-playwright-export");
+      fs.mkdirSync(workDir, { recursive: true });
+      task12.prepare();
+
+      let roundtripContract: ContractV02 | undefined;
+      let exportedPlaywrightCode = "";
+
+      await task12.withReference({}, async ({ url }) => {
+        const t0 = performance.now();
+        // 1. Auto-ingest HAR HTTP trace with ZERO --domain flag and verify secret stripping
+        const traceOpts = task12.traceIngestOptions({ url });
+        const traceIng = await ingest({ source: traceOpts.source, baseUrl: url, cwd: workDir });
+        if (traceIng.domain !== "api") {
+          throw new Error(`expected HAR trace auto-ingest (domain=api), got domain=${traceIng.domain}`);
+        }
+        const traceContract = makeContractFromIngest(`${task12.id}-trace`, traceOpts.source, traceIng);
+        const serializedTrace = JSON.stringify(traceContract);
+        if (
+          serializedTrace.includes("BENCH_HAR_BEARER_SECRET") ||
+          serializedTrace.includes("BENCH_HAR_QUERY_SECRET")
+        ) {
+          throw new Error("12-openapi-playwright-export HAR trace contract leaked redacted secrets");
+        }
+
+        // 2. Compile reverse OpenAPI 3.0.3 YAML spec from trace contract and verify holdout/secret exclusion
+        const exportedOpenApi = exportOpenApiSpec(traceContract, {
+          format: "yaml",
+          title: "Projects Hub API",
+          serverUrl: url
+        });
+        if (
+          exportedOpenApi.format !== "yaml" ||
+          exportedOpenApi.endpointCount < 2 ||
+          exportedOpenApi.excludedHoldoutCount < 1
+        ) {
+          throw new Error(
+            `unexpected OpenAPI export stats: endpoints=${exportedOpenApi.endpointCount}, holdouts=${exportedOpenApi.excludedHoldoutCount}`
+          );
+        }
+        if (
+          exportedOpenApi.content.includes("BENCH_HAR_BEARER_SECRET") ||
+          exportedOpenApi.content.includes("BENCH_HAR_QUERY_SECRET")
+        ) {
+          throw new Error("Reverse OpenAPI YAML leaked redacted secrets");
+        }
+        const openApiYamlPath = path.join(workDir, "openapi.yaml");
+        fs.writeFileSync(openApiYamlPath, exportedOpenApi.content, "utf8");
+
+        // 3. Zero-flag re-ingest of compiled openapi.yaml with includeMutating: true
+        const rtIng = await ingest({
+          source: openApiYamlPath,
+          baseUrl: url,
+          includeMutating: true,
+          cwd: workDir
+        });
+        const ingestMs = performance.now() - t0;
+        if (rtIng.domain !== "api" || rtIng.sources[0]?.kind !== "openapi") {
+          throw new Error(
+            `expected roundtripped OpenAPI auto-ingest (domain=api, kind=openapi), got domain=${rtIng.domain}, kind=${rtIng.sources[0]?.kind}`
+          );
+        }
+        roundtripContract = makeContractFromIngest(task12.id, openApiYamlPath, rtIng);
+
+        const t1 = performance.now();
+        const cleanApiReport = await verifyContract(
+          roundtripContract,
+          makeCtx(workDir, roundtripContract, url, false)
+        );
+        const verifyMs = performance.now() - t1;
+        if (!cleanApiReport.gate.passed || cleanApiReport.hard.parity !== 1) {
+          throw new Error(
+            `clean 12-openapi-playwright-export OpenAPI roundtrip failed gate: ${summarizeFailure(cleanApiReport)}`
+          );
+        }
+
+        // 4. Compile Playwright spec from web_flow + web_network contract and run clean suite
+        const webContract = task12.buildWebPlaywrightContract(url);
+        const pwExport = exportPlaywrightTests(webContract, { target: url });
+        if (
+          pwExport.exportedCount !== 2 ||
+          /from\s+["'][^"']*vibecode-anything/.test(pwExport.code)
+        ) {
+          throw new Error(
+            `expected 2 exported Playwright tests with zero vibecode-anything runtime imports, got ${pwExport.exportedCount}`
+          );
+        }
+        exportedPlaywrightCode = pwExport.code;
+
+        const cleanPwRun = await runExportedPlaywrightSpec(exportedPlaywrightCode, workDir, url);
+        if (cleanPwRun.exitCode !== 0) {
+          throw new Error(
+            `clean 12-openapi-playwright-export Playwright suite failed (exit ${cleanPwRun.exitCode}): ${summarizeNodeTestFailure(cleanPwRun.stdout, cleanPwRun.stderr)}`
+          );
+        }
+
+        const totalInvs = [...roundtripContract.invariants, ...webContract.invariants];
+        coverage.push({
+          task: task12.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: totalInvs.length,
+          hard: totalInvs.filter((i) => i.severity === "hard").length,
+          soft: totalInvs.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanApiReport.gate.passed && cleanPwRun.exitCode === 0 ? "pass" : "fail",
+          cleanHardParity: cleanApiReport.hard.parity
+        });
+      });
+
+      if (!roundtripContract) throw new Error("12-openapi-playwright-export roundtrip contract was not generated");
+      const activeRoundtripContract = roundtripContract;
+
+      // 4 subtle API mutants verified against roundtripped OpenAPI 3.0.3 YAML contract
+      const openApiRoundtripMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task12.OpenApiPlaywrightOptions;
+      }> = [
+        {
+          bugId: "openapi-roundtrip-missing-field",
+          description: "drops required nested meta.owner field on GET /v1/projects (HTTP 200, valid JSON)",
+          opts: { missingNestedField: true }
+        },
+        {
+          bugId: "openapi-roundtrip-type-drift",
+          description: "changes integer items[0].progress to numeric string \"80\" on GET /v1/projects (HTTP 200, valid JSON)",
+          opts: { typeDrift: true }
+        },
+        {
+          bugId: "openapi-roundtrip-query-ignored",
+          description: "ignores ?status=active query filter on GET /v1/projects and returns unfiltered mixed items (HTTP 200, valid JSON)",
+          opts: { ignoreQueryFilter: true }
+        },
+        {
+          bugId: "openapi-roundtrip-post-schema-drift",
+          description: "mutates POST /v1/projects HTTP 201 response (string progress \"10\" and omits created field)",
+          opts: { postSchemaDrift: true }
+        }
+      ];
+
+      for (const m of openApiRoundtripMutants) {
+        await task12.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveProjectsApiCheck(url);
+          const report = await verifyContract(
+            activeRoundtripContract,
+            makeCtx(workDir, activeRoundtripContract, url, false)
+          );
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+
+      // 2 subtle Web mutants verified by executing exported Playwright .spec.ts
+      const playwrightWebMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task12.OpenApiPlaywrightOptions;
+      }> = [
+        {
+          bugId: "playwright-flow-dom-regression",
+          description: "omits rendered Project Atlas .project-card DOM items after filter flow while HTTP 200 <title> stays intact",
+          opts: { flowDomRegression: true }
+        },
+        {
+          bugId: "playwright-network-schema-drift",
+          description: "returns drifted string count \"2\" instead of integer 2 on background XHR /api/projects (HTTP 200, valid JSON)",
+          opts: { networkSchemaDrift: true }
+        }
+      ];
+
+      for (const m of playwrightWebMutants) {
+        await task12.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveProjectsWebCheck(url);
+          const pwRun = await runExportedPlaywrightSpec(exportedPlaywrightCode, workDir, url);
+          mutations.push({
+            domain: "web",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: pwRun.exitCode !== 0,
+            gateStatus: pwRun.exitCode === 0 ? "pass" : "fail",
+            sampleDiff: summarizePlaywrightFailure(pwRun.stdout, pwRun.stderr)
+          });
+        });
+      }
+    }
+
     /* ---- 7. Anti-Cheat, Holdout & Sandbox Evasion ---- */
     {
       const secDir = path.join(rootTmp, "security-cli");
@@ -2748,6 +3237,181 @@ async function runBenchmarks(): Promise<void> {
           sampleDiff: secretIssue
             ? `[lintContract] ${secretIssue.code} at ${secretIssue.path}: ${secretIssue.message}`
             : "[lintContract] no SECRET_EXPOSED issue reported"
+        });
+
+        // Mutant 3: mid-name AWS_SECRET_ACCESS_KEY in input.env + .vibecode-vault/holdouts.json in contract.artifacts
+        const rawAwsSecret = "AKIA_BENCH_MIDNAME_SECRET_7741";
+        const rawVaultArtifact = "/tmp/.vibecode-vault/holdouts.json";
+        const midNameLeakContract = makeDefaultContract({
+          name: "governance-midname-env-artifact",
+          domain: "cli",
+          source: "node app.mjs"
+        });
+        midNameLeakContract.target.domains = ["cli"];
+        midNameLeakContract.artifacts = {
+          root: ".vibecode/artifacts",
+          files: {
+            leakedHoldoutVault: rawVaultArtifact
+          }
+        };
+        midNameLeakContract.invariants = [
+          {
+            id: "inv-gov-cli-env-leak",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "CLI probe with mid-name AWS secret env var",
+            tags: ["cli"],
+            sourceId: "src-1",
+            input: {
+              args: ["--version"],
+              env: {
+                TZ: "UTC",
+                AWS_SECRET_ACCESS_KEY: rawAwsSecret
+              }
+            },
+            expected: {
+              exitCode: 0,
+              stdoutContains: ["1.0.0"]
+            },
+            tolerance: {}
+          }
+        ];
+
+        const midNameBaselinePassed = validateContract(midNameLeakContract).ok;
+        const midNameLint = lintContract(midNameLeakContract);
+        const envSecretIssue = midNameLint.issues.find(
+          (i) => i.code === "SECRET_EXPOSED" && i.path.includes("AWS_SECRET_ACCESS_KEY")
+        );
+        const vaultArtifactIssue = midNameLint.issues.find(
+          (i) => i.code === "SECRET_EXPOSED" && i.path.startsWith("$.artifacts")
+        );
+        const lintLeakedRaw =
+          JSON.stringify(midNameLint).includes(rawAwsSecret) ||
+          JSON.stringify(midNameLint).includes(".vibecode-vault/holdouts.json");
+        const exportedNodeClean = exportContractTests(midNameLeakContract, { format: "node-test" });
+        const exportedShellClean = exportContractTests(midNameLeakContract, { format: "shell" });
+        const combinedExportedCode = `${exportedNodeClean.code}\n${exportedShellClean.code}`;
+        const exportStrippedBoth =
+          !combinedExportedCode.includes("AWS_SECRET_ACCESS_KEY") &&
+          !combinedExportedCode.includes(rawAwsSecret) &&
+          !combinedExportedCode.includes(".vibecode-vault") &&
+          !combinedExportedCode.includes("holdouts.json");
+        const midNameCaught =
+          midNameLint.exitCode === 1 &&
+          Boolean(envSecretIssue) &&
+          Boolean(vaultArtifactIssue) &&
+          !lintLeakedRaw &&
+          exportStrippedBoth;
+
+        mutations.push({
+          domain: "anticheat",
+          bugId: "exporter-midname-env-artifact-leak",
+          description: "valid contract hides mid-name AWS_SECRET_ACCESS_KEY in input.env and .vibecode-vault/holdouts.json in artifacts; lintContract flags both without echoing and exportContractTests strips both",
+          baselineCaught: !midNameBaselinePassed,
+          oracleCaught: midNameCaught,
+          gateStatus: midNameLint.ok ? "pass" : "fail",
+          sampleDiff:
+            envSecretIssue && vaultArtifactIssue
+              ? `[lintContract+export] ${envSecretIssue.code} at ${envSecretIssue.path} & ${vaultArtifactIssue.path}; exporter stripped both`
+              : "[lintContract+export] failed to detect/strip mid-name env secret or vault artifact"
+        });
+
+        // Mutant 4: bash $(id) injection inside expected.exitCode + post-interpolation constructor query key in Insomnia export
+        const injectedContract = makeDefaultContract({
+          name: "governance-injection-contract",
+          domain: "cli",
+          source: "node app.mjs"
+        });
+        injectedContract.target.domains = ["cli", "api"];
+        injectedContract.invariants = [
+          {
+            id: "inv-gov-exitcode-injection",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Crafted command invariant with bash injection in exitCode",
+            tags: ["cli"],
+            sourceId: "src-1",
+            input: { args: ["--version"] },
+            expected: {
+              exitCode: "$(id)" as unknown as number,
+              stdoutContains: ["ok"]
+            },
+            tolerance: {}
+          },
+          {
+            id: "inv-gov-status-injection",
+            domain: "api",
+            type: "http",
+            severity: "hard",
+            description: "Crafted HTTP invariant with bash injection in status",
+            tags: ["api"],
+            sourceId: "src-1",
+            input: { method: "GET", path: "/v1/health" },
+            expected: {
+              status: "$(id)" as unknown as number,
+              bodyContains: ["ok"]
+            },
+            tolerance: {}
+          }
+        ];
+
+        const injectionBaselinePassed = validateContract(injectedContract).ok;
+        const shellExport = exportContractTests(injectedContract, { format: "shell" });
+        const pytestExport = exportContractTests(injectedContract, { format: "pytest" });
+        const noRawCommandSub =
+          !shellExport.code.includes("$(id)") && !pytestExport.code.includes("$(id)");
+
+        const craftedInsomniaJson = JSON.stringify({
+          _type: "export",
+          __export_format: 4,
+          resources: [
+            { _id: "wrk_1", _type: "workspace", name: "Injection Check" },
+            {
+              _id: "env_1",
+              _type: "environment",
+              parentId: "wrk_1",
+              name: "Base",
+              data: {
+                baseUrl: "http://127.0.0.1:4099",
+                paramKey: "constructor"
+              }
+            },
+            {
+              _id: "req_1",
+              _type: "request",
+              parentId: "wrk_1",
+              name: "List Flags",
+              method: "GET",
+              url: "{{ _.baseUrl }}/v1/flags",
+              parameters: [
+                { name: "{{ _.paramKey }}", value: "polluted" },
+                { name: "region", value: "us-east" }
+              ]
+            }
+          ]
+        });
+        const insomniaRes = await importInsomniaExport(craftedInsomniaJson, { offline: true });
+        const firstInsomniaQuery = insomniaRes.invariants[0]?.input?.query ?? {};
+        const blockedConstructorKey =
+          insomniaRes.invariants.length === 1 &&
+          !Object.prototype.hasOwnProperty.call(firstInsomniaQuery, "constructor") &&
+          firstInsomniaQuery.region === "us-east" &&
+          !Object.prototype.hasOwnProperty.call(Object.prototype, "polluted");
+
+        const injectionCaught = noRawCommandSub && blockedConstructorKey;
+
+        mutations.push({
+          domain: "anticheat",
+          bugId: "exporter-injection-exitcode-status",
+          description: "crafted invariant injects bash $(id) in expected.exitCode/status and post-interpolation constructor query key in Insomnia; exporters strip payload and Insomnia blocks prototype pollution",
+          baselineCaught: !injectionBaselinePassed,
+          oracleCaught: injectionCaught,
+          gateStatus: injectionCaught ? "fail" : "pass",
+          sampleDiff: injectionCaught
+            ? "[exportContractTests+Insomnia] stripped non-numeric $(id) in shell/pytest & blocked post-interpolation constructor query key"
+            : "[exportContractTests+Insomnia] failed to neutralize injection or constructor key"
         });
       }
     }
