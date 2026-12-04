@@ -533,6 +533,51 @@ export {
   createMcpServer
 } from "./mcp/server.js";
 
+// Semantic visual verification, WCAG 2.1 contrast & design tokens
+export {
+  VALID_VERIFY_MODES,
+  applyVerifyModeToInvariant,
+  auditWcagContrast,
+  computeContrastRatio,
+  computeRelativeLuminance,
+  extractDesignTokens,
+  formatPrettyWcagAudit,
+  parseHexColor,
+  rgbToHex
+} from "./core/visual-semantic.js";
+export type {
+  DesignTokenReport,
+  RgbColor,
+  SemanticModeDecision,
+  VerifyMode,
+  WcagContrastAuditReport,
+  WcagContrastViolation,
+  WcagLevel
+} from "./core/visual-semantic.js";
+
+// Multi-viewport responsive layout audit
+export {
+  DEFAULT_RESPONSIVE_VIEWPORTS,
+  auditResponsiveViewport,
+  auditResponsiveViewports,
+  detectClippedOrTinyTargets,
+  detectElementOverlaps,
+  detectHorizontalOverflow,
+  extractResponsiveSnapshotFromHtml,
+  formatPrettyResponsive
+} from "./core/responsive.js";
+export type {
+  ResponsiveAuditOptions,
+  ResponsiveAuditReport,
+  ResponsiveElementBox,
+  ResponsiveIssue,
+  ResponsiveIssueKind,
+  ResponsiveViewportName,
+  ResponsiveViewportSnapshot,
+  ResponsiveViewportSpec,
+  ViewportAuditResult
+} from "./core/responsive.js";
+
 // Structured errors & diagnostics
 export {
   ERROR_CODES,

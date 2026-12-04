@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
 import { createMcpServer } from "../dist/mcp/server.js";
+import { encodePng } from "../dist/core/png.js";
 import type { AdapterProbeResults } from "../dist/core/types.js";
 
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -1444,6 +1445,107 @@ process.exit(0);
     assert.equal(flakePassRes.result.structuredContent.ok, true);
     assert.equal(flakePassRes.result.structuredContent.hasFlakes, false);
     assert.ok(flakePassRes.result.structuredContent.deterministicPass >= 1);
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP vibecode_verify exposes and forwards semantic mode (exact/structural/functional/reskin) and rejects invalid modes", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-mode-");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const mcp = startMcp({ cwd: tmpDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+
+  const paintPng = (bg: [number, number, number], fg: [number, number, number]): Buffer => {
+    const w = 160;
+    const h = 100;
+    const data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        const isBlock = x >= 20 && x < 140 && ((y >= 16 && y < 32) || (y >= 56 && y < 74));
+        const rgb = isBlock ? fg : bg;
+        data[p] = rgb[0];
+        data[p + 1] = rgb[1];
+        data[p + 2] = rgb[2];
+        data[p + 3] = 255;
+      }
+    }
+    return encodePng({ width: w, height: h, data });
+  };
+
+  try {
+    await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+
+    // 1. tools/list exposes mode enum on vibecode_verify
+    const listRes = (await mcp.request("tools/list")) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties?: Record<string, { enum?: string[] }> } }> };
+    };
+    const verifyTool = listRes.result.tools.find((t) => t.name === "vibecode_verify");
+    assert.ok(verifyTool);
+    assert.deepEqual(verifyTool.inputSchema.properties?.mode?.enum, ["exact", "structural", "functional", "reskin"]);
+
+    // 2. Ingest light-theme PNG and verify dark reskin + low-contrast reskin + invalid mode over MCP
+    const refPng = path.join(tmpDir, "ref.png");
+    const darkPng = path.join(tmpDir, "dark.png");
+    const lowContrastPng = path.join(tmpDir, "low.png");
+    fs.writeFileSync(refPng, paintPng([255, 255, 255], [17, 24, 39]));
+    fs.writeFileSync(darkPng, paintPng([15, 23, 42], [248, 250, 252]));
+    fs.writeFileSync(lowContrastPng, paintPng([216, 216, 216], [160, 160, 160]));
+
+    const ingestRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { domain: "image", source: refPng, force: true }
+    })) as { result: { isError?: boolean } };
+    assert.equal(ingestRes.result.isError, undefined);
+
+    const reskinPass = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: darkPng, mode: "reskin", strict: true, noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { gate: { status: string; passed: boolean } } } };
+    assert.equal(reskinPass.result.isError, undefined);
+    assert.equal(reskinPass.result.structuredContent.gate.passed, true);
+    assert.equal(reskinPass.result.structuredContent.gate.status, "pass");
+
+    const reskinFail = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: lowContrastPng, mode: "reskin", strict: true, noReport: true }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          gate: { passed: boolean };
+          results: Array<{ id: string; status: string; failures?: string[]; repro?: string }>;
+        };
+      };
+    };
+    assert.equal(reskinFail.result.isError, undefined);
+    assert.equal(reskinFail.result.structuredContent.gate.passed, false);
+    const failedPerc = reskinFail.result.structuredContent.results.find((r) => r.id === "inv-img-perceptual");
+    assert.ok(failedPerc && failedPerc.status === "fail");
+    assert.ok((failedPerc.failures ?? []).some((f) => /WCAG/i.test(f)));
+    assert.match(failedPerc.repro ?? "", /--mode reskin/);
+
+    const structuralPass = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: darkPng, mode: "structural", strict: true, noReport: true }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: { gate: { passed: boolean }; results: Array<{ id: string; status: string; reason?: string }> };
+      };
+    };
+    assert.equal(structuralPass.result.isError, undefined);
+    assert.equal(structuralPass.result.structuredContent.gate.passed, true);
+    assert.equal(structuralPass.result.structuredContent.results.find((r) => r.id === "inv-img-perceptual")?.status, "skipped");
+
+    const invalidModeRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: darkPng, mode: "bogus", noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { error?: { code?: string } } } };
+    assert.equal(invalidModeRes.result.isError, true);
+    assert.equal(invalidModeRes.result.structuredContent.error?.code, "CONFIG_INVALID");
   } finally {
     await mcp.close();
     cleanupDir(tmpDir);

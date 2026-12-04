@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import * as sdk from "../dist/index.js";
 import {
   CookieJar,
+  DEFAULT_RESPONSIVE_VIEWPORTS,
   ERROR_CODES,
   IGNORED_DISCOVERY_DIRS,
   LOCK_FILE,
@@ -19,10 +20,15 @@ import {
   VALID_DOMAINS,
   VALID_SLICE_STATUSES,
   VALID_TYPES,
+  VALID_VERIFY_MODES,
   VibecodeError,
   addOrUpdateSlice,
   analyzeFlakes,
+  applyVerifyModeToInvariant,
   assertValidContract,
+  auditResponsiveViewport,
+  auditResponsiveViewports,
+  auditWcagContrast,
   autoInferLockTarget,
   buildGoldfishPrompt,
   buildHtmlReport,
@@ -33,7 +39,9 @@ import {
   compileMockRoutes,
   compareReports,
   computeBBoxShiftVectors,
+  computeContrastRatio,
   computeFileSha256,
+  computeRelativeLuminance,
   computeSpatialHeatmapFromFiles,
   computeSpatialQuadrantHeatmap,
   computeWorkspaceFingerprint,
@@ -42,7 +50,10 @@ import {
   decodeWsFrames,
   deriveDefaultSlices,
   detectAvailableAgent,
+  detectClippedOrTinyTargets,
   detectDomain,
+  detectElementOverlaps,
+  detectHorizontalOverflow,
   detectNondeterminismKinds,
   diagnoseReport,
   diffContracts,
@@ -56,7 +67,9 @@ import {
   exportHttpCollection,
   exportOpenApiSpec,
   exportPlaywrightTests,
+  extractDesignTokens,
   extractFileSystemRoutes,
+  extractResponsiveSnapshotFromHtml,
   extractRoutesFromSource,
   formatPrettyClientExport,
   formatPrettyContractDiff,
@@ -71,8 +84,10 @@ import {
   formatPrettyMockServer,
   formatPrettyReport,
   formatPrettyRegression,
+  formatPrettyResponsive,
   formatPrettyRun,
   formatPrettyWatchEvent,
+  formatPrettyWcagAudit,
   formatWatchEvent,
   getContractSlices,
   getIngestor,
@@ -102,6 +117,7 @@ import {
   parseBrunoFile,
   parseCurlCommands,
   parseGraphqlSchema,
+  parseHexColor,
   parseHttpFile,
   parseNdjsonText,
   parseSseText,
@@ -122,6 +138,7 @@ import {
   resolveLockPath,
   resolveSliceInvariants,
   resolveWorkspace,
+  rgbToHex,
   runClosedLoop,
   runDoctor,
   runSetup,
@@ -160,6 +177,7 @@ import type {
   BadgeOptions,
   ContractV02,
   DecodeWsFramesResult,
+  DesignTokenReport,
   DiagnoseReportOptions,
   DiagnosisReport,
   DoctorOptions,
@@ -178,13 +196,28 @@ import type {
   OracleContext,
   ParityReport,
   PrSummaryOptions,
+  ResponsiveAuditOptions,
+  ResponsiveAuditReport,
+  ResponsiveElementBox,
+  ResponsiveIssue,
+  ResponsiveIssueKind,
+  ResponsiveViewportName,
+  ResponsiveViewportSnapshot,
+  ResponsiveViewportSpec,
+  RgbColor,
   RunLoopOptions,
+  SemanticModeDecision,
   SetupOptions,
   SpatialHeatmapResult,
   SseEvent,
   StreamEventExpectation,
   SuggestedNormalizeRule,
+  VerifyMode,
+  ViewportAuditResult,
   WatchOptions,
+  WcagContrastAuditReport,
+  WcagContrastViolation,
+  WcagLevel,
   WorkflowScope,
   WorkflowStepRecord,
   WorkflowStepSummary,
@@ -817,4 +850,107 @@ test("SDK exports workflow/stream/ws helpers, types, and diagnose classification
   });
   assert.equal(wsOrder.category, "STATE_ORDER_BROKEN");
   assert.match(wsOrder.suggestedFix, /WebSocket/i);
+});
+
+test("SDK exports visual-semantic (WCAG/tokens/modes) and responsive audit engines & types", () => {
+  const visualAndResponsiveFns: Array<[string, unknown]> = [
+    ["parseHexColor", parseHexColor],
+    ["rgbToHex", rgbToHex],
+    ["computeRelativeLuminance", computeRelativeLuminance],
+    ["computeContrastRatio", computeContrastRatio],
+    ["extractDesignTokens", extractDesignTokens],
+    ["auditWcagContrast", auditWcagContrast],
+    ["applyVerifyModeToInvariant", applyVerifyModeToInvariant],
+    ["formatPrettyWcagAudit", formatPrettyWcagAudit],
+    ["detectHorizontalOverflow", detectHorizontalOverflow],
+    ["detectElementOverlaps", detectElementOverlaps],
+    ["detectClippedOrTinyTargets", detectClippedOrTinyTargets],
+    ["auditResponsiveViewport", auditResponsiveViewport],
+    ["auditResponsiveViewports", auditResponsiveViewports],
+    ["extractResponsiveSnapshotFromHtml", extractResponsiveSnapshotFromHtml],
+    ["formatPrettyResponsive", formatPrettyResponsive]
+  ];
+  for (const [name, fn] of visualAndResponsiveFns) {
+    assert.equal(typeof fn, "function", `Expected SDK export "${name}" to be a function`);
+  }
+  assert.ok(VALID_VERIFY_MODES instanceof Set);
+  assert.deepEqual([...VALID_VERIFY_MODES].sort(), ["exact", "functional", "reskin", "structural"]);
+  assert.equal(DEFAULT_RESPONSIVE_VIEWPORTS.length, 3);
+
+  const dtsPath = path.join(REPO_ROOT, "dist", "index.d.ts");
+  const dtsContent = fs.readFileSync(dtsPath, "utf8");
+  for (const sym of [
+    "VALID_VERIFY_MODES",
+    "auditWcagContrast",
+    "extractDesignTokens",
+    "applyVerifyModeToInvariant",
+    "DEFAULT_RESPONSIVE_VIEWPORTS",
+    "auditResponsiveViewports",
+    "extractResponsiveSnapshotFromHtml"
+  ]) {
+    assert.match(dtsContent, new RegExp(`\\b${sym}\\b`), `dist/index.d.ts missing ${sym}`);
+  }
+
+  // Runtime + type smoke checks
+  const rgb: RgbColor | null = parseHexColor("#0f172a");
+  assert.ok(rgb);
+  assert.equal(rgbToHex(rgb), "#0f172a");
+  assert.ok(computeRelativeLuminance(rgb) < 0.05);
+  assert.equal(computeContrastRatio("#000000", "#ffffff"), 21);
+
+  const imgData = new Uint8Array(64 * 48 * 4);
+  for (let y = 0; y < 48; y++) {
+    for (let x = 0; x < 64; x++) {
+      const p = (y * 64 + x) * 4;
+      const isInk = x >= 8 && x < 56 && y >= 16 && y < 30;
+      imgData[p] = isInk ? 248 : 15;
+      imgData[p + 1] = isInk ? 250 : 23;
+      imgData[p + 2] = isInk ? 252 : 42;
+      imgData[p + 3] = 255;
+    }
+  }
+  const tokens: DesignTokenReport = extractDesignTokens({ width: 64, height: 48, data: imgData });
+  assert.equal(tokens.theme, "dark");
+  const level: WcagLevel = "AA";
+  const wcag: WcagContrastAuditReport = auditWcagContrast({ width: 64, height: 48, data: imgData }, { level });
+  assert.equal(wcag.passed, true);
+  const violations: WcagContrastViolation[] = wcag.violations;
+  assert.equal(violations.length, 0);
+  assert.match(formatPrettyWcagAudit(wcag), /PASS/);
+
+  const mode: VerifyMode = "reskin";
+  const decision: SemanticModeDecision = applyVerifyModeToInvariant(
+    {
+      id: "inv-p",
+      domain: "image",
+      type: "image_perceptual",
+      severity: "soft",
+      description: "perceptual",
+      tags: [],
+      input: {},
+      expected: {},
+      tolerance: { minSSIM: 0.9 }
+    },
+    mode
+  );
+  assert.equal(decision.shouldRun, true);
+  assert.equal(decision.enforceWcagAudit, true);
+
+  const vpName: ResponsiveViewportName = "mobile";
+  const vpSpec: ResponsiveViewportSpec = { name: vpName, width: 390, height: 844 };
+  const snap: ResponsiveViewportSnapshot = extractResponsiveSnapshotFromHtml(
+    '<html><head><meta name="viewport" content="width=device-width"></head><body><main>OK</main></body></html>',
+    vpSpec
+  );
+  const opts: ResponsiveAuditOptions = { overflowTolerancePx: 1 };
+  const vpRes: ViewportAuditResult = auditResponsiveViewport(snap, opts);
+  const respReport: ResponsiveAuditReport = auditResponsiveViewports([snap], opts);
+  const _box: ResponsiveElementBox = { id: "b1", bbox: { x: 0, y: 0, w: 100, h: 40 } };
+  const _kind: ResponsiveIssueKind = "HORIZONTAL_OVERFLOW";
+  const _issues: ResponsiveIssue[] = respReport.issues;
+  assert.equal(vpRes.passed, true);
+  assert.equal(respReport.passed, true);
+  assert.equal(_issues.length, 0);
+  assert.match(formatPrettyResponsive(respReport), /\[PASS\]/);
+  assert.ok(_box && _kind);
 });

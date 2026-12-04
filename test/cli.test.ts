@@ -1884,3 +1884,157 @@ process.exit(2);
     removeDirSafe(tmpDir);
   }
 });
+
+test("CLI verify and watch support --mode (exact, structural, functional, reskin) with strict exit 2 validation", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-mode-"));
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const paintPng = (bg: [number, number, number], fg: [number, number, number]): Buffer => {
+    const w = 160;
+    const h = 100;
+    const data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        const isBlock = x >= 20 && x < 140 && ((y >= 16 && y < 32) || (y >= 56 && y < 74));
+        const rgb = isBlock ? fg : bg;
+        data[p] = rgb[0];
+        data[p + 1] = rgb[1];
+        data[p + 2] = rgb[2];
+        data[p + 3] = 255;
+      }
+    }
+    return encodePng({ width: w, height: h, data });
+  };
+
+  try {
+    // 1. help prints --mode on verify and watch
+    const helpRes = await runCliAsync(["help"], { cwd: tmpDir, env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /verify[^\n]*--mode <exact\|structural\|functional\|reskin>/);
+    assert.match(helpRes.stdout, /watch[^\n]*--mode <exact\|structural\|functional\|reskin>/);
+
+    // 2. Invalid --mode on verify & watch -> exit 2 + CONFIG_INVALID
+    const badVerifyMode = await runCliAsync(["verify", "--target", "dummy", "--mode", "bogus"], { cwd: tmpDir, env });
+    assert.equal(badVerifyMode.status, 2);
+    assert.match(badVerifyMode.stderr, /CONFIG_INVALID/);
+
+    const badWatchMode = await runCliAsync(["watch", "--target", "dummy", "--mode", "invalid"], { cwd: tmpDir, env });
+    assert.equal(badWatchMode.status, 2);
+    assert.match(badWatchMode.stderr, /CONFIG_INVALID/);
+
+    // 3. Image reskin & structural modes via CLI
+    const refPng = path.join(tmpDir, "ref.png");
+    const darkPng = path.join(tmpDir, "dark.png");
+    const lowContrastPng = path.join(tmpDir, "low-contrast.png");
+    fs.writeFileSync(refPng, paintPng([255, 255, 255], [17, 24, 39]));
+    fs.writeFileSync(darkPng, paintPng([15, 23, 42], [248, 250, 252]));
+    fs.writeFileSync(lowContrastPng, paintPng([216, 216, 216], [160, 160, 160]));
+
+    const imgIngest = await runCliAsync(["ingest", "--domain", "image", "--source", refPng, "--force"], { cwd: tmpDir, env });
+    assert.equal(imgIngest.status, 0, imgIngest.stderr);
+
+    // Exact strict fails dark reskin
+    const exactFail = await runCliAsync(["verify", "--target", darkPng, "--strict", "--no-report"], { cwd: tmpDir, env });
+    assert.equal(exactFail.status, 1);
+
+    // Structural strict skips image_perceptual and passes layout
+    const structuralPass = await runCliAsync(
+      ["verify", "--target", darkPng, "--mode", "structural", "--strict", "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(structuralPass.status, 0, structuralPass.stdout + structuralPass.stderr);
+    const structuralJson = JSON.parse(structuralPass.stdout) as ParityReport;
+    assert.equal(structuralJson.results.find((r) => r.id === "inv-img-perceptual")?.status, "skipped");
+
+    // Reskin strict passes dark reskin (WCAG AA)
+    const reskinPass = await runCliAsync(
+      ["verify", "--target", darkPng, "--mode", "reskin", "--strict", "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(reskinPass.status, 0, reskinPass.stdout + reskinPass.stderr);
+    const reskinPassJson = JSON.parse(reskinPass.stdout) as ParityReport;
+    assert.equal(reskinPassJson.gate.status, "pass");
+
+    // Reskin strict fails low-contrast reskin and emits --mode reskin in repro
+    const reskinFail = await runCliAsync(
+      ["verify", "--target", lowContrastPng, "--mode", "reskin", "--strict", "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(reskinFail.status, 1);
+    const reskinFailJson = JSON.parse(reskinFail.stdout) as ParityReport;
+    const failedPerc = reskinFailJson.results.find((r) => r.id === "inv-img-perceptual");
+    assert.ok(failedPerc && failedPerc.status === "fail");
+    assert.ok((failedPerc.failures ?? []).some((f) => /WCAG/i.test(f)));
+    assert.match(failedPerc.repro ?? "", /--mode reskin/);
+
+    // 4. Functional mode on mixed CLI + image contract skips visual invariants and passes CLI invariant
+    const mixedDir = path.join(tmpDir, "mixed");
+    fs.mkdirSync(mixedDir, { recursive: true });
+    const cliTool = path.join(mixedDir, "tool.mjs");
+    fs.writeFileSync(cliTool, 'console.log("ok"); process.exit(0);\n', "utf8");
+    const mixedContract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "mixed", domains: ["cli", "image"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-cli-ok",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "CLI succeeds",
+          tags: ["cli"],
+          input: { args: [] },
+          expected: { exitCode: 0, stdoutContains: ["ok"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-visual-skipped",
+          domain: "image",
+          type: "image_perceptual",
+          severity: "soft",
+          description: "Visual check skipped in functional mode",
+          tags: ["image"],
+          input: { referenceArtifact: "ref-missing" },
+          expected: {},
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(mixedContract, mixedDir, { force: true });
+
+    const fnVerify = await runCliAsync(
+      ["verify", "--target", `${quote(process.execPath)} ${quote(cliTool)}`, "--mode", "functional", "--strict", "--no-report"],
+      { cwd: mixedDir, env }
+    );
+    assert.equal(fnVerify.status, 0, fnVerify.stdout + fnVerify.stderr);
+    const fnJson = JSON.parse(fnVerify.stdout) as ParityReport;
+    assert.equal(fnJson.gate.status, "pass");
+    assert.equal(fnJson.results.find((r) => r.id === "inv-cli-ok")?.status, "pass");
+    const skippedVisual = fnJson.results.find((r) => r.id === "inv-visual-skipped");
+    assert.equal(skippedVisual?.status, "skipped");
+    assert.equal(skippedVisual?.diagnostic, undefined);
+    assert.equal(skippedVisual?.reason, "Skipped in functional verification mode");
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});

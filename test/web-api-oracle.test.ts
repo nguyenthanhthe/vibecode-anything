@@ -828,3 +828,222 @@ test("WS-2C: trace helpers, ingestFromCommands, and ingestFromHar filter, partit
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Cycle 5: web_route responsiveViewports runs multi-viewport audits in HTTP fallback and Playwright modes", async () => {
+  const responsiveHtml = [
+    "<!doctype html><html><head>",
+    '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+    "<title>Responsive App</title>",
+    "<style>.container { width: 1200px; max-width: 100%; }</style>",
+    "</head><body><main class='container'><h1>Clean</h1></main></body></html>"
+  ].join("");
+
+  const brokenHtml = [
+    "<!doctype html><html><head>",
+    "<title>Broken Mobile</title>",
+    "<style>.hero { width: 1200px; }</style>",
+    "</head><body><main><h1>Overflow</h1><div id='wide-card' style='min-width: 900px'>Wide</div></main></body></html>"
+  ].join("");
+
+  const cleanSrv = await startServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(responsiveHtml);
+  });
+  const brokenSrv = await startServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(brokenHtml);
+  });
+
+  const viewports = [
+    { name: "mobile", width: 390, height: 844 },
+    { name: "desktop", width: 1440, height: 900 }
+  ];
+
+  const routeInv: Invariant = {
+    id: "inv-web-responsive",
+    domain: "web",
+    type: "web_route",
+    severity: "hard",
+    description: "Responsive multi-viewport check",
+    tags: ["web", "responsive"],
+    input: { path: "/" },
+    expected: {
+      status: 200,
+      landmarks: [{ tag: "main", required: true }],
+      responsiveViewports: viewports
+    },
+    tolerance: {}
+  };
+
+  try {
+    // 1. HTTP fallback passes clean responsive HTML
+    const fetchPass = await verifyWebInvariant(routeInv, { target: cleanSrv.baseUrl, cwd: process.cwd() }, { playwright: null });
+    assert.equal(fetchPass.status, "pass", JSON.stringify(fetchPass.failures));
+    const passResp = fetchPass.metrics?.responsive as { passed: boolean; viewportsChecked: number; failedViewports: string[] };
+    assert.ok(passResp);
+    assert.equal(passResp.passed, true);
+    assert.equal(passResp.viewportsChecked, 2);
+    assert.deepEqual(passResp.failedViewports, []);
+    assert.equal(fetchPass.diff, undefined);
+
+    // 2. HTTP fallback fails fixed-width overflow + missing viewport meta on mobile
+    const fetchFail = await verifyWebInvariant(routeInv, { target: brokenSrv.baseUrl, cwd: process.cwd() }, { playwright: null });
+    assert.equal(fetchFail.status, "fail");
+    assert.ok((fetchFail.failures ?? []).some((f) => f.startsWith("responsive [mobile] MISSING_VIEWPORT_META:")));
+    assert.ok((fetchFail.failures ?? []).some((f) => f.startsWith("responsive [mobile] HORIZONTAL_OVERFLOW:")));
+    const failResp = fetchFail.metrics?.responsive as { passed: boolean; failedViewports: string[] };
+    assert.equal(failResp.passed, false);
+    assert.deepEqual(failResp.failedViewports, ["mobile"]);
+    assert.ok(Array.isArray(fetchFail.diff?.responsiveIssues) && (fetchFail.diff?.responsiveIssues as unknown[]).length >= 2);
+
+    // 3. Playwright mode with setViewportSize captures live viewport DOM measurements and restores viewport
+    const seenViewports: Array<{ width: number; height: number }> = [];
+    let currentWidth = 1280;
+    const makePwForResponsive = (overflowOnMobile: boolean): PlaywrightLike => ({
+      chromium: {
+        async launch() {
+          return {
+            async newPage() {
+              return {
+                async goto() { return { status: () => 200, url: () => "http://localhost/", request: () => ({ method: () => "GET" }), headers: () => ({}) }; },
+                async title() { return "Playwright App"; },
+                async $$eval<R>(_sel: string, fn: (els: Element[]) => R): Promise<R> {
+                  return fn([{ tagName: "MAIN", textContent: "OK" } as unknown as Element]);
+                },
+                async $eval() { return null as never; },
+                async screenshot() { return Buffer.alloc(0); },
+                async fill() {},
+                async click() {},
+                async press() {},
+                async selectOption() { return []; },
+                async waitForSelector() { return null; },
+                async setViewportSize(vp: { width: number; height: number }) {
+                  seenViewports.push(vp);
+                  currentWidth = vp.width;
+                },
+                async evaluate<R>(fn: () => R): Promise<R> {
+                  const origDoc = global.document;
+                  const isNarrow = currentWidth <= 400;
+                  const mockEls =
+                    isNarrow && overflowOnMobile
+                      ? [
+                          {
+                            tagName: "BUTTON",
+                            id: "btn-a",
+                            getAttribute: (k: string) => (k === "id" ? "btn-a" : null),
+                            getBoundingClientRect: () => ({ x: 10, y: 10, width: 100, height: 40 })
+                          },
+                          {
+                            tagName: "BUTTON",
+                            id: "btn-b",
+                            getAttribute: (k: string) => (k === "id" ? "btn-b" : null),
+                            getBoundingClientRect: () => ({ x: 60, y: 10, width: 100, height: 40 })
+                          }
+                        ]
+                      : [
+                          {
+                            tagName: "MAIN",
+                            id: "content",
+                            getAttribute: (k: string) => (k === "id" ? "content" : null),
+                            getBoundingClientRect: () => ({ x: 16, y: 16, width: currentWidth - 32, height: 200 })
+                          }
+                        ];
+                  global.document = {
+                    documentElement: {
+                      scrollWidth: isNarrow && overflowOnMobile ? 540 : currentWidth,
+                      scrollHeight: 900
+                    },
+                    body: {
+                      innerText: "OK",
+                      scrollWidth: isNarrow && overflowOnMobile ? 540 : currentWidth,
+                      scrollHeight: 900
+                    },
+                    querySelectorAll: (sel: string) =>
+                      sel === "meta"
+                        ? [{ getAttribute: (k: string) => (k === "name" ? "viewport" : null) }]
+                        : mockEls
+                  } as unknown as Document;
+                  try {
+                    return fn();
+                  } finally {
+                    global.document = origDoc;
+                  }
+                },
+                async close() {}
+              };
+            },
+            async close() {}
+          };
+        }
+      }
+    });
+
+    const pwFail = await verifyWebInvariant(
+      routeInv,
+      { target: "http://localhost:3000", cwd: process.cwd() },
+      { playwright: makePwForResponsive(true) }
+    );
+    assert.equal(pwFail.status, "fail");
+    assert.ok((pwFail.failures ?? []).some((f) => f.startsWith("responsive [mobile] HORIZONTAL_OVERFLOW:")));
+    assert.ok((pwFail.failures ?? []).some((f) => f.startsWith("responsive [mobile] ELEMENT_OVERLAP:")));
+    assert.ok(Array.isArray(pwFail.diff?.responsiveIssues) && (pwFail.diff?.responsiveIssues as unknown[]).length >= 2);
+    assert.deepEqual(seenViewports, [
+      { width: 390, height: 844 },
+      { width: 1440, height: 900 },
+      { width: 1280, height: 720 }
+    ]);
+
+    const pwPass = await verifyWebInvariant(
+      routeInv,
+      { target: "http://localhost:3000", cwd: process.cwd() },
+      { playwright: makePwForResponsive(false) }
+    );
+    assert.equal(pwPass.status, "pass", JSON.stringify(pwPass.failures));
+    assert.equal((pwPass.metrics?.responsive as { passed?: boolean })?.passed, true);
+
+    // 4. Playwright mock page WITHOUT setViewportSize falls back cleanly to extractResponsiveSnapshotFromHtml
+    const pwNoResize: PlaywrightLike = {
+      chromium: {
+        async launch() {
+          return {
+            async newPage() {
+              return {
+                async goto() { return { status: () => 200, url: () => "http://localhost/", request: () => ({ method: () => "GET" }), headers: () => ({}) }; },
+                async title() { return "Fallback Page"; },
+                async $$eval<R>(_sel: string, fn: (els: Element[]) => R): Promise<R> {
+                  return fn([{ tagName: "MAIN", textContent: "OK" } as unknown as Element]);
+                },
+                async $eval() { return null as never; },
+                async screenshot() { return Buffer.alloc(0); },
+                async fill() {},
+                async click() {},
+                async press() {},
+                async selectOption() { return []; },
+                async waitForSelector() { return null; },
+                async content() { return brokenHtml; },
+                async evaluate<R>(fn: () => R): Promise<R> {
+                  const origDoc = global.document;
+                  global.document = { body: { innerText: "Overflow" } } as unknown as Document;
+                  try { return fn(); } finally { global.document = origDoc; }
+                },
+                async close() {}
+              };
+            },
+            async close() {}
+          };
+        }
+      }
+    };
+    const pwFallbackFail = await verifyWebInvariant(
+      routeInv,
+      { target: "http://localhost:3000", cwd: process.cwd() },
+      { playwright: pwNoResize }
+    );
+    assert.equal(pwFallbackFail.status, "fail");
+    assert.ok((pwFallbackFail.failures ?? []).some((f) => f.startsWith("responsive [mobile] HORIZONTAL_OVERFLOW:")));
+    assert.equal((pwFallbackFail.metrics?.responsive as { viewportsChecked?: number })?.viewportsChecked, 2);
+  } finally {
+    await stopServer(cleanSrv.server);
+    await stopServer(brokenSrv.server);
+  }
+});

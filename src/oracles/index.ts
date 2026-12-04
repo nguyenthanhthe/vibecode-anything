@@ -2,7 +2,8 @@ import { scoreReport, redactHoldoutResult } from "../core/parity.js";
 import { evaluateAntiCheat } from "../core/anti-cheat.js";
 import { loadReplayCache, lookupCachedResult, saveReplayCache, storeCachedResult, type ReplayCacheStore } from "../core/cache.js";
 import { readHoldouts } from "../core/store.js";
-import { errorMessage, toDiagnostic } from "../core/errors.js";
+import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
+import { VALID_VERIFY_MODES, applyVerifyModeToInvariant } from "../core/visual-semantic.js";
 import { verifyInvariant as verifyCli } from "./cli.js";
 import type {
   ContractV02,
@@ -11,7 +12,8 @@ import type {
   OracleContext,
   OracleFn,
   ParityReport,
-  VerifyDeps
+  VerifyDeps,
+  VerifyMode
 } from "../core/types.js";
 
 const DIRECT: Record<string, OracleFn> = {
@@ -46,7 +48,22 @@ async function executeInvariantRaw(
   deps: VerifyDeps = {}
 ): Promise<InvariantResult> {
   const started = Date.now();
-  const fn = await getOracle(invariant.type);
+  const mode: VerifyMode = ctx.mode ?? "exact";
+  const decision = applyVerifyModeToInvariant(invariant, mode);
+  if (!decision.shouldRun) {
+    return {
+      id: invariant.id,
+      type: invariant.type,
+      severity: invariant.severity,
+      status: "skipped",
+      score: 0,
+      failures: [],
+      reason: decision.skipReason ?? `Skipped in ${mode} verification mode`,
+      durationMs: Date.now() - started
+    };
+  }
+  const effectiveInvariant = decision.adjustedInvariant;
+  const fn = await getOracle(effectiveInvariant.type);
   if (!fn) {
     return {
       id: invariant.id,
@@ -60,7 +77,7 @@ async function executeInvariantRaw(
     };
   }
   try {
-    const result = await fn(invariant, ctx, deps);
+    const result = await fn(effectiveInvariant, ctx, deps);
     return {
       id: invariant.id,
       type: invariant.type,
@@ -116,6 +133,13 @@ export async function verifyContract(
   ctx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<ParityReport> {
+  const mode: VerifyMode = ctx.mode ?? "exact";
+  if (!VALID_VERIFY_MODES.has(mode)) {
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Invalid verify mode: ${String(mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+    );
+  }
   const mergedInvariants: Invariant[] = [...(contract.invariants || [])];
   if (ctx.cwd) {
     const seen = new Set(mergedInvariants.map((inv) => inv.id));
@@ -130,7 +154,8 @@ export async function verifyContract(
   const results: InvariantResult[] = [];
   const candidateHashes = new Map<string, string>();
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
-  const replayCache: ReplayCacheStore | null = ctx.useCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;
+  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact");
+  const replayCache: ReplayCacheStore | null = useReplayCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;
   let cacheDirty = false;
   for (const inv of mergedInvariants) {
     if (ids && !ids.has(inv.id)) continue;

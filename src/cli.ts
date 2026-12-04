@@ -35,6 +35,7 @@ import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
 import { analyzeFlakes, formatPrettyFlake } from "./diagnostics/flake.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
+import { VALID_VERIFY_MODES } from "./core/visual-semantic.js";
 import { makeDefaultContract, normalizeContract, VALID_DOMAINS, validateContract } from "./core/schema.js";
 import type {
   ApiEndpointOption,
@@ -45,6 +46,8 @@ import type {
   InvariantResult,
   OracleContext,
   ParityReport,
+  VerifyDeps,
+  VerifyMode,
   WebFlowOption,
   WebRouteOption
 } from "./core/types.js";
@@ -100,7 +103,8 @@ const VALUE_FLAGS = new Set([
   "with",
   "prefix",
   "on-conflict",
-  "runs"
+  "runs",
+  "mode"
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "help", "h"]);
 
@@ -250,6 +254,19 @@ function parseFileFlag(flags: FlagsMap, flagName: string): string | undefined {
     throw new VibecodeError("CONTRACT_INVALID", `--${flagName} must point to a file, not a directory: ${raw.trim()}`);
   }
   return resolved;
+}
+
+function parseVerifyModeFlag(flags: FlagsMap): VerifyMode | undefined {
+  const raw = flags.mode;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !VALID_VERIFY_MODES.has(raw.trim())) {
+    const display = Array.isArray(raw) ? raw.map(String).join(", ") : String(raw);
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Invalid --mode value: ${display} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+    );
+  }
+  return raw.trim() as VerifyMode;
 }
 
 function sanitizeReportResult(result: InvariantResult): InvariantResult {
@@ -418,6 +435,13 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
 }
 
 async function cmdVerify(flags: FlagsMap): Promise<void> {
+  let mode: VerifyMode | undefined;
+  try {
+    mode = parseVerifyModeFlag(flags);
+  } catch (err: unknown) {
+    fail(err, 2);
+    return;
+  }
   const contract = readContract(process.cwd());
   const target = flags.target;
   if (typeof target !== "string" || !target) {
@@ -456,6 +480,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     artifactsDir,
     cacheDir,
     strict: flags.strict === true,
+    ...(mode ? { mode } : {}),
     revealHoldouts: flags["reveal-holdouts"] === true,
     useCache: flags.cache === true,
     invariantIds,
@@ -471,9 +496,10 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   );
   const escapedTarget = target.replace(/"/g, '\\"');
   const strictSuffix = flags.strict === true ? " --strict" : "";
+  const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
   for (const r of report.results || []) {
     if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-      r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}`;
+      r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}${modeSuffix}`;
     }
   }
 
@@ -693,6 +719,13 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
 }
 
 async function cmdWatch(flags: FlagsMap): Promise<void> {
+  let mode: VerifyMode | undefined;
+  try {
+    mode = parseVerifyModeFlag(flags);
+  } catch (err: unknown) {
+    fail(err, 2);
+    return;
+  }
   const target = flags.target;
   if (typeof target !== "string" || !target.trim()) {
     throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command-or-url>\" for watch.");
@@ -722,6 +755,15 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
   process.on("SIGTERM", stop);
 
   try {
+    const watchDeps = mode
+      ? {
+          verifyContract: (
+            watchContract: ContractV02,
+            watchCtx: OracleContext,
+            watchVerifyDeps?: VerifyDeps
+          ) => verifyContract(watchContract, { ...watchCtx, mode }, watchVerifyDeps)
+        }
+      : {};
     const handle = await startWatch({
       target,
       cwd: process.cwd(),
@@ -744,7 +786,7 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
       onError: (err) => {
         fail(err);
       }
-    });
+    }, watchDeps);
     await handle.done;
   } finally {
     process.removeListener("SIGINT", stop);
@@ -1569,8 +1611,8 @@ Commands:
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>
-  verify --target "<command-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts]
-         [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+  verify --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--strict] [--invariant <id>] [--slice <id>]
+         [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle, parity gate & report.html
   run --target "<command-or-url>" [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
       [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force]
@@ -1591,8 +1633,8 @@ Commands:
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
-  watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
-        [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+  watch --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--slice <id>] [--watch-path <dir>]
+        [--debounce <ms>] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
   diff [--invariant <id>] [--baseline <report.json>] [--strict] [--pretty]

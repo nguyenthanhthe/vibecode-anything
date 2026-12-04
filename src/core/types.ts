@@ -4,6 +4,9 @@
 
 import type { HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
 import type { StreamEventExpectation } from "../oracles/stream.js";
+import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
+
+export type { VerifyMode, WcagLevel };
 
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
 
@@ -546,6 +549,8 @@ export interface InvariantExpected {
   interactiveLandmarks?: WebInteractiveLandmark[];
   noPageErrors?: boolean;
   noServerErrors?: boolean;
+  wcagLevel?: WcagLevel;
+  responsiveViewports?: Array<{ name: string; width: number; height: number }>;
   [key: string]: unknown;
 }
 
@@ -810,6 +815,7 @@ export interface PlaywrightPageLike {
   waitForLoadState?(state?: "load" | "domcontentloaded" | "networkidle", options?: { timeout?: number }): Promise<void>;
   setExtraHTTPHeaders?(headers: Record<string, string>): Promise<void>;
   setViewportSize?(viewport: Viewport): Promise<void>;
+  content?(): Promise<string>;
   url?(): string;
   evaluate<R>(pageFunction: () => R): Promise<R>;
   on?(event: "response", listener: (res: PlaywrightResponseLike) => void): void;
@@ -884,6 +890,7 @@ export type IngestorFn = (options?: IngestOptions, deps?: IngestDeps) => Promise
 export interface VerifyOptions {
   target: string;
   strict?: boolean;
+  mode?: VerifyMode;
   invariantIds?: string[];
   sliceIds?: string[];
   cwd?: string;
@@ -898,6 +905,7 @@ export interface OracleContext {
   artifactsDir?: string;
   cacheDir?: string;
   strict?: boolean;
+  mode?: VerifyMode;
   invariantIds?: string[];
   viewport?: Viewport;
   currentInvariantId?: string;

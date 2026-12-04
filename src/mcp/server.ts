@@ -21,6 +21,7 @@ import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js"
 import { diagnoseReport } from "../diagnostics/diagnose.js";
 import { analyzeFlakes } from "../diagnostics/flake.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
+import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
 import type {
   ApiEndpointOption,
@@ -34,6 +35,7 @@ import type {
   McpServerOptions,
   McpToolResult,
   ParityReport,
+  VerifyMode,
   WebFlowOption,
   WebRouteOption
 } from "../core/types.js";
@@ -211,6 +213,11 @@ const TOOLS = [
       type: "object",
       properties: {
         target: { type: "string", description: "Command or URL of the build under test." },
+        mode: {
+          type: "string",
+          enum: ["exact", "structural", "functional", "reskin"],
+          description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
+        },
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
         invariantIds: { type: "array", items: { type: "string" } },
         sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." },
@@ -1225,6 +1232,16 @@ export function createMcpServer({
     }
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+    let mode: VerifyMode | undefined;
+    if (args.mode !== undefined) {
+      if (typeof args.mode !== "string" || !VALID_VERIFY_MODES.has(args.mode.trim())) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          `Invalid verify mode: ${String(args.mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+        );
+      }
+      mode = args.mode.trim() as VerifyMode;
+    }
     const strict = Boolean(args.strict);
     const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
@@ -1261,6 +1278,7 @@ export function createMcpServer({
         artifactsDir,
         cacheDir,
         strict,
+        ...(mode ? { mode } : {}),
         revealHoldouts: false,
         ...(useCache ? { useCache: true } : {}),
         invariantIds,
@@ -1275,9 +1293,10 @@ export function createMcpServer({
     );
     const escapedTarget = target.replace(/"/g, '\\"');
     const strictSuffix = strict ? " --strict" : "";
+    const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
     for (const r of report.results || []) {
       if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-        r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}`;
+        r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}${modeSuffix}`;
       }
     }
     writeLastReport(report, rootDir);

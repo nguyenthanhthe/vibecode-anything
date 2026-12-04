@@ -17,7 +17,10 @@ import {
   compareRegionsIoU
 } from "../dist/core/visual.js";
 import { verifyInvariant as verifyImageInvariant } from "../dist/oracles/image.js";
-import type { Invariant, RgbaImage } from "../dist/core/types.js";
+import { verifyContract } from "../dist/oracles/index.js";
+import { classifyFailure } from "../dist/diagnostics/diagnose.js";
+import { parseHexColor } from "../dist/core/visual-semantic.js";
+import type { ContractV02, Invariant, RgbaImage } from "../dist/core/types.js";
 import type { VibecodeError } from "../dist/core/errors.js";
 
 type RgbaTuple = [number, number, number, number];
@@ -336,6 +339,217 @@ test("image URL capture uses launchBrowser (passes executablePath via VIBECODE_C
   } finally {
     if (origChrome === undefined) delete process.env.VIBECODE_CHROME_PATH;
     else process.env.VIBECODE_CHROME_PATH = origChrome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function paintCard(
+  width: number,
+  height: number,
+  bgHex: string,
+  blocks: Array<{ x: number; y: number; w: number; h: number; hex: string }>
+): RgbaImage {
+  const bg = parseHexColor(bgHex)!;
+  const img = solid(width, height, [bg.r, bg.g, bg.b, 255]);
+  for (const b of blocks) {
+    const c = parseHexColor(b.hex)!;
+    for (let y = b.y; y < Math.min(height, b.y + b.h); y++) {
+      for (let x = b.x; x < Math.min(width, b.x + b.w); x++) {
+        const p = (y * width + x) * 4;
+        img.data[p] = c.r;
+        img.data[p + 1] = c.g;
+        img.data[p + 2] = c.b;
+        img.data[p + 3] = 255;
+      }
+    }
+  }
+  return img;
+}
+
+test("Cycle 5: semantic verify modes (exact, structural, functional, reskin), WCAG AA/AAA, diagnose COLOR_CONTRAST_FAIL, and replay cache isolation", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c5-modes-"));
+  try {
+    const refPath = path.join(tmpDir, "ref-light.png");
+    const darkReskinPath = path.join(tmpDir, "cand-dark-reskin.png");
+    const lowContrastPath = path.join(tmpDir, "cand-low-contrast.png");
+    const midContrastPath = path.join(tmpDir, "cand-mid-contrast.png");
+
+    // Light-theme card reference (#ffffff bg, #111827 heading & body, #2563eb CTA)
+    writePng(
+      refPath,
+      paintCard(240, 160, "#ffffff", [
+        { x: 20, y: 18, w: 200, h: 18, hex: "#111827" },
+        { x: 20, y: 60, w: 180, h: 14, hex: "#111827" },
+        { x: 20, y: 102, w: 110, h: 32, hex: "#2563eb" }
+      ])
+    );
+
+    // High-contrast dark-theme reskin with identical geometry (#0f172a bg, #f8fafc text, #22c55e CTA)
+    writePng(
+      darkReskinPath,
+      paintCard(240, 160, "#0f172a", [
+        { x: 20, y: 18, w: 200, h: 18, hex: "#f8fafc" },
+        { x: 20, y: 60, w: 180, h: 14, hex: "#f8fafc" },
+        { x: 20, y: 102, w: 110, h: 32, hex: "#22c55e" }
+      ])
+    );
+
+    // Low-contrast broken reskin (#d8d8d8 bg, #a0a0a0 text ~1.83:1 < 4.5:1 AA)
+    writePng(
+      lowContrastPath,
+      paintCard(240, 160, "#d8d8d8", [
+        { x: 20, y: 18, w: 200, h: 18, hex: "#a0a0a0" },
+        { x: 20, y: 60, w: 180, h: 14, hex: "#a0a0a0" },
+        { x: 20, y: 102, w: 110, h: 32, hex: "#a0a0a0" }
+      ])
+    );
+
+    // Mid-contrast card (#ffffff bg, #666666 text ~5.74:1: passes AA 4.5, fails AAA 7.0)
+    writePng(
+      midContrastPath,
+      paintCard(240, 160, "#ffffff", [
+        { x: 20, y: 50, w: 180, h: 14, hex: "#666666" }
+      ])
+    );
+
+    const ingestRes = runCli(["ingest", "--domain", "image", "--source", refPath, "--name", "card", "--force"], tmpDir);
+    assert.equal(ingestRes.status, 0, ingestRes.stderr + ingestRes.stdout);
+    const contract = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8")
+    ) as ContractV02;
+
+    // 1. Default exact mode + strict fails dark reskin (SSIM/pixel-diff/palette mismatch)
+    const exactDark = await verifyContract(contract, { target: darkReskinPath, cwd: tmpDir, contract, strict: true });
+    assert.equal(exactDark.gate.status, "fail");
+    assert.equal(exactDark.gate.exitCode, 1);
+
+    // 2. structural mode skips image_perceptual (without ADAPTER_MISSING), skips palette check on image_layout, passes IoU
+    const structuralDark = await verifyContract(contract, {
+      target: darkReskinPath,
+      cwd: tmpDir,
+      contract,
+      strict: true,
+      mode: "structural"
+    });
+    assert.equal(structuralDark.gate.status, "pass", JSON.stringify(structuralDark.results));
+    const stPerc = structuralDark.results.find((r) => r.id === "inv-img-perceptual");
+    assert.ok(stPerc);
+    assert.equal(stPerc.status, "skipped");
+    assert.equal(stPerc.diagnostic, undefined);
+    assert.match(stPerc.reason ?? "", /structural/i);
+    const stLayout = structuralDark.results.find((r) => r.id === "inv-img-layout");
+    assert.ok(stLayout && stLayout.status === "pass");
+    assert.equal(stLayout.metrics?.paletteSimilarity, undefined);
+    assert.equal(typeof stLayout.metrics?.regionIoU, "number");
+
+    // 3. reskin mode passes high-contrast dark reskin (skips SSIM/pixel-diff/palette, enforces WCAG AA + layout IoU)
+    const reskinDark = await verifyContract(contract, {
+      target: darkReskinPath,
+      cwd: tmpDir,
+      contract,
+      strict: true,
+      mode: "reskin"
+    });
+    assert.equal(reskinDark.gate.status, "pass", JSON.stringify(reskinDark.results));
+    const rsPerc = reskinDark.results.find((r) => r.id === "inv-img-perceptual");
+    assert.ok(rsPerc && rsPerc.status === "pass");
+    assert.equal(rsPerc.metrics?.ssim, undefined);
+    const rsWcag = rsPerc.metrics?.wcagAudit as {
+      passed: boolean;
+      level: string;
+      worstContrastRatio: number;
+      violationsCount: number;
+      designTokens: { theme: string };
+    };
+    assert.ok(rsWcag);
+    assert.equal(rsWcag.passed, true);
+    assert.equal(rsWcag.level, "AA");
+    assert.equal(rsWcag.violationsCount, 0);
+    assert.equal(rsWcag.designTokens.theme, "dark");
+
+    // 4. reskin mode FAILS low-contrast candidate and diagnose classifies it as COLOR_CONTRAST_FAIL
+    const reskinLow = await verifyContract(contract, {
+      target: lowContrastPath,
+      cwd: tmpDir,
+      contract,
+      strict: true,
+      mode: "reskin"
+    });
+    assert.equal(reskinLow.gate.status, "fail");
+    const lowPerc = reskinLow.results.find((r) => r.id === "inv-img-perceptual");
+    assert.ok(lowPerc && lowPerc.status === "fail");
+    assert.ok((lowPerc.failures ?? []).some((f) => /WCAG/i.test(f) && /contrast/i.test(f)));
+    assert.ok(Array.isArray(lowPerc.diff?.wcagViolations) && (lowPerc.diff?.wcagViolations as unknown[]).length >= 1);
+    const cls = classifyFailure(lowPerc, contract.invariants.find((i) => i.id === "inv-img-perceptual"));
+    assert.equal(cls.category, "COLOR_CONTRAST_FAIL");
+
+    // 5. functional mode skips all visual invariants cleanly without ADAPTER_MISSING
+    const functionalOnlyVisual = await verifyContract(contract, {
+      target: darkReskinPath,
+      cwd: tmpDir,
+      contract,
+      mode: "functional"
+    });
+    assert.equal(functionalOnlyVisual.results.every((r) => r.status === "skipped" && r.diagnostic === undefined), true);
+    assert.equal(functionalOnlyVisual.results[0].reason, "Skipped in functional verification mode");
+
+    // 6. Opt-in expected.wcagLevel="AAA" works even in default exact mode
+    const percInv = contract.invariants.find((i) => i.id === "inv-img-perceptual")!;
+    const exactWcagAaaInv: Invariant = {
+      ...percInv,
+      expected: { ...percInv.expected, wcagLevel: "AAA" }
+    };
+    const exactAaaFail = await verifyImageInvariant(
+      exactWcagAaaInv,
+      { target: midContrastPath, cwd: tmpDir, contract, mode: "exact" }
+    );
+    assert.equal(exactAaaFail.status, "fail");
+    assert.ok((exactAaaFail.failures ?? []).some((f) => /WCAG AAA contrast/i.test(f)));
+    assert.equal((exactAaaFail.metrics?.wcagAudit as { level?: string })?.level, "AAA");
+
+    // 7. Replay cache isolation: non-exact modes NEVER read or poison default exact cache
+    const exactCached1 = await verifyContract(contract, {
+      target: refPath,
+      cwd: tmpDir,
+      contract,
+      strict: true,
+      useCache: true,
+      mode: "exact"
+    });
+    assert.equal(exactCached1.gate.status, "pass");
+    const exactCached2 = await verifyContract(contract, {
+      target: refPath,
+      cwd: tmpDir,
+      contract,
+      strict: true,
+      useCache: true,
+      mode: "exact"
+    });
+    assert.equal(exactCached2.results.some((r) => r.metrics?.cached === true), true);
+
+    const reskinNoCache = await verifyContract(contract, {
+      target: refPath,
+      cwd: tmpDir,
+      contract,
+      strict: true,
+      useCache: true,
+      mode: "reskin"
+    });
+    assert.equal(reskinNoCache.gate.status, "pass");
+    assert.equal(reskinNoCache.results.some((r) => r.metrics?.cached === true), false);
+    assert.ok(reskinNoCache.results.some((r) => r.metrics?.wcagAudit !== undefined));
+
+    const exactStillClean = await verifyContract(contract, {
+      target: refPath,
+      cwd: tmpDir,
+      contract,
+      strict: true,
+      useCache: true,
+      mode: "exact"
+    });
+    assert.equal(exactStillClean.results.some((r) => r.metrics?.cached === true), true);
+    assert.equal(exactStillClean.results.some((r) => r.metrics?.wcagAudit !== undefined), false);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
