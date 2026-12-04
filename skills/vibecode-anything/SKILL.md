@@ -5,7 +5,7 @@ description: Differential vibecoding workflow — ingest any reference into .vib
 
 # vibecode-anything
 
-Use this skill to rebuild, clone, port, or verify software against a reference (`cli`, `script`, `web`, `url`, `api`, `repo`, `image`, `video`, `rea`, `cli-anything`, `postman`, `curl`, `graphql`, `http-file`, `insomnia`, `bruno`) using **automated differential verification**.
+Use this skill to rebuild, clone, port, or verify software against a reference (`cli`, `script`, `web`, `url`, `api`, `repo`, `image`, `video`, `rea`, `cli-anything`, `postman`, `curl`, `graphql`, `http-file`, `insomnia`, `bruno`, `asyncapi`) using **automated differential verification**.
 
 ## Core loop
 
@@ -33,6 +33,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - `vibecode-anything export-mcp [--format <node-mjs|ts>] [--out <file>] [--name <title>] [--base-url <url>] [--pretty]` compiles a standalone stdio MCP server.
    - `vibecode-anything export-schema [--format <zod|json-schema|typescript>] [--out <file>] [--name <title>] [--strict] [--pretty]` compiles Zod/JSON Schema/TS guards.
    - `vibecode-anything export-load [--format <k6|artillery|node-bench>] [--out <file>] [--name <title>] [--base-url <url>] [--strict] [--pretty]` compiles load suites.
+   - `vibecode-anything export-docs [--format <markdown|html|llms-txt>] [--out <file>] [--name <title>] [--base-url <url>] [--strict] [--pretty]` exports docs & `llms.txt`.
    - `vibecode-anything mock [--port <n>] [--dry-run] [--pretty]` serves a deterministic HTTP/web mock server from `.vibecode/contract.json`.
    - API/protocol oracles also verify stateful multi-step `http_workflow` chains (cookies, extraction, `finallySteps`), `http_stream` (SSE/NDJSON), and RFC 6455 `ws_protocol` exchanges; `web_ui_states` checks hover/focus, keyboard Tab order & focus traps, disabled/empty/error states, and local/session storage.
    - `--mode <exact|structural|functional|reskin>` selects semantic verification (`reskin` enforces WCAG 2.1 contrast; `web_route` supports `responsiveViewports`); `--concurrency <1-8>` runs bounded parallel verification with deterministic result ordering; `--plugin <file.mjs>` (repeatable, CLI-only) loads workspace-confined ESM plugins alongside built-in `plugin_svg_a11y` and `plugin_state_file`; `--strict` promotes soft mismatches to exit `1`; `--cache` reuses SHA-256 `exact` local passes; `--pretty` formats terminal output; `--reveal-holdouts` is CLI-only (never exposed over MCP).

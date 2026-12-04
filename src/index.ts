@@ -56,6 +56,16 @@ export {
 export type {
   ParsedBrunoRequest
 } from "./ingestors/api-collections.js";
+export {
+  ingestAsyncApi,
+  isAsyncApiDoc,
+  isAsyncApiText,
+  parseAsyncApiSpec
+} from "./ingestors/asyncapi.js";
+export type {
+  ParsedAsyncApiChannel,
+  ParsedAsyncApiSpec
+} from "./ingestors/asyncapi.js";
 
 // Oracles
 export {
@@ -407,6 +417,16 @@ export type {
   ExportLoadResult,
   LoadExportFormat
 } from "./core/load-export.js";
+export {
+  exportContractDocs,
+  writeContractDocs,
+  formatPrettyDocsExport
+} from "./core/docs-export.js";
+export type {
+  DocsExportFormat,
+  ExportDocsOptions,
+  ExportDocsResult
+} from "./core/docs-export.js";
 export {
   compileMockRoutes,
   createContractMockServer,

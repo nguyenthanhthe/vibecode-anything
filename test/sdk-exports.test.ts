@@ -71,6 +71,7 @@ import {
   errorCode,
   errorMessage,
   exportClientCode,
+  exportContractDocs,
   exportContractSchemas,
   exportContractTests,
   exportGraphqlSchema,
@@ -89,6 +90,7 @@ import {
   formatPrettyDiagnosis,
   formatPrettyDiscovery,
   formatPrettyDoctor,
+  formatPrettyDocsExport,
   formatPrettyFlake,
   formatPrettyGraphqlExport,
   formatPrettyHarExport,
@@ -111,12 +113,15 @@ import {
   getOracle,
   importInsomniaExport,
   ingest,
+  ingestAsyncApi,
   ingestBrunoCollection,
   ingestCurl,
   ingestGraphql,
   ingestHttpFile,
   interpolateWorkflowValue,
   invokeAgent,
+  isAsyncApiDoc,
+  isAsyncApiText,
   isBrunoCollectionDir,
   isBrunoFileText,
   isCurlCommandText,
@@ -134,6 +139,7 @@ import {
   normalizeConcurrency,
   normalizeContract,
   parseAgentSpec,
+  parseAsyncApiSpec,
   parseBrunoFile,
   parseCurlCommands,
   parseGraphqlSchema,
@@ -182,6 +188,8 @@ import {
   verifyInvariant,
   verifyWsProtocol,
   writeContract,
+  writeContractDocs,
+  writeContractSchemas,
   writeExportedTests,
   writeHtmlReport,
   writeHttpCollection,
@@ -196,7 +204,6 @@ import {
   writePlaywrightTests,
   writePrCommentMarkdown,
   writeRunHistory,
-  writeContractSchemas,
   writeSpecFile
 } from "../dist/index.js";
 import type {
@@ -285,6 +292,10 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["ingestHttpFile", ingestHttpFile],
     ["isHttpFileText", isHttpFileText],
     ["parseHttpFile", parseHttpFile],
+    ["ingestAsyncApi", ingestAsyncApi],
+    ["isAsyncApiDoc", isAsyncApiDoc],
+    ["isAsyncApiText", isAsyncApiText],
+    ["parseAsyncApiSpec", parseAsyncApiSpec],
     ["importInsomniaExport", importInsomniaExport],
     ["ingestBrunoCollection", ingestBrunoCollection],
     ["isInsomniaExportDoc", isInsomniaExportDoc],
@@ -369,6 +380,9 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["exportLoadSuite", exportLoadSuite],
     ["writeLoadSuite", writeLoadSuite],
     ["formatPrettyLoadExport", formatPrettyLoadExport],
+    ["exportContractDocs", exportContractDocs],
+    ["writeContractDocs", writeContractDocs],
+    ["formatPrettyDocsExport", formatPrettyDocsExport],
     ["compileMockRoutes", compileMockRoutes],
     ["createContractMockServer", createContractMockServer],
     ["startContractMockServer", startContractMockServer],
@@ -502,6 +516,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bexportMcpServer\b/);
   assert.match(dtsContent, /\bexportContractSchemas\b/);
   assert.match(dtsContent, /\bexportLoadSuite\b/);
+  assert.match(dtsContent, /\bexportContractDocs\b/);
+  assert.match(dtsContent, /\bingestAsyncApi\b/);
   assert.match(dtsContent, /\bstartContractMockServer\b/);
   assert.match(dtsContent, /\bverifyHttpWorkflow\b/);
   assert.match(dtsContent, /\bCookieJar\b/);

@@ -109,3 +109,6 @@
 
 - [x] **112/112 Benchmark Milestone, Example 16 Showcase & GitHub Pages 112/112 Refresh**
   - **Scope:** Added `benchmarks/tasks/16-schema-load-export/` (`+2 cli`, `+4 api`, `+2 anticheat`, total **112 / 112** caught vs `0 / 112` across `16` tasks & `9` categories), offline runnable `examples/16-schema-load-export/` (`ingest` + `merge` -> `export-schema` guards -> live `export-load` mock pass vs drift), updated `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and synced `docs/index.html` (`< 90 KB`, zero external assets) + `test/pages-site.test.ts`.
+
+- [x] **Zero-Dep AsyncAPI 2.x/3.x Ingestor (`asyncapi`), Docs/`llms.txt` Exporter (`export-docs`) & Cycle 29 Security Hardening**
+  - **Scope:** Built zero-dep `ingestAsyncApi`/`parseAsyncApiSpec`/`isAsyncApiDoc`/`isAsyncApiText` (`src/ingestors/asyncapi.ts`, auto-detected via `src/ingestors/index.ts`, `test/asyncapi-ingestor.test.ts`), interactive docs & `llms.txt` exporter `exportContractDocs`/`writeContractDocs`/`formatPrettyDocsExport` (`src/core/docs-export.ts`, CLI `export-docs` for `markdown`/`html`/`llms-txt`, `test/docs-export.test.ts`), SDK/docs (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle29.test.ts` + all 14 hardened security fixes (`S1`–`S7` in `schema-export.ts`, `L1`–`L7` in `load-export.ts`).

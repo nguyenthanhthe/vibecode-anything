@@ -1542,6 +1542,93 @@ console.log("patched target");
     const exportLoadInvalid = await runCliAsync(["export-load", "--format", "bogus"], { cwd: schemaDir, env });
     assert.equal(exportLoadInvalid.status, 2);
 
+    // 14h. export-docs (markdown, html, llms-txt, --out, --name, --base-url, --strict, --pretty, invalid --format)
+    const docsOutPath = path.join(tmpDir, "exported", "portal.html");
+    const exportDocsHtmlRes = await runCliAsync(
+      ["export-docs", "--format", "html", "--out", docsOutPath, "--name", "Tasks Portal", "--base-url", "http://127.0.0.1:8080", "--strict"],
+      { cwd: schemaDir, env }
+    );
+    assert.equal(exportDocsHtmlRes.status, 0, exportDocsHtmlRes.stdout + exportDocsHtmlRes.stderr);
+    const exportDocsHtmlJson = JSON.parse(exportDocsHtmlRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      documentedCount: number;
+      outPath?: string;
+    };
+    assert.equal(exportDocsHtmlJson.ok, true);
+    assert.equal(exportDocsHtmlJson.command, "export-docs");
+    assert.equal(exportDocsHtmlJson.format, "html");
+    assert.ok(exportDocsHtmlJson.documentedCount >= 1 && fs.existsSync(docsOutPath));
+    assert.match(fs.readFileSync(docsOutPath, "utf8"), /<!doctype html>/i);
+
+    const exportDocsLlmsRes = await runCliAsync(["export-docs", "--format", "llms-txt", "--strict"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportDocsLlmsRes.status, 0, exportDocsLlmsRes.stdout + exportDocsLlmsRes.stderr);
+    const exportDocsLlmsJson = JSON.parse(exportDocsLlmsRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportDocsLlmsJson.ok, true);
+    assert.equal(exportDocsLlmsJson.format, "llms-txt");
+    assert.match(exportDocsLlmsJson.content, /http:\/\/|Tasks/i);
+
+    const exportDocsPrettyRes = await runCliAsync(["export-docs", "--format", "markdown", "--pretty"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportDocsPrettyRes.status, 0, exportDocsPrettyRes.stdout + exportDocsPrettyRes.stderr);
+    assert.match(exportDocsPrettyRes.stdout, /\[DOCS EXPORT\]/i);
+
+    const exportDocsInvalid = await runCliAsync(["export-docs", "--format", "bogus"], { cwd: schemaDir, env });
+    assert.equal(exportDocsInvalid.status, 2);
+
+    // 14i. asyncapi auto-ingest & --domain asyncapi
+    const asyncDir = path.join(tmpDir, "asyncapi-ws");
+    fs.mkdirSync(asyncDir, { recursive: true });
+    const asyncSpecPath = path.join(asyncDir, "asyncapi.yaml");
+    fs.writeFileSync(
+      asyncSpecPath,
+      [
+        'asyncapi: "2.6.0"',
+        "info:",
+        "  title: Order Events",
+        '  version: "1.0.0"',
+        "servers:",
+        "  local:",
+        "    url: http://127.0.0.1:8080",
+        "channels:",
+        "  /webhooks/orders:",
+        "    publish:",
+        "      operationId: orderCreated",
+        "      message:",
+        "        payload:",
+        "          type: object",
+        "          required:",
+        "            - orderId",
+        "          properties:",
+        "            orderId:",
+        "              type: string",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+    const asyncAutoRes = await runCliAsync(["ingest", "--source", asyncSpecPath, "--no-spec"], { cwd: asyncDir, env });
+    assert.equal(asyncAutoRes.status, 0, asyncAutoRes.stdout + asyncAutoRes.stderr);
+    const asyncAutoJson = JSON.parse(asyncAutoRes.stdout) as { ok: boolean; domain?: string; invariants?: number };
+    assert.equal(asyncAutoJson.ok, true);
+    assert.ok(asyncAutoJson.domain === "asyncapi" || asyncAutoJson.domain === "api");
+    assert.ok((asyncAutoJson.invariants ?? 0) >= 1);
+
+    const asyncExplicitRes = await runCliAsync(
+      ["ingest", "--domain", "asyncapi", "--source", asyncSpecPath, "--force", "--no-spec"],
+      { cwd: asyncDir, env }
+    );
+    assert.equal(asyncExplicitRes.status, 0, asyncExplicitRes.stdout + asyncExplicitRes.stderr);
+    const asyncExplicitJson = JSON.parse(asyncExplicitRes.stdout) as { ok: boolean; domain?: string; invariants?: number };
+    assert.equal(asyncExplicitJson.ok, true);
+    assert.ok(asyncExplicitJson.domain === "asyncapi" || asyncExplicitJson.domain === "api");
+    assert.ok((asyncExplicitJson.invariants ?? 0) >= 1);
+
     const mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0"], {
       cwd: httpDir,
       env,

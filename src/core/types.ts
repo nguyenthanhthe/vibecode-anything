@@ -23,7 +23,8 @@ export type IngestDomain =
   | "graphql"
   | "http-file"
   | "insomnia"
-  | "bruno";
+  | "bruno"
+  | "asyncapi";
 
 export type InvariantSeverity = "hard" | "soft";
 
