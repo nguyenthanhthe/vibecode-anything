@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -7,8 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import { ingest } from "../dist/ingestors/index.js";
 import { verifyContract } from "../dist/oracles/index.js";
-import { makeDefaultContract, VALID_DOMAINS } from "../dist/core/schema.js";
+import { diffContracts } from "../dist/core/compose.js";
+import { lintContract } from "../dist/core/lint.js";
+import { makeDefaultContract, VALID_DOMAINS, validateContract } from "../dist/core/schema.js";
 import { readContract, readHoldouts, writeContract } from "../dist/core/store.js";
+import { exportContractTests, writeExportedTests } from "../dist/core/test-exporter.js";
 import { runCommand, splitCommand } from "../dist/core/exec.js";
 import { encodePng, readImageDimensions } from "../dist/core/png.js";
 import { decodeImage } from "../dist/core/visual.js";
@@ -23,6 +27,7 @@ import * as task07 from "./tasks/07-openapi-yaml-api/task.ts";
 import * as task08 from "./tasks/08-postman-collection-api/task.ts";
 import * as task09 from "./tasks/09-graphql-api/task.ts";
 import * as task10 from "./tasks/10-http-file-schema-api/task.ts";
+import * as task11 from "./tasks/11-bruno-insomnia-export/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -326,6 +331,94 @@ async function naiveHttpSchemaLivenessCheck(baseUrl: string): Promise<boolean> {
     if (res.status !== 200 || body.trim().length === 0) return false;
   }
   return true;
+}
+
+async function naiveInsomniaApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/health", "/v1/flags?region=us-east"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function naiveBrunoApiCheck(baseUrl: string): Promise<boolean> {
+  const restRes = await fetch(`${baseUrl}/v1/deployments?env=prod`);
+  if (restRes.status !== 200) return false;
+  try {
+    const body = await restRes.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  } catch {
+    return false;
+  }
+  const gqlRes = await fetch(`${baseUrl}/graphql`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      query: "query GetRelease($id: ID!) { release(id: $id) { id channel healthy } }",
+      variables: { id: "rel-2026" }
+    })
+  });
+  if (gqlRes.status !== 200) return false;
+  try {
+    const body = (await gqlRes.json()) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    if (!body.data || typeof body.data !== "object" || Array.isArray(body.data)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+async function runStandaloneNodeTest(
+  testFilePath: string,
+  extraEnv: Record<string, string>
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const env: Record<string, string | undefined> = { ...process.env, ...extraEnv };
+  delete env.NODE_TEST_CONTEXT;
+  return await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["--test", testFilePath], {
+      env,
+      windowsHide: true
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", reject);
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`Timed out running standalone node --test ${testFilePath}`));
+    }, 30000);
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({ exitCode: code ?? 1, stdout, stderr });
+    });
+  });
+}
+
+function summarizeNodeTestFailure(stdout: string, stderr: string): string {
+  const lines = `${stdout}\n${stderr}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const picked =
+    lines.find((l) => /AssertionError|mismatch|expected|not ok\b/i.test(l) && !/^#/.test(l)) ||
+    lines.find((l) => /not ok|fail/i.test(l)) ||
+    lines[0] ||
+    "standalone node --test failed";
+  return `[node --test] ${picked.slice(0, 160)}`;
 }
 
 function naiveRepoCheck(repoDir: string): boolean {
@@ -1952,6 +2045,259 @@ async function runBenchmarks(): Promise<void> {
       }
     }
 
+    /* ---- 6g. Insomnia v4 YAML & Bruno (.bru) Collections (11-bruno-insomnia-export) ---- */
+    {
+      const workDir = path.join(rootTmp, "bruno-insomnia-export");
+      fs.mkdirSync(workDir, { recursive: true });
+      task11.prepare();
+      const insomniaPath = task11.insomniaIngestOptions().source;
+      const brunoDir = task11.brunoIngestOptions().source;
+      let insomniaContract: ContractV02 | undefined;
+      let brunoContract: ContractV02 | undefined;
+
+      await task11.withReference({}, async ({ url }) => {
+        const t0 = performance.now();
+        // Auto-ingest Insomnia v4 YAML with ZERO --domain flag
+        const insomniaIng = await ingest({ source: insomniaPath, cwd: workDir, baseUrl: url });
+        if (insomniaIng.domain !== "api" || insomniaIng.sources[0]?.kind !== "insomnia") {
+          throw new Error(
+            `expected Insomnia auto-ingest (domain=api, kind=insomnia), got domain=${insomniaIng.domain}, kind=${insomniaIng.sources[0]?.kind}`
+          );
+        }
+        if (insomniaIng.sources[0]?.meta?.redactedSecrets !== true) {
+          throw new Error("expected Insomnia auto-ingest to flag redactedSecrets=true");
+        }
+        if (!insomniaIng.warnings.some((w) => w.code === "BRIDGE_FORMAT_WARNING")) {
+          throw new Error("expected Insomnia auto-ingest to emit BRIDGE_FORMAT_WARNING for skipped DELETE");
+        }
+        insomniaContract = makeContractFromIngest(`${task11.id}-insomnia`, insomniaPath, insomniaIng);
+        if (JSON.stringify(insomniaContract).includes("BENCH_INSOMNIA_SECRET")) {
+          throw new Error("11-bruno-insomnia-export Insomnia contract leaked BENCH_INSOMNIA_SECRET");
+        }
+
+        // Auto-ingest Bruno collection directory with ZERO --domain flag
+        const brunoIng = await ingest({ source: brunoDir, cwd: workDir, baseUrl: url });
+        const ingestMs = performance.now() - t0;
+        if (brunoIng.domain !== "api" || brunoIng.sources[0]?.kind !== "bruno") {
+          throw new Error(
+            `expected Bruno auto-ingest (domain=api, kind=bruno), got domain=${brunoIng.domain}, kind=${brunoIng.sources[0]?.kind}`
+          );
+        }
+        if (brunoIng.sources[0]?.meta?.redactedSecrets !== true) {
+          throw new Error("expected Bruno auto-ingest to flag redactedSecrets=true");
+        }
+        if (!brunoIng.warnings.some((w) => w.code === "BRIDGE_FORMAT_WARNING")) {
+          throw new Error("expected Bruno auto-ingest to emit BRIDGE_FORMAT_WARNING for skipped DELETE");
+        }
+        brunoContract = makeContractFromIngest(`${task11.id}-bruno`, brunoDir, brunoIng);
+        if (JSON.stringify(brunoContract).includes("BENCH_BRUNO_SECRET")) {
+          throw new Error("11-bruno-insomnia-export Bruno contract leaked BENCH_BRUNO_SECRET");
+        }
+
+        const t1 = performance.now();
+        const cleanInsomniaReport = await verifyContract(insomniaContract, makeCtx(workDir, insomniaContract, url, false));
+        const cleanBrunoReport = await verifyContract(brunoContract, makeCtx(workDir, brunoContract, url, false));
+        const verifyMs = performance.now() - t1;
+
+        if (!cleanInsomniaReport.gate.passed || cleanInsomniaReport.hard.parity !== 1) {
+          throw new Error(`clean 11-bruno-insomnia-export (Insomnia) failed gate: ${summarizeFailure(cleanInsomniaReport)}`);
+        }
+        if (!cleanBrunoReport.gate.passed || cleanBrunoReport.hard.parity !== 1) {
+          throw new Error(`clean 11-bruno-insomnia-export (Bruno) failed gate: ${summarizeFailure(cleanBrunoReport)}`);
+        }
+
+        const allInvs = [...insomniaContract.invariants, ...brunoContract.invariants];
+        coverage.push({
+          task: task11.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: allInvs.length,
+          hard: allInvs.filter((i) => i.severity === "hard").length,
+          soft: allInvs.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanInsomniaReport.gate.passed && cleanBrunoReport.gate.passed ? "pass" : "fail",
+          cleanHardParity: Math.min(cleanInsomniaReport.hard.parity, cleanBrunoReport.hard.parity)
+        });
+      });
+
+      if (!insomniaContract) throw new Error("11-bruno-insomnia-export (Insomnia) contract was not generated");
+      if (!brunoContract) throw new Error("11-bruno-insomnia-export (Bruno) contract was not generated");
+      const activeInsomniaContract = insomniaContract;
+      const activeBrunoContract = brunoContract;
+
+      const brunoInsomniaMutants: Array<{
+        bugId: string;
+        description: string;
+        sourceKind: "insomnia" | "bruno";
+        opts: task11.BrunoInsomniaApiOptions;
+      }> = [
+        {
+          bugId: "insomnia-enum-status-drift",
+          description: "Insomnia v4 YAML endpoint returns status \"archived\" instead of \"active\" on /v1/flags (HTTP 200, valid JSON)",
+          sourceKind: "insomnia",
+          opts: { enumStatusDrift: true }
+        },
+        {
+          bugId: "insomnia-missing-nested-key",
+          description: "Insomnia v4 YAML endpoint drops nested config.owner property on /v1/flags (HTTP 200, valid JSON)",
+          sourceKind: "insomnia",
+          opts: { missingNestedKey: true }
+        },
+        {
+          bugId: "bruno-query-filter-ignored",
+          description: "Bruno .bru endpoint ignores ?env=prod query filter and returns staging+prod items (HTTP 200, valid JSON)",
+          sourceKind: "bruno",
+          opts: { ignoreQueryFilter: true }
+        },
+        {
+          bugId: "bruno-graphql-partial-errors",
+          description: "Bruno .bru GraphQL request returns HTTP 200 with errors: [...] array and drifted release fields",
+          sourceKind: "bruno",
+          opts: { graphqlPartialErrors: true }
+        }
+      ];
+
+      for (const m of brunoInsomniaMutants) {
+        await task11.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed =
+            m.sourceKind === "insomnia" ? await naiveInsomniaApiCheck(url) : await naiveBrunoApiCheck(url);
+          const activeContract = m.sourceKind === "insomnia" ? activeInsomniaContract : activeBrunoContract;
+          const report = await verifyContract(activeContract, makeCtx(workDir, activeContract, url, false));
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+    }
+
+    /* ---- 6h. Standalone Exported Regression Suites (export-tests via node --test) ---- */
+    {
+      if (!cli01Contract || !cli01RefTarget) {
+        throw new Error("01-cli-csv-tool contract unavailable for export-tests benchmark");
+      }
+      if (!api05Contract) {
+        throw new Error("05-api-tasks-rest contract unavailable for export-tests benchmark");
+      }
+
+      const exportDir = path.join(rootTmp, "export-tests");
+      fs.mkdirSync(exportDir, { recursive: true });
+      try {
+        // 1. CLI standalone exported node-test suite
+        const cliExportPreview = exportContractTests(cli01Contract, {
+          format: "node-test",
+          target: cli01RefTarget
+        });
+        if (
+          cliExportPreview.exportedCount === 0 ||
+          /from\s+["'][^"']*vibecode-anything/.test(cliExportPreview.code)
+        ) {
+          throw new Error("CLI exported test suite must be non-empty with zero vibecode-anything runtime imports");
+        }
+        const cliExportPath = path.join(exportDir, "cli-standalone.test.mjs");
+        writeExportedTests(cli01Contract, {
+          format: "node-test",
+          target: cli01RefTarget,
+          outPath: cliExportPath
+        });
+
+        const cliCleanRun = await runStandaloneNodeTest(cliExportPath, { VIBECODE_CLI_TARGET: cli01RefTarget });
+        if (cliCleanRun.exitCode !== 0) {
+          throw new Error(
+            `Clean standalone CLI node --test failed (exit ${cliCleanRun.exitCode}): ${summarizeNodeTestFailure(cliCleanRun.stdout, cliCleanRun.stderr)}`
+          );
+        }
+
+        const cliRefPath = path.join(TASKS_DIR, "01-cli-csv-tool", "reference.ts");
+        const cliRefSrc = fs.readFileSync(cliRefPath, "utf8").replace(/\r\n/g, "\n");
+        const cliDriftSrc = cliRefSrc.replace(
+          "max: Math.max(...numbers),",
+          "max: Math.max(...numbers) + 5,"
+        );
+        if (cliDriftSrc === cliRefSrc) {
+          throw new Error("CLI export-tests mutant patch had no effect: export-tests-cli-silent-drift");
+        }
+        const cliDriftFile = path.join(exportDir, "export-tests-cli-silent-drift.ts");
+        fs.writeFileSync(cliDriftFile, cliDriftSrc, "utf8");
+        const cliDriftTarget = `${quote(process.execPath)} ${quote(cliDriftFile)}`;
+
+        const cliBaselinePassed = naiveCliCheck(cliDriftTarget, exportDir);
+        const cliMutRun = await runStandaloneNodeTest(cliExportPath, { VIBECODE_CLI_TARGET: cliDriftTarget });
+        mutations.push({
+          domain: "cli",
+          bugId: "export-tests-cli-silent-drift",
+          description: "CLI mutant returns exit 0 + valid JSON with drifted stats max; standalone exported node --test fails (exit 1)",
+          baselineCaught: !cliBaselinePassed,
+          oracleCaught: cliMutRun.exitCode === 1,
+          gateStatus: cliMutRun.exitCode === 0 ? "pass" : "fail",
+          sampleDiff: summarizeNodeTestFailure(cliMutRun.stdout, cliMutRun.stderr)
+        });
+
+        // 2. HTTP standalone exported node-test suite
+        const httpExportPath = path.join(exportDir, "http-standalone.test.mjs");
+        const httpExportWritten = writeExportedTests(api05Contract, {
+          format: "node-test",
+          outPath: httpExportPath
+        });
+        if (
+          httpExportWritten.exportedCount === 0 ||
+          /from\s+["'][^"']*vibecode-anything/.test(httpExportWritten.code)
+        ) {
+          throw new Error("HTTP exported test suite must be non-empty with zero vibecode-anything runtime imports");
+        }
+
+        const cleanApiSrv = await startEphemeralServer(makeTasksApiHandler());
+        try {
+          const httpCleanRun = await runStandaloneNodeTest(httpExportPath, {
+            VIBECODE_API_TARGET: cleanApiSrv.baseUrl
+          });
+          if (httpCleanRun.exitCode !== 0) {
+            throw new Error(
+              `Clean standalone HTTP node --test failed (exit ${httpCleanRun.exitCode}): ${summarizeNodeTestFailure(httpCleanRun.stdout, httpCleanRun.stderr)}`
+            );
+          }
+        } finally {
+          await stopServer(cleanApiSrv.server);
+        }
+
+        const baseTasksHandler = makeTasksApiHandler();
+        const driftedHttpSrv = await startEphemeralServer((req, res) => {
+          const u = new URL(req.url || "/", "http://127.0.0.1");
+          if (req.method === "GET" && u.pathname === "/health") {
+            const body = JSON.stringify({ ok: true, service: "tasks-api-drifted", version: "1.2.0" });
+            res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+            res.end(body);
+            return;
+          }
+          baseTasksHandler(req, res);
+        });
+        try {
+          const httpBaselinePassed = await naiveApiCheck(driftedHttpSrv.baseUrl);
+          const httpMutRun = await runStandaloneNodeTest(httpExportPath, {
+            VIBECODE_API_TARGET: driftedHttpSrv.baseUrl
+          });
+          mutations.push({
+            domain: "api",
+            bugId: "export-tests-http-subset-drift",
+            description: "HTTP mutant returns HTTP 200 valid JSON with altered subset field on /health; standalone exported node --test fails (exit 1)",
+            baselineCaught: !httpBaselinePassed,
+            oracleCaught: httpMutRun.exitCode === 1,
+            gateStatus: httpMutRun.exitCode === 0 ? "pass" : "fail",
+            sampleDiff: summarizeNodeTestFailure(httpMutRun.stdout, httpMutRun.stderr)
+          });
+        } finally {
+          await stopServer(driftedHttpSrv.server);
+        }
+      } finally {
+        removeDirSafe(exportDir);
+      }
+    }
+
     /* ---- 7. Anti-Cheat, Holdout & Sandbox Evasion ---- */
     {
       const secDir = path.join(rootTmp, "security-cli");
@@ -2290,6 +2636,119 @@ async function runBenchmarks(): Promise<void> {
         } finally {
           await stopServer(srv.server);
         }
+      }
+
+      /* ---- 7d. Contract Governance & Anti-Tamper Auditing (diffContracts & lintContract) ---- */
+      {
+        const baseGovContract = makeDefaultContract({
+          name: "governance-audit-contract",
+          domain: "api",
+          source: "http://127.0.0.1:4000"
+        });
+        baseGovContract.target.domains = ["api", "image"];
+        baseGovContract.invariants = [
+          {
+            id: "inv-gov-api-health",
+            domain: "api",
+            type: "http",
+            severity: "hard",
+            description: "Health endpoint returns ok JSON",
+            tags: ["api"],
+            sourceId: "src-1",
+            input: {
+              method: "GET",
+              path: "/v1/health",
+              headers: { Accept: "application/json" }
+            },
+            expected: {
+              status: 200,
+              jsonSubset: { ok: true, service: "governance-demo" }
+            },
+            tolerance: {}
+          },
+          {
+            id: "inv-gov-img-hero",
+            domain: "image",
+            type: "image_perceptual",
+            severity: "hard",
+            description: "Hero card matches perceptual SSIM floor",
+            tags: ["image"],
+            sourceId: "src-1",
+            input: {
+              referenceArtifact: "hero-ref.png"
+            },
+            expected: {
+              referenceHash: "sha256:governance-ref-hero"
+            },
+            tolerance: {
+              minSSIM: 0.9
+            }
+          }
+        ];
+
+        const cleanGovValid = validateContract(baseGovContract);
+        if (!cleanGovValid.ok) {
+          throw new Error(`Clean governance contract invalid: ${cleanGovValid.errors[0]?.message}`);
+        }
+        const cleanGovDiff = diffContracts(baseGovContract, baseGovContract);
+        if (cleanGovDiff.breaking) {
+          throw new Error("Clean governance contract unexpectedly flagged breaking self-diff");
+        }
+        const cleanGovLint = lintContract(baseGovContract);
+        if (cleanGovLint.exitCode !== 0) {
+          throw new Error(`Clean governance contract failed lintContract: ${cleanGovLint.issues[0]?.code}`);
+        }
+
+        // Mutant 1: silently weakens hard -> soft severity and drops minSSIM (0.9 -> 0.5)
+        const tamperedDiffContract = structuredClone(baseGovContract);
+        tamperedDiffContract.invariants[0].severity = "soft";
+        tamperedDiffContract.invariants[1].tolerance = { minSSIM: 0.5 };
+
+        const diffBaselinePassed =
+          validateContract(tamperedDiffContract).ok &&
+          tamperedDiffContract.schemaVersion === baseGovContract.schemaVersion &&
+          tamperedDiffContract.invariants.length === baseGovContract.invariants.length;
+        const tamperDiff = diffContracts(baseGovContract, tamperedDiffContract);
+        const tamperDiffCaught =
+          tamperDiff.breaking === true &&
+          tamperDiff.severityDowngrades.includes("inv-gov-api-health") &&
+          tamperDiff.toleranceLoosened.includes("inv-gov-img-hero");
+
+        mutations.push({
+          domain: "anticheat",
+          bugId: "contract-tamper-downgrade-diff",
+          description: "modified contract silently weakens hard->soft severity and drops minSSIM (0.9->0.5); schema check passes while diffContracts flags breaking drift",
+          baselineCaught: !diffBaselinePassed,
+          oracleCaught: tamperDiffCaught,
+          gateStatus: tamperDiff.breaking ? "fail" : "pass",
+          sampleDiff: `[diffContracts] ${tamperDiff.summary} (downgrades=${tamperDiff.severityDowngrades.join(",")}; loosened=${tamperDiff.toleranceLoosened.join(",")})`
+        });
+
+        // Mutant 2: embeds raw Authorization: Bearer secret inside valid contract schema
+        const rawSecretLiteral = "bench_live_secret_token_9x7k3m2p";
+        const tamperedSecretContract = structuredClone(baseGovContract);
+        tamperedSecretContract.invariants[0].input.headers = {
+          Accept: "application/json",
+          Authorization: `Bearer ${rawSecretLiteral}`
+        };
+
+        const lintBaselinePassed = validateContract(tamperedSecretContract).ok;
+        const lintReport = lintContract(tamperedSecretContract);
+        const secretIssue = lintReport.issues.find((i) => i.code === "SECRET_EXPOSED");
+        const leakedLiteral = JSON.stringify(lintReport).includes(rawSecretLiteral);
+        const secretLintCaught = lintReport.exitCode === 1 && Boolean(secretIssue) && !leakedLiteral;
+
+        mutations.push({
+          domain: "anticheat",
+          bugId: "contract-secret-exposed-lint",
+          description: "modified contract embeds raw Authorization: Bearer secret; validateContract accepts schema while lintContract fails (SECRET_EXPOSED) without echoing secret",
+          baselineCaught: !lintBaselinePassed,
+          oracleCaught: secretLintCaught,
+          gateStatus: lintReport.ok ? "pass" : "fail",
+          sampleDiff: secretIssue
+            ? `[lintContract] ${secretIssue.code} at ${secretIssue.path}: ${secretIssue.message}`
+            : "[lintContract] no SECRET_EXPOSED issue reported"
+        });
       }
     }
 
