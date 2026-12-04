@@ -6,6 +6,7 @@ import { verifyContract as defaultVerifyContract } from "../oracles/index.js";
 import { resolveSliceInvariants, updateSliceProgress, summarizeSlices } from "./slices.js";
 import type {
   ContractV02,
+  GateStatus,
   InvariantStatus,
   OracleContext,
   ParityReport,
@@ -45,6 +46,9 @@ export interface WatchOptions {
   maxRuns?: number;
   runOnStart?: boolean;
   updateSlices?: boolean;
+  useCache?: boolean;
+  headers?: Record<string, string>;
+  storageState?: string;
   onRun?: (event: WatchRunEvent) => void;
   onError?: (error: unknown) => void;
   signal?: AbortSignal;
@@ -210,7 +214,10 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
         cwd: rootDir,
         contract,
         strict: options.strict === true,
-        ...(evaluationIds.length > 0 ? { invariantIds: evaluationIds } : {})
+        ...(evaluationIds.length > 0 ? { invariantIds: evaluationIds } : {}),
+        ...(options.useCache ? { useCache: true } : {}),
+        ...(options.headers ? { headers: options.headers } : {}),
+        ...(options.storageState ? { storageState: options.storageState } : {})
       };
       const report = await verify(contract, ctx, {});
       if (closed) return;
@@ -348,4 +355,111 @@ export function formatWatchEvent(event: WatchRunEvent): string {
   const files = event.changedFiles.length > 0 ? String(event.changedFiles.length) : "0";
   const score = Number.isFinite(event.report.compositeScore) ? event.report.compositeScore.toFixed(3) : "0.000";
   return `run #${event.runIndex} [${event.reason}] gate=${event.report.gate.status} score=${score} files=${files} newlyFixed=${fixed} newlyBroken=${broken} nextSlice=${next}`;
+}
+
+export interface FormatPrettyWatchOptions {
+  color?: boolean;
+}
+
+const ANSI = {
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  red: "\x1b[31m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  cyan: "\x1b[36m"
+} as const;
+
+const VAULT_DIR_RE = /[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
+const VAULT_PATH_RE = /(?:[A-Za-z]:\\|\/|\.?\.?[\\/])[^\s"'`<>()[\]{}]*holdouts?(?:-[a-f0-9]+)?\.json/gi;
+const URL_CREDENTIALS_RE = /(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
+const SENSITIVE_QUERY_PARAM_RE =
+  /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature)=)([^&#\s"'`<>]+)/gi;
+const SENSITIVE_COOKIE_RE =
+  /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
+const SENSITIVE_HEADER_VALUE_RE =
+  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
+const BEARER_TOKEN_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
+
+function style(text: string, codes: string, useColor: boolean): string {
+  return useColor ? `${codes}${text}${ANSI.reset}` : text;
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function formatPercent(ratio: number): string {
+  return `${(clamp01(ratio) * 100).toFixed(1)}%`;
+}
+
+function sanitizeWatchText(text: string): string {
+  return text
+    .replace(VAULT_DIR_RE, "[REDACTED_VAULT]")
+    .replace(VAULT_PATH_RE, "[REDACTED_VAULT]")
+    .replace(URL_CREDENTIALS_RE, "$1[REDACTED]$3")
+    .replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]")
+    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
+    .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]")
+    .replace(BEARER_TOKEN_RE, "$1[REDACTED]")
+    .replace(/\r?\n/g, " ")
+    .trim();
+}
+
+function watchGateBadge(status: GateStatus, useColor: boolean): string {
+  switch (status) {
+    case "pass":
+      return style("[PASS]", `${ANSI.bold}${ANSI.green}`, useColor);
+    case "pass_with_warnings":
+      return style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+    case "fail":
+      return style("[FAIL]", `${ANSI.bold}${ANSI.red}`, useColor);
+    case "incomplete":
+      return style("[INCOMPLETE]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+  }
+}
+
+/** High-signal colorized or plain terminal summary of a watch run. */
+export function formatPrettyWatchEvent(
+  event: WatchRunEvent,
+  options: FormatPrettyWatchOptions = {}
+): string {
+  const useColor = options.color === true;
+  const runLabel = style(`#${event.runIndex} [${event.reason}]`, `${ANSI.bold}${ANSI.cyan}`, useColor);
+  const badge = watchGateBadge(event.report.gate.status, useColor);
+
+  const hardPassed = Number.isFinite(event.report.hard?.passed) ? event.report.hard.passed : 0;
+  const hardTotal = Number.isFinite(event.report.hard?.total) ? event.report.hard.total : 0;
+  const hardParity = Number.isFinite(event.report.hard?.parity)
+    ? event.report.hard.parity
+    : hardTotal > 0
+      ? hardPassed / hardTotal
+      : 0;
+  const composite = Number.isFinite(event.report.compositeScore) ? event.report.compositeScore : 0;
+  const fileCount = event.changedFiles.length;
+  const filesLabel = `${fileCount} ${fileCount === 1 ? "file" : "files"}`;
+  const durationMs = Number.isFinite(event.durationMs) && event.durationMs >= 0 ? Math.round(event.durationMs) : 0;
+  const sep = style("|", ANSI.dim, useColor);
+
+  const lines: string[] = [
+    `${runLabel} ${badge} hard ${hardPassed}/${hardTotal} (${formatPercent(hardParity)}) ${sep} score ${formatPercent(composite)} ${sep} ${filesLabel} ${sep} ${style(`${durationMs}ms`, ANSI.dim, useColor)}`
+  ];
+
+  if (event.newlyFixed.length > 0) {
+    const fixed = event.newlyFixed.map(sanitizeWatchText).join(", ");
+    lines.push(`  ${style(`+newlyFixed: ${fixed}`, ANSI.green, useColor)}`);
+  }
+  if (event.newlyBroken.length > 0) {
+    const broken = event.newlyBroken.map(sanitizeWatchText).join(", ");
+    lines.push(`  ${style(`-newlyBroken: ${broken}`, ANSI.red, useColor)}`);
+  }
+  if (event.slices?.nextSlice) {
+    lines.push(
+      `  ${style("next slice:", ANSI.dim, useColor)} ${style(sanitizeWatchText(event.slices.nextSlice), ANSI.cyan, useColor)}`
+    );
+  }
+
+  return lines.join("\n");
 }
