@@ -38,6 +38,8 @@ const VALUE_FLAGS = new Set([
   "probe",
   "probes",
   "route",
+  "crawl-depth",
+  "holdout-route",
   "flow",
   "endpoints",
   "base-url",
@@ -58,7 +60,7 @@ const VALUE_FLAGS = new Set([
   "from-commands",
   "from-har"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "reveal-holdouts", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -305,6 +307,21 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
       : (parsedObj && Array.isArray(parsedObj.endpoints) ? (parsedObj.endpoints as Array<string | ApiEndpointOption>) : []);
   }
 
+  let crawlDepth: number | undefined;
+  if (flags["crawl-depth"] !== undefined) {
+    if (typeof flags["crawl-depth"] !== "string" || !/^\d+$/.test(flags["crawl-depth"].trim())) {
+      throw new VibecodeError("CONTRACT_INVALID", "--crawl-depth must be an integer between 1 and 3");
+    }
+    const parsedDepth = Number.parseInt(flags["crawl-depth"].trim(), 10);
+    if (!Number.isInteger(parsedDepth) || parsedDepth < 1 || parsedDepth > 3) {
+      throw new VibecodeError("CONTRACT_INVALID", "--crawl-depth must be an integer between 1 and 3");
+    }
+    crawlDepth = parsedDepth;
+  }
+
+  const holdoutRoutes = flagList(flags, "holdout-route").filter((r): r is string => typeof r === "string");
+  const noSpec = flags["no-spec"] === true;
+
   const contractName =
     typeof flags.name === "string" && flags.name.trim()
       ? flags.name.trim()
@@ -321,6 +338,9 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : undefined,
     sceneThreshold: flags["scene-threshold"] !== undefined ? Number(flags["scene-threshold"]) : undefined,
     maxFrames: flags["max-frames"] !== undefined ? Number(flags["max-frames"]) : undefined,
+    noSpec,
+    ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+    ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
     ...(crop !== undefined ? { crop } : {}),
     ...(env !== undefined ? { env } : {}),
     ...(fsDiff ? { fsDiff: true } : {}),
@@ -341,15 +361,16 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   contract.invariants = result.invariants;
 
   const contractPath = writeContract(contract, process.cwd(), { force: Boolean(flags.force), replaceHoldouts: true });
-  const holdoutCount = result.invariants.filter((i) => i.holdout === true).length;
-  const specPath = writeSpecFile(process.cwd(), { contract, holdoutCount });
+  const holdoutCount = (result.invariants || []).filter((i) => i.holdout === true).length;
+  const specPath = noSpec ? undefined : writeSpecFile(process.cwd(), { contract, holdoutCount });
   emit({
     ok: true,
     command: "ingest",
     domain: result.domain,
     contractPath,
-    specPath,
+    ...(specPath ? { specPath } : {}),
     invariants: result.invariants.length,
+    holdouts: holdoutCount,
     warnings: result.warnings
   });
 }
@@ -393,6 +414,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     artifactsDir,
     cacheDir,
     strict: flags.strict === true,
+    revealHoldouts: flags["reveal-holdouts"] === true,
     invariantIds,
     ...(headers !== undefined ? { headers } : {}),
     ...(storageState !== undefined ? { storageState } : {}),
@@ -418,7 +440,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
       report,
       resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
     );
-    writeContract(updated, process.cwd(), { force: true });
+    writeContract(updated, process.cwd(), { force: true, preserveHoldouts: true });
     emit({ ...report, slices: summarizeSlices(updated) });
   } else {
     emit(report);
@@ -567,12 +589,12 @@ function cmdHelp(): void {
 
 Commands:
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything> --source <ref>
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>
-  verify --target "<command-or-url>" [--strict] [--invariant <id>] [--slice <id>]
+  verify --target "<command-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts]
          [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle & parity gate
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]

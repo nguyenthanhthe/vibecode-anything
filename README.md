@@ -61,15 +61,15 @@ vibecode-anything doctor --strict     # promote optional adapter/MCP warnings to
 `vibecode-anything mcp` speaks **newline-delimited JSON-RPC 2.0 over stdio** (zero stdout log noise):
 
 - **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
-- **Resources:** `vibecode://contract`, `vibecode://last-report`
-- **Incremental slices:** `vibecode_verify` accepts `sliceIds`, and `vibecode_status` includes a per-slice progress summary from `.vibecode/contract.json`.
+- **Resources:** `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`
+- **Incremental slices & holdouts:** `vibecode_verify` accepts `sliceIds`, `vibecode_status` includes a per-slice progress summary, `vibecode://spec` serves `.vibecode/SPEC.md` (Zero-Assumption Spec), and isolated holdouts stay hidden from MCP reads.
 
 ### Use from the terminal (CLI)
 
 ```bash
-# 1. Ingest a reference into a v0.3 contract (.vibecode/contract.json)
+# 1. Ingest a reference into .vibecode/contract.json + .vibecode/SPEC.md (+ hidden holdouts)
 vibecode-anything ingest --domain cli --source "node ./ref-cli.ts" --force
-vibecode-anything ingest --domain web --source "http://localhost:3000" --route / --route /tasks --force
+vibecode-anything ingest --domain web --source "http://localhost:3000" --route / --crawl-depth 2 --holdout-route /admin --force
 vibecode-anything ingest --domain image --source ./mockup.png --force
 vibecode-anything ingest --domain video --source ./frames/ --force
 
@@ -109,7 +109,9 @@ flowchart LR
 
 **Two-tier parity gate.** Hard invariants (exit codes, golden stdout/stderr, JSON schemas, DOM landmarks, image dimensions, monotonic video state order) must pass 100% (`exit 1` on failure). Soft perceptual invariants (SSIM, pixel diff ratio, color palette, XY-cut region IoU, motion IoU) emit warnings by default (`exit 0`) and become hard gate failures under `--strict` (`exit 1`). If every evaluated invariant is skipped (`ADAPTER_MISSING`), the gate returns `incomplete` (`exit 2`).
 
-**Incremental slices & watch mode.** Multi-invariant contracts group checks into deterministic dependency-ordered slices. Use `--slice <id>` to focus verification on one unit at a time while tracking slice completion in `.vibecode/contract.json`, or run `vibecode-anything watch` to debounce file edits and surface `newlyFixed` / `newlyBroken` transitions live.
+**Zero-Assumption Spec & hidden holdouts.** Unless `--no-spec` is passed, `ingest` compiles a deterministic `.vibecode/SPEC.md` (also exposed via the `vibecode://spec` MCP resource) capturing every visible invariant, default, schema, and layout rule while omitting unseen edge cases. Negative/boundary probes and explicit `--holdout-route` paths are isolated in external holdout storage, excluded from `.vibecode/contract.json` and `vibecode://contract`, and evaluated automatically during `verify` with failure details redacted by default (inspectable locally only via CLI `--reveal-holdouts`, never exposed via MCP).
+
+**Incremental slices & watch mode.** Multi-invariant contracts group checks into deterministic dependency-ordered slices. Use `--slice <id>` to focus verification on one unit at a time while tracking slice completion in `.vibecode/contract.json` (preserving holdouts), or run `vibecode-anything watch` to debounce file edits and surface `newlyFixed` / `newlyBroken` transitions live.
 
 **Zero runtime dependencies.** Core CLI, pure-Node PNG codec, SSIM/YIQ/dHash/XY-cut layout engine, monotone video DP aligner, file watcher, doctor diagnostics, and JSON-RPC 2.0 MCP server run on Node.js built-ins alone. Optional adapters (`Playwright`, `sharp`, `ffmpeg`/`ffprobe`) plug in automatically and degrade cleanly with `ADAPTER_MISSING` hints when absent.
 
@@ -170,8 +172,8 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | Command | Purpose | Flags & Options |
 | :--- | :--- | :--- |
 | `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
-| `ingest` | Probe a reference and write `.vibecode/contract.json` and `.vibecode/SPEC.md` | `--source`, `--domain`, `--name`, `--force`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>`, `--crop <w:h:x:y>`, `--env <KEY=VAL>` (repeatable), `--fs-diff`, `--header <Key: Value>` (repeatable), `--storage-state <file>`, `--from-commands <file>`, `--from-har <file>` |
-| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--header <Key: Value>` (repeatable), `--storage-state <file>` |
+| `ingest` | Probe a reference and write `.vibecode/contract.json`, `.vibecode/SPEC.md`, and isolated holdouts | `--source`, `--domain`, `--name`, `--force`, `--no-spec`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--crawl-depth <1-3>`, `--holdout-route <path>` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>`, `--crop <w:h:x:y>`, `--env <KEY=VAL>` (repeatable), `--fs-diff`, `--header <Key: Value>` (repeatable), `--storage-state <file>`, `--from-commands <file>`, `--from-har <file>` |
+| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | (no required flags) |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |

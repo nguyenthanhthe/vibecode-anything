@@ -84,6 +84,9 @@ const TOOLS = [
         baseUrl: { type: "string" },
         sceneThreshold: { type: "number" },
         maxFrames: { type: "integer" },
+        noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md on ingest (default false)." },
+        crawlDepth: { type: "integer", minimum: 1, maximum: 3, description: "Same-origin web BFS crawl depth (1..3, default 1)." },
+        holdoutRoutes: { type: "array", items: { type: "string" }, description: "Additional web routes stored as hidden holdouts." },
         crop: { type: "string" },
         env: { type: "object", additionalProperties: { type: "string" } },
         fsDiff: { type: "boolean" },
@@ -150,6 +153,12 @@ const RESOURCES = [
     name: "Contract",
     description: "The on-disk .vibecode/contract.json reference contract.",
     mimeType: "application/json"
+  },
+  {
+    uri: "vibecode://spec",
+    name: "Zero-Assumption Spec",
+    description: "Deterministic re-implementation spec (.vibecode/SPEC.md), excluding holdouts.",
+    mimeType: "text/markdown"
   },
   {
     uri: "vibecode://last-report",
@@ -391,6 +400,22 @@ export function createMcpServer({
     const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff");
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+    let crawlDepth: number | undefined;
+    if (args.crawlDepth !== undefined) {
+      if (
+        typeof args.crawlDepth !== "number" ||
+        !Number.isInteger(args.crawlDepth) ||
+        args.crawlDepth < 1 ||
+        args.crawlDepth > 3
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "crawlDepth must be an integer between 1 and 3");
+      }
+      crawlDepth = args.crawlDepth;
+    }
+    const holdoutRoutes = Array.isArray(args.holdoutRoutes)
+      ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
+      : [];
+    const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
 
     const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
     const effectiveSource = rawSource || fromCommands || fromHar || "";
@@ -407,6 +432,9 @@ export function createMcpServer({
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
         maxFrames: typeof args.maxFrames === "number" ? args.maxFrames : undefined,
+        noSpec,
+        ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+        ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
         ...(crop !== undefined ? { crop } : {}),
         ...(env !== undefined ? { env } : {}),
         ...(fsDiff !== undefined ? { fsDiff } : {}),
@@ -426,16 +454,17 @@ export function createMcpServer({
     contract.artifacts = result.artifacts;
     contract.invariants = result.invariants;
     const contractPath = writeContract(contract, rootDir, { force: Boolean(args.force), replaceHoldouts: true });
-    const holdoutCount = result.invariants.filter((i) => i.holdout === true).length;
-    const specPath = writeSpecFile(rootDir, { contract, holdoutCount });
+    const holdoutCount = (result.invariants || []).filter((i) => i.holdout === true).length;
+    const specPath = noSpec ? undefined : writeSpecFile(rootDir, { contract, holdoutCount });
 
     return {
       ok: true,
       command: "ingest",
       domain: result.domain,
       contractPath,
-      specPath,
+      ...(specPath ? { specPath } : {}),
       invariants: result.invariants.length,
+      holdouts: holdoutCount,
       warnings: result.warnings
     };
   }
@@ -481,6 +510,7 @@ export function createMcpServer({
         artifactsDir,
         cacheDir,
         strict,
+        revealHoldouts: false,
         invariantIds,
         ...(headers !== undefined ? { headers } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
@@ -505,7 +535,7 @@ export function createMcpServer({
         report,
         resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
       );
-      writeContract(updated, rootDir, { force: true });
+      writeContract(updated, rootDir, { force: true, preserveHoldouts: true });
       return { ...compactReport(report), slices: summarizeSlices(updated) };
     }
     return compactReport(report);
@@ -556,6 +586,13 @@ export function createMcpServer({
       const raw = readRawContract(rootDir);
       const safe = sanitizeContractResource(raw);
       return { uri, mimeType: "application/json", text: JSON.stringify(safe, null, 2) };
+    }
+    if (uri === "vibecode://spec") {
+      const { specPath } = resolveWorkspace(rootDir);
+      if (!fs.existsSync(specPath)) {
+        throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/SPEC.md yet. Run vibecode_ingest first.");
+      }
+      return { uri, mimeType: "text/markdown", text: fs.readFileSync(specPath, "utf8") };
     }
     if (uri === "vibecode://last-report") {
       const report = readLastReport(rootDir);

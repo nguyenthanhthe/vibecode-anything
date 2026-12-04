@@ -53,7 +53,7 @@ export interface WatchOptions {
 export interface WatchDeps {
   verifyContract?: (contract: ContractV02, ctx: OracleContext, deps?: VerifyDeps) => Promise<ParityReport>;
   readContract?: (cwd?: string) => ContractV02;
-  writeContract?: (contract: unknown, cwd?: string, options?: { force?: boolean }) => string;
+  writeContract?: (contract: unknown, cwd?: string, options?: { force?: boolean; preserveHoldouts?: boolean }) => string;
   writeLastReport?: (report: ParityReport, cwd?: string) => string;
   fsWatch?: (
     filename: string,
@@ -239,7 +239,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
       let slices: SliceSummary | undefined;
       if (updateSlices) {
         contract = updateSliceProgress(contract, report, { sliceIds, timestamp: report.timestamp });
-        write(contract, rootDir, { force: true });
+        write(contract, rootDir, { force: true, preserveHoldouts: true });
         slices = summarizeSlices(contract);
       } else if (contract.slices && contract.slices.length > 0) {
         slices = summarizeSlices(contract);
