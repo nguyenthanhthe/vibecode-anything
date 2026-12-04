@@ -5,6 +5,12 @@ import { readHoldouts } from "../core/store.js";
 import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
 import { normalizeConcurrency, runBoundedParallel } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES, applyVerifyModeToInvariant } from "../core/visual-semantic.js";
+import {
+  redactRuntimeVars,
+  resolveTargetForInvariant,
+  validateRuntimeVarsObject,
+  validateTargetMapObject
+} from "../core/target-map.js";
 import { createDefaultPluginRegistry } from "../plugins/builtins.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { verifyInvariant as verifyCli } from "./cli.js";
@@ -29,6 +35,7 @@ const LAZY: Record<string, () => Promise<OracleFn>> = {
   web_route: async () => (await import("./web.js")).verifyInvariant,
   web_flow: async () => (await import("./web.js")).verifyInvariant,
   web_network: async () => (await import("./web.js")).verifyInvariant,
+  web_ui_states: async () => (await import("./ui-states.js")).verifyInvariant,
   http: async () => (await import("./api-repo.js")).verifyInvariant,
   http_workflow: async () => (await import("./http-workflow.js")).verifyHttpWorkflow,
   http_stream: async () => (await import("./stream.js")).verifyHttpStream,
@@ -54,13 +61,87 @@ export async function getOracle(type: string): Promise<OracleFn | null> {
   return null;
 }
 
+const MAX_SCRUB_DEPTH = 32;
+const SCRUB_FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+function hasRuntimeVars(ctx: OracleContext): ctx is OracleContext & { vars: Record<string, string> } {
+  return Boolean(ctx.vars && typeof ctx.vars === "object" && Object.keys(ctx.vars).length > 0);
+}
+
+/** Validate optional ctx.targets / ctx.vars once, returning a context holding validated copies. */
+function normalizeRuntimeContext(ctx: OracleContext): OracleContext {
+  if (ctx.targets === undefined && ctx.vars === undefined) return ctx;
+  return {
+    ...ctx,
+    ...(ctx.targets !== undefined ? { targets: validateTargetMapObject(ctx.targets) } : {}),
+    ...(ctx.vars !== undefined ? { vars: validateRuntimeVarsObject(ctx.vars) } : {})
+  };
+}
+
+/** Context whose `target` is the per-invariant resolved target (domain override or fallback). */
+function contextForInvariant(invariant: Invariant, ctx: OracleContext): OracleContext {
+  if (!ctx.targets) return ctx;
+  return { ...ctx, target: resolveTargetForInvariant(invariant, ctx) ?? "" };
+}
+
+/** Deep, cycle-safe, depth-bounded runtime-var scrub of every string (values and keys) in any JSON-like value. */
+export function redactRuntimeVarsDeep<T>(value: T, vars?: Record<string, string>): T {
+  if (!vars || typeof vars !== "object" || Object.keys(vars).length === 0) return value;
+  return scrubRuntimeValue(value, vars) as T;
+}
+
+/** Cycle-safe, depth-bounded deep scrub of every string (values and keys) with runtime var redaction. */
+function scrubRuntimeValue(value: unknown, vars: Record<string, string>, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return redactRuntimeVars(value, vars);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_SCRUB_DEPTH) return "[Truncated]";
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => scrubRuntimeValue(item, vars, depth + 1, seen));
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      const safeKey = redactRuntimeVars(key, vars);
+      if (SCRUB_FORBIDDEN_KEYS.has(safeKey)) continue;
+      Object.defineProperty(out, safeKey, {
+        value: key === "candidateOutputHash" ? entry : scrubRuntimeValue(entry, vars, depth + 1, seen),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/** Scrub runtime var values from every free-text field of a result (failures/reason/diagnostic/diff/metrics). */
+function scrubRuntimeResult(result: InvariantResult, ctx: OracleContext): InvariantResult {
+  if (!hasRuntimeVars(ctx)) return result;
+  const vars = ctx.vars;
+  const out: InvariantResult = { ...result };
+  for (const key of ["failures", "reason", "diagnostic", "diff", "metrics"] as const) {
+    if (result[key] !== undefined) (out as unknown as Record<string, unknown>)[key] = scrubRuntimeValue(result[key], vars);
+  }
+  return out;
+}
+
 async function executeInvariantRaw(
   invariant: Invariant,
   ctx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<InvariantResult> {
+  return scrubRuntimeResult(await executeInvariantUnscrubbed(invariant, ctx, deps), ctx);
+}
+
+async function executeInvariantUnscrubbed(
+  invariant: Invariant,
+  baseCtx: OracleContext,
+  deps: VerifyDeps = {}
+): Promise<InvariantResult> {
   const started = Date.now();
-  const mode: VerifyMode = ctx.mode ?? "exact";
+  const mode: VerifyMode = baseCtx.mode ?? "exact";
   const decision = applyVerifyModeToInvariant(invariant, mode);
   if (!decision.shouldRun) {
     return {
@@ -75,6 +156,7 @@ async function executeInvariantRaw(
     };
   }
   const effectiveInvariant = decision.adjustedInvariant;
+  const ctx = contextForInvariant(effectiveInvariant, baseCtx);
   const fn = await getOracle(effectiveInvariant.type);
   if (!fn) {
     if (typeof effectiveInvariant.type === "string" && effectiveInvariant.type.startsWith("plugin_")) {
@@ -165,15 +247,16 @@ export async function verifyInvariant(
   ctx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<InvariantResult> {
-  const rawOutcome = await executeInvariantRaw(invariant, ctx, deps);
+  const rawOutcome = await executeInvariantRaw(invariant, normalizeRuntimeContext(ctx), deps);
   return redactHoldoutResult(invariant, rawOutcome, Boolean(ctx.revealHoldouts));
 }
 
 export async function verifyContract(
   contract: ContractV02,
-  ctx: OracleContext,
+  rawCtx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<ParityReport> {
+  const ctx = normalizeRuntimeContext(rawCtx);
   const mode: VerifyMode = ctx.mode ?? "exact";
   if (!VALID_VERIFY_MODES.has(mode)) {
     throw new VibecodeError(
@@ -194,7 +277,9 @@ export async function verifyContract(
   }
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
   const evaluatedInvariants = mergedInvariants.filter((inv) => !ids || ids.has(inv.id));
-  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact");
+  // Runtime vars (secrets) bypass the replay cache entirely so they never taint .vibecode/cache.json
+  // and never replay stale results computed with different secrets.
+  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact" && !hasRuntimeVars(ctx));
   const replayCache: ReplayCacheStore | null = useReplayCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;
 
   // Perform replay-cache lookups sequentially before launching bounded parallel workers
@@ -206,7 +291,7 @@ export async function verifyContract(
       const registry = ctx.pluginRegistry ?? getDefaultPluginRegistry();
       if (!registry.getOracle(inv.type)) continue;
     }
-    const hit = replayCache ? lookupCachedResult(replayCache, inv, ctx) : null;
+    const hit = replayCache ? lookupCachedResult(replayCache, inv, contextForInvariant(inv, ctx)) : null;
     if (hit) cachedByIndex.set(i, hit);
   }
 
@@ -227,7 +312,7 @@ export async function verifyContract(
   for (let i = 0; i < evaluatedInvariants.length; i++) {
     const inv = evaluatedInvariants[i];
     const { rawOutcome, fromCache } = executionRecords[i];
-    if (!fromCache && replayCache && storeCachedResult(replayCache, inv, ctx, rawOutcome)) {
+    if (!fromCache && replayCache && storeCachedResult(replayCache, inv, contextForInvariant(inv, ctx), rawOutcome)) {
       cacheDirty = true;
     }
     const rawHash = rawOutcome.metrics?.candidateOutputHash;

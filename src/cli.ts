@@ -64,6 +64,7 @@ import { VALID_VERIFY_MODES } from "./core/visual-semantic.js";
 import { createDefaultPluginRegistry } from "./plugins/builtins.js";
 import { loadLocalPlugins, type PluginRegistry } from "./plugins/registry.js";
 import { makeDefaultContract, normalizeContract, VALID_DOMAINS, validateContract } from "./core/schema.js";
+import { parseRuntimeVarEntries, parseTargetMapEntries, redactRuntimeVars, type TargetMap } from "./core/target-map.js";
 import type {
   ApiEndpointOption,
   CliProbeSpec,
@@ -133,7 +134,9 @@ const VALUE_FLAGS = new Set([
   "runs",
   "mode",
   "concurrency",
-  "plugin"
+  "plugin",
+  "target-map",
+  "var"
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "help", "h"]);
 
@@ -192,8 +195,15 @@ function splitCsvFlags(values: FlagValue[]): string[] {
   return out;
 }
 
+/** Runtime workflow vars for this process; every stdout/stderr write is scrubbed of their values. */
+let outputRuntimeVars: Record<string, string> | undefined;
+
+function scrubOutput(text: string): string {
+  return outputRuntimeVars && Object.keys(outputRuntimeVars).length > 0 ? redactRuntimeVars(text, outputRuntimeVars) : text;
+}
+
 function emit(obj: unknown): void {
-  process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
+  process.stdout.write(scrubOutput(JSON.stringify(obj, null, 2)) + "\n");
 }
 
 function parseCropArg(flags: FlagsMap): string | undefined {
@@ -331,6 +341,70 @@ function parsePluginFlags(flags: FlagsMap): string[] {
   return paths;
 }
 
+interface RuntimeTargetFlags {
+  /** Fallback target from --target (undefined when only --target-map was supplied). */
+  target?: string;
+  targets?: TargetMap;
+  vars?: Record<string, string>;
+  /** Names passed explicitly via --var (rendered as --var NAME=<REDACTED> in repro). */
+  varNames: string[];
+}
+
+function stringFlagEntries(flags: FlagsMap, key: string, usage: string): string[] {
+  return flagList(flags, key).map((entry) => {
+    if (typeof entry !== "string" || !entry.trim()) throw new VibecodeError("CONFIG_INVALID", `--${key} requires ${usage}.`);
+    return entry;
+  });
+}
+
+/** Parse --target-map (repeatable), --var (repeatable) and VIBECODE_VAR_* env; registers vars for output scrubbing. */
+function parseRuntimeTargetFlags(flags: FlagsMap): RuntimeTargetFlags {
+  const mapEntries = stringFlagEntries(flags, "target-map", "<domain=target> or a JSON object");
+  const varEntries = stringFlagEntries(flags, "var", "<KEY=VAL>");
+  const targets = mapEntries.length > 0 ? parseTargetMapEntries(mapEntries) : undefined;
+  const vars = parseRuntimeVarEntries(varEntries, process.env as Record<string, string | undefined>);
+  const hasVars = Object.keys(vars).length > 0;
+  if (hasVars) outputRuntimeVars = vars;
+  const target = typeof flags.target === "string" && flags.target.trim() ? flags.target : undefined;
+  return {
+    ...(target ? { target } : {}),
+    ...(targets && Object.keys(targets).length > 0 ? { targets } : {}),
+    ...(hasVars ? { vars } : {}),
+    varNames: [...new Set(varEntries.map((e) => e.slice(0, e.indexOf("="))))]
+  };
+}
+
+function requireTargetOrMap(rt: RuntimeTargetFlags, what: string): void {
+  if (!rt.target && !rt.targets) {
+    throw new VibecodeError("TARGET_MISSING", `Missing --target "<command-or-url>" (or --target-map <domain=target>) for ${what}.`);
+  }
+}
+
+function quoteArg(value: string): string {
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+/** Secret-safe repro command: --var values are always replaced by <REDACTED>. */
+function buildVerifyRepro(
+  rt: RuntimeTargetFlags,
+  result: InvariantResult,
+  opts: { strict: boolean; mode?: VerifyMode; pluginPaths: string[] }
+): string {
+  const parts = ["vibecode-anything verify"];
+  if (rt.target) parts.push(`--target ${quoteArg(rt.target)}`);
+  for (const [domain, t] of Object.entries(rt.targets ?? {})) if (typeof t === "string") parts.push(`--target-map ${quoteArg(`${domain}=${t}`)}`);
+  if (typeof result.type === "string" && result.type.startsWith("plugin_")) {
+    for (const p of opts.pluginPaths) parts.push(`--plugin ${quoteArg(p)}`);
+  }
+  parts.push(`--invariant ${result.id}`);
+  if (opts.strict) parts.push("--strict");
+  if (opts.mode && opts.mode !== "exact") parts.push(`--mode ${opts.mode}`);
+  const head = parts.join(" ");
+  // Var placeholders are appended after scrubbing so the literal `<REDACTED>` marker survives.
+  const varFlags = rt.varNames.map((name) => ` --var ${name}=<REDACTED>`).join("");
+  return (rt.vars ? redactRuntimeVars(head, rt.vars) : head) + varFlags;
+}
+
 function sanitizeReportResult(result: InvariantResult): InvariantResult {
   if (result.metrics?.redacted === true && "repro" in result) {
     const copy = { ...result };
@@ -350,7 +424,7 @@ function fail(err: unknown, fallbackCode = 1): void {
     diag.code === "NOT_FOUND"
       ? 2
       : fallbackCode;
-  process.stderr.write(JSON.stringify({ error: diag }, null, 2) + "\n");
+  process.stderr.write(scrubOutput(JSON.stringify({ error: diag }, null, 2)) + "\n");
   process.exitCode = code;
 }
 
@@ -500,19 +574,19 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   let mode: VerifyMode | undefined;
   let concurrency: number | undefined;
   let pluginPaths: string[] = [];
+  let rt: RuntimeTargetFlags;
   try {
     mode = parseVerifyModeFlag(flags);
     concurrency = parseConcurrencyFlag(flags);
     pluginPaths = parsePluginFlags(flags);
+    rt = parseRuntimeTargetFlags(flags);
   } catch (err: unknown) {
     fail(err, 2);
     return;
   }
   const contract = readContract(process.cwd());
-  const target = flags.target;
-  if (typeof target !== "string" || !target) {
-    throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command-or-url>\" for verification.");
-  }
+  requireTargetOrMap(rt, "verification");
+  const target = rt.target ?? "";
   const headers = parseHeaderFlags(flags);
   const storageState = parseFileFlag(flags, "storage-state");
   let pluginRegistry: PluginRegistry | undefined;
@@ -552,6 +626,8 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
 
   const ctx: OracleContext = {
     target,
+    ...(rt.targets ? { targets: rt.targets } : {}),
+    ...(rt.vars ? { vars: rt.vars } : {}),
     cwd: process.cwd(),
     contract,
     artifactsDir,
@@ -573,12 +649,10 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   const holdoutIds = new Set(
     [...holdouts, ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
   );
-  const escapedTarget = target.replace(/"/g, '\\"');
-  const strictSuffix = flags.strict === true ? " --strict" : "";
-  const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
+  const strictRepro = flags.strict === true;
   for (const r of report.results || []) {
     if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-      r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}${modeSuffix}`;
+      r.repro = buildVerifyRepro(rt, r, { strict: strictRepro, ...(mode ? { mode } : {}), pluginPaths });
     }
   }
 
@@ -616,13 +690,13 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
       });
   if (flags.pretty === true) {
     process.stdout.write(
-      formatPrettyReport(report, {
-        target,
+      scrubOutput(formatPrettyReport(report, {
+        target: target || Object.entries(rt.targets ?? {}).map(([d, t]) => `${d}=${t}`).join(", "),
         contractName: contract.target.name,
         ...(reportHtmlPath ? { reportHtmlPath } : {}),
         color: Boolean(process.stdout.isTTY),
         ...(sliceSummary ? { slices: sliceSummary } : {})
-      }) + "\n"
+      })) + "\n"
     );
   } else {
     emit({
@@ -800,17 +874,17 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
 async function cmdWatch(flags: FlagsMap): Promise<void> {
   let mode: VerifyMode | undefined;
   let concurrency: number | undefined;
+  let rt: RuntimeTargetFlags;
   try {
     mode = parseVerifyModeFlag(flags);
     concurrency = parseConcurrencyFlag(flags);
+    rt = parseRuntimeTargetFlags(flags);
   } catch (err: unknown) {
     fail(err, 2);
     return;
   }
-  const target = flags.target;
-  if (typeof target !== "string" || !target.trim()) {
-    throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command-or-url>\" for watch.");
-  }
+  requireTargetOrMap(rt, "watch");
+  const target = rt.target ?? "";
 
   let debounceMs: number | undefined;
   if (flags.debounce !== undefined) {
@@ -837,7 +911,7 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
 
   try {
     const watchDeps =
-      mode || concurrency !== undefined
+      mode || concurrency !== undefined || rt.targets || rt.vars
         ? {
             verifyContract: (
               watchContract: ContractV02,
@@ -848,6 +922,10 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
                 watchContract,
                 {
                   ...watchCtx,
+                  // startWatch requires a non-empty target; restore the real (possibly empty) fallback here.
+                  target,
+                  ...(rt.targets ? { targets: rt.targets } : {}),
+                  ...(rt.vars ? { vars: rt.vars } : {}),
                   ...(mode ? { mode } : {}),
                   ...(concurrency !== undefined ? { concurrency } : {})
                 },
@@ -856,7 +934,7 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
           }
         : {};
     const handle = await startWatch({
-      target,
+      target: target || "[target-map]",
       cwd: process.cwd(),
       ...(watchPaths.length > 0 ? { watchPaths } : {}),
       ...(debounceMs !== undefined ? { debounceMs } : {}),
@@ -871,7 +949,7 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
         const line = usePretty
           ? formatPrettyWatchEvent(event, { color: Boolean(process.stdout.isTTY) })
           : formatWatchEvent(event);
-        process.stdout.write(line + "\n");
+        process.stdout.write(scrubOutput(line) + "\n");
         process.exitCode = event.report.gate.exitCode;
       },
       onError: (err) => {
@@ -1739,10 +1817,15 @@ async function cmdDiagnose(flags: FlagsMap): Promise<void> {
 }
 
 async function cmdFlake(flags: FlagsMap): Promise<void> {
-  const target = flags.target;
-  if (typeof target !== "string" || !target.trim()) {
-    throw new VibecodeError("TARGET_MISSING", 'Missing --target "<command-or-url>" for flake analysis.');
+  let rt: RuntimeTargetFlags;
+  try {
+    rt = parseRuntimeTargetFlags(flags);
+  } catch (err: unknown) {
+    fail(err, 2);
+    return;
   }
+  requireTargetOrMap(rt, "flake analysis");
+  const target = rt.target ?? "";
   let runs: number | undefined;
   if (flags.runs !== undefined) {
     if (typeof flags.runs !== "string" || !/^\d+$/.test(flags.runs.trim())) {
@@ -1789,10 +1872,15 @@ async function cmdFlake(flags: FlagsMap): Promise<void> {
     ...(headers !== undefined ? { headers } : {}),
     ...(storageState !== undefined ? { storageState } : {}),
     revealHoldouts: flags["reveal-holdouts"] === true
-  });
+  }, rt.targets || rt.vars
+    ? {
+        verifyContract: (c: ContractV02, flakeCtx: OracleContext, flakeDeps?: VerifyDeps) =>
+          verifyContract(c, { ...flakeCtx, ...(rt.targets ? { targets: rt.targets } : {}), ...(rt.vars ? { vars: rt.vars } : {}) }, flakeDeps)
+      }
+    : {});
 
   if (flags.pretty === true) {
-    process.stdout.write(formatPrettyFlake(report, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    process.stdout.write(scrubOutput(formatPrettyFlake(report, { color: Boolean(process.stdout.isTTY) })) + "\n");
   } else {
     emit({ command: "flake", ...report });
   }
@@ -1815,9 +1903,11 @@ Commands:
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>
-  verify --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
+  verify --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
          [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle, parity gate & report.html
+                                               --target-map routes domains (web=http://localhost:3000, cli=./bin/app; repeatable,
+                                               --target optional when given); --var / VIBECODE_VAR_* inject redacted {{vars.*}} secrets
   run --target "<command-or-url>" [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
       [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force]
       [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
@@ -1845,14 +1935,14 @@ Commands:
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
-  watch --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--slice <id>] [--watch-path <dir>]
+  watch --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--slice <id>] [--watch-path <dir>]
         [--debounce <ms>] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
   diff [--invariant <id>] [--baseline <report.json>] [--strict] [--pretty]
                                                Compare vs baseline report or show last result/diff
   diagnose [--brief] [--strict] [--pretty]     Root-cause failure triage, spatial heatmap & minimal repair brief
-  flake --target "<command-or-url>" [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict]
+  flake --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict]
         [--reveal-holdouts] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run multi-pass flake & nondeterminism detection with normalize hints
   lint [--strict] [--pretty]                   Audit .vibecode/contract.json for secret leaks, weak checks & slice issues

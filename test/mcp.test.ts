@@ -1679,3 +1679,91 @@ test("MCP vibecode_verify exposes concurrency (1..8), runs built-in plugins auto
     cleanupDir(tmpDir);
   }
 });
+
+test("Cycle 7 MCP: vibecode_verify accepts targets without target, validates targets/vars, scrubs runtime secrets, and still rejects plugins", async () => {
+  const http = await import("node:http");
+  const { writeContract } = await import("../dist/core/store.js");
+  const dir = makeTempDir("vibecode-mcp-c7-");
+  const secret = ["vc", "mcp", "c7", "secret", String(process.pid), String(Date.now())].join("_");
+  const server = http.createServer((req, res) => {
+    const ok = req.headers.authorization === `Bearer ${secret}`;
+    res.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok, echo: ok ? secret : null }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    fs.writeFileSync(path.join(dir, "ok.mjs"), 'process.stdout.write("mcp-c7-ok\\n");\n', "utf8");
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "mcp-c7", domains: ["cli", "api"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn",
+          defaults: { minSSIM: 0.85, maxPixelDiffRatio: 0.1, colorDelta: 0.1, minLayoutIoU: 0.75, minPaletteSimilarity: 0.8, stateMatchFloor: 0.7, minMotionRegionIoU: 0.55 }
+        },
+        invariants: [
+          { id: "inv-cli", domain: "cli", type: "command", severity: "hard", description: "", tags: [], input: { args: [] }, expected: { exitCode: 0, stdoutContains: ["mcp-c7-ok"] }, tolerance: {} },
+          {
+            id: "inv-api", domain: "api", type: "http_workflow", severity: "hard", description: "", tags: [],
+            input: { steps: [{ id: "s1", path: "/", headers: { Authorization: "Bearer {{vars.API_TOKEN}}" }, expected: { status: 200, bodyContains: ["absent-marker"] } }] },
+            expected: {}, tolerance: {}
+          }
+        ]
+      },
+      dir,
+      { force: true }
+    );
+    const mcp = createMcpServer({ cwd: dir });
+    let id = 0;
+    const call = async (args: Record<string, unknown>) =>
+      (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "vibecode_verify", arguments: args } })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    const list = (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }> };
+    };
+    const verifyTool = list.result.tools.find((t) => t.name === "vibecode_verify")!;
+    assert.ok("targets" in verifyTool.inputSchema.properties && "vars" in verifyTool.inputSchema.properties);
+    assert.equal("revealHoldouts" in verifyTool.inputSchema.properties, false);
+    assert.equal(verifyTool.inputSchema.required?.includes("target") ?? false, false);
+
+    const ok = await call({
+      targets: { cli: `"${process.execPath}" "${path.join(dir, "ok.mjs")}"`, api: `http://127.0.0.1:${port}` },
+      vars: { API_TOKEN: secret },
+      noReport: true
+    });
+    assert.notEqual(ok.result.isError, true, ok.result.content[0].text);
+    const results = ok.result.structuredContent.results as Array<{ id: string; status: string; failures?: string[]; repro?: string }>;
+    assert.equal(results.find((r) => r.id === "inv-cli")?.status, "pass");
+    const api = results.find((r) => r.id === "inv-api");
+    assert.equal(api?.status, "fail");
+    assert.match(String(api?.failures?.join("\n")), /absent-marker/);
+    assert.match(String(api?.repro), /--target-map "api=http:\/\/127\.0\.0\.1:\d+"/);
+    assert.match(String(api?.repro), /--var API_TOKEN=/);
+    assert.equal(ok.result.content[0].text.includes(secret), false, "runtime secret leaked into MCP text");
+    assert.equal(JSON.stringify(ok.result.structuredContent).includes(secret), false, "runtime secret leaked into structuredContent");
+    assert.equal(fs.readFileSync(path.join(dir, ".vibecode", "last-report.json"), "utf8").includes(secret), false);
+
+    for (const [args, code] of [
+      [{ vars: { API_TOKEN: secret } }, "TARGET_MISSING"],
+      [{ targets: { desktop: "./app" } }, "CONFIG_INVALID"],
+      [{ target: ".", targets: "web=http://x" }, "CONFIG_INVALID"],
+      [{ target: ".", vars: { API_TOKEN: 42 } }, "CONFIG_INVALID"],
+      [{ target: ".", vars: { "bad name": "x" } }, "CONFIG_INVALID"],
+      [{ targets: { cli: "." }, plugin: "plugins/x.mjs" }, "CONFIG_INVALID"]
+    ] as const) {
+      const res = await call(args as Record<string, unknown>);
+      assert.equal(res.result.isError, true, JSON.stringify(args));
+      assert.match(res.result.content[0].text, new RegExp(code));
+      assert.equal(res.result.content[0].text.includes(secret), false);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanupDir(dir);
+  }
+});

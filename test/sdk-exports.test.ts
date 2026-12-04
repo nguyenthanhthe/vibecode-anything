@@ -1069,3 +1069,26 @@ test("SDK exports Plugin SDK, built-in reference plugins, and bounded parallel s
   const _anyPlugin: VibecodePlugin = _ora;
   assert.ok(_kind && _regOpts && _loadOpts && _loadRes && _ing && _rep && _anyPlugin);
 });
+
+test("Cycle 7 SDK: target-map, runtime-var, and web_ui_states public symbols are exported and wired", async () => {
+  const targetMap = await import("../dist/core/target-map.js");
+  const uiStates = await import("../dist/oracles/ui-states.js");
+  const exported = sdk as unknown as Record<string, unknown>;
+  for (const name of Object.keys(targetMap)) {
+    assert.equal(exported[name], (targetMap as Record<string, unknown>)[name], `SDK must re-export target-map symbol ${name}`);
+  }
+  for (const name of Object.keys(uiStates).filter((n) => n !== "verifyInvariant")) {
+    assert.equal(exported[name], (uiStates as Record<string, unknown>)[name], `SDK must re-export ui-states symbol ${name}`);
+  }
+  assert.equal(typeof exported.redactRuntimeVarsDeep, "function");
+  assert.equal((exported.VALID_INVARIANT_TYPES as Set<string>).has("web_ui_states"), true);
+  assert.equal((exported.VALID_UI_STATE_CHECK_KINDS as Set<string>).has("keyboard_tab"), true);
+
+  const secret = ["vc", "sdk", "c7", String(Date.now())].join("_");
+  const scrubbed = sdk.redactRuntimeVarsDeep({ a: [`x ${secret}`], b: { [secret]: 1 } }, { K: secret });
+  assert.equal(JSON.stringify(scrubbed).includes(secret), false);
+  assert.deepEqual(sdk.parseTargetMapEntries(["web=http://localhost:3000"]), { web: "http://localhost:3000" });
+  assert.equal(sdk.resolveTargetForInvariant({ type: "web_ui_states" }, { target: "fallback", targets: { web: "http://w" } }), "http://w");
+  const typedCtx: import("../dist/index.js").OracleContext = { target: "", targets: { cli: "node app.mjs" }, vars: { K: "v" } };
+  assert.equal(typedCtx.targets?.cli, "node app.mjs");
+});

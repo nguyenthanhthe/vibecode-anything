@@ -775,6 +775,71 @@ function renderPluginStateFileInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+const UI_VARS_TEMPLATE_RE = /^\{\{\s*vars\.[A-Za-z0-9_.-]+\s*\}\}$/;
+
+/** Mask literal values (typed input, storage values) unless they are `{{vars.NAME}}` templates. */
+function maskUiStateValue(value: unknown): string {
+  return typeof value === "string" && UI_VARS_TEMPLATE_RE.test(value.trim()) ? value.trim() : "[REDACTED]";
+}
+
+function describeUiStateCheck(raw: unknown, idx: number): string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return `${inlineCode(`check-${idx + 1}`)}: invalid (not an object)`;
+  const c = raw as Record<string, unknown>;
+  const kind = typeof c.kind === "string" && c.kind ? c.kind : "unknown";
+  const id = typeof c.id === "string" && c.id.trim() ? c.id.trim() : `${kind}-${idx + 1}`;
+  const safe = (v: unknown): string => inlineCode(redactSensitiveText(String(v)));
+  const parts: string[] = [];
+  if (typeof c.selector === "string" && c.selector) parts.push(`selector ${safe(c.selector)}`);
+  if (Array.isArray(c.expectedFocusOrder) && c.expectedFocusOrder.length > 0) {
+    parts.push(`focus order ${c.expectedFocusOrder.filter((s) => typeof s === "string").map(safe).join(" → ")}`);
+  }
+  if (typeof c.count === "number") parts.push(`count ${c.count}`);
+  if (typeof c.expectVisible === "string") parts.push(`expect visible ${safe(c.expectVisible)}`);
+  if (typeof c.expectClass === "string") parts.push(`expect class ${safe(c.expectClass)}`);
+  if (c.expectAttr && typeof c.expectAttr === "object" && !Array.isArray(c.expectAttr)) {
+    parts.push(`expect attrs ${inlineCode(stableJson(redactPluginSpecValue(c.expectAttr), 0))}`);
+  }
+  for (const flag of ["expectFocused", "expectVisibleFocusRing", "expectDisabled", "expectRoleAlert", "expectExists", "expectAbsent"] as const) {
+    if (typeof c[flag] === "boolean") parts.push(`${flag}=${String(c[flag])}`);
+  }
+  if (typeof c.expectAriaInvalid === "string") parts.push(`aria-invalid=${safe(c.expectAriaInvalid)}`);
+  const texts = typeof c.expectTextContains === "string" ? [c.expectTextContains] : Array.isArray(c.expectTextContains) ? c.expectTextContains : [];
+  if (texts.length > 0) parts.push(`text contains ${texts.filter((t) => typeof t === "string").map(safe).join(", ")}`);
+  if (c.trigger && typeof c.trigger === "object" && !Array.isArray(c.trigger)) {
+    const t = c.trigger as Record<string, unknown>;
+    const action = typeof t.action === "string" ? t.action : "?";
+    const target = typeof t.selector === "string" ? ` ${safe(t.selector)}` : "";
+    const value = t.value !== undefined ? ` = ${inlineCode(maskUiStateValue(t.value))}` : "";
+    const key = typeof t.key === "string" ? ` key ${safe(t.key)}` : "";
+    parts.push(`trigger ${action}${target}${value}${key}`);
+  }
+  if (kind === "storage") {
+    const area = c.area === "sessionStorage" ? "sessionStorage" : "localStorage";
+    if (typeof c.key === "string") parts.push(`${area}[${safe(c.key)}]`);
+    if (c.expectEquals !== undefined) parts.push(`equals ${inlineCode(maskUiStateValue(c.expectEquals))}`);
+    if (c.expectContains !== undefined) parts.push(`contains ${inlineCode(maskUiStateValue(c.expectContains))}`);
+  }
+  return `${inlineCode(redactSensitiveText(id))} (${escapeFence(kind)})${parts.length ? `: ${parts.join("; ")}` : ""}`;
+}
+
+function renderWebUiStatesInvariant(lines: string[], inv: Invariant): void {
+  const { input } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (input.headers && typeof input.headers === "object" && !Array.isArray(input.headers)) {
+    lines.push("- **Headers:**");
+    lines.push(renderJsonBlock(redactSpecHeaders(input.headers as Record<string, string>)));
+  }
+  const checks = Array.isArray(input.checks) ? (input.checks as unknown[]) : [];
+  if (checks.length === 0) {
+    lines.push("- **UI State Checks:** none (invalid: `web_ui_states` requires a non-empty `checks` array)");
+    return;
+  }
+  lines.push(`- **UI State Checks (${checks.length}):**`);
+  checks.forEach((check, i) => lines.push(`  - ${describeUiStateCheck(check, i)}`));
+}
+
 function renderGenericPluginInvariant(lines: string[], inv: Invariant): void {
   const { input, expected, tolerance } = inv;
   if (typeof input.path === "string" && input.path.trim().length > 0) {
@@ -812,6 +877,9 @@ function renderInvariantSection(inv: Invariant): string {
     case "web_flow":
     case "web_network":
       renderWebInvariant(lines, inv);
+      break;
+    case "web_ui_states":
+      renderWebUiStatesInvariant(lines, inv);
       break;
     case "http":
       renderHttpInvariant(lines, inv);

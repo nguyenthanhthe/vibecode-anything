@@ -7,6 +7,7 @@
  */
 
 import { validateContract } from "./schema.js";
+import { redactSensitiveText } from "./security.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 
 export type LintSeverity = "error" | "warn";
@@ -621,6 +622,40 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
   }
 }
 
+const SENSITIVE_UI_FIELD_RE = /password|passwd|secret|token|otp|one-time|pin\b|cvv|cvc|card|ssn|api[_-]?key|credential/i;
+const SENSITIVE_STORAGE_KEY_RE = /token|auth|secret|session|password|passwd|cookie|jwt|key|credential|bearer|private/i;
+
+/** Audit web_ui_states checks: empty checks, and literal secrets in trigger.value / storage expectations. */
+function auditUiStatesChecks(input: Record<string, unknown>, inputPath: string, invId: string, issues: ContractLintIssue[]): void {
+  const checks = input.checks;
+  // Empty/missing checks are already reported as SCHEMA_INVALID ("web_ui_states requires a non-empty checks array").
+  if (!isNonEmptyArray(checks)) return;
+  const alreadyFlagged = (path: string): boolean => issues.some((i) => i.code === "SECRET_EXPOSED" && i.path === path);
+  const flagLiteral = (value: unknown, path: string, sensitiveContext: boolean, what: string): void => {
+    if (typeof value !== "string" || value.trim().length === 0 || isSafePlaceholder(value)) return;
+    if (!sensitiveContext && redactSensitiveText(value) === value) return;
+    if (alreadyFlagged(path)) return;
+    issues.push({
+      code: "SECRET_EXPOSED",
+      severity: "error",
+      path,
+      message: `web_ui_states ${what} in "${sanitizeLine(invId)}" contains a literal secret value.`,
+      suggestion: 'Replace the literal with a "{{vars.NAME}}" placeholder and supply it at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+    });
+  };
+  checks.forEach((check, i) => {
+    if (!isObject(check)) return;
+    const cp = `${inputPath}.checks[${i}]`;
+    if (isObject(check.trigger)) {
+      const sel = typeof check.trigger.selector === "string" ? check.trigger.selector : "";
+      flagLiteral(check.trigger.value, `${cp}.trigger.value`, SENSITIVE_UI_FIELD_RE.test(sel), "trigger.value");
+    }
+    const sensitiveKey = check.kind === "storage" && typeof check.key === "string" && SENSITIVE_STORAGE_KEY_RE.test(check.key);
+    flagLiteral(check.expectEquals, `${cp}.expectEquals`, sensitiveKey, "expectEquals");
+    flagLiteral(check.expectContains, `${cp}.expectContains`, sensitiveKey, "expectContains");
+  });
+}
+
 function isHandledByDedicatedRule(path: string, message: string): boolean {
   if (/^\$\.invariants\[\d+\]\.id$/.test(path) && message.startsWith("Duplicate invariant id:")) {
     return true;
@@ -742,6 +777,9 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
       if (inv.tolerance !== undefined) {
         scanValueForSecrets(inv.tolerance, `${basePath}.tolerance`, issues, secretSeen);
       }
+      if (inv.type === "web_ui_states" && isObject(inv.input)) {
+        auditUiStatesChecks(inv.input, `${basePath}.input`, invId, issues);
+      }
 
       // e. DUPLICATE_PROBE
       if (typeof inv.domain === "string" && typeof inv.type === "string" && isObject(inv.input)) {
@@ -761,7 +799,8 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
       }
 
       // f. WEAK_INVARIANT
-      if (typeof inv.type === "string" && isObject(inv.expected)) {
+      // web_ui_states assertions live in input.checks and are audited by auditUiStatesChecks.
+      if (typeof inv.type === "string" && inv.type !== "web_ui_states" && isObject(inv.expected)) {
         const inputObj = isObject(inv.input) ? inv.input : {};
         if (!hasMeaningfulAssertion(inv.type, inv.expected, inputObj)) {
           issues.push({
