@@ -273,20 +273,40 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.equal(dynamicMod.ingest, sdk.ingest);
   assert.equal(dynamicMod.verifyContract, sdk.verifyContract);
 
-  const packRes = spawnSync(
-    process.platform === "win32" ? "cmd.exe" : "npm",
-    process.platform === "win32"
-      ? ["/d", "/s", "/c", "npm pack --dry-run --json --ignore-scripts"]
-      : ["pack", "--dry-run", "--json", "--ignore-scripts"],
-    { cwd: REPO_ROOT, encoding: "utf8", windowsHide: true, timeout: 30_000 }
-  );
-  assert.equal(packRes.status, 0, `npm pack --dry-run failed: ${packRes.stderr || packRes.stdout}`);
-  const packJson = JSON.parse(packRes.stdout) as Array<{ files?: Array<{ path: string }> }>;
-  const packedPaths = new Set((packJson[0]?.files ?? []).map((f) => f.path));
-  assert.ok(packedPaths.has("dist/index.js"), "npm pack should include dist/index.js");
-  assert.ok(packedPaths.has("dist/index.d.ts"), "npm pack should include dist/index.d.ts");
-  assert.ok(packedPaths.has("dist/cli.js"), "npm pack should include dist/cli.js");
-  assert.ok(packedPaths.has("package.json"), "npm pack should include package.json");
+  const packDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-pack-stage-"));
+  try {
+    const stagedPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
+    delete stagedPkg.scripts;
+    fs.writeFileSync(path.join(packDir, "package.json"), JSON.stringify(stagedPkg, null, 2) + "\n", "utf8");
+    for (const entry of ["dist", "skills", "README.md", "LICENSE"]) {
+      fs.cpSync(path.join(REPO_ROOT, entry), path.join(packDir, entry), { recursive: true });
+    }
+
+    const packRes = spawnSync(
+      process.platform === "win32" ? "cmd.exe" : "npm",
+      process.platform === "win32"
+        ? ["/d", "/s", "/c", "npm pack --dry-run --json --ignore-scripts"]
+        : ["pack", "--dry-run", "--json", "--ignore-scripts"],
+      { cwd: packDir, encoding: "utf8", windowsHide: true, timeout: 30_000 }
+    );
+    assert.equal(packRes.status, 0, `npm pack --dry-run failed: ${packRes.stderr || packRes.stdout}`);
+    const packJson = JSON.parse(packRes.stdout) as Array<{ files?: Array<{ path: string }> }>;
+    const packedPaths = new Set((packJson[0]?.files ?? []).map((f) => f.path));
+    assert.ok(packedPaths.has("dist/index.js"), "npm pack should include dist/index.js");
+    assert.ok(packedPaths.has("dist/index.d.ts"), "npm pack should include dist/index.d.ts");
+    assert.ok(packedPaths.has("dist/cli.js"), "npm pack should include dist/cli.js");
+    assert.ok(packedPaths.has("package.json"), "npm pack should include package.json");
+    assert.ok(packedPaths.has("skills/vibecode-anything/SKILL.md"), "npm pack should include SKILL.md");
+    assert.ok(packedPaths.has("README.md"), "npm pack should include README.md");
+    assert.ok(packedPaths.has("LICENSE"), "npm pack should include LICENSE");
+    assert.equal(
+      [...packedPaths].some((p) => p.startsWith("test/") || p.startsWith(".vibecode/")),
+      false,
+      "npm pack must not leak test/ or .vibecode/"
+    );
+  } finally {
+    rmTempDir(packDir);
+  }
 });
 
 test("offline programmatic SDK pipeline: YAML OpenAPI -> ingest -> verify -> HTML report -> badge -> PR markdown -> pretty", async () => {
