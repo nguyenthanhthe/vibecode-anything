@@ -292,7 +292,7 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     const resources = (await mcp.request("resources/list")) as { result: { resources: Array<{ uri: string }> } };
     assert.deepEqual(
       resources.result.resources.map((r) => r.uri).sort(),
-      ["vibecode://contract", "vibecode://last-report", "vibecode://spec"]
+      ["vibecode://contract", "vibecode://last-report", "vibecode://report", "vibecode://spec"]
     );
 
     const contractRes = (await mcp.request("resources/read", { uri: "vibecode://contract" })) as { result: { contents: Array<{ text: string }> } };
@@ -475,7 +475,7 @@ test("M5: setup/mcp --help prints help and writes nothing", () => {
         env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir }
       });
       assert.equal(result.status, 0, `${args.join(" ")} exited ${result.status}: ${result.stderr}`);
-      assert.match(result.stdout, /vibecode-anything v0\.3\.0/);
+      assert.match(result.stdout, /vibecode-anything v0\.4\.0/);
       assert.match(result.stdout, /setup \[--clients/);
       assert.equal(result.stdout.includes('"ok"'), false, `${args.join(" ")} ran setup instead of printing help`);
       assert.equal(result.stderr, "");
@@ -773,6 +773,22 @@ process.exit(0);
     assert.equal(diffRes.result.structuredContent.metrics?.redacted, true);
     assert.equal(diffRes.result.structuredContent.diff, undefined);
     assert.deepEqual(diffRes.result.structuredContent.failures, ["Unknown subcommand rejection"]);
+
+    // Verify vibecode://report HTML resource + useCache/noReport schema properties
+    const reportHtmlRes = (await mcp.request("resources/read", { uri: "vibecode://report" })) as {
+      result: { contents: Array<{ mimeType?: string; text: string }> };
+    };
+    assert.equal(reportHtmlRes.result.contents[0].mimeType, "text/html");
+    assert.match(reportHtmlRes.result.contents[0].text, /<!DOCTYPE html>/i);
+    assert.equal(reportHtmlRes.result.contents[0].text.includes("ref-cli: unknown command"), false);
+
+    const noReportRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: cmd, useCache: true, noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { gate: { passed: boolean }; reportHtmlPath?: string } } };
+    assert.equal(noReportRes.result.isError, undefined);
+    assert.equal(noReportRes.result.structuredContent.gate.passed, true);
+    assert.equal(noReportRes.result.structuredContent.reportHtmlPath, undefined);
   } finally {
     await mcp.close();
     fs.rmSync(dir, { recursive: true, force: true });

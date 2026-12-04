@@ -32,7 +32,7 @@
 - [x] **GitHub Actions CI Matrix & Zero-Warning Windows `.cmd` Execution**
   - **Scope:** `.github/workflows/ci.yml` (`ubuntu-latest` Node 20/22 + `windows-latest` Node 22) and eliminating Node 24 `DEP0190` in `src/core/exec.ts` / `src/core/adapters.ts` / `src/ingestors/video.ts`.
 
-- [ ] **[v0.4.0] Self-Contained `.vibecode/report.html`, Closed-Loop `vibecode-anything run` & Smart Replay Cache**
+- [x] **[v0.4.0] Self-Contained `.vibecode/report.html`, Closed-Loop `vibecode-anything run` & Smart Replay Cache**
   - **Scope:** Interactive Before/After image slider + pixel-diff toggle + SVG convergence chart + XSS/redaction-safe `.vibecode/report.html` (`src/core/html-report.ts`), Goldfish fresh-context `claude`/`codex`/`agy`/`opencode`/`mock:` agent runner (`src/core/agent-adapter.ts`, `src/core/run.ts`), deterministic replay cache (`src/core/cache.ts`), `run` + `report` CLI subcommands, and `vibecode://report` MCP resource.
 
 - [ ] **35+ Mutant Benchmarks, `04-autonomous-run-loop` Showcase & Repository Viral Polish**

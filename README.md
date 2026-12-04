@@ -61,8 +61,8 @@ vibecode-anything doctor --strict     # promote optional adapter/MCP warnings to
 `vibecode-anything mcp` speaks **newline-delimited JSON-RPC 2.0 over stdio** (zero stdout log noise):
 
 - **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
-- **Resources:** `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`
-- **Incremental slices & holdouts:** `vibecode_verify` accepts `sliceIds`, `vibecode_status` includes a per-slice progress summary, `vibecode://spec` serves `.vibecode/SPEC.md` (Zero-Assumption Spec), and isolated holdouts stay hidden from MCP reads.
+- **Resources:** `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`
+- **Incremental slices & holdouts:** `vibecode_verify` accepts `sliceIds`, `useCache`, and `noReport`; `vibecode_status` includes a per-slice progress summary; `vibecode://spec` serves `.vibecode/SPEC.md`; `vibecode://report` serves `.vibecode/report.html`; and isolated holdouts stay hidden from MCP reads.
 
 ### Use from the terminal (CLI)
 
@@ -73,15 +73,19 @@ vibecode-anything ingest --domain web --source "http://localhost:3000" --route /
 vibecode-anything ingest --domain image --source ./mockup.png --force
 vibecode-anything ingest --domain video --source ./frames/ --force
 
-# 2. Run the differential oracle against your new build
+# 2. Run the differential oracle against your new build (auto-generates .vibecode/report.html)
 vibecode-anything verify --target "node ./new-cli.ts"
-vibecode-anything verify --target "node ./new-cli.ts" --strict                 # soft mismatches fail too
+vibecode-anything verify --target "node ./new-cli.ts" --strict --cache         # soft fail + SHA-256 replay cache
 vibecode-anything verify --target "node ./new-cli.ts" --slice cli-core         # verify one incremental slice
 
-# 3. Re-verify automatically when source files change
-vibecode-anything watch --target "node ./new-cli.ts" --watch-path ./src --debounce 250
+# 3. Or run a closed-loop fresh-context agent build until 100% parity
+vibecode-anything run --target "node ./new-cli.ts" --agent claude --max-iterations 5
 
-# 4. Inspect contract status or one invariant diff
+# 4. Re-verify automatically on edit or regenerate the HTML visual proof report
+vibecode-anything watch --target "node ./new-cli.ts" --watch-path ./src --debounce 250
+vibecode-anything report --out .vibecode/report.html
+
+# 5. Inspect contract status or one invariant diff
 vibecode-anything status
 vibecode-anything diff --invariant inv-cli-help
 ```
@@ -175,7 +179,9 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | :--- | :--- | :--- |
 | `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
 | `ingest` | Probe a reference and write `.vibecode/contract.json`, `.vibecode/SPEC.md`, and isolated holdouts | `--source`, `--domain`, `--name`, `--force`, `--no-spec`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--crawl-depth <1-3>`, `--holdout-route <path>` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>`, `--crop <w:h:x:y>`, `--env <KEY=VAL>` (repeatable), `--fs-diff`, `--header <Key: Value>` (repeatable), `--storage-state <file>`, `--from-commands <file>`, `--from-har <file>` |
-| `verify` | Run the differential oracle and write `.vibecode/last-report.json` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
+| `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--no-report`, `--cache`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
+| `run` | Autonomous fresh-context slice loop until parity passes or safe stop | `--target <cmd-or-url>`, `--source <ref>`, `--domain <domain>`, `--agent <auto\|claude\|codex\|agy\|opencode\|mock:script>`, `--max-iterations <n>`, `--max-minutes <m>`, `--slice <id>` (repeatable), `--strict`, `--dry-run`, `--force`, `--no-report`, `--cache`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
+| `report` | Generate self-contained visual proof report (`.vibecode/report.html`) | `--out <file>` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | (no required flags) |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |
@@ -230,6 +236,7 @@ No. All ingestion, sandboxing, differential verification, image diffing, and MCP
 - [x] **v0.1.0-alpha:** Core `.vibecode/contract.json` schema, CLI skeleton, `cli` differential oracle, `SKILL.md`
 - [x] **v0.2.0:** Multi-modal ingest/oracle support (`web`, `api`, `repo`, `image`, `video`), `rea` / `CLI-Anything` adapters, stdio MCP server, idempotent `setup`, and the A/B benchmark harness
 - [x] **v0.3.0:** 100% strict TypeScript codebase (`src/`, `test/`, `benchmarks/`, `examples/`), incremental slice tracking, `watch` mode, and `doctor` diagnostics
+- [x] **v0.4.0:** Deterministic `.vibecode/SPEC.md`, external holdout vault + anti-cheat gate, closed-loop `run` orchestrator, SHA-256 `--cache`, and self-contained `.vibecode/report.html` visual proof
 
 ## Documentation
 

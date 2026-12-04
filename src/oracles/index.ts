@@ -1,5 +1,6 @@
 import { scoreReport, redactHoldoutResult } from "../core/parity.js";
 import { evaluateAntiCheat } from "../core/anti-cheat.js";
+import { loadReplayCache, lookupCachedResult, saveReplayCache, storeCachedResult, type ReplayCacheStore } from "../core/cache.js";
 import { readHoldouts } from "../core/store.js";
 import { errorMessage, toDiagnostic } from "../core/errors.js";
 import { verifyInvariant as verifyCli } from "./cli.js";
@@ -126,15 +127,26 @@ export async function verifyContract(
   const results: InvariantResult[] = [];
   const candidateHashes = new Map<string, string>();
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
+  const replayCache: ReplayCacheStore | null = ctx.useCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;
+  let cacheDirty = false;
   for (const inv of mergedInvariants) {
     if (ids && !ids.has(inv.id)) continue;
     evaluatedInvariants.push(inv);
-    const rawOutcome = await executeInvariantRaw(inv, ctx, deps);
+    let rawOutcome = replayCache ? lookupCachedResult(replayCache, inv, ctx) : null;
+    if (!rawOutcome) {
+      rawOutcome = await executeInvariantRaw(inv, ctx, deps);
+      if (replayCache && storeCachedResult(replayCache, inv, ctx, rawOutcome)) {
+        cacheDirty = true;
+      }
+    }
     const rawHash = rawOutcome.metrics?.candidateOutputHash;
     if (typeof rawHash === "string" && rawHash.length > 0) {
       candidateHashes.set(inv.id, rawHash);
     }
     results.push(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)));
+  }
+  if (replayCache && cacheDirty && ctx.cwd) {
+    saveReplayCache(ctx.cwd, replayCache);
   }
   const antiCheat = evaluateAntiCheat(evaluatedInvariants, results, candidateHashes);
   return scoreReport({ ...contract, invariants: mergedInvariants }, results, {

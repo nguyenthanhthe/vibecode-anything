@@ -216,7 +216,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     "vibecode_doctor",
     "vibecode://contract",
     "vibecode://spec",
-    "vibecode://last-report"
+    "vibecode://last-report",
+    "vibecode://report"
   ]) {
     assert.ok(skill.includes(mcpItem), `SKILL.md missing MCP surface "${mcpItem}"`);
   }

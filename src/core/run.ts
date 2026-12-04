@@ -66,6 +66,7 @@ export interface RunLoopOptions {
   strict?: boolean;
   dryRun?: boolean;
   forceIngest?: boolean;
+  useCache?: boolean;
   headers?: Record<string, string>;
   storageState?: string;
 }
@@ -568,6 +569,7 @@ export async function runClosedLoop(
       cacheDir: workspace.cacheDir,
       strict,
       revealHoldouts: false,
+      ...(options.useCache ? { useCache: true } : {}),
       ...(invariantIds && invariantIds.length > 0 ? { invariantIds } : {}),
       ...(options.headers ? { headers: options.headers } : {}),
       ...(options.storageState ? { storageState: options.storageState } : {}),

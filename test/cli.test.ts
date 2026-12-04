@@ -88,7 +88,7 @@ test("doctor, watch --help/missing-target, and verify --slice update status clea
       encoding: "utf8"
     });
     assert.equal(watchHelp.status, 0, watchHelp.stderr);
-    assert.match(watchHelp.stdout, /vibecode-anything v0\.3\.0/);
+    assert.match(watchHelp.stdout, /vibecode-anything v0\.4\.0/);
     assert.match(watchHelp.stdout, /watch --target/);
 
     const watchNoTarget = spawnSync(process.execPath, [CLI, "watch"], {
@@ -717,5 +717,118 @@ process.exit(0);
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(noSpecDir, { recursive: true, force: true });
     fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
+test("v0.4.0 CLI: verify writes report.html (--no-report skips), --cache hits, report --out writes, and run --dry-run / --agent mock converge", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-v04-cli-"));
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  const refScript = path.join(tmpDir, "ref.mjs");
+  const targetScript = path.join(tmpDir, "target.mjs");
+  const mockAgent = path.join(tmpDir, "mock-agent.mjs");
+
+  fs.writeFileSync(
+    refScript,
+    `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) { console.log("Usage: app"); process.exit(0); }
+if (args[0] === "ping") { console.log(JSON.stringify({ ok: true, pong: 42 })); process.exit(0); }
+console.error("unknown");
+process.exit(2);
+`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    targetScript,
+    `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) { console.log("Usage: app"); process.exit(0); }
+if (args[0] === "ping") { console.log(JSON.stringify({ ok: true, pong: 0 })); process.exit(0); }
+console.error("unknown");
+process.exit(2);
+`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    mockAgent,
+    `import fs from "node:fs";
+const targetPath = process.env.MOCK_TARGET_FILE;
+const fixed = fs.readFileSync(targetPath, "utf8").replace("pong: 0", "pong: 42");
+fs.writeFileSync(targetPath, fixed, "utf8");
+console.log("patched target");
+`,
+    "utf8"
+  );
+
+  const refCmd = `"${process.execPath}" "${refScript}"`;
+  const targetCmd = `"${process.execPath}" "${targetScript}"`;
+
+  try {
+    const ingestRes = await runCliAsync(
+      ["ingest", "--domain", "cli", "--source", refCmd, "--probe", "ping", "--name", "v04-demo", "--force"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(ingestRes.status, 0, ingestRes.stderr);
+
+    // 1. verify --no-report skips report.html
+    const noRepRes = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(noRepRes.status, 0, noRepRes.stderr);
+    const noRepJson = JSON.parse(noRepRes.stdout) as { gate: { passed: boolean }; reportHtmlPath?: string };
+    assert.equal(noRepJson.gate.passed, true);
+    assert.equal(noRepJson.reportHtmlPath, undefined);
+    assert.equal(fs.existsSync(path.join(tmpDir, ".vibecode", "report.html")), false);
+
+    // 2. verify --cache populates replay cache and writes report.html; second call hits cache
+    const cache1 = await runCliAsync(["verify", "--target", refCmd, "--cache"], { cwd: tmpDir, env });
+    assert.equal(cache1.status, 0, cache1.stderr);
+    const cache1Json = JSON.parse(cache1.stdout) as { reportHtmlPath?: string };
+    assert.ok(cache1Json.reportHtmlPath && fs.existsSync(cache1Json.reportHtmlPath));
+    assert.ok(fs.existsSync(path.join(tmpDir, ".vibecode", "cache", "replay.json")));
+
+    const cache2 = await runCliAsync(["verify", "--target", refCmd, "--cache"], { cwd: tmpDir, env });
+    assert.equal(cache2.status, 0, cache2.stderr);
+    const cache2Json = JSON.parse(cache2.stdout) as { results: Array<{ metrics?: Record<string, unknown> }> };
+    assert.ok(cache2Json.results.some((r) => r.metrics?.cached === true));
+
+    // 3. report --out writes standalone HTML report to custom destination
+    const customOut = path.join(tmpDir, "custom-proof.html");
+    const repRes = await runCliAsync(["report", "--out", customOut], { cwd: tmpDir, env });
+    assert.equal(repRes.status, 0, repRes.stderr);
+    const repJson = JSON.parse(repRes.stdout) as { ok: boolean; command: string; reportHtmlPath: string };
+    assert.equal(repJson.ok, true);
+    assert.equal(repJson.command, "report");
+    assert.equal(repJson.reportHtmlPath, customOut);
+    assert.match(fs.readFileSync(customOut, "utf8"), /<!DOCTYPE html>/i);
+
+    // 4. run --dry-run plans slices cleanly
+    const dryRes = await runCliAsync(
+      ["run", "--target", targetCmd, "--agent", `mock:${mockAgent}`, "--dry-run"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(dryRes.status, 0, dryRes.stderr);
+    const dryJson = JSON.parse(dryRes.stdout) as { ok: boolean; dryRun: boolean; stoppedReason: string; plannedSlices: unknown[] };
+    assert.equal(dryJson.ok, true);
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.stoppedReason, "dry_run");
+    assert.ok(dryJson.plannedSlices.length >= 1);
+
+    // 5. run --agent mock: patches broken target to 100% pass and generates report.html
+    const runRes = await runCliAsync(
+      ["run", "--target", targetCmd, "--agent", `mock:${mockAgent}`, "--max-iterations", "3", "--max-minutes", "2"],
+      { cwd: tmpDir, env: { ...env, MOCK_TARGET_FILE: targetScript } }
+    );
+    assert.equal(runRes.status, 0, runRes.stdout + runRes.stderr);
+    const runJson = JSON.parse(runRes.stdout) as {
+      ok: boolean;
+      stoppedReason: string;
+      iterations: unknown[];
+      reportHtmlPath?: string;
+    };
+    assert.equal(runJson.ok, true);
+    assert.equal(runJson.stoppedReason, "passed");
+    assert.ok(runJson.iterations.length >= 2);
+    assert.ok(runJson.reportHtmlPath && fs.existsSync(runJson.reportHtmlPath));
+    assert.match(fs.readFileSync(runJson.reportHtmlPath, "utf8"), /Convergence/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

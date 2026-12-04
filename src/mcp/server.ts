@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
 import { writeSpecFile } from "../core/spec-writer.js";
+import { writeHtmlReport } from "../core/html-report.js";
+import { readRunHistory } from "../core/run.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
 import { redactHeaders } from "../ingestors/trace.js";
 import { verifyContract } from "../oracles/index.js";
@@ -26,7 +28,7 @@ import type {
 } from "../core/types.js";
 
 const SERVER_NAME = "vibecode-anything";
-const SERVER_VERSION = "0.3.0";
+const SERVER_VERSION = "0.4.0";
 // Newest first. `initialize` echoes the client's version when we speak it.
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -110,6 +112,8 @@ const TOOLS = [
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
         invariantIds: { type: "array", items: { type: "string" } },
         sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." },
+        useCache: { type: "boolean", description: "Reuse cached passing non-holdout invariant results when local target inputs match." },
+        noReport: { type: "boolean", description: "Skip generating .vibecode/report.html after verification." },
         headers: { type: "object", additionalProperties: { type: "string" } },
         storageState: { type: "string" }
       },
@@ -165,6 +169,12 @@ const RESOURCES = [
     name: "Last parity report",
     description: "The most recent verify report (.vibecode/last-report.json).",
     mimeType: "application/json"
+  },
+  {
+    uri: "vibecode://report",
+    name: "Visual parity report",
+    description: "Self-contained HTML visual proof report (.vibecode/report.html).",
+    mimeType: "text/html"
   }
 ];
 
@@ -477,6 +487,8 @@ export function createMcpServer({
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
     const strict = Boolean(args.strict);
+    const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
+    const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
     const contract = readContract(rootDir);
     const { artifactsDir, cacheDir } = resolveWorkspace(rootDir);
     const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map(String).filter(Boolean) : [];
@@ -511,6 +523,7 @@ export function createMcpServer({
         cacheDir,
         strict,
         revealHoldouts: false,
+        ...(useCache ? { useCache: true } : {}),
         invariantIds,
         ...(headers !== undefined ? { headers } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
@@ -529,6 +542,8 @@ export function createMcpServer({
       }
     }
     writeLastReport(report, rootDir);
+    let contractForReport = contract;
+    let sliceSummary: ReturnType<typeof summarizeSlices> | undefined;
     if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
       const updated = updateSliceProgress(
         contract,
@@ -536,9 +551,33 @@ export function createMcpServer({
         resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
       );
       writeContract(updated, rootDir, { force: true, preserveHoldouts: true });
-      return { ...compactReport(report), slices: summarizeSlices(updated) };
+      contractForReport = updated;
+      sliceSummary = summarizeSlices(updated);
     }
-    return compactReport(report);
+    const holdouts = readHoldouts(rootDir);
+    const mergedForHtml: ContractV02 =
+      holdouts.length > 0
+        ? {
+            ...contractForReport,
+            invariants: [
+              ...contractForReport.invariants,
+              ...holdouts.filter((h) => !contractForReport.invariants.some((v) => v.id === h.id))
+            ]
+          }
+        : contractForReport;
+    const reportHtmlPath = noReport
+      ? undefined
+      : writeHtmlReport(rootDir, {
+          contract: mergedForHtml,
+          report,
+          history: readRunHistory(rootDir),
+          workspaceDir: rootDir
+        });
+    return {
+      ...compactReport(report),
+      ...(sliceSummary ? { slices: sliceSummary } : {}),
+      ...(reportHtmlPath ? { reportHtmlPath } : {})
+    };
   }
 
   async function toolDoctor(args: Record<string, unknown> = {}) {
@@ -604,6 +643,14 @@ export function createMcpServer({
         results: (report.results || []).map(sanitizeResult)
       };
       return { uri, mimeType: "application/json", text: JSON.stringify(safeReport, null, 2) };
+    }
+    if (uri === "vibecode://report") {
+      const { reportHtmlPath } = resolveWorkspace(rootDir);
+      const htmlTarget = reportHtmlPath || path.join(rootDir, ".vibecode", "report.html");
+      if (!fs.existsSync(htmlTarget)) {
+        throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/report.html yet. Run vibecode_verify first.");
+      }
+      return { uri, mimeType: "text/html", text: fs.readFileSync(htmlTarget, "utf8") };
     }
     throw new VibecodeError("NOT_FOUND", `Unknown resource: ${uri}`);
   }

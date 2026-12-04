@@ -114,3 +114,24 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **146 / 147 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment), covering `examples/01-cli-rebuild`, `examples/02-web-image-rebuild`, `examples/03-gron-cli-rebuild`, and Windows `.cmd`/`.bat` shim tests.
 - **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
 - **Zero `DEP0190` warnings** across Windows `.cmd`/`.bat` shim tests and live `ffmpeg` E2E tests.
+
+---
+
+## Cycle 5 — `v0.4.0` Visual Proof Report, Closed-Loop `run`, and Replay Cache (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `replay-cache` | `242715f` | Added deterministic SHA-256 invariant replay cache (`src/core/cache.ts`, `test/cache.test.ts` 7/7) skipping holdouts and live URLs and invalidating on file/strict/env edits | Swarm `replay-cache` (`gemini-4-neon-medium`) — succeeded cleanly |
+| `html-report` | `594745e` | Added self-contained `.vibecode/report.html` generator (`src/core/html-report.ts`, `test/html-report.test.ts` 8/8) with Before/After PNG split slider, diff heatmap toggle, SVG convergence chart, XSS escaping, and holdout/vault/secret redaction | Swarm `html-report` (`gemini-4-neon-high`) — succeeded cleanly |
+| `agent-runner` | `c2ead5f` | Added Goldfish fresh-context adapter & orchestrator (`src/core/agent-adapter.ts`, `src/core/run.ts`, `test/run-loop.test.ts` 12/12) supporting `claude`/`codex`/`agy`/`opencode`/`mock:`, SHA-256 tamper guard (`CONTRACT_TAMPERED`), plateau/quota detection, and `--dry-run` | Swarm `agent-runner` (`gemini-4-neon-high`) — succeeded cleanly |
+| `v0.4.0` Wiring | Coordinator | Wired `run`, `report`, `--no-report`, `--cache`, `useCache`/`noReport`, `vibecode://report` (`src/cli.ts`, `src/mcp/server.ts`, `src/oracles/index.ts`, `src/core/store.ts`, `src/core/types.ts`), bumped `0.4.0`, and aligned `README.md` / `SKILL.md` (54 lines) / tests | Coordinator (`rosefish`) |
+
+### Verification Metrics (`v0.4.0`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **174 / 175 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
