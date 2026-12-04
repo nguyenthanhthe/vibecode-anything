@@ -804,3 +804,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **617 / 618 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **120 / 120 subtle bugs caught (100.0%)** across all **17** benchmark tasks & **9** categories vs. **0 / 120 (0.0%)** baseline; warm `--cache` replay achieved **2.51x** speedup (`3821.2 ms` cold vs. `1522.1 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **134 files**, `559.0 kB` tarball (`2.7 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 33 — Protobuf `.proto` Ingestor (`proto`), CI Pipeline Exporter (`export-ci`) & Cycle 31 Security Hardening
+
+- **Spawned Swarm Workers (`workspace: "share"`, model: `gemini-4-neon-high`, all merged & retired cleanly):**
+  1. **`proto-grpc-ingestor` (`src/ingestors/proto.ts`, `test/proto-ingestor.test.ts`):**
+     - Built zero-dep `.proto` (`proto2`/`proto3`) parser and ingestor (`ingestProto`, `parseProtoSpec`, `isProtoSchemaText`) supporting `google.api.http` transcoding, ConnectRPC defaults, nested `message`/`enum`/`map`/`oneof`/`repeated`, cyclic depth `<= 12` caps, `2 MiB`/NUL/import/prototype-pollution/CRLF guards, and live `127.0.0.1:0` webhook/gRPC-JSON `verifyContract()` roundtrips (`8/8` tests passing).
+  2. **`ci-pipeline-exporter` (`src/core/ci-export.ts`, `test/ci-export.test.ts`):**
+     - Built zero-dep CI/CD parity pipeline exporter (`exportCiPipeline`, `writeCiPipeline`, `formatPrettyCiExport`) emitting `github-actions`, `gitlab-ci`, and TAB-indented POSIX `makefile` targets with visible-slice matrix support, 100% holdout invisibility, `${{ }}`/`$(shell ...)`/secret/vault neutralization, and atomic writes (`13/13` tests passing).
+  3. **`adversarial-cycle31-sec` (`test/adversarial-cycle31.test.ts`):**
+     - Audited `asyncapi.ts` (`A1`–`A6`) and `docs-export.ts` (`D1`–`D6`) across **28 adversarial tests**, hardening all 12 findings (`A1`–`A6`: schema-aware `scrubSchemaDeep` without `string` keyword poisoning, non-HTTP/`//` URL userinfo scrubbing, multi-`@` & templated query scrubbing, stringified JSON examples & inline headers, `cookie`/`passphrase`/`sessionId`/`authorization` schema redaction, scrubbed parse/version errors; `D1`–`D6`: webhook HMAC/signature + dot-path `jsonPaths`, query-key scrubbing, arbitrary `Authorization` schemes & apostrophe/escaped JSON KVs, `-u`/`--user`/`--header=` CLI redaction, Markdown link/image/heading escaping, `markdownCodeSpan` & escaped links in `llms-txt`), verified **46 / 46** across `asyncapi-ingestor.test.ts`, `docs-export.test.ts`, and `adversarial-cycle31.test.ts`.
+- **Coordinator Wiring:** Wired `proto` (`src/core/types.ts`, `src/ingestors/index.ts` incl. `detectDomain()` `.proto`/`.txt`/inline detection), `export-ci` CLI subcommand & help (`src/cli.ts`), SDK exports (`src/index.ts`), `test/cli.test.ts`, `test/sdk-exports.test.ts`, `README.md`, `docs/sdk.md`, `skills/vibecode-anything/SKILL.md` (`71` lines `< 80`), `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 33`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **666 / 667 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **120 / 120 subtle bugs caught (100.0%)** across all **17** benchmark tasks & **9** categories vs. **0 / 120 (0.0%)** baseline; warm `--cache` replay achieved **1.92x** speedup (`3825 ms` cold vs. `1994.8 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **138 files**, `590.0 kB` tarball (`2.8 MB` unpacked), zero test/temp leaks.

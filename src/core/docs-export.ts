@@ -68,17 +68,17 @@ const HEADER_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const SAFE_PATH_PARAM_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 
 const SENSITIVE_HEADER_RE =
-  /(?:authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|session[_-]?token|csrf|xsrf|secret|token|passwd|password|passphrase|credential|bearer)/i;
+  /(?:authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|session[_-]?token|csrf|xsrf|secret|token|passwd|password|passphrase|credential|bearer|hmac|signature|signing[_-]?key|private[_-]?key)/i;
 
 const SENSITIVE_QUERY_RE =
-  /(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|passphrase|jwt|session[_-]?id|session|private[_-]?key|authorization|cookie|csrf|xsrf|credential|credentials|bearer|(?:^|[_-])(?:auth|sig|signature)(?:$|[_-]))/i;
+  /(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|passphrase|jwt|session[_-]?id|session|private[_-]?key|authorization|cookie|csrf|xsrf|credential|credentials|bearer|hmac|webhook[-_]?secret|(?:^|[_-])(?:auth|sig|signature)(?:$|[_-]))/i;
 
 // Matches common secret fields and env/config secret keys without false-positiving on words like `author`.
 const SECRET_FIELD_NAME_RE =
-  /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf|auth(?:orization|entication|[_-]?(?:token|header|key|secret|code|pass))|(?:^|[_-])auth(?:$|[_-]))/i;
+  /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf|hmac|signature|auth(?:orization|entication|[_-]?(?:token|header|key|secret|code|pass))|(?:^|[_-])auth(?:$|[_-]))/i;
 
 const SENSITIVE_CLI_FLAG_RE =
-  /^--?(?:token|api[_-]?key|apikey|password|passwd|passphrase|secret|client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|session[_-]?id|csrf[_-]?token|xsrf[_-]?token|csrf|xsrf|cookie|authorization|bearer|private[_-]?key|access[_-]?key|credential|credentials)(?:=.*)?$/i;
+  /^--?(?:u|U|user|proxy[-_]?user|token|api[_-]?key|apikey|password|passwd|passphrase|secret|client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|session[_-]?id|csrf[_-]?token|xsrf[_-]?token|csrf|xsrf|cookie|authorization|bearer|private[_-]?key|access[_-]?key|credential|credentials|hmac|signature)(?:=.*)?$/i;
 
 const AUTH_SCHEME_VALUE_RE = /\b(?:bearer|basic|token|digest|apikey)\s+\S+/i;
 const VALID_JSON_SCHEMA_TYPES = new Set<string>([
@@ -90,7 +90,8 @@ const VALID_JSON_SCHEMA_TYPES = new Set<string>([
   "array",
   "null"
 ]);
-const INLINE_JSON_SECRET_KV_RE = /(["'])([A-Za-z_][A-Za-z0-9_.-]*)\1\s*:\s*(["'])[^"'\r\n]*\3/g;
+const INLINE_JSON_SECRET_KV_RE =
+  /(["'])([A-Za-z_][A-Za-z0-9_.-]*)\1\s*:\s*(?:(")(?:\\.|[^"\\\r\n])*"|(')(?:\\.|[^'\\\r\n])*')/g;
 const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/g;
 // Greedy userinfo capture before the final `@` so multi-`@` passwords are fully stripped.
@@ -107,7 +108,7 @@ const INLINE_DIGEST_TOKEN_RE =
   /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|(?!auth\b|mode\b|header\b)[A-Za-z0-9._~+/:-]{6,})/gi;
 // Multi-pair Cookie / Set-Cookie and sensitive HTTP headers.
 const INLINE_SENSITIVE_HEADER_RE =
-  /\b(?:(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;]+(?:\s*;\s*[A-Za-z0-9_.-]+(?:=[^\s,\r\n;]+)?)*|(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+(?:\[REDACTED\]|[^\s,;]+)|[^\s,;]+))/gi;
+  /\b(?:(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;]+(?:\s*;\s*[A-Za-z0-9_.-]+(?:=[^\s,\r\n;]+)?)*|(Authorization|Proxy-Authorization)\s*[:=]\s*(?:[A-Za-z][A-Za-z0-9_-]*\s+(?:\[REDACTED\]|[^\s,;]+)|\[REDACTED\]|[^\s,;]+)|(X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token|X-Hub-Signature(?:-256)?|X-HMAC(?:-SHA256|-Signature)?|X-Webhook-(?:Signature|Secret))\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest|HMAC)\s+(?:\[REDACTED\]|[^\s,;]+)|\[REDACTED\]|[^\s,;]+))/gi;
 const INLINE_SENSITIVE_QUERY_RE = /([?&])([^=&\s#]+)=([^&\s#]+)/g;
 const INLINE_SENSITIVE_ENV_RE =
   /\b([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;`"']+)/g;
@@ -255,11 +256,17 @@ function isSensitiveQueryName(name: string): boolean {
 function isSecretFieldName(name: string): boolean {
   const trimmed = String(name).trim();
   if (!trimmed) return false;
-  return (
-    SECRET_FIELD_NAME_RE.test(trimmed) ||
-    isSensitiveHeaderName(trimmed) ||
-    isSensitiveQueryName(trimmed)
-  );
+  const segments = trimmed.split(/[.\[\]'"]+/).filter(Boolean);
+  for (const seg of segments.length > 0 ? segments : [trimmed]) {
+    if (
+      SECRET_FIELD_NAME_RE.test(seg) ||
+      isSensitiveHeaderName(seg) ||
+      isSensitiveQueryName(seg)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isAuthSchemeValue(value: string): boolean {
@@ -316,13 +323,19 @@ function scrubInlineSecrets(text: string): string {
   const noScheme = noBasic.replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]");
   const noSensHeader = noScheme.replace(
     INLINE_SENSITIVE_HEADER_RE,
-    (_m, cookieHdr: string | undefined, otherHdr: string | undefined) =>
-      `${cookieHdr || otherHdr}: [REDACTED]`
+    (
+      _m,
+      cookieHdr: string | undefined,
+      authHdr: string | undefined,
+      otherHdr: string | undefined
+    ) => `${cookieHdr || authHdr || otherHdr}: [REDACTED]`
   );
   const noJsonSecret = noSensHeader.replace(
     INLINE_JSON_SECRET_KV_RE,
-    (match, q1: string, key: string, q2: string) =>
-      isSecretFieldName(key) ? `${q1}${key}${q1}: ${q2}[REDACTED]${q2}` : match
+    (match, q1: string, key: string, dq: string | undefined, sq: string | undefined) => {
+      const q2 = dq ?? sq ?? '"';
+      return isSecretFieldName(key) ? `${q1}${key}${q1}: ${q2}[REDACTED]${q2}` : match;
+    }
   );
   return noJsonSecret.replace(INLINE_SENSITIVE_ENV_RE, (match, key: string) =>
     isSecretFieldName(key) ? `${key}=[REDACTED]` : match
@@ -412,13 +425,20 @@ function escapeMarkdownCell(raw: string): string {
     .replace(/\|/g, "\\|")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/`/g, "\\`");
+    .replace(/`/g, "\\`")
+    .replace(/!/g, "\\!")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]");
 }
 
 function escapeMarkdownInline(raw: string, maxLen = 280): string {
   return sanitizeSingleLineText(raw, maxLen)
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/>/g, "&gt;")
+    .replace(/!/g, "\\!")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
+    .replace(/^(#{1,6}|>+)(?=\s|$)/, (prefix) => prefix.replace(/./g, (c) => `\\${c}`));
 }
 
 function markdownCodeSpan(raw: string): string {
@@ -547,9 +567,12 @@ function sanitizeQueryEntries(
   const merged = new Map<string, string>();
 
   const consider = (rawKey: string, rawVal: string): void => {
-    const cleanKey = stripControlChars(rawKey).replace(/[\r\n]+/g, "").trim();
+    const rawCleanKey = stripControlChars(rawKey).replace(/[\r\n]+/g, "").trim();
+    if (!rawCleanKey || isForbiddenKey(rawCleanKey)) return;
+    if (/\.vibecode-vault/i.test(rawCleanKey) || isAuthSchemeValue(rawCleanKey)) return;
+    const cleanKey = sanitizeText(rawCleanKey).replace(/[\r\n]+/g, "").trim();
     if (!cleanKey || isForbiddenKey(cleanKey)) return;
-    if (isSensitiveQueryName(cleanKey) || /\.vibecode-vault/i.test(cleanKey)) return;
+    if (isSensitiveQueryName(cleanKey) || /\.vibecode-vault/i.test(cleanKey) || isAuthSchemeValue(cleanKey)) return;
     if (/\.vibecode-vault/i.test(rawVal) || isAuthSchemeValue(rawVal)) return;
     const cleanVal = sanitizeText(rawVal).replace(/[\r\n]+/g, "").trim();
     if (isAuthSchemeValue(cleanVal)) return;
@@ -1374,6 +1397,10 @@ function sanitizeCliArgList(rawArgs: readonly string[]): string[] {
       }
       continue;
     }
+    const headerEqMatch = noControl.match(/^(?:--header|-H)=(.+)$/);
+    if (headerEqMatch && headerEqMatch[1] !== undefined && isSensitiveCliValue(headerEqMatch[1])) {
+      continue;
+    }
     if ((noControl === "-H" || noControl === "--header") && i + 1 < rawArgs.length) {
       const nextRaw = stripControlChars(String(rawArgs[i + 1] ?? "")).replace(/[\r\n]+/g, "");
       if (isSensitiveCliValue(nextRaw)) {
@@ -2132,14 +2159,14 @@ function renderLlmsTxtDocs(model: NormalizedDocsModel): string {
   const lines: string[] = [];
   const total = model.http.length + model.cli.length + model.web.length;
 
-  lines.push(`# ${sanitizeSingleLineText(model.title, 160)}`);
+  lines.push(`# ${escapeMarkdownInline(model.title, 160)}`);
   lines.push("");
   const summaryParts = [
-    `Contract reference for ${sanitizeSingleLineText(model.targetName, 120)}`,
+    `Contract reference for ${escapeMarkdownInline(model.targetName, 120)}`,
     `${total} documented contracts (${model.http.length} HTTP, ${model.cli.length} CLI, ${model.web.length} Web)`
   ];
   if (model.baseUrl) {
-    summaryParts.push(`Base URL: ${model.baseUrl}`);
+    summaryParts.push(`Base URL: ${escapeMarkdownInline(model.baseUrl, 200)}`);
   }
   if (model.strict) {
     summaryParts.push("Strict schema validation enabled");
@@ -2159,24 +2186,38 @@ function renderLlmsTxtDocs(model: NormalizedDocsModel): string {
     lines.push("");
     for (const item of model.http) {
       const statusText = item.expectedStatuses.length > 0 ? ` [status: ${item.expectedStatuses.join("|")}]` : "";
-      lines.push(`- \`${item.method} ${item.pathname}\`${statusText}: ${item.description}`);
+      lines.push(
+        `- ${markdownCodeSpan(`${item.method} ${item.pathname}`)}${statusText}: ${escapeMarkdownInline(item.description, 240)}`
+      );
       if (item.pathParams.length > 0) {
-        lines.push(`  - Path params: ${item.pathParams.join(", ")}`);
+        lines.push(`  - Path params: ${item.pathParams.map((p) => escapeMarkdownInline(p, 80)).join(", ")}`);
       }
       if (item.queryParams.length > 0) {
-        lines.push(`  - Query params: ${item.queryParams.map(([k, v]) => `${k}=${v}`).join(", ")}`);
+        lines.push(
+          `  - Query params: ${item.queryParams
+            .map(([k, v]) => `${escapeMarkdownInline(k, 80)}=${escapeMarkdownInline(v, 120)}`)
+            .join(", ")}`
+        );
       }
       if (item.headers.length > 0) {
-        lines.push(`  - Headers: ${item.headers.map(([k, v]) => `${k}: ${v}`).join("; ")}`);
+        lines.push(
+          `  - Headers: ${item.headers
+            .map(([k, v]) => `${escapeMarkdownInline(k, 80)}: ${escapeMarkdownInline(v, 120)}`)
+            .join("; ")}`
+        );
       }
       if (item.requestFields.length > 0) {
-        lines.push(`  - Request schema: ${summarizeFieldsInline(item.requestFields)}`);
+        lines.push(`  - Request schema: ${escapeMarkdownInline(summarizeFieldsInline(item.requestFields), 240)}`);
       }
       if (item.responseFields.length > 0) {
-        lines.push(`  - Response schema: ${summarizeFieldsInline(item.responseFields)}`);
+        lines.push(`  - Response schema: ${escapeMarkdownInline(summarizeFieldsInline(item.responseFields), 240)}`);
       }
       if (item.jsonPaths.length > 0) {
-        lines.push(`  - Assertions: ${item.jsonPaths.map((j) => `${j.path} ${j.matcher}`).join("; ")}`);
+        lines.push(
+          `  - Assertions: ${item.jsonPaths
+            .map((j) => `${escapeMarkdownInline(j.path, 120)} ${escapeMarkdownInline(j.matcher, 120)}`)
+            .join("; ")}`
+        );
       }
       if (item.maxLatencyMs !== undefined) {
         lines.push(`  - Max latency: ${item.maxLatencyMs}ms`);
@@ -2190,18 +2231,20 @@ function renderLlmsTxtDocs(model: NormalizedDocsModel): string {
     lines.push("");
     for (const item of model.cli) {
       const exitText = item.expectedExitCodes.length > 0 ? ` [exit: ${item.expectedExitCodes.join("|")}]` : "";
-      lines.push(`- \`${item.commandPreview}\`${exitText}: ${item.description}`);
+      lines.push(
+        `- ${markdownCodeSpan(item.commandPreview)}${exitText}: ${escapeMarkdownInline(item.description, 240)}`
+      );
       if (item.stdinFields.length > 0) {
-        lines.push(`  - Stdin schema: ${summarizeFieldsInline(item.stdinFields)}`);
+        lines.push(`  - Stdin schema: ${escapeMarkdownInline(summarizeFieldsInline(item.stdinFields), 240)}`);
       }
       if (item.stdoutFields.length > 0) {
-        lines.push(`  - Stdout schema: ${summarizeFieldsInline(item.stdoutFields)}`);
+        lines.push(`  - Stdout schema: ${escapeMarkdownInline(summarizeFieldsInline(item.stdoutFields), 240)}`);
       }
       if (item.stdoutContains.length > 0) {
-        lines.push(`  - Stdout contains: ${item.stdoutContains.join(", ")}`);
+        lines.push(`  - Stdout contains: ${item.stdoutContains.map((s) => escapeMarkdownInline(s, 120)).join(", ")}`);
       }
       if (item.stderrContains.length > 0) {
-        lines.push(`  - Stderr contains: ${item.stderrContains.join(", ")}`);
+        lines.push(`  - Stderr contains: ${item.stderrContains.map((s) => escapeMarkdownInline(s, 120)).join(", ")}`);
       }
     }
     lines.push("");
@@ -2212,33 +2255,44 @@ function renderLlmsTxtDocs(model: NormalizedDocsModel): string {
     lines.push("");
     for (const item of model.web) {
       const vpText = item.viewport ? ` [${item.viewport}]` : "";
-      lines.push(`- \`${item.route}\` (${item.type})${vpText}: ${item.description}`);
+      lines.push(
+        `- ${markdownCodeSpan(item.route)} (${item.type})${vpText}: ${escapeMarkdownInline(item.description, 240)}`
+      );
       if (item.titleContains) {
-        lines.push(`  - Title contains: ${item.titleContains}`);
+        lines.push(`  - Title contains: ${escapeMarkdownInline(item.titleContains, 120)}`);
       }
       if (item.landmarks.length > 0) {
         lines.push(
           `  - Landmarks: ${item.landmarks
-            .map((lm) => `${lm.tag}${lm.textContains ? `("${lm.textContains}")` : ""}`)
+            .map(
+              (lm) =>
+                `${lm.tag}${lm.textContains ? `("${escapeMarkdownInline(lm.textContains, 80)}")` : ""}`
+            )
             .join(", ")}`
         );
       }
       if (item.steps.length > 0) {
         lines.push(
           `  - Steps: ${item.steps
-            .map((s) => `${s.action}${s.target ? ` ${s.target}` : ""}`)
+            .map(
+              (s) =>
+                `${escapeMarkdownInline(s.action, 40)}${s.target ? ` ${escapeMarkdownInline(s.target, 80)}` : ""}`
+            )
             .join(" -> ")}`
         );
       }
       if (item.networkCalls.length > 0) {
         lines.push(
           `  - Network: ${item.networkCalls
-            .map((n) => `${n.method} ${n.path}${n.status !== undefined ? ` (${n.status})` : ""}`)
+            .map(
+              (n) =>
+                `${n.method} ${escapeMarkdownInline(n.path, 120)}${n.status !== undefined ? ` (${n.status})` : ""}`
+            )
             .join(", ")}`
         );
       }
       if (item.consoleChecks.length > 0) {
-        lines.push(`  - Constraints: ${item.consoleChecks.join(", ")}`);
+        lines.push(`  - Constraints: ${escapeMarkdownInline(item.consoleChecks.join(", "), 200)}`);
       }
     }
     lines.push("");
@@ -2248,7 +2302,7 @@ function renderLlmsTxtDocs(model: NormalizedDocsModel): string {
     lines.push("## Optional");
     lines.push("");
     for (const s of model.skippedInvariants) {
-      lines.push(`- Skipped \`${s.id}\`: ${s.reason}`);
+      lines.push(`- Skipped ${markdownCodeSpan(s.id)}: ${escapeMarkdownInline(s.reason, 200)}`);
     }
     lines.push("");
   }

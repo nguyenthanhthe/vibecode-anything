@@ -66,6 +66,17 @@ export type {
   ParsedAsyncApiChannel,
   ParsedAsyncApiSpec
 } from "./ingestors/asyncapi.js";
+export {
+  ingestProto,
+  isProtoSchemaText,
+  parseProtoSpec
+} from "./ingestors/proto.js";
+export type {
+  ParsedProtoField,
+  ParsedProtoMessage,
+  ParsedProtoRpc,
+  ParsedProtoSpec
+} from "./ingestors/proto.js";
 
 // Oracles
 export {
@@ -427,6 +438,16 @@ export type {
   ExportDocsOptions,
   ExportDocsResult
 } from "./core/docs-export.js";
+export {
+  exportCiPipeline,
+  formatPrettyCiExport,
+  writeCiPipeline
+} from "./core/ci-export.js";
+export type {
+  CiExportFormat,
+  ExportCiOptions,
+  ExportCiResult
+} from "./core/ci-export.js";
 export {
   compileMockRoutes,
   createContractMockServer,
