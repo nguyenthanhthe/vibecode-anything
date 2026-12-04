@@ -25,18 +25,47 @@ import { PluginRegistry, type OraclePlugin, type ReporterPlugin } from "./regist
 const MAX_SVG_BYTES = 2 * 1024 * 1024;
 const MAX_STATE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_DEPTH = 64;
+const MAX_JSON_NODES = 100_000;
+const MAX_REDACT_NODES = 4096;
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const GRAPHICAL_SVG_TAGS: ReadonlySet<string> = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "g"]);
+const FORBIDDEN_SVG_ELEMENTS: ReadonlySet<string> = new Set([
+  "foreignobject",
+  "iframe",
+  "object",
+  "embed",
+  "applet",
+  "handler",
+  "listener"
+]);
+const URL_BEARING_ATTRS: ReadonlySet<string> = new Set([
+  "href",
+  "xlink:href",
+  "src",
+  "action",
+  "formaction",
+  "data",
+  "poster"
+]);
+const ANIM_VALUE_ATTRS: ReadonlySet<string> = new Set(["from", "to", "by", "values"]);
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   colon: ":", tab: "\t", newline: "\n", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'"
 };
 const EVENT_HANDLER_RE = /^on[a-z]+$/;
 const VIEWBOX_RE = /^\s*-?(?:\d+\.?\d*|\.\d+)(?:[\s,]+-?(?:\d+\.?\d*|\.\d+)){3}\s*$/;
-const DANGEROUS_URL_RE = /^(?:javascript:|vbscript:|data:text\/html|data:application\/xhtml)/;
-const STYLE_DANGEROUS_URL_RE = /url\s*\(\s*['"]?\s*(?:javascript:|vbscript:|data:text\/html)/;
-const XML_ENTITY_RE = /&#x([0-9a-fA-F]{1,6});?|&#([0-9]{1,7});?|&(colon|tab|newline|amp|lt|gt|quot|apos);/gi;
+const DANGEROUS_URL_RE =
+  /^(?:javascript:|vbscript:|data:(?:text\/html|application\/xhtml|image\/svg|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|text\/xml|application\/xml))/;
+const STYLE_DANGEROUS_COMPACT_RE =
+  /url\(['"]?(?:javascript:|vbscript:|data:(?:text\/html|application\/xhtml|image\/svg|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|text\/xml|application\/xml))|@import['"(]?(?:url\()?['"]?(?:javascript:|vbscript:|data:)|expression\(|-moz-binding:|behavior:/;
+const CSS_HEX_ESCAPE_RE = /\\([0-9a-fA-F]{1,6})[\t\r\n\f ]?/g;
+const XML_ENTITY_RE = /&#x([0-9a-fA-F]+);?|&#([0-9]+);?|&(colon|tab|newline|amp|lt|gt|quot|apos);/gi;
 const JSON_PATH_TOKEN_RE = /\.([A-Za-z_$][A-Za-z0-9_$-]*)|\[(\*|\d+)\]|\[(?:"([^"]*)"|'([^']*)')\]/g;
+const SENSITIVE_FIELD_KEY_RE =
+  /^(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|(?:[a-z0-9_-]*[_-])?(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|credential|auth[_-]?token))$/i;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CONTROL_RE = /[\x00-\x1f\x7f]/;
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const VAULT_MARKER_RE = /\.vibecode-vault\b|holdouts?(?:-[a-f0-9._-]+)?\.json/i;
 const DEFAULT_HOLDOUT_FAIL_MSG = "Holdout invariant failed (expected details redacted)";
 const DEFAULT_HOLDOUT_SKIP_MSG = "Holdout invariant skipped (details redacted)";
@@ -55,7 +84,7 @@ function safeString(v: unknown): string {
 }
 
 function asciiLower(s: string): string {
-  return s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+  return s.toLowerCase();
 }
 
 function localTagName(rawName: string): string {
@@ -64,19 +93,33 @@ function localTagName(rawName: string): string {
   return colon >= 0 ? lower.slice(colon + 1) : lower;
 }
 
+function hasUnsafeRelativeSegment(relPath: string): boolean {
+  for (const seg of relPath.split(/[/\\]+/)) {
+    if (!seg || seg === "." || seg === "..") continue;
+    if (seg.includes(":")) return true;
+    if (seg.endsWith(".") || seg.endsWith(" ")) return true;
+    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) return true;
+  }
+  return false;
+}
+
 function checkConfinedPath(candidate: string, baseDir: string, label: string, display: string): { ok: true; rel: string } | { ok: false; failure: string } {
   if (!isPathWithinDir(candidate, baseDir, { allowEqual: false })) return { ok: false, failure: `Path escapes workspace directory: ${display}` };
   if (hasVaultOrHoldoutSegment(candidate) || isInsideVaultDirectory(candidate)) return { ok: false, failure: `Vault path rejected for ${label}: ${display}` };
   const rel = path.relative(baseDir, candidate);
+  if (hasUnsafeRelativeSegment(rel)) return { ok: false, failure: `Unsafe path segment rejected for ${label}: ${display}` };
   if (isSecretRelativePath(rel)) return { ok: false, failure: `Secret file path rejected for ${label}: ${display}` };
   return { ok: true, rel };
 }
 
 function readWorkspaceTextFile(rawTarget: unknown, cwdInput: string | undefined, maxBytes: number, label: string): WorkspaceFileResult {
   if (typeof rawTarget !== "string" || !rawTarget.trim()) return { ok: false, failure: `Missing ${label} path in input.path or target` };
+  if (cwdInput !== undefined && (typeof cwdInput !== "string" || !cwdInput.trim() || UNSAFE_CONTROL_RE.test(cwdInput))) {
+    return { ok: false, failure: `Invalid workspace directory for ${label}` };
+  }
+  const display = redactSensitiveText(rawTarget.trim());
+  if (hasCrossPlatformPathEscape(rawTarget)) return { ok: false, failure: `Path escape rejected for ${label}: ${display}` };
   const raw = rawTarget.trim();
-  const display = redactSensitiveText(raw);
-  if (hasCrossPlatformPathEscape(raw)) return { ok: false, failure: `Path escape rejected for ${label}: ${display}` };
   if (hasVaultOrHoldoutSegment(raw)) return { ok: false, failure: `Vault or holdout path rejected for ${label}: ${display}` };
 
   const baseDir = path.resolve(cwdInput || process.cwd());
@@ -86,11 +129,30 @@ function readWorkspaceTextFile(rawTarget: unknown, cwdInput: string | undefined,
   const resolved = path.resolve(baseDir, raw);
   const pre = checkConfinedPath(resolved, baseDir, label, display);
   if (!pre.ok) return pre;
+
+  // Reject dangling symlinks escaping workspace or targeting vault/secret files before existsSync.
+  try {
+    const lstat = fs.lstatSync(resolved);
+    if (lstat.isSymbolicLink()) {
+      const linkTarget = path.resolve(path.dirname(resolved), fs.readlinkSync(resolved));
+      const linkCheck = checkConfinedPath(linkTarget, baseDir, label, display);
+      if (!linkCheck.ok) return linkCheck;
+    }
+  } catch {
+    // Missing path handled below
+  }
+
   if (!fs.existsSync(resolved)) return { ok: false, failure: `${label} file not found: ${redactSensitiveText(pre.rel)}` };
 
   const realPath = fs.realpathSync(resolved);
   const post = checkConfinedPath(realPath, realBaseDir, label, display);
   if (!post.ok) return post;
+
+  try {
+    if (!fs.statSync(realPath).isFile()) return { ok: false, failure: `Target ${label} path is not a regular file` };
+  } catch (err: unknown) {
+    return { ok: false, failure: `Failed to stat ${label} file: ${redactSensitiveText(errorMessage(err))}` };
+  }
 
   let fd: number | undefined;
   try {
@@ -119,16 +181,70 @@ function readWorkspaceTextFile(rawTarget: unknown, cwdInput: string | undefined,
 function decodeXmlEntities(raw: string): string {
   if (!raw.includes("&")) return raw;
   return raw.replace(XML_ENTITY_RE, (match, hex?: string, dec?: string, named?: string) => {
-    if (hex || dec) {
-      const code = Number.parseInt((hex ?? dec)!, hex ? 16 : 10);
+    if (hex) {
+      let start = 0;
+      if (hex.length > 6) {
+        while (start < hex.length - 1 && hex.charCodeAt(start) === 48) start++;
+        if (hex.length - start > 6) return "";
+      }
+      const code = Number.parseInt(start === 0 ? hex : hex.slice(start), 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    }
+    if (dec) {
+      let start = 0;
+      if (dec.length > 7) {
+        while (start < dec.length - 1 && dec.charCodeAt(start) === 48) start++;
+        if (dec.length - start > 7) return "";
+      }
+      const code = Number.parseInt(start === 0 ? dec : dec.slice(start), 10);
       return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
     }
     return NAMED_ENTITIES[(named ?? "").toLowerCase()] ?? match;
   });
 }
 
+function stripCssComments(css: string): string {
+  if (!css.includes("/*")) return css;
+  let out = "";
+  let cursor = 0;
+  while (cursor < css.length) {
+    const start = css.indexOf("/*", cursor);
+    if (start === -1) {
+      out += css.slice(cursor);
+      break;
+    }
+    out += css.slice(cursor, start);
+    const end = css.indexOf("*/", start + 2);
+    if (end === -1) break;
+    cursor = end + 2;
+  }
+  return out;
+}
+
+function hasDangerousCss(rawCss: string): boolean {
+  if (!rawCss) return false;
+  let css = decodeXmlEntities(rawCss);
+  css = stripCssComments(css);
+  if (css.includes("\\")) {
+    css = css.replace(CSS_HEX_ESCAPE_RE, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    });
+    css = css.replace(/\\/g, "");
+  }
+  // eslint-disable-next-line no-control-regex
+  const compact = css.replace(/[\s\x00-\x1f\x7f]+/g, "").toLowerCase();
+  return STYLE_DANGEROUS_COMPACT_RE.test(compact);
+}
+
+function isDangerousUrl(rawValue: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  const compact = decodeXmlEntities(rawValue).replace(/[\s\x00-\x1f\x7f]+/g, "").toLowerCase();
+  return DANGEROUS_URL_RE.test(compact);
+}
+
 function isValidViewBox(value: string): boolean {
-  if (!VIEWBOX_RE.test(value)) return false;
+  if (value.length > 256 || !VIEWBOX_RE.test(value)) return false;
   const parts = value.trim().split(/[\s,]+/).map(Number);
   return parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0;
 }
@@ -144,7 +260,6 @@ function isNameChar(c: number): boolean {
 function auditSvgDocument(source: string, expected: Record<string, unknown>) {
   const failures = new Set<string>();
   const foundIds = new Set<string>();
-  const lower = asciiLower(source);
   const len = source.length;
   let firstTag: string | null = null;
   let foundSvgRoot = false;
@@ -182,12 +297,17 @@ function auditSvgDocument(source: string, expected: Record<string, unknown>) {
     }
     if (source.startsWith("<?", lt)) {
       const end = source.indexOf("?>", lt + 2);
+      const piHead = source.slice(lt + 2, end === -1 ? Math.min(len, lt + 32) : Math.min(end, lt + 32)).trimStart().toLowerCase();
+      if (/^xml-stylesheet(?=[\s]|$)/.test(piHead)) {
+        failures.add("SVG contains forbidden <?xml-stylesheet?> processing instruction");
+      }
       if (end === -1) break;
       i = end + 2;
       continue;
     }
     if (source.startsWith("<!", lt)) {
-      if (/^(?:doctype|entity)(?=[\s\[>]|$)/.test(lower.slice(lt + 2, lt + 12))) {
+      const declHead = source.slice(lt + 2, Math.min(len, lt + 24)).trimStart().toLowerCase();
+      if (/^(?:doctype|entity)(?=[\s\[>]|$)/.test(declHead)) {
         failures.add("SVG contains forbidden <!DOCTYPE>/<!ENTITY> declaration (XXE guard)");
       }
       const end = source.indexOf(">", lt + 2);
@@ -253,24 +373,40 @@ function auditSvgDocument(source: string, expected: Record<string, unknown>) {
         }
       }
 
-      const attrLocal = localTagName(attrLower);
-      if (EVENT_HANDLER_RE.test(attrLower) || EVENT_HANDLER_RE.test(attrLocal)) {
+      const hasColon = attrLower.includes(":");
+      const attrLocal = hasColon ? attrLower.slice(attrLower.lastIndexOf(":") + 1) : attrLower;
+      if (
+        (attrLocal.charCodeAt(0) === 111 && attrLocal.charCodeAt(1) === 110 && EVENT_HANDLER_RE.test(attrLocal)) ||
+        (hasColon && attrLower.charCodeAt(0) === 111 && attrLower.charCodeAt(1) === 110 && EVENT_HANDLER_RE.test(attrLower))
+      ) {
         failures.add(`SVG contains forbidden inline event handler "${attrLower}"`);
       }
-      if (attrLower === "href" || attrLower === "xlink:href" || attrLocal === "href" || attrLower === "src") {
-        if (DANGEROUS_URL_RE.test(asciiLower(decodeXmlEntities(attrValue)).replace(/[\s\x00-\x1f\x7f]+/g, ""))) {
+      if (attrLocal === "srcdoc") {
+        failures.add('SVG contains forbidden "srcdoc" attribute');
+      } else if (URL_BEARING_ATTRS.has(attrLocal)) {
+        if (isDangerousUrl(attrValue)) {
           failures.add(`SVG contains forbidden URL scheme in "${attrLower}"`);
         }
-      } else if (attrLower === "from" || attrLower === "to" || attrLower === "values") {
-        for (const part of attrLower === "values" ? attrValue.split(";") : [attrValue]) {
-          if (DANGEROUS_URL_RE.test(asciiLower(decodeXmlEntities(part)).replace(/[\s\x00-\x1f\x7f]+/g, ""))) {
+      } else if (ANIM_VALUE_ATTRS.has(attrLower)) {
+        const decodedVal = decodeXmlEntities(attrValue);
+        const candidates = attrLower === "values" ? decodedVal.split(";") : [decodedVal];
+        if (attrLower === "values" && attrValue.includes(";")) {
+          for (const rawPart of attrValue.split(";")) candidates.push(decodeXmlEntities(rawPart));
+        }
+        for (const part of candidates) {
+          // eslint-disable-next-line no-control-regex
+          if (DANGEROUS_URL_RE.test(part.replace(/[\s\x00-\x1f\x7f]+/g, "").toLowerCase())) {
             failures.add(`SVG contains forbidden URL scheme in "${attrLower}"`);
             break;
           }
         }
-      } else if (attrLower === "attributename" && EVENT_HANDLER_RE.test(asciiLower(attrValue.trim()))) {
-        failures.add(`SVG contains forbidden animated event handler "${asciiLower(attrValue.trim())}"`);
-      } else if (attrLower === "style" && STYLE_DANGEROUS_URL_RE.test(asciiLower(decodeXmlEntities(attrValue)))) {
+      } else if (attrLower === "attributename") {
+        // eslint-disable-next-line no-control-regex
+        const decodedAnimAttr = decodeXmlEntities(attrValue).replace(/[\s\x00-\x1f\x7f]+/g, "").toLowerCase();
+        if (EVENT_HANDLER_RE.test(decodedAnimAttr) || EVENT_HANDLER_RE.test(localTagName(decodedAnimAttr))) {
+          failures.add(`SVG contains forbidden animated event handler "${decodedAnimAttr}"`);
+        }
+      } else if (attrLower === "style" && hasDangerousCss(attrValue)) {
         failures.add('SVG contains forbidden URL scheme in "style"');
       }
 
@@ -307,6 +443,38 @@ function auditSvgDocument(source: string, expected: Record<string, unknown>) {
         if (!closed) break;
       }
       continue;
+    }
+
+    if (local === "style" && !selfClosing) {
+      const styleStart = i;
+      let scan = i;
+      let closed = false;
+      let styleEnd = len;
+      while (scan < len) {
+        const nc = source.indexOf("</", scan);
+        if (nc === -1) break;
+        let cp = nc + 2;
+        while (cp < len && isAsciiWs(source.charCodeAt(cp))) cp++;
+        const cs = cp;
+        while (cp < len && isNameChar(source.charCodeAt(cp))) cp++;
+        if (localTagName(source.slice(cs, cp)) === "style") {
+          styleEnd = nc;
+          const gt = source.indexOf(">", cp);
+          i = gt === -1 ? len : gt + 1;
+          closed = true;
+          break;
+        }
+        scan = nc + 2;
+      }
+      if (hasDangerousCss(source.slice(styleStart, styleEnd))) {
+        failures.add("SVG contains forbidden URL scheme in <style>");
+      }
+      if (!closed) break;
+      continue;
+    }
+
+    if (FORBIDDEN_SVG_ELEMENTS.has(local)) {
+      failures.add(`SVG contains forbidden <${local === "foreignobject" ? "foreignObject" : local}> element`);
     }
 
     if (isRootSvg && !selfClosing) svgDepth = 1;
@@ -366,43 +534,170 @@ export const svgA11yOraclePlugin: OraclePlugin = {
   }
 };
 
-function safeCloneJson(value: unknown, depth = 0): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (depth >= MAX_DEPTH) return null;
-  if (Array.isArray(value)) return value.map((item) => safeCloneJson(item, depth + 1));
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(value)) {
-    if (!FORBIDDEN_KEYS.has(key)) out[key] = safeCloneJson((value as Record<string, unknown>)[key], depth + 1);
+function safeJsonStringify(value: unknown): string {
+  try {
+    const s = JSON.stringify(value);
+    return s !== undefined ? s : "undefined";
+  } catch {
+    return safeString(value);
   }
-  return out;
 }
 
-function redactJsonValue(value: unknown, depth = 0): unknown {
-  if (typeof value === "string") return redactSensitiveText(value);
+function safeCloneJson(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>(),
+  budget: { remaining: number } = { remaining: MAX_JSON_NODES }
+): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DEPTH || budget.remaining <= 0) return null;
+  if (seen.has(value)) return null;
+  budget.remaining--;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const outArr: unknown[] = [];
+      for (let i = 0; i < value.length; i++) {
+        if (budget.remaining <= 0) break;
+        outArr.push(safeCloneJson(value[i], depth + 1, seen, budget));
+      }
+      return outArr;
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      if (budget.remaining <= 0) break;
+      if (!FORBIDDEN_KEYS.has(key)) {
+        Object.defineProperty(out, key, {
+          value: safeCloneJson((value as Record<string, unknown>)[key], depth + 1, seen, budget),
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function redactJsonValue(
+  value: unknown,
+  depth = 0,
+  forceRedactString = false,
+  seen: WeakSet<object> = new WeakSet<object>(),
+  budget: { remaining: number } = { remaining: MAX_REDACT_NODES },
+  cache: Map<string, string> = new Map<string, string>()
+): unknown {
+  if (budget.remaining <= 0) return "[Truncated]";
+  budget.remaining--;
+  if (typeof value === "string") {
+    if (forceRedactString && value.length > 0) return "[REDACTED]";
+    const cached = cache.get(value);
+    if (cached !== undefined) return cached;
+    const redacted = redactSensitiveText(value);
+    if (cache.size < MAX_REDACT_NODES) cache.set(value, redacted);
+    return redacted;
+  }
   if (value === null || typeof value !== "object") return value;
   if (depth >= MAX_DEPTH) return "[Truncated]";
-  if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, depth + 1));
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    const safeKey = redactSensitiveText(key);
-    if (!FORBIDDEN_KEYS.has(safeKey)) out[safeKey] = redactJsonValue((value as Record<string, unknown>)[key], depth + 1);
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const outArr: unknown[] = [];
+      for (let i = 0; i < value.length; i++) {
+        if (budget.remaining <= 0) {
+          outArr.push("[Truncated]");
+          break;
+        }
+        outArr.push(redactJsonValue(value[i], depth + 1, forceRedactString, seen, budget, cache));
+      }
+      return outArr;
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      if (budget.remaining <= 0) {
+        Object.defineProperty(out, "_truncated", { value: true, enumerable: true, writable: true, configurable: true });
+        break;
+      }
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      let safeKey = cache.get(key);
+      if (safeKey === undefined) {
+        safeKey = redactSensitiveText(key);
+        if (cache.size < MAX_REDACT_NODES) cache.set(key, safeKey);
+      }
+      if (FORBIDDEN_KEYS.has(safeKey)) continue;
+      const sensitive = forceRedactString || SENSITIVE_FIELD_KEY_RE.test(key);
+      Object.defineProperty(out, safeKey, {
+        value: redactJsonValue((value as Record<string, unknown>)[key], depth + 1, sensitive, seen, budget, cache),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  return out;
 }
 
-function canonicalJson(value: unknown, depth = 0): string {
+function canonicalJson(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>(),
+  budget: { remaining: number } = { remaining: MAX_JSON_NODES }
+): string {
   if (value === null) return "null";
   if (typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
   if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
-  if (depth >= MAX_DEPTH) return "null";
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item, depth + 1)).join(",")}]`;
+  if (depth >= MAX_DEPTH || budget.remaining <= 0) return "null";
   if (typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    const keys = Object.keys(obj).filter((k) => !FORBIDDEN_KEYS.has(k) && obj[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k], depth + 1)}`).join(",")}}`;
+    if (seen.has(value)) return '"[Circular]"';
+    budget.remaining--;
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item, depth + 1, seen, budget)).join(",")}]`;
+      const obj = value as Record<string, unknown>;
+      const keys = Object.keys(obj).filter((k) => !FORBIDDEN_KEYS.has(k) && obj[k] !== undefined).sort();
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k], depth + 1, seen, budget)}`).join(",")}}`;
+    } finally {
+      seen.delete(value);
+    }
   }
   return "null";
+}
+
+function hasForbiddenJsonPathSegment(expr: string): boolean {
+  if (typeof expr !== "string" || !expr.startsWith("$")) return false;
+  let idx = 1;
+  while (idx < expr.length) {
+    JSON_PATH_TOKEN_RE.lastIndex = idx;
+    const m = JSON_PATH_TOKEN_RE.exec(expr);
+    if (!m || m.index !== idx) {
+      // Check raw substring fallback for prototype keys in non-standard path syntax
+      return /\b(?:__proto__|constructor|prototype)\b/.test(expr);
+    }
+    const key = m[1] ?? m[3] ?? m[4];
+    if (key !== undefined && FORBIDDEN_KEYS.has(key)) return true;
+    idx = JSON_PATH_TOKEN_RE.lastIndex;
+  }
+  return false;
+}
+
+function isSensitiveJsonPath(expr: string): boolean {
+  if (typeof expr !== "string" || !expr.startsWith("$")) return false;
+  let lastKey: string | undefined;
+  let idx = 1;
+  while (idx < expr.length) {
+    JSON_PATH_TOKEN_RE.lastIndex = idx;
+    const m = JSON_PATH_TOKEN_RE.exec(expr);
+    if (!m || m.index !== idx) break;
+    const key = m[1] ?? m[3] ?? m[4];
+    if (key !== undefined) lastKey = key;
+    idx = JSON_PATH_TOKEN_RE.lastIndex;
+  }
+  return lastKey !== undefined && SENSITIVE_FIELD_KEY_RE.test(lastKey);
 }
 
 function tokenizeIgnorePath(expr: string): Array<string | number> | null {
@@ -505,14 +800,18 @@ export const stateFileDiffOraclePlugin: OraclePlugin = {
     if (expected.jsonSubset !== undefined) {
       const subsetDiff = diffJsonSubset(stripIgnoredPaths(expected.jsonSubset, ignorePaths), normalized, "$");
       if (subsetDiff.length > 0) {
-        subsetDiff.slice(0, 10).forEach((e) =>
-          failures.push(redactSensitiveText(`jsonSubset ${e.path}: expected ${JSON.stringify(e.expected)}, got ${JSON.stringify(e.actual)}`))
+        const redactedDiffs = subsetDiff.map((e) => {
+          const sensitive = isSensitiveJsonPath(e.path);
+          return {
+            path: redactSensitiveText(e.path),
+            expected: redactJsonValue(e.expected, 0, sensitive),
+            actual: redactJsonValue(e.actual, 0, sensitive)
+          };
+        });
+        redactedDiffs.slice(0, 10).forEach((e) =>
+          failures.push(redactSensitiveText(`jsonSubset ${e.path}: expected ${safeJsonStringify(e.expected)}, got ${safeJsonStringify(e.actual)}`))
         );
-        diff.jsonSubset = subsetDiff.map((e) => ({
-          path: redactSensitiveText(e.path),
-          expected: redactJsonValue(e.expected),
-          actual: redactJsonValue(e.actual)
-        }));
+        diff.jsonSubset = redactedDiffs;
       }
     }
 
@@ -520,27 +819,42 @@ export const stateFileDiffOraclePlugin: OraclePlugin = {
       const pathDiffs: Array<Record<string, unknown>> = [];
       for (const a of expected.jsonPaths) {
         if (!a || typeof a.path !== "string") continue;
-        const q = queryJsonPath(normalized, a.path);
+        const safePath = redactSensitiveText(a.path);
+        const sensitive = isSensitiveJsonPath(a.path);
         const hasEq = Object.prototype.hasOwnProperty.call(a, "equals");
         const expVal = hasEq ? a.equals : a.matches;
-        if (!q.found) {
-          failures.push(redactSensitiveText(`jsonPath ${a.path}: not found`));
-          pathDiffs.push({ path: redactSensitiveText(a.path), expected: redactJsonValue(expVal), actual: undefined });
+        if (hasForbiddenJsonPathSegment(a.path)) {
+          failures.push(`jsonPath ${safePath}: forbidden prototype segment`);
+          pathDiffs.push({ path: safePath, expected: redactJsonValue(expVal, 0, sensitive), actual: undefined });
           continue;
         }
+        const q = queryJsonPath(normalized, a.path);
+        if (!q.found) {
+          failures.push(`jsonPath ${safePath}: not found`);
+          pathDiffs.push({ path: safePath, expected: redactJsonValue(expVal, 0, sensitive), actual: undefined });
+          continue;
+        }
+        const safeExpected = redactJsonValue(expVal, 0, sensitive);
+        const safeActual = redactJsonValue(q.value, 0, sensitive);
         let ok = true;
         if (hasEq) ok = canonicalJson(q.value) === canonicalJson(a.equals);
         else if (Object.prototype.hasOwnProperty.call(a, "matches")) {
-          try { ok = new RegExp(safeString(a.matches)).test(safeString(q.value)); } catch (err: unknown) {
+          if (typeof a.matches !== "string") {
+            const msg = "matches must be a regex string";
+            failures.push(`jsonPath ${safePath}: ${msg}`);
+            pathDiffs.push({ path: safePath, expected: safeExpected, actual: safeActual, error: msg });
+            continue;
+          }
+          try { ok = new RegExp(a.matches).test(safeString(q.value)); } catch (err: unknown) {
             const msg = redactSensitiveText(errorMessage(err));
-            failures.push(redactSensitiveText(`jsonPath ${a.path}: invalid regex ${safeString(a.matches)}: ${msg}`));
-            pathDiffs.push({ path: redactSensitiveText(a.path), expected: redactJsonValue(a.matches), actual: redactJsonValue(q.value), error: msg });
+            failures.push(redactSensitiveText(`jsonPath ${safePath}: invalid regex ${safeString(safeExpected)}: ${msg}`));
+            pathDiffs.push({ path: safePath, expected: safeExpected, actual: safeActual, error: msg });
             continue;
           }
         }
         if (!ok) {
-          failures.push(redactSensitiveText(`jsonPath ${a.path}: expected ${JSON.stringify(expVal)}, got ${JSON.stringify(q.value)}`));
-          pathDiffs.push({ path: redactSensitiveText(a.path), expected: redactJsonValue(expVal), actual: redactJsonValue(q.value) });
+          failures.push(redactSensitiveText(`jsonPath ${safePath}: expected ${safeJsonStringify(safeExpected)}, got ${safeJsonStringify(safeActual)}`));
+          pathDiffs.push({ path: safePath, expected: safeExpected, actual: safeActual });
         }
       }
       if (pathDiffs.length > 0) diff.jsonPaths = pathDiffs;
@@ -552,7 +866,7 @@ export const stateFileDiffOraclePlugin: OraclePlugin = {
       score: failures.length === 0 ? 1 : 0,
       failures,
       ...(Object.keys(diff).length > 0 ? { diff } : {}),
-      metrics: { path: file.relPath, bytes: file.bytes, ignoredPaths: ignorePaths.length, candidateOutputHash }
+      metrics: { path: redactSensitiveText(file.relPath), bytes: file.bytes, ignoredPaths: ignorePaths.length, candidateOutputHash }
     };
   }
 };
@@ -587,44 +901,46 @@ export const ndjsonSummaryReporterPlugin: ReporterPlugin = {
   version: "1.0.0",
   format: "ndjson-summary",
   render(report: ParityReport): string {
+    const safeReport = isPlainObject(report) ? report : ({} as ParityReport);
     const header: Record<string, unknown> = {
       kind: "summary",
-      schemaVersion: redactSensitiveText(safeString(report.schemaVersion ?? "0.2.0")),
-      timestamp: redactSensitiveText(safeString(report.timestamp)),
+      schemaVersion: redactSensitiveText(safeString(safeReport.schemaVersion ?? "0.2.0")),
+      timestamp: redactSensitiveText(safeString(safeReport.timestamp)),
       gate: {
-        passed: Boolean(report.gate?.passed),
-        status: report.gate?.status ?? "incomplete",
-        exitCode: finiteNum(report.gate?.exitCode, 0),
-        reasons: Array.isArray(report.gate?.reasons) ? report.gate.reasons.map((r) => redactSensitiveText(safeString(r))) : []
+        passed: Boolean(safeReport.gate?.passed),
+        status: safeReport.gate?.status ?? "incomplete",
+        exitCode: finiteNum(safeReport.gate?.exitCode, 0),
+        reasons: Array.isArray(safeReport.gate?.reasons) ? safeReport.gate.reasons.map((r) => redactSensitiveText(safeString(r))) : []
       },
-      passed: finiteNum(report.passed, 0),
-      total: finiteNum(report.total, 0),
-      parity: finiteNum(report.parity, 0),
-      compositeScore: finiteNum(report.compositeScore, 0),
+      passed: finiteNum(safeReport.passed, 0),
+      total: finiteNum(safeReport.total, 0),
+      parity: finiteNum(safeReport.parity, 0),
+      compositeScore: finiteNum(safeReport.compositeScore, 0),
       hard: {
-        passed: finiteNum(report.hard?.passed, 0), failed: finiteNum(report.hard?.failed, 0),
-        skipped: finiteNum(report.hard?.skipped, 0), evaluated: finiteNum(report.hard?.evaluated, 0),
-        total: finiteNum(report.hard?.total, 0), parity: finiteNum(report.hard?.parity, 0)
+        passed: finiteNum(safeReport.hard?.passed, 0), failed: finiteNum(safeReport.hard?.failed, 0),
+        skipped: finiteNum(safeReport.hard?.skipped, 0), evaluated: finiteNum(safeReport.hard?.evaluated, 0),
+        total: finiteNum(safeReport.hard?.total, 0), parity: finiteNum(safeReport.hard?.parity, 0)
       },
       soft: {
-        passed: finiteNum(report.soft?.passed, 0), warned: finiteNum(report.soft?.warned, 0),
-        failed: finiteNum(report.soft?.failed, 0), skipped: finiteNum(report.soft?.skipped, 0),
-        evaluated: finiteNum(report.soft?.evaluated, 0), total: finiteNum(report.soft?.total, 0),
-        meanScore: finiteNum(report.soft?.meanScore, 0), parity: finiteNum(report.soft?.parity, 0)
+        passed: finiteNum(safeReport.soft?.passed, 0), warned: finiteNum(safeReport.soft?.warned, 0),
+        failed: finiteNum(safeReport.soft?.failed, 0), skipped: finiteNum(safeReport.soft?.skipped, 0),
+        evaluated: finiteNum(safeReport.soft?.evaluated, 0), total: finiteNum(safeReport.soft?.total, 0),
+        meanScore: finiteNum(safeReport.soft?.meanScore, 0), parity: finiteNum(safeReport.soft?.parity, 0)
       },
-      nextAction: report.nextAction ?? "none",
-      ...(report.antiCheat
+      nextAction: safeReport.nextAction ?? "none",
+      ...(safeReport.antiCheat
         ? {
             antiCheat: {
-              status: report.antiCheat.status,
-              reasons: Array.isArray(report.antiCheat.reasons) ? report.antiCheat.reasons.map((r) => redactSensitiveText(safeString(r))) : []
+              status: safeReport.antiCheat.status,
+              reasons: Array.isArray(safeReport.antiCheat.reasons) ? safeReport.antiCheat.reasons.map((r) => redactSensitiveText(safeString(r))) : []
             }
           }
         : {})
     };
 
     const lines = [JSON.stringify(header)];
-    for (const item of Array.isArray(report.results) ? report.results : []) {
+    for (const item of Array.isArray(safeReport.results) ? safeReport.results : []) {
+      if (!isPlainObject(item)) continue;
       const holdout = isHoldoutResult(item);
       const record: Record<string, unknown> = {
         kind: "invariant",

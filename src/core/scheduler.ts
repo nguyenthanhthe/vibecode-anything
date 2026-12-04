@@ -13,13 +13,20 @@ export interface BoundedParallelOptions {
 
 function describeInvalidValue(raw: unknown): string {
   if (typeof raw === "number") return String(raw);
-  if (typeof raw === "string") return JSON.stringify(raw);
+  if (typeof raw === "string") return JSON.stringify(raw.length > 120 ? `${raw.slice(0, 120)}...` : raw);
   if (typeof raw === "bigint") return `${raw}n`;
   if (typeof raw === "boolean" || typeof raw === "symbol") return String(raw);
   try {
-    return JSON.stringify(raw) ?? String(raw);
+    const json = JSON.stringify(raw);
+    if (json !== undefined) return json.length > 120 ? `${json.slice(0, 120)}...` : json;
   } catch {
-    return String(raw);
+    // Fall through to safe stringification for circular/proxy/null-prototype objects.
+  }
+  try {
+    const s = String(raw);
+    return s.length > 120 ? `${s.slice(0, 120)}...` : s;
+  } catch {
+    return "[Unserializable]";
   }
 }
 
@@ -62,7 +69,16 @@ export async function runBoundedParallel<T, R>(
   worker: (item: T, index: number) => Promise<R>,
   options?: BoundedParallelOptions
 ): Promise<R[]> {
+  if (options !== undefined && options !== null && typeof options !== "object") {
+    throw new VibecodeError("CONFIG_INVALID", `Invalid scheduler options ${describeInvalidValue(options)}: expected an object.`);
+  }
   const concurrency = normalizeConcurrency(options?.concurrency);
+  if (!Array.isArray(items)) {
+    throw new VibecodeError("CONFIG_INVALID", "runBoundedParallel requires an array of items.");
+  }
+  if (typeof worker !== "function") {
+    throw new VibecodeError("CONFIG_INVALID", "runBoundedParallel requires a worker function.");
+  }
   const total = items.length;
   if (total === 0) {
     return [];
