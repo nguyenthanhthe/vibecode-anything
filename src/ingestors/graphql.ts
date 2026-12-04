@@ -147,7 +147,12 @@ function stripSensitiveHeaders(headers: Record<string, string> | undefined): {
     const valStr = String(rawVal);
     if (isGraphqlSensitiveHeader(key)) {
       redacted = true;
-      if (valStr.trim()) secretValues.push(valStr.trim());
+      const trimmedVal = valStr.trim();
+      if (trimmedVal) {
+        secretValues.push(trimmedVal);
+        const bare = trimmedVal.replace(/^(?:bearer|basic|token|digest|apikey)\s+/i, "").trim();
+        if (bare && bare !== trimmedVal) secretValues.push(bare);
+      }
       continue;
     }
     candidate[key] = valStr;

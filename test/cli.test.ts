@@ -1126,6 +1126,26 @@ console.log("patched target");
     const diffImproved = await runCliAsync(["diff", "--baseline", failReportPath, "--pretty"], { cwd: tmpDir, env });
     assert.equal(diffImproved.status, 0, diffImproved.stderr);
     assert.match(diffImproved.stdout, /\[IMPROVED\]/);
+
+    // 13. lint --pretty on clean contract (exit 0) and secret-leaking contract (exit 1 without echoing secret)
+    const lintClean = await runCliAsync(["lint", "--pretty"], { cwd: tmpDir, env });
+    assert.equal(lintClean.status, 0, lintClean.stdout + lintClean.stderr);
+    assert.match(lintClean.stdout, /vibecode-anything lint/);
+    assert.match(lintClean.stdout, /\[PASS\]/);
+
+    const dirtyLintDir = path.join(tmpDir, "dirty-lint");
+    fs.mkdirSync(dirtyLintDir, { recursive: true });
+    await runCliAsync(["ingest", "--source", httpFile, "--force"], { cwd: dirtyLintDir, env });
+    const rawContract = JSON.parse(fs.readFileSync(path.join(dirtyLintDir, ".vibecode", "contract.json"), "utf8")) as {
+      invariants: Array<{ input: { headers?: Record<string, string> } }>;
+    };
+    rawContract.invariants[0].input.headers = { Authorization: "Bearer TOP_SECRET_LINT_999" };
+    fs.writeFileSync(path.join(dirtyLintDir, ".vibecode", "contract.json"), JSON.stringify(rawContract, null, 2), "utf8");
+
+    const lintDirty = await runCliAsync(["lint", "--pretty"], { cwd: dirtyLintDir, env });
+    assert.equal(lintDirty.status, 1, lintDirty.stdout + lintDirty.stderr);
+    assert.match(lintDirty.stdout, /SECRET_EXPOSED/);
+    assert.equal(lintDirty.stdout.includes("TOP_SECRET_LINT_999"), false, "lint output must not echo secret literal");
   } finally {
     removeDirSafe(tmpDir);
   }

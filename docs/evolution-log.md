@@ -398,3 +398,35 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **296 / 297 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **64 / 64 subtle bugs caught (100.0%)** across all 10 benchmark tasks & 9 categories vs. **0 / 64 (0.0%)** baseline; warm `--cache` replay achieved **2.36x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **96 files**, `259.6 kB` tarball (`1.2 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 18 — GitHub Action Baseline Regression Gate, Contract Lint CLI/SDK Auditor & Adversarial Fuzzing Suite
+
+**Theme:** Ship CI baseline regression gating in `action.yml`, a zero-dependency `vibecode-anything lint` contract health/security auditor + SDK API, and an adversarial fuzzing suite — plus coordinator hardening of every uncovered ingestor/Markdown edge case.
+
+### Parallel Agent Swarm Execution (`3 Workers`, `workspace: "share"`)
+
+| Agent Role | Branch Commit | Key Deliverables |
+| :--- | :---: | :--- |
+| `action-baseline-gate` | `01df93d` (`30ac117`) | Added `baseline` input, `regressed` output, and `$GITHUB_STEP_SUMMARY` regression section (env-var safe, zero `${{ ... }}` script injection) to `action.yml`; expanded `test/action-ci.test.ts` and `docs/github-action.md` |
+| `contract-lint-engine` | `73aca3f` (`557101e`) | Implemented zero-dependency `src/core/lint.ts` (`lintContract`, `formatPrettyLint`) auditing contract schema hygiene, secret exposure (`SECRET_EXPOSED`), holdout hygiene, duplicate/fragile invariants, and added `test/contract-lint.test.ts` |
+| `adversarial-fuzz-v04` | `ebddf11` (`43a9c50`) | Built `test/adversarial-ingestors.test.ts` covering prototype pollution, 50-level DoS nesting/regex bounds, 120-request parser scale, 6-sentinel zero-secret persistence torture, hostile UTF-8 BOM/NUL encodings, and Markdown/XSS/ANSI fuzzing |
+
+### Coordinator Hardening & CLI/SDK Wiring
+
+- **Ingestor Security & Edge-Case Fixes (`src/ingestors/*`, `src/core/regression.ts`):**
+  - Stripped UTF-8 BOM in `loadJson()` and sanitized userinfo / sensitive query parameters from persisted `baseUrl` in `importPostmanCollection` (`src/ingestors/bridges.ts`).
+  - Extracted bare auth tokens after `Bearer` / `Basic` / `Token` / `Digest` / `ApiKey` in `stripSensitiveHeaders()` (`src/ingestors/graphql.ts`) so failed probe errors never leak raw credentials.
+  - Escaped Markdown link brackets (`\[`/`\]`) in `escapeMarkdownInline()` (`src/core/regression.ts`) to neutralize `[x](javascript:...)` link injection in failure details.
+  - Enforced `HTTP_FILE_MAX_BYTES` size bounds on inline `.http` sources (`src/ingestors/http-file.ts`).
+- **CLI, SDK & Docs Alignment:** Wired `lint [--strict] [--pretty]` (`cmdLint`) in `src/cli.ts`, exported `lintContract` & `formatPrettyLint` + types from `src/index.ts`, added CLI/SDK/adversarial regression tests, and synced `README.md`, `skills/vibecode-anything/SKILL.md`, `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 18`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **315 / 316 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **64 / 64 subtle bugs caught (100.0%)** across all 10 benchmark tasks & 9 categories vs. **0 / 64 (0.0%)** baseline; warm `--cache` replay achieved **2.48x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **98 files**, `267.9 kB` tarball (`1.2 MB` unpacked), zero test/temp leaks.

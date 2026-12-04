@@ -216,6 +216,17 @@ export {
   validateContract,
   validateJsonSchema
 } from "./core/schema.js";
+export {
+  formatPrettyLint,
+  lintContract
+} from "./core/lint.js";
+export type {
+  ContractLintIssue,
+  ContractLintOptions,
+  ContractLintReport,
+  FormatPrettyLintOptions,
+  LintSeverity
+} from "./core/lint.js";
 
 // Incremental slices
 export {

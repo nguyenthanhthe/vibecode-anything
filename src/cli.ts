@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { readContract, readContractWithHoldouts, readHoldouts, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
+import { readContract, readContractWithHoldouts, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
 import { writeSpecFile } from "./core/spec-writer.js";
 import { writeHtmlReport } from "./core/html-report.js";
 import { writeParityBadgeSvg, writePrCommentMarkdown } from "./core/badge.js";
@@ -15,6 +15,7 @@ import { probeAdapters } from "./core/adapters.js";
 import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "./core/slices.js";
 import { startWatch, formatWatchEvent, formatPrettyWatchEvent } from "./core/watch.js";
 import { formatPrettyDoctor, runDoctor } from "./core/doctor.js";
+import { lintContract, formatPrettyLint } from "./core/lint.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.js";
 import type {
@@ -865,6 +866,23 @@ function cmdDiff(flags: FlagsMap): void {
   emit(sanitized);
 }
 
+function cmdLint(flags: FlagsMap): void {
+  let rawContract: unknown;
+  try {
+    rawContract = readRawContract(process.cwd());
+  } catch (err: unknown) {
+    if (err instanceof VibecodeError) throw err;
+    throw new VibecodeError("CONTRACT_INVALID", `Failed to parse .vibecode/contract.json: ${(err as Error)?.message ?? String(err)}`);
+  }
+  const report = lintContract(rawContract, { strict: flags.strict === true });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyLint(report, { color: Boolean(process.stdout.isTTY) }) + "\n");
+  } else {
+    emit({ command: "lint", ...report });
+  }
+  process.exitCode = report.exitCode;
+}
+
 function cmdHelp(): void {
   process.stdout.write(`vibecode-anything v${VERSION}
 
@@ -890,6 +908,7 @@ Commands:
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
   diff [--invariant <id>] [--baseline <report.json>] [--strict] [--pretty]
                                                Compare vs baseline report or show last result/diff
+  lint [--strict] [--pretty]                   Audit .vibecode/contract.json for secret leaks, weak checks & slice issues
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]
                                                Check Node, adapters, agent CLIs, and MCP registration
   mcp                                          Start the stdio MCP server
@@ -915,6 +934,7 @@ async function main(): Promise<void> {
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus(flags);
     else if (command === "diff") cmdDiff(flags);
+    else if (command === "lint") cmdLint(flags);
     else if (command === "doctor") await cmdDoctor(flags);
     else if (command === "mcp") {
       const { createMcpServer } = await import("./mcp/server.js");

@@ -150,6 +150,7 @@ Enforce behavioral + visual parity on every pull request with `action.yml`, auto
     strict: "true"
     cache: "true"
     badge: ".vibecode/parity.svg"
+    baseline: ".vibecode/baseline-report.json" # optional PR regression gate
 ```
 
 ### Programmatic TypeScript SDK
@@ -267,6 +268,7 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable), `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | `--pretty` |
 | `diff` | Compare `.vibecode/last-report.json` against a baseline report (`--baseline`) or inspect one invariant result | `--invariant <id>`, `--id <id>`, `--baseline <report.json>`, `--strict`, `--pretty` |
+| `lint` | Audit `.vibecode/contract.json` for leaked secrets, weak assertions, duplicate IDs/probes, and slice issues | `--strict`, `--pretty` |
 | `doctor` | Report environment health: Node, optional adapters, optional CLIs, coding agents, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>`, `--pretty` |
 | `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |
 | `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|all\|claude-code,cursor,antigravity,codex,opencode,windsurf,cline>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |

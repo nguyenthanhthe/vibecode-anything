@@ -37,6 +37,7 @@ function loadJson(filePath: string): unknown {
   } catch (err: unknown) {
     throw new VibecodeError("TARGET_MISSING", `Bridge file not found: ${filePath}`, { details: errorMessage(err) });
   }
+  if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
   try {
     return JSON.parse(raw);
   } catch (err: unknown) {
@@ -1270,8 +1271,24 @@ export async function importPostmanCollection(
 
   validateInvariantsOrThrow(invariants, "postman");
 
-  const resolvedBaseUrl =
+  const rawResolvedBaseUrl =
     (typeof options.baseUrl === "string" && options.baseUrl.trim()) || firstOrigin || undefined;
+  let resolvedBaseUrl: string | undefined;
+  if (rawResolvedBaseUrl) {
+    try {
+      const u = new URL(rawResolvedBaseUrl);
+      u.username = "";
+      u.password = "";
+      const safeParams = new URLSearchParams();
+      for (const [k, v] of u.searchParams.entries()) {
+        if (!isSensitiveQueryParam(k.trim())) safeParams.append(k, v);
+      }
+      u.search = safeParams.toString();
+      resolvedBaseUrl = u.toString().replace(/\/$/, "") === u.origin ? u.origin : u.toString();
+    } catch {
+      resolvedBaseUrl = undefined;
+    }
+  }
 
   return {
     domain: "api",

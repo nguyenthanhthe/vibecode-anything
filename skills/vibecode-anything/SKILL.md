@@ -28,6 +28,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 4. **Watch & Diagnose**
    - `vibecode-anything watch --target "<cmd-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]` re-verifies on edits while preserving holdouts.
    - `vibecode-anything doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]` checks Node, adapters, agent CLIs, and MCP registration.
+   - `vibecode-anything lint [--strict] [--pretty]` audits `.vibecode/contract.json` for exposed secrets, weak checks, and slice issues.
 
 5. **Inspect Status & Diffs**
    - `vibecode-anything status [--pretty]` prints contract metadata, holdout/adapter counts, slices, and the last report summary.

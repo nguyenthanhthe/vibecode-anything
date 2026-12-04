@@ -648,7 +648,7 @@ test("zero secret persistence torture suite: all 6 sentinels vanish from curl, g
       {
         fetchJson: async () => {
           throw new Error(
-            `Upstream rejected ${gqlBaseUrl} with Authorization: Bearer ADV_BEARER_999 Cookie: sid=ADV_COOKIE_888 key=ADV_VAULT_444`
+            `Upstream rejected ${gqlBaseUrl} with Authorization: Bearer ADV_BEARER_999 Rejected bare ADV_BEARER_999 Cookie: sid=ADV_COOKIE_888 key=ADV_VAULT_444`
           );
         }
       }
@@ -766,7 +766,10 @@ test("zero secret persistence torture suite: all 6 sentinels vanish from curl, g
       "utf8"
     );
 
-    const pmRes = await importPostmanCollection(pmFile, { includeMutating: true });
+    const pmRes = await importPostmanCollection(pmFile, {
+      includeMutating: true,
+      baseUrl: "https://pmbase:ADV_USERPASS_666@api.example.test?api_key=ADV_QUERY_777"
+    });
     assert.equal(pmRes.invariants.length, 1);
     assert.equal(pmRes.invariants[0].input.query?.safe, "1");
     assertZeroSentinels("importPostmanCollection result", pmRes);
@@ -1178,8 +1181,9 @@ test("markdown, XSS, delimiter, and ANSI injection fuzzing: compareReports -> re
   assert.ok(md.includes("&lt;img src=x onerror=alert(1)&gt;"), "Failure text <img> must be HTML-escaped");
   assert.ok(md.includes("&lt;iframe src=javascript:alert(1)&gt;"), "Failure text <iframe> must be HTML-escaped");
 
-  // Pipes in failure details are escaped
+  // Pipes and Markdown links in failure details are escaped outside code spans
   assert.ok(md.includes("\\|"), "Pipes in failure details must be escaped");
+  assert.ok(md.includes("\\[x\\](javascript:alert(1))"), "Markdown link brackets in failure details must be backslash-escaped");
 
   // No injected standalone Markdown headings or fenced code block openings from newline injection
   const mdLines = md.split("\n");
@@ -1199,13 +1203,18 @@ test("markdown, XSS, delimiter, and ANSI injection fuzzing: compareReports -> re
   assert.ok(brokenLine, "Expected Newly Broken bullet line for xssId");
   assert.match(brokenLine, /````[^`]*```fence```[^`]*````/, "Code span containing ``` must use a 4+ backtick fence");
 
-  // Outside code spans on bullet lines, raw `<script>` or `<img` or `<iframe` must NEVER appear
+  // Outside code spans on bullet lines, raw `<script>`, `<img>`, `<iframe>`, or unescaped `javascript:` links must NEVER appear
   for (const line of mdLines) {
-    // Strip properly balanced 1-to-6 backtick inline code spans before scanning for raw HTML tags
+    // Strip properly balanced 1-to-6 backtick inline code spans before scanning for raw HTML tags or unescaped links
     const withoutCodeSpans = line.replace(/(`+)(?:(?!\1).)*\1/g, "");
     assert.equal(/<script\b/i.test(withoutCodeSpans), false, `Raw <script> leaked outside code span: ${line}`);
     assert.equal(/<img\b/i.test(withoutCodeSpans), false, `Raw <img> leaked outside code span: ${line}`);
     assert.equal(/<iframe\b/i.test(withoutCodeSpans), false, `Raw <iframe> leaked outside code span: ${line}`);
+    assert.equal(
+      /(?<!\\)\[[^\]]+\]\(javascript:/i.test(withoutCodeSpans),
+      false,
+      `Unescaped Markdown javascript: link leaked outside code span: ${line}`
+    );
   }
 
   // 7c. buildSpecMarkdown fence & table delimiter safety

@@ -905,6 +905,12 @@ export async function ingestHttpFile(options: IngestOptions = {}, deps: IngestDe
   }
 
   if (!isFileSource) {
+    if (Buffer.byteLength(rawSource, "utf8") > HTTP_FILE_MAX_BYTES) {
+      throw new VibecodeError(
+        "BRIDGE_FORMAT_ERROR",
+        `Inline HTTP source exceeds maximum size of ${HTTP_FILE_MAX_BYTES} bytes`
+      );
+    }
     if (!isHttpFileText(rawSource)) {
       throw new VibecodeError(
         "BRIDGE_FORMAT_ERROR",

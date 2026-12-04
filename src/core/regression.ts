@@ -148,6 +148,8 @@ function escapeMarkdownInline(input: string): string {
   return sanitizeLine(input)
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
     .replace(/\|/g, "\\|");
 }
 

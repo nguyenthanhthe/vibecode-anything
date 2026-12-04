@@ -70,3 +70,6 @@
 
 - [x] **64/64 Subtle-Bug Benchmark Milestone, MCP v0.4 Full Parity & Example 09 (`.http` + `diff --baseline`)**
   - **Scope:** Added `benchmarks/tasks/10-http-file-schema-api` + 8 `.http` & JSON Schema mutants reaching `64 / 64` (`100.0%`) vs `0 / 64` baseline (`benchmarks/run.ts`), added `sarifPath`/`junitPath` (`vibecode_report`), `baselinePath`/`strict` (`vibecode_diff`), & `postman`/`curl`/`graphql`/`http-file` (`vibecode_ingest`) in `src/mcp/server.ts`, added offline `examples/09-http-file-regression`, and added `not` `$ref` resolution in `src/ingestors/api-repo.ts`.
+
+- [x] **GitHub Action `baseline` Gate, Contract `lint` Auditor & Adversarial Fuzzing Hardening**
+  - **Scope:** Added `baseline` input & `regressed` output + `$GITHUB_STEP_SUMMARY` regression section to `action.yml` (`test/action-ci.test.ts`, `docs/github-action.md`), built zero-dep `lintContract`/`formatPrettyLint` + CLI `lint` (`src/core/lint.ts`, `src/cli.ts`, `src/index.ts`, `test/contract-lint.test.ts`), and added `test/adversarial-ingestors.test.ts` alongside localized redaction/BOM/size/Markdown fixes in `bridges.ts`, `graphql.ts`, `http-file.ts`, and `regression.ts`.
