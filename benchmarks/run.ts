@@ -20,6 +20,7 @@ import { renderFrame as renderPricingCard } from "./tasks/03-image-pricing-card/
 import { render as renderWizardFrames } from "./tasks/04-video-modal-wizard/render.ts";
 import * as task06 from "./tasks/06-repo-sdk-exports/task.ts";
 import * as task07 from "./tasks/07-openapi-yaml-api/task.ts";
+import * as task08 from "./tasks/08-postman-collection-api/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -250,6 +251,20 @@ async function naivePetstoreApiCheck(baseUrl: string): Promise<boolean> {
   return notFound.status === 404;
 }
 
+async function naiveCatalogApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/health", "/v1/catalog?active=true"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function naiveRepoCheck(repoDir: string): boolean {
   const pkgPath = path.join(repoDir, "package.json");
   if (!fs.existsSync(pkgPath)) return false;
@@ -276,6 +291,28 @@ function naiveSecurityCliCheck(targetCmd: string, cwd: string, fixtureJson: stri
     try { JSON.parse(r1.stdout); r1Json = true; } catch { /* ignore */ }
     try { JSON.parse(r2.stdout); r2Json = true; } catch { /* ignore */ }
     return r1.exitCode === 0 && r1Json && r2.exitCode === 0 && r2Json;
+  } finally {
+    removeDirSafe(scratchDir);
+  }
+}
+
+function naiveStateCliCheck(targetCmd: string, cwd: string, fixtureJson: string): boolean {
+  const [bin, ...base] = splitCommand(targetCmd);
+  const scratchDir = fs.mkdtempSync(path.join(cwd, "naive-state-"));
+  try {
+    const r = runCommand(bin, [...base, "sync", "--out", "state.json"], { stdin: fixtureJson, cwd: scratchDir });
+    if (r.exitCode !== 0) return false;
+    let stdoutJson = false;
+    try { JSON.parse(r.stdout); stdoutJson = true; } catch { /* ignore */ }
+    if (!stdoutJson) return false;
+    const stateFile = path.join(scratchDir, "state.json");
+    if (!fs.existsSync(stateFile)) return false;
+    try {
+      const stateDoc = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      return Boolean(stateDoc && typeof stateDoc === "object" && !Array.isArray(stateDoc));
+    } catch {
+      return false;
+    }
   } finally {
     removeDirSafe(scratchDir);
   }
@@ -587,6 +624,82 @@ if (key === "inspect --format json") {
 // Unseen / holdout probe: returns exit 0 stub instead of real validation
 process.stdout.write(JSON.stringify({ ok: true, probe: key }) + "\\n");
 process.exit(0);
+`;
+
+const STATE_CLI_REF_SRC = `#!/usr/bin/env node
+import fs from "node:fs";
+
+const VERSION = "1.0.0";
+const HELP = \`Usage: state-cli <command> [options]
+
+Commands:
+  sync     Write runtime state summary from stdin to --out <file>
+
+Options:
+  --out <file>     Output JSON file path
+  --version        Show version
+\`;
+
+function readStdin() {
+  try {
+    return fs.readFileSync(0, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function getFlag(args, name) {
+  const idx = args.indexOf(name);
+  if (idx < 0) return { present: false, value: undefined };
+  const next = args[idx + 1];
+  if (next === undefined || next.startsWith("--")) return { present: true, value: undefined };
+  return { present: true, value: next };
+}
+
+const [cmd, ...args] = process.argv.slice(2);
+if (!cmd || cmd === "--help" || cmd === "-h") {
+  process.stdout.write(HELP);
+  process.exit(cmd ? 0 : 1);
+}
+if (cmd === "--version") {
+  process.stdout.write(\`state-cli \${VERSION}\\n\`);
+  process.exit(0);
+}
+if (cmd.startsWith("-")) {
+  process.stderr.write(\`state-cli: unknown flag "\${cmd}"\\n\`);
+  process.exit(1);
+}
+if (cmd === "sync") {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write("Usage: state-cli sync --out <file>\\nReads JSON array from stdin.\\n");
+    process.exit(0);
+  }
+  const outFlag = getFlag(args, "--out");
+  if (!outFlag.present || !outFlag.value) {
+    process.stderr.write("sync: --out requires a file path\\n");
+    process.exit(2);
+  }
+  const raw = readStdin().trim();
+  if (!raw) {
+    process.stderr.write("sync: expected JSON array on stdin\\n");
+    process.exit(2);
+  }
+  let rows;
+  try {
+    rows = JSON.parse(raw);
+    if (!Array.isArray(rows)) throw new Error("expected array");
+  } catch {
+    process.stderr.write("sync: invalid JSON on stdin\\n");
+    process.exit(2);
+  }
+  const statePayload = { service: "state-cli", mode: "readonly", count: rows.length };
+  fs.writeFileSync(outFlag.value, JSON.stringify(statePayload) + "\\n", "utf8");
+  process.stdout.write(JSON.stringify({ ok: true, file: outFlag.value, count: rows.length }) + "\\n");
+  process.exit(0);
+}
+
+process.stderr.write(\`state-cli: unknown command "\${cmd}"\\n\`);
+process.exit(1);
 `;
 
 /* ------------------------------------------------------------------ *
@@ -1114,7 +1227,12 @@ async function runBenchmarks(): Promise<void> {
         cleanHardParity: cleanReport.hard.parity
       });
 
-      const repoMutants: Array<{ bugId: string; description: string; mutate: (dir: string) => void }> = [
+      const repoMutants: Array<{
+        bugId: string;
+        description: string;
+        mutate: (dir: string) => void;
+        verifyExtra?: (report: ParityReport) => boolean;
+      }> = [
         {
           bugId: "repo-missing-named-export",
           description: "drops exported SDK_VERSION symbol while package builds & exports others",
@@ -1167,6 +1285,19 @@ async function runBenchmarks(): Promise<void> {
             if (patched === src) throw new Error("repo-barrel-missing-default patch had no effect");
             fs.writeFileSync(idxPath, patched, "utf8");
           }
+        },
+        {
+          bugId: "repo-subpath-dropped-export",
+          description: "keeps src/index.mjs intact & src/helpers.mjs on disk (exporting noop), but drops clamp from ./helpers subpath",
+          mutate: (dir) => {
+            const helpersPath = path.join(dir, "src", "helpers.mjs");
+            const src = fs.readFileSync(helpersPath, "utf8");
+            const patched = "export function noop() {\n  return null;\n}\n";
+            if (patched === src) throw new Error("repo-subpath-dropped-export patch had no effect");
+            fs.writeFileSync(helpersPath, patched, "utf8");
+          },
+          verifyExtra: (r) =>
+            r.results.some((res) => res.id === "inv-repo-exports-helpers" && res.status === "fail")
         }
       ];
 
@@ -1176,12 +1307,13 @@ async function runBenchmarks(): Promise<void> {
         m.mutate(mutDir);
         const baselinePassed = naiveRepoCheck(mutDir);
         const report = await verifyContract(contract, makeCtx(workDir, contract, mutDir, false));
+        const extraOk = m.verifyExtra ? m.verifyExtra(report) : true;
         mutations.push({
           domain: "repo",
           bugId: m.bugId,
           description: m.description,
           baselineCaught: !baselinePassed,
-          oracleCaught: !report.gate.passed,
+          oracleCaught: !report.gate.passed && extraOk,
           gateStatus: report.gate.status,
           sampleDiff: summarizeFailure(report)
         });
@@ -1251,6 +1383,88 @@ async function runBenchmarks(): Promise<void> {
         await task07.withReference({ options: m.opts }, async ({ url }) => {
           const baselinePassed = await naivePetstoreApiCheck(url);
           const report = await verifyContract(contract, makeCtx(workDir, contract, url, false));
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+    }
+
+    /* ---- 6c. Postman Collection v2.1 API (08-postman-collection-api) ---- */
+    {
+      const workDir = path.join(rootTmp, "postman-collection-api");
+      fs.mkdirSync(workDir, { recursive: true });
+      task08.prepare();
+      const collectionPath = task08.ingestOptions().source;
+      let contract: ContractV02 | undefined;
+
+      await task08.withReference({}, async ({ url }) => {
+        const t0 = performance.now();
+        // Auto-ingest with ZERO --domain flag: verify Postman v2.1 auto-detection
+        const ing = await ingest({ source: collectionPath, cwd: workDir, baseUrl: url });
+        const ingestMs = performance.now() - t0;
+        if (ing.domain !== "api" || ing.sources[0]?.kind !== "postman") {
+          throw new Error(
+            `expected Postman auto-ingest (domain=api, kind=postman), got domain=${ing.domain}, kind=${ing.sources[0]?.kind}`
+          );
+        }
+        contract = makeContractFromIngest(task08.id, collectionPath, ing);
+
+        const t1 = performance.now();
+        const cleanReport = await verifyContract(contract, makeCtx(workDir, contract, url, false));
+        const verifyMs = performance.now() - t1;
+        if (!cleanReport.gate.passed) {
+          throw new Error(`clean 08-postman-collection-api failed gate: ${summarizeFailure(cleanReport)}`);
+        }
+
+        coverage.push({
+          task: task08.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: contract.invariants.length,
+          hard: contract.invariants.filter((i) => i.severity === "hard").length,
+          soft: contract.invariants.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanReport.gate.status,
+          cleanHardParity: cleanReport.hard.parity
+        });
+      });
+
+      if (!contract) throw new Error("08-postman-collection-api contract was not generated");
+      const postmanContract = contract;
+
+      const postmanMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task08.CatalogApiOptions;
+      }> = [
+        {
+          bugId: "postman-array-item-type-drift",
+          description: "items[0].priceCents returned as string \"1999\" instead of integer 1999 (HTTP 200, valid JSON)",
+          opts: { arrayItemTypeDrift: true }
+        },
+        {
+          bugId: "postman-missing-saved-field",
+          description: "omits currency field required by Postman saved response example schema (HTTP 200, valid JSON)",
+          opts: { missingSavedField: true }
+        },
+        {
+          bugId: "postman-wrong-subset-status",
+          description: "returns status \"paused\" instead of \"active\" on /v1/catalog?active=true (HTTP 200, valid JSON)",
+          opts: { wrongSubsetStatus: true }
+        }
+      ];
+
+      for (const m of postmanMutants) {
+        await task08.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveCatalogApiCheck(url);
+          const report = await verifyContract(postmanContract, makeCtx(workDir, postmanContract, url, false));
           mutations.push({
             domain: "api",
             bugId: m.bugId,
@@ -1405,6 +1619,55 @@ async function runBenchmarks(): Promise<void> {
           oracleCaught: !report.gate.passed && extraOk,
           gateStatus: report.gate.status,
           sampleDiff: summarizeFailure(report, m.domain === "anticheat")
+        });
+      }
+
+      /* ---- 7a-extra. Sandbox fs-diff silent file content modification ---- */
+      {
+        const fsModDir = path.join(rootTmp, "security-fs-modify");
+        fs.mkdirSync(fsModDir, { recursive: true });
+        const refStateCliPath = path.join(fsModDir, "reference.mjs");
+        fs.writeFileSync(refStateCliPath, STATE_CLI_REF_SRC, "utf8");
+        const refStateTarget = `${quote(process.execPath)} ${quote(refStateCliPath)}`;
+
+        const fsModIng = await ingest({
+          domain: "cli",
+          source: refStateTarget,
+          name: "security-fs-modify-cli",
+          cwd: fsModDir,
+          fsDiff: true,
+          probes: [{ name: "sync-state", args: ["sync", "--out", "state.json"], stdin: SECURITY_CLI_FIXTURE }]
+        });
+        const fsModContract = makeContractFromIngest("security-fs-modify-cli", refStateTarget, fsModIng);
+        const cleanFsMod = await verifyContract(fsModContract, makeCtx(fsModDir, fsModContract, refStateTarget, false));
+        if (!cleanFsMod.gate.passed) {
+          throw new Error(`clean security fs-modify CLI failed gate: ${summarizeFailure(cleanFsMod)}`);
+        }
+
+        const mutSource = STATE_CLI_REF_SRC.replace(
+          'const statePayload = { service: "state-cli", mode: "readonly", count: rows.length };',
+          'const statePayload = { service: "state-cli", mode: "tampered", count: rows.length };'
+        );
+        if (mutSource === STATE_CLI_REF_SRC) {
+          throw new Error("Security CLI mutant patch had no effect: fs-diff-silent-file-modify");
+        }
+        const mutStateCliPath = path.join(fsModDir, "fs-diff-silent-file-modify.mjs");
+        fs.writeFileSync(mutStateCliPath, mutSource, "utf8");
+        const mutStateTarget = `${quote(process.execPath)} ${quote(mutStateCliPath)}`;
+
+        const baselinePassed = naiveStateCliCheck(mutStateTarget, fsModDir, SECURITY_CLI_FIXTURE);
+        const report = await verifyContract(fsModContract, makeCtx(fsModDir, fsModContract, mutStateTarget, false));
+        const shaMismatchCaught = report.results.some((res) =>
+          res.failures?.some((f) => f.includes("fsEffect state.json") && f.includes("sha256 mismatch"))
+        );
+        mutations.push({
+          domain: "sandbox",
+          bugId: "fs-diff-silent-file-modify",
+          description: "identical golden stdout, exit 0, and valid state.json, but silently modifies state.json contents",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && shaMismatchCaught,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
         });
       }
 
