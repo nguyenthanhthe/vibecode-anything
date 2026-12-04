@@ -259,6 +259,11 @@ test("buildHtmlReport renders Before/After base64 PNG slider and Diff Heatmap to
     assert.ok(html.includes(diffB64), "should embed diff heatmap PNG as base64 data URI");
     assert.match(html, /<input[\s\S]*?type="range"[\s\S]*?min="0"[\s\S]*?max="100"[\s\S]*?value="50"/);
     assert.match(html, /data-diff-toggle[^>]*>Diff Heatmap</);
+    assert.match(
+      html,
+      /\.compare-diff-layer\[hidden\]\s*\{\s*display\s*:\s*none\s*;?\s*\}/,
+      "should hide .compare-diff-layer when [hidden] is set so .compare-img display: block cannot occlude split slider"
+    );
     assert.match(html, /badge-warn">PASS WITH WARNINGS</);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
