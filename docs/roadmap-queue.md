@@ -58,3 +58,6 @@
 
 - [x] **Zero-Dep Copy-as-cURL Ingestor, 50/50 Subtle-Bug Milestone & Concurrency/Scale Stress Suite**
   - **Scope:** Auto-detected `ingestCurl` (`src/ingestors/curl.ts`, `test/curl-ingest.test.ts`) with POSIX/Windows continuation parsing and secret stripping, `08-postman-collection-api` + 50/50 benchmark suite (`benchmarks/run.ts`), and `test/stress-concurrency.test.ts` (concurrent cache, 60-invariant scale, YAML depth bomb, Unicode paths, chunked MCP stdio).
+
+- [x] **Zero-Dep GraphQL SDL/Introspection Ingestor, `doctor --pretty` + Agent Detection & cURL/Postman Walkthrough**
+  - **Scope:** Zero-dep `ingestGraphql` / `parseGraphqlSchema` (`src/ingestors/graphql.ts`, `test/graphql-ingest.test.ts`) auto-detected for `.graphql`/`.gql`/introspection JSON, coding agent PATH probing + `formatPrettyDoctor` wired into `doctor --pretty` (`src/core/doctor.ts`, `src/cli.ts`), offline `examples/07-curl-postman-rebuild`, and GitHub repository discovery topics.

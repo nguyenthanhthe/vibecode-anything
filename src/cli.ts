@@ -13,7 +13,7 @@ import { verifyContract } from "./oracles/index.js";
 import { probeAdapters } from "./core/adapters.js";
 import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "./core/slices.js";
 import { startWatch, formatWatchEvent } from "./core/watch.js";
-import { runDoctor } from "./core/doctor.js";
+import { formatPrettyDoctor, runDoctor } from "./core/doctor.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.js";
 import type {
@@ -724,7 +724,11 @@ async function cmdDoctor(flags: FlagsMap): Promise<void> {
     ...(antigravityDir ? { antigravityDir } : {}),
     strict
   });
-  emit(report);
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyDoctor(report, { color: Boolean(process.stdout.isTTY) }) + "\n");
+  } else {
+    emit(report);
+  }
   process.exitCode = report.exitCode;
 }
 
@@ -820,7 +824,7 @@ function cmdHelp(): void {
 
 Commands:
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -838,8 +842,8 @@ Commands:
                                                Re-run verification automatically on file changes
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
   diff [--invariant <id>] [--pretty]           Show the last result/diff for one invariant or full report
-  doctor [--scope project|global] [--strict] [--antigravity-dir <dir>]
-                                               Check Node, adapters, optional CLIs, and MCP registration
+  doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]
+                                               Check Node, adapters, agent CLIs, and MCP registration
   mcp                                          Start the stdio MCP server
   setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--dry-run]
                                                Register MCP + SKILL.md for coding agents

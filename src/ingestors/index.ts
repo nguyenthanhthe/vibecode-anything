@@ -4,6 +4,7 @@ import { VibecodeError } from "../core/errors.js";
 import { ingest as ingestCli } from "./cli.js";
 import { isPostmanCollectionDoc } from "./bridges.js";
 import { isCurlCommandText } from "./curl.js";
+import { isGraphqlIntrospectionDoc, isGraphqlSchemaText } from "./graphql.js";
 import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
 const INGESTORS: Record<string, IngestorFn> = {
@@ -50,7 +51,8 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
     const mod = await import("./bridges.js");
     return (options = {}) => mod.importPostmanCollection(options.source || "", options);
   },
-  curl: async () => (await import("./curl.js")).ingestCurl
+  curl: async () => (await import("./curl.js")).ingestCurl,
+  graphql: async () => (await import("./graphql.js")).ingestGraphql
 };
 
 export function listDomains(): string[] {
@@ -82,10 +84,12 @@ export function detectDomain(source: unknown): Domain {
     if (VIDEO_EXTS_EXT.has(ext)) return "video";
     if (ext === ".har") return "api";
     if (ext === ".curl") return "api";
+    if (ext === ".graphql" || ext === ".gql") return "api";
     if (ext === ".sh" || ext === ".txt") {
       try {
         const head = readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES);
         if (isCurlCommandText(head)) return "api";
+        if (isGraphqlSchemaText(head)) return "api";
       } catch {
         // fall through
       }
@@ -105,6 +109,7 @@ export function detectDomain(source: unknown): Domain {
           const rec = doc as Record<string, unknown>;
           if ((rec.openapi || rec.swagger) && rec.paths) return "api";
           if (isPostmanCollectionDoc(doc)) return "api";
+          if (isGraphqlIntrospectionDoc(doc)) return "api";
         }
       } catch {
         // fall through
@@ -112,6 +117,7 @@ export function detectDomain(source: unknown): Domain {
     }
   }
   if (isCurlCommandText(s)) return "api";
+  if (isGraphqlSchemaText(s)) return "api";
   return "cli";
 }
 
@@ -217,9 +223,62 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         const { ingestCurl } = await import("./curl.js");
         result = await ingestCurl(options, deps);
       } else {
-        domain = options.domain || detectDomain(options.source);
-        const fn = await getIngestor(domain);
-        result = await fn(options, deps);
+        let routeGraphql = false;
+        if (
+          typeof options.source === "string" &&
+          options.source.trim().length > 0 &&
+          (!options.domain || options.domain === "api")
+        ) {
+          const trimmed = options.source.trim();
+          if (isGraphqlSchemaText(trimmed)) {
+            routeGraphql = true;
+          } else if (!/[\r\n]/.test(trimmed)) {
+            const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+            const ext = path.extname(candidate).toLowerCase();
+            if (ext === ".graphql" || ext === ".gql") {
+              routeGraphql = true;
+            } else if (ext === ".json") {
+              try {
+                if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                  const parsed: unknown = JSON.parse(fs.readFileSync(candidate, "utf8"));
+                  if (isGraphqlIntrospectionDoc(parsed)) {
+                    routeGraphql = true;
+                  }
+                }
+              } catch {
+                // fall through
+              }
+            } else if (ext === ".txt") {
+              try {
+                if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                  if (isGraphqlSchemaText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES))) {
+                    routeGraphql = true;
+                  }
+                }
+              } catch {
+                // fall through
+              }
+            }
+          } else if (trimmed.startsWith("{")) {
+            try {
+              const parsed: unknown = JSON.parse(trimmed);
+              if (isGraphqlIntrospectionDoc(parsed)) {
+                routeGraphql = true;
+              }
+            } catch {
+              // fall through
+            }
+          }
+        }
+        if (routeGraphql) {
+          domain = "api";
+          const { ingestGraphql } = await import("./graphql.js");
+          result = await ingestGraphql(options, deps);
+        } else {
+          domain = options.domain || detectDomain(options.source);
+          const fn = await getIngestor(domain);
+          result = await fn(options, deps);
+        }
       }
     }
   }

@@ -23,6 +23,20 @@ export {
 export type {
   ParsedCurlRequest
 } from "./ingestors/curl.js";
+export {
+  ingestGraphql,
+  isGraphqlIntrospectionDoc,
+  isGraphqlSchemaText,
+  parseGraphqlSchema
+} from "./ingestors/graphql.js";
+export type {
+  GraphqlArgSpec,
+  GraphqlFieldSpec,
+  GraphqlInputFieldSpec,
+  GraphqlTypeDef,
+  GraphqlTypeRef,
+  ParsedGraphqlSchema
+} from "./ingestors/graphql.js";
 
 // Oracles
 export {
@@ -210,15 +224,19 @@ export type {
 
 // Environment diagnostics (doctor)
 export {
+  formatPrettyDoctor,
   runDoctor
 } from "./core/doctor.js";
 export type {
   BinaryProbeResult,
+  DoctorAgentEntry,
+  DoctorAgentsSummary,
   DoctorCheck,
   DoctorCheckStatus,
   DoctorDeps,
   DoctorOptions,
-  DoctorReport
+  DoctorReport,
+  FormatPrettyDoctorOptions
 } from "./core/doctor.js";
 
 // Client MCP + skill setup

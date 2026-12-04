@@ -191,11 +191,11 @@ flowchart LR
 | :--- | :---: | :--- | :--- | :--- |
 | `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probes, `--fs-diff`, `--from-commands` | Exit code, stdout/stderr, JSON schema, `jsonPaths`, fs side-effects, golden diff | None (Node built-in) |
 | `web` / `url` | Verified | Routes (`--crawl-depth`), HTML & interactive landmarks, `--from-har`, `--header`, `--storage-state` | `web_route`, `web_flow`, `web_network`, `pageerror` / HTTP `>= 500` checks | `Playwright` optional (native `fetch` fallback) |
-| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), Postman v2.x collections, Copy-as-cURL, REST endpoints & `.har` traces | Status, JSON subset, JSON schema, headers | None (native `fetch` + built-in YAML parser) |
+| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), GraphQL SDL/Introspection (`.graphql`, `.gql`, `__schema`), Postman v2.x, Copy-as-cURL, REST & `.har` traces | Status, JSON subset, JSON schema, headers | None (native `fetch` + built-in YAML/GraphQL parsers) |
 | `repo` | Verified | Exported symbol scan | `repo_exports` | None (Node built-in) |
 | `image` | Verified | Dimensions, palette, XY-cut layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff PNG, palette, region IoU | `sharp` optional (pure-Node PNG built-in) |
 | `video` | Verified | Scene + periodic keyframes (`--crop`) or PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU + live URL scroll capture | `ffmpeg`/`ffprobe` optional (frame dir works) |
-| `rea` / `cli-anything` / `postman` / `curl` | Verified | Thin JSON contract, Postman v2.x & Copy-as-cURL importers | Reuses the same multi-modal oracles | None (JSON / cURL bridge) |
+| `rea` / `cli-anything` / `postman` / `curl` / `graphql` | Verified | Thin JSON contract, Postman v2.x, Copy-as-cURL & GraphQL importers | Reuses the same multi-modal oracles | None (JSON / cURL / GraphQL bridge) |
 
 ## Examples
 
@@ -207,6 +207,7 @@ node examples/02-web-image-rebuild/run.ts    # Web HTTP fallback + pure-Node PNG
 node examples/03-gron-cli-rebuild/run.ts     # Real-world gron CLI rebuild -> external holdout redaction -> deterministic SPEC.md
 node examples/04-autonomous-run-loop/run.ts  # Closed-loop Goldfish run (mock agent): Iter 1 fail -> Iter 2 fix -> 100% + report.html
 node examples/05-openapi-yaml-rebuild/run.ts # OpenAPI 3.0.3 YAML auto-ingest -> HTTP verify --pretty -> badge SVG + PR Markdown
+node examples/07-curl-postman-rebuild/run.ts # Copy-as-cURL & Postman v2.1 auto-ingest -> pretty DX -> SARIF/JUnit/badge/MD
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -216,6 +217,7 @@ node examples/05-openapi-yaml-rebuild/run.ts # OpenAPI 3.0.3 YAML auto-ingest ->
 | [Example 03 — Real-World `gron` CLI Rebuild (`gron-cli`)](examples/03-gron-cli-rebuild/README.md) | `cli` | Rebuilds `gron` + `--ungron` against isolated external holdout probes, verifies byte-for-byte deterministic `.vibecode/SPEC.md`, redacts failing holdouts, and proves `100%` strict parity. |
 | [Example 04 — Autonomous Goldfish `run` Loop](examples/04-autonomous-run-loop/README.md) | `cli` | Drives `vibecode-anything run` end-to-end with a deterministic fresh-context mock agent from failing build to `100%` parity and writes `.vibecode/report.html`. |
 | [Example 05 — OpenAPI 3.0.3 YAML API Rebuild (`petstore`)](examples/05-openapi-yaml-rebuild/README.md) | `api` | Auto-ingests OpenAPI 3.0.3 YAML (`$ref` + `allOf`) without `--domain`, catches schema/filter/404 bugs on HTTP `200`, passes `--pretty`, and emits `.vibecode/report.html`, parity SVG badge, and PR Markdown summary. |
+| [Example 07 — Copy-as-cURL & Postman v2.1 Rebuild](examples/07-curl-postman-rebuild/README.md) | `api` | Zero-flag Copy-as-cURL & Postman v2.1 auto-ingest with secret stripping, `--pretty` (`verify`, `status`, `diff`), and HTML/SVG/Markdown/SARIF 2.1.0/JUnit XML exports. |
 
 ## Benchmarks
 
@@ -261,7 +263,7 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | `--pretty` |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>`, `--pretty` |
-| `doctor` | Report environment health: Node, optional adapters, optional CLIs, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>` |
+| `doctor` | Report environment health: Node, optional adapters, optional CLIs, coding agents, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>`, `--pretty` |
 | `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |
 | `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|all\|claude-code,cursor,antigravity,codex,opencode,windsurf,cline>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
 | `help` | Print CLI usage summary (also `--help` / `-h` after any subcommand) | `--help`, `-h` |

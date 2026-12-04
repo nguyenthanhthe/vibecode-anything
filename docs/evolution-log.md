@@ -310,3 +310,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **253 / 254 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **50 / 50 subtle bugs caught (100.0%)** across all 8 benchmark tasks & 9 categories vs. **0 / 50 (0.0%)** baseline; warm `--cache` replay achieved **2.53x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **90 files**, `223.3 kB` tarball (`980.5 kB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 14 — GraphQL SDL/Introspection Ingestor, `doctor --pretty` + Agent Detection & cURL/Postman Walkthrough (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `graphql-ingest` | `3287497` | Implemented zero-dep GraphQL SDL (`.graphql`/`.gql`) and `__schema` Introspection JSON ingestor (`src/ingestors/graphql.ts`, `test/graphql-ingest.test.ts`, `6/6` pass) with depth-bounded cycle-safe query synthesis, Mutation/Subscription skip warning, secret stripping, and GraphQL 200 `errors` rejection | Swarm `graphql-ingest` (`gemini-4-neon-high`) — succeeded cleanly |
+| `curl-postman-showcase` | `f53078d` | Created offline `examples/07-curl-postman-rebuild/` proving zero-flag Copy-as-cURL & Postman v2.1 auto-ingest, secret stripping, `--pretty` terminal DX, and SARIF/JUnit/badge/Markdown CI exports (`test/examples-docs.test.ts`, `9/9` pass) | Swarm `curl-postman-showcase` (`gemini-4-neon-high`) — succeeded cleanly |
+| `doctor-agents-pretty` | `02dfcb7` | Added coding agent CLI PATH detection (`claude`, `codex`, `agy`, `opencode`) and zero-ANSI-safe `formatPrettyDoctor` terminal dashboard (`src/core/doctor.ts`, `test/doctor.test.ts`, `14/14` pass) | Swarm `doctor-agents-pretty` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 14 Wiring & Docs | Coordinator | Wired `.graphql`/`.gql`/introspection JSON auto-ingest (`src/ingestors/index.ts`, `src/core/types.ts`), `doctor --pretty` (`src/cli.ts`), SDK exports (`src/index.ts`), CLI + SDK tests (`test/cli.test.ts`, `test/sdk-exports.test.ts`), `README.md`, `SKILL.md` (55 lines), `docs/sdk.md`, `docs/index.html`, `CHANGELOG.md`, `docs/roadmap-queue.md`, and 12 GitHub discovery topics | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 14`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **262 / 263 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **50 / 50 subtle bugs caught (100.0%)** across all 8 benchmark tasks & 9 categories vs. **0 / 50 (0.0%)** baseline; warm `--cache` replay achieved **2.82x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **92 files**, `239.0 kB` tarball (`1.1 MB` unpacked), includes `dist/ingestors/graphql.js` + `.d.ts`, zero test/temp leaks.

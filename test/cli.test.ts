@@ -83,6 +83,16 @@ test("doctor, watch --help/missing-target, and verify --slice update status clea
     assert.equal(docReport.summary.requiredFailed, 0);
     assert.equal(docReport.checks.length, 7);
 
+    const docPretty = spawnSync(process.execPath, [CLI, "doctor", "--pretty"], {
+      cwd: tmpDir,
+      encoding: "utf8"
+    });
+    assert.equal(docPretty.status, 0, docPretty.stdout + docPretty.stderr);
+    assert.match(docPretty.stdout, /vibecode-anything doctor/);
+    assert.match(docPretty.stdout, /Environment Checks:/);
+    assert.match(docPretty.stdout, /Autonomous Coding Agents/);
+    assert.equal(/\x1b\[/.test(docPretty.stdout), false, "doctor --pretty non-TTY should not emit ANSI color codes");
+
     const watchHelp = spawnSync(process.execPath, [CLI, "watch", "--help"], {
       cwd: tmpDir,
       encoding: "utf8"
@@ -1036,6 +1046,29 @@ console.log("patched target");
     const curlContractRaw = fs.readFileSync(path.join(curlDir, ".vibecode", "contract.json"), "utf8");
     assert.equal(curlContractRaw.includes("CURL_URL_SECRET"), false);
     assert.equal(curlContractRaw.includes("CURL_BEARER_SECRET"), false);
+
+    // 11. GraphQL SDL auto-ingest from .graphql file without --domain flag
+    const gqlDir = path.join(tmpDir, "graphql-auto");
+    fs.mkdirSync(gqlDir, { recursive: true });
+    const gqlFile = path.join(tmpDir, "api.graphql");
+    fs.writeFileSync(
+      gqlFile,
+      [
+        "type Query { health: String! }",
+        "type Mutation { reset: Boolean! }"
+      ].join("\n"),
+      "utf8"
+    );
+    const gqlIngest = await runCliAsync(["ingest", "--source", gqlFile, "--force"], { cwd: gqlDir, env });
+    assert.equal(gqlIngest.status, 0, gqlIngest.stderr);
+    const gqlJson = JSON.parse(gqlIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(gqlJson.ok, true);
+    assert.equal(gqlJson.domain, "api");
+    assert.equal(gqlJson.invariants, 1);
+    const gqlContractRaw = fs.readFileSync(path.join(gqlDir, ".vibecode", "contract.json"), "utf8");
+    assert.ok(gqlContractRaw.includes("/graphql"));
+    assert.ok(gqlContractRaw.includes("health"));
+    assert.equal(gqlContractRaw.includes("reset"), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
