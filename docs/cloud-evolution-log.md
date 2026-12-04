@@ -292,3 +292,39 @@ Execute a ruthless 3rd-cycle consolidation, hardening, and cross-feature gauntle
 1. **Unify & Upgrade `src/core/security.ts` + Ruthless Deduplication:** Promote `stripTerminalEscapes` (CSI/OSC/DCS/C1/bidi), `FORBIDDEN_KEYS`/`isForbiddenObjectKey`, `asciiLower`, underscore-prefixed standalone API key scrubbing, cached `getActiveVaultPrefixes()` (eliminating thousands of redundant `fs.existsSync`/`fs.realpathSync` syscalls), and trim-before-slice `sanitizeSingleLine`, then delete duplicated redaction/escape/prototype code across `watch.ts`, `impact.ts`, `mutation-audit.ts`, `responsive.ts`, `visual-semantic.ts`, `ui-states.ts`, `target-map.ts`, `plugins/registry.ts`, and `plugins/builtins.ts`.
 2. **Close All Surfaced Cycles 4–8 Dogfood Papercuts:** Unify `lint --strength --strict --pretty` combined status banner, enforce strict `allowedKeys` on MCP `toolVerify`, clean up `repro` `--target-map` quoting for paths with spaces/quotes, remove redundant `(STATE_ORDER_BROKEN)` tag duplication in `http-workflow.ts` headlines, and surface `cacheBypassedReason` when `--cache` is combined with `--var`.
 3. **Cross-Cycle Mega Red-Team & Full-Stack Gauntlet (`test/mega-gauntlet-e2e.test.ts`):** Exercise ALL Cycles 1–8 together (`discover` -> `lock --check` -> `lint --strength` -> `verify --affected --target-map --var --mode reskin --concurrency 4 --plugin` -> `diagnose --brief` -> `flake` -> `startWatch({ smart: true })` -> stdio MCP across all tools) + cross-channel ANSI-split/URL-encoded/vault secret-leak attack matrix!
+
+---
+
+## Cycle 9 — Mandatory 3rd-Cycle Unified Security Consolidation, Papercut Polish & Full-Stack Mega-Gauntlet
+
+- **Date:** 2026-12-05
+- **Base `origin/master` synced:** `6091370` (v0.4.0, Cycle 33 — `.proto` ingestor, `export-ci` pipeline generator, Cycle 31 security hardening preserved 100%; `proto` reserved in `RESERVED_CORE_DOMAINS`)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Unified Security Core & Ruthless Deduplication (`src/core/security.ts`, net `-114` LOC in consolidation pass)**
+   - Promoted `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower` (Turkish `İ`-safe), and `stripTerminalEscapes` (strict O(N) ANSI CSI/OSC/DCS/APC/PM/SOS, C1, C0, and Trojan Source bidi stripper) into `src/core/security.ts` + exported via SDK (`src/index.ts`, `docs/sdk.md`).
+   - Added percent-encoded (`%XX` / `+`) secret/vault redaction, JSON-escaped Windows `\\` vault path redaction, hyphen/underscore standalone API key boundaries, path-free vault syscall skipping + cached vault prefix invalidation, and whitespace-collapse-before-slice `sanitizeSingleLine` (closing 65 KB mid-secret truncation bypasses).
+   - Deleted duplicated redaction/escape/prototype code across `watch.ts`, `impact.ts`, `mutation-audit.ts`, `responsive.ts`, `visual-semantic.ts`, `ui-states.ts`, `target-map.ts`, `plugins/registry.ts`, `plugins/builtins.ts`, `html-report.ts`, and `mcp/server.ts`.
+2. **Closed All Surfaced Cycle 4–8 Dogfood Papercuts (`5121bf0`)**
+   - Unified `Combined Gate: PASS/FAIL` verdict banner on `lint --strength --pretty` (`src/cli.ts`).
+   - Enforced strict `ALLOWED_VERIFY_KEYS` (`Object.getOwnPropertyNames`) on MCP `vibecode_verify` (`src/mcp/server.ts`) rejecting unknown/typo/own-`__proto__` keys with `CONFIG_INVALID` while keeping `revealHoldouts` silently forced `false` and preserving CLI-only plugin rejection.
+   - Single-quoted double-quoted `--target-map` values in `repro` (`src/cli.ts`), surfaced `cacheBypassedReason: "runtime_vars_present"` on `--cache` + `--var`, and removed redundant inline `(STATE_ORDER_BROKEN)` suffix in `http-workflow.ts` failure strings.
+3. **Cross-Cycle Mega Red-Team & Full-Stack Gauntlet (`test/adversarial-cross-cycle.test.ts`, `test/mega-gauntlet-e2e.test.ts`)**
+   - Exercised ALL Cycles 1–9 together in a single offline git repo (`discover`, `lock --check`, `lint --strength`, multi-domain `verify` with `--target-map`/`--var`/`--mode reskin`/`--concurrency 4`/`--plugin`/`--cache`, `verify --affected`, `diagnose --brief`, `flake --runs 3`, `startWatch({ smart: true })`, real stdio MCP across all tools, zero `.vibecode/` residue).
+
+### Real Production & Cross-Feature Bugs Caught and Fixed (`gauntlet-c9` + `red-team-c9`)
+- **Critical CLI JSON Corruption (`src/cli.ts` `emit`/`fail`):** Running regex `scrubOutput` *after* `JSON.stringify` ate JSON `\"` escapes on sensitive query params, producing unparseable JSON and clobbering `--var NAME=<REDACTED>`; fixed by scrubbing structured objects via `redactRuntimeVarsDeep` *before* `JSON.stringify`.
+- **Deterministic Windows Node 24 libuv Crash (`src/mcp/server.ts` `start()`):** Calling `process.exit(0)` directly in `stdin.on("end")` after `execFileSync("git")` + `fetch()` aborted libuv (`UV_HANDLE_CLOSING`, exit `0xC0000409`); fixed via graceful `stdin.pause()`/`stdin.unref()` shutdown with an unref'd 250ms fallback timer.
+- **12 Cross-Feature Security Vulnerabilities (`red-team-c9`):** Closed ANSI-split runtime `--var` reassembly bypass (`target-map.ts`, preserving control-char var redaction too!), unredacted `holdoutHint`/`outcome.id` in `redactHoldoutResult`, raw escapes/symlinked vault leaks in `html-report.ts` & `mcp/server.ts`, pre-stringify redaction in `http-workflow.ts` & `ui-states.ts`, `.env`-as-`.ts` symlink reads in `impact.ts`, active in-workspace `VIBECODE_VAULT_DIR` traversal in `discover.ts`/`lock.ts`, and `ELOOP` `realpathSync` crashes in `plugins/registry.ts` & `plugins/builtins.ts`.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **949 passed, 0 failed, 1 skipped** (950 total tests; 96.1s total — 38% faster than Cycle 8!)
+- `npm run bench`: **120 / 120 (100.0%)** subtle bugs caught vs `0 / 120` baseline (`2.73x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **74 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 10)
+Eliminate the final two major everyday engineering blind spots (performance regressions & cross-run amnesia):
+1. **Latency & Payload Budget Oracle (`src/core/perf-budget.ts`, type `perf_budget` + inline `expected.maxDurationMs`/`maxBytes`)** catching N+1 queries, slow CLI startups, and payload/bundle bloat with multi-sample p50/p95/p99 latency stats & byte-size ceilings.
+2. **Persistent Verification Trend & Hotspot Ledger (`src/diagnostics/trends.ts` + `status --trends` + MCP `vibecode_status({ includeTrends: true })`)** recording bounded, holdout-opaque verification history in `.vibecode/trends.ndjson` with ASCII parity/latency sparklines, latency drift detection, and chronic-failure hotspot ranking.
