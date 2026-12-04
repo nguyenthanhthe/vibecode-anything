@@ -863,6 +863,7 @@ interface PreparedInvariant {
   id: string;
   domain: Domain;
   type: string;
+  perfKind?: string;
   refs: string[];
   routeTokens: string[][];
 }
@@ -1014,12 +1015,16 @@ function prepareInvariants(
     }
     const routeTokens = routeStrings.map(tokenize).filter((t) => t.length > 0);
     const rawType = own(inv, "type");
+    const type = typeof rawType === "string" ? rawType : "";
+    const rawPerfKind = type === "perf_budget" ? own(input, "kind") : undefined;
+    const perfKind = typeof rawPerfKind === "string" ? rawPerfKind.trim().toLowerCase() : undefined;
 
     return {
       index,
       id,
       domain,
-      type: typeof rawType === "string" ? rawType : "",
+      type,
+      ...(perfKind ? { perfKind } : {}),
       refs: [...refs],
       routeTokens
     };
@@ -1059,7 +1064,8 @@ function routeStemsForFile(file: string): string[] {
   return out;
 }
 
-function affinityMatches(file: string, type: string): boolean {
+function affinityMatches(file: string, inv: Pick<PreparedInvariant, "type" | "domain" | "perfKind">): boolean {
+  const { type, domain, perfKind } = inv;
   const lower = file.toLowerCase();
   const segs = lower.split("/");
   const base = segs[segs.length - 1] ?? "";
@@ -1070,9 +1076,16 @@ function affinityMatches(file: string, type: string): boolean {
     for (const n of names) if (set.has(n)) return true;
     return false;
   };
-  if ((WEB_AFFINITY_EXTS.has(ext) || has(WEB_AFFINITY_SEGMENTS)) && (type.startsWith("web_") || type.startsWith("image_"))) return true;
-  if (has(CLI_AFFINITY_SEGMENTS) && type === "command") return true;
-  if (has(HTTP_AFFINITY_SEGMENTS) && HTTP_TYPES.has(type)) return true;
+  const isCliPerf = type === "perf_budget" && (perfKind === "command" || (perfKind !== "http" && domain === "cli"));
+  const isHttpPerf = type === "perf_budget" && !isCliPerf;
+  if (
+    (WEB_AFFINITY_EXTS.has(ext) || has(WEB_AFFINITY_SEGMENTS)) &&
+    (type.startsWith("web_") || type.startsWith("image_") || (isHttpPerf && domain === "web"))
+  ) {
+    return true;
+  }
+  if (has(CLI_AFFINITY_SEGMENTS) && (type === "command" || isCliPerf)) return true;
+  if (has(HTTP_AFFINITY_SEGMENTS) && (HTTP_TYPES.has(type) || isHttpPerf)) return true;
   if (ext === ".svg" && type === "plugin_svg_a11y") return true;
   if (ext === ".json" && type === "plugin_state_file") return true;
   return false;
@@ -1088,7 +1101,7 @@ function matchFile(file: string, prepared: readonly PreparedInvariant[], explici
   }
   if (out.length > 0 || explicitOnly) return out;
   for (const inv of prepared) {
-    if (affinityMatches(file, inv.type)) out.push({ index: inv.index, kind: "domain_affinity" });
+    if (affinityMatches(file, inv)) out.push({ index: inv.index, kind: "domain_affinity" });
   }
   return out;
 }
