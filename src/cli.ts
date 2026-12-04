@@ -20,8 +20,10 @@ import { discoverProject, formatPrettyDiscovery } from "./discovery/discover.js"
 import type { ProjectDiscoveryReport } from "./discovery/discover.js";
 import { checkLockStatus, formatPrettyLock, formatPrettyLockCheck, lockProject } from "./discovery/lock.js";
 import type { LockDiscoverHint, LockProjectOptions } from "./discovery/lock.js";
+import { exportContractTests, writeExportedTests, type TestExportFormat } from "./core/test-exporter.js";
+import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
-import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.js";
+import { makeDefaultContract, normalizeContract, VALID_DOMAINS, validateContract } from "./core/schema.js";
 import type {
   ApiEndpointOption,
   CliProbeSpec,
@@ -80,7 +82,11 @@ const VALUE_FLAGS = new Set([
   "sarif",
   "junit",
   "baseline",
-  "dir"
+  "dir",
+  "format",
+  "with",
+  "prefix",
+  "on-conflict"
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
 
@@ -888,7 +894,7 @@ function cmdLint(flags: FlagsMap): void {
   process.exitCode = report.exitCode;
 }
 
-const EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?)\//i;
+const EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?|benchmarks?)\//i;
 const LOCK_SPEC_PRIORITY: Readonly<Record<string, number>> = {
   openapi: 0,
   graphql: 1,
@@ -1153,6 +1159,120 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
   process.exitCode = result.ok ? 0 : 1;
 }
 
+const VALID_EXPORT_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell"]);
+const VALID_ON_CONFLICT = new Set<string>(["prefix", "overwrite", "skip"]);
+
+function cmdExportTests(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: TestExportFormat = "node-test";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Invalid --format value; expected node-test, vitest, pytest, or shell`
+      );
+    }
+    format = flags.format.trim() as TestExportFormat;
+  }
+  const target = typeof flags.target === "string" && flags.target.trim() ? flags.target.trim() : undefined;
+  if (flags.out !== undefined) {
+    if (typeof flags.out !== "string" || !flags.out.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
+    }
+    const result = writeExportedTests(contract, {
+      format,
+      target,
+      outPath: path.resolve(process.cwd(), flags.out.trim())
+    });
+    emit({ ok: true, command: "export-tests", ...result });
+    return;
+  }
+  const result = exportContractTests(contract, { format, target });
+  emit({ ok: true, command: "export-tests", ...result });
+}
+
+function cmdMerge(flags: FlagsMap): void {
+  const withPath = parseFileFlag(flags, "with");
+  if (!withPath) {
+    throw new VibecodeError("CONTRACT_INVALID", "merge requires --with <contract.json>");
+  }
+  const base = readContract(process.cwd());
+  let parsedIncomingRaw: unknown;
+  try {
+    const rawText = fs.readFileSync(withPath, "utf8");
+    const cleanText = rawText.startsWith("\uFEFF") ? rawText.slice(1) : rawText;
+    parsedIncomingRaw = JSON.parse(cleanText);
+  } catch (err: unknown) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `Invalid --with contract JSON (${withPath}): ${(err as Error)?.message ?? String(err)}`
+    );
+  }
+  const incoming = normalizeContract(parsedIncomingRaw);
+  const incomingValidation = validateContract(incoming);
+  if (!incomingValidation.ok) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `Invalid --with contract (${withPath}): ${incomingValidation.errors.map((e) => e.message).join("; ")}`
+    );
+  }
+
+  let onConflict: "prefix" | "overwrite" | "skip" = "prefix";
+  if (flags["on-conflict"] !== undefined) {
+    if (typeof flags["on-conflict"] !== "string" || !VALID_ON_CONFLICT.has(flags["on-conflict"].trim())) {
+      throw new VibecodeError("CONTRACT_INVALID", "Invalid --on-conflict value; expected prefix, overwrite, or skip");
+    }
+    onConflict = flags["on-conflict"].trim() as "prefix" | "overwrite" | "skip";
+  }
+
+  const prefix = typeof flags.prefix === "string" && flags.prefix.trim() ? flags.prefix.trim() : undefined;
+  const name = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const merged = mergeContracts(base, incoming, { prefix, name, onConflict });
+  const diff = diffContracts(base, merged.contract);
+
+  let contractPath: string | undefined;
+  let specPath: string | undefined;
+  const dryRun = flags["dry-run"] === true;
+  if (!dryRun) {
+    if (flags.out !== undefined) {
+      if (typeof flags.out !== "string" || !flags.out.trim()) {
+        throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
+      }
+      const outResolved = path.resolve(process.cwd(), flags.out.trim());
+      fs.mkdirSync(path.dirname(outResolved), { recursive: true });
+      const tmpOut = `${outResolved}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpOut, JSON.stringify(merged.contract, null, 2) + "\n", "utf8");
+      fs.renameSync(tmpOut, outResolved);
+      contractPath = outResolved;
+    } else {
+      contractPath = writeContract(merged.contract, process.cwd(), { force: true });
+      if (flags["no-spec"] !== true) {
+        const holdouts = readHoldouts(process.cwd());
+        specPath = writeSpecFile(process.cwd(), { contract: merged.contract, holdoutCount: holdouts.length });
+      }
+    }
+  }
+
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyContractDiff(diff, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    return;
+  }
+
+  emit({
+    ok: true,
+    command: "merge",
+    dryRun,
+    ...(contractPath ? { contractPath } : {}),
+    ...(specPath ? { specPath } : {}),
+    addedInvariants: merged.addedInvariants,
+    skippedInvariants: merged.skippedInvariants,
+    renamedIds: merged.renamedIds,
+    excludedHoldouts: merged.excludedHoldouts,
+    mergedDomains: merged.mergedDomains,
+    diff
+  });
+}
+
 function cmdHelp(): void {
   process.stdout.write(`vibecode-anything v${VERSION}
 
@@ -1162,7 +1282,7 @@ Commands:
        [--no-spec] [--no-verify] [--check] [--pretty]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -1176,6 +1296,10 @@ Commands:
                                                Closed-loop fresh-context agent build & verification
   report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]
                                                Generate visual HTML proof, SVG parity badge, PR Markdown, SARIF 2.1.0, or JUnit XML
+  export-tests [--format <node-test|vitest|pytest|shell>] [--out <file>] [--target <cmd-or-url>]
+                                               Export visible invariants to standalone zero-dep regression tests
+  merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
+                                               Compose multi-domain contracts and inspect structural contract drift
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
         [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes
@@ -1207,6 +1331,8 @@ async function main(): Promise<void> {
     else if (command === "verify") await cmdVerify(flags);
     else if (command === "run") await cmdRun(flags);
     else if (command === "report") cmdReport(flags);
+    else if (command === "export-tests") cmdExportTests(flags);
+    else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus(flags);
     else if (command === "diff") cmdDiff(flags);

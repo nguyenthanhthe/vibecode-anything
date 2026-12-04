@@ -197,11 +197,11 @@ flowchart LR
 | :--- | :---: | :--- | :--- | :--- |
 | `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probes, `--fs-diff`, `--from-commands` | Exit code, stdout/stderr, JSON schema, `jsonPaths`, fs side-effects, golden diff | None (Node built-in) |
 | `web` / `url` | Verified | Routes (`--crawl-depth`), HTML & interactive landmarks, `--from-har`, `--header`, `--storage-state` | `web_route`, `web_flow`, `web_network`, `pageerror` / HTTP `>= 500` checks | `Playwright` optional (native `fetch` fallback) |
-| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), GraphQL SDL/Introspection (`.graphql`, `.gql`, `__schema`), REST Client (`.http`/`.rest`), Postman v2.x, Copy-as-cURL & `.har` traces | Status, JSON subset, JSON schema (Draft 2020-12 / OpenAPI 3.0), headers | None (native `fetch` + built-in YAML/GraphQL parsers) |
+| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), GraphQL SDL/Introspection (`.graphql`, `.gql`, `__schema`), REST Client (`.http`/`.rest`), Insomnia v4 (`.json`/`.yaml`), Bruno (`.bru` & `bruno.json`), Postman v2.x, Copy-as-cURL & `.har` traces | Status, JSON subset, JSON schema (Draft 2020-12 / OpenAPI 3.0), headers | None (native `fetch` + built-in YAML/GraphQL/Bruno parsers) |
 | `repo` | Verified | Exported symbol scan | `repo_exports` | None (Node built-in) |
 | `image` | Verified | Dimensions, palette, XY-cut layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff PNG, palette, region IoU | `sharp` optional (pure-Node PNG built-in) |
 | `video` | Verified | Scene + periodic keyframes (`--crop`) or PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU + live URL scroll capture | `ffmpeg`/`ffprobe` optional (frame dir works) |
-| `rea` / `cli-anything` / `postman` / `curl` / `graphql` / `http-file` | Verified | Thin JSON contract, Postman v2.x, Copy-as-cURL, GraphQL & `.http`/`.rest` importers | Reuses the same multi-modal oracles | None (JSON / cURL / GraphQL / HTTP-file bridge) |
+| `rea` / `cli-anything` / `postman` / `curl` / `graphql` / `http-file` / `insomnia` / `bruno` | Verified | Thin JSON contract, Postman v2.x, Copy-as-cURL, GraphQL, `.http`/`.rest`, Insomnia v4 & Bruno `.bru` importers | Reuses the same multi-modal oracles | None (JSON / cURL / GraphQL / HTTP-file / Bruno bridge) |
 
 ## Examples
 
@@ -272,6 +272,8 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `run` | Autonomous fresh-context slice loop until parity passes or safe stop | `--target <cmd-or-url>`, `--source <ref>`, `--domain <domain>`, `--agent <auto\|claude\|codex\|agy\|opencode\|mock:script>`, `--max-iterations <n>`, `--max-minutes <m>`, `--slice <id>` (repeatable), `--strict`, `--dry-run`, `--force`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `report` | Generate self-contained HTML report, parity SVG badge, PR Markdown summary, SARIF 2.1.0, or JUnit XML | `--out <file>`, `--badge <file.svg>`, `--markdown <file.md>`, `--sarif <file.sarif>`, `--junit <file.xml>`, `--no-report` |
+| `export-tests` | Export visible contract invariants into standalone zero-dep tests (`node-test`, `vitest`, `pytest`, `shell`) | `--format <node-test\|vitest\|pytest\|shell>`, `--out <file>`, `--target <cmd-or-url>` |
+| `merge` | Compose another contract into `.vibecode/contract.json` and inspect structural drift | `--with <contract.json>`, `--out <file>`, `--prefix <p>`, `--on-conflict <prefix\|overwrite\|skip>`, `--dry-run`, `--no-spec`, `--pretty` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable), `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | `--pretty` |
 | `diff` | Compare `.vibecode/last-report.json` against a baseline report (`--baseline`) or inspect one invariant result | `--invariant <id>`, `--id <id>`, `--baseline <report.json>`, `--strict`, `--pretty` |

@@ -90,7 +90,9 @@ const DOMAIN_ENUM = [
   "postman",
   "curl",
   "graphql",
-  "http-file"
+  "http-file",
+  "insomnia",
+  "bruno"
 ];
 
 const TOOLS = [
@@ -587,11 +589,14 @@ function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string
   }
   const trimmed = raw.trim();
   const resolved = path.resolve(baseRoot, trimmed);
+  if (isInsideVaultDir(resolved)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths.`);
+  }
   if (!isWithinOrEqualDir(resolved, baseRoot)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
   const rel = path.relative(baseRoot, resolved);
-  if ((rel && (hasVaultSegment(rel) || hasHoldoutSegment(rel))) || isInsideVaultDir(resolved)) {
+  if (rel && (hasVaultSegment(rel) || hasHoldoutSegment(rel))) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
   }
   let st: fs.Stats;
@@ -627,7 +632,7 @@ function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string
   return resolved;
 }
 
-const MCP_EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?)\//i;
+const MCP_EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?|benchmarks?)\//i;
 const MCP_LOCK_SPEC_PRIORITY: Readonly<Record<string, number>> = {
   openapi: 0,
   graphql: 1,
