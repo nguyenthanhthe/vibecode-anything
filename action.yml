@@ -1,5 +1,5 @@
 name: "Vibecode Anything Parity Gate"
-description: "Differential parity gate for coding agents — verifies CLI, web, API, repo, image, and video builds against a deterministic spec."
+description: "Differential parity gate for coding agents — verifies CLI, web, API, repo, image, and video builds against a spec."
 branding:
   icon: "check-circle"
   color: "green"

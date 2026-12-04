@@ -1,5 +1,6 @@
 {
   "name": "vibecode-anything",
+  "mcpName": "io.github.nguyenthanhthe/vibecode-anything",
   "version": "0.4.0",
   "description": "Vibecode any app from any reference — piece by piece, differentially verified against an automated oracle at every step.",
   "type": "module",

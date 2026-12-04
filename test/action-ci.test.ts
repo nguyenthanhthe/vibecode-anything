@@ -68,7 +68,11 @@ test("action.yml parses cleanly via parseYaml and matches composite GitHub Actio
   assert.equal(doc.name, "Vibecode Anything Parity Gate");
   assert.equal(
     doc.description,
-    "Differential parity gate for coding agents — verifies CLI, web, API, repo, image, and video builds against a deterministic spec."
+    "Differential parity gate for coding agents — verifies CLI, web, API, repo, image, and video builds against a spec."
+  );
+  assert.ok(
+    typeof doc.description === "string" && doc.description.length <= 125,
+    `action.yml description must be <= 125 chars for GitHub Marketplace, got ${String(doc.description).length}`
   );
 
   const branding = asRecord(doc.branding, "action.yml branding");
