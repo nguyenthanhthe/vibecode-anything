@@ -820,7 +820,7 @@ function cmdHelp(): void {
 
 Commands:
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,

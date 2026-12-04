@@ -288,3 +288,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **242 / 243 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.61x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **88 files**, `215.0 kB` tarball (`942.0 kB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 13 — Copy-as-cURL Ingestor, 50/50 Subtle-Bug Milestone & Concurrency/Scale Stress Suite (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `live-e2e-stress-suite` | `6fda8bf` | Added `test/stress-concurrency.test.ts` (parallel `--cache` safety, 60-invariant scale, 20/36-level YAML depth bounds, Unicode/whitespace workspace paths, 7-byte chunked MCP stdio frames; `13/13` pass) and listed `06-visual-html-demo` in `examples/README.md` | Swarm `live-e2e-stress-suite` (`gemini-4-neon-high`) — succeeded cleanly |
+| `curl-ingest-bridge` | `c37a26a` | Implemented zero-dep `src/ingestors/curl.ts` (`ParsedCurlRequest`, `isCurlCommandText`, `parseCurlCommands`, `ingestCurl`) handling Chrome POSIX/cmd continuations, `--json`/`-d`/`-G`/`-X`/`-I`, read-only defaults, strict auth/cookie/CSRF/query secret stripping, and loopback HTTP tests (`test/curl-ingest.test.ts`, `6/6` pass) | Swarm `curl-ingest-bridge` (`gemini-4-neon-high`) — succeeded cleanly |
+| `bench-50-milestone` | `71204ad` | Added `benchmarks/tasks/08-postman-collection-api` (Postman v2.1 auto-ingest + 3 mutants) plus `repo-subpath-dropped-export` & `fs-diff-silent-file-modify` expanding `benchmarks/run.ts` to **50 / 50 (`100.0%`)** vs `0 / 50` baseline | Swarm `bench-50-milestone` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 13 Wiring & Docs | Coordinator | Wired `.curl`/inline `curl` auto-ingest (`src/ingestors/index.ts`), SDK exports (`src/index.ts`), CLI help (`src/cli.ts`), step 10 CLI `.curl` test (`test/cli.test.ts`), synced **50 / 50** badge & totals across `README.md`, `docs/index.html`, `test/pages-site.test.ts`, `SKILL.md` (55 lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 13`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **253 / 254 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **50 / 50 subtle bugs caught (100.0%)** across all 8 benchmark tasks & 9 categories vs. **0 / 50 (0.0%)** baseline; warm `--cache` replay achieved **2.53x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **90 files**, `223.3 kB` tarball (`980.5 kB` unpacked), zero test/temp leaks.

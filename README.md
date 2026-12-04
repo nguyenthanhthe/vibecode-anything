@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(45%2F45)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(50%2F50)-16a34a?style=flat-square)](#benchmarks)
 
 [Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
@@ -191,11 +191,11 @@ flowchart LR
 | :--- | :---: | :--- | :--- | :--- |
 | `cli` / `script` | Verified | `--help` tree, subcommands, flags, negative probes, `--fs-diff`, `--from-commands` | Exit code, stdout/stderr, JSON schema, `jsonPaths`, fs side-effects, golden diff | None (Node built-in) |
 | `web` / `url` | Verified | Routes (`--crawl-depth`), HTML & interactive landmarks, `--from-har`, `--header`, `--storage-state` | `web_route`, `web_flow`, `web_network`, `pageerror` / HTTP `>= 500` checks | `Playwright` optional (native `fetch` fallback) |
-| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), Postman v2.x collections, REST endpoints & `.har` traces | Status, JSON subset, JSON schema, headers | None (native `fetch` + built-in YAML parser) |
+| `api` | Verified | OpenAPI 3.x / Swagger 2.0 (`.json`, `.yaml`, `.yml`), Postman v2.x collections, Copy-as-cURL, REST endpoints & `.har` traces | Status, JSON subset, JSON schema, headers | None (native `fetch` + built-in YAML parser) |
 | `repo` | Verified | Exported symbol scan | `repo_exports` | None (Node built-in) |
 | `image` | Verified | Dimensions, palette, XY-cut layout regions | Hard dimensions/non-blank; soft SSIM, pixel diff PNG, palette, region IoU | `sharp` optional (pure-Node PNG built-in) |
 | `video` | Verified | Scene + periodic keyframes (`--crop`) or PNG frame dir + `.srt`/`.vtt` | Monotone state-order DP + soft keyframe SSIM/motion IoU + live URL scroll capture | `ffmpeg`/`ffprobe` optional (frame dir works) |
-| `rea` / `cli-anything` / `postman` | Verified | Thin JSON contract & Postman v2.x importers | Reuses the same multi-modal oracles | None (JSON bridge) |
+| `rea` / `cli-anything` / `postman` / `curl` | Verified | Thin JSON contract, Postman v2.x & Copy-as-cURL importers | Reuses the same multi-modal oracles | None (JSON / cURL bridge) |
 
 ## Examples
 
@@ -227,12 +227,12 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 | `web` | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `api` | 8 | 0 / 8 (0.0%) | **8 / 8 (100.0%)** |
-| `repo` | 4 | 0 / 4 (0.0%) | **4 / 4 (100.0%)** |
+| `api` | 11 | 0 / 11 (0.0%) | **11 / 11 (100.0%)** |
+| `repo` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `anticheat` (`STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
 | `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
-| `sandbox` (`--fs-diff` silent mutations & env drift) | 2 | 0 / 2 (0.0%) | **2 / 2 (100.0%)** |
-| **Total** | **45** | **0 / 45 (0.0%)** | **45 / 45 (100.0%)** |
+| `sandbox` (`--fs-diff` silent mutations & env drift) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
+| **Total** | **50** | **0 / 50 (0.0%)** | **50 / 50 (100.0%)** |
 
 Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
 

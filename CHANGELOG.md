@@ -40,6 +40,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Postman Collection v2.0/v2.1 bridge (`src/ingestors/bridges.ts`, `src/ingestors/index.ts`, `test/postman-bridge.test.ts`):** Auto-detects and ingests Postman collections recursively with collection/query/header secret variable redaction and response JSON schema synthesis.
 - **Pretty terminal `status --pretty` & `diff --pretty` (`src/core/format.ts`, `src/cli.ts`, `test/ux-ergonomics.test.ts`):** Added colorized slice/adapter status views and line-capped unified/JSON diff inspection with strict holdout/secret redaction.
 - **Zero-asset GitHub Pages showcase site (`docs/index.html`, `.github/workflows/pages.yml`, `test/pages-site.test.ts`):** Added interactive landing site linking directly to `docs/demo/index.html` and a manual `workflow_dispatch` Pages deploy workflow.
+- **Zero-dep Copy-as-cURL ingestor (`src/ingestors/curl.ts`, `src/ingestors/index.ts`, `test/curl-ingest.test.ts`):** Auto-detects multi-line POSIX/Windows `Copy as cURL` commands and `.curl` files (`--json`, `-d`, `-G`, `-X`), strips auth/cookie/CSRF headers & query secrets before persistence, and synthesizes JSON schema expectations.
+- **50-mutant differential benchmark milestone (`benchmarks/run.ts`, `benchmarks/tasks/08-postman-collection-api`):** Expanded benchmark coverage with Postman Collection v2.1 auto-ingest, subpath export drop (`repo-subpath-dropped-export`), and silent `--fs-diff` file tampering (`50 / 50` caught = `100.0%` vs `0 / 50` baseline).
+- **Concurrency, scale & MCP stream stress suite (`test/stress-concurrency.test.ts`):** Verified parallel `--cache` replay safety, 60-invariant multi-domain scale, YAML nesting limits, Unicode/space paths, and 7-byte chunked MCP stdio frames.
 
 ### Changed
 - Added `--ignore-scripts` to `npm pack --dry-run` inside `test/sdk-exports.test.ts` to eliminate parallel `tsc` rebuild races during concurrent `node --test` execution.

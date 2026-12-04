@@ -1013,6 +1013,29 @@ console.log("patched target");
     const postmanContractRaw = fs.readFileSync(path.join(postmanDir, ".vibecode", "contract.json"), "utf8");
     assert.equal(postmanContractRaw.includes("POSTMAN_SUPER_SECRET"), false);
     assert.equal(postmanContractRaw.includes("URL_SECRET"), false);
+
+    // 10. Copy-as-cURL auto-ingest from .curl file without --domain flag
+    const curlDir = path.join(tmpDir, "curl-auto");
+    fs.mkdirSync(curlDir, { recursive: true });
+    const curlFile = path.join(tmpDir, "sample.curl");
+    fs.writeFileSync(
+      curlFile,
+      [
+        "curl 'http://127.0.0.1:8080/v1/ping?token=CURL_URL_SECRET' \\",
+        "  -H 'Authorization: Bearer CURL_BEARER_SECRET' \\",
+        "  --compressed"
+      ].join("\n"),
+      "utf8"
+    );
+    const curlIngest = await runCliAsync(["ingest", "--source", curlFile, "--force"], { cwd: curlDir, env });
+    assert.equal(curlIngest.status, 0, curlIngest.stderr);
+    const curlJson = JSON.parse(curlIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(curlJson.ok, true);
+    assert.equal(curlJson.domain, "api");
+    assert.equal(curlJson.invariants, 1);
+    const curlContractRaw = fs.readFileSync(path.join(curlDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(curlContractRaw.includes("CURL_URL_SECRET"), false);
+    assert.equal(curlContractRaw.includes("CURL_BEARER_SECRET"), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

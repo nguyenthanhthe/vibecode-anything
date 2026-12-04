@@ -431,7 +431,7 @@ try {
 
 | Category | Exported Functions & Constants | Key Exported Types |
 | --- | --- | --- |
-| **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn` |
+| **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything`, `ingestCurl`, `isCurlCommandText`, `parseCurlCommands` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn`, `ParsedCurlRequest` |
 | **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `scoreReport`, `redactHoldoutResult` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport` |
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |

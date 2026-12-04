@@ -15,6 +15,14 @@ export {
   importRea,
   isPostmanCollectionDoc
 } from "./ingestors/bridges.js";
+export {
+  ingestCurl,
+  isCurlCommandText,
+  parseCurlCommands
+} from "./ingestors/curl.js";
+export type {
+  ParsedCurlRequest
+} from "./ingestors/curl.js";
 
 // Oracles
 export {

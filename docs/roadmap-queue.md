@@ -55,3 +55,6 @@
 
 - [x] **Postman Collection v2.x Bridge, `status --pretty` / `diff --pretty` & GitHub Pages Showcase Site**
   - **Scope:** Auto-detected `importPostmanCollection` (`src/ingestors/bridges.ts`, `test/postman-bridge.test.ts`) with nested folders & secret/variable filtering, `formatPrettyStatus`/`formatPrettyDiff` (`src/core/format.ts`, `src/cli.ts`), and zero-asset `docs/index.html` + `workflow_dispatch` `.github/workflows/pages.yml` (`test/pages-site.test.ts`).
+
+- [x] **Zero-Dep Copy-as-cURL Ingestor, 50/50 Subtle-Bug Milestone & Concurrency/Scale Stress Suite**
+  - **Scope:** Auto-detected `ingestCurl` (`src/ingestors/curl.ts`, `test/curl-ingest.test.ts`) with POSIX/Windows continuation parsing and secret stripping, `08-postman-collection-api` + 50/50 benchmark suite (`benchmarks/run.ts`), and `test/stress-concurrency.test.ts` (concurrent cache, 60-invariant scale, YAML depth bomb, Unicode paths, chunked MCP stdio).

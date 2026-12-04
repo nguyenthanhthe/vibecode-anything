@@ -48,9 +48,9 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
 
   // Required links, commands, and benchmark metrics
   assert.ok(html.includes("demo/index.html"), "docs/index.html must link to demo/index.html");
-  assert.ok(html.includes("45 / 45"), "docs/index.html must include 45 / 45 benchmark accuracy");
+  assert.ok(html.includes("50 / 50"), "docs/index.html must include 50 / 50 benchmark accuracy");
   assert.ok(html.includes("100%"), "docs/index.html must include 100% accuracy");
-  assert.ok(html.includes("0 / 45"), "docs/index.html must include 0 / 45 baseline comparison");
+  assert.ok(html.includes("0 / 50"), "docs/index.html must include 0 / 50 baseline comparison");
   assert.ok(html.includes("vibecode-anything setup"), "docs/index.html must include vibecode-anything setup command");
   assert.ok(html.includes("v0.4.0"), "docs/index.html must display v0.4.0");
   assert.ok(
