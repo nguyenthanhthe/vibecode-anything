@@ -2,7 +2,7 @@
  * Multi-domain target resolution and secret-safe runtime workflow variables.
  */
 
-import { VibecodeError } from "./errors.js";
+import { VibecodeError, errorMessage } from "./errors.js";
 import { VALID_DOMAINS } from "./schema.js";
 import { redactSensitiveText } from "./security.js";
 import type { Domain, Invariant } from "./types.js";
@@ -15,8 +15,12 @@ export const RUNTIME_VAR_ENV_PREFIX = "VIBECODE_VAR_";
 
 const REDACTED_VAR_TOKEN = "[REDACTED_VAR]";
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+// C0/DEL/C1 controls, Unicode line separators, and bidi overrides (Trojan Source spoofing of targets in reports).
 // eslint-disable-next-line no-control-regex
-const TARGET_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const TARGET_CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+// Runtime var values may be multi-line (PEM keys) but must not carry other C0 controls such as ANSI escapes.
+// eslint-disable-next-line no-control-regex
+const VAR_VALUE_CONTROL_CHARS_RE = /[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const RUNTIME_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
 const VALID_DOMAIN_LIST = [...VALID_DOMAINS].join(", ");
 
@@ -35,6 +39,36 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function defineOwn(obj: Record<string, unknown>, key: string, value: string): void {
   Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/** Read own data properties of a plain object exactly once, rejecting getters and converting hostile Proxy trap errors. */
+function ownDataEntries(raw: unknown, notPlainMessage: string): Array<[string, unknown]> {
+  try {
+    if (!isPlainRecord(raw)) throw configError(notPlainMessage);
+    const out: Array<[string, unknown]> = [];
+    for (const key of Object.getOwnPropertyNames(raw)) {
+      const desc = Object.getOwnPropertyDescriptor(raw, key);
+      if (!desc) continue;
+      if (!("value" in desc)) throw configError(`Accessor property ${JSON.stringify(key)} is not allowed; use plain data properties.`, { key });
+      out.push([key, desc.value]);
+    }
+    return out;
+  } catch (err: unknown) {
+    if (err instanceof VibecodeError) throw err;
+    throw configError(`${notPlainMessage} (object could not be read safely: ${errorMessage(err)})`);
+  }
+}
+
+/** Own enumerable string data properties (accessors skipped so merge and redaction always see the same values). */
+function stringDataEntries(source: unknown): Array<[string, string]> {
+  if (!source || typeof source !== "object") return [];
+  const out: Array<[string, string]> = [];
+  for (const key of Object.keys(source)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(source, key);
+    if (desc && "value" in desc && typeof desc.value === "string") out.push([key, desc.value]);
+  }
+  return out;
 }
 
 function validateDomainKey(key: string): Domain {
@@ -67,6 +101,7 @@ function validateVarName(name: string, source: string): void {
 function validateVarValue(name: string, value: unknown): string {
   if (typeof value !== "string") throw configError(`Invalid runtime variable "${name}": value must be a string.`, { name });
   if (value.includes("\0")) throw configError(`Invalid runtime variable "${name}": NUL bytes are not allowed.`, { name });
+  if (VAR_VALUE_CONTROL_CHARS_RE.test(value)) throw configError(`Invalid runtime variable "${name}": control characters are not allowed.`, { name });
   if (value.length > MAX_RUNTIME_VAR_VALUE_CHARS) {
     throw configError(`Runtime variable "${name}" exceeds maximum length of ${MAX_RUNTIME_VAR_VALUE_CHARS} characters.`, {
       name,
@@ -103,13 +138,11 @@ export function inferDomainForInvariant(invariant: Partial<Pick<Invariant, "doma
 
 /** Validate a plain object mapping valid domains to non-empty target strings. */
 export function validateTargetMapObject(raw: unknown): TargetMap {
-  if (!isPlainRecord(raw)) {
-    throw configError("Target map must be a plain object mapping domains to non-empty target strings.");
-  }
+  const entries = ownDataEntries(raw, "Target map must be a plain object mapping domains to non-empty target strings.");
   const out: TargetMap = {};
-  for (const key of Object.getOwnPropertyNames(raw)) {
+  for (const [key, value] of entries) {
     const domain = validateDomainKey(key);
-    defineOwn(out as Record<string, unknown>, domain, validateTargetValue(domain, raw[key]));
+    defineOwn(out as Record<string, unknown>, domain, validateTargetValue(domain, value));
   }
   return out;
 }
@@ -161,14 +194,12 @@ export function resolveTargetForInvariant(
 
 /** Validate a plain object of runtime workflow variables (for SDK/MCP inputs). */
 export function validateRuntimeVarsObject(raw: unknown): Record<string, string> {
-  if (!isPlainRecord(raw)) {
-    throw configError("Runtime variables must be a plain object mapping variable names to strings.");
-  }
+  const entries = ownDataEntries(raw, "Runtime variables must be a plain object mapping variable names to strings.");
   const out: Record<string, string> = {};
   const state = { count: 0 };
-  for (const key of Object.getOwnPropertyNames(raw)) {
+  for (const [key, value] of entries) {
     validateVarName(key, "vars object");
-    setRuntimeVar(out, key, validateVarValue(key, raw[key]), state);
+    setRuntimeVar(out, key, validateVarValue(key, value), state);
   }
   return out;
 }
@@ -216,62 +247,80 @@ export function mergeRuntimeVars(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const source of [contractVars, runtimeVars]) {
-    if (!source || typeof source !== "object") continue;
-    for (const key of Object.keys(source)) {
-      if (FORBIDDEN_KEYS.has(key)) continue;
-      const value = source[key];
-      if (typeof value === "string") defineOwn(out, key, value);
-    }
+    for (const [key, value] of stringDataEntries(source)) defineOwn(out, key, value);
   }
   return out;
 }
 
 /** Collect unique non-trivial runtime var values (length >= 4) sorted longest-first for scrubbing. */
 export function collectRuntimeSecretValues(vars?: Record<string, string>): string[] {
-  if (!vars || typeof vars !== "object") return [];
   const unique = new Set<string>();
-  for (const key of Object.keys(vars)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    const value = vars[key];
-    if (typeof value === "string" && value.length >= 4 && value.trim().length > 0) unique.add(value);
+  for (const [, value] of stringDataEntries(vars)) {
+    if (value.length >= 4 && value.trim().length > 0) unique.add(value);
   }
   return [...unique].sort(byLengthDesc);
 }
 
-/** Scrub runtime var values (raw & URL-encoded) in O(N) time, then apply standard secret/vault redaction. */
+/** Raw value plus the encodings it commonly leaks under (URL component upper/lower hex, form `+`, encodeURI, JSON-escaped). */
+function secretVariants(val: string): string[] {
+  const out = [val];
+  const add = (make: () => string): void => {
+    try {
+      const v = make();
+      if (v.length >= 4) out.push(v);
+    } catch {
+      // Lone UTF-16 surrogates cannot be URI-encoded; the raw and JSON forms are still scrubbed.
+    }
+  };
+  add(() => encodeURIComponent(val));
+  add(() => encodeURIComponent(val).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()));
+  add(() => encodeURIComponent(val).replaceAll("%20", "+"));
+  add(() => new URLSearchParams([["", val]]).toString().slice(1));
+  add(() => encodeURI(val));
+  add(() => JSON.stringify(val).slice(1, -1));
+  return out;
+}
+
+/**
+ * Scrub runtime var values (raw & encoded) in O(N) per needle, then apply standard secret/vault redaction.
+ * All needles are located in the ORIGINAL text and their spans unioned before any replacement, so a
+ * replacement token can never be re-matched (sentinel collisions such as a var equal to "REDACTED") and
+ * overlapping/prefix-colliding secrets (e.g. "supersecret" + "supersecret_admin") never leave fragments.
+ */
 export function redactRuntimeVars(text: string, vars?: Record<string, string>): string {
-  let out = String(text ?? "");
+  const out = String(text ?? "");
   if (!out) return "";
 
   const baseValues = collectRuntimeSecretValues(vars);
-  if (baseValues.length > 0) {
-    const needleSet = new Set<string>();
-    for (const val of baseValues) {
-      needleSet.add(val);
-      try {
-        const encoded = encodeURIComponent(val);
-        if (encoded !== val && encoded.length >= 4) needleSet.add(encoded);
-      } catch {
-        // Ignore lone UTF-16 surrogates that cannot be URI-encoded; raw form is still scrubbed.
-      }
+  if (baseValues.length === 0) return redactSensitiveText(out);
+  const needleSet = new Set<string>();
+  for (const val of baseValues) for (const v of secretVariants(val)) needleSet.add(v);
+
+  const n = out.length;
+  const covered = new Uint8Array(n);
+  let any = false;
+  for (const needle of needleSet) {
+    // ponytail: non-overlapping scan per needle (like split) keeps worst case linear for periodic needles;
+    // a self-overlapping repeat of one high-entropy secret is not a realistic leak.
+    for (let idx = out.indexOf(needle); idx !== -1; idx = out.indexOf(needle, idx + needle.length)) {
+      covered.fill(1, idx, idx + needle.length);
+      any = true;
     }
-    const needles = [...needleSet].sort(byLengthDesc);
-    const needsSentinel = needles.some((n) => REDACTED_VAR_TOKEN.includes(n));
-    let replacement = REDACTED_VAR_TOKEN;
-    if (needsSentinel) {
-      replacement = ["\x00\x01\x02", "\x00\x02\x01", "\x01\x02\x03"].find((s) => !out.includes(s)) ?? "\x00\x01";
-      while (out.includes(replacement) || needles.some((n) => replacement.includes(n))) {
-        replacement += String.fromCharCode(1 + (replacement.length % 6));
-      }
-    }
-    let replaced = false;
-    for (const needle of needles) {
-      if (out.includes(needle)) {
-        out = out.split(needle).join(replacement);
-        replaced = true;
-      }
-    }
-    if (needsSentinel && replaced) out = out.split(replacement).join(REDACTED_VAR_TOKEN);
   }
-  return redactSensitiveText(out);
+  if (!any) return redactSensitiveText(out);
+
+  const parts: string[] = [];
+  for (let i = 0; i < n; ) {
+    if (covered[i] === 1) {
+      parts.push(REDACTED_VAR_TOKEN);
+      const next = covered.indexOf(0, i);
+      i = next === -1 ? n : next;
+    } else {
+      const next = covered.indexOf(1, i);
+      const end = next === -1 ? n : next;
+      parts.push(out.slice(i, end));
+      i = end;
+    }
+  }
+  return redactSensitiveText(parts.join(""));
 }

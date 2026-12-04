@@ -10,8 +10,13 @@ const MAX_HTML_BYTES = 512 * 1024;
 const MAX_CHECKS = 100;
 const MAX_TAB_STEPS = 50;
 const MAX_STATIC_ELEMENTS = 4000;
-const MAX_STACK_DEPTH = 256;
 const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_SELECTOR_CHARS = 2048;
+// Total matchSimple() evaluations allowed per static evaluation; exceeding it fails closed instead of hanging.
+const MAX_SELECTOR_WORK = 2_000_000;
+const MAX_TEXT_NEEDLES = 32;
+const MAX_ID_CHARS = 200;
+const CLOSE_TIMEOUT_MS = 5_000;
 const REDACTED_STORAGE_VALUE = "[REDACTED_STORAGE_VALUE]";
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const VOID_TAGS: ReadonlySet<string> = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
@@ -42,6 +47,7 @@ type UiStatesPage = Omit<PlaywrightPageLike, "fill" | "click" | "press" | "evalu
 };
 interface StaticElement { index: number; tag: string; attrs: Map<string, string>; classes: Set<string>; parent: StaticElement | null; textStart: number; textEnd: number; }
 interface ParsedSimpleSelector { tag?: string; id?: string; classes: string[]; attrs: Array<{ name: string; value?: string }>; }
+interface SelectorBudget { left: number; exhausted: boolean; cache: Map<string, StaticElement[]>; }
 interface DomCheckSnapshot {
   found: boolean; classes: ReadonlySet<string>; getAttr: (k: string) => string | null;
   disabled: boolean; isFocused: boolean; hasFocusRing: boolean; visOk: boolean;
@@ -53,11 +59,42 @@ const isSpace = (c: number): boolean => c === 32 || c === 9 || c === 10 || c ===
 const asciiLower = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 const isValidCheck = (v: unknown): v is UiStateCheck => isObject(v) && typeof v.kind === "string" && VALID_CHECK_KINDS.has(v.kind as UiStateCheckKind);
 const requiresPlaywright = (c: UiStateCheck): boolean => c.kind === "hover" || c.kind === "focus" || c.kind === "storage" || (c.kind === "error_state" && isObject(c.trigger));
-const checkIdOf = (raw: unknown, idx: number): string =>
-  (isObject(raw) && typeof raw.id === "string" && raw.id.trim()) ||
-  `${isObject(raw) && typeof raw.kind === "string" && raw.kind.trim() ? raw.kind.trim() : "check"}-${idx + 1}`;
-const normalizeNeedles = (raw: string | string[] | undefined): string[] =>
-  typeof raw === "string" ? (raw ? [raw] : []) : Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string" && s.length > 0) : [];
+/** String() that never throws (null-prototype objects, hostile toString/Proxy traps). */
+const safeString = (v: unknown): string => {
+  try { return String(v); } catch {
+    try { return Object.prototype.toString.call(v); } catch { return "[unprintable]"; }
+  }
+};
+const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}...` : s);
+/** Check ids flow into failures, diff keys and metrics: redact BEFORE clipping so a secret is never half-cut past the redactor. */
+const checkIdOf = (raw: unknown, idx: number): string => {
+  const id = (isObject(raw) && typeof raw.id === "string" && raw.id.trim()) ||
+    `${isObject(raw) && typeof raw.kind === "string" && raw.kind.trim() ? raw.kind.trim() : "check"}-${idx + 1}`;
+  return clip(redactSensitiveText(id), MAX_ID_CHARS).trim() || `check-${idx + 1}`;
+};
+const unsupportedKindMessage = (raw: unknown): string =>
+  redactSensitiveText(`unsupported UI state check kind: ${clip(isObject(raw) ? safeString(raw.kind) : safeString(raw), 120)}`);
+const normalizeNeedles = (raw: unknown, failures: string[]): string[] => {
+  const all = typeof raw === "string" ? (raw ? [raw] : []) : Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string" && s.length > 0) : [];
+  if (all.length > MAX_TEXT_NEEDLES) failures.push(`expectTextContains has ${all.length} entries; maximum is ${MAX_TEXT_NEEDLES}`);
+  return all.slice(0, MAX_TEXT_NEEDLES);
+};
+/** expectedFocusOrder bounded to MAX_TAB_STEPS (entries past it can never be reached) with non-strings stringified safely. */
+const focusOrderOf = (check: UiStateCheck, failures: string[]): string[] => {
+  const raw: unknown[] = Array.isArray(check.expectedFocusOrder) ? check.expectedFocusOrder : [];
+  if (raw.length > MAX_TAB_STEPS) failures.push(`expectedFocusOrder has ${raw.length} entries; maximum is ${MAX_TAB_STEPS}`);
+  return raw.slice(0, MAX_TAB_STEPS).map((s) => (typeof s === "string" ? s : safeString(s)));
+};
+/** Await a teardown step without letting it throw or hang forever (crashed browsers can leave close() pending). */
+async function settleQuietly(step: () => unknown): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(step),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, CLOSE_TIMEOUT_MS); timer.unref?.(); })
+    ]);
+  } catch { /* ignore teardown errors */ } finally { clearTimeout(timer); }
+}
 const buildUrl = (base: string, routePath: string): string =>
   /^https?:\/\//i.test(routePath) ? routePath : new URL(routePath, /^https?:\/\//i.test(base) ? base : `http://${base}`).toString();
 
@@ -72,8 +109,9 @@ async function getPlaywright(deps: VerifyDeps, cwd?: string): Promise<Playwright
   return null;
 }
 
-function safeStorageVal(key: string, raw: string | null, forMessage: boolean): string | null {
-  if (raw === null) return forMessage ? "<absent>" : null;
+function safeStorageVal(key: string, rawIn: unknown, forMessage: boolean): string | null {
+  if (rawIn === null || rawIn === undefined) return forMessage ? "<absent>" : null;
+  const raw = typeof rawIn === "string" ? rawIn : safeString(rawIn);
   if (SENSITIVE_STORAGE_KEY_RE.test(key) || redactSensitiveText(raw) !== raw) return REDACTED_STORAGE_VALUE;
   const limit = forMessage ? 80 : 120;
   const clipped = raw.length > limit ? `${raw.slice(0, limit)}...` : raw;
@@ -85,6 +123,11 @@ function parseStaticHtml(html: string): { elements: StaticElement[]; fullText: s
   if (src.charCodeAt(0) === 0xfeff) src = src.slice(1);
   const lower = asciiLower(src), elements: StaticElement[] = [], stack: StaticElement[] = [], plainParts: string[] = [];
   let plainLen = 0, bodyEl: StaticElement | null = null;
+  // Open-tag counts make unmatched closers O(1); phantom counts track tags opened past MAX_STATIC_ELEMENTS so their
+  // closers do not prematurely close real ancestors (10k nested <div> stays correct). The open stack is bounded by
+  // MAX_STATIC_ELEMENTS and needs no depth cap now that selector matching is a non-recursive DP.
+  const openCount = new Map<string, number>(), phantom = new Map<string, number>();
+  const bump = (m: Map<string, number>, k: string, d: number): void => { const v = (m.get(k) ?? 0) + d; if (v > 0) m.set(k, v); else m.delete(k); };
   const pushText = (seg: string): void => {
     if (!seg) return;
     const dec = stripTags(seg.includes("<") ? seg.replaceAll("<", "&lt;") : seg).replaceAll("&quot;", '"').replaceAll("&#39;", "'");
@@ -96,15 +139,22 @@ function parseStaticHtml(html: string): { elements: StaticElement[]; fullText: s
     const lt = src.indexOf("<", i);
     if (lt === -1) { pushText(src.slice(i)); break; }
     if (lt > i) pushText(src.slice(i, lt));
-    if (src.startsWith("<!--", lt)) { const end = src.indexOf("-->", lt + 4); if (end === -1) break; i = end + 3; continue; }
+    // Search from lt + 2 so the spec's abrupt empty comments `<!-->` and `<!--->` close immediately.
+    if (src.startsWith("<!--", lt)) { const end = src.indexOf("-->", lt + 2); if (end === -1) break; i = end + 3; continue; }
     const ch1 = lower[lt + 1] ?? "";
     if (ch1 === "!" || ch1 === "?") { const gt = src.indexOf(">", lt + 2); if (gt === -1) break; i = gt + 1; continue; }
     if (ch1 === "/") {
       let end = lt + 2;
       while (end < src.length && /[a-z0-9:_-]/.test(lower[end])) end++;
       const closeTag = lower.slice(lt + 2, end);
-      for (let s = stack.length - 1; s >= 0; s--) {
-        if (stack[s].tag === closeTag) { for (let k = stack.length - 1; k >= s; k--) stack[k].textEnd = plainLen; stack.length = s; break; }
+      if (phantom.has(closeTag)) bump(phantom, closeTag, -1);
+      else if (openCount.has(closeTag)) {
+        for (let s = stack.length - 1; s >= 0; s--) {
+          if (stack[s].tag === closeTag) {
+            for (let k = stack.length - 1; k >= s; k--) { stack[k].textEnd = plainLen; bump(openCount, stack[k].tag, -1); }
+            stack.length = s; break;
+          }
+        }
       }
       const gt = src.indexOf(">", end);
       if (gt === -1) break;
@@ -141,7 +191,8 @@ function parseStaticHtml(html: string): { elements: StaticElement[]; fullText: s
       if (key && !attrs.has(key)) attrs.set(key, val);
     }
     if (tag === "script" || tag === "style") {
-      if (selfClosing) { i = pos; continue; }
+      // HTML ignores the self-closing flag on non-void elements: `<script/>` still opens a raw-text block,
+      // so its body must never leak into visible text (spoofing empty/error-state text checks).
       const needle = `</${tag}`;
       let cStart = -1;
       for (let scan = pos; scan < lower.length; ) {
@@ -155,6 +206,7 @@ function parseStaticHtml(html: string): { elements: StaticElement[]; fullText: s
       if (cGt === -1) break;
       i = cGt + 1; continue;
     }
+    const opens = !selfClosing && !VOID_TAGS.has(tag);
     if (elements.length < MAX_STATIC_ELEMENTS) {
       const clsRaw = attrs.get("class") ?? "";
       const el: StaticElement = {
@@ -163,8 +215,8 @@ function parseStaticHtml(html: string): { elements: StaticElement[]; fullText: s
       };
       elements.push(el);
       if (tag === "body" && !bodyEl) bodyEl = el;
-      if (!selfClosing && !VOID_TAGS.has(tag) && stack.length < MAX_STACK_DEPTH) stack.push(el);
-    }
+      if (opens) { stack.push(el); bump(openCount, tag, 1); }
+    } else if (opens) bump(phantom, tag, 1);
     i = pos;
   }
   for (const open of stack) open.textEnd = plainLen;
@@ -215,26 +267,43 @@ function parseSimpleSelector(raw: string): ParsedSimpleSelector | null {
   return out;
 }
 
-function queryStatic(elements: readonly StaticElement[], selector: string): StaticElement[] {
+/**
+ * Descendant-combinator matcher in O(elements) per comma-chain via a top-down greedy prefix DP
+ * (the old ancestor recursion was O(depth^chainLength): `.nope div div ... div` on 256-deep HTML never returned).
+ * Results are cached per selector and all work is charged to a per-evaluation budget that fails closed.
+ */
+function queryStatic(elements: readonly StaticElement[], selector: unknown, budget: SelectorBudget): StaticElement[] {
+  if (typeof selector !== "string" || selector.length > MAX_SELECTOR_CHARS || !selector.trim()) return [];
+  const cached = budget.cache.get(selector);
+  if (cached) return cached;
+  if (budget.exhausted) return [];
   const chains: ParsedSimpleSelector[][] = [];
   for (const part of splitOutsideBrackets(selector, true)) {
     const chain = splitOutsideBrackets(part, false).map(parseSimpleSelector);
     if (chain.length > 0 && chain.every((c): c is ParsedSimpleSelector => c !== null)) chains.push(chain);
   }
-  if (chains.length === 0) return [];
   const matchSimple = (el: StaticElement, sel: ParsedSimpleSelector): boolean => {
     if ((sel.tag && sel.tag !== "*" && el.tag !== sel.tag) || (sel.id !== undefined && el.attrs.get("id") !== sel.id)) return false;
     for (const cls of sel.classes) if (!el.classes.has(cls)) return false;
     for (const a of sel.attrs) if (!el.attrs.has(a.name) || (a.value !== undefined && el.attrs.get(a.name) !== a.value)) return false;
     return true;
   };
-  const matchChain = (el: StaticElement, chain: readonly ParsedSimpleSelector[], idx: number): boolean => {
-    if (!matchSimple(el, chain[idx])) return false;
-    if (idx === 0) return true;
-    for (let cur = el.parent; cur; cur = cur.parent) if (matchChain(cur, chain, idx - 1)) return true;
-    return false;
-  };
-  return elements.filter((el) => chains.some((c) => matchChain(el, c, c.length - 1)));
+  const hit = new Uint8Array(elements.length), prefix = new Int32Array(elements.length);
+  for (const chain of chains) {
+    const cost = elements.length * 2;
+    if (budget.left < cost) { budget.exhausted = true; return []; }
+    budget.left -= cost;
+    const last = chain.length - 1;
+    // prefix[i] = how many leading compounds match greedily on the root..element path (parents precede children).
+    for (const el of elements) {
+      const p = el.parent ? prefix[el.parent.index] : 0;
+      if (p >= last && matchSimple(el, chain[last])) hit[el.index] = 1;
+      prefix[el.index] = p < last && matchSimple(el, chain[p]) ? p + 1 : p;
+    }
+  }
+  const result = elements.filter((el) => hit[el.index] === 1);
+  budget.cache.set(selector, result);
+  return result;
 }
 
 const parseTabindex = (el: StaticElement): number | null => {
@@ -260,12 +329,12 @@ function evaluateDomSnapshot(check: UiStateCheck, snap: DomCheckSnapshot, failur
       for (const [k, v] of Object.entries(check.expectAttr)) {
         if (FORBIDDEN_KEYS.has(k)) continue;
         const actual = snap.getAttr(k);
-        if (actual !== String(v)) failures.push(`attribute ${k} on ${check.selector}: expected ${JSON.stringify(String(v))}, got ${JSON.stringify(actual)}`);
+        if (actual !== safeString(v)) failures.push(`attribute ${k} on ${check.selector}: expected ${JSON.stringify(safeString(v))}, got ${JSON.stringify(actual)}`);
       }
     }
   }
   if (check.expectVisible && !snap.visOk) failures.push(`expected ${check.expectVisible} to be visible`);
-  const needles = normalizeNeedles(check.expectTextContains);
+  const needles = normalizeNeedles(check.expectTextContains, failures);
   if (check.kind === "focus") {
     const wantFocused = check.expectFocused !== false;
     if (snap.isFocused !== wantFocused) failures.push(`expected ${check.selector} to ${wantFocused ? "be focused" : "not be focused"}`);
@@ -300,11 +369,13 @@ export function evaluateStaticUiStates(html: string, checks: readonly UiStateChe
   focusableEntries.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.el.index - b.el.index));
   const focusPos = new Map<StaticElement, number>(focusableEntries.map((f, i) => [f.el, i]));
   const outcomes: UiStateCheckOutcome[] = [];
+  const budget: SelectorBudget = { left: MAX_SELECTOR_WORK, exhausted: false, cache: new Map() };
+  const query = (sel: unknown): StaticElement[] => queryStatic(parsed.elements, sel, budget);
 
   for (let idx = 0; idx < (Array.isArray(checks) ? Math.min(checks.length, MAX_CHECKS) : 0); idx++) {
     const rawCheck: unknown = checks[idx], id = checkIdOf(rawCheck, idx);
     if (!isValidCheck(rawCheck)) {
-      outcomes.push({ id, kind: "disabled", status: "fail", failures: [redactSensitiveText(`unsupported UI state check kind: ${isObject(rawCheck) ? String(rawCheck.kind) : String(rawCheck)}`)] });
+      outcomes.push({ id, kind: "disabled", status: "fail", failures: [unsupportedKindMessage(rawCheck)] });
       continue;
     }
     const check = rawCheck;
@@ -313,13 +384,26 @@ export function evaluateStaticUiStates(html: string, checks: readonly UiStateChe
       continue;
     }
     const failures: string[] = [];
+    const wasExhausted = budget.exhausted;
+    try {
+      evaluateStaticCheck(check, failures);
+    } catch (err: unknown) {
+      failures.push(`${check.kind} check error: ${errorMessage(err)}`);
+    }
+    if (budget.exhausted && !wasExhausted) failures.push(`static selector evaluation budget of ${MAX_SELECTOR_WORK} steps exceeded; selectors were not fully evaluated`);
+    else if (budget.exhausted) failures.push("static selector evaluation budget exhausted by earlier checks");
+    outcomes.push({ id, kind: check.kind, status: failures.length === 0 ? "pass" : "fail", failures: failures.map(redactSensitiveText) });
+  }
+  return { outcomes, passed: outcomes.filter((o) => o.status === "pass").length, failed: outcomes.filter((o) => o.status === "fail").length, skipped: outcomes.filter((o) => o.status === "skipped").length };
+
+  function evaluateStaticCheck(check: UiStateCheck, failures: string[]): void {
     if (check.kind === "keyboard_tab") {
-      const expectedOrder = Array.isArray(check.expectedFocusOrder) ? check.expectedFocusOrder : [];
+      const expectedOrder = focusOrderOf(check, failures);
       if (expectedOrder.length === 0) { if (focusableEntries.length === 0) failures.push("no keyboard-focusable elements found"); }
       else {
         let prevPos = -1, prevSel = "";
         for (const targetSel of expectedOrder) {
-          const allMatches = queryStatic(parsed.elements, targetSel);
+          const allMatches = query(targetSel);
           if (allMatches.length === 0) { failures.push(`expected focus target ${targetSel} not found`); continue; }
           const trapEl = allMatches.find((el) => { const ti = parseTabindex(el); return ti !== null && ti < 0; });
           const focusMatches = allMatches.map((el) => focusPos.get(el)).filter((p): p is number => p !== undefined).sort((a, b) => a - b);
@@ -337,21 +421,24 @@ export function evaluateStaticUiStates(html: string, checks: readonly UiStateChe
     } else if (check.kind === "disabled" && !check.selector) {
       failures.push("disabled check requires selector");
     } else {
-      const matched = check.selector ? queryStatic(parsed.elements, check.selector) : [], el = matched[0] ?? null;
-      const vis = check.expectVisible ? queryStatic(parsed.elements, check.expectVisible) : [];
-      const inv = check.expectAriaInvalid ? queryStatic(parsed.elements, check.expectAriaInvalid) : [];
+      const matched = check.selector ? query(check.selector) : [], el = matched[0] ?? null;
+      const vis = check.expectVisible ? query(check.expectVisible) : [];
+      const inv = check.expectAriaInvalid ? query(check.expectAriaInvalid) : [];
+      // Matches are in document order and spans nest, so keeping only non-overlapping spans bounds the joined
+      // text by the page text (`*` on 256-deep nesting previously built hundreds of MB of duplicate text).
+      const textParts: string[] = [];
+      let keptEnd = -1;
+      for (const m of matched) if (m.textStart >= keptEnd) { textParts.push(parsed.fullText.slice(m.textStart, m.textEnd)); keptEnd = Math.max(m.textEnd, m.textStart + 1); }
       evaluateDomSnapshot(check, {
         found: !check.selector || Boolean(el), classes: el ? el.classes : new Set(), getAttr: (k) => el?.attrs.get(asciiLower(k)) ?? null,
         disabled: Boolean(el && (el.attrs.has("disabled") || (el.attrs.get("aria-disabled") ?? "").trim().toLowerCase() === "true")),
         isFocused: false, hasFocusRing: false, visOk: !check.expectVisible || (vis.length > 0 && !vis.every(isStaticHidden)),
-        hasRoleAlert: check.kind === "error_state" && queryStatic(parsed.elements, '[role="alert"]').length > 0,
+        hasRoleAlert: check.kind === "error_state" && query('[role="alert"]').length > 0,
         invFound: !check.expectAriaInvalid || inv.length > 0, invTrue: Boolean(inv[0] && (inv[0].attrs.get("aria-invalid") ?? "").trim().toLowerCase() === "true"),
-        text: check.selector ? matched.map((m) => parsed.fullText.slice(m.textStart, m.textEnd)).join(" ").trim() : bodyText
+        text: check.selector ? textParts.join(" ").trim() : bodyText
       }, failures);
     }
-    outcomes.push({ id, kind: check.kind, status: failures.length === 0 ? "pass" : "fail", failures: failures.map(redactSensitiveText) });
   }
-  return { outcomes, passed: outcomes.filter((o) => o.status === "pass").length, failed: outcomes.filter((o) => o.status === "fail").length, skipped: outcomes.filter((o) => o.status === "skipped").length };
 }
 
 async function runPlaywrightCheck(
@@ -362,18 +449,20 @@ async function runPlaywrightCheck(
   const attrKeys = isObject(check.expectAttr) ? Object.keys(check.expectAttr).filter((k) => !FORBIDDEN_KEYS.has(k)) : [];
   try {
     if (check.kind === "keyboard_tab") {
-      const expectedOrder = Array.isArray(check.expectedFocusOrder) ? check.expectedFocusOrder : [];
-      const steps = Math.min(MAX_TAB_STEPS, Math.max(0, Math.floor(check.count ?? expectedOrder.length)));
+      const expectedOrder = focusOrderOf(check, failures);
+      // Non-numeric counts (NaN, "abc") previously produced NaN steps -> zero Tab presses -> vacuous pass.
+      const rawCount = typeof check.count === "number" && !Number.isNaN(check.count) ? check.count : expectedOrder.length;
+      const steps = Math.min(MAX_TAB_STEPS, Math.max(0, Math.floor(rawCount)));
       if (steps <= 0) failures.push("keyboard_tab check requires count > 0 or non-empty expectedFocusOrder");
       else {
         if (check.selector && typeof page.focus === "function") await page.focus(check.selector, { timeout: timeoutMs });
-        const observed: Array<{ descriptor: string; elKey: string; matched: number[] }> = [];
+        const observed: Array<{ descriptor: string; elKey: string; matched: number[]; reset?: boolean }> = [];
         for (let step = 0; step < steps; step++) {
           if (page.keyboard && typeof page.keyboard.press === "function") await page.keyboard.press("Tab");
           else await page.press("body", "Tab", { timeout: timeoutMs });
           observed.push(await page.evaluate((selectors) => {
             const el = document.activeElement;
-            if (!el) return { descriptor: "none", elKey: "none", matched: [] as number[] };
+            if (!el) return { descriptor: "none", elKey: "none", matched: [] as number[], reset: true };
             const tag = String(el.tagName || "").toLowerCase(), idAttr = String(el.getAttribute?.("id") || (el as HTMLElement).id || "").trim();
             const testId = String(el.getAttribute?.("data-testid") || "").trim(), name = String(el.getAttribute?.("name") || "").trim();
             const cls = String(el.getAttribute?.("class") || (el as HTMLElement).className || "").trim();
@@ -389,7 +478,7 @@ async function runPlaywrightCheck(
               else ok = sel === descriptor || sel === tag || (sel.startsWith("#") && idAttr === sel.slice(1)) || (sel.startsWith(".") && cls.split(/\s+/).includes(sel.slice(1)));
               if (ok) matched.push(i);
             }
-            return { descriptor, elKey, matched };
+            return { descriptor, elKey, matched, reset: tag === "body" || tag === "html" };
           }, expectedOrder));
         }
         const descriptors = observed.map((o) => o.descriptor);
@@ -401,6 +490,18 @@ async function runPlaywrightCheck(
             trapReported = true;
           }
         }
+        // Cycle trap (A -> B -> A) without focus ever leaving to <body>/none, unless the expected order itself revisits.
+        if (!trapReported && new Set(expectedOrder).size === expectedOrder.length) {
+          const seen = new Set<string>();
+          for (const o of observed) {
+            if (o.reset || o.elKey === "none") { seen.clear(); continue; }
+            if (seen.has(o.elKey)) {
+              failures.push(`focus trap detected: keyboard Tab cycles back to ${o.descriptor} without leaving the focus loop (observed: ${descriptors.join(" -> ")})`);
+              break;
+            }
+            seen.add(o.elKey);
+          }
+        }
         let cursor = -1;
         for (let expIdx = 0; expIdx < expectedOrder.length; expIdx++) {
           const next = observed.findIndex((o, pos) => pos > cursor && o.matched.includes(expIdx));
@@ -410,29 +511,33 @@ async function runPlaywrightCheck(
               : `expected focus target ${expectedOrder[expIdx]} was not reached in ${steps} Tab presses (observed: ${descriptors.join(" -> ")})`);
           } else cursor = next;
         }
-        if (failures.length > 0) diffEntry = { observedFocusOrder: descriptors, expectedFocusOrder: expectedOrder };
+        if (failures.length > 0) diffEntry = { observedFocusOrder: descriptors.map(redactSensitiveText), expectedFocusOrder: expectedOrder.map(redactSensitiveText) };
       }
     } else if (check.kind === "storage") {
       const area = check.area ?? "localStorage", key = typeof check.key === "string" ? check.key : "";
-      if (area !== "localStorage" && area !== "sessionStorage") failures.push(`invalid storage area: ${String(area)}`);
+      if (area !== "localStorage" && area !== "sessionStorage") failures.push(`invalid storage area: ${clip(safeString(area), 80)}`);
       else if (!key) failures.push("storage check requires key");
       else {
-        const actual = await page.evaluate((arg) => {
+        const rawActual: unknown = await page.evaluate((arg) => {
           const store = arg.area === "sessionStorage" ? window.sessionStorage : window.localStorage;
           const val = store ? store.getItem(arg.key) : null;
           return val === null || val === undefined ? null : String(val);
         }, { area, key });
+        const actual = rawActual === null || rawActual === undefined ? null : safeString(rawActual);
+        // Expectations from JSON may be numbers/booleans; storage values are always strings.
+        const expEquals = check.expectEquals === undefined ? undefined : safeString(check.expectEquals);
+        const expContains = check.expectContains === undefined ? undefined : safeString(check.expectContains);
         const dispActual = safeStorageVal(key, actual, true);
-        const hasAnyExp = check.expectAbsent === true || check.expectExists !== undefined || check.expectEquals !== undefined || check.expectContains !== undefined;
+        const hasAnyExp = check.expectAbsent === true || check.expectExists !== undefined || expEquals !== undefined || expContains !== undefined;
         if ((check.expectAbsent === true || check.expectExists === false) && actual !== null) failures.push(`expected ${area}[${JSON.stringify(key)}] to be absent, got ${dispActual}`);
         if ((check.expectExists === true || !hasAnyExp) && actual === null) failures.push(`expected ${area}[${JSON.stringify(key)}] to exist`);
-        if (check.expectEquals !== undefined && actual !== check.expectEquals) failures.push(`storage ${area}[${JSON.stringify(key)}] expected ${safeStorageVal(key, check.expectEquals, true)}, got ${dispActual}`);
-        if (check.expectContains !== undefined && (actual === null || !actual.includes(check.expectContains))) failures.push(`storage ${area}[${JSON.stringify(key)}] missing substring ${safeStorageVal(key, check.expectContains, true)} (got ${dispActual})`);
+        if (expEquals !== undefined && actual !== expEquals) failures.push(`storage ${area}[${JSON.stringify(key)}] expected ${safeStorageVal(key, expEquals, true)}, got ${dispActual}`);
+        if (expContains !== undefined && (actual === null || !actual.includes(expContains))) failures.push(`storage ${area}[${JSON.stringify(key)}] missing substring ${safeStorageVal(key, expContains, true)} (got ${dispActual})`);
         if (failures.length > 0) {
           diffEntry = {
             area, key: redactSensitiveText(key), actual: safeStorageVal(key, actual, false),
-            ...(check.expectEquals !== undefined ? { expected: safeStorageVal(key, check.expectEquals, false) } : {}),
-            ...(check.expectContains !== undefined ? { expectContains: safeStorageVal(key, check.expectContains, false) } : {})
+            ...(expEquals !== undefined ? { expected: safeStorageVal(key, expEquals, false) } : {}),
+            ...(expContains !== undefined ? { expectContains: safeStorageVal(key, expContains, false) } : {})
           };
         }
       }
@@ -448,9 +553,9 @@ async function runPlaywrightCheck(
       } else if (check.kind === "error_state" && isObject(check.trigger)) {
         const { action, selector, value, key } = check.trigger;
         if (action === "click") await page.click(selector, { timeout: timeoutMs });
-        else if (action === "fill") await page.fill(selector, String(value ?? ""), { timeout: timeoutMs });
+        else if (action === "fill") await page.fill(selector, safeString(value ?? ""), { timeout: timeoutMs });
         else if (action === "press") await page.press(selector, key || "Enter", { timeout: timeoutMs });
-        else failures.push(`unsupported trigger action: ${String(action)}`);
+        else failures.push(`unsupported trigger action: ${clip(safeString(action), 80)}`);
       }
       const rawSnap = await page.evaluate((arg) => {
         const isVis = (el: Element | null): boolean => {
@@ -556,7 +661,15 @@ export async function verifyUiStates(invariant: Invariant, ctx: OracleContext, d
   }
   const checks = rawChecks.slice(0, MAX_CHECKS);
   const timeoutMs = typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0 ? Math.floor(input.timeoutMs) : DEFAULT_TIMEOUT_MS;
-  const url = buildUrl(ctx.target, typeof input.path === "string" && input.path.trim() ? input.path : "/");
+  let url: string;
+  try {
+    url = buildUrl(safeString(ctx.target), typeof input.path === "string" && input.path.trim() ? input.path : "/");
+    // Block file:, data:, javascript: etc. (input.path "file:///etc/passwd" resolved to a local-file URL for Playwright).
+    const protocol = new URL(url).protocol;
+    if (protocol !== "http:" && protocol !== "https:") throw new Error(`unsupported URL scheme "${protocol}" (only http: and https: are allowed)`);
+  } catch (err: unknown) {
+    return { status: "fail", score: 0, failures: [redactSensitiveText(`invalid web_ui_states URL: ${errorMessage(err)}`)], metrics: { backend: "none", totalChecks: checks.length, passed: 0, failed: checks.length, skipped: 0 } };
+  }
   const safeUrl = redactSensitiveText(url);
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? (input.headers as Record<string, string>) : undefined, ctx.headers);
   const pw = await getPlaywright(deps, ctx.cwd);
@@ -584,7 +697,7 @@ export async function verifyUiStates(invariant: Invariant, ctx: OracleContext, d
       for (let i = 0; i < checks.length; i++) {
         const rawCheck: unknown = checks[i], id = checkIdOf(rawCheck, i);
         if (!isValidCheck(rawCheck)) {
-          outcomes.push({ id, kind: "disabled", status: "fail", failures: [redactSensitiveText(`unsupported UI state check kind: ${isObject(rawCheck) ? String(rawCheck.kind) : String(rawCheck)}`)] });
+          outcomes.push({ id, kind: "disabled", status: "fail", failures: [unsupportedKindMessage(rawCheck)] });
           continue;
         }
         const { outcome, diffEntry } = await runPlaywrightCheck(page, rawCheck, id, timeoutMs);
@@ -592,8 +705,8 @@ export async function verifyUiStates(invariant: Invariant, ctx: OracleContext, d
         if (diffEntry) extraDiffs.set(outcome.id, diffEntry);
       }
       return assembleOutcome("playwright", safeUrl, outcomes, extraDiffs);
-    } finally { await pageHandle.close(); }
-  } finally { try { await browser.close(); } catch { /* ignore */ } }
+    } finally { await settleQuietly(() => pageHandle.close()); }
+  } finally { await settleQuietly(() => browser.close()); }
 }
 
 export const verifyInvariant = verifyUiStates;
