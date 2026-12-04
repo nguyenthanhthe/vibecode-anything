@@ -61,9 +61,34 @@ const SECRET_EXACT_NAMES: ReadonlySet<string> = new Set([
 ]);
 const SECRET_FILE_EXTENSIONS: ReadonlySet<string> = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".crt"]);
 
-/** ASCII-safe lowercase + backslash-to-slash normalizer preserving exact UTF-16 indices. */
-function asciiLowerSlash(value: string): string {
-  return value.replace(/[A-Z\\]/g, (ch) => (ch === "\\" ? "/" : ch.toLowerCase()));
+/** Fast lowercase + backslash-to-slash normalizer (native V8 C++ ops, zero per-char JS callbacks). */
+function fastLowerSlash(value: string): string {
+  const lowered = value.toLowerCase();
+  return lowered.includes("\\") ? lowered.replaceAll("\\", "/") : lowered;
+}
+
+/** ASCII-only lowercase + backslash-to-slash preserving exact UTF-16 indices (used only when splicing spaced vault prefixes). */
+function asciiLowerSlashExact(value: string): string {
+  const len = value.length;
+  const codes = new Uint16Array(len);
+  let changed = false;
+  for (let i = 0; i < len; i++) {
+    let c = value.charCodeAt(i);
+    if (c >= 65 && c <= 90) {
+      c += 32;
+      changed = true;
+    } else if (c === 92) {
+      c = 47;
+      changed = true;
+    }
+    codes[i] = c;
+  }
+  if (!changed) return value;
+  const chunks: string[] = [];
+  for (let i = 0; i < len; i += 32768) {
+    chunks.push(String.fromCharCode(...codes.subarray(i, Math.min(len, i + 32768))));
+  }
+  return chunks.join("");
 }
 
 function isTrivialVaultPath(raw: string): boolean {
@@ -85,7 +110,7 @@ function getActiveVaultPrefixes(): string[] {
   const addVariant = (candidate: string): void => {
     if (isTrivialVaultPath(candidate)) return;
     const trimmed = candidate.trim().replace(/[\\/]+$/, "");
-    out.add(asciiLowerSlash(trimmed));
+    out.add(asciiLowerSlashExact(trimmed));
   };
   addVariant(envVault);
   const absVault = path.resolve(envVault);
@@ -101,7 +126,7 @@ function getActiveVaultPrefixes(): string[] {
 function redactSpacedVaultPrefixes(text: string, spacedPrefixes: readonly string[]): string {
   let current = text;
   for (const needle of spacedPrefixes) {
-    const normalized = asciiLowerSlash(current);
+    const normalized = asciiLowerSlashExact(current);
     let idx = normalized.indexOf(needle);
     if (idx === -1) continue;
     let out = "";
@@ -131,26 +156,26 @@ export function redactSensitiveText(text: string): string {
   if (out.includes("\x1b")) out = out.replace(ANSI_CSI_RE, "");
   out = out.replace(CONTROL_CHARS_NON_WS_RE, "");
 
-  let norm = asciiLowerSlash(out);
+  let norm = fastLowerSlash(out);
   const vaultPrefixes = getActiveVaultPrefixes();
-  const matchedPrefixes = vaultPrefixes.filter((p) => norm.includes(p));
+  const matchedPrefixes = vaultPrefixes.length > 0 ? vaultPrefixes.filter((p) => norm.includes(p)) : [];
   if (matchedPrefixes.length > 0) {
     const spaced = matchedPrefixes.filter((p) => p.includes(" "));
     if (spaced.length > 0) {
       out = redactSpacedVaultPrefixes(out, spaced);
-      norm = asciiLowerSlash(out);
+      norm = fastLowerSlash(out);
     }
   }
 
   if (norm.includes("vibecode_vault_dir")) {
     out = out.replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
-    norm = asciiLowerSlash(out);
+    norm = fastLowerSlash(out);
   }
 
   const tokenPrefixes = matchedPrefixes.filter((p) => !p.includes(" "));
   if (norm.includes(".vibecode-vault") || norm.includes("holdout") || tokenPrefixes.length > 0) {
     out = out.replace(TOKEN_RE, (tok) => {
-      const normTok = asciiLowerSlash(tok);
+      const normTok = fastLowerSlash(tok);
       if (normTok.includes(".vibecode-vault")) return "[REDACTED_VAULT]";
       if (normTok.includes("holdout") && HOLDOUT_TOKEN_RE.test(tok)) return "[REDACTED_VAULT]";
       for (const prefix of tokenPrefixes) {
@@ -158,6 +183,7 @@ export function redactSensitiveText(text: string): string {
       }
       return tok;
     });
+    norm = fastLowerSlash(out);
   }
 
   if (out.includes("@")) {
@@ -165,39 +191,47 @@ export function redactSensitiveText(text: string): string {
     if (out.includes(":")) out = out.replace(BARE_USERPASS_RE, "$1[REDACTED]$3");
   }
 
-  const hasAssign = out.includes("=") || out.includes(":");
-  if (hasAssign) {
-    if (out.includes("=") && (out.includes("?") || out.includes("&"))) {
+  const hasEq = out.includes("=");
+  const hasColon = out.includes(":");
+  if (hasEq || hasColon) {
+    if (hasEq && (out.includes("?") || out.includes("&"))) {
       out = out.replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]");
     }
     const hasQuotes = out.includes('"') || out.includes("'");
     if (hasQuotes) {
       out = out.replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3");
     }
-    out = out.replace(
-      SENSITIVE_COOKIE_RE,
-      (_match, dq: string | undefined, sq: string | undefined, bare: string | undefined) =>
-        `${dq ?? sq ?? bare ?? ""}[REDACTED]`
-    );
-    if (hasQuotes) {
+    if (norm.includes("cookie")) {
+      out = out.replace(
+        SENSITIVE_COOKIE_RE,
+        (_match, dq: string | undefined, sq: string | undefined, bare: string | undefined) =>
+          `${dq ?? sq ?? bare ?? ""}[REDACTED]`
+      );
+    }
+    if (hasQuotes && (norm.includes("authorization") || norm.includes("x-"))) {
       out = out.replace(
         QUOTED_SENSITIVE_HEADER_RE,
         (_match, dq: string | undefined, sq: string | undefined) => `${dq ?? sq ?? ""}[REDACTED]`
       );
     }
-    out = out
-      .replace(DIGEST_AUTH_RE, "$1[REDACTED]")
-      .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]");
+    if (norm.includes("digest")) {
+      out = out.replace(DIGEST_AUTH_RE, "$1[REDACTED]");
+    }
+    out = out.replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]");
     if (SENSITIVE_ENV_KEYWORD_RE.test(out)) {
       out = out.replace(SENSITIVE_ENV_ASSIGN_RE, "$1[REDACTED]");
     }
-  } else if (/digest[ \t]/i.test(out)) {
+  } else if (norm.includes("digest") && /digest[ \t]/i.test(out)) {
     out = out.replace(DIGEST_AUTH_RE, "$1[REDACTED]");
   }
 
-  return out
-    .replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]")
-    .replace(STANDALONE_API_KEY_RE, "[REDACTED]");
+  if (
+    (out.includes(" ") || out.includes("\t")) &&
+    (norm.includes("bearer") || norm.includes("basic") || norm.includes("token") || norm.includes("apikey"))
+  ) {
+    out = out.replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]");
+  }
+  return out.replace(STANDALONE_API_KEY_RE, "[REDACTED]");
 }
 
 /** Redacts text, collapses whitespace/newlines to a single line, and optionally bounds length. */

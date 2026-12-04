@@ -198,14 +198,29 @@ export function detectElementOverlaps(
     }
   }
 
-  boxes.sort((a, b) => (a.x1 < b.x1 ? -1 : a.x1 > b.x1 ? 1 : a.y1 < b.y1 ? -1 : a.y1 > b.y1 ? 1 : a.idx - b.idx));
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const b of boxes) {
+    if (b.x1 < minX) minX = b.x1;
+    if (b.x2 > maxX) maxX = b.x2;
+    if (b.y1 < minY) minY = b.y1;
+    if (b.y2 > maxY) maxY = b.y2;
+  }
+  const sweepY = boxes.length > 1 && maxY - minY > maxX - minX;
+  if (sweepY) {
+    boxes.sort((a, b) => (a.y1 < b.y1 ? -1 : a.y1 > b.y1 ? 1 : a.x1 < b.x1 ? -1 : a.x1 > b.x1 ? 1 : a.idx - b.idx));
+  } else {
+    boxes.sort((a, b) => (a.x1 < b.x1 ? -1 : a.x1 > b.x1 ? 1 : a.y1 < b.y1 ? -1 : a.y1 > b.y1 ? 1 : a.idx - b.idx));
+  }
   const issues: ResponsiveIssue[] = [];
 
   for (let i = 0; i < boxes.length && issues.length < DEFAULTS.maxOverlapIssues; i++) {
     const a = boxes[i];
     for (let j = i + 1; j < boxes.length && issues.length < DEFAULTS.maxOverlapIssues; j++) {
       const b = boxes[j];
-      if (b.x1 >= a.x2) break;
+      if (sweepY ? b.y1 >= a.y2 : b.x1 >= a.x2) break;
       const iy = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
       if (!Number.isFinite(iy) || iy <= 0) continue;
       const ix = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
