@@ -710,3 +710,29 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **520 / 521 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **104 / 104 subtle bugs caught (100.0%)** across all **15** benchmark tasks & **9** categories vs. **0 / 104 (0.0%)** baseline; warm `--cache` replay achieved **2.62x** speedup (`4241 ms` cold vs. `1618 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **126 files**, `482.7 kB` tarball (`2.3 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 29 — Zero-Dep Schema Codegen (`export-schema`), Contract Load Suites (`export-load`) & Cycle 27 Red-Team Hardening (`feat/cycle-29`)
+
+### Shipped Changes (3-Worker Disjoint Neon Swarm + Coordinator Hardening & Wiring)
+
+1. **`schema-codegen-engine` (`src/core/schema-export.ts`, `test/schema-export.test.ts`):**
+   - Implemented `exportContractSchemas`, `writeContractSchemas` (atomic temp+rename with `VibecodeError` validation), and `formatPrettySchemaExport` (`zod`, `json-schema`, `typescript` formats with `--strict` support), compiling visible HTTP (query, request body, expected response JSON/schema) and CLI (JSON stdin/stdout) invariants into `.strict()` Zod schemas, Draft 2020-12 `$defs` bundles compatible with `validateJsonSchema()`, and runnable TypeScript `is<Name>(value)` runtime type guards (`10/10` tests passing with Day-1 holdout invisibility, `$ref`/`$defs` secret scrubbing, prototype-pollution filtering, reserved-word defense, and cycle/depth `<= 12` guards).
+2. **`load-suite-exporter` (`src/core/load-export.ts`, `test/load-export.test.ts`):**
+   - Implemented `exportLoadSuite`, `writeLoadSuite`, and `formatPrettyLoadExport` (`k6`, `artillery`, `node-bench` formats), compiling visible HTTP and web invariants into secret-free load suites configured via `API_BASE_URL` / `API_AUTH_HEADER` env vars (`k6` ESM scripts, Artillery v2 YAML lossless via `parseYaml()`, and zero-dep `node-bench` `.mjs` runners verified live against `startContractMockServer` for passing exit `0` + min/p50/p95/p99/max/RPS vs drifted exit `1`, `9/9` tests passing).
+3. **`adversarial-cycle27-sec` & Coordinator Hardening (`test/adversarial-cycle27.test.ts`, `src/core/graphql-export.ts`, `src/core/mcp-export.ts`):**
+   - Audited `graphql-export.ts` & `mcp-export.ts` across `29` adversarial tests (`15` `[DEFENDED]` + `14` confirmed findings), patched all `14` findings in `src/core/`, and hardened every probe into `[HARDENED]` invariants (`29/29` pass; `44/44` total across `graphql-export.test.ts`, `mcp-export.test.ts`, and `adversarial-cycle27.test.ts`):
+     - `G1`–`G7` (`src/core/graphql-export.ts`): scheme-before-header redactor ordering + multi-pair `Cookie`/`Set-Cookie` capture, case-insensitive `Basic`/`Token`/`ApiKey` + env-var `KEY=VALUE` scrubbing, greedy multi-`@` & malformed-URL origin stripping in `parseAndSanitizeRestPath()`, stringified JSON/secret KV rejection in enum inference, distinct `${typeName}Input` generation when `OBJECT` type names collide in mutation arguments, iterative balanced-brace skip for `>12` GraphQL selections, and upfront directory `VibecodeError("CONTRACT_INVALID")`.
+     - `M1`–`M7` (`src/core/mcp-export.ts`): greedy multi-`@`, catch-branch query, inline header/query/env-var scrubbing, prefixed `-*-password`/`secret`/`token` CLI flag redaction, live case-insensitive header-smuggling deletion in `applyAuthHeader` & `executeHttpTool`, dot-dot normalization + runtime `MCP_TARGET_URL` base-path containment, full-request `findForbiddenKey` & strict scalar JSON-RPC `id` rejection (`-32600`), fail-closed `MCP_AUTH_HEADER` validation, and RFC 7616 `Digest` key=value ordering in both exporters.
+4. **CLI, SDK & Docs Wiring:**
+   - Wired `export-schema` and `export-load` into `src/cli.ts`, exported new APIs & types in `src/index.ts`, added CLI & SDK checks (`test/cli.test.ts`, `test/sdk-exports.test.ts`), and synced `README.md`, `skills/vibecode-anything/SKILL.md` (`69` lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 29`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **568 / 569 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **104 / 104 subtle bugs caught (100.0%)** across all **15** benchmark tasks & **9** categories vs. **0 / 104 (0.0%)** baseline; warm `--cache` replay achieved **2.44x** speedup (`3633.1 ms` cold vs. `1489.1 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **130 files**, `517.2 kB` tarball (`2.5 MB` unpacked), zero test/temp leaks.

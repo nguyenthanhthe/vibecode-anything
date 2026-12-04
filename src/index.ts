@@ -357,6 +357,26 @@ export type {
   McpExportFormat
 } from "./core/mcp-export.js";
 export {
+  exportContractSchemas,
+  writeContractSchemas,
+  formatPrettySchemaExport
+} from "./core/schema-export.js";
+export type {
+  ExportSchemaOptions,
+  ExportSchemaResult,
+  SchemaExportFormat
+} from "./core/schema-export.js";
+export {
+  exportLoadSuite,
+  writeLoadSuite,
+  formatPrettyLoadExport
+} from "./core/load-export.js";
+export type {
+  ExportLoadOptions,
+  ExportLoadResult,
+  LoadExportFormat
+} from "./core/load-export.js";
+export {
   compileMockRoutes,
   createContractMockServer,
   formatPrettyMockServer,

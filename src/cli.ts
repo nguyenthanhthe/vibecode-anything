@@ -42,6 +42,18 @@ import {
   formatPrettyMcpExport,
   type McpExportFormat
 } from "./core/mcp-export.js";
+import {
+  exportContractSchemas,
+  writeContractSchemas,
+  formatPrettySchemaExport,
+  type SchemaExportFormat
+} from "./core/schema-export.js";
+import {
+  exportLoadSuite,
+  writeLoadSuite,
+  formatPrettyLoadExport,
+  type LoadExportFormat
+} from "./core/load-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "./core/mock-server.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
@@ -1446,6 +1458,8 @@ function cmdExportHar(flags: FlagsMap): void {
 
 const VALID_GRAPHQL_EXPORT_FORMATS = new Set(["sdl", "introspection"]);
 const VALID_MCP_EXPORT_FORMATS = new Set(["node-mjs", "ts"]);
+const VALID_SCHEMA_EXPORT_FORMATS = new Set(["zod", "json-schema", "typescript"]);
+const VALID_LOAD_EXPORT_FORMATS = new Set(["k6", "artillery", "node-bench"]);
 
 function resolveOptionalOutFlag(flags: FlagsMap): string | undefined {
   if (flags.out === undefined) return undefined;
@@ -1502,6 +1516,57 @@ function cmdExportMcp(flags: FlagsMap): void {
     return;
   }
   emit({ ok: true, command: "export-mcp", ...(outPath ? { outPath } : {}), ...result });
+}
+
+function cmdExportSchema(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: SchemaExportFormat = "zod";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_SCHEMA_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected zod, json-schema, or typescript"
+      );
+    }
+    format = flags.format.trim() as SchemaExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const strict = flags.strict === true;
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeContractSchemas(contract, outPath, { format, title, strict })
+    : exportContractSchemas(contract, { format, title, strict });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettySchemaExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-schema", ...(outPath ? { outPath } : {}), ...result });
+}
+
+function cmdExportLoad(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: LoadExportFormat = "k6";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_LOAD_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected k6, artillery, or node-bench"
+      );
+    }
+    format = flags.format.trim() as LoadExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
+  const strict = flags.strict === true;
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeLoadSuite(contract, outPath, { format, title, baseUrl, strict })
+    : exportLoadSuite(contract, { format, title, baseUrl, strict });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyLoadExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-load", ...(outPath ? { outPath } : {}), ...result });
 }
 
 async function cmdMock(flags: FlagsMap): Promise<void> {
@@ -1773,6 +1838,10 @@ Commands:
                                                Compile visible GraphQL & REST HTTP invariants into GraphQL SDL or Introspection JSON
   export-mcp [--format <node-mjs|ts>] [--out <file>] [--name <title>] [--base-url <url>] [--pretty]
                                                Compile visible HTTP and CLI invariants into a standalone zero-dep stdio MCP server
+  export-schema [--format <zod|json-schema|typescript>] [--out <file>] [--name <title>] [--strict] [--pretty]
+                                               Compile visible HTTP and CLI schemas into Zod, JSON Schema, or TypeScript guards
+  export-load [--format <k6|artillery|node-bench>] [--out <file>] [--name <title>] [--base-url <url>] [--strict] [--pretty]
+                                               Compile visible HTTP/web invariants into k6, Artillery, or Node load suites
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
@@ -1818,6 +1887,8 @@ async function main(): Promise<void> {
     else if (command === "export-har") cmdExportHar(flags);
     else if (command === "export-graphql") cmdExportGraphql(flags);
     else if (command === "export-mcp") cmdExportMcp(flags);
+    else if (command === "export-schema") cmdExportSchema(flags);
+    else if (command === "export-load") cmdExportLoad(flags);
     else if (command === "mock") await cmdMock(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);

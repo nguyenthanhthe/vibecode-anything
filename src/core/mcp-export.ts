@@ -70,12 +70,19 @@ const SENSITIVE_CLI_FLAG_RE =
 const AUTH_SCHEME_VALUE_RE = /^\s*(?:bearer|basic|token|digest|apikey)\s+\S+/i;
 const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
-const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
+const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
-const INLINE_BASIC_TOKEN_RE = /\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
-const INLINE_SCHEME_TOKEN_RE = /\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{4,}/gi;
+const INLINE_BASIC_TOKEN_RE =
+  /\b([bB][aA][sS][iI][cC])\s+(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=-]|[A-Z]))[A-Za-z0-9._~+/=-]{4,}/g;
+const INLINE_SCHEME_TOKEN_RE =
+  /\b([tT][oO][kK][eE][nN]|[aA][pP][iI][kK][eE][yY])\s+(?=[A-Za-z0-9._~+/=:-]*(?:[0-9._~+/=:-]|[A-Z]))[A-Za-z0-9._~+/=:-]{4,}/g;
 const INLINE_DIGEST_TOKEN_RE =
-  /\b(Digest)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*)/gi;
+  /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{6,})/gi;
+const INLINE_SENSITIVE_HEADER_RE =
+  /\b(?:(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;]+(?:\s*;\s*[A-Za-z0-9_.-]+=[^\s,\r\n;]+)*|(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+(?:\[REDACTED\]|[^\s,;]+)|[^\s,;]+))/gi;
+const INLINE_SENSITIVE_QUERY_RE = /([?&])([^=&\s#]+)=([^&\s#]+)/g;
+const INLINE_SENSITIVE_ENV_RE =
+  /\b([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;`"']+)/g;
 
 const ANSI = {
   reset: "\x1b[0m",
@@ -173,7 +180,10 @@ function sanitizeUrlInText(rawUrl: string): string {
     return parsed.toString();
   } catch {
     const hashIdx = withoutAuth.indexOf("#");
-    return hashIdx >= 0 ? withoutAuth.slice(0, hashIdx) : withoutAuth;
+    const noHash = hashIdx >= 0 ? withoutAuth.slice(0, hashIdx) : withoutAuth;
+    return noHash.replace(INLINE_SENSITIVE_QUERY_RE, (match, sep: string, key: string) =>
+      isSensitiveQueryName(key) ? `${sep}${key}=[REDACTED]` : match
+    );
   }
 }
 
@@ -182,10 +192,21 @@ function sanitizeText(raw: string): string {
   const noVault = redactVaultPaths(noNul);
   const noUrls = noVault.replace(URL_IN_TEXT_RE, (match) => sanitizeUrlInText(match));
   const noBasicAuth = noUrls.replace(URL_BASIC_AUTH_RE, "$1");
-  const noBearer = noBasicAuth.replace(INLINE_BEARER_TOKEN_RE, "$1 [REDACTED]");
+  const noSensQuery = noBasicAuth.replace(
+    INLINE_SENSITIVE_QUERY_RE,
+    (match, sep: string, key: string) =>
+      isSensitiveQueryName(key) ? `${sep}${key}=[REDACTED]` : match
+  );
+  const noBearer = noSensQuery.replace(INLINE_BEARER_TOKEN_RE, "$1 [REDACTED]");
   const noBasic = noBearer.replace(INLINE_BASIC_TOKEN_RE, "$1 [REDACTED]");
   const noScheme = noBasic.replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]");
-  return noScheme.replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
+  const noDigest = noScheme.replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
+  const noSensHeader = noDigest.replace(INLINE_SENSITIVE_HEADER_RE, (_m, cookieHdr, otherHdr) =>
+    `${cookieHdr || otherHdr}: [REDACTED]`
+  );
+  return noSensHeader.replace(INLINE_SENSITIVE_ENV_RE, (match, key: string) =>
+    isSecretFieldName(key) ? `${key}=[REDACTED]` : match
+  );
 }
 
 function sanitizeSingleLineText(raw: string, maxLen = 200): string {
@@ -305,8 +326,17 @@ function sanitizePathname(rawPathname: string): string {
     .trim();
   if (!noControl) return "/";
   const encodedSpaces = noControl.replace(/\s+/g, "%20");
-  const singleLeadingSlash = encodedSpaces.replace(/^\/+/, "/");
-  return singleLeadingSlash.startsWith("/") ? singleLeadingSlash : `/${singleLeadingSlash}`;
+  const rawSegments = encodedSpaces.split("/");
+  const stack: string[] = [];
+  for (const seg of rawSegments) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.pop();
+      continue;
+    }
+    stack.push(seg);
+  }
+  return stack.length === 0 ? "/" : `/${stack.join("/")}`;
 }
 
 function splitRelativePathAndQuery(raw: string): {
@@ -879,7 +909,11 @@ function sanitizeCliArgList(rawArgs: readonly string[]): string[] {
     const noControl = raw.replace(/[\r\n\0\u2028\u2029]+/g, "");
     if (!noControl) continue;
     if (isSensitiveCliValue(noControl)) continue;
-    if (SENSITIVE_CLI_FLAG_RE.test(noControl)) {
+    const flagName = noControl.split("=")[0]?.replace(/^-{1,2}/, "") ?? "";
+    if (
+      SENSITIVE_CLI_FLAG_RE.test(noControl) ||
+      (noControl.startsWith("-") && flagName.length > 0 && isSecretFieldName(flagName))
+    ) {
       if (!noControl.includes("=")) {
         i += 1;
       }
@@ -1274,6 +1308,20 @@ function emitMcpServerCode(params: {
 
     lines.push(
       isTs
+        ? "function deleteHeaderCaseInsensitive(headers: Record<string, string>, targetName: string): void {"
+        : "function deleteHeaderCaseInsensitive(headers, targetName) {"
+    );
+    lines.push("  const lower = targetName.toLowerCase();");
+    lines.push("  for (const existing of Object.keys(headers)) {");
+    lines.push("    if (existing.toLowerCase() === lower) {");
+    lines.push("      delete headers[existing];");
+    lines.push("    }");
+    lines.push("  }");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(
+      isTs
         ? "function applyAuthHeader(headers: Record<string, string>): void {"
         : "function applyAuthHeader(headers) {"
     );
@@ -1284,14 +1332,17 @@ function emitMcpServerCode(params: {
     lines.push("  }");
     lines.push("  const trimmed = rawAuth.trim();");
     lines.push('  const colonIdx = trimmed.indexOf(":");');
-    lines.push("  if (colonIdx > 0) {");
+    lines.push("  if (colonIdx >= 0) {");
     lines.push("    const headerName = trimmed.slice(0, colonIdx).trim();");
     lines.push("    const headerValue = trimmed.slice(colonIdx + 1).trim();");
-    lines.push("    if (HEADER_NAME_RE.test(headerName) && !FORBIDDEN_KEYS.has(headerName) && headerValue.length > 0) {");
-    lines.push("      headers[headerName] = headerValue;");
-    lines.push("      return;");
+    lines.push("    if (!HEADER_NAME_RE.test(headerName) || FORBIDDEN_KEYS.has(headerName) || FORBIDDEN_KEYS.has(headerName.toLowerCase()) || headerValue.length === 0) {");
+    lines.push('      throw new Error("Invalid MCP_AUTH_HEADER: forbidden or malformed header name/value.");');
     lines.push("    }");
+    lines.push("    deleteHeaderCaseInsensitive(headers, headerName);");
+    lines.push("    headers[headerName] = headerValue;");
+    lines.push("    return;");
     lines.push("  }");
+    lines.push('  deleteHeaderCaseInsensitive(headers, "Authorization");');
     lines.push('  headers["Authorization"] = trimmed;');
     lines.push("}");
     lines.push("");
@@ -1302,6 +1353,8 @@ function emitMcpServerCode(params: {
         : "async function executeHttpTool(tool, args) {"
     );
     lines.push("  const baseUrl = resolveTargetBaseUrl();");
+    lines.push("  const baseParsed = new URL(baseUrl);");
+    lines.push('  const basePrefix = baseParsed.pathname === "/" ? "/" : baseParsed.pathname.replace(/\\/+$/, "") + "/";');
     lines.push("  let resolvedPath = tool.pathname;");
     lines.push("  if (tool.pathParams.length > 0) {");
     lines.push("    const rawPathArgs = args.path;");
@@ -1336,6 +1389,10 @@ function emitMcpServerCode(params: {
     lines.push("  }");
     lines.push("");
     lines.push("  const url = new URL(baseUrl + resolvedPath);");
+    lines.push('  const baseExact = basePrefix === "/" ? "/" : basePrefix.slice(0, -1);');
+    lines.push('  if (url.origin !== baseParsed.origin || (basePrefix !== "/" && url.pathname !== baseExact && !url.pathname.startsWith(basePrefix))) {');
+    lines.push('    throw new Error("Resolved request URL escapes configured MCP_TARGET_URL base path.");');
+    lines.push("  }");
     lines.push("  for (const [k, v] of tool.defaultQuery) {");
     lines.push("    url.searchParams.set(k, v);");
     lines.push("  }");
@@ -1370,6 +1427,7 @@ function emitMcpServerCode(params: {
     lines.push('      if (typeof val !== "string" || /[\\r\\n\\0]/.test(val)) {');
     lines.push('        throw new Error("Invalid HTTP header value for: " + key);');
     lines.push("      }");
+    lines.push("      deleteHeaderCaseInsensitive(headers, key);");
     lines.push("      headers[key] = val;");
     lines.push("    }");
     lines.push("  }");
@@ -1522,7 +1580,16 @@ function emitMcpServerCode(params: {
   lines.push("  const rec = isPlainObject(msg) ? msg : null;");
   lines.push('  const rawId = rec && hasOwn(rec, "id") ? rec.id : undefined;');
   lines.push("  const hasId = rawId !== undefined;");
-  lines.push('  const errorId' + (isTs ? ": string | number | null" : "") + ' = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;');
+  lines.push(
+    '  const validId = rawId === undefined || rawId === null || typeof rawId === "string" || (typeof rawId === "number" && Number.isFinite(rawId));'
+  );
+  lines.push(
+    "  const errorId" +
+      (isTs ? ": string | number | null" : "") +
+      ' = validId && rawId !== undefined ? (rawId' +
+      (isTs ? " as string | number | null" : "") +
+      ") : null;"
+  );
   lines.push(
     isTs
       ? "  const fail = (code: number, message: string): JsonRpcResponse | null =>"
@@ -1536,11 +1603,18 @@ function emitMcpServerCode(params: {
   );
   lines.push('    hasId ? { jsonrpc: "2.0", id: errorId, result } : null;');
   lines.push("");
+  lines.push("  if (!validId) {");
+  lines.push('    return { jsonrpc: "2.0", id: null, error: { code: INVALID_REQUEST, message: "Invalid Request: id must be a string, number, or null" } };');
+  lines.push("  }");
   lines.push('  if (!rec || typeof rec.method !== "string" || rec.method.length === 0) {');
   lines.push('    return { jsonrpc: "2.0", id: errorId, error: { code: INVALID_REQUEST, message: "Invalid Request: expected a JSON-RPC 2.0 object with a method" } };');
   lines.push("  }");
   lines.push('  if (rec.jsonrpc !== undefined && rec.jsonrpc !== "2.0") {');
   lines.push('    return { jsonrpc: "2.0", id: errorId, error: { code: INVALID_REQUEST, message: \'Invalid Request: jsonrpc must be "2.0"\' } };');
+  lines.push("  }");
+  lines.push("  const badRequestKey = findForbiddenKey(rec);");
+  lines.push("  if (badRequestKey) {");
+  lines.push('    return fail(INVALID_PARAMS, "Forbidden key in JSON-RPC request: " + badRequestKey);');
   lines.push("  }");
   lines.push("");
   lines.push("  switch (rec.method) {");

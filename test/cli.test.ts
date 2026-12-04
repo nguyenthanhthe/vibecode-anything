@@ -1415,6 +1415,133 @@ console.log("patched target");
     const exportMcpInvalid = await runCliAsync(["export-mcp", "--format", "bogus"], { cwd: httpDir, env });
     assert.equal(exportMcpInvalid.status, 2);
 
+    // 14f. export-schema (zod, json-schema, typescript, --out, --strict, --pretty, invalid --format)
+    const schemaDir = path.join(tmpDir, "schema-load-demo");
+    fs.mkdirSync(path.join(schemaDir, ".vibecode"), { recursive: true });
+    fs.writeFileSync(
+      path.join(schemaDir, ".vibecode", "contract.json"),
+      JSON.stringify(
+        {
+          schemaVersion: "0.2.0",
+          target: {
+            name: "tasks-api",
+            domains: ["api"],
+            sources: [{ id: "src-1", kind: "api", ref: "http://127.0.0.1:8080", meta: {} }]
+          },
+          artifacts: {},
+          thresholds: { hardBehavioralParity: 1.0, softPerceptualMin: 0.85 },
+          slices: [],
+          invariants: [
+            {
+              id: "inv-create-task",
+              type: "http",
+              severity: "hard",
+              description: "Create task",
+              input: {
+                method: "POST",
+                path: "/tasks",
+                query: { dryRun: "false" },
+                body: { title: "Ship v1", priority: 1 }
+              },
+              expected: {
+                status: 201,
+                jsonSchema: {
+                  type: "object",
+                  required: ["id", "title"],
+                  properties: {
+                    id: { type: "string" },
+                    title: { type: "string" }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const schemaOutPath = path.join(tmpDir, "exported", "schemas.ts");
+    const exportSchemaZodRes = await runCliAsync(
+      ["export-schema", "--format", "zod", "--out", schemaOutPath, "--name", "Tasks Schemas", "--strict"],
+      { cwd: schemaDir, env }
+    );
+    assert.equal(exportSchemaZodRes.status, 0, exportSchemaZodRes.stdout + exportSchemaZodRes.stderr);
+    const exportSchemaZodJson = JSON.parse(exportSchemaZodRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      schemaCount: number;
+      outPath?: string;
+    };
+    assert.equal(exportSchemaZodJson.ok, true);
+    assert.equal(exportSchemaZodJson.command, "export-schema");
+    assert.equal(exportSchemaZodJson.format, "zod");
+    assert.ok(exportSchemaZodJson.schemaCount >= 1 && fs.existsSync(schemaOutPath));
+    assert.match(fs.readFileSync(schemaOutPath, "utf8"), /\.strict\(\)/);
+
+    const exportSchemaTsRes = await runCliAsync(["export-schema", "--format", "typescript", "--strict"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportSchemaTsRes.status, 0, exportSchemaTsRes.stdout + exportSchemaTsRes.stderr);
+    const exportSchemaTsJson = JSON.parse(exportSchemaTsRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportSchemaTsJson.ok, true);
+    assert.equal(exportSchemaTsJson.format, "typescript");
+    assert.match(exportSchemaTsJson.content, /export function is[A-Z]/);
+
+    const exportSchemaPrettyRes = await runCliAsync(["export-schema", "--format", "json-schema", "--pretty"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportSchemaPrettyRes.status, 0, exportSchemaPrettyRes.stdout + exportSchemaPrettyRes.stderr);
+    assert.match(exportSchemaPrettyRes.stdout, /\[SCHEMA EXPORT\]/i);
+
+    const exportSchemaInvalid = await runCliAsync(["export-schema", "--format", "bogus"], { cwd: schemaDir, env });
+    assert.equal(exportSchemaInvalid.status, 2);
+
+    // 14g. export-load (k6, artillery, node-bench, --out, --base-url, --strict, --pretty, invalid --format)
+    const loadOutPath = path.join(tmpDir, "exported", "load-bench.mjs");
+    const exportLoadBenchRes = await runCliAsync(
+      ["export-load", "--format", "node-bench", "--out", loadOutPath, "--name", "Tasks Load", "--base-url", "http://127.0.0.1:8080", "--strict"],
+      { cwd: schemaDir, env }
+    );
+    assert.equal(exportLoadBenchRes.status, 0, exportLoadBenchRes.stdout + exportLoadBenchRes.stderr);
+    const exportLoadBenchJson = JSON.parse(exportLoadBenchRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      scenarioCount: number;
+      outPath?: string;
+    };
+    assert.equal(exportLoadBenchJson.ok, true);
+    assert.equal(exportLoadBenchJson.command, "export-load");
+    assert.equal(exportLoadBenchJson.format, "node-bench");
+    assert.ok(exportLoadBenchJson.scenarioCount >= 1 && fs.existsSync(loadOutPath));
+    assert.match(fs.readFileSync(loadOutPath, "utf8"), /API_BASE_URL/);
+
+    const exportLoadK6Res = await runCliAsync(["export-load", "--format", "k6", "--strict"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportLoadK6Res.status, 0, exportLoadK6Res.stdout + exportLoadK6Res.stderr);
+    const exportLoadK6Json = JSON.parse(exportLoadK6Res.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportLoadK6Json.ok, true);
+    assert.equal(exportLoadK6Json.format, "k6");
+    assert.match(exportLoadK6Json.content, /k6\/http/);
+
+    const exportLoadPrettyRes = await runCliAsync(["export-load", "--format", "artillery", "--pretty"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportLoadPrettyRes.status, 0, exportLoadPrettyRes.stdout + exportLoadPrettyRes.stderr);
+    assert.match(exportLoadPrettyRes.stdout, /\[LOAD EXPORT\]/i);
+
+    const exportLoadInvalid = await runCliAsync(["export-load", "--format", "bogus"], { cwd: schemaDir, env });
+    assert.equal(exportLoadInvalid.status, 2);
+
     const mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0"], {
       cwd: httpDir,
       env,
