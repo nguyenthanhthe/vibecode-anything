@@ -1,0 +1,143 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseYaml } from "../dist/core/yaml.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..");
+const INDEX_HTML_PATH = path.join(REPO_ROOT, "docs", "index.html");
+const PAGES_YML_PATH = path.join(REPO_ROOT, ".github", "workflows", "pages.yml");
+
+function asRecord(value: unknown, label: string): Record<string, unknown> {
+  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value), `Expected object for ${label}`);
+  return value as Record<string, unknown>;
+}
+
+test("docs/index.html is self-contained, compact, links demo/index.html, and includes accurate metrics and zero external assets", () => {
+  assert.equal(fs.existsSync(INDEX_HTML_PATH), true, "expected docs/index.html to exist");
+
+  const stat = fs.statSync(INDEX_HTML_PATH);
+  assert.ok(stat.size > 0, "docs/index.html must not be empty");
+  assert.ok(stat.size < 120 * 1024, `docs/index.html must be < 120 KB, got ${stat.size} bytes`);
+  assert.ok(stat.size < 90 * 1024, `docs/index.html must stay under 90 KB target, got ${stat.size} bytes`);
+
+  const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
+
+  // Valid HTML5 doctype
+  assert.match(html, /^<!doctype html>/i, "docs/index.html must start with <!doctype html>");
+
+  // Zero external scripts, stylesheets, CSS @import URLs, or external images
+  assert.equal(/<script\b[^>]*\bsrc\s*=/i.test(html), false, "docs/index.html must not load external <script src=...>");
+  assert.equal(
+    /<link\b[^>]*\bhref\s*=\s*["']https?:/i.test(html),
+    false,
+    "docs/index.html must not load external <link href=\"http...\">"
+  );
+  assert.equal(
+    /@import\s+url\(\s*["']?https?:/i.test(html),
+    false,
+    "docs/index.html must not use @import url(http...)"
+  );
+  assert.equal(
+    /<img\b[^>]*\bsrc\s*=\s*["']https?:/i.test(html),
+    false,
+    "docs/index.html must not load external images"
+  );
+
+  // Required links, commands, and benchmark metrics
+  assert.ok(html.includes("demo/index.html"), "docs/index.html must link to demo/index.html");
+  assert.ok(html.includes("45 / 45"), "docs/index.html must include 45 / 45 benchmark accuracy");
+  assert.ok(html.includes("100%"), "docs/index.html must include 100% accuracy");
+  assert.ok(html.includes("0 / 45"), "docs/index.html must include 0 / 45 baseline comparison");
+  assert.ok(html.includes("vibecode-anything setup"), "docs/index.html must include vibecode-anything setup command");
+  assert.ok(html.includes("v0.4.0"), "docs/index.html must display v0.4.0");
+  assert.ok(
+    html.includes("https://github.com/nguyenthanhthe/vibecode-anything"),
+    "docs/index.html must link to the GitHub repository"
+  );
+
+  // Interactive domain switcher tabs
+  for (const label of ["CLI", "Web / HAR", "OpenAPI YAML", "Image / Video", "GitHub Action", "TypeScript SDK"]) {
+    assert.ok(html.includes(label), `docs/index.html must include domain tab "${label}"`);
+  }
+
+  // All 9 benchmark categories
+  for (const category of ["cli", "web", "image", "video", "api", "repo", "anticheat", "holdout", "sandbox"]) {
+    assert.ok(
+      html.includes(`<span class="bench-cat-name">${category}</span>`),
+      `docs/index.html must include benchmark category "${category}"`
+    );
+  }
+
+  // 7 AI client pills
+  for (const client of ["Claude Code", "Cursor", "Antigravity", "Codex", "OpenCode", "Windsurf", "Cline"]) {
+    assert.ok(html.includes(client), `docs/index.html must include AI client pill "${client}"`);
+  }
+
+  // 5 CI / proof format pills
+  for (const format of ["SARIF 2.1.0", "JUnit XML", "SVG Badge", "PR Markdown", ".vibecode/report.html"]) {
+    assert.ok(html.includes(format), `docs/index.html must include CI format pill "${format}"`);
+  }
+
+  // Every highlighted CLI flag in docs/index.html must match real VALUE_FLAGS / BOOL_FLAGS in src/cli.ts
+  const cliSource = fs.readFileSync(path.join(REPO_ROOT, "src", "cli.ts"), "utf8");
+  const valueFlagsMatch = cliSource.match(/const VALUE_FLAGS = new Set\(\[([\s\S]*?)\]\)/);
+  const boolFlagsMatch = cliSource.match(/const BOOL_FLAGS = new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(valueFlagsMatch && boolFlagsMatch, "expected VALUE_FLAGS and BOOL_FLAGS in src/cli.ts");
+  const validFlags = new Set(
+    [...(valueFlagsMatch[1] + boolFlagsMatch[1]).matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1])
+  );
+  const usedFlags = [...html.matchAll(/<span class="tok-flag">--([a-z0-9-]+)<\/span>/g)].map((m) => m[1]);
+  assert.ok(usedFlags.length >= 15, `expected >= 15 CLI flag tokens in docs/index.html, got ${usedFlags.length}`);
+  for (const flag of usedFlags) {
+    assert.ok(validFlags.has(flag), `CLI flag "--${flag}" in docs/index.html is not declared in src/cli.ts`);
+  }
+});
+
+test(".github/workflows/pages.yml parses cleanly via parseYaml, triggers ONLY on workflow_dispatch, and publishes docs", () => {
+  assert.equal(fs.existsSync(PAGES_YML_PATH), true, "expected .github/workflows/pages.yml to exist");
+
+  const raw = fs.readFileSync(PAGES_YML_PATH, "utf8");
+  const doc = asRecord(parseYaml(raw), "pages.yml root");
+
+  // Trigger MUST ONLY be workflow_dispatch (never push)
+  const onConfig = asRecord(doc.on, "pages.yml on");
+  const triggers = Object.keys(onConfig);
+  assert.deepEqual(triggers, ["workflow_dispatch"], "pages.yml must trigger ONLY on workflow_dispatch");
+  assert.equal(Object.prototype.hasOwnProperty.call(onConfig, "push"), false, "pages.yml must NOT trigger on push");
+
+  // Permissions
+  const permissions = asRecord(doc.permissions, "pages.yml permissions");
+  assert.equal(permissions.contents, "read");
+  assert.equal(permissions.pages, "write");
+  assert.equal(permissions["id-token"], "write");
+
+  // Concurrency
+  const concurrency = asRecord(doc.concurrency, "pages.yml concurrency");
+  assert.equal(concurrency.group, "pages");
+  assert.equal(concurrency["cancel-in-progress"], false);
+
+  // Deploy job
+  const jobs = asRecord(doc.jobs, "pages.yml jobs");
+  const deploy = asRecord(jobs.deploy, "pages.yml jobs.deploy");
+  assert.equal(deploy["runs-on"], "ubuntu-latest");
+
+  const environment = asRecord(deploy.environment, "jobs.deploy.environment");
+  assert.equal(environment.name, "github-pages");
+  assert.equal(environment.url, "${{ steps.deployment.outputs.page_url }}");
+
+  assert.ok(Array.isArray(deploy.steps), "jobs.deploy.steps must be an array");
+  const steps = deploy.steps.map((step, i) => asRecord(step, `jobs.deploy.steps[${i}]`));
+  assert.equal(steps.length, 4);
+
+  assert.equal(steps[0].uses, "actions/checkout@v4");
+  assert.equal(steps[1].uses, "actions/configure-pages@v5");
+  assert.equal(steps[2].uses, "actions/upload-pages-artifact@v3");
+  const uploadWith = asRecord(steps[2].with, "upload-pages-artifact with");
+  assert.equal(uploadWith.path, "docs");
+
+  assert.equal(steps[3].id, "deployment");
+  assert.equal(steps[3].uses, "actions/deploy-pages@v4");
+});
