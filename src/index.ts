@@ -318,6 +318,25 @@ export type {
   WriteHttpExportResult
 } from "./core/http-export.js";
 export {
+  exportClientCode,
+  writeClientCode,
+  formatPrettyClientExport
+} from "./core/client-codegen.js";
+export type {
+  ClientExportFormat,
+  ExportClientOptions,
+  ExportClientResult
+} from "./core/client-codegen.js";
+export {
+  exportHarArchive,
+  writeHarArchive,
+  formatPrettyHarExport
+} from "./core/har-export.js";
+export type {
+  ExportHarOptions,
+  ExportHarResult
+} from "./core/har-export.js";
+export {
   compileMockRoutes,
   createContractMockServer,
   formatPrettyMockServer,

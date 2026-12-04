@@ -23,6 +23,13 @@ import type { LockDiscoverHint, LockProjectOptions } from "./discovery/lock.js";
 import { exportContractTests, writeExportedTests, type TestExportFormat } from "./core/test-exporter.js";
 import { exportOpenApiSpec, writeOpenApiSpec, type OpenApiExportFormat } from "./core/openapi-export.js";
 import { exportHttpCollection, writeHttpCollection, type HttpExportFormat } from "./core/http-export.js";
+import {
+  exportClientCode,
+  writeClientCode,
+  formatPrettyClientExport,
+  type ClientExportFormat
+} from "./core/client-codegen.js";
+import { exportHarArchive, writeHarArchive, formatPrettyHarExport } from "./core/har-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "./core/mock-server.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
@@ -1262,6 +1269,60 @@ function cmdExportHttp(flags: FlagsMap): void {
   emit({ ok: true, command: "export-http", ...result });
 }
 
+const VALID_CLIENT_EXPORT_FORMATS = new Set(["ts-fetch", "python", "go"]);
+
+function cmdExportClient(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: ClientExportFormat = "ts-fetch";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_CLIENT_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected ts-fetch, python, or go"
+      );
+    }
+    format = flags.format.trim() as ClientExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
+  let outPath: string | undefined;
+  if (flags.out !== undefined) {
+    if (typeof flags.out !== "string" || !flags.out.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
+    }
+    outPath = path.resolve(process.cwd(), flags.out.trim());
+  }
+  const result = outPath
+    ? writeClientCode(contract, outPath, { format, title, baseUrl })
+    : exportClientCode(contract, { format, title, baseUrl });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyClientExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-client", ...(outPath ? { outPath } : {}), ...result });
+}
+
+function cmdExportHar(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
+  let outPath: string | undefined;
+  if (flags.out !== undefined) {
+    if (typeof flags.out !== "string" || !flags.out.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
+    }
+    outPath = path.resolve(process.cwd(), flags.out.trim());
+  }
+  const result = outPath
+    ? writeHarArchive(contract, outPath, { title, baseUrl, pretty: true })
+    : exportHarArchive(contract, { title, baseUrl });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyHarExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-har", ...(outPath ? { outPath } : {}), ...result });
+}
+
 async function cmdMock(flags: FlagsMap): Promise<void> {
   const contract = readContract(process.cwd());
   let port = 0;
@@ -1523,6 +1584,10 @@ Commands:
                                                Compile visible HTTP invariants into OpenAPI 3.0.3 YAML/JSON
   export-http [--format <http-file|curl|postman>] [--out <file>] [--name <title>] [--base-url <url>]
                                                Export visible HTTP invariants as .http, cURL, or Postman v2.1 collection
+  export-client [--format <ts-fetch|python|go>] [--out <file>] [--name <title>] [--base-url <url>] [--pretty]
+                                               Compile visible HTTP invariants into typed TypeScript, Python, or Go clients
+  export-har [--out <file>] [--name <title>] [--base-url <url>] [--pretty]
+                                               Export visible HTTP and web invariants into a W3C HAR 1.2 archive
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
@@ -1564,6 +1629,8 @@ async function main(): Promise<void> {
     else if (command === "export-tests") cmdExportTests(flags);
     else if (command === "export-openapi") cmdExportOpenApi(flags);
     else if (command === "export-http") cmdExportHttp(flags);
+    else if (command === "export-client") cmdExportClient(flags);
+    else if (command === "export-har") cmdExportHar(flags);
     else if (command === "mock") await cmdMock(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);

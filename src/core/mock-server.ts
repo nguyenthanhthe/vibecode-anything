@@ -55,6 +55,7 @@ export interface CreatedMockServer extends CompiledMockRoutes {
 }
 
 const MAX_SYNTH_DEPTH = 16;
+const MAX_SYNTH_NODES = 1024;
 const MAX_ARRAY_ITEMS = 32;
 const MAX_OBJECT_EXTRA_KEYS = 32;
 const MAX_JSON_PATH_INDEX = 64;
@@ -66,17 +67,24 @@ const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]
 const EXTRA_SENSITIVE_HEADER_RE =
   /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
 
-const SENSITIVE_OBJECT_KEY_RE =
-  /^(?:authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|password|passwd)$/i;
+const EXTRA_SENSITIVE_QUERY_RE =
+  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?id|sig|signature|private[_-]?key|authorization|cookie|credential|credentials)$/i;
 
-const HEADER_AUTH_VALUE_RE = /\b(?:bearer|basic)\s+\S+/i;
+const SENSITIVE_OBJECT_KEY_RE =
+  /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credentials?|bearer)/i;
+
+const HEADER_AUTH_VALUE_RE = /\b(?:bearer|basic|token|digest|apikey)\s+\S+/i;
 const SAFE_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const TRANSPORT_SKIP_HEADERS = new Set<string>(["content-length", "transfer-encoding", "connection"]);
 
 const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
-const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s"'`<>]+:[^@/\s"'`<>]+)@/g;
+const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
+const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
 const INLINE_BEARER_RE = /\b(Bearer)\s+\S+/gi;
 const INLINE_BASIC_RE = /\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
+const INLINE_SCHEME_TOKEN_RE = /\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{6,}/gi;
+const INLINE_DIGEST_TOKEN_RE =
+  /\b(Digest)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*)/gi;
 
 const SAFE_HTML_TAG_RE = /^[a-z][a-z0-9-]*$/;
 const DISALLOWED_LANDMARK_TAGS = new Set<string>(["html", "head", "body", "title", "script", "style", "iframe", "object", "embed"]);
@@ -109,17 +117,61 @@ function isSensitiveHeaderName(name: string): boolean {
   return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
 }
 
+function isSensitiveQueryName(name: string): boolean {
+  const trimmed = String(name).trim();
+  return (
+    isSensitiveQueryParam(trimmed) ||
+    EXTRA_SENSITIVE_QUERY_RE.test(trimmed) ||
+    isSensitiveHeaderName(trimmed)
+  );
+}
+
+function sanitizeUrlInText(rawUrl: string): string {
+  const withoutVault = rawUrl.replace(VAULT_PATH_RE, "[REDACTED_VAULT]");
+  const withoutAuth = withoutVault.replace(URL_CREDENTIALS_RE, "$1[REDACTED]@");
+  try {
+    const parsed = new URL(withoutAuth);
+    parsed.username = "";
+    parsed.password = "";
+    const safeParams = new URLSearchParams();
+    for (const [k, v] of parsed.searchParams.entries()) {
+      const trimmedKey = k.trim();
+      if (!trimmedKey || isForbiddenKey(trimmedKey) || isSensitiveQueryName(trimmedKey)) continue;
+      if (HEADER_AUTH_VALUE_RE.test(v)) continue;
+      safeParams.append(k, v.replace(VAULT_PATH_RE, "[REDACTED_VAULT]"));
+    }
+    const serialized = safeParams.toString();
+    parsed.search = serialized ? `?${serialized}` : "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return withoutAuth.replace(/#.*$/, "");
+  }
+}
+
 function sanitizeText(raw: string): string {
   return raw
+    .replace(/\0/g, "")
     .replace(VAULT_PATH_RE, "[REDACTED_VAULT]")
+    .replace(URL_IN_TEXT_RE, (match) => sanitizeUrlInText(match))
     .replace(URL_CREDENTIALS_RE, "$1[REDACTED]@")
     .replace(INLINE_BEARER_RE, "$1 [REDACTED]")
-    .replace(INLINE_BASIC_RE, "$1 [REDACTED]");
+    .replace(INLINE_BASIC_RE, "$1 [REDACTED]")
+    .replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]")
+    .replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
 }
 
 function sanitizeSingleLine(raw: string): string {
   return sanitizeText(raw)
     .replace(/[\r\n\0\u2028\u2029]+/g, " ")
+    .trim();
+}
+
+function sanitizeHeaderValue(raw: string): string {
+  return sanitizeSingleLine(raw)
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/[^\x09\x20-\x7e\xa0-\xff]+/g, "")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
@@ -181,20 +233,25 @@ function parsePathAndQuery(
         const cleanStart = trimmed.startsWith("/") ? trimmed.replace(/^\/+/, "/") : `/${trimmed}`;
         parsed = new URL(cleanStart, "http://mock.local");
       }
-      pathname = parsed.pathname || "/";
+      pathname = sanitizeText(parsed.pathname || "/");
       for (const [k, v] of parsed.searchParams.entries()) {
-        if (!k || isForbiddenKey(k)) continue;
+        if (!k || isForbiddenKey(k) || isSensitiveQueryName(k)) continue;
         query[k] = sanitizeText(v);
       }
     } catch {
-      const noHash = trimmed.split("#")[0] || "/";
+      const sanitizedRaw = sanitizeText(
+        trimmed
+          .replace(URL_CREDENTIALS_RE, "$1")
+          .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/i, "")
+      );
+      const noHash = sanitizedRaw.split("#")[0] || "/";
       const qIdx = noHash.indexOf("?");
-      const pathPart = qIdx >= 0 ? noHash.slice(0, qIdx) : noHash;
-      pathname = pathPart.startsWith("/") ? pathPart.replace(/^\/+/, "/") : `/${pathPart || ""}`;
+      const pathPart = (qIdx >= 0 ? noHash.slice(0, qIdx) : noHash).replace(/[\r\n\0\x00-\x1f\x7f]+/g, "");
+      pathname = sanitizeText(pathPart.startsWith("/") ? pathPart.replace(/^\/+/, "/") : `/${pathPart || ""}`);
       if (qIdx >= 0) {
         const params = new URLSearchParams(noHash.slice(qIdx + 1));
         for (const [k, v] of params.entries()) {
-          if (!k || isForbiddenKey(k)) continue;
+          if (!k || isForbiddenKey(k) || isSensitiveQueryName(k)) continue;
           query[k] = sanitizeText(v);
         }
       }
@@ -203,7 +260,7 @@ function parsePathAndQuery(
 
   if (isPlainObject(extraQuery)) {
     for (const [k, v] of Object.entries(extraQuery)) {
-      if (!k || isForbiddenKey(k) || v === undefined || v === null) continue;
+      if (!k || isForbiddenKey(k) || isSensitiveQueryName(k) || v === undefined || v === null) continue;
       query[k] = sanitizeText(String(v));
     }
   }
@@ -236,7 +293,7 @@ function sanitizeResponseHeaders(rawHeaders: Record<string, string> | undefined)
     if (isSensitiveHeaderName(key)) continue;
     const valStr = String(rawVal);
     if (HEADER_AUTH_VALUE_RE.test(valStr)) continue;
-    const cleaned = sanitizeSingleLine(valStr);
+    const cleaned = sanitizeHeaderValue(valStr);
     if (!cleaned) continue;
     out[key] = cleaned;
   }
@@ -754,207 +811,234 @@ function inferSchemaType(schema: JsonSchema, isRoot: boolean): string {
   return isRoot ? "object" : "string";
 }
 
+interface SynthState {
+  seen: WeakSet<object>;
+  nodes: number;
+}
+
+function cycleFallbackForSchema(rawSchema: unknown, isRoot: boolean): unknown {
+  const primaryType = isPlainObject(rawSchema) ? inferSchemaType(rawSchema as JsonSchema, isRoot) : isRoot ? "object" : "string";
+  if (primaryType === "object") return {};
+  if (primaryType === "array") return [];
+  if (primaryType === "integer" || primaryType === "number") return 0;
+  if (primaryType === "boolean") return false;
+  if (primaryType === "null") return null;
+  return "sample";
+}
+
 function synthesizeFromJsonSchema(
   rawSchema: JsonSchema,
   depth = 0,
   variantIndex = 0,
-  isRoot = true
+  isRoot = true,
+  state: SynthState = { seen: new WeakSet<object>(), nodes: 0 }
 ): unknown {
-  if (depth > MAX_SYNTH_DEPTH || !isPlainObject(rawSchema)) {
-    return isRoot ? {} : "sample";
+  if (
+    depth > MAX_SYNTH_DEPTH ||
+    !isPlainObject(rawSchema) ||
+    state.nodes >= MAX_SYNTH_NODES ||
+    state.seen.has(rawSchema)
+  ) {
+    return cycleFallbackForSchema(rawSchema, isRoot);
   }
 
-  const schema = flattenAllOf(rawSchema, depth);
+  state.nodes += 1;
+  state.seen.add(rawSchema);
+  try {
+    const schema = flattenAllOf(rawSchema, depth);
 
-  if (schema.const !== undefined) {
-    return sanitizeJsonValue(schema.const);
-  }
+    if (schema.const !== undefined) {
+      return sanitizeJsonValue(schema.const);
+    }
 
-  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-    const start = variantIndex % schema.enum.length;
-    for (let offset = 0; offset < schema.enum.length; offset++) {
-      const candidate = sanitizeJsonValue(schema.enum[(start + offset) % schema.enum.length]);
-      if (validateJsonSchema(candidate, schema).length === 0) {
-        return candidate;
-      }
-    }
-    return sanitizeJsonValue(schema.enum[start]);
-  }
-
-  if (variantIndex === 0 && schema.example !== undefined) {
-    const candidate = sanitizeJsonValue(schema.example);
-    if (validateJsonSchema(candidate, schema).length === 0) {
-      return candidate;
-    }
-  }
-
-  if (variantIndex === 0 && schema.default !== undefined) {
-    const candidate = sanitizeJsonValue(schema.default);
-    if (validateJsonSchema(candidate, schema).length === 0) {
-      return candidate;
-    }
-  }
-
-  if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-    const baseWithoutOneOf: JsonSchema = {};
-    for (const [k, v] of Object.entries(schema)) {
-      if (k === "oneOf" || isForbiddenKey(k)) continue;
-      baseWithoutOneOf[k] = v;
-    }
-    for (const sub of schema.oneOf) {
-      if (!isPlainObject(sub)) continue;
-      const combined = mergeTwoSchemas(baseWithoutOneOf, sub as JsonSchema, depth + 1);
-      const candidate = synthesizeFromJsonSchema(combined, depth + 1, variantIndex, isRoot);
-      if (validateJsonSchema(candidate, schema).length === 0) {
-        return candidate;
-      }
-    }
-    const firstSub = schema.oneOf.find((s) => isPlainObject(s));
-    if (firstSub) {
-      return synthesizeFromJsonSchema(mergeTwoSchemas(baseWithoutOneOf, firstSub, depth + 1), depth + 1, variantIndex, isRoot);
-    }
-  }
-
-  if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-    const baseWithoutAnyOf: JsonSchema = {};
-    for (const [k, v] of Object.entries(schema)) {
-      if (k === "anyOf" || isForbiddenKey(k)) continue;
-      baseWithoutAnyOf[k] = v;
-    }
-    for (const sub of schema.anyOf) {
-      if (!isPlainObject(sub)) continue;
-      const combined = mergeTwoSchemas(baseWithoutAnyOf, sub as JsonSchema, depth + 1);
-      const candidate = synthesizeFromJsonSchema(combined, depth + 1, variantIndex, isRoot);
-      if (validateJsonSchema(candidate, schema).length === 0) {
-        return candidate;
-      }
-    }
-    const firstSub = schema.anyOf.find((s) => isPlainObject(s));
-    if (firstSub) {
-      return synthesizeFromJsonSchema(mergeTwoSchemas(baseWithoutAnyOf, firstSub, depth + 1), depth + 1, variantIndex, isRoot);
-    }
-  }
-
-  const synthForVariant = (vIdx: number): unknown => {
-    const primaryType = inferSchemaType(schema, isRoot);
-    switch (primaryType) {
-      case "null":
-        return null;
-      case "boolean":
-        return vIdx % 2 === 0;
-      case "integer":
-        return synthesizeNumber(schema, true, vIdx);
-      case "number":
-        return synthesizeNumber(schema, false, vIdx);
-      case "string":
-        return synthesizeString(schema, vIdx);
-      case "array": {
-        const minItems =
-          typeof schema.minItems === "number" && Number.isFinite(schema.minItems) && schema.minItems >= 0
-            ? Math.ceil(schema.minItems)
-            : 0;
-        const maxItems =
-          typeof schema.maxItems === "number" && Number.isFinite(schema.maxItems) && schema.maxItems >= 0
-            ? Math.floor(schema.maxItems)
-            : Infinity;
-        let count = minItems;
-        if (count === 0 && maxItems > 0 && schema.items !== undefined) {
-          count = 1;
+    if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+      const start = variantIndex % schema.enum.length;
+      for (let offset = 0; offset < schema.enum.length; offset++) {
+        const candidate = sanitizeJsonValue(schema.enum[(start + offset) % schema.enum.length]);
+        if (validateJsonSchema(candidate, schema).length === 0) {
+          return candidate;
         }
-        count = Math.min(count, maxItems, MAX_ARRAY_ITEMS);
+      }
+      return sanitizeJsonValue(schema.enum[start]);
+    }
 
-        const result: unknown[] = [];
-        const seenCanon = new Set<string>();
-        for (let i = 0; i < count; i++) {
-          const itemSchema: JsonSchema = Array.isArray(schema.items)
-            ? (isPlainObject(schema.items[i]) ? (schema.items[i] as JsonSchema) : {})
-            : isPlainObject(schema.items)
-              ? (schema.items as JsonSchema)
-              : { type: "string" };
-          let attemptVariant = vIdx * MAX_ARRAY_ITEMS + i;
-          let item = synthesizeFromJsonSchema(itemSchema, depth + 1, attemptVariant, false);
-          if (schema.uniqueItems === true) {
-            let tries = 0;
-            while (seenCanon.has(canonicalJson(item)) && tries < 16) {
-              tries += 1;
-              attemptVariant += 1;
-              item = synthesizeFromJsonSchema(itemSchema, depth + 1, attemptVariant, false);
-            }
-            seenCanon.add(canonicalJson(item));
+    if (variantIndex === 0 && schema.example !== undefined) {
+      const candidate = sanitizeJsonValue(schema.example);
+      if (validateJsonSchema(candidate, schema).length === 0) {
+        return candidate;
+      }
+    }
+
+    if (variantIndex === 0 && schema.default !== undefined) {
+      const candidate = sanitizeJsonValue(schema.default);
+      if (validateJsonSchema(candidate, schema).length === 0) {
+        return candidate;
+      }
+    }
+
+    if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
+      const baseWithoutOneOf: JsonSchema = {};
+      for (const [k, v] of Object.entries(schema)) {
+        if (k === "oneOf" || isForbiddenKey(k)) continue;
+        baseWithoutOneOf[k] = v;
+      }
+      for (const sub of schema.oneOf) {
+        if (!isPlainObject(sub) || state.seen.has(sub)) continue;
+        const combined = mergeTwoSchemas(baseWithoutOneOf, sub as JsonSchema, depth + 1);
+        const candidate = synthesizeFromJsonSchema(combined, depth + 1, variantIndex, isRoot, state);
+        if (validateJsonSchema(candidate, schema).length === 0) {
+          return candidate;
+        }
+      }
+      const firstSub = schema.oneOf.find((s) => isPlainObject(s) && !state.seen.has(s));
+      if (firstSub) {
+        return synthesizeFromJsonSchema(mergeTwoSchemas(baseWithoutOneOf, firstSub, depth + 1), depth + 1, variantIndex, isRoot, state);
+      }
+    }
+
+    if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
+      const baseWithoutAnyOf: JsonSchema = {};
+      for (const [k, v] of Object.entries(schema)) {
+        if (k === "anyOf" || isForbiddenKey(k)) continue;
+        baseWithoutAnyOf[k] = v;
+      }
+      for (const sub of schema.anyOf) {
+        if (!isPlainObject(sub) || state.seen.has(sub)) continue;
+        const combined = mergeTwoSchemas(baseWithoutAnyOf, sub as JsonSchema, depth + 1);
+        const candidate = synthesizeFromJsonSchema(combined, depth + 1, variantIndex, isRoot, state);
+        if (validateJsonSchema(candidate, schema).length === 0) {
+          return candidate;
+        }
+      }
+      const firstSub = schema.anyOf.find((s) => isPlainObject(s) && !state.seen.has(s));
+      if (firstSub) {
+        return synthesizeFromJsonSchema(mergeTwoSchemas(baseWithoutAnyOf, firstSub, depth + 1), depth + 1, variantIndex, isRoot, state);
+      }
+    }
+
+    const synthForVariant = (vIdx: number): unknown => {
+      const primaryType = inferSchemaType(schema, isRoot);
+      switch (primaryType) {
+        case "null":
+          return null;
+        case "boolean":
+          return vIdx % 2 === 0;
+        case "integer":
+          return synthesizeNumber(schema, true, vIdx);
+        case "number":
+          return synthesizeNumber(schema, false, vIdx);
+        case "string":
+          return synthesizeString(schema, vIdx);
+        case "array": {
+          const minItems =
+            typeof schema.minItems === "number" && Number.isFinite(schema.minItems) && schema.minItems >= 0
+              ? Math.ceil(schema.minItems)
+              : 0;
+          const maxItems =
+            typeof schema.maxItems === "number" && Number.isFinite(schema.maxItems) && schema.maxItems >= 0
+              ? Math.floor(schema.maxItems)
+              : Infinity;
+          let count = minItems;
+          if (count === 0 && maxItems > 0 && schema.items !== undefined) {
+            count = 1;
           }
-          result.push(item);
-        }
-        return result;
-      }
-      case "object":
-      default: {
-        const out: Record<string, unknown> = {};
-        const declaredProps = isPlainObject(schema.properties) ? (schema.properties as Record<string, JsonSchema>) : {};
-        const requiredKeys = Array.isArray(schema.required)
-          ? schema.required.filter((k): k is string => typeof k === "string" && !isForbiddenKey(k))
-          : [];
-        const maxProps =
-          typeof schema.maxProperties === "number" && Number.isFinite(schema.maxProperties) && schema.maxProperties >= 0
-            ? Math.floor(schema.maxProperties)
-            : Infinity;
-        const minProps =
-          typeof schema.minProperties === "number" && Number.isFinite(schema.minProperties) && schema.minProperties >= 0
-            ? Math.min(Math.ceil(schema.minProperties), MAX_OBJECT_EXTRA_KEYS)
-            : 0;
+          count = Math.min(count, maxItems, MAX_ARRAY_ITEMS);
 
-        for (const key of requiredKeys) {
-          if (Object.keys(out).length >= maxProps) break;
-          if (schema.additionalProperties === false && !hasOwn(declaredProps, key)) continue;
-          const propSchema = hasOwn(declaredProps, key)
-            ? declaredProps[key]
-            : isPlainObject(schema.additionalProperties)
+          const result: unknown[] = [];
+          const seenCanon = new Set<string>();
+          for (let i = 0; i < count; i++) {
+            const itemSchema: JsonSchema = Array.isArray(schema.items)
+              ? (isPlainObject(schema.items[i]) ? (schema.items[i] as JsonSchema) : {})
+              : isPlainObject(schema.items)
+                ? (schema.items as JsonSchema)
+                : { type: "string" };
+            let attemptVariant = vIdx * MAX_ARRAY_ITEMS + i;
+            let item = synthesizeFromJsonSchema(itemSchema, depth + 1, attemptVariant, false, state);
+            if (schema.uniqueItems === true) {
+              let tries = 0;
+              while (seenCanon.has(canonicalJson(item)) && tries < 16) {
+                tries += 1;
+                attemptVariant += 1;
+                item = synthesizeFromJsonSchema(itemSchema, depth + 1, attemptVariant, false, state);
+              }
+              seenCanon.add(canonicalJson(item));
+            }
+            result.push(item);
+          }
+          return result;
+        }
+        case "object":
+        default: {
+          const out: Record<string, unknown> = {};
+          const declaredProps = isPlainObject(schema.properties) ? (schema.properties as Record<string, JsonSchema>) : {};
+          const requiredKeys = Array.isArray(schema.required)
+            ? schema.required.filter((k): k is string => typeof k === "string" && !isForbiddenKey(k))
+            : [];
+          const maxProps =
+            typeof schema.maxProperties === "number" && Number.isFinite(schema.maxProperties) && schema.maxProperties >= 0
+              ? Math.floor(schema.maxProperties)
+              : Infinity;
+          const minProps =
+            typeof schema.minProperties === "number" && Number.isFinite(schema.minProperties) && schema.minProperties >= 0
+              ? Math.min(Math.ceil(schema.minProperties), MAX_OBJECT_EXTRA_KEYS)
+              : 0;
+
+          for (const key of requiredKeys) {
+            if (Object.keys(out).length >= maxProps) break;
+            if (schema.additionalProperties === false && !hasOwn(declaredProps, key)) continue;
+            const propSchema = hasOwn(declaredProps, key)
+              ? declaredProps[key]
+              : isPlainObject(schema.additionalProperties)
+                ? (schema.additionalProperties as JsonSchema)
+                : { type: "string" };
+            out[key] = synthesizeFromJsonSchema(propSchema, depth + 1, vIdx, false, state);
+          }
+
+          for (const [key, propSchema] of Object.entries(declaredProps)) {
+            if (Object.keys(out).length >= maxProps) break;
+            if (isForbiddenKey(key) || hasOwn(out, key)) continue;
+            out[key] = synthesizeFromJsonSchema(propSchema, depth + 1, vIdx, false, state);
+          }
+
+          if (schema.additionalProperties !== false && Object.keys(out).length < minProps) {
+            const extraSchema: JsonSchema = isPlainObject(schema.additionalProperties)
               ? (schema.additionalProperties as JsonSchema)
               : { type: "string" };
-          out[key] = synthesizeFromJsonSchema(propSchema, depth + 1, vIdx, false);
-        }
-
-        for (const [key, propSchema] of Object.entries(declaredProps)) {
-          if (Object.keys(out).length >= maxProps) break;
-          if (isForbiddenKey(key) || hasOwn(out, key)) continue;
-          out[key] = synthesizeFromJsonSchema(propSchema, depth + 1, vIdx, false);
-        }
-
-        if (schema.additionalProperties !== false && Object.keys(out).length < minProps) {
-          const extraSchema: JsonSchema = isPlainObject(schema.additionalProperties)
-            ? (schema.additionalProperties as JsonSchema)
-            : { type: "string" };
-          let idx = 1;
-          while (Object.keys(out).length < minProps && Object.keys(out).length < maxProps && idx <= MAX_OBJECT_EXTRA_KEYS) {
-            const key = `field_${idx}`;
-            idx += 1;
-            if (!hasOwn(out, key)) {
-              out[key] = synthesizeFromJsonSchema(extraSchema, depth + 1, vIdx + idx, false);
+            let idx = 1;
+            while (Object.keys(out).length < minProps && Object.keys(out).length < maxProps && idx <= MAX_OBJECT_EXTRA_KEYS) {
+              const key = `field_${idx}`;
+              idx += 1;
+              if (!hasOwn(out, key)) {
+                out[key] = synthesizeFromJsonSchema(extraSchema, depth + 1, vIdx + idx, false, state);
+              }
             }
           }
+          return out;
         }
-        return out;
       }
-    }
-  };
+    };
 
-  let result = synthForVariant(variantIndex);
-  if (isPlainObject(schema.not)) {
-    for (let attempt = 1; attempt <= 6; attempt++) {
-      if (validateJsonSchema(result, schema.not).length > 0) break;
-      result = synthForVariant(variantIndex + attempt);
-    }
-    if (validateJsonSchema(result, schema.not).length === 0 && schema.type === undefined) {
-      const fallbacks: unknown[] = ["other", 42, true, [], {}];
-      for (const fb of fallbacks) {
-        if (validateJsonSchema(fb, schema).length === 0) {
-          result = fb;
-          break;
+    let result = synthForVariant(variantIndex);
+    if (isPlainObject(schema.not)) {
+      for (let attempt = 1; attempt <= 6; attempt++) {
+        if (validateJsonSchema(result, schema.not).length > 0) break;
+        result = synthForVariant(variantIndex + attempt);
+      }
+      if (validateJsonSchema(result, schema.not).length === 0 && schema.type === undefined) {
+        const fallbacks: unknown[] = ["other", 42, true, [], {}];
+        for (const fb of fallbacks) {
+          if (validateJsonSchema(fb, schema).length === 0) {
+            result = fb;
+            break;
+          }
         }
       }
     }
+
+    return result;
+  } finally {
+    state.seen.delete(rawSchema);
   }
-
-  return result;
 }
 
 function deepMergeJson(base: unknown, overlay: unknown, depth = 0): unknown {
@@ -1122,6 +1206,16 @@ function synthesizeHttpResponse(
   const headerContentType = headers["content-type"];
 
   if (typeof expected.bodyExact === "string") {
+    const rawTrimmed = expected.bodyExact.trim();
+    if (rawTrimmed.startsWith("{") || rawTrimmed.startsWith("[")) {
+      try {
+        const parsedExact = JSON.parse(rawTrimmed);
+        const body = JSON.stringify(sanitizeJsonValue(parsedExact));
+        return { body, contentType: headerContentType || "application/json; charset=utf-8" };
+      } catch {
+        // Not valid JSON; fall through to text sanitization
+      }
+    }
     const body = sanitizeText(expected.bodyExact);
     return { body, contentType: inferContentTypeForExactBody(body, headerContentType) };
   }
@@ -1148,6 +1242,8 @@ function synthesizeHttpResponse(
     if (hasJsonPaths) {
       payload = applyJsonPathAssertions(payload, expected.jsonPaths!);
     }
+
+    payload = sanitizeJsonValue(payload);
 
     return {
       body: JSON.stringify(payload),
@@ -1356,7 +1452,8 @@ export function compileMockRoutes(contract: ContractV02): CompiledMockRoutes {
     const expected = isPlainObject(inv.expected) ? inv.expected : {};
 
     if (type === "http") {
-      const method = String(input.method || "GET").trim().toUpperCase() || "GET";
+      const rawMethod = typeof input.method === "string" ? input.method.trim().toUpperCase() : "GET";
+      const method = /^[A-Z]{2,16}$/.test(rawMethod) ? rawMethod : "GET";
       const rawPath =
         (typeof input.path === "string" && input.path.trim() ? input.path : undefined) ??
         (typeof input.urlPath === "string" && input.urlPath.trim() ? input.urlPath : undefined) ??
@@ -1498,18 +1595,28 @@ export function createContractMockServer(
         return;
       }
 
+      const safeContentType = sanitizeHeaderValue(matched.contentType) || "text/plain; charset=utf-8";
       const outHeaders: Record<string, string> = {
         ...matched.headers,
-        "content-type": matched.contentType
+        "content-type": safeContentType
       };
-      if (matched.status === 204 || matched.status === 304) {
+      try {
+        if (matched.status === 204 || matched.status === 304) {
+          res.writeHead(matched.status, outHeaders);
+          res.end();
+          return;
+        }
+        outHeaders["content-length"] = String(Buffer.byteLength(matched.body, "utf8"));
         res.writeHead(matched.status, outHeaders);
-        res.end();
-        return;
+        res.end(matched.body);
+      } catch {
+        if (!res.headersSent) {
+          res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+        }
+        if (!res.writableEnded) {
+          res.end("Mock response error");
+        }
       }
-      outHeaders["content-length"] = String(Buffer.byteLength(matched.body, "utf8"));
-      res.writeHead(matched.status, outHeaders);
-      res.end(matched.body);
     };
 
     req.once("error", () => {
@@ -1645,7 +1752,7 @@ function formatQuerySuffix(query: Record<string, string>): string {
   if (entries.length === 0) return "";
   const params = new URLSearchParams();
   for (const [k, v] of entries) {
-    params.append(k, isSensitiveQueryParam(k) ? "[REDACTED]" : sanitizeSingleLine(v));
+    params.append(k, isSensitiveQueryName(k) ? "[REDACTED]" : sanitizeSingleLine(v));
   }
   const serialized = params.toString();
   return serialized ? `?${serialized}` : "";
@@ -1681,7 +1788,8 @@ export function formatPrettyMockServer(
     lines.push("Routes:");
     const shown = handle.routes.slice(0, MAX_PRETTY_ROUTES);
     for (const route of shown) {
-      const m = style(route.method.padEnd(6), `${ANSI.bold}${methodColor(route.method)}`, useColor);
+      const safeMethod = sanitizeSingleLine(route.method).replace(/[^A-Z0-9-]/gi, "") || "GET";
+      const m = style(safeMethod.padEnd(6), `${ANSI.bold}${methodColor(safeMethod)}`, useColor);
       const fullPath = sanitizeSingleLine(`${route.path}${formatQuerySuffix(route.query)}`);
       const st = style(String(route.status), statusColor(route.status), useColor);
       const ct = style(sanitizeSingleLine(route.contentType), ANSI.dim, useColor);

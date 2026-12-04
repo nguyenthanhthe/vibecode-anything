@@ -1292,6 +1292,64 @@ console.log("patched target");
     const mockBadPort = await runCliAsync(["mock", "--port", "99999"], { cwd: httpDir, env });
     assert.equal(mockBadPort.status, 2);
 
+    // 14d. export-client (ts-fetch, python, go, --out, --pretty, invalid --format) & export-har (--out, --pretty)
+    const clientOutPath = path.join(tmpDir, "exported", "tasks-client.ts");
+    const exportClientTsRes = await runCliAsync(
+      ["export-client", "--format", "ts-fetch", "--out", clientOutPath, "--name", "Tasks Client", "--base-url", "http://127.0.0.1:8080"],
+      { cwd: httpDir, env }
+    );
+    assert.equal(exportClientTsRes.status, 0, exportClientTsRes.stdout + exportClientTsRes.stderr);
+    const exportClientTsJson = JSON.parse(exportClientTsRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      exportedCount: number;
+      content: string;
+    };
+    assert.equal(exportClientTsJson.ok, true);
+    assert.equal(exportClientTsJson.command, "export-client");
+    assert.equal(exportClientTsJson.format, "ts-fetch");
+    assert.ok(exportClientTsJson.exportedCount >= 1 && fs.existsSync(clientOutPath));
+
+    const exportClientPyRes = await runCliAsync(["export-client", "--format", "python"], { cwd: httpDir, env });
+    assert.equal(exportClientPyRes.status, 0, exportClientPyRes.stdout + exportClientPyRes.stderr);
+    const exportClientPyJson = JSON.parse(exportClientPyRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportClientPyJson.ok, true);
+    assert.equal(exportClientPyJson.format, "python");
+    assert.match(exportClientPyJson.content, /urllib\.request/);
+
+    const exportClientGoRes = await runCliAsync(["export-client", "--format", "go"], { cwd: httpDir, env });
+    assert.equal(exportClientGoRes.status, 0, exportClientGoRes.stdout + exportClientGoRes.stderr);
+    const exportClientGoJson = JSON.parse(exportClientGoRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportClientGoJson.ok, true);
+    assert.equal(exportClientGoJson.format, "go");
+    assert.match(exportClientGoJson.content, /net\/http/);
+
+    const exportClientPrettyRes = await runCliAsync(["export-client", "--format", "ts-fetch", "--pretty"], { cwd: httpDir, env });
+    assert.equal(exportClientPrettyRes.status, 0, exportClientPrettyRes.stdout + exportClientPrettyRes.stderr);
+    assert.match(exportClientPrettyRes.stdout, /\[CLIENT SDK\]/i);
+
+    const exportClientInvalid = await runCliAsync(["export-client", "--format", "bogus"], { cwd: httpDir, env });
+    assert.equal(exportClientInvalid.status, 2);
+
+    const harOutPath = path.join(tmpDir, "exported", "tasks.har");
+    const exportHarRes = await runCliAsync(
+      ["export-har", "--out", harOutPath, "--name", "Tasks HAR", "--base-url", "http://127.0.0.1:8080"],
+      { cwd: httpDir, env }
+    );
+    assert.equal(exportHarRes.status, 0, exportHarRes.stdout + exportHarRes.stderr);
+    const exportHarJson = JSON.parse(exportHarRes.stdout) as { ok: boolean; command: string; exportedCount: number };
+    assert.equal(exportHarJson.ok, true);
+    assert.equal(exportHarJson.command, "export-har");
+    assert.ok(exportHarJson.exportedCount >= 1 && fs.existsSync(harOutPath));
+    const parsedHar = JSON.parse(fs.readFileSync(harOutPath, "utf8")) as { log: { version: string; entries: unknown[] } };
+    assert.equal(parsedHar.log.version, "1.2");
+    assert.ok(parsedHar.log.entries.length >= 1);
+
+    const exportHarPrettyRes = await runCliAsync(["export-har", "--pretty"], { cwd: httpDir, env });
+    assert.equal(exportHarPrettyRes.status, 0, exportHarPrettyRes.stdout + exportHarPrettyRes.stderr);
+    assert.match(exportHarPrettyRes.stdout, /\[HAR EXPORT\]/i);
+
     const mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0"], {
       cwd: httpDir,
       env,
