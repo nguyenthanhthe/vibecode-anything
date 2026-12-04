@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { artifactPath, ensureDir } from "./store.js";
+import { isForbiddenObjectKey, redactSensitiveText as redactCoreSensitiveText } from "./security.js";
 import { isSensitiveHeader, redactHeaders } from "../ingestors/trace.js";
 import type {
   ContractSlice,
@@ -91,29 +92,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function redactSensitiveText(input: string): string {
-  let out = String(input);
-  // Mask vault paths (.vibecode-vault/...)
-  out = out.replace(/[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
-  // Mask URL basic auth credentials (scheme://user:pass@host)
-  out = out.replace(/(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi, "$1[REDACTED]$3");
-  // Mask sensitive URL query parameters
-  out = out.replace(
-    /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature)=)([^&#\s"'`<>]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask Cookie / Set-Cookie header values (may contain semicolons)
-  out = out.replace(
-    /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask sensitive header assignments in text, JSON strings, curl/CLI flags, or diffs
-  out = out.replace(
-    /(["']?\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token|digest)\s+)?([^\r\n"'`;&,}]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask standalone Bearer tokens
-  out = out.replace(/(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi, "$1[REDACTED]");
-  return out;
+  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
 }
 
 function redactHeaderRecord(headers: Record<string, string> | undefined): Record<string, string> {
@@ -121,10 +100,13 @@ function redactHeaderRecord(headers: Record<string, string> | undefined): Record
   const masked = redactHeaders(headers, "mask");
   const out: Record<string, string> = {};
   for (const [key, val] of Object.entries(masked)) {
+    if (isForbiddenObjectKey(key)) continue;
+    const safeKey = redactSensitiveText(key);
+    if (isForbiddenObjectKey(safeKey)) continue;
     if (isSensitiveHeader(key) || SENSITIVE_KEY_RE.test(key)) {
-      out[key] = "[REDACTED]";
+      out[safeKey] = "[REDACTED]";
     } else {
-      out[key] = redactSensitiveText(val);
+      out[safeKey] = redactSensitiveText(val);
     }
   }
   return out;
@@ -140,20 +122,22 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
   const obj = value as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(obj)) {
-    if (entry === undefined) continue;
+    if (entry === undefined || isForbiddenObjectKey(key)) continue;
+    const safeKey = redactSensitiveText(key);
+    if (isForbiddenObjectKey(safeKey)) continue;
     if (key.toLowerCase() === "headers" && isRecord(entry)) {
       const strHeaders: Record<string, string> = {};
       for (const [hk, hv] of Object.entries(entry)) {
-        if (hv !== undefined && hv !== null) strHeaders[hk] = String(hv);
+        if (hv !== undefined && hv !== null && !isForbiddenObjectKey(hk)) strHeaders[hk] = String(hv);
       }
-      out[key] = redactHeaderRecord(strHeaders);
+      out[safeKey] = redactHeaderRecord(strHeaders);
       continue;
     }
     if (isSensitiveHeader(key) || SENSITIVE_KEY_RE.test(key)) {
-      out[key] = "[REDACTED]";
+      out[safeKey] = "[REDACTED]";
       continue;
     }
-    out[key] = sanitizeValue(entry, depth + 1);
+    out[safeKey] = sanitizeValue(entry, depth + 1);
   }
   return out;
 }
@@ -383,19 +367,20 @@ function formatMetricsEntries(metrics: Record<string, unknown> | undefined): Arr
   ]);
   const out: Array<[string, string]> = [];
   for (const [key, val] of Object.entries(metrics)) {
-    if (val === undefined || skipKeys.has(key)) continue;
+    if (val === undefined || skipKeys.has(key) || isForbiddenObjectKey(key)) continue;
+    const safeKey = redactSensitiveText(key);
     if (isSensitiveHeader(key) || SENSITIVE_KEY_RE.test(key)) {
-      out.push([key, "[REDACTED]"]);
+      out.push([safeKey, "[REDACTED]"]);
       continue;
     }
     if (typeof val === "number") {
-      out.push([key, Number.isInteger(val) ? String(val) : val.toFixed(4)]);
+      out.push([safeKey, Number.isInteger(val) ? String(val) : val.toFixed(4)]);
     } else if (typeof val === "boolean") {
-      out.push([key, val ? "true" : "false"]);
+      out.push([safeKey, val ? "true" : "false"]);
     } else if (typeof val === "string") {
-      out.push([key, redactSensitiveText(val)]);
+      out.push([safeKey, redactSensitiveText(val)]);
     } else if (isRecord(val) && typeof val.width === "number" && typeof val.height === "number") {
-      out.push([key, `${val.width}x${val.height}`]);
+      out.push([safeKey, `${val.width}x${val.height}`]);
     }
   }
   return out;
@@ -410,11 +395,17 @@ function prepareInvariantView(
   const isHoldout = invariant?.holdout === true || result.metrics?.redacted === true;
   const durationMs = typeof result.durationMs === "number" && Number.isFinite(result.durationMs) ? result.durationMs : 0;
 
+  const safeId = redactSensitiveText(String(result.id ?? "unknown"));
+  const safeType = redactSensitiveText(String(result.type ?? "unknown"));
+  const safeSeverity = redactSensitiveText(String(result.severity ?? "hard"));
+  const safeStatus = redactSensitiveText(String(result.status ?? "fail"));
+
   if (isHoldout) {
-    const safeHint =
+    const rawHint =
       typeof invariant?.holdoutHint === "string" && invariant.holdoutHint.trim()
         ? redactSensitiveText(invariant.holdoutHint.trim())
         : null;
+    const safeHint = rawHint && !rawHint.includes("[REDACTED_VAULT_PATH]") ? rawHint : null;
     const redactedFailures: string[] = [];
     if (result.status === "fail" || result.status === "error") {
       if (safeHint) {
@@ -426,16 +417,21 @@ function prepareInvariantView(
         result.failures[0].trim() &&
         !/\.vibecode-vault/i.test(result.failures[0])
       ) {
-        redactedFailures.push(redactSensitiveText(result.failures[0].trim()));
+        const scrubbed = redactSensitiveText(result.failures[0].trim());
+        redactedFailures.push(
+          scrubbed && !scrubbed.includes("[REDACTED_VAULT_PATH]")
+            ? scrubbed
+            : "Holdout invariant failed (expected details redacted)"
+        );
       } else {
         redactedFailures.push("Holdout invariant failed (expected details redacted)");
       }
     }
     return {
-      id: result.id,
-      type: String(result.type),
-      severity: result.severity,
-      status: result.status,
+      id: safeId,
+      type: safeType,
+      severity: safeSeverity,
+      status: safeStatus,
       score: typeof result.score === "number" ? result.score : 0,
       durationMs,
       isHoldout: true,
@@ -454,7 +450,7 @@ function prepareInvariantView(
   const label =
     typeof invariant?.description === "string" && invariant.description.trim()
       ? redactSensitiveText(invariant.description.trim())
-      : result.id;
+      : safeId;
 
   const failures = Array.isArray(result.failures)
     ? result.failures.filter((f): f is string => typeof f === "string" && f.trim().length > 0).map(redactSensitiveText)
@@ -464,8 +460,9 @@ function prepareInvariantView(
   if (typeof result.reason === "string" && result.reason.trim()) {
     reasonParts.push(redactSensitiveText(result.reason.trim()));
   }
-  if (result.diagnostic?.message && !reasonParts.includes(result.diagnostic.message)) {
-    reasonParts.push(redactSensitiveText(result.diagnostic.message));
+  if (result.diagnostic?.message) {
+    const cleanDiagMsg = redactSensitiveText(result.diagnostic.message);
+    if (!reasonParts.includes(cleanDiagMsg)) reasonParts.push(cleanDiagMsg);
   }
 
   const { unifiedDiff, jsonDiff } = extractDiffViews(result.diff);
@@ -475,10 +472,10 @@ function prepareInvariantView(
   const visuals = resolveVisualBundle(contract, invariant, result, workspaceDir);
 
   return {
-    id: result.id,
-    type: String(result.type),
-    severity: result.severity,
-    status: result.status,
+    id: safeId,
+    type: safeType,
+    severity: safeSeverity,
+    status: safeStatus,
     score: typeof result.score === "number" ? result.score : 0,
     durationMs,
     isHoldout: false,
@@ -648,7 +645,7 @@ function renderConvergenceChart(history: RunHistoryEntry[] | undefined): string 
   const compositeDots = compositePoints
     .map(
       (pt) =>
-        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" class="chart-dot-composite"><title>Iter #${escapeHtml(String(pt.entry.iteration))}: Composite ${formatPercent(pt.entry.compositeScore)} (${escapeHtml(pt.entry.gateStatus)})</title></circle>`
+        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" class="chart-dot-composite"><title>Iter #${escapeHtml(String(pt.entry.iteration))}: Composite ${formatPercent(pt.entry.compositeScore)} (${escapeHtml(redactSensitiveText(pt.entry.gateStatus))})</title></circle>`
     )
     .join("");
 
@@ -688,8 +685,8 @@ function renderSlicesSection(slices: ContractSlice[] | undefined): string {
       const scoreText = typeof slice.lastScore === "number" ? ` · ${formatPercent(slice.lastScore)}` : "";
       return `
         <div class="slice-pill">
-          <span class="badge ${cls}">${escapeHtml(slice.status.replace(/_/g, " "))}</span>
-          <span class="slice-id">${escapeHtml(slice.id)}</span>
+          <span class="badge ${cls}">${escapeHtml(redactSensitiveText(slice.status.replace(/_/g, " ")))}</span>
+          <span class="slice-id">${escapeHtml(redactSensitiveText(slice.id))}</span>
           <span class="slice-title">${escapeHtml(redactSensitiveText(slice.title))}</span>
           <span class="slice-meta">${slice.invariantIds.length} inv${escapeHtml(scoreText)}</span>
         </div>
@@ -1502,7 +1499,7 @@ export function buildHtmlReport(options: BuildHtmlReportOptions): string {
   const antiCheat = report.antiCheat;
   const antiCheatHtml = antiCheat
     ? `<span class="badge ${antiCheat.status === "clean" ? "badge-pass" : "badge-fail"}">ANTI-CHEAT: ${escapeHtml(
-        antiCheat.status.toUpperCase()
+        redactSensitiveText(antiCheat.status).toUpperCase()
       )}</span>`
     : "";
 
@@ -1526,20 +1523,24 @@ export function buildHtmlReport(options: BuildHtmlReportOptions): string {
       : "";
 
   const domainBadgesHtml = domains
-    .map((domain) => `<span class="pill pill-subtle">${escapeHtml(domain)}</span>`)
+    .map((domain) => `<span class="pill pill-subtle">${escapeHtml(redactSensitiveText(String(domain)))}</span>`)
     .join("");
+
+  const safeSchemaVersion = redactSensitiveText(report.schemaVersion || contract.schemaVersion || "0.2.0");
+  const safeTimestamp = redactSensitiveText(report.timestamp || "");
+  const safeGateStatus = redactSensitiveText(report.gate?.status || "fail");
 
   // Compact safe telemetry JSON (strictly free of holdout details or secrets)
   const safeMeta = {
     target: targetName,
-    gate: report.gate?.status || "fail",
+    gate: safeGateStatus,
     hardParity: clampRatio(report.hard?.parity ?? report.parity),
     compositeScore: clampRatio(report.compositeScore),
     total: views.length,
     passed: passedCount,
     failed: failedCount,
     holdout: holdoutCount,
-    timestamp: report.timestamp || ""
+    timestamp: safeTimestamp
   };
 
   return `<!DOCTYPE html>
@@ -1561,9 +1562,9 @@ export function buildHtmlReport(options: BuildHtmlReportOptions): string {
           ${domainBadgesHtml}
         </div>
         <div class="meta-row">
-          <span>Schema ${escapeHtml(report.schemaVersion || contract.schemaVersion || "0.2.0")}</span>
+          <span>Schema ${escapeHtml(safeSchemaVersion)}</span>
           <span>&middot;</span>
-          <span>Verified ${escapeHtml(report.timestamp || "")}</span>
+          <span>Verified ${escapeHtml(safeTimestamp)}</span>
           <span>&middot;</span>
           <span>Total duration ${escapeHtml(formatDuration(totalDurationMs))}</span>
         </div>

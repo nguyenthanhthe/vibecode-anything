@@ -140,7 +140,12 @@ function readWorkspaceTextFile(rawTarget: unknown, cwdInput: string | undefined,
 
   if (!fs.existsSync(resolved)) return { ok: false, failure: `${label} file not found: ${redactSensitiveText(pre.rel)}` };
 
-  const realPath = fs.realpathSync(resolved);
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync(resolved);
+  } catch (err: unknown) {
+    return { ok: false, failure: `Failed to resolve ${label} file: ${redactSensitiveText(errorMessage(err))}` };
+  }
   const post = checkConfinedPath(realPath, realBaseDir, label, display);
   if (!post.ok) return post;
 
@@ -976,7 +981,7 @@ export const ndjsonSummaryReporterPlugin: ReporterPlugin = {
       timestamp: redactSensitiveText(safeString(safeReport.timestamp)),
       gate: {
         passed: Boolean(safeReport.gate?.passed),
-        status: safeReport.gate?.status ?? "incomplete",
+        status: redactSensitiveText(safeString(safeReport.gate?.status ?? "incomplete")),
         exitCode: finiteNum(safeReport.gate?.exitCode, 0),
         reasons: Array.isArray(safeReport.gate?.reasons) ? safeReport.gate.reasons.map((r) => redactSensitiveText(safeString(r))) : []
       },
@@ -995,11 +1000,11 @@ export const ndjsonSummaryReporterPlugin: ReporterPlugin = {
         evaluated: finiteNum(safeReport.soft?.evaluated, 0), total: finiteNum(safeReport.soft?.total, 0),
         meanScore: finiteNum(safeReport.soft?.meanScore, 0), parity: finiteNum(safeReport.soft?.parity, 0)
       },
-      nextAction: safeReport.nextAction ?? "none",
+      nextAction: redactSensitiveText(safeString(safeReport.nextAction ?? "none")),
       ...(safeReport.antiCheat
         ? {
             antiCheat: {
-              status: safeReport.antiCheat.status,
+              status: redactSensitiveText(safeString(safeReport.antiCheat.status)),
               reasons: Array.isArray(safeReport.antiCheat.reasons) ? safeReport.antiCheat.reasons.map((r) => redactSensitiveText(safeString(r))) : []
             }
           }
@@ -1014,8 +1019,8 @@ export const ndjsonSummaryReporterPlugin: ReporterPlugin = {
         kind: "invariant",
         id: redactSensitiveText(safeString(item.id)),
         type: redactSensitiveText(safeString(item.type)),
-        severity: item.severity,
-        status: item.status,
+        severity: redactSensitiveText(safeString(item.severity)),
+        status: redactSensitiveText(safeString(item.status)),
         score: finiteNum(item.score, 0),
         ...(typeof item.durationMs === "number" && Number.isFinite(item.durationMs) ? { durationMs: item.durationMs } : {}),
         redacted: holdout,

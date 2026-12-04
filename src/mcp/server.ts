@@ -24,6 +24,7 @@ import { analyzeFlakes } from "../diagnostics/flake.js";
 import { auditContractStrength, type MutationAuditReport } from "../diagnostics/mutation-audit.js";
 import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
+import { isForbiddenObjectKey, redactSensitiveText as redactCoreSensitiveText } from "../core/security.js";
 import { normalizeConcurrency } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
 import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
@@ -887,38 +888,43 @@ function buildMcpLockDiscoverHint(
 }
 
 function redactMcpText(input: string): string {
-  let out = String(input);
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (envVault) {
-    const resolvedVault = path.resolve(envVault);
-    const variants = new Set([envVault, resolvedVault, resolvedVault.replace(/\\/g, "/")]);
-    for (const v of variants) {
-      if (v) out = out.split(v).join("[REDACTED_VAULT_PATH]");
+  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
+}
+
+function redactMcpValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return redactMcpText(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= 12) return "[Truncated]";
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => redactMcpValue(item, depth + 1, seen));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isForbiddenObjectKey(k)) continue;
+      const safeKey = redactMcpText(k);
+      if (isForbiddenObjectKey(safeKey)) continue;
+      Object.defineProperty(out, safeKey, {
+        value: redactMcpValue(v, depth + 1, seen),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
     }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  out = out.replace(/[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/(?:[A-Za-z]:\\|\/)[^\s"'`<>()[\]{}]*holdouts?(?:-[a-f0-9]+)?\.json/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/\.vibecode[\\/]holdouts\.json/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi, "$1[REDACTED]$3");
-  out = out.replace(
-    /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|client_secret)=)([^&#\s"'`<>]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(/(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi, "$1[REDACTED]");
-  out = out.replace(
-    /(["']\s*(?:authorization|proxy-authorization|x-api-key|x-auth-token)\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(
-    /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b["']\s*[:=]\s*["'])(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(
-    /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^\s"'`;&,}\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(/(\bBearer\s+)([A-Za-z0-9._~+/=-]{2,})/gi, "$1[REDACTED]");
-  return out;
+}
+
+function redactMcpDiagnostic(diag: Diagnostic): Diagnostic {
+  return {
+    code: redactMcpText(diag.code),
+    message: redactMcpText(diag.message),
+    ...(diag.adapter !== undefined ? { adapter: redactMcpText(diag.adapter) } : {}),
+    ...(diag.installHint !== undefined ? { installHint: redactMcpText(diag.installHint) } : {}),
+    ...(diag.fallbackHint !== undefined ? { fallbackHint: redactMcpText(diag.fallbackHint) } : {})
+  };
 }
 
 function sanitizeHoldoutResultForMcp(result: InvariantResult, holdoutInv?: Invariant): InvariantResult {
@@ -983,7 +989,11 @@ function sanitizeHoldoutResultForMcp(result: InvariantResult, holdoutInv?: Invar
 }
 
 function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
-  const copy: InvariantResult = { ...result };
+  const copy: InvariantResult = {
+    ...result,
+    id: redactMcpText(result.id),
+    type: redactMcpText(String(result.type)) as InvariantResult["type"]
+  };
   if (Array.isArray(result.failures)) {
     copy.failures = result.failures.map((f) => redactMcpText(f));
   }
@@ -994,7 +1004,7 @@ function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
     copy.repro = redactMcpText(result.repro);
   }
   if (result.diagnostic && typeof result.diagnostic.message === "string") {
-    copy.diagnostic = { ...result.diagnostic, message: redactMcpText(result.diagnostic.message) };
+    copy.diagnostic = redactMcpDiagnostic(result.diagnostic);
   }
   return copy;
 }
@@ -1002,6 +1012,17 @@ function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
 function sanitizeReportForMcp(report: ParityReport, holdoutById: ReadonlyMap<string, Invariant>): ParityReport {
   return {
     ...report,
+    ...(typeof report.timestamp === "string" ? { timestamp: redactMcpText(report.timestamp) } : {}),
+    ...(report.gate
+      ? {
+          gate: {
+            ...report.gate,
+            reasons: Array.isArray(report.gate.reasons)
+              ? report.gate.reasons.map((reason) => redactMcpText(reason))
+              : report.gate.reasons
+          }
+        }
+      : {}),
     ...(report.antiCheat
       ? {
           antiCheat: {
@@ -1197,34 +1218,49 @@ export function createMcpServer({
     const allInvs = contract ? [...contract.invariants, ...holdouts] : [];
     const hard = allInvs.filter((i) => i.severity === "hard").length;
     const soft = allInvs.filter((i) => i.severity === "soft").length;
+    const rawSlices = contract ? summarizeSlices(contract) : undefined;
+    const safeSlices = rawSlices
+      ? {
+          ...rawSlices,
+          ...(rawSlices.nextSlice ? { nextSlice: redactMcpText(rawSlices.nextSlice) } : {}),
+          slices: rawSlices.slices.map((s) => ({
+            ...s,
+            id: redactMcpText(s.id),
+            title: redactMcpText(s.title)
+          }))
+        }
+      : undefined;
     return {
       ok: true,
       command: "status",
       contract: contract
         ? {
             exists: true,
-            schemaVersion: contract.schemaVersion,
-            name: contract.target.name,
-            domains: contract.target.domains,
-            sources: contract.target.sources,
+            schemaVersion: redactMcpText(contract.schemaVersion),
+            name: redactMcpText(contract.target.name),
+            domains: contract.target.domains.map((d) => redactMcpText(String(d))),
+            sources: redactMcpValue(contract.target.sources),
             invariants: allInvs.length,
             holdouts: holdouts.length,
             hard,
             soft,
             thresholds: contract.thresholds,
-            slices: summarizeSlices(contract)
+            slices: safeSlices
           }
-        : { exists: false, ...(contractError ? { error: contractError } : {}) },
+        : { exists: false, ...(contractError ? { error: redactMcpDiagnostic(contractError) } : {}) },
       adapters,
       lastReport: last
         ? {
-            timestamp: last.timestamp,
-            gate: last.gate,
+            timestamp: redactMcpText(last.timestamp),
+            gate: {
+              ...last.gate,
+              reasons: Array.isArray(last.gate.reasons) ? last.gate.reasons.map((r) => redactMcpText(r)) : last.gate.reasons
+            },
             hard: last.hard,
             soft: last.soft,
             compositeScore: last.compositeScore,
             parity: last.parity,
-            nextAction: last.nextAction
+            nextAction: typeof last.nextAction === "string" ? redactMcpText(last.nextAction) : last.nextAction
           }
         : null
     };
@@ -1332,7 +1368,7 @@ export function createMcpServer({
         "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
       );
     }
-    for (const key of Object.keys(args)) {
+    for (const key of Object.getOwnPropertyNames(args)) {
       if (!ALLOWED_VERIFY_KEYS.has(key)) {
         throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_verify argument: ${redactMcpText(key)}`);
       }
@@ -1365,7 +1401,7 @@ export function createMcpServer({
       if (typeof args.mode !== "string" || !VALID_VERIFY_MODES.has(args.mode.trim())) {
         throw new VibecodeError(
           "CONFIG_INVALID",
-          `Invalid verify mode: ${String(args.mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+          `Invalid verify mode: ${redactMcpText(String(args.mode))} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
         );
       }
       mode = args.mode.trim() as VerifyMode;
@@ -1499,16 +1535,22 @@ export function createMcpServer({
     for (const r of report.results || []) {
       if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
         const repro = `${reproPrefix} --invariant ${r.id}${strictSuffix}${modeSuffix}`;
-        r.repro = (vars ? redactRuntimeVars(repro, vars) : repro) + varFlags;
+        r.repro = (vars ? redactRuntimeVars(repro, vars) : redactMcpText(repro)) + varFlags;
       }
     }
-    writeLastReport(report, rootDir);
+    const holdoutById = new Map<string, Invariant>();
+    for (const h of holdouts) holdoutById.set(h.id, h);
+    for (const inv of contract.invariants) {
+      if (inv.holdout === true && !holdoutById.has(inv.id)) holdoutById.set(inv.id, inv);
+    }
+    const safeReport = sanitizeReportForMcp(report, holdoutById);
+    writeLastReport(safeReport, rootDir);
     let contractForReport = contract;
     let sliceSummary: ReturnType<typeof summarizeSlices> | undefined;
     if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
       const updated = updateSliceProgress(
         contract,
-        report,
+        safeReport,
         resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
       );
       writeContract(updated, rootDir, { force: true, preserveHoldouts: true });
@@ -1529,12 +1571,12 @@ export function createMcpServer({
       ? undefined
       : writeHtmlReport(rootDir, {
           contract: mergedForHtml,
-          report,
+          report: safeReport,
           history: readRunHistory(rootDir),
           workspaceDir: rootDir
         });
     return {
-      ...compactReport(report),
+      ...compactReport(safeReport),
       ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
       ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
@@ -2025,7 +2067,8 @@ export function createMcpServer({
         ? {
             spatialHeatmap: {
               ...item.spatialHeatmap,
-              summary: redactMcpText(item.spatialHeatmap.summary)
+              summary: redactMcpText(item.spatialHeatmap.summary),
+              asciiGrid: redactMcpText(item.spatialHeatmap.asciiGrid)
             }
           }
         : {}),
@@ -2566,7 +2609,7 @@ export function createMcpServer({
           const payload = await callTool(name, args);
           return reply(textResult(payload));
         } catch (err: unknown) {
-          const diag = toDiagnostic(err);
+          const diag = redactMcpDiagnostic(toDiagnostic(err));
           log(`tool ${name} failed: ${diag.code} ${diag.message}`);
           return reply(textResult({ ok: false, tool: name, error: diag }, { isError: true }));
         }

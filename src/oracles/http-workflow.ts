@@ -4,7 +4,7 @@ import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { validateJsonSchema } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
-import { redactSensitiveText } from "../core/security.js";
+import { redactSensitiveText, stripTerminalEscapes } from "../core/security.js";
 import { collectRuntimeSecretValues, mergeRuntimeVars } from "../core/target-map.js";
 import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders } from "../ingestors/trace.js";
 import type {
@@ -438,6 +438,14 @@ function addSecret(secrets: Set<string>, raw: unknown): void {
     const c = candidate.trim();
     if (c.length >= 4 && c !== "[REDACTED]" && c !== "[REDACTED_VAULT]") {
       secrets.add(c);
+      try {
+        const enc = encodeURIComponent(c);
+        if (enc.length >= 4 && enc !== c) {
+          secrets.add(enc);
+          const lowerEnc = enc.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+          if (lowerEnc !== enc) secrets.add(lowerEnc);
+        }
+      } catch { /* ignore lone surrogates */ }
       if (c.includes("%")) {
         try {
           const dec = decodeURIComponent(c).trim();
@@ -545,7 +553,8 @@ function redactEscapedVaultPaths(text: string): string {
 }
 
 function redactText(text: string, secrets: ReadonlySet<string>): string {
-  let out = redactSensitiveText(redactEscapedVaultPaths(text));
+  const stripped = stripTerminalEscapes(String(text ?? ""));
+  let out = redactSensitiveText(redactEscapedVaultPaths(stripped));
   if (!out || secrets.size === 0) return out;
   for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
     if (secret.length >= 4 && out.includes(secret)) out = out.split(secret).join("[REDACTED]");
@@ -696,10 +705,12 @@ function evaluateExpectations(
   expected: HttpWorkflowStepExpected | undefined,
   obs: HttpWorkflowObservation,
   durationMs: number,
-  failures: string[]
+  failures: string[],
+  secrets: ReadonlySet<string>
 ): Record<string, unknown> {
   const diff: Record<string, unknown> = {};
   if (!expected) return diff;
+  const safeJson = (val: unknown): string => JSON.stringify(redactData(val, secrets));
   if (expected.status !== undefined) {
     const accepted = Array.isArray(expected.status) ? expected.status : [expected.status];
     if (!accepted.includes(obs.status)) failures.push(`status expected ${JSON.stringify(accepted)}, got ${obs.status}`);
@@ -708,7 +719,7 @@ function evaluateExpectations(
   if (expected.bodyExact !== undefined && obs.text !== String(expected.bodyExact)) failures.push("bodyExact mismatch");
   if (expected.bodyContains !== undefined) {
     for (const n of Array.isArray(expected.bodyContains) ? expected.bodyContains : [expected.bodyContains]) {
-      if (!obs.text.includes(String(n))) failures.push(`body missing ${JSON.stringify(String(n))}`);
+      if (!obs.text.includes(String(n))) failures.push(`body missing ${safeJson(String(n))}`);
     }
   }
   if (isObject(expected.headers)) {
@@ -717,7 +728,7 @@ function evaluateExpectations(
       if (actual === undefined) failures.push(`missing header ${k}`);
       else if (actual.toLowerCase() !== expStr.toLowerCase() && !actual.toLowerCase().includes(expStr.toLowerCase())) {
         const mask = isSensitiveKey(k);
-        failures.push(`header ${k} expected ${mask ? "[REDACTED]" : JSON.stringify(expStr)}, got ${mask ? "[REDACTED]" : JSON.stringify(actual)}`);
+        failures.push(`header ${k} expected ${mask ? "[REDACTED]" : safeJson(expStr)}, got ${mask ? "[REDACTED]" : safeJson(actual)}`);
       }
     }
   }
@@ -733,7 +744,7 @@ function evaluateExpectations(
     if (sub.length > 0) {
       for (const e of sub.slice(0, 10)) {
         const mask = SENSITIVE_NAME_RE.test(e.path);
-        failures.push(`jsonSubset ${e.path}: expected ${mask ? '"[REDACTED]"' : JSON.stringify(e.expected)}, got ${mask ? '"[REDACTED]"' : JSON.stringify(e.actual)}`);
+        failures.push(`jsonSubset ${e.path}: expected ${mask ? '"[REDACTED]"' : safeJson(e.expected)}, got ${mask ? '"[REDACTED]"' : safeJson(e.actual)}`);
       }
       diff.jsonSubset = sub;
     }
@@ -763,7 +774,7 @@ function evaluateExpectations(
     if (!ok) {
       const expVal = hasOwn(a, "equals") ? a.equals : a.matches;
       const mask = SENSITIVE_NAME_RE.test(a.path);
-      failures.push(`jsonPath ${a.path}: expected ${mask ? '"[REDACTED]"' : JSON.stringify(expVal)}, got ${mask ? '"[REDACTED]"' : JSON.stringify(q.value)}`);
+      failures.push(`jsonPath ${a.path}: expected ${mask ? '"[REDACTED]"' : safeJson(expVal)}, got ${mask ? '"[REDACTED]"' : safeJson(q.value)}`);
       jpDiffs.push({ path: a.path, expected: expVal, actual: q.value });
     }
   }
@@ -890,7 +901,7 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
     const stepFailures: string[] = [];
     const extracted = applyExtractions(step, obs, scope, secrets, stepFailures);
     scope.steps.set(step.id, { status: obs.status, headers: obs.headers, body: obs.json, text: obs.text, extracted });
-    const rawDiff = evaluateExpectations(resolvedExpected, obs, durationMs, stepFailures);
+    const rawDiff = evaluateExpectations(resolvedExpected, obs, durationMs, stepFailures, secrets);
     if (Object.keys(rawDiff).length > 0) {
       const diffKey = redactText(phase === "finally" ? `finally:${step.id}` : step.id, secrets);
       if (!FORBIDDEN_KEYS.has(diffKey)) {

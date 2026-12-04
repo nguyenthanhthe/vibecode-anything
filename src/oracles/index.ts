@@ -3,6 +3,7 @@ import { evaluateAntiCheat } from "../core/anti-cheat.js";
 import { loadReplayCache, lookupCachedResult, saveReplayCache, storeCachedResult, type ReplayCacheStore } from "../core/cache.js";
 import { readHoldouts } from "../core/store.js";
 import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
+import { redactSensitiveText } from "../core/security.js";
 import { normalizeConcurrency, runBoundedParallel } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES, applyVerifyModeToInvariant } from "../core/visual-semantic.js";
 import {
@@ -121,7 +122,7 @@ function scrubRuntimeResult(result: InvariantResult, ctx: OracleContext): Invari
   if (!hasRuntimeVars(ctx)) return result;
   const vars = ctx.vars;
   const out: InvariantResult = { ...result };
-  for (const key of ["failures", "reason", "diagnostic", "diff", "metrics"] as const) {
+  for (const key of ["id", "repro", "failures", "reason", "diagnostic", "diff", "metrics"] as const) {
     if (result[key] !== undefined) (out as unknown as Record<string, unknown>)[key] = scrubRuntimeValue(result[key], vars);
   }
   return out;
@@ -215,7 +216,13 @@ async function executeInvariantUnscrubbed(
       durationMs: Date.now() - started
     };
   } catch (err: unknown) {
-    const diag = toDiagnostic(err);
+    const rawDiag = toDiagnostic(err);
+    const diag = {
+      ...rawDiag,
+      message: redactSensitiveText(rawDiag.message),
+      ...(rawDiag.installHint !== undefined ? { installHint: redactSensitiveText(rawDiag.installHint) } : {}),
+      ...(rawDiag.fallbackHint !== undefined ? { fallbackHint: redactSensitiveText(rawDiag.fallbackHint) } : {})
+    };
     if (diag.code === "ADAPTER_MISSING") {
       return {
         id: invariant.id,
@@ -235,7 +242,7 @@ async function executeInvariantUnscrubbed(
       severity: invariant.severity,
       status: "fail",
       score: 0,
-      failures: [errorMessage(err)],
+      failures: [redactSensitiveText(errorMessage(err))],
       diagnostic: diag,
       durationMs: Date.now() - started
     };
@@ -247,8 +254,9 @@ export async function verifyInvariant(
   ctx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<InvariantResult> {
-  const rawOutcome = await executeInvariantRaw(invariant, normalizeRuntimeContext(ctx), deps);
-  return redactHoldoutResult(invariant, rawOutcome, Boolean(ctx.revealHoldouts));
+  const normCtx = normalizeRuntimeContext(ctx);
+  const rawOutcome = await executeInvariantRaw(invariant, normCtx, deps);
+  return scrubRuntimeResult(redactHoldoutResult(invariant, rawOutcome, Boolean(normCtx.revealHoldouts)), normCtx);
 }
 
 export async function verifyContract(
@@ -319,7 +327,7 @@ export async function verifyContract(
     if (typeof rawHash === "string" && rawHash.length > 0) {
       candidateHashes.set(inv.id, rawHash);
     }
-    results.push(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)));
+    results.push(scrubRuntimeResult(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)), ctx));
   }
   if (replayCache && cacheDirty && ctx.cwd) {
     saveReplayCache(ctx.cwd, replayCache);

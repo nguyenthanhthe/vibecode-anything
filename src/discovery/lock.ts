@@ -15,6 +15,7 @@ import { splitCommand } from "../core/exec.js";
 import { VALID_DOMAINS, VALID_SLICE_STATUSES, makeDefaultContract } from "../core/schema.js";
 import {
   hasCrossPlatformPathEscape,
+  isInsideVaultDirectory,
   isPathWithinDir,
   isSecretRelativePath,
   redactSensitiveText
@@ -516,7 +517,9 @@ function resolveSafeWorkspaceFile(
   try {
     lstat = fs.lstatSync(absCandidate);
     realPath = fs.realpathSync(absCandidate);
-    if (!isPathWithinDir(realPath, rootReal)) return null;
+    if (!isPathWithinDir(realPath, rootReal) || isInsideVaultDirectory(absCandidate) || isInsideVaultDirectory(realPath)) {
+      return null;
+    }
     stat = lstat.isSymbolicLink() ? fs.statSync(realPath) : lstat;
   } catch {
     return null;

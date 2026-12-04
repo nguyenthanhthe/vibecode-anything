@@ -16,6 +16,7 @@ import {
   hasVaultOrHoldoutSegment,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isSecretRelativePath,
   redactSensitiveText,
   sanitizeSingleLine
 } from "./security.js";
@@ -725,6 +726,7 @@ export function buildLocalImportGraph(
         if (realRelPosix) {
           if (hasVaultOrHoldoutSegment(realRelPosix)) continue; // refuse symlinks into .vibecode-vault / holdouts
           if (realRelPosix.split("/").some((seg) => SKIP_DIRS.has(seg))) continue;
+          if (isSecretRelativePath(realRelPosix, { allowEnvExample: true })) continue; // refuse symlinks into .env / secret files
         }
         if (isInsideVaultDirectory(real)) continue;
         try {
@@ -746,7 +748,7 @@ export function buildLocalImportGraph(
         queue.push({ rel, real: resolvedDirReal });
         continue;
       }
-      if (!isFile) continue;
+      if (!isFile || isSecretRelativePath(rel, { allowEnvExample: true })) continue;
       allFiles.add(rel);
       const lowerName = name.toLowerCase();
       if (CODE_EXTS.has(extOf(lowerName)) && !lowerName.endsWith(".min.js")) {

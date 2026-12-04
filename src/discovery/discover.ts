@@ -12,7 +12,9 @@ import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import {
   hasCrossPlatformPathEscape,
+  hasVaultOrHoldoutSegment,
   isEnvExampleFileName,
+  isInsideVaultDirectory,
   isPathWithinDir,
   isSecretRelativePath,
   redactSensitiveText
@@ -404,7 +406,9 @@ function resolveSafeWorkspaceRelPath(
     const lstat = fs.lstatSync(resolved);
     targetExists = true;
     const targetReal = fs.realpathSync(resolved);
-    if (!isPathWithinDir(targetReal, realRoot)) return null;
+    if (!isPathWithinDir(targetReal, realRoot) || isInsideVaultDirectory(resolved) || isInsideVaultDirectory(targetReal)) {
+      return null;
+    }
     const targetStat = lstat.isSymbolicLink() ? fs.statSync(targetReal) : lstat;
     if (!targetStat.isFile()) return null;
     const realRel = toPosixRel(realRoot, targetReal);
@@ -433,7 +437,8 @@ function resolveSafeWorkspaceRelPath(
       if (parent === ancestor) break;
       ancestor = parent;
       try {
-        if (!isPathWithinDir(fs.realpathSync(ancestor), realRoot)) return null;
+        const ancestorReal = fs.realpathSync(ancestor);
+        if (!isPathWithinDir(ancestorReal, realRoot) || isInsideVaultDirectory(ancestorReal)) return null;
         break;
       } catch {
         // Keep walking up until an existing ancestor is found.
@@ -1359,6 +1364,10 @@ export function discoverProject(
       }
 
       if (lstat.isSymbolicLink()) {
+        if (hasVaultOrHoldoutSegment(entry.name)) {
+          stats.symlinksSkipped++;
+          continue;
+        }
         let targetReal: string;
         let targetStat: fs.Stats;
         try {
@@ -1368,12 +1377,12 @@ export function discoverProject(
           stats.symlinksSkipped++;
           continue;
         }
-        if (!isPathWithinDir(targetReal, realRoot)) {
+        if (!isPathWithinDir(targetReal, realRoot) || isInsideVaultDirectory(targetReal)) {
           stats.symlinksSkipped++;
           continue;
         }
         const targetRel = toPosixRel(realRoot, targetReal);
-        if (hasIgnoredPathSegment(targetRel, IGNORED_DISCOVERY_DIRS)) {
+        if (hasIgnoredPathSegment(targetRel, IGNORED_DISCOVERY_DIRS) || hasVaultOrHoldoutSegment(targetRel)) {
           stats.symlinksSkipped++;
           continue;
         }
@@ -1410,6 +1419,8 @@ export function discoverProject(
         continue;
       }
 
+      if (hasVaultOrHoldoutSegment(entry.name) || isInsideVaultDirectory(absPath)) continue;
+
       if (lstat.isDirectory()) {
         if (IGNORED_DISCOVERY_DIRS.has(entry.name)) continue;
         if (current.depth < maxDepth) {
@@ -1420,7 +1431,7 @@ export function discoverProject(
             continue;
           }
           const dirKey = canonicalFsKey(dirReal);
-          if (!isPathWithinDir(dirReal, realRoot) || visitedRealDirs.has(dirKey)) {
+          if (!isPathWithinDir(dirReal, realRoot) || isInsideVaultDirectory(dirReal) || visitedRealDirs.has(dirKey)) {
             stats.symlinksSkipped++;
             continue;
           }

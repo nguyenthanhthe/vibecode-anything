@@ -321,13 +321,17 @@ function evaluateDomSnapshot(check: UiStateCheck, snap: DomCheckSnapshot, failur
   if (check.selector && !snap.found) { failures.push(`selector ${check.selector} not found`); return; }
   if (check.selector) {
     for (const cls of typeof check.expectClass === "string" ? check.expectClass.trim().split(/\s+/).filter(Boolean) : []) {
-      if (!snap.classes.has(cls)) failures.push(`expected ${check.selector} to have class ${JSON.stringify(cls)}`);
+      if (!snap.classes.has(cls)) failures.push(`expected ${check.selector} to have class ${JSON.stringify(redactSensitiveText(cls))}`);
     }
     if (isObject(check.expectAttr)) {
       for (const [k, v] of Object.entries(check.expectAttr)) {
         if (isForbiddenObjectKey(k)) continue;
         const actual = snap.getAttr(k);
-        if (actual !== safeString(v)) failures.push(`attribute ${k} on ${check.selector}: expected ${JSON.stringify(safeString(v))}, got ${JSON.stringify(actual)}`);
+        if (actual !== safeString(v)) {
+          failures.push(
+            `attribute ${redactSensitiveText(k)} on ${check.selector}: expected ${JSON.stringify(redactSensitiveText(safeString(v)))}, got ${actual === null ? "null" : JSON.stringify(redactSensitiveText(actual))}`
+          );
+        }
       }
     }
   }
@@ -348,7 +352,7 @@ function evaluateDomSnapshot(check: UiStateCheck, snap: DomCheckSnapshot, failur
       else if (!snap.invTrue) failures.push(`expected ${check.expectAriaInvalid} to have aria-invalid="true"`);
     }
   }
-  for (const needle of needles) if (!snap.text.includes(needle)) failures.push(`${check.kind} text missing ${JSON.stringify(needle)}`);
+  for (const needle of needles) if (!snap.text.includes(needle)) failures.push(`${check.kind} text missing ${JSON.stringify(redactSensitiveText(needle))}`);
 }
 
 /** O(N) ReDoS-free static HTML fallback evaluator for web_ui_states checks without Playwright. */
@@ -525,15 +529,16 @@ async function runPlaywrightCheck(
         // Expectations from JSON may be numbers/booleans; storage values are always strings.
         const expEquals = check.expectEquals === undefined ? undefined : safeString(check.expectEquals);
         const expContains = check.expectContains === undefined ? undefined : safeString(check.expectContains);
+        const safeKey = redactSensitiveText(key);
         const dispActual = safeStorageVal(key, actual, true);
         const hasAnyExp = check.expectAbsent === true || check.expectExists !== undefined || expEquals !== undefined || expContains !== undefined;
-        if ((check.expectAbsent === true || check.expectExists === false) && actual !== null) failures.push(`expected ${area}[${JSON.stringify(key)}] to be absent, got ${dispActual}`);
-        if ((check.expectExists === true || !hasAnyExp) && actual === null) failures.push(`expected ${area}[${JSON.stringify(key)}] to exist`);
-        if (expEquals !== undefined && actual !== expEquals) failures.push(`storage ${area}[${JSON.stringify(key)}] expected ${safeStorageVal(key, expEquals, true)}, got ${dispActual}`);
-        if (expContains !== undefined && (actual === null || !actual.includes(expContains))) failures.push(`storage ${area}[${JSON.stringify(key)}] missing substring ${safeStorageVal(key, expContains, true)} (got ${dispActual})`);
+        if ((check.expectAbsent === true || check.expectExists === false) && actual !== null) failures.push(`expected ${area}[${JSON.stringify(safeKey)}] to be absent, got ${dispActual}`);
+        if ((check.expectExists === true || !hasAnyExp) && actual === null) failures.push(`expected ${area}[${JSON.stringify(safeKey)}] to exist`);
+        if (expEquals !== undefined && actual !== expEquals) failures.push(`storage ${area}[${JSON.stringify(safeKey)}] expected ${safeStorageVal(key, expEquals, true)}, got ${dispActual}`);
+        if (expContains !== undefined && (actual === null || !actual.includes(expContains))) failures.push(`storage ${area}[${JSON.stringify(safeKey)}] missing substring ${safeStorageVal(key, expContains, true)} (got ${dispActual})`);
         if (failures.length > 0) {
           diffEntry = {
-            area, key: redactSensitiveText(key), actual: safeStorageVal(key, actual, false),
+            area, key: safeKey, actual: safeStorageVal(key, actual, false),
             ...(expEquals !== undefined ? { expected: safeStorageVal(key, expEquals, false) } : {}),
             ...(expContains !== undefined ? { expectContains: safeStorageVal(key, expContains, false) } : {})
           };

@@ -504,7 +504,7 @@ export function formatWatchEvent(event: WatchRunEvent, options: { vars?: Record<
   const files = event.changedFiles.length > 0 ? String(event.changedFiles.length) : "0";
   const score = Number.isFinite(event.report.compositeScore) ? event.report.compositeScore.toFixed(3) : "0.000";
   const smartSuffix = event.impact ? ` ${formatSmartImpactTag(event.impact)}` : "";
-  const line = `run #${event.runIndex} [${event.reason}] gate=${event.report.gate.status} score=${score} files=${files} newlyFixed=${fixed} newlyBroken=${broken} nextSlice=${next}${smartSuffix}`;
+  const line = `run #${event.runIndex} [${sanitizeSingleLine(String(event.reason))}] gate=${sanitizeSingleLine(String(event.report.gate.status))} score=${score} files=${files} newlyFixed=${fixed} newlyBroken=${broken} nextSlice=${next}${smartSuffix}`;
   return options.vars && Object.keys(options.vars).length > 0 ? redactRuntimeVars(line, options.vars) : line;
 }
 
@@ -555,7 +555,7 @@ export function formatPrettyWatchEvent(
   options: FormatPrettyWatchOptions = {}
 ): string {
   const useColor = options.color === true;
-  const runLabel = style(`#${event.runIndex} [${event.reason}]`, `${ANSI.bold}${ANSI.cyan}`, useColor);
+  const runLabel = style(`#${event.runIndex} [${sanitizeSingleLine(String(event.reason))}]`, `${ANSI.bold}${ANSI.cyan}`, useColor);
   const badge = watchGateBadge(event.report.gate.status, useColor);
 
   const hardPassed = Number.isFinite(event.report.hard?.passed) ? event.report.hard.passed : 0;
