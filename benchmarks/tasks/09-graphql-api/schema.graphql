@@ -1,0 +1,27 @@
+enum OrderStatus {
+  PENDING
+  PAID
+  SHIPPED
+}
+
+type HealthInfo {
+  status: String!
+  version: String!
+}
+
+type OrderItem {
+  id: ID!
+  sku: String!
+  priceCents: Int!
+  status: OrderStatus!
+}
+
+type Query {
+  health: HealthInfo!
+  catalog(status: OrderStatus): [OrderItem!]!
+  order(id: ID!): OrderItem
+}
+
+type Mutation {
+  cancelOrder(id: ID!): Boolean!
+}
