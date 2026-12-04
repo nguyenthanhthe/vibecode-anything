@@ -1,0 +1,79 @@
+name: Release & Publish npm
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run full verification and npm pack dry-run without publishing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Verify & Publish npm Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify release tag matches package.json version
+        run: |
+          PKG_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            EXPECTED="v${PKG_VERSION}"
+            if [ "${GITHUB_REF_NAME:-}" != "$EXPECTED" ]; then
+              echo "Tag ${GITHUB_REF_NAME:-} does not match package.json version ($EXPECTED)"
+              exit 1
+            fi
+          fi
+          echo "Verified package.json version: ${PKG_VERSION}"
+
+      - name: Typecheck all TypeScript surfaces
+        run: npm run typecheck:all
+
+      - name: Build compiled package
+        run: npm run build
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Run differential benchmark suite
+        run: npm run bench
+
+      - name: Verify npm pack dry-run
+        run: npm pack --dry-run
+
+      - name: Check NPM_TOKEN secret
+        id: npm_auth
+        env:
+          NPM_TOKEN: "${{ secrets.NPM_TOKEN }}"
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "NPM_TOKEN secret not configured; skipping registry upload cleanly."
+          fi
+
+      - name: Publish to npm with provenance
+        if: steps.npm_auth.outputs.ready == 'true' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
+        env:
+          NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}"
+        run: npm publish --provenance --access public

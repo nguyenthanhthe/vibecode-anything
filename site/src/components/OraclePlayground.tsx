@@ -745,7 +745,7 @@ export function OraclePlayground({
                 <div className="mt-3 space-y-2.5">
                   {scenario.rules.map((rule) => {
                     const passed = bugActive ? rule.passBuggy : rule.passClean;
-                    const isWarnOnly = !passed && rule.tier === "soft" && !strictMode;
+                    const isWarnOnly = !passed && rule.severity === "soft" && !strictMode;
                     return (
                       <div
                         key={rule.id}
@@ -772,10 +772,10 @@ export function OraclePlayground({
                           </div>
                           <span
                             className={`font-mono text-[10px] uppercase ${
-                              rule.tier === "hard" ? "text-cyan-300" : "text-amber-300"
+                              rule.severity === "hard" ? "text-cyan-300" : "text-amber-300"
                             }`}
                           >
-                            {rule.tier}
+                            {rule.severity}
                           </span>
                         </div>
                         <p className="mt-1.5 text-xs text-slate-300">{rule.rule}</p>

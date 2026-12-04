@@ -35,21 +35,21 @@ export interface KpiMetric {
 export const KPI_METRICS: KpiMetric[] = [
   {
     id: "bugs-caught",
-    target: 64,
-    suffix: " / 64",
-    comparison: "vs 0 / 64 naive baseline",
+    target: 128,
+    suffix: " / 128",
+    comparison: "vs 0 / 128 naive baseline",
     label: "Subtle Bugs Caught",
-    sublabel: "100% mutant recall across 6 domains + holdouts",
+    sublabel: "100% mutant recall across 18 tasks & 9 categories",
     accent: "emerald",
   },
   {
     id: "cache-speedup",
-    target: 2.48,
+    target: 2.2,
     decimals: 2,
     suffix: "x",
-    comparison: "SHA-256 replay cache",
+    comparison: "14,729 ms -> 6,706 ms",
     label: "Warm Cache Speedup",
-    sublabel: "Deterministic probes cached; vault holdouts stay live",
+    sublabel: "13/17 visible probes cached; 4 vault holdouts stay live",
     accent: "cyan",
   },
   {
@@ -58,16 +58,16 @@ export const KPI_METRICS: KpiMetric[] = [
     suffix: " deps",
     comparison: "Pure Node.js >=20",
     label: "Runtime Dependencies",
-    sublabel: "PNG codec, SSIM, YAML, GraphQL, MCP built in",
+    sublabel: "PNG codec, SSIM, YAML, GraphQL, AsyncAPI, Protobuf, OpenRPC & MCP built in",
     accent: "slate",
   },
   {
     id: "test-suite",
-    target: 315,
-    suffix: "+",
-    comparison: "Strict TypeScript",
-    label: "Automated Tests",
-    sublabel: "Adversarial hardening, fuzzing & cross-OS CI",
+    target: 74,
+    suffix: " suites",
+    comparison: "709 passing strict TS tests",
+    label: "Automated Test Suites",
+    sublabel: "Adversarial red-team hardening, fuzzing & cross-OS CI",
     accent: "emerald",
   },
 ];
@@ -76,16 +76,16 @@ export const PIPELINE_STAGES: PipelineStage[] = [
   {
     id: "ingest",
     number: "01",
-    title: "Ingest",
+    title: "Ingest & Lock",
     headline: "Probe any live reference into executable golden traces",
     description:
-      "Point vibecode-anything at a binary, URL, OpenAPI spec, GraphQL SDL, Postman collection, cURL command, .http file, video frames, or Git repo. Probes run locally inside an isolated sandbox with automatic secret scrubbing.",
+      "Run discover or lock on a repo, or ingest any binary, URL, OpenAPI YAML, AsyncAPI 2.x/3.x, Protobuf .proto, OpenRPC 1.x, GraphQL SDL, Postman, Bruno .bru, Insomnia v4, Copy-as-cURL, .http file, HAR 1.2 trace, media frames, or Git repo inside an isolated sandbox with secret scrubbing.",
     command: "vibecode-anything ingest --source \"node ./ref-cli.ts\" --fs-diff --force",
     artifacts: [".vibecode/contract.json", ".vibecode/SPEC.md", "~/.vibecode-vault/<hash>/holdouts.json"],
     accent: "cyan",
-    detailCode: `$ vibecode-anything ingest --source ./petstore.yaml --force
-  [auto-detect] OpenAPI 3.0.3 YAML ($ref + allOf resolved)
-  [probes]      14 visible endpoints + 4 boundary holdouts
+    detailCode: `$ vibecode-anything discover --pretty && vibecode-anything lock --pretty
+  [discover]    Detected OpenAPI 3.0.3 YAML + Bruno .bru + Insomnia v4
+  [probes]      11 visible invariants + 8 isolated vault holdouts
   [redaction]   Authorization & X-Api-Key stripped before write
   [vault]       Holdouts sealed in ~/.vibecode-vault/9f4c12a8/holdouts.json`,
   },
@@ -93,20 +93,21 @@ export const PIPELINE_STAGES: PipelineStage[] = [
     id: "contract",
     number: "02",
     title: "Contract",
-    headline: "Zero-assumption spec + external holdout vault",
+    headline: "Zero-assumption v0.2.0 contract + external holdout vault",
     description:
-      "Every visible invariant, JSON schema, DOM landmark, and perceptual threshold is compiled into deterministic SPEC.md. Hidden negative probes and 20% trace partitions live outside the workspace so coding agents cannot inspect or game them.",
+      "Every visible invariant, JSON schema, DOM landmark, and perceptual threshold compiles into canonical schemaVersion 0.2.0 and deterministic SPEC.md. Hidden negative probes live outside the repo so coding agents cannot inspect, overfit, or edit them.",
     command: "vibecode-anything lint --strict --pretty",
     artifacts: ["SPEC.md (deterministic)", "SHA-256 tamper seal", "Dependency-ordered slices"],
     accent: "cyan",
     detailCode: `{
-  "schemaVersion": "0.4.0",
-  "slices": ["cli-help", "cli-calc", "cli-fs-effects"],
-  "invariants": [
-    { "id": "inv-cli-exit", "tier": "hard", "type": "exit_code", "expected": 0 },
-    { "id": "inv-layout-ssim", "tier": "soft", "type": "ssim", "min": 0.96 }
+  "schemaVersion": "0.2.0",
+  "slices": [
+    { "id": "cli-core", "title": "CLI Core", "invariantIds": ["inv-cli-exit", "inv-layout-ssim"], "status": "pending" }
   ],
-  "vaultHash": "sha256:9f4c12a8e01b..."
+  "invariants": [
+    { "id": "inv-cli-exit", "severity": "hard", "type": "command", "expected": { "exitCode": 0 } },
+    { "id": "inv-layout-ssim", "severity": "soft", "type": "image_perceptual", "tolerance": { "minSSIM": 0.96 } }
+  ]
 }`,
   },
   {
@@ -115,14 +116,14 @@ export const PIPELINE_STAGES: PipelineStage[] = [
     title: "Build",
     headline: "Goldfish fresh-context loop drives any coding agent",
     description:
-      "Instead of letting a single degraded context window hallucinate fixes, vibecode-anything run launches a clean agent context per slice iteration—feeding only SPEC.md and the exact minimal diff—with plateau and quota guards.",
+      "Instead of letting a degraded context window hallucinate or cheat, vibecode-anything run launches a clean agent session per slice iteration—feeding only SPEC.md and compact failing diffs—while halting immediately on CONTRACT_TAMPERED.",
     command: "vibecode-anything run --target \"node ./new-cli.ts\" --agent claude --cache --strict",
-    artifacts: ["Claude / Codex / Agy / OpenCode", "Incremental --slice tracking", "Live watch mode"],
+    artifacts: ["Claude / Codex / Agy / OpenCode", "merge & --slice DAG", "lock --check tamper guard"],
     accent: "amber",
-    detailCode: `[iter 1/5] slice=cli-calc   hard=12/13  soft=4/4  -> FAIL (inv-total-math)
+    detailCode: `[iter 1/5] slice=cli-core   hard=11/19  soft=0/0  -> FAIL (inv-cli-quote)
   [goldfish] spawning fresh context with compact diff (340 tokens)
-[iter 2/5] slice=cli-calc   hard=13/13  soft=4/4  -> PASS (100.0%)
-  [vault]    4/4 hidden holdouts verified live`,
+[iter 2/5] slice=cli-core   hard=19/19  soft=0/0  -> PASS (100.0%)
+  [vault]    8/8 hidden ~/.vibecode-vault/ holdouts verified live`,
   },
   {
     id: "oracle",
@@ -130,34 +131,34 @@ export const PIPELINE_STAGES: PipelineStage[] = [
     title: "Differential Oracle",
     headline: "Two-tier hard/soft gate + active anti-cheat verification",
     description:
-      "Hard invariants (exit codes, golden stdout, JSON schemas, DOM landmarks, monotone video states, filesystem diffs) must hit 100%. Soft perceptual rules (SSIM, pixel diff, palette, XY-cut IoU) warn or fail under --strict. Constant stubs and contract tampering are rejected automatically.",
+      "Hard invariants (exit codes, golden stdout, JSON schemas, DOM landmarks, monotone video states, filesystem diffs) must hit 100%. Soft perceptual rules warn or fail under --strict. STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED, and CONTRACT_TAMPERED fail immediately.",
     command: "vibecode-anything verify --target \"node ./new-cli.ts\" --strict --cache",
     artifacts: ["Hard 100% gate", "Soft perceptual engine", "Anti-cheat + tamper guard"],
     accent: "emerald",
-    detailCode: `GATE: PASS (exit 0)   |  Hard: 17/17 (100%)  |  Soft: 5/5 (SSIM 0.996)
-  Anti-Cheat:   OK (0 STUB_CONSTANT_OUTPUT, 0 HOLDOUT_OVERFIT)
-  Tamper Guard: OK (contract SHA-256 + vault seal verified)
-  Replay Cache: 13/17 cached · 4/4 holdouts live (2.48x faster)`,
+    detailCode: `GATE: PASS (exit 0)   |  Hard: 19/19 (100%)  |  Vault: 8/8 Live
+  Anti-Cheat:   CLEAN (0 STUB_CONSTANT_OUTPUT, 0 HOLDOUT_OVERFIT_SUSPECTED)
+  Tamper Guard: CLEAN (0 CONTRACT_TAMPERED — SHA-256 seal verified)
+  Replay Cache: 13/17 cached · 4/4 holdouts live (2.20x faster)`,
   },
   {
     id: "proof",
     number: "05",
-    title: "Parity Proof",
-    headline: "Self-contained offline visual reports & CI/CD gates",
+    title: "Parity Proof & Export",
+    headline: "Offline visual reports, CI gates & zero-dep codegen exporters",
     description:
-      "Every verify emits a zero-external-asset report.html with interactive Before/After split sliders, pixel-diff heatmaps, convergence charts, and unified diffs—plus SARIF 2.1.0, JUnit XML, parity SVG badges, and PR regression summaries.",
+      "Emit 100% offline report.html with Before/After sliders, SARIF 2.1.0, JUnit XML, and SVG badges—or compile any contract via export-tests, export-openapi, export-http, export-client, export-har, export-graphql, export-mcp, export-schema, export-load, export-docs, export-ci, export-server, and mock.",
     command: "vibecode-anything report --out .vibecode/report.html --sarif results.sarif --badge parity.svg",
-    artifacts: [".vibecode/report.html", "SARIF 2.1.0 & JUnit XML", "PR Summary & SVG Badge"],
+    artifacts: [".vibecode/report.html (/demo/)", "SARIF 2.1.0 & JUnit XML", "12 Zero-Dep Exporters + mock"],
     accent: "emerald",
     detailCode: `Wrote .vibecode/report.html      (offline, XSS-escaped, secrets redacted)
 Wrote .vibecode/parity.svg       (flat-square badge: parity 100%)
 Wrote .vibecode/results.sarif    (GitHub Code Scanning SARIF 2.1.0)
-Wrote .vibecode/junit.xml        (CI test reporter ready)`,
+Exporters: export-tests · export-openapi · export-client · export-har · export-schema · export-load · export-docs · export-ci · export-server`,
   },
 ];
 
 export const ARCHITECTURE_NODES: ArchNode[] = [
-  // 9 Ingestors
+  // 12 Reference Ingestors
   {
     id: "ing-cli",
     label: "CLI",
@@ -169,11 +170,11 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
   },
   {
     id: "ing-web",
-    label: "Web",
+    label: "Web / HAR",
     group: "ingestor",
-    subtitle: "Routes, DOM & interactive flows",
+    subtitle: "Routes, DOM, flows & HAR 1.2",
     command: "vibecode-anything ingest --domain web --source http://localhost:3000 --crawl-depth 2 --holdout-route /admin",
-    detail: "Crawls routes, extracts semantic DOM landmarks, captures network traces & console/pageerror guards.",
+    detail: "Crawls routes, replays --from-har traces, extracts DOM landmarks, and enforces console/pageerror guards.",
     fallbackNote: "Playwright optional — degrades cleanly to native fetch + HTML parser",
   },
   {
@@ -184,6 +185,15 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
     command: "vibecode-anything ingest --source ./petstore.yaml --base-url http://127.0.0.1:3000",
     detail: "Auto-detects YAML/JSON specs, resolves $ref + allOf schemas, and validates status, headers, and Draft 2020-12 shapes.",
     fallbackNote: "Built-in pure-Node YAML parser & JSON Schema validator",
+  },
+  {
+    id: "ing-asyncapi",
+    label: "AsyncAPI / Proto",
+    group: "ingestor",
+    subtitle: "AsyncAPI, Protobuf & OpenRPC",
+    command: "vibecode-anything ingest --domain proto --source ./orders.proto",
+    detail: "Ingests AsyncAPI 2.x/3.0 webhooks, Protobuf .proto (google.api.http + ConnectRPC), and OpenRPC 1.x JSON-RPC 2.0 specs into deterministic schema invariants with secret scrubbing.",
+    fallbackNote: "Built-in zero-dep AsyncAPI, Protobuf .proto & OpenRPC parsers",
   },
   {
     id: "ing-graphql",
@@ -202,6 +212,24 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
     command: "vibecode-anything ingest --source ./collection.postman_collection.json",
     detail: "Imports folder hierarchies, variables, headers, and test expectations while stripping secrets before writing contracts.",
     fallbackNote: "Zero-flag JSON bridge directly into multi-modal API oracle",
+  },
+  {
+    id: "ing-bruno",
+    label: "Bruno",
+    group: "ingestor",
+    subtitle: "Bruno .bru & bruno.json suites",
+    command: "vibecode-anything ingest --source ./bruno-collection --base-url http://127.0.0.1:3000",
+    detail: "Parses native Bruno .bru request directories and environments, scrubbing secrets before compiling contract slices.",
+    fallbackNote: "Pure-Node .bru parser built directly into vibecode-anything",
+  },
+  {
+    id: "ing-insomnia",
+    label: "Insomnia",
+    group: "ingestor",
+    subtitle: "Insomnia v4 JSON & YAML exports",
+    command: "vibecode-anything ingest --source ./insomnia-v4.yaml --base-url http://127.0.0.1:3000",
+    detail: "Imports Insomnia v4 workspaces, request groups, headers, and mergeable API contracts with zero external dependencies.",
+    fallbackNote: "Supports both Insomnia JSON and YAML export formats",
   },
   {
     id: "ing-curl",
@@ -237,10 +265,10 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
     subtitle: "Exported symbol & API surface",
     command: "vibecode-anything ingest --domain repo --source ./reference-pkg",
     detail: "Scans public TypeScript/ESM exports, signatures, and module boundaries to prevent silent port regressions.",
-    fallbackNote: "Pure Node.js static surface analyzer",
+    fallbackNote: "Pure Node.js static surface analyzer + discover/lock support",
   },
 
-  // 5 Reporters
+  // 6 Reporters, Bridges & Exporters
   {
     id: "rep-sarif",
     label: "SARIF",
@@ -261,7 +289,7 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
   },
   {
     id: "rep-html",
-    label: "HTML",
+    label: "HTML Proof",
     group: "reporter",
     subtitle: "Self-contained report.html",
     command: "vibecode-anything report --out .vibecode/report.html",
@@ -274,7 +302,7 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
     group: "reporter",
     subtitle: "Stdio JSON-RPC 2.0 server",
     command: "vibecode-anything mcp",
-    detail: "Exposes 6 tools, 4 live resources, and 2 prompts to Claude Code, Cursor, Antigravity, Codex, and Windsurf.",
+    detail: "Exposes 8 tools, 4 live resources, and 2 prompts to Claude Code, Cursor, Antigravity, Codex, OpenCode, Windsurf, and Cline.",
     fallbackNote: "Zero stdout noise; vault holdouts hidden from MCP reads",
   },
   {
@@ -282,8 +310,17 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
     label: "GitHub Action",
     group: "reporter",
     subtitle: "PR summary, badge & baseline gate",
-    command: "uses: nguyenthanhthe/vibecode-anything@master",
+    command: "uses: nguyenthanhthe/vibecode-anything@v0.4.0",
     detail: "Blocks regressions against baseline-report.json, renders flat-square parity SVG badges, and posts PR summaries.",
     fallbackNote: "Drop-in action.yml with caching & --strict support",
+  },
+  {
+    id: "rep-exporters",
+    label: "Exporters & Mock",
+    group: "reporter",
+    subtitle: "Codegen, OpenAPI, HAR, Load, CI & Mock",
+    command: "vibecode-anything export-ci --format github-actions && vibecode-anything mock --port 0 --dry-run",
+    detail: "Compiles contracts into export-tests, export-openapi, export-http, export-client, export-har, export-graphql, export-mcp, export-schema, export-load, export-docs, export-ci, export-server, merge, lint, and deterministic mock servers.",
+    fallbackNote: "All secrets & holdouts stripped automatically on every export",
   },
 ];

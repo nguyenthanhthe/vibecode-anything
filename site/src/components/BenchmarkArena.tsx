@@ -3,17 +3,25 @@ import { motion } from "motion/react";
 import { ChevronDown, ShieldAlert, Zap } from "lucide-react";
 import {
   BENCHMARK_CATEGORIES,
+  BENCHMARK_TASKS,
   BUG_CLASS_CARDS,
   CACHE_BENCHMARK,
+  TOTAL_MUTANTS,
   type BenchmarkFilter,
 } from "../data/benchmarkData";
 
+const sumFilter = (f: BenchmarkFilter): number =>
+  (f === "all"
+    ? BENCHMARK_CATEGORIES
+    : BENCHMARK_CATEGORIES.filter((c) => c.filter === f)
+  ).reduce((acc, c) => acc + c.mutants, 0);
+
 const FILTERS: Array<{ id: BenchmarkFilter; label: string }> = [
-  { id: "all", label: "All Categories (64)" },
-  { id: "api", label: "API & Schema (25)" },
-  { id: "domains", label: "CLI / Web / Repo (17)" },
-  { id: "media", label: "Image & Video (10)" },
-  { id: "security", label: "Vault / Anti-Cheat / Sandbox (12)" },
+  { id: "all", label: `All Categories (${TOTAL_MUTANTS})` },
+  { id: "api", label: `API & Schema (${sumFilter("api")})` },
+  { id: "domains", label: `CLI / Web / Repo (${sumFilter("domains")})` },
+  { id: "media", label: `Image & Video (${sumFilter("media")})` },
+  { id: "security", label: `Vault / Anti-Cheat / Sandbox (${sumFilter("security")})` },
 ];
 
 export function BenchmarkArena() {
@@ -52,10 +60,11 @@ export function BenchmarkArena() {
         <div className="flex flex-wrap items-end justify-between gap-6">
           <div className="max-w-3xl">
             <h2 className="text-3xl font-bold tracking-[-0.03em] text-slate-50 sm:text-5xl">
-              64 / 64 subtle bugs caught vs 0 / 64 naive baseline
+              {TOTAL_MUTANTS} / {TOTAL_MUTANTS} subtle bugs caught vs 0 / {TOTAL_MUTANTS} naive baseline
             </h2>
             <p className="mt-4 text-base leading-relaxed text-slate-300">
-              Reproducible locally via <code className="font-mono text-cyan-300">node benchmarks/run.ts</code>.
+              Reproducible offline across {BENCHMARK_TASKS} tasks &amp; 9 categories via{" "}
+              <code className="font-mono text-cyan-300">node benchmarks/run.ts</code>.
               Every mutant passes happy-path smoke tests (HTTP 200, exit 0, valid dimensions)—and
               every single one is caught by the differential oracle.
             </p>
@@ -166,11 +175,15 @@ export function BenchmarkArena() {
                 <span className="font-mono text-xs font-semibold">SHA-256 Replay Cache</span>
               </div>
               <div className="mt-3 font-mono text-4xl font-bold tracking-tight text-cyan-300 tabular-nums sm:text-5xl">
-                {CACHE_BENCHMARK.speedup}x
+                {CACHE_BENCHMARK.speedup.toFixed(2)}x
               </div>
               <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                Warm <code className="font-mono text-cyan-300">--cache</code> replay accelerates
-                iterative agent loops while keeping hidden vault holdouts 100% live on every run.
+                Warm <code className="font-mono text-cyan-300">--cache</code> replay on{" "}
+                <code className="font-mono text-slate-200">{CACHE_BENCHMARK.task}</code> saves{" "}
+                <span className="font-mono text-emerald-400">
+                  {CACHE_BENCHMARK.savedMs.toLocaleString()} ms (-{CACHE_BENCHMARK.savedPct}%)
+                </span>{" "}
+                while keeping hidden vault holdouts 100% live on every run.
               </p>
 
               {/* Speedup Comparison Bars */}
@@ -178,7 +191,9 @@ export function BenchmarkArena() {
                 <div>
                   <div className="flex justify-between text-slate-300">
                     <span>Cold verification</span>
-                    <span className="tabular-nums text-slate-200">{CACHE_BENCHMARK.coldMs} ms</span>
+                    <span className="tabular-nums text-slate-200">
+                      {CACHE_BENCHMARK.coldMs.toLocaleString()} ms
+                    </span>
                   </div>
                   <div className="mt-1.5 h-3 w-full overflow-hidden rounded-lg bg-slate-900">
                     <div className="h-full w-full rounded-lg bg-slate-600" />
@@ -188,7 +203,9 @@ export function BenchmarkArena() {
                 <div>
                   <div className="flex justify-between text-slate-300">
                     <span>Warm --cache replay</span>
-                    <span className="tabular-nums text-emerald-400">{CACHE_BENCHMARK.warmMs} ms</span>
+                    <span className="tabular-nums text-emerald-400">
+                      {CACHE_BENCHMARK.warmMs.toLocaleString()} ms
+                    </span>
                   </div>
                   <div className="mt-1.5 h-3 w-full overflow-hidden rounded-lg bg-slate-900">
                     <div

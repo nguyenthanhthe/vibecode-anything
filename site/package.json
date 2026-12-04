@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",
     "@types/three": "^0.176.0",

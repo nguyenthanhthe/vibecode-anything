@@ -2,7 +2,7 @@ export type DomainKey = "cli" | "openapi" | "web" | "graphql" | "media" | "repo"
 
 export interface ContractRule {
   id: string;
-  tier: "hard" | "soft";
+  severity: "hard" | "soft";
   rule: string;
   threshold: string;
   passClean: boolean;
@@ -54,7 +54,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
     rules: [
       {
         id: "inv-cli-help-tree",
-        tier: "hard",
+        severity: "hard",
         rule: "stdout matches golden --help flags",
         threshold: "exact flags",
         passClean: true,
@@ -64,7 +64,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-cli-calc-qty",
-        tier: "hard",
+        severity: "hard",
         rule: "jsonPaths $.total equals unit * qty * (1 + tax)",
         threshold: "440.00",
         passClean: true,
@@ -74,7 +74,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-vault-invalid-flag",
-        tier: "hard",
+        severity: "hard",
         rule: "[VAULT HOLDOUT] unknown flag exits 2 with stderr",
         threshold: "exit 2",
         passClean: true,
@@ -84,7 +84,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-fs-sandbox-clean",
-        tier: "hard",
+        severity: "hard",
         rule: "--fs-diff zero stray writes outside --out",
         threshold: "0 stray files",
         passClean: true,
@@ -94,7 +94,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-cli-latency",
-        tier: "soft",
+        severity: "soft",
         rule: "p95 invocation latency within 2.0x reference",
         threshold: "< 120ms",
         passClean: true,
@@ -154,7 +154,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
     rules: [
       {
         id: "inv-api-pets-schema",
-        tier: "hard",
+        severity: "hard",
         rule: "Draft 2020-12 Pet[] schema ($ref + allOf)",
         threshold: "100% valid",
         passClean: true,
@@ -164,7 +164,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-api-status-filter",
-        tier: "hard",
+        severity: "hard",
         rule: "GET /pets?status=sold returns only status=='sold'",
         threshold: "subset match",
         passClean: true,
@@ -174,7 +174,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-api-auth-header",
-        tier: "hard",
+        severity: "hard",
         rule: "POST /pets without Bearer returns 401 + WWW-Authenticate",
         threshold: "401 + header",
         passClean: true,
@@ -184,7 +184,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-api-ratelimit-hdr",
-        tier: "soft",
+        severity: "soft",
         rule: "Response includes X-RateLimit-Remaining integer",
         threshold: "numeric header",
         passClean: true,
@@ -241,7 +241,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
     rules: [
       {
         id: "inv-web-landmarks",
-        tier: "hard",
+        severity: "hard",
         rule: "DOM landmarks <nav>, <main>, <table> present",
         threshold: "3/3 landmarks",
         passClean: true,
@@ -251,7 +251,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-web-zero-pageerror",
-        tier: "hard",
+        severity: "hard",
         rule: "Zero uncaught pageerror or HTTP >= 500",
         threshold: "0 errors",
         passClean: true,
@@ -261,7 +261,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-web-holdout-admin",
-        tier: "hard",
+        severity: "hard",
         rule: "[VAULT] --holdout-route /incidents returns <table>",
         threshold: "100% match",
         passClean: true,
@@ -271,7 +271,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-img-ssim",
-        tier: "soft",
+        severity: "soft",
         rule: "Pure-Node PNG perceptual SSIM >= 0.95",
         threshold: ">= 0.950",
         passClean: true,
@@ -281,7 +281,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-img-xycut-iou",
-        tier: "soft",
+        severity: "soft",
         rule: "XY-cut layout region IoU >= 0.90",
         threshold: ">= 0.90",
         passClean: true,
@@ -336,7 +336,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
     rules: [
       {
         id: "inv-gql-no-errors",
-        tier: "hard",
+        severity: "hard",
         rule: "HTTP 200 response must contain empty/absent errors[]",
         threshold: "0 GraphQL errors",
         passClean: true,
@@ -346,7 +346,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-gql-nonnull-sdl",
-        tier: "hard",
+        severity: "hard",
         rule: "Non-null SDL fields (id!, email!, totalCents!) strictly non-null",
         threshold: "100% non-null",
         passClean: true,
@@ -356,7 +356,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-gql-mutations-safe",
-        tier: "hard",
+        severity: "hard",
         rule: "Auto-ingest skips destructive Mutation fields safely",
         threshold: "read-only probes",
         passClean: true,
@@ -409,7 +409,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
     rules: [
       {
         id: "inv-vid-dimensions",
-        tier: "hard",
+        severity: "hard",
         rule: "Frame dimensions 1280x720 & non-blank luminance",
         threshold: "exact WxH",
         passClean: true,
@@ -419,7 +419,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-vid-monotone-dp",
-        tier: "hard",
+        severity: "hard",
         rule: "Monotone state-order DP aligns all 5 scene keyframes",
         threshold: "5/5 monotonic",
         passClean: true,
@@ -429,7 +429,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-vid-keyframe-ssim",
-        tier: "soft",
+        severity: "soft",
         rule: "Keyframe SSIM >= 0.94 across aligned scenes",
         threshold: ">= 0.940",
         passClean: true,
@@ -439,7 +439,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-vid-motion-iou",
-        tier: "soft",
+        severity: "soft",
         rule: "Motion region IoU >= 0.88 on transition frames",
         threshold: ">= 0.88",
         passClean: true,
@@ -491,7 +491,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
     rules: [
       {
         id: "inv-repo-exports",
-        tier: "hard",
+        severity: "hard",
         rule: "Public ESM exports match reference symbol surface",
         threshold: "5/5 exports",
         passClean: true,
@@ -501,7 +501,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-cli-monochrome",
-        tier: "hard",
+        severity: "hard",
         rule: "--monochrome emits zero ANSI escape sequences",
         threshold: "0 ANSI codes",
         passClean: true,
@@ -511,7 +511,7 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       },
       {
         id: "inv-vault-roundtrip",
-        tier: "hard",
+        severity: "hard",
         rule: "[VAULT] ungron(gron(nested)) deep-equals input JSON",
         threshold: "100% roundtrip",
         passClean: true,

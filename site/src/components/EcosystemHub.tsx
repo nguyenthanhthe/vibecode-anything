@@ -156,19 +156,19 @@ export function EcosystemHub() {
             </div>
           </div>
 
-          {/* All 6 Stdio MCP Tools Surface (always visible when MCP tab active, or concise catalog below) */}
+          {/* All 8 Stdio MCP Tools Surface (always visible when MCP tab active, or concise catalog below) */}
           <div className="mt-8 border-t border-slate-800/80 pt-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-mono text-xs font-semibold text-cyan-400">
                 <Wrench className="h-4 w-4" aria-hidden="true" />
-                <span>Stdio MCP Server — 6 Native Differential Tools</span>
+                <span>Stdio MCP Server — {MCP_TOOLS.length} Native Differential Tools</span>
               </div>
               <span className="font-mono text-xs text-slate-400">
                 + 4 resources (contract, spec, last-report, report) · 2 prompts
               </span>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {MCP_TOOLS.map((tool) => (
                 <div
                   key={tool.name}
