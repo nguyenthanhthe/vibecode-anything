@@ -247,7 +247,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
  * ---------------------------------------------------------------- */
 
 test("setup rejects non-object JSON roots, invalid mcpServers, and invalid JSON without partial writes", async () => {
-  assert.deepEqual(SUPPORTED_CLIENTS, ["claude-code", "cursor", "antigravity"]);
+  assert.deepEqual(SUPPORTED_CLIENTS, ["claude-code", "cursor", "antigravity", "codex", "opencode", "windsurf", "cline"]);
 
   for (const payload of ["[1, 2, 3]\n", '"just-a-string"\n', "42\n", "null\n", "{ broken json"]) {
     const cwd = tempDir("vibecode-setup-nonobj-cwd-");

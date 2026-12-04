@@ -19,10 +19,10 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - Follow `.vibecode/SPEC.md` (or `vibecode://spec`); implement one invariant or slice at a time rather than guessing "done".
 
 3. **Verify or Run Closed Loop Against the Oracle**
-   - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts] [--no-report] [--cache] [--header <Key: Value>] [--storage-state <file>]`
-   - `vibecode-anything run --target "<cmd-or-url>" [--source <ref>] [--domain <domain>] [--agent <auto|claude|codex|agy|opencode|mock:script>] [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force] [--no-report] [--cache]`
+   - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]`
+   - `vibecode-anything run --target "<cmd-or-url>" [--source <ref>] [--domain <domain>] [--agent <auto|claude|codex|agy|opencode|mock:script>] [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force] [--no-report] [--cache] [--pretty]`
    - `vibecode-anything report [--out <file>]` generates the self-contained `.vibecode/report.html` visual diff slider & convergence report.
-   - `--strict` promotes soft perceptual mismatches to exit `1`; `--cache` reuses SHA-256 passing local results; `--reveal-holdouts` is CLI-only (never exposed over MCP).
+   - `--strict` promotes soft perceptual mismatches to exit `1`; `--cache` reuses SHA-256 passing local results; `--pretty` prints human terminal summaries; `--reveal-holdouts` is CLI-only (never exposed over MCP).
    - Visible failures include copy-pasteable `repro` commands and `antiCheat` diagnostics.
 
 4. **Watch & Diagnose**
@@ -39,7 +39,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 - Start stdio JSON-RPC 2.0 server: `vibecode-anything mcp` (no stdout log noise).
 - Tools: `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace options), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_status`, `vibecode_diff`, `vibecode_doctor`.
 - Resources: `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`.
-- Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|claude-code,cursor,antigravity] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.
+- Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.
 
 ## Exit Codes & Gate Semantics
 

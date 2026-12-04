@@ -96,7 +96,7 @@ Ingest the reference into .vibecode/contract.json and iterate slice by slice unt
 
 ### Connect your agent (MCP + Skill)
 
-Install globally and register MCP + `SKILL.md` for Claude Code, Cursor, or Antigravity:
+Install globally and register MCP + `SKILL.md` for Claude Code, Cursor, Antigravity, Codex, OpenCode, Windsurf, or Cline:
 
 ```bash
 npm install -g vibecode-anything
@@ -222,15 +222,15 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | :--- | :--- | :--- |
 | `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
 | `ingest` | Probe a reference and write `.vibecode/contract.json`, `.vibecode/SPEC.md`, and isolated holdouts | `--source`, `--domain`, `--name`, `--force`, `--no-spec`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--crawl-depth <1-3>`, `--holdout-route <path>` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>`, `--crop <w:h:x:y>`, `--env <KEY=VAL>` (repeatable), `--fs-diff`, `--header <Key: Value>` (repeatable), `--storage-state <file>`, `--from-commands <file>`, `--from-har <file>` |
-| `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--no-report`, `--cache`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
-| `run` | Autonomous fresh-context slice loop until parity passes or safe stop | `--target <cmd-or-url>`, `--source <ref>`, `--domain <domain>`, `--agent <auto\|claude\|codex\|agy\|opencode\|mock:script>`, `--max-iterations <n>`, `--max-minutes <m>`, `--slice <id>` (repeatable), `--strict`, `--dry-run`, `--force`, `--no-report`, `--cache`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
+| `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
+| `run` | Autonomous fresh-context slice loop until parity passes or safe stop | `--target <cmd-or-url>`, `--source <ref>`, `--domain <domain>`, `--agent <auto\|claude\|codex\|agy\|opencode\|mock:script>`, `--max-iterations <n>`, `--max-minutes <m>`, `--slice <id>` (repeatable), `--strict`, `--dry-run`, `--force`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `report` | Generate self-contained visual proof report (`.vibecode/report.html`) | `--out <file>` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | (no required flags) |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>` |
 | `doctor` | Report environment health: Node, optional adapters, optional CLIs, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>` |
 | `mcp` | Start the newline-delimited JSON-RPC 2.0 stdio MCP server | (no required flags) |
-| `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|claude-code,cursor,antigravity>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
+| `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|all\|claude-code,cursor,antigravity,codex,opencode,windsurf,cline>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
 | `help` | Print CLI usage summary (also `--help` / `-h` after any subcommand) | `--help`, `-h` |
 
 **Exit codes:** `0` = command succeeded or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, existing contract without `--force` on `init`, `doctor` check failure (or warning with `--strict`), or setup config error; `2` = missing/invalid target or contract, missing required adapter (`incomplete` gate), missing `diff` invariant ID, or unknown command.
@@ -242,7 +242,7 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 <details>
 <summary><strong>Which coding agents work with vibecode-anything?</strong></summary>
 
-Any agent that supports local stdio MCP servers, CLI execution, or agent skills. `vibecode-anything setup` automatically registers MCP configs and installs `SKILL.md` for Claude Code, Cursor, and Antigravity; `vibecode-anything run` natively drives `claude`, `codex`, `agy`, `opencode`, and custom `mock:<script>` adapters.
+Any agent that supports local stdio MCP servers, CLI execution, or agent skills. `vibecode-anything setup` automatically registers MCP configs and installs `SKILL.md` for **Claude Code, Cursor, Antigravity, Codex, OpenCode, Windsurf, and Cline** (`--clients all` installs all 7; `--clients auto` includes the core 3 plus any detected client config); `vibecode-anything run` natively drives `claude`, `codex`, `agy`, `opencode`, and custom `mock:<script>` adapters.
 
 </details>
 

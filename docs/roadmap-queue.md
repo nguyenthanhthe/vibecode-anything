@@ -38,5 +38,8 @@
 - [x] **35+ Mutant Benchmarks, `04-autonomous-run-loop` Showcase & Repository Viral Polish**
   - **Scope:** Expanded `benchmarks/run.ts` to 37 mutants across all 6 domains + anti-cheat/holdout/sandbox + SHA-256 `--cache` speedup (`37 / 37` caught), added `examples/04-autonomous-run-loop`, added `assets/report-preview.svg`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, issue templates, and polished `README.md`, plus fixed `image` oracle `referencePath`/`candidatePath` metrics for live HTML sliders.
 
-- [ ] **Multi-Client Ecosystem (`codex`/`opencode`/`windsurf`/`cline`) & Adversarial Hardening**
-  - **Scope:** Expand `src/setup/index.ts` and `src/core/doctor.ts`, run adversarial fuzz tests (`test/adversarial-hardening.test.ts`), and polish `detectDomain` & CLI summary ergonomics.
+- [x] **Multi-Client Ecosystem (`codex`/`opencode`/`windsurf`/`cline`) & Adversarial Hardening**
+  - **Scope:** Expanded `src/setup/index.ts` & `src/core/doctor.ts` to 7 AI clients (`auto` + `all`), added adversarial fuzz suite `test/adversarial-hardening.test.ts` + security/parser fixes in `png.ts`/`visual.ts`/`trace.ts`/`fs-snapshot.ts`, added `.har`/OpenAPI YAML auto-detection (`src/ingestors/index.ts`), and wired `--pretty` terminal dashboard (`src/core/format.ts`, `src/cli.ts`).
+
+- [ ] **Zero-Dep OpenAPI YAML Parser, CI Parity Badge/PR Markdown Summary & Full-Journey E2E**
+  - **Scope:** Zero-dependency YAML 1.2 subset parser (`src/core/yaml.ts`) wired into `ingestApi()`, GitHub parity SVG badge + PR summary Markdown generator (`src/core/badge.ts`, `report --badge`/`--markdown`), and full-journey offline E2E suite (`test/v04-full-journey-e2e.test.ts`).

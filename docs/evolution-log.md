@@ -156,3 +156,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Build (`npm run build`):** **PASS (exit 0)**
 - **Test Suite (`npm test`):** **175 / 176 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** across 6 domains + Anti-Cheat + Holdout Vault + Sandbox vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.54x** speedup (`13 / 17` cached, `4` holdouts live).
+
+---
+
+## Cycle 7 — 7-Client Ecosystem, Adversarial Security Hardening, HAR/YAML Detect & `--pretty` CLI (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `ecosystem-setup` | `3c39471` | Expanded `src/setup/index.ts` & `src/core/doctor.ts` to 7 AI clients (`claude-code`, `cursor`, `antigravity`, `codex`, `opencode`, `windsurf`, `cline`) with smart `auto`/`all`, OpenCode `mcp` schema merge, and zero-`DEP0190` binary probing (`23/23` tests) | Swarm `ecosystem-setup` (`gemini-4-neon-high`) — succeeded cleanly |
+| `adversarial-fuzzer` | `39e55b3` | Added `test/adversarial-hardening.test.ts` fuzzing PNGs/HAR/sandbox/HTML XSS/MCP stdio; hardened `png.ts` (CRC32, dims, zlib bomb cap), `visual.ts`, `fs-snapshot.ts` (eliminated `DEP0190`), and fixed URL query token leakage + bounds in `trace.ts` | Swarm `adversarial-fuzzer` (`gemini-4-neon-high`) — succeeded cleanly |
+| `ux-ergonomics` | `b393aef` | Added `.har` & OpenAPI `.yaml`/`.yml` detection and auto-HAR routing (`src/ingestors/index.ts`), plus zero-dep `src/core/format.ts` (`formatPrettyReport`, `formatPrettyRun`, `23/23` tests) | Swarm `ux-ergonomics` (`gemini-4-neon-medium`) — succeeded cleanly |
+| Cycle 7 Wiring | Coordinator | Wired `--pretty` into `verify`/`run` (`src/cli.ts`), aligned `README.md`, `SKILL.md`, `test/examples-docs.test.ts`, and added CLI `--pretty` + `.har` auto-ingest integration tests (`test/cli.test.ts`) | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 7`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **191 / 192 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup.
+- **Package Dry-Run (`npm pack --dry-run`):** **80 files**, `175.4 kB` tarball, zero test/temp leaks.

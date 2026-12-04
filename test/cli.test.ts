@@ -828,6 +828,63 @@ console.log("patched target");
     assert.ok(runJson.iterations.length >= 2);
     assert.ok(runJson.reportHtmlPath && fs.existsSync(runJson.reportHtmlPath));
     assert.match(fs.readFileSync(runJson.reportHtmlPath, "utf8"), /Convergence/i);
+
+    // 6. --pretty flag emits human summary tables (and preserves exit codes) without changing default JSON behavior
+    const prettyVerifyPass = await runCliAsync(["verify", "--target", refCmd, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(prettyVerifyPass.status, 0, prettyVerifyPass.stderr);
+    assert.match(prettyVerifyPass.stdout, /\[PASS\]/);
+    assert.match(prettyVerifyPass.stdout, /Hard Parity:/);
+    assert.throws(() => JSON.parse(prettyVerifyPass.stdout));
+
+    const brokenCmd = `"${process.execPath}" -e "console.log('wrong'); process.exit(1)"`;
+    const prettyVerifyFail = await runCliAsync(["verify", "--target", brokenCmd, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(prettyVerifyFail.status, 1);
+    assert.match(prettyVerifyFail.stdout, /\[FAIL\]/);
+    assert.match(prettyVerifyFail.stdout, /repro:/);
+    assert.match(prettyVerifyFail.stdout, /\[holdout redacted\]/);
+
+    const prettyDryRun = await runCliAsync(
+      ["run", "--target", targetCmd, "--agent", `mock:${mockAgent}`, "--dry-run", "--pretty"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(prettyDryRun.status, 0, prettyDryRun.stderr);
+    assert.match(prettyDryRun.stdout, /\[DRY RUN\]/);
+
+    // 7. Direct `ingest --source <file.har>` auto-routes through HAR ingestor without --from-har
+    const harServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", count: 2 }));
+    });
+    await new Promise<void>((resolve) => harServer.listen(0, "127.0.0.1", resolve));
+    const harDir = path.join(tmpDir, "har-auto");
+    fs.mkdirSync(harDir, { recursive: true });
+    try {
+      const harBase = `http://127.0.0.1:${(harServer.address() as AddressInfo).port}`;
+      const harFile = path.join(tmpDir, "capture.har");
+      fs.writeFileSync(
+        harFile,
+        JSON.stringify({
+          log: {
+            entries: [
+              {
+                request: { method: "GET", url: `${harBase}/v1/metrics?token=HAR_SECRET_TOKEN` },
+                response: { status: 200, content: { mimeType: "application/json", text: JSON.stringify({ status: "ok", count: 2 }) } }
+              }
+            ]
+          }
+        }),
+        "utf8"
+      );
+      const harIngest = await runCliAsync(["ingest", "--source", harFile, "--force"], { cwd: harDir, env });
+      assert.equal(harIngest.status, 0, harIngest.stderr);
+      const harIngestJson = JSON.parse(harIngest.stdout) as { ok: boolean; domain: string };
+      assert.equal(harIngestJson.ok, true);
+      assert.equal(harIngestJson.domain, "api");
+      assert.equal(fs.readFileSync(path.join(harDir, ".vibecode", "contract.json"), "utf8").includes("HAR_SECRET_TOKEN"), false);
+    } finally {
+      harServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => harServer.close(() => resolve()));
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

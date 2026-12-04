@@ -4,6 +4,7 @@ import path from "node:path";
 import { readContract, readContractWithHoldouts, readHoldouts, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "./core/store.js";
 import { writeSpecFile } from "./core/spec-writer.js";
 import { writeHtmlReport } from "./core/html-report.js";
+import { formatPrettyReport, formatPrettyRun } from "./core/format.js";
 import { readRunHistory, runClosedLoop } from "./core/run.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
 import { verifyContract } from "./oracles/index.js";
@@ -66,7 +67,7 @@ const VALUE_FLAGS = new Set([
   "max-minutes",
   "out"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "reveal-holdouts", "no-report", "cache", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -473,11 +474,23 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
         history: readRunHistory(process.cwd()),
         workspaceDir: process.cwd()
       });
-  emit({
-    ...report,
-    ...(sliceSummary ? { slices: sliceSummary } : {}),
-    ...(reportHtmlPath ? { reportHtmlPath } : {})
-  });
+  if (flags.pretty === true) {
+    process.stdout.write(
+      formatPrettyReport(report, {
+        target,
+        contractName: contract.target.name,
+        ...(reportHtmlPath ? { reportHtmlPath } : {}),
+        color: Boolean(process.stdout.isTTY),
+        ...(sliceSummary ? { slices: sliceSummary } : {})
+      }) + "\n"
+    );
+  } else {
+    emit({
+      ...report,
+      ...(sliceSummary ? { slices: sliceSummary } : {}),
+      ...(reportHtmlPath ? { reportHtmlPath } : {})
+    });
+  }
   process.exitCode = report.gate.exitCode;
 }
 
@@ -570,11 +583,20 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
       workspaceDir: process.cwd()
     });
   }
-  emit({
-    command: "run",
-    ...result,
-    ...(reportHtmlPath ? { reportHtmlPath } : {})
-  });
+  if (flags.pretty === true) {
+    process.stdout.write(
+      formatPrettyRun(result, {
+        ...(reportHtmlPath ? { reportHtmlPath } : {}),
+        color: Boolean(process.stdout.isTTY)
+      }) + "\n"
+    );
+  } else {
+    emit({
+      command: "run",
+      ...result,
+      ...(reportHtmlPath ? { reportHtmlPath } : {})
+    });
+  }
   process.exitCode = result.ok ? 0 : result.stoppedReason === "adapter_missing" ? 2 : 1;
 }
 
@@ -725,11 +747,11 @@ Commands:
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>
   verify --target "<command-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts]
-         [--no-report] [--cache] [--header <Key: Value>] [--storage-state <file>]
+         [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle, parity gate & report.html
   run --target "<command-or-url>" [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
       [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force]
-      [--no-report] [--cache] [--header <Key: Value>] [--storage-state <file>]
+      [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Closed-loop fresh-context agent build & verification
   report [--out <file>]                        Generate self-contained visual HTML proof (.vibecode/report.html)
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
@@ -739,7 +761,7 @@ Commands:
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>]
                                                Check Node, adapters, optional CLIs, and MCP registration
   mcp                                          Start the stdio MCP server
-  setup [--clients ...] [--scope project|global] [--dry-run]
+  setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--dry-run]
                                                Register MCP + SKILL.md for coding agents
   help                                         Show this help
 `);
