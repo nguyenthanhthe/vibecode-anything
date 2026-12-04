@@ -3,6 +3,7 @@ import { MotionConfig } from "motion/react";
 import { Navbar } from "./components/Navbar";
 import { ThreeOracleHero } from "./components/ThreeOracleHero";
 import { PipelineShowcase } from "./components/PipelineShowcase";
+import { CaughtCheatingShowcase } from "./components/CaughtCheatingShowcase";
 import { OraclePlayground } from "./components/OraclePlayground";
 import { BenchmarkArena } from "./components/BenchmarkArena";
 import { InteractiveTerminal } from "./components/InteractiveTerminal";
@@ -92,6 +93,8 @@ export function App() {
           />
 
           <PipelineShowcase reducedMotion={effectiveReducedMotion} />
+
+          <CaughtCheatingShowcase />
 
           <OraclePlayground
             activeDomain={activeDomain}

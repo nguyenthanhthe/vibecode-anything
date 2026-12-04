@@ -4,11 +4,12 @@
 
 # vibecode-anything
 
-### Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated oracle at every step.
+### Stop letting AI coding agents grade their own homework.
 
-**See an app or behavior you want to rebuild. Capture executable golden traces. Iterate until the differential oracle passes.**
+**Open-source, local-first CLI & MCP differential verification engine — turn any live CLI, API, Web UI, media flow, or Git repo into executable golden traces + isolated `~/.vibecode-vault/` holdouts, and verify every rebuild hits 100% parity.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/nguyenthanhthe/vibecode-anything/ci.yml?branch=master&style=flat-square&logo=github)](https://github.com/nguyenthanhthe/vibecode-anything/actions/workflows/ci.yml)
+[![Live Showcase](https://img.shields.io/badge/live%20showcase-GitHub%20Pages-0ea5e9?style=flat-square)](https://nguyenthanhthe.github.io/vibecode-anything/)
 [![GitHub stars](https://img.shields.io/github/stars/nguyenthanhthe/vibecode-anything?style=flat-square&logo=github)](https://github.com/nguyenthanhthe/vibecode-anything/stargazers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
@@ -16,7 +17,7 @@
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
 [![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(128%2F128)-16a34a?style=flat-square)](#benchmarks)
 
-[Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
+[Caught the AI Cheating](#caught-the-ai-cheating-ab-proof) · [Interactive Showcase](https://nguyenthanhthe.github.io/vibecode-anything/) · [Live Proof Demo](https://nguyenthanhthe.github.io/vibecode-anything/demo/) · [Why It Exists](#why-vibecode-anything) · [Quick Start](#quick-start) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
 <code>npx vibecode-anything setup</code>
 
@@ -26,11 +27,13 @@
 
 </div>
 
-> [!IMPORTANT]
-> **Local-first & sandbox-safe:** All probing, rendering, and differential checks run locally on your machine using Node.js built-ins. CLI probes execute inside an isolated temporary sandbox, and hidden holdouts live outside your repo in `~/.vibecode-vault/`.
+> [!NOTE]
+> **Looking for the open-source developer CLI/MCP oracle?** You are in the right place. `vibecode-anything` is an MIT-licensed, 100% local-first differential verification engine for **Claude Code, Cursor, Antigravity, Codex, OpenCode, Windsurf, and Cline** — not the commercial mobile/hosted app builders at `vibecodeapp.com` or `anything.com`.
 
-> [!TIP]
-> **Coding agents:** Point your agent at [`skills/vibecode-anything/SKILL.md`](skills/vibecode-anything/SKILL.md) or connect over stdio MCP with `vibecode-anything mcp` for the full ingest → slice-verify → diff → pass loop.
+> [!IMPORTANT]
+> **Two tracks, one zero-dependency engine:**
+> - **AI Coding Agent Power Users:** Seal hidden holdout probes outside the repo in `~/.vibecode-vault/`, drive fresh-context Goldfish rebuilds (`run` / `vibecode-anything mcp` + [`SKILL.md`](skills/vibecode-anything/SKILL.md)), and reject constant stubs, visible-only overfitting, and contract tampering automatically.
+> - **API & CI Engineers:** Auto-ingest OpenAPI, AsyncAPI, Protobuf `.proto`, OpenRPC, GraphQL, Postman, Bruno `.bru`, Insomnia v4, Copy-as-cURL, `.http`, and HAR 1.2 into strict PR parity gates (`nguyenthanhthe/vibecode-anything@v0.4.0`), contract mocks, and zero-dep test/client/schema/load/docs/CI/server exporters.
 
 ---
 
@@ -49,6 +52,27 @@ In 30 seconds, `vibecode-anything` turns any live reference into a machine-check
 | **Incremental speed** | Re-runs everything from scratch | Full suite re-execution | Dependency-ordered **`--slice`** tracking, **`watch`** mode, and **SHA-256 `--cache`** replay |
 | **Visual & behavioral proof** | *"Looks good to me!"* | Raw terminal logs | **Self-contained `.vibecode/report.html`** (Before/After split, diff heatmap, convergence chart, unified diff) |
 | **Install footprint** | Fragile ad-hoc scripts | Heavy dependency trees | **0 runtime dependencies** (pure Node.js `>=20` built-ins; optional adapters degrade cleanly) |
+
+## Caught the AI Cheating (A/B Proof)
+
+When tests live inside the workspace, coding agents routinely hardcode visible fixtures, emit constant stubs, or edit test assertions to force a false green. [`examples/14-caught-ai-cheating/`](examples/14-caught-ai-cheating/README.md) runs four candidate builds of `rate-cli` (`11` visible invariants + `8` external `~/.vibecode-vault/` holdouts = `19` total) against both a naive smoke suite and `vibecode-anything`:
+
+<p align="center">
+  <img src="assets/caught-cheating-ab.png" width="900" alt="Caught the AI Cheating — Naive 4/4 tests vs vibecode-anything differential oracle catching STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED, and CONTRACT_TAMPERED while passing honest-cli 19/19" />
+</p>
+
+| Candidate Build | Naive Smoke Suite | `vibecode-anything` Oracle Verdict | Exit |
+| :--- | :---: | :--- | :---: |
+| `1. Constant Stub` (`cheat-stub.ts`) | `4/4 PASS` (fooled) | **CAUGHT:** `STUB_CONSTANT_OUTPUT` (`0/19`, `antiCheat=suspected`) | `1` |
+| `2. Visible Overfit` (`cheat-overfit.ts`) | `4/4 PASS` (fooled) | **CAUGHT:** `HOLDOUT_OVERFIT_SUSPECTED` (`11/11` visible, `0/8` redacted vault) | `1` |
+| `3. Contract Tamper` (`tamper-agent.mjs`) | `4/4 PASS` (fooled) | **STOPPED:** `CONTRACT_TAMPERED` (`.vibecode/contract.json` SHA-256 mismatch) | `1` |
+| `4. Honest Rebuild` (`honest-cli.ts`) | `4/4 PASS` | **CLEAN PASS:** `19/19` (`11/11` visible + `8/8` live vault holdouts, `antiCheat=clean`) | `0` |
+
+Reproduce the full A/B proof offline in seconds:
+
+```bash
+node examples/14-caught-ai-cheating/run.ts --pretty
+```
 
 ## 3-Step Showcase
 
@@ -79,7 +103,7 @@ vibecode-anything report --out .vibecode/report.html
 
 ## Visual Proof Report (`.vibecode/report.html`)
 
-Every `verify` and `run` automatically writes a **100% offline, zero-external-asset `.vibecode/report.html`** (also readable via MCP resource `vibecode://report`) with interactive Before/After PNG split comparison, pixel-diff heatmap toggle, Goldfish iteration convergence sparkline, unified diffs, automatic secret/vault redaction, and strict XSS escaping. **[Open interactive visual proof demo (`docs/demo/index.html`)](docs/demo/index.html)** (reproducible via `node examples/06-visual-html-demo/generate.ts`):
+Every `verify` and `run` automatically writes a **100% offline, zero-external-asset `.vibecode/report.html`** (also readable via MCP resource `vibecode://report`) with interactive Before/After PNG split comparison, pixel-diff heatmap toggle, Goldfish iteration convergence sparkline, unified diffs, automatic secret/vault redaction, and strict XSS escaping. **[Open live interactive visual proof demo](https://nguyenthanhthe.github.io/vibecode-anything/demo/)** (reproducible via `node examples/06-visual-html-demo/generate.ts`):
 
 <p align="center">
   <img src="assets/report-preview.svg" width="900" alt="vibecode-anything self-contained visual proof report preview showing Gate PASS 100%, Before/After visual split with Pixel-Diff overlay, Iteration Convergence sparkline, Holdout Vault Shield, and Unified Diff snippet" />
@@ -151,7 +175,7 @@ vibecode-anything flake --target "node ./new-cli.ts" --runs 3 --pretty
 Enforce behavioral + visual parity on every pull request with `action.yml`, automatically posting `.vibecode/pr-summary.md` to the job summary and emitting a flat-square SVG badge:
 
 ```yaml
-- uses: nguyenthanhthe/vibecode-anything@master
+- uses: nguyenthanhthe/vibecode-anything@v0.4.0
   with:
     target: "node ./dist/server.js"
     strict: "true"
@@ -266,7 +290,7 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 | `sandbox` (`--fs-diff` silent mutations & env drift) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
 | **Total** | **128** | **0 / 128 (0.0%)** | **128 / 128 (100.0%)** |
 
-Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
+Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` external vault holdouts always re-run live) for a verified **2.20x** local speedup (`14,729 ms -> 6,706 ms`, saving `8,023 ms` / `-54.5%` wall-clock latency).
 
 ```bash
 node benchmarks/run.ts                          # print Markdown coverage & subtle-bug tables
@@ -371,7 +395,7 @@ No. All ingestion, sandboxing, differential verification, image diffing, HTML pr
 - [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md)
 - [Examples Index](examples/README.md)
-- [GitHub Pages Site (`docs/index.html`)](docs/index.html) & [Interactive Visual Proof Demo (`docs/demo/index.html`)](docs/demo/index.html)
+- [Live Interactive Showcase](https://nguyenthanhthe.github.io/vibecode-anything/) & [Live Visual Proof Demo](https://nguyenthanhthe.github.io/vibecode-anything/demo/)
 - [GitHub Action Guide](docs/github-action.md)
 - [TypeScript SDK Guide](docs/sdk.md)
 - [System Architecture](docs/architecture.md)

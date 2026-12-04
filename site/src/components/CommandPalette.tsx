@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type { DomainKey } from "../data/playgroundData";
+import { CACHE_BENCHMARK, TOTAL_MUTANTS } from "../data/benchmarkData";
 
 interface CommandItem {
   id: string;
@@ -89,6 +90,25 @@ export function CommandPalette({
         action: () => scrollToSection("#pipeline"),
       },
       {
+        id: "nav-caught-cheating",
+        group: "Navigation",
+        label: "Jump to Caught-AI-Cheating A/B Proof",
+        detail: "STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED & CONTRACT_TAMPERED",
+        keywords: "caught cheating stub overfit tamper vault example 14",
+        action: () => scrollToSection("#caught-cheating"),
+      },
+      {
+        id: "nav-demo",
+        group: "Navigation",
+        label: "Open Live Visual Proof Report (/demo/)",
+        detail: "Interactive Before/After PNG split slider & redacted holdouts",
+        keywords: "demo report html visual proof slider before after",
+        action: () => {
+          window.location.assign(`${import.meta.env.BASE_URL}demo/`);
+          onClose();
+        },
+      },
+      {
         id: "nav-playground",
         group: "Navigation",
         label: "Jump to Live Differential Oracle Playground",
@@ -99,9 +119,9 @@ export function CommandPalette({
       {
         id: "nav-benchmarks",
         group: "Navigation",
-        label: "Jump to 64/64 Benchmark Arena",
-        detail: "64/64 subtle bugs caught vs 0/64 naive + 2.48x cache",
-        keywords: "benchmark 64 cache speedup anticheat holdout",
+        label: `Jump to ${TOTAL_MUTANTS}/${TOTAL_MUTANTS} Benchmark Arena`,
+        detail: `${TOTAL_MUTANTS}/${TOTAL_MUTANTS} subtle bugs caught vs 0/${TOTAL_MUTANTS} naive + ${CACHE_BENCHMARK.speedup.toFixed(2)}x cache`,
+        keywords: `benchmark ${TOTAL_MUTANTS} cache speedup anticheat holdout`,
         action: () => scrollToSection("#benchmarks"),
       },
       {

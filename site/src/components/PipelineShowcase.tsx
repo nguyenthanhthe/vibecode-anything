@@ -211,13 +211,24 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                 </pre>
               </div>
 
-              <div className="mt-5 flex flex-wrap gap-4 border-t border-slate-800/80 pt-4 text-sm text-slate-300">
-                {activeStage.artifacts.map((art) => (
-                  <span key={art} className="inline-flex items-center gap-1.5 font-mono text-xs">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                    {art}
-                  </span>
-                ))}
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-4 text-sm text-slate-300">
+                <div className="flex flex-wrap gap-4">
+                  {activeStage.artifacts.map((art) => (
+                    <span key={art} className="inline-flex items-center gap-1.5 font-mono text-xs">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                      {art}
+                    </span>
+                  ))}
+                </div>
+                {activeStage.id === "proof" && (
+                  <a
+                    href={`${import.meta.env.BASE_URL}demo/`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/12 px-3 py-1.5 font-mono text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    <span>Open Live /demo/ Report</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                )}
               </div>
             </div>
           </div>
@@ -231,8 +242,8 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                 Interactive ingestor &amp; reporter graph
               </h3>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-400 sm:text-base">
-                Click any of the 9 ingestors or 5 output reporters to trace how data flows through
-                the isolated differential oracle core.
+                Click any of the {ingestors.length} ingestors or {reporters.length} output reporters
+                &amp; exporters to trace how data flows through the isolated differential oracle core.
               </p>
             </div>
             <div className="font-mono text-xs text-slate-400">
@@ -243,10 +254,10 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
 
           <div className="glass-panel mt-6 rounded-2xl p-5 sm:p-7">
             <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
-              {/* Left: 9 Ingestors */}
+              {/* Left: Dynamic Ingestors */}
               <div className="lg:col-span-4">
                 <div className="mb-3 font-mono text-xs font-semibold text-cyan-400">
-                  9 Reference Ingestors
+                  {ingestors.length} Reference Ingestors
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   {ingestors.map((node) => {
@@ -298,10 +309,10 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                 </div>
               </div>
 
-              {/* Right: 5 Reporters */}
+              {/* Right: Dynamic Reporters & Exporters */}
               <div className="lg:col-span-4">
                 <div className="mb-3 font-mono text-xs font-semibold text-emerald-400">
-                  5 Reporters &amp; Agent Bridges
+                  {reporters.length} Reporters, Bridges &amp; Exporters
                 </div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2">
                   {reporters.map((node) => {
