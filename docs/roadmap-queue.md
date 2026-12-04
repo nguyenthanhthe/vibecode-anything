@@ -82,3 +82,6 @@
 
 - [x] **Reverse OpenAPI 3.0.3 YAML/JSON Exporter, Playwright `.spec.ts` Codegen & Cycle 19 Security Hardening**
   - **Scope:** Built zero-dep `exportOpenApiSpec` / `writeOpenApiSpec` / `serializeYaml` (`src/core/openapi-export.ts`, CLI `export-openapi`, `test/openapi-export.test.ts`), standalone `@playwright/test` codegen `exportPlaywrightTests` / `writePlaywrightTests` (`src/core/playwright-exporter.ts`, `export-tests --format playwright`, `test/playwright-exporter.test.ts`), SDK exports (`src/index.ts`, `docs/sdk.md`), and `test/adversarial-cycle19.test.ts` + 6 security/redaction fixes across `test-exporter.ts`, `api-collections.ts`, and `lint.ts`.
+
+- [x] **80/80 Subtle-Bug Benchmark Milestone, Example 11 & GitHub Pages 80/80 Refresh**
+  - **Scope:** Added `benchmarks/tasks/12-openapi-playwright-export` + 8 mutants expanding benchmarks to **80 / 80 (`100.0%`)** across **12** tasks & **9** categories vs `0 / 80` baseline (`benchmarks/run.ts`), added offline runnable `examples/11-openapi-playwright-export/` (`test/examples-docs.test.ts`, `examples/README.md`), and synced zero-asset `docs/index.html` (`test/pages-site.test.ts`) + `README.md` to `80 / 80`.
