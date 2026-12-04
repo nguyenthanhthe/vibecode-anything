@@ -59,7 +59,6 @@ const DANGEROUS_URL_RE =
 const STYLE_DANGEROUS_COMPACT_RE =
   /url\(['"]?(?:javascript:|vbscript:|data:(?:text\/html|application\/xhtml|image\/svg|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|text\/xml|application\/xml))|@import['"(]?(?:url\()?['"]?(?:javascript:|vbscript:|data:)|expression\(|-moz-binding:|behavior:/;
 const CSS_HEX_ESCAPE_RE = /\\([0-9a-fA-F]{1,6})[\t\r\n\f ]?/g;
-const XML_ENTITY_RE = /&#x([0-9a-fA-F]+);?|&#([0-9]+);?|&(colon|tab|newline|amp|lt|gt|quot|apos);/gi;
 const JSON_PATH_TOKEN_RE = /\.([A-Za-z_$][A-Za-z0-9_$-]*)|\[(\*|\d+)\]|\[(?:"([^"]*)"|'([^']*)')\]/g;
 const SENSITIVE_FIELD_KEY_RE =
   /^(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|(?:[a-z0-9_-]*[_-])?(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|credential|auth[_-]?token))$/i;
@@ -179,28 +178,71 @@ function readWorkspaceTextFile(rawTarget: unknown, cwdInput: string | undefined,
 }
 
 function decodeXmlEntities(raw: string): string {
-  if (!raw.includes("&")) return raw;
-  return raw.replace(XML_ENTITY_RE, (match, hex?: string, dec?: string, named?: string) => {
-    if (hex) {
-      let start = 0;
-      if (hex.length > 6) {
-        while (start < hex.length - 1 && hex.charCodeAt(start) === 48) start++;
-        if (hex.length - start > 6) return "";
+  const firstAmp = raw.indexOf("&");
+  if (firstAmp === -1) return raw;
+  const len = raw.length;
+  const parts: string[] = [];
+  let cursor = 0;
+  let amp = firstAmp;
+  while (amp !== -1) {
+    let end = -1;
+    let decoded: string | null = null;
+    const c1 = raw.charCodeAt(amp + 1);
+    if (c1 === 35) {
+      // Numeric character reference: &#xHEX;? or &#DEC;? (supports arbitrary zero-padding and optional ;)
+      const c2 = raw.charCodeAt(amp + 2);
+      const isHex = c2 === 120 || c2 === 88;
+      let p = isHex ? amp + 3 : amp + 2;
+      const digitsStart = p;
+      let code = 0;
+      let overflow = false;
+      while (p < len) {
+        const ch = raw.charCodeAt(p);
+        let digit = -1;
+        if (ch >= 48 && ch <= 57) digit = ch - 48;
+        else if (isHex && ch >= 65 && ch <= 70) digit = ch - 55;
+        else if (isHex && ch >= 97 && ch <= 102) digit = ch - 87;
+        else break;
+        if (!overflow) {
+          code = code * (isHex ? 16 : 10) + digit;
+          if (code > 0x10ffff) overflow = true;
+        }
+        p++;
       }
-      const code = Number.parseInt(start === 0 ? hex : hex.slice(start), 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
-    }
-    if (dec) {
-      let start = 0;
-      if (dec.length > 7) {
-        while (start < dec.length - 1 && dec.charCodeAt(start) === 48) start++;
-        if (dec.length - start > 7) return "";
+      if (p > digitsStart) {
+        end = p < len && raw.charCodeAt(p) === 59 ? p + 1 : p;
+        decoded = !overflow && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
       }
-      const code = Number.parseInt(start === 0 ? dec : dec.slice(start), 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    } else if ((c1 >= 65 && c1 <= 90) || (c1 >= 97 && c1 <= 122)) {
+      // Named entity (max supported name length is 7: "newline")
+      const maxEnd = Math.min(len, amp + 9);
+      let p = amp + 1;
+      while (p < maxEnd) {
+        const ch = raw.charCodeAt(p);
+        if (ch === 59) {
+          const named = NAMED_ENTITIES[raw.slice(amp + 1, p).toLowerCase()];
+          if (named !== undefined) {
+            decoded = named;
+            end = p + 1;
+          }
+          break;
+        }
+        if (!((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122))) break;
+        p++;
+      }
     }
-    return NAMED_ENTITIES[(named ?? "").toLowerCase()] ?? match;
-  });
+    if (decoded !== null && end !== -1) {
+      if (amp > cursor) parts.push(raw.slice(cursor, amp));
+      if (decoded.length > 0) parts.push(decoded);
+      cursor = end;
+      amp = raw.indexOf("&", cursor);
+    } else {
+      amp = raw.indexOf("&", amp + 1);
+    }
+  }
+  if (cursor === 0) return raw;
+  if (cursor < len) parts.push(raw.slice(cursor));
+  return parts.join("");
 }
 
 function stripCssComments(css: string): string {

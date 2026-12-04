@@ -751,6 +751,10 @@ function isAllowedJsReceiver(prev: JsToken | undefined): boolean {
 }
 
 function extractJsTsRoutes(content: string, relPath: string): DiscoveredRoute[] {
+  // Every JS/TS route path requires a string or template literal; skip tokenizing quote-free files.
+  if (!content.includes('"') && !content.includes("'") && !content.includes("`")) {
+    return [];
+  }
   const tokens = tokenizeJsTs(content);
   const matchingBrace = computeMatchingClosers(tokens, "{", "}");
   const matchingBracket = computeMatchingClosers(tokens, "[", "]");
