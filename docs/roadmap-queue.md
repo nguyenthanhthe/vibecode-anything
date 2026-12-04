@@ -35,8 +35,8 @@
 - [x] **[v0.4.0] Self-Contained `.vibecode/report.html`, Closed-Loop `vibecode-anything run` & Smart Replay Cache**
   - **Scope:** Interactive Before/After image slider + pixel-diff toggle + SVG convergence chart + XSS/redaction-safe `.vibecode/report.html` (`src/core/html-report.ts`), Goldfish fresh-context `claude`/`codex`/`agy`/`opencode`/`mock:` agent runner (`src/core/agent-adapter.ts`, `src/core/run.ts`), deterministic replay cache (`src/core/cache.ts`), `run` + `report` CLI subcommands, and `vibecode://report` MCP resource.
 
-- [ ] **35+ Mutant Benchmarks, `04-autonomous-run-loop` Showcase & Repository Viral Polish**
-  - **Scope:** Expand `benchmarks/run.ts` to 35+ mutants across all 6 domains + anti-cheat/holdout evasion, add `examples/04-autonomous-run-loop`, and ship `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, issue templates, and polished `README.md`.
+- [x] **35+ Mutant Benchmarks, `04-autonomous-run-loop` Showcase & Repository Viral Polish**
+  - **Scope:** Expanded `benchmarks/run.ts` to 37 mutants across all 6 domains + anti-cheat/holdout/sandbox + SHA-256 `--cache` speedup (`37 / 37` caught), added `examples/04-autonomous-run-loop`, added `assets/report-preview.svg`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, issue templates, and polished `README.md`, plus fixed `image` oracle `referencePath`/`candidatePath` metrics for live HTML sliders.
 
 - [ ] **Multi-Client Ecosystem (`codex`/`opencode`/`windsurf`/`cline`) & Adversarial Hardening**
   - **Scope:** Expand `src/setup/index.ts` and `src/core/doctor.ts`, run adversarial fuzz tests (`test/adversarial-hardening.test.ts`), and polish `detectDomain` & CLI summary ergonomics.

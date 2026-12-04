@@ -135,3 +135,24 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Build (`npm run build`):** **PASS (exit 0)**
 - **Test Suite (`npm test`):** **174 / 175 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
+
+---
+
+## Cycle 6 — 37-Mutant 6-Domain Benchmarks, Autonomous `run` Showcase & Viral Repo Polish (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `bench-expander` | `0fb06c4` | Added `06-repo-sdk-exports` (`repo` domain) + 11 Anti-Cheat/Holdout/Sandbox evasion mutants (`37 / 37` oracle caught vs `0 / 37` baseline) and SHA-256 `--cache` cold-vs-warm speedup benchmark | Swarm `bench-expander` (`gemini-4-neon-high`) — succeeded cleanly |
+| `showcase-run` | `3615bfb` | Added offline `examples/04-autonomous-run-loop` (`kvfmt` CLI `ingest` -> `run --agent mock:` -> `100%` pass + `.vibecode/report.html` convergence SVG) and CI test in `test/examples-docs.test.ts` | Swarm `showcase-run` (`gemini-4-neon-high`) — succeeded cleanly |
+| `viral-polish` | `e153a44` | Created `assets/report-preview.svg`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/`, and flagship `README.md` with CI/accuracy badges and 3-way comparison | Swarm `viral-polish` (`gemini-4-neon-high`) — succeeded cleanly |
+| Testbench & Slider Fix | Coordinator | Ran live multi-domain testbench (`doctor`, `image`, `web`, `api`, `video`, `cli` `run --cache`), discovered & fixed missing `referencePath`/`candidatePath` in `src/oracles/image.ts` so `.vibecode/report.html` renders interactive Before/After PNG sliders on real runs, verified `npm pack --dry-run` (78 files, `169.6 kB`) | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 6`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **175 / 176 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** across 6 domains + Anti-Cheat + Holdout Vault + Sandbox vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.54x** speedup (`13 / 17` cached, `4` holdouts live).

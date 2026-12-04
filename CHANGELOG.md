@@ -20,7 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - CLI filesystem side-effect diffing (`--fs-diff`, `src/core/fs-snapshot.ts`) and deterministic `--env` forwarding.
   - Video region cropping (`--crop w:h:x:y`), hybrid scene + periodic frame backfill, deterministic layout region kinds, and live URL scroll capture.
   - System browser auto-discovery (`findSystemBrowser()`) and workspace/global Playwright resolution.
-- **Real-world `gron` CLI walkthrough (`examples/03-gron-cli-rebuild`):** Demonstrates external holdout redaction, deterministic `.vibecode/SPEC.md`, and `100%` strict parity.
+- **Real-world `gron` CLI & Autonomous `run` walkthroughs (`examples/03-gron-cli-rebuild`, `examples/04-autonomous-run-loop`):** Demonstrates external holdout redaction, deterministic `.vibecode/SPEC.md`, closed-loop Goldfish convergence, `.vibecode/report.html`, and `100%` strict parity.
+- **37-mutant 6-domain & anti-cheat benchmark suite (`benchmarks/run.ts`):** Adds `06-repo-sdk-exports` (`repo` domain), 11 anti-cheat/holdout/sandbox evasion mutants (`37 / 37` oracle caught vs `0 / 37` baseline), and SHA-256 `--cache` cold-vs-warm speedup measurements.
+- **Flagship repository & community assets:** Added `assets/report-preview.svg`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, and `.github/ISSUE_TEMPLATE/`.
 - **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated typecheck, build, test, and benchmark runs across `ubuntu-latest` (Node 20/22) and `windows-latest` (Node 22).
 
 ### Changed
