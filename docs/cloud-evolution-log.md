@@ -43,3 +43,41 @@
 
 ### Top Next-Cycle Hypothesis (Cycle 2)
 Build **AI-Agent Force Multipliers**: zero-dependency **Root-Cause Failure Triage (`diagnose`)** with deterministic failure taxonomy (`OFF_BY_ONE`, `MISSING_FLAG`, `SCHEMA_DRIFT`, `AUTH_FAILURE`, `LAYOUT_SHIFT`, `COLOR_CONTRAST_FAIL`, `STATE_ORDER_BROKEN`, `STREAM_TRUNCATED`, `FLAKY_NONDETERMINISM`), 3×3 spatial visual quadrant heatmap + bounding-box shift vectors (`Δx, Δy, Δw, Δh`), and minimal-token repair briefs, paired with an **Auto-Flake / Nondeterminism Detector (`flake`)** that re-runs suspect invariants `N` times and synthesizes exact `normalize` rules automatically.
+
+---
+
+## Cycle 2 — AI-Agent Force Multipliers: Root-Cause Failure Triage (`diagnose`) & Auto-Flake / Nondeterminism Detector (`flake`)
+
+- **Date:** 2026-12-04
+- **Base `origin/master` synced:** `6e26bc3` (v0.4.0, Cycle 20 — 72/72 benchmarks + PR #6 merged cleanly into `master`)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Zero-Dep Root-Cause Failure Triage & Spatial Visual Diagnostics (`src/diagnostics/spatial.ts`, `src/diagnostics/diagnose.ts`)**
+   - Deterministic 12-category failure taxonomy (`OFF_BY_ONE`, `MISSING_FLAG`, `SCHEMA_DRIFT`, `AUTH_FAILURE`, `LAYOUT_SHIFT`, `COLOR_CONTRAST_FAIL`, `STATE_ORDER_BROKEN`, `STREAM_TRUNCATED`, `FLAKY_NONDETERMINISM`, `ANTI_CHEAT_VIOLATION`, `ADAPTER_UNAVAILABLE`, `BEHAVIORAL_MISMATCH`).
+   - Pure-Node 3×3 spatial visual quadrant heatmap (`computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`) with ASCII grid + hottest quadrants + bounding-box shift vectors (`computeBBoxShiftVectors`: `Δx, Δy, Δw, Δh`, magnitude, IoU, human direction).
+   - Minimal-token surgical repair brief (`buildRepairBrief`) grouped by severity/category and ready to pipe straight into any AI coding agent (`vibecode-anything diagnose --brief`).
+2. **Zero-Dep Auto-Flake & Nondeterminism Detector (`src/diagnostics/flake.ts`)**
+   - Multi-run live executor (`analyzeFlakes`, `runs` bounded `2..10`, always bypassing replay cache) classifying invariants into `deterministic_pass`, `deterministic_fail`, `flaky_intermittent`, `nondeterministic_output`, and `skipped`.
+   - Linear-time nondeterminism isolator (`detectNondeterminismKinds`) detecting `timestamps`, `uuids_or_ids`, `paths_or_pids`, `line_or_array_order`, `latency_jitter`, and `ansi_or_crlf`, paired with automatic `normalize` rule synthesis (`synthesizeNormalizeRules`).
+3. **Full Surface Parity (CLI + MCP + Public SDK + Docs + Offline Example)**
+   - CLI: `vibecode-anything diagnose [--pretty] [--brief]` and `vibecode-anything flake --target "<cmd-or-url>" [--runs <2-10>] ...` (only 2 new flags: `--brief`, `--runs`).
+   - MCP: `vibecode_diagnose` and `vibecode_flake` (strict `additionalProperties: false`, zero `revealHoldouts`, workspace-contained `storageState`, full holdout & secret redaction).
+   - Public SDK exports (`src/index.ts`), `README.md`, `skills/vibecode-anything/SKILL.md` (**62 lines**, `< 80`), and offline feature-named walkthrough `examples/diagnose-and-flake/run.ts` + E2E suite `test/diagnostics-e2e.test.ts`.
+
+### Real Red-Team & Cross-Platform Bugs Caught and Fixed
+- **Cross-Platform Linux CI Fix on Cycle 1 (`dd49b6e`):** Added `hasCrossPlatformTraversalOrDriveEscape()` across MCP path validators so Windows backslash traversal (`..\\..\\`), UNC (`\\server\share`), and drive prefixes are rejected as `CONTRACT_INVALID` identically on Linux/POSIX and Windows (PR #6 went 4/4 green and merged).
+- **Severe Multi-Second ReDoS Eliminated (`red-team-c2`):** Fixed `URL_CREDS_RE` (**7.9–16s** hang), `BARE_USERPASS_RE` (**4s+**), and `diagnose.ts` `jsonPath` regex (**1.3s+**) — all 11 pathological 200 KB payloads now complete in **`< 16ms`**.
+- **Pre-FS Path Confinement & Vault Isolation (`red-team-c2`):** Hardened `resolveSafeImagePath` and `computeSpatialHeatmapFromFiles` with pre-FS confinement, UNC/drive/backslash traversal rejection, 32 MB size cap, and post-`realpathSync` vault/holdout checks.
+- **Numerical, Prototype & Cycle Crashes (`red-team-c2`):** Fixed `NaN` image dimensions bypassing `<= 0` checks, negative bbox sizes, `Object.prototype.toString` lookup leaks (`type: "toString"`), circular/20k-deep `diff` stack overflows, and mixed `pass`+`skipped` / `pass`+`warn` flake classification bugs.
+- **Secret & Holdout Redaction Gaps (`red-team-c2`):** Closed `JWT_SECRET=...` / `*_SECRET=` env patterns, quoted `Cookie:` values, `VIBECODE_VAULT_DIR=...` paths, and `ADAPTER_MISSING` holdout metadata leaks across JSON and pretty outputs.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **399 passed, 0 failed, 1 skipped** (400 total tests; `test/examples-docs.test.ts` 100% parity green)
+- `npm run bench`: **72 / 72 (100.0%)** subtle bugs caught vs `0 / 72` baseline (`2.38x` cache speedup)
+- `package.json`: `"dependencies": {}` verified; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 3 — Mandatory 3rd-Cycle Deep Red-Team, Full-Stack Gauntlet & Ruthless Simplification)
+1. **Shared Security & Redaction Consolidation (Ruthless Simplification):** Notice `src/discovery/discover.ts`, `src/discovery/lock.ts`, `src/diagnostics/diagnose.ts`, and `src/diagnostics/flake.ts` each maintain overlapping secret/vault sanitization and cross-platform path-containment helpers (~400+ duplicated lines!). Extract ONE single battle-tested, ReDoS-free zero-dep security utility (`src/core/redact.ts`) and slim down `src/discovery/*` and `src/diagnostics/*` while keeping 100% of every adversarial test green!
+2. **Real-World Multi-Tier Full-Stack Gauntlet (`test/full-stack-gauntlet-e2e.test.ts`):** Dogfood the ENTIRE chain (`discover` -> `lock` -> mutate subtle bugs across CLI + HTTP API + Repo Exports -> `verify` -> `diagnose --brief` -> `flake --runs 3` -> `lock --check` -> fix -> `verify --strict`) against a realistic offline multi-tier Node app AND audit all edge cases / papercuts discovered (including `lock --check` compatibility when a contract has `slices` updated by `verify`!).
