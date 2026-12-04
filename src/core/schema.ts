@@ -512,20 +512,175 @@ export function assertValidContract(contract: unknown): ContractV02 {
   return contract as ContractV02;
 }
 
+const MAX_SCHEMA_DEPTH = 32;
+const MULTIPLE_OF_EPSILON = 1e-9;
+
+interface ExtendedJsonSchema extends JsonSchema {
+  nullable?: boolean;
+  format?: string;
+  exclusiveMinimum?: number;
+  exclusiveMaximum?: number;
+  multipleOf?: number;
+  maxItems?: number;
+  uniqueItems?: boolean;
+  minProperties?: number;
+  maxProperties?: number;
+  not?: JsonSchema;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= daysInMonth[month - 1];
+}
+
+function isValidEmail(value: string): boolean {
+  if (value.length > 254 || /\s/.test(value)) return false;
+  const at = value.indexOf("@");
+  if (at <= 0 || at !== value.lastIndexOf("@")) return false;
+  const local = value.slice(0, at);
+  const domain = value.slice(at + 1);
+  if (local.length > 64 || domain.length < 3) return false;
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return false;
+  if (!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)) return false;
+  const labels = domain.split(".");
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (label.length === 0 || label.length > 63) return false;
+    if (label.startsWith("-") || label.endsWith("-")) return false;
+    if (!/^[A-Za-z0-9-]+$/.test(label)) return false;
+  }
+  const tld = labels[labels.length - 1];
+  if (tld.length < 2 || /^\d+$/.test(tld)) return false;
+  return true;
+}
+
+function isValidDate(value: string): boolean {
+  const m = DATE_RE.exec(value);
+  if (!m) return false;
+  return isValidCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]));
+}
+
+function isValidDateTime(value: string): boolean {
+  const m = DATE_TIME_RE.exec(value);
+  if (!m) return false;
+  if (!isValidCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]))) return false;
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (m[7] !== undefined) {
+    const tzHour = Number(m[8]);
+    const tzMinute = Number(m[9]);
+    if (tzHour > 23 || tzMinute > 59) return false;
+  }
+  return true;
+}
+
+function isValidUri(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return /^[A-Za-z][A-Za-z0-9+.-]*:$/.test(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function isValidIpv4(value: string): boolean {
+  const m = IPV4_RE.exec(value);
+  if (!m) return false;
+  for (let i = 1; i <= 4; i++) {
+    const part = m[i];
+    if (part.length > 1 && part.startsWith("0")) return false;
+    const n = Number(part);
+    if (n < 0 || n > 255) return false;
+  }
+  return true;
+}
+
+function validateStringFormat(value: string, format: string): boolean {
+  switch (format) {
+    case "email": return isValidEmail(value);
+    case "uuid": return UUID_RE.test(value);
+    case "date": return isValidDate(value);
+    case "date-time": return isValidDateTime(value);
+    case "uri": return isValidUri(value);
+    case "ipv4": return isValidIpv4(value);
+    default: return true;
+  }
+}
+
+function canonicalJson(v: unknown, seen = new WeakSet<object>()): string {
+  if (v === null) return "null";
+  if (typeof v === "boolean" || typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "number") return Number.isFinite(v) ? JSON.stringify(v) : String(v);
+  if (typeof v === "undefined") return "undefined";
+  if (Array.isArray(v)) {
+    if (seen.has(v)) return '"[Circular]"';
+    seen.add(v);
+    const parts = v.map((item) => (item === undefined ? "null" : canonicalJson(item, seen)));
+    seen.delete(v);
+    return `[${parts.join(",")}]`;
+  }
+  if (typeof v === "object") {
+    if (seen.has(v)) return '"[Circular]"';
+    seen.add(v);
+    const obj = v as Record<string, unknown>;
+    const keys = Object.keys(obj).sort();
+    const parts: string[] = [];
+    for (const k of keys) {
+      if (obj[k] === undefined) continue;
+      parts.push(`${JSON.stringify(k)}:${canonicalJson(obj[k], seen)}`);
+    }
+    seen.delete(v);
+    return `{${parts.join(",")}}`;
+  }
+  return JSON.stringify(String(v));
+}
+
 export function validateJsonSchema(value: unknown, schema: unknown, path = "$"): ValidationError[] {
+  return validateJsonSchemaInternal(value, schema, path, 0);
+}
+
+function validateJsonSchemaInternal(
+  value: unknown,
+  schema: unknown,
+  path: string,
+  depth: number
+): ValidationError[] {
   const errors: ValidationError[] = [];
+  if (depth > MAX_SCHEMA_DEPTH) {
+    errors.push({ path, message: `Maximum schema depth (${MAX_SCHEMA_DEPTH}) exceeded` });
+    return errors;
+  }
   if (!isObject(schema)) return errors;
-  const s = schema as JsonSchema;
+  const s = schema as ExtendedJsonSchema;
   const p = path;
 
+  if (s.nullable === true && value === null) {
+    return errors;
+  }
+
   if (s.const !== undefined) {
-    if (JSON.stringify(value) !== JSON.stringify(s.const)) {
+    if (canonicalJson(value) !== canonicalJson(s.const)) {
       errors.push({ path: p, message: `Expected const ${JSON.stringify(s.const)}` });
     }
     return errors;
   }
   if (Array.isArray(s.enum)) {
-    const ok = s.enum.some((e) => JSON.stringify(e) === JSON.stringify(value));
+    const valCanon = canonicalJson(value);
+    const ok = s.enum.some((e) => canonicalJson(e) === valCanon);
     if (!ok) errors.push({ path: p, message: `Expected one of ${JSON.stringify(s.enum)}` });
   }
 
@@ -548,30 +703,110 @@ export function validateJsonSchema(value: unknown, schema: unknown, path = "$"):
         errors.push({ path: p, message: `invalid pattern ${s.pattern}` });
       }
     }
+    if (typeof s.format === "string" && !validateStringFormat(value, s.format)) {
+      errors.push({ path: p, message: `Invalid format "${s.format}"` });
+    }
   }
   if (typeof value === "number") {
     if (typeof s.minimum === "number" && value < s.minimum) errors.push({ path: p, message: `minimum ${s.minimum}` });
     if (typeof s.maximum === "number" && value > s.maximum) errors.push({ path: p, message: `maximum ${s.maximum}` });
+    if (typeof s.exclusiveMinimum === "number" && value <= s.exclusiveMinimum) {
+      errors.push({ path: p, message: `exclusiveMinimum ${s.exclusiveMinimum}` });
+    }
+    if (typeof s.exclusiveMaximum === "number" && value >= s.exclusiveMaximum) {
+      errors.push({ path: p, message: `exclusiveMaximum ${s.exclusiveMaximum}` });
+    }
+    if (typeof s.multipleOf === "number" && Number.isFinite(s.multipleOf) && s.multipleOf > 0) {
+      const quotient = value / s.multipleOf;
+      if (!Number.isFinite(quotient) || Math.abs(quotient - Math.round(quotient)) > MULTIPLE_OF_EPSILON) {
+        errors.push({ path: p, message: `multipleOf ${s.multipleOf}` });
+      }
+    }
   }
   if (Array.isArray(value)) {
     if (typeof s.minItems === "number" && value.length < s.minItems) errors.push({ path: p, message: `minItems ${s.minItems}` });
+    if (typeof s.maxItems === "number" && value.length > s.maxItems) errors.push({ path: p, message: `maxItems ${s.maxItems}` });
+    if (s.uniqueItems === true) {
+      const seenItems = new Set<string>();
+      for (const item of value) {
+        const key = canonicalJson(item);
+        if (seenItems.has(key)) {
+          errors.push({ path: p, message: "Array items must be unique" });
+          break;
+        }
+        seenItems.add(key);
+      }
+    }
     if (isObject(s.items)) {
       const itemSchema = s.items;
       value.forEach((item, i) => {
-        errors.push(...validateJsonSchema(item, itemSchema, `${p}[${i}]`));
+        errors.push(...validateJsonSchemaInternal(item, itemSchema, `${p}[${i}]`, depth + 1));
       });
     }
   }
   if (isObject(value)) {
+    const keys = Object.keys(value);
+    if (typeof s.minProperties === "number" && keys.length < s.minProperties) {
+      errors.push({ path: p, message: `minProperties ${s.minProperties}` });
+    }
+    if (typeof s.maxProperties === "number" && keys.length > s.maxProperties) {
+      errors.push({ path: p, message: `maxProperties ${s.maxProperties}` });
+    }
     if (Array.isArray(s.required)) {
       for (const k of s.required) {
-        if (!(k in value)) errors.push({ path: `${p}.${k}`, message: "required" });
+        if (!hasOwn(value, k)) errors.push({ path: `${p}.${k}`, message: "required" });
       }
     }
-    if (isObject(s.properties)) {
-      for (const [k, subSchema] of Object.entries(s.properties)) {
-        if (k in value) errors.push(...validateJsonSchema(value[k], subSchema, `${p}.${k}`));
+    const declaredProps = isObject(s.properties) ? s.properties : undefined;
+    if (declaredProps) {
+      for (const [k, subSchema] of Object.entries(declaredProps)) {
+        if (hasOwn(value, k)) {
+          errors.push(...validateJsonSchemaInternal(value[k], subSchema, `${p}.${k}`, depth + 1));
+        }
       }
+    }
+    if (s.additionalProperties === false) {
+      for (const k of keys) {
+        if (!declaredProps || !hasOwn(declaredProps, k)) {
+          errors.push({ path: `${p}.${k}`, message: `Unexpected additional property "${k}"` });
+        }
+      }
+    } else if (isObject(s.additionalProperties)) {
+      const additionalSchema = s.additionalProperties;
+      for (const k of keys) {
+        if (!declaredProps || !hasOwn(declaredProps, k)) {
+          errors.push(...validateJsonSchemaInternal(value[k], additionalSchema, `${p}.${k}`, depth + 1));
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(s.allOf)) {
+    for (const subSchema of s.allOf) {
+      errors.push(...validateJsonSchemaInternal(value, subSchema, p, depth + 1));
+    }
+  }
+  if (Array.isArray(s.anyOf) && s.anyOf.length > 0) {
+    const anyMatched = s.anyOf.some((subSchema) => validateJsonSchemaInternal(value, subSchema, p, depth + 1).length === 0);
+    if (!anyMatched) {
+      errors.push({ path: p, message: `Value did not match any schema in anyOf (${s.anyOf.length} candidates)` });
+    }
+  }
+  if (Array.isArray(s.oneOf) && s.oneOf.length > 0) {
+    let matchCount = 0;
+    for (const subSchema of s.oneOf) {
+      if (validateJsonSchemaInternal(value, subSchema, p, depth + 1).length === 0) {
+        matchCount++;
+      }
+    }
+    if (matchCount !== 1) {
+      errors.push({ path: p, message: `Expected value to match exactly 1 schema in oneOf, matched ${matchCount}` });
+    }
+  }
+  if (isObject(s.not)) {
+    const notErrors = validateJsonSchemaInternal(value, s.not, p, depth + 1);
+    if (notErrors.length === 0) {
+      errors.push({ path: p, message: 'Value must not match "not" schema' });
     }
   }
 
