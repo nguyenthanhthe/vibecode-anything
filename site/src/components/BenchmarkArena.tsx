@@ -1,0 +1,288 @@
+import { useMemo, useState } from "react";
+import { motion } from "motion/react";
+import { ChevronDown, ShieldAlert, Zap } from "lucide-react";
+import {
+  BENCHMARK_CATEGORIES,
+  BUG_CLASS_CARDS,
+  CACHE_BENCHMARK,
+  type BenchmarkFilter,
+} from "../data/benchmarkData";
+
+const FILTERS: Array<{ id: BenchmarkFilter; label: string }> = [
+  { id: "all", label: "All Categories (64)" },
+  { id: "api", label: "API & Schema (25)" },
+  { id: "domains", label: "CLI / Web / Repo (17)" },
+  { id: "media", label: "Image & Video (10)" },
+  { id: "security", label: "Vault / Anti-Cheat / Sandbox (12)" },
+];
+
+export function BenchmarkArena() {
+  const [filter, setFilter] = useState<BenchmarkFilter>("all");
+  const [expandedBugId, setExpandedBugId] = useState<string>(BUG_CLASS_CARDS[0].id);
+
+  const visibleCategories = useMemo(
+    () =>
+      filter === "all"
+        ? BENCHMARK_CATEGORIES
+        : BENCHMARK_CATEGORIES.filter((c) => c.filter === filter),
+    [filter]
+  );
+
+  const totals = useMemo(() => {
+    const mutants = visibleCategories.reduce((acc, c) => acc + c.mutants, 0);
+    const caught = visibleCategories.reduce((acc, c) => acc + c.oracleCaught, 0);
+    const naive = visibleCategories.reduce((acc, c) => acc + c.naiveCaught, 0);
+    return { mutants, caught, naive };
+  }, [visibleCategories]);
+
+  const visibleBugCards = useMemo(
+    () =>
+      filter === "all"
+        ? BUG_CLASS_CARDS
+        : BUG_CLASS_CARDS.filter((c) => c.category === filter || c.category === "security"),
+    [filter]
+  );
+
+  return (
+    <section
+      id="benchmarks"
+      className="relative border-t border-slate-800/80 bg-[#05070B] bg-precision-grid py-20 sm:py-28"
+    >
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="flex flex-wrap items-end justify-between gap-6">
+          <div className="max-w-3xl">
+            <h2 className="text-3xl font-bold tracking-[-0.03em] text-slate-50 sm:text-5xl">
+              64 / 64 subtle bugs caught vs 0 / 64 naive baseline
+            </h2>
+            <p className="mt-4 text-base leading-relaxed text-slate-300">
+              Reproducible locally via <code className="font-mono text-cyan-300">node benchmarks/run.ts</code>.
+              Every mutant passes happy-path smoke tests (HTTP 200, exit 0, valid dimensions)—and
+              every single one is caught by the differential oracle.
+            </p>
+          </div>
+          <div className="font-mono text-right">
+            <div className="text-3xl font-bold text-emerald-400 tabular-nums">
+              {totals.caught} / {totals.mutants}
+            </div>
+            <div className="text-xs text-slate-400">
+              Filtered recall · Naive: {totals.naive} / {totals.mutants} (0.0%)
+            </div>
+          </div>
+        </div>
+
+        {/* Category Filters */}
+        <div className="mt-8 flex flex-wrap gap-2">
+          {FILTERS.map((f) => {
+            const active = filter === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                data-testid={`benchmark-filter-${f.id}`}
+                className={`relative rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  active
+                    ? "border-cyan-400/60 text-slate-950"
+                    : "border-slate-800 bg-[#080D15] text-slate-300 hover:border-slate-600 hover:text-white"
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="benchmark-filter-pill"
+                    transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-cyan-400"
+                  />
+                )}
+                <span className="relative z-10">{f.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Main Comparative Grid */}
+        <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Left: Mutation Recall Bars */}
+          <div className="glass-panel rounded-2xl p-5 sm:p-7 lg:col-span-8">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-4">
+              <span className="font-mono text-xs font-semibold text-slate-200">
+                Mutation Detection Recall by Suite
+              </span>
+              <div className="flex items-center gap-4 font-mono text-[11px]">
+                <span className="flex items-center gap-1.5 text-emerald-400">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />
+                  vibecode-anything (100%)
+                </span>
+                <span className="flex items-center gap-1.5 text-rose-400">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
+                  Naive Vibe-Coding (0%)
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-4">
+              {visibleCategories.map((cat) => (
+                <div key={cat.id} className="space-y-1.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-slate-100 sm:text-sm">
+                      {cat.name}
+                    </span>
+                    <span className="font-mono text-xs tabular-nums">
+                      <span className="font-bold text-emerald-400">
+                        {cat.oracleCaught}/{cat.mutants}
+                      </span>
+                      <span className="mx-1.5 text-slate-600">vs</span>
+                      <span className="text-rose-400">
+                        {cat.naiveCaught}/{cat.mutants}
+                      </span>
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">{cat.description}</p>
+                  <div className="grid grid-cols-1 gap-1.5 pt-1">
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-900">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-[width] duration-300"
+                        style={{ width: `${(cat.oracleCaught / cat.mutants) * 100}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-900">
+                        <div className="h-full w-[2px] rounded-full bg-rose-500" />
+                      </div>
+                      <span className="w-9 text-right font-mono text-[10px] text-rose-400 tabular-nums">
+                        0.0%
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Right: Warm-Cache Speedup Card */}
+          <div className="glass-panel flex flex-col justify-between rounded-2xl p-5 sm:p-7 lg:col-span-4">
+            <div>
+              <div className="flex items-center gap-2 text-cyan-400">
+                <Zap className="h-4 w-4" aria-hidden="true" />
+                <span className="font-mono text-xs font-semibold">SHA-256 Replay Cache</span>
+              </div>
+              <div className="mt-3 font-mono text-4xl font-bold tracking-tight text-cyan-300 tabular-nums sm:text-5xl">
+                {CACHE_BENCHMARK.speedup}x
+              </div>
+              <p className="mt-2 text-sm leading-relaxed text-slate-300">
+                Warm <code className="font-mono text-cyan-300">--cache</code> replay accelerates
+                iterative agent loops while keeping hidden vault holdouts 100% live on every run.
+              </p>
+
+              {/* Speedup Comparison Bars */}
+              <div className="mt-6 space-y-4 font-mono text-xs">
+                <div>
+                  <div className="flex justify-between text-slate-300">
+                    <span>Cold verification</span>
+                    <span className="tabular-nums text-slate-200">{CACHE_BENCHMARK.coldMs} ms</span>
+                  </div>
+                  <div className="mt-1.5 h-3 w-full overflow-hidden rounded-lg bg-slate-900">
+                    <div className="h-full w-full rounded-lg bg-slate-600" />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-slate-300">
+                    <span>Warm --cache replay</span>
+                    <span className="tabular-nums text-emerald-400">{CACHE_BENCHMARK.warmMs} ms</span>
+                  </div>
+                  <div className="mt-1.5 h-3 w-full overflow-hidden rounded-lg bg-slate-900">
+                    <div
+                      className="h-full rounded-lg bg-gradient-to-r from-emerald-400 to-cyan-400"
+                      style={{
+                        width: `${Math.round((CACHE_BENCHMARK.warmMs / CACHE_BENCHMARK.coldMs) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 rounded-xl border border-slate-800 bg-[#05070B] p-4 font-mono text-xs">
+              <div className="flex justify-between text-slate-300">
+                <span>Visible probes cached</span>
+                <span className="text-cyan-300 tabular-nums">
+                  {CACHE_BENCHMARK.cachedInvariants} / {CACHE_BENCHMARK.totalInvariants}
+                </span>
+              </div>
+              <div className="mt-2 flex justify-between text-slate-300">
+                <span>Vault holdouts re-run live</span>
+                <span className="text-emerald-400 tabular-nums">
+                  {CACHE_BENCHMARK.liveHoldouts} / {CACHE_BENCHMARK.liveHoldouts} (never cached)
+                </span>
+              </div>
+              <div className="mt-2 border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
+                Auto-invalidates on target file edit, --strict change, or env diff.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Clickable Bug-Class Inspector Cards */}
+        <div className="mt-12">
+          <h3 className="text-2xl font-bold tracking-tight text-slate-50">
+            Subtle bug classes caught by the oracle
+          </h3>
+          <p className="mt-2 text-sm text-slate-400">
+            Click any failure class to inspect the exact anti-cheat or differential trace.
+          </p>
+
+          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {visibleBugCards.map((card) => {
+              const expanded = expandedBugId === card.id;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setExpandedBugId(expanded ? "" : card.id)}
+                  data-testid={`bug-class-${card.id}`}
+                  aria-expanded={expanded}
+                  className={`flex flex-col rounded-2xl border p-5 text-left transition-[border-color,background-color] duration-200 ${
+                    expanded
+                      ? "border-rose-500/50 bg-[#0D111B]"
+                      : "border-slate-800/90 bg-[#080C14] hover:border-slate-600"
+                  }`}
+                >
+                  <div className="flex w-full items-start justify-between gap-3">
+                    <div className="flex items-center gap-2 font-mono text-xs font-semibold text-rose-400">
+                      <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>{card.code}</span>
+                    </div>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 ${
+                        expanded ? "rotate-180 text-rose-300" : ""
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="mt-2 text-base font-bold text-slate-100">{card.title}</div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-slate-400">{card.summary}</p>
+
+                  {expanded && (
+                    <div className="mt-4 w-full space-y-2.5 border-t border-slate-800/80 pt-3.5 text-xs">
+                      <div>
+                        <span className="font-mono text-rose-300">Naive outcome: </span>
+                        <span className="text-slate-300">{card.naiveOutcome}</span>
+                      </div>
+                      <div>
+                        <span className="font-mono text-emerald-400">Oracle defense: </span>
+                        <span className="text-slate-300">{card.oracleMechanism}</span>
+                      </div>
+                      <pre className="precision-scroll overflow-x-auto rounded-lg border border-rose-500/25 bg-[#05070B] p-2.5 font-mono text-[11px] leading-5 text-rose-200">
+                        <code>{card.sampleTrace}</code>
+                      </pre>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

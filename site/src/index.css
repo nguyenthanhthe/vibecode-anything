@@ -1,0 +1,94 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-obsidian: #05070B;
+  --color-surface: #0A0F18;
+  --color-surface-elevated: #0F1724;
+  --color-emerald-oracle: #10B981;
+  --color-cyan-probe: #22D3EE;
+  --color-crimson-drift: #F43F5E;
+  --color-amber-soft: #F59E0B;
+}
+
+:root {
+  color-scheme: dark;
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-cubic: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+html {
+  background-color: #05070B;
+  color: #F1F5F9;
+  font-family: var(--font-sans);
+  overflow-x: clip;
+  scroll-behavior: auto;
+}
+
+body {
+  background-color: #05070B;
+  overflow-x: clip;
+  min-height: 100vh;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision engineering grid backdrop */
+.bg-precision-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* Telemetry glassmorphic surface */
+.glass-panel {
+  background: linear-gradient(180deg, rgba(13, 19, 31, 0.86) 0%, rgba(7, 11, 18, 0.92) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.glass-panel-hover {
+  transition: border-color 180ms var(--ease-out-quint), background-color 180ms var(--ease-out-quint), transform 180ms var(--ease-out-quint);
+}
+
+.glass-panel-hover:hover {
+  border-color: rgba(34, 211, 238, 0.34);
+}
+
+/* Crisp custom scrollbars for code/terminal surfaces */
+.precision-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.precision-scroll::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.45);
+}
+.precision-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.45);
+  border-radius: 9999px;
+}
+.precision-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.65);
+}
+
+/* Accessible keyboard focus ring */
+:focus-visible {
+  outline: 2px solid #22D3EE;
+  outline-offset: 2px;
+}
+
+/* Reduced motion honors user preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
