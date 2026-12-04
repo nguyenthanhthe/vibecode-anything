@@ -60,9 +60,38 @@ export type {
 // Oracles
 export {
   getOracle,
+  redactRuntimeVarsDeep,
   verifyContract,
   verifyInvariant
 } from "./oracles/index.js";
+export {
+  evaluateStaticUiStates,
+  verifyUiStates
+} from "./oracles/ui-states.js";
+export type {
+  StaticUiStatesResult,
+  UiStateCheck,
+  UiStateCheckKind,
+  UiStateCheckOutcome,
+  UiStateTrigger
+} from "./oracles/ui-states.js";
+
+// Multi-domain targets & secret-safe runtime workflow variables
+export {
+  MAX_RUNTIME_VARS,
+  MAX_RUNTIME_VAR_VALUE_CHARS,
+  RUNTIME_VAR_ENV_PREFIX,
+  collectRuntimeSecretValues,
+  inferDomainForInvariant,
+  mergeRuntimeVars,
+  parseRuntimeVarEntries,
+  parseTargetMapEntries,
+  redactRuntimeVars,
+  resolveTargetForInvariant,
+  validateRuntimeVarsObject,
+  validateTargetMapObject
+} from "./core/target-map.js";
+export type { TargetMap } from "./core/target-map.js";
 export {
   CookieJar,
   interpolateWorkflowValue,
@@ -254,6 +283,8 @@ export {
   VALID_SEVERITIES,
   VALID_SLICE_STATUSES,
   VALID_TYPES,
+  VALID_INVARIANT_TYPES,
+  VALID_UI_STATE_CHECK_KINDS,
   assertValidContract,
   makeDefaultContract,
   normalizeContract,

@@ -26,11 +26,13 @@ const VALID_SEVERITIES: Set<string> = new Set(["hard", "soft"]);
 const VALID_FS_EFFECT_STATUSES: Set<string> = new Set(["created", "modified", "deleted"]);
 const VALID_STREAM_FORMATS: Set<string> = new Set(["sse", "ndjson", "auto"]);
 const VALID_WS_STEP_ACTIONS: Set<string> = new Set(["send", "expect", "close"]);
+const VALID_UI_STATE_CHECK_KINDS: Set<string> = new Set(["hover", "focus", "keyboard_tab", "disabled", "empty_state", "error_state", "storage"]);
 const VALID_TYPES: Set<string> = new Set([
   "command",
   "web_route",
   "web_flow",
   "web_network",
+  "web_ui_states",
   "image_layout",
   "image_perceptual",
   "video_timeline",
@@ -401,6 +403,19 @@ export function validateContract(contract: unknown): ValidationResult {
               }
               if (typeof step.action !== "string" || !VALID_WS_STEP_ACTIONS.has(step.action)) {
                 errors.push({ path: `${sp}.action`, message: "ws_protocol step.action must be 'send', 'expect', or 'close'" });
+              }
+            });
+          }
+        } else if (inv.type === "web_ui_states") {
+          if (!Array.isArray(inv.input.checks) || inv.input.checks.length === 0) {
+            errors.push({ path: `${p}.input.checks`, message: "web_ui_states requires a non-empty checks array" });
+          } else {
+            inv.input.checks.forEach((check, j) => {
+              const cp = `${p}.input.checks[${j}]`;
+              if (!isObject(check)) {
+                errors.push({ path: cp, message: "web_ui_states check must be an object" });
+              } else if (typeof check.kind !== "string" || !VALID_UI_STATE_CHECK_KINDS.has(check.kind)) {
+                errors.push({ path: `${cp}.kind`, message: `web_ui_states check.kind must be one of ${[...VALID_UI_STATE_CHECK_KINDS].join(", ")}` });
               }
             });
           }
@@ -974,4 +989,4 @@ export function makeDefaultContract({
   };
 }
 
-export { VALID_DOMAINS, VALID_SEVERITIES, VALID_TYPES };
+export { VALID_DOMAINS, VALID_SEVERITIES, VALID_TYPES, VALID_TYPES as VALID_INVARIANT_TYPES, VALID_UI_STATE_CHECK_KINDS };

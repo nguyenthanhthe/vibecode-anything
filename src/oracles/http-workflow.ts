@@ -5,6 +5,7 @@ import { VibecodeError, errorMessage } from "../core/errors.js";
 import { validateJsonSchema } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
 import { redactSensitiveText } from "../core/security.js";
+import { collectRuntimeSecretValues, mergeRuntimeVars } from "../core/target-map.js";
 import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders } from "../ingestors/trace.js";
 import type {
   HttpResponseObservation,
@@ -789,14 +790,18 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
   const secrets = new Set<string>();
   const scope = { steps: new Map<string, WorkflowStepRecord>(), vars: new Map<string, unknown>() };
   addUrlSecrets(secrets, ctx.target);
-  if (isObject(rawInput.vars)) {
-    for (const [k, v] of Object.entries(rawInput.vars)) {
-      if (FORBIDDEN_KEYS.has(k)) continue;
-      scope.vars.set(k, v);
-      if (typeof v === "string" && (SENSITIVE_NAME_RE.test(k) || redactSensitiveText(v) !== v)) addSecret(secrets, v);
-      else if (v !== null && typeof v === "object") addJsonSecrets(secrets, v);
-    }
+  // Runtime vars (--var / VIBECODE_VAR_* / SDK ctx.vars) override contract input.vars in-memory only.
+  const contractVars: Record<string, unknown> = isObject(rawInput.vars) ? rawInput.vars : {};
+  const contractStringVars: Record<string, string> = {};
+  for (const [k, v] of Object.entries(contractVars)) if (typeof v === "string" && !FORBIDDEN_KEYS.has(k)) contractStringVars[k] = v;
+  const effectiveVars: Record<string, unknown> = { ...contractVars, ...mergeRuntimeVars(contractStringVars, ctx.vars) };
+  for (const [k, v] of Object.entries(effectiveVars)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    scope.vars.set(k, v);
+    if (typeof v === "string" && (SENSITIVE_NAME_RE.test(k) || redactSensitiveText(v) !== v)) addSecret(secrets, v);
+    else if (v !== null && typeof v === "object") addJsonSecrets(secrets, v);
   }
+  for (const runtimeSecret of collectRuntimeSecretValues(ctx.vars)) addSecret(secrets, runtimeSecret);
   if (isObject(ctx.headers)) for (const [k, v] of Object.entries(ctx.headers)) if (isSensitiveKey(k)) addSecret(secrets, v);
 
   const startedAt = Date.now();

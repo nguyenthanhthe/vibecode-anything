@@ -7,6 +7,7 @@ import { diffJsonSubset } from "../core/diff.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { validateJsonSchema } from "../core/schema.js";
 import { redactSensitiveText, sanitizeSingleLine } from "../core/security.js";
+import { redactRuntimeVars } from "../core/target-map.js";
 import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders } from "../ingestors/trace.js";
 import type {
   Invariant,
@@ -641,8 +642,91 @@ function matchStreamEvent(
   }, failures, diffs, secrets);
 }
 
+const RUNTIME_VARS_TEMPLATE_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
+const MAX_RUNTIME_DEPTH = 32;
+
+function hasRuntimeVars(ctx: OracleContext): ctx is OracleContext & { vars: Record<string, string> } {
+  return Boolean(ctx.vars && typeof ctx.vars === "object" && Object.keys(ctx.vars).length > 0);
+}
+
+/** Replace `{{vars.NAME}}` with runtime var values (deep, cycle-safe); unknown names are left untouched. */
+function interpolateRuntimeVars(value: unknown, vars: Record<string, string>, encode = false, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") {
+    return value.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
+      Object.prototype.hasOwnProperty.call(vars, name) && !FORBIDDEN_KEYS.has(name) ? (encode ? encodeURIComponent(vars[name]) : vars[name]) : match);
+  }
+  if (value === null || typeof value !== "object" || depth >= MAX_RUNTIME_DEPTH || seen.has(value)) return value;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((v) => interpolateRuntimeVars(v, vars, encode, depth + 1, seen));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      out[k] = interpolateRuntimeVars(v, vars, encode, depth + 1, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/** In-memory copy of a stream/ws invariant with `{{vars.*}}` resolved in path, headers, body and ws send steps. */
+function withRuntimeVars(invariant: Invariant, vars: Record<string, string>): Invariant {
+  const input = (invariant.input || {}) as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...input };
+  if (typeof input.path === "string") next.path = interpolateRuntimeVars(input.path, vars, true);
+  if (isObj(input.headers)) next.headers = interpolateRuntimeVars(input.headers, vars);
+  if (input.body !== undefined) next.body = interpolateRuntimeVars(input.body, vars);
+  if (Array.isArray(input.steps)) {
+    next.steps = input.steps.map((step: unknown) => {
+      if (!isObj(step) || step.action !== "send") return step;
+      return {
+        ...step,
+        ...(step.text !== undefined ? { text: interpolateRuntimeVars(step.text, vars) } : {}),
+        ...(step.json !== undefined ? { json: interpolateRuntimeVars(step.json, vars) } : {})
+      };
+    });
+  }
+  return { ...invariant, input: next as Invariant["input"] };
+}
+
+function scrubRuntimeDeep(value: unknown, vars: Record<string, string>, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return redactRuntimeVars(value, vars);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_RUNTIME_DEPTH) return "[Truncated]";
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((v) => scrubRuntimeDeep(v, vars, depth + 1, seen));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const safeKey = redactRuntimeVars(k, vars);
+      if (FORBIDDEN_KEYS.has(safeKey)) continue;
+      out[safeKey] = k === "candidateOutputHash" ? v : scrubRuntimeDeep(v, vars, depth + 1, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function scrubRuntimeOutcome(outcome: OracleInvariantOutcome, vars: Record<string, string>): OracleInvariantOutcome {
+  const out: Record<string, unknown> = { ...outcome };
+  for (const key of ["failures", "reason", "diagnostic", "diff", "metrics"]) {
+    if (out[key] !== undefined) out[key] = scrubRuntimeDeep(out[key], vars);
+  }
+  return out as unknown as OracleInvariantOutcome;
+}
+
 /** Verifies SSE or NDJSON HTTP streaming endpoints incrementally with strict bounds. */
 export async function verifyHttpStream(
+  invariant: Invariant, ctx: OracleContext, deps: VerifyDeps = {}
+): Promise<OracleInvariantOutcome> {
+  if (!hasRuntimeVars(ctx)) return verifyHttpStreamImpl(invariant, ctx, deps);
+  return scrubRuntimeOutcome(await verifyHttpStreamImpl(withRuntimeVars(invariant, ctx.vars), ctx, deps), ctx.vars);
+}
+
+async function verifyHttpStreamImpl(
   invariant: Invariant, ctx: OracleContext, _deps: VerifyDeps = {}
 ): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <base-url> for HTTP stream verification.");
@@ -1160,6 +1244,13 @@ function connectWsClient(
 
 /** Verifies RFC 6455 WebSocket exchanges, auto-pong, and close codes. */
 export async function verifyWsProtocol(
+  invariant: Invariant, ctx: OracleContext, deps: VerifyDeps = {}
+): Promise<OracleInvariantOutcome> {
+  if (!hasRuntimeVars(ctx)) return verifyWsProtocolImpl(invariant, ctx, deps);
+  return scrubRuntimeOutcome(await verifyWsProtocolImpl(withRuntimeVars(invariant, ctx.vars), ctx, deps), ctx.vars);
+}
+
+async function verifyWsProtocolImpl(
   invariant: Invariant, ctx: OracleContext, _deps: VerifyDeps = {}
 ): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <ws-url> for WebSocket verification.");

@@ -467,6 +467,25 @@ function primaryFailureLine(failures: readonly unknown[], fallback: string): str
   return clean.length > 140 ? `${clean.slice(0, 137)}...` : clean;
 }
 
+const UI_STATE_ORDER_KINDS: readonly string[] = ["keyboard_tab", "disabled", "error_state"];
+const UI_STATE_KINDS: ReadonlySet<string> = new Set(["hover", "focus", "keyboard_tab", "disabled", "empty_state", "error_state", "storage"]);
+
+/** Unique, ordered list of failing web_ui_states check kinds from metrics.checks and diff.checks. */
+function collectFailedUiStateKinds(result: InvariantResult): string[] {
+  const kinds = new Set<string>();
+  const add = (entry: unknown, requireFail: boolean): void => {
+    const kind = ownProp(entry, "kind");
+    if (typeof kind !== "string" || !UI_STATE_KINDS.has(kind)) return;
+    if (requireFail && ownProp(entry, "status") !== "fail") return;
+    kinds.add(kind);
+  };
+  const metricChecks = ownProp(ownProp(result, "metrics"), "checks");
+  if (Array.isArray(metricChecks)) for (const entry of metricChecks.slice(0, 200)) add(entry, true);
+  const diffChecks = ownProp(ownProp(result, "diff"), "checks");
+  if (isRecord(diffChecks)) for (const key of Object.keys(diffChecks).slice(0, 200)) add(ownProp(diffChecks, key), false);
+  return [...kinds];
+}
+
 export function classifyFailure(result: InvariantResult, invariant?: Invariant): FailureClassification {
   if (!isRecord(result)) {
     return makeCls(
@@ -562,6 +581,28 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   const firstLine = primaryFailureLine(failures, `invariant ${String(result.id ?? "unknown")} ${String(result.status ?? "fail")}`);
   const statusMetric = ownProp(resultMetrics, "status");
   const metricStatus = typeof statusMetric === "number" ? statusMetric : null;
+
+  // 3b. Interactive UI states: keyboard/focus/disabled/error-state progression vs. other behavioral drift.
+  if (result.type === "web_ui_states") {
+    const failedKinds = collectFailedUiStateKinds(result);
+    const orderBroken =
+      UI_STATE_ORDER_KINDS.some((k) => failedKinds.includes(k)) ||
+      /\b(?:focus\s+trap|focus\s+order\s+mismatch|keyboard\s+Tab)\b/i.test(text);
+    const kindsLabel = failedKinds.length > 0 ? ` [${failedKinds.join(", ")}]` : "";
+    return orderBroken
+      ? makeCls(
+          "STATE_ORDER_BROKEN",
+          "high",
+          `UI state progression broken${kindsLabel}: ${firstLine}`,
+          "Fix keyboard Tab order (remove negative tabindex focus traps, match DOM order), disabled/enabled control states, and error-state rendering (role=\"alert\", aria-invalid) after the triggering interaction."
+        )
+      : makeCls(
+          "BEHAVIORAL_MISMATCH",
+          failures.length > 0 ? "medium" : "low",
+          `UI state mismatch${kindsLabel}: ${firstLine}`,
+          "Match hover/focus styling (classes, attributes, visible focus ring), empty-state copy, and browser storage keys/values with the reference UI."
+        );
+  }
 
   // 4. Authentication / authorization failure.
   const workflowStepSummaries = ownProp(resultMetrics, "stepSummaries");
@@ -811,6 +852,7 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     ["repo_exports", "Create the missing module files and export all expected symbols with matching kinds/signatures."],
     ["web_route", "Verify route rendering, title/landmark DOM structure, and expected background network requests."],
     ["web_network", "Verify route rendering, title/landmark DOM structure, and expected background network requests."],
+    ["web_ui_states", "Match interactive UI states (hover/focus styling, keyboard Tab order, disabled/empty/error states, and browser storage) with the reference UI."],
     ["http", "Compare HTTP status code, headers, and response payload against the reference endpoint behavior."],
     [
       "http_workflow",

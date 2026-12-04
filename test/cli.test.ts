@@ -2431,3 +2431,126 @@ test("CLI verify and watch support --concurrency <1-8>, built-in plugins, and re
     removeDirSafe(tmpDir);
   }
 });
+
+test("Cycle 7 CLI: --target-map routes domains without --target, --var/VIBECODE_VAR_* secrets never leak, repro redacts vars and keeps --plugin", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c7-cli-"));
+  // Synthetic runtime secret built dynamically (never a committed literal token pattern).
+  const secret = ["vc", "c7", "runtime", "secret", String(process.pid), String(Date.now())].join("_");
+  const server = http.createServer((req, res) => {
+    if (req.url === "/secure" && req.headers.authorization === `Bearer ${secret}`) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, echo: secret }));
+      return;
+    }
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const workDir = path.join(tmpDir, "work");
+    fs.mkdirSync(path.join(workDir, "plugins"), { recursive: true });
+    fs.writeFileSync(path.join(workDir, "ok.mjs"), 'process.stdout.write("cycle7-ok\\n");\n', "utf8");
+    fs.writeFileSync(
+      path.join(workDir, "plugins", "beta.mjs"),
+      'export default { kind: "oracle", name: "c7-beta", invariantTypes: ["plugin_beta"], verify: (inv) => ({ status: inv.expected.ok === true ? "pass" : "fail", score: 0, failures: ["beta mismatch"] }) };\n',
+      "utf8"
+    );
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "c7-multi", domains: ["cli", "api", "repo"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: { minSSIM: 0.85, maxPixelDiffRatio: 0.1, colorDelta: 0.1, minLayoutIoU: 0.75, minPaletteSimilarity: 0.8, stateMatchFloor: 0.7, minMotionRegionIoU: 0.55 }
+      },
+      invariants: [
+        {
+          id: "inv-cli-ok", domain: "cli", type: "command", severity: "hard", description: "cli prints ok", tags: [],
+          input: { args: [] }, expected: { exitCode: 0, stdoutContains: ["cycle7-ok"] }, tolerance: {}
+        },
+        {
+          id: "inv-api-secure", domain: "api", type: "http_workflow", severity: "hard", description: "secure endpoint", tags: [],
+          input: { steps: [{ id: "s1", path: "/secure", headers: { Authorization: "Bearer {{vars.API_TOKEN}}" }, expected: { status: 200, bodyContains: ["never-present-marker"] } }] },
+          expected: {}, tolerance: {}
+        },
+        {
+          id: "inv-beta", domain: "repo", type: "plugin_beta", severity: "hard", description: "plugin beta", tags: [],
+          input: { tag: "b" }, expected: { ok: false }, tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, workDir, { force: true });
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+    const cliTarget = `"${process.execPath}" "${path.join(workDir, "ok.mjs")}"`;
+    const apiTarget = `http://127.0.0.1:${port}`;
+
+    // 1. No --target: --target-map routes cli + api, --var feeds {{vars.API_TOKEN}}.
+    const res = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", JSON.stringify({ api: apiTarget }), "--var", `API_TOKEN=${secret}`, "--plugin", "plugins/beta.mjs"],
+      { cwd: workDir, env }
+    );
+    assert.equal(res.status, 1, res.stdout + res.stderr);
+    const report = JSON.parse(res.stdout) as ParityReport;
+    const byId = new Map(report.results.map((r) => [r.id, r]));
+    assert.equal(byId.get("inv-cli-ok")?.status, "pass", JSON.stringify(byId.get("inv-cli-ok")));
+    const apiRes = byId.get("inv-api-secure");
+    assert.equal(apiRes?.status, "fail");
+    assert.match(String(apiRes?.failures?.join("\n")), /never-present-marker/, "authorized request reached body assertion (status 200)");
+    // stdout is additionally scrubbed by redactRuntimeVars, which may normalise the marker to [REDACTED].
+    assert.match(String(apiRes?.repro), /--var API_TOKEN=(?:<REDACTED>|\[REDACTED\])/);
+    const savedReport = JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8")) as ParityReport;
+    assert.match(String(savedReport.results.find((r) => r.id === "inv-api-secure")?.repro), /--var API_TOKEN=<REDACTED>/);
+    assert.match(String(apiRes?.repro), /--target-map "api=http:\/\/127\.0\.0\.1:\d+"/);
+    assert.doesNotMatch(String(apiRes?.repro), /--target "/);
+    assert.doesNotMatch(String(apiRes?.repro), /--plugin/);
+    assert.match(String(byId.get("inv-beta")?.repro), /--plugin "plugins\/beta\.mjs"/);
+    for (const [label, text] of [
+      ["stdout", res.stdout],
+      ["stderr", res.stderr],
+      ["last-report.json", fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8")],
+      ["report.html", fs.readFileSync(path.join(workDir, ".vibecode", "report.html"), "utf8")]
+    ] as const) {
+      assert.equal(text.includes(secret), false, `runtime secret leaked into ${label}`);
+    }
+
+    // 2. VIBECODE_VAR_* env loading works with the same redaction guarantees (and no --var in repro).
+    const envRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--invariant", "inv-api-secure", "--no-report", "--pretty"],
+      { cwd: workDir, env: { ...env, VIBECODE_VAR_API_TOKEN: secret } }
+    );
+    assert.equal(envRes.status, 1, envRes.stdout + envRes.stderr);
+    assert.equal((envRes.stdout + envRes.stderr).includes(secret), false, "env runtime secret leaked");
+    assert.match(envRes.stdout, /never-present-marker/);
+
+    // 3. Neither --target nor --target-map keeps exit-2 TARGET_MISSING; invalid domains are CONFIG_INVALID exit 2.
+    for (const cmd of ["verify", "flake", "watch"]) {
+      const missing = await runCliAsync([cmd, "--var", `API_TOKEN=${secret}`], { cwd: workDir, env });
+      assert.equal(missing.status, 2, `${cmd}: ${missing.stderr}`);
+      assert.match(missing.stderr, /TARGET_MISSING/);
+      assert.equal(missing.stderr.includes(secret), false);
+    }
+    const badDomain = await runCliAsync(["verify", "--target-map", "desktop=./app"], { cwd: workDir, env });
+    assert.equal(badDomain.status, 2, badDomain.stderr);
+    assert.match(badDomain.stderr, /CONFIG_INVALID/);
+    const badVar = await runCliAsync(["verify", "--target", ".", "--var", "no-equals-sign"], { cwd: workDir, env });
+    assert.equal(badVar.status, 2, badVar.stderr);
+    assert.match(badVar.stderr, /CONFIG_INVALID/);
+
+    // 4. flake runs with --target-map only and stays secret-free.
+    const flake = await runCliAsync(
+      ["flake", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--var", `API_TOKEN=${secret}`, "--runs", "2", "--invariant", "inv-cli-ok"],
+      { cwd: workDir, env }
+    );
+    assert.equal(flake.status, 0, flake.stdout + flake.stderr);
+    assert.equal((flake.stdout + flake.stderr).includes(secret), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    removeDirSafe(tmpDir);
+  }
+});

@@ -940,3 +940,39 @@ test("lintContract accepts plugin_svg_a11y, plugin_state_file, and plugin_* with
   assert.equal(serialized.includes(leakedBearer), false);
   assert.equal(serialized.includes(leakedCookie), false);
 });
+
+test("Cycle 7 lint: web_ui_states flags empty checks and literal secrets in trigger.value / storage expectations, allows {{vars.*}}", () => {
+  const typed = ["hunter", "two", "c7", "pw"].join("-");
+  const stored = ["jwt", "literal", "c7", "value"].join(".");
+  const base = makeCleanContract();
+  const contract: ContractV02 = {
+    ...base,
+    target: { ...base.target, domains: ["api", "cli", "web"] },
+    invariants: [
+      ...base.invariants,
+      {
+        id: "inv-ui", domain: "web", type: "web_ui_states", severity: "hard", description: "UI states", tags: [],
+        input: {
+          checks: [
+            { id: "pw", kind: "error_state", selector: "#err", trigger: { action: "fill", selector: "input[type=password]", value: typed } },
+            { id: "safe", kind: "error_state", selector: "#err2", trigger: { action: "fill", selector: "#password", value: "{{vars.PASSWORD}}" } },
+            { id: "name", kind: "error_state", selector: "#err3", trigger: { action: "fill", selector: "#name", value: "Ada Lovelace" } },
+            { id: "store", kind: "storage", key: "auth_token", expectEquals: stored },
+            { id: "store-ok", kind: "storage", key: "theme", expectEquals: "dark" }
+          ]
+        },
+        expected: {}, tolerance: {}
+      },
+      { id: "inv-ui-empty", domain: "web", type: "web_ui_states", severity: "hard", description: "", tags: [], input: { checks: [] }, expected: {}, tolerance: {} }
+    ]
+  };
+  const report = lintContract(contract);
+  const secretPaths = report.issues.filter((i) => i.code === "SECRET_EXPOSED").map((i) => i.path).sort();
+  assert.deepEqual(secretPaths, ["$.invariants[2].input.checks[0].trigger.value", "$.invariants[2].input.checks[3].expectEquals"].sort());
+  assert.ok(report.issues.some((i) => i.code === "SCHEMA_INVALID" && i.path === "$.invariants[3].input.checks"));
+  assert.equal(report.issues.some((i) => i.code === "WEAK_INVARIANT" && i.path.startsWith("$.invariants[2]")), false, "non-empty checks are meaningful");
+  const serialized = JSON.stringify(report) + formatPrettyLint(report, { color: false });
+  assert.equal(serialized.includes(typed), false);
+  assert.equal(serialized.includes(stored), false);
+  assert.equal(report.ok, false);
+});

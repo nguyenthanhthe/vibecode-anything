@@ -809,3 +809,149 @@ test("Cycle 6 wiring: verifyContract runs built-in plugins, custom pluginRegistr
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("Cycle 7 schema/spec/diagnose: web_ui_states is a valid type, renders without leaking literals, and classifies state vs behavioral failures", async () => {
+  const { classifyFailure } = await import("../dist/diagnostics/diagnose.js");
+  assert.equal(VALID_TYPES.has("web_ui_states"), true);
+  assert.equal(typeof (await getOracle("web_ui_states")), "function");
+
+  const typedSecret = ["typed", "password", "value", "c7"].join("-");
+  const storageSecret = ["stored", "jwt", "value", "c7"].join("-");
+  const contract = makeDefaultContract({ name: "ui", domain: "web", source: "http://ref.test" });
+  contract.invariants = [
+    {
+      id: "inv-ui", domain: "web", type: "web_ui_states", severity: "hard", description: "UI states", tags: [],
+      input: {
+        path: "/login",
+        checks: [
+          { id: "tab", kind: "keyboard_tab", expectedFocusOrder: ["#email", "#password", "#submit"] },
+          { id: "err", kind: "error_state", selector: "#form-error", trigger: { action: "fill", selector: "#password", value: typedSecret }, expectRoleAlert: true },
+          { id: "tmpl", kind: "error_state", selector: "#e2", trigger: { action: "fill", selector: "#otp", value: "{{vars.OTP}}" } },
+          { id: "store", kind: "storage", area: "localStorage", key: "auth_jwt", expectEquals: storageSecret }
+        ]
+      },
+      expected: {}, tolerance: {}
+    }
+  ];
+  assert.equal(validateContract(contract).ok, true, JSON.stringify(validateContract(contract).errors));
+  const spec = buildSpecMarkdown(contract);
+  assert.match(spec, /inv-ui \(web_ui_states, hard\)/);
+  assert.match(spec, /UI State Checks \(4\)/);
+  assert.match(spec, /focus order `#email` → `#password` → `#submit`/);
+  assert.match(spec, /`\{\{vars\.OTP\}\}`/);
+  assert.equal(spec.includes(typedSecret), false, "typed trigger value leaked into SPEC.md");
+  assert.equal(spec.includes(storageSecret), false, "storage expectEquals leaked into SPEC.md");
+
+  const empty = structuredClone(contract);
+  empty.invariants[0].input = { checks: [] };
+  assert.ok(validateContract(empty).errors.some((e) => /non-empty checks array/.test(e.message)));
+  const badKind = structuredClone(contract);
+  badKind.invariants[0].input = { checks: [{ kind: "teleport" }] };
+  assert.ok(validateContract(badKind).errors.some((e) => e.path.endsWith("checks[0].kind")));
+
+  const base = { id: "inv-ui", type: "web_ui_states", severity: "hard" as const, status: "fail" as const, score: 0 };
+  const tabFail = classifyFailure({
+    ...base,
+    failures: ["[tab] focus trap detected: keyboard Tab stuck on #email"],
+    diff: { url: "http://x/", checks: { tab: { kind: "keyboard_tab", failures: ["trap"] }, tab2: { kind: "keyboard_tab", failures: ["x"] } } },
+    metrics: { checks: [{ id: "tab", kind: "keyboard_tab", status: "fail" }, { id: "tab2", kind: "keyboard_tab", status: "fail" }] }
+  } as InvariantResult);
+  assert.equal(tabFail.category, "STATE_ORDER_BROKEN");
+  assert.equal((tabFail.headline.match(/keyboard_tab/g) || []).length, 1, `duplicate kind tags in: ${tabFail.headline}`);
+  for (const kind of ["disabled", "error_state"]) {
+    const cls = classifyFailure({ ...base, failures: [`[${kind}] mismatch`], metrics: { checks: [{ id: kind, kind, status: "fail" }] } } as InvariantResult);
+    assert.equal(cls.category, "STATE_ORDER_BROKEN", kind);
+  }
+  const hoverFail = classifyFailure({
+    ...base,
+    failures: ["[hover] expected .btn to have class \"hovered\""],
+    metrics: { checks: [{ id: "hover", kind: "hover", status: "fail" }, { id: "tab", kind: "keyboard_tab", status: "pass" }] }
+  } as InvariantResult);
+  assert.equal(hoverFail.category, "BEHAVIORAL_MISMATCH");
+});
+
+test("Cycle 7 oracles: per-invariant target resolution (incl. plugins), runtime-var cache bypass, and deep scrubbing of every oracle/plugin string", async () => {
+  const secret = ["vc", "oracle", "c7", String(process.pid), String(Date.now())].join("_");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c7-oracles-"));
+  try {
+    const seenTargets: Record<string, string> = {};
+    const registry = new PluginRegistry();
+    registry.register({
+      kind: "oracle",
+      name: "c7-echo",
+      invariantTypes: ["plugin_echo"],
+      verify: (inv: Invariant, ctx: { target: string }) => {
+        seenTargets[inv.id] = ctx.target;
+        const nested: Record<string, unknown> = { note: `leak ${secret}`, [secret]: "key-leak" };
+        nested.self = nested;
+        return {
+          status: "fail" as InvariantStatus, score: 0,
+          failures: [`plugin saw ${secret}`],
+          reason: `reason ${encodeURIComponent(secret + "/x")}`,
+          diff: { nested },
+          metrics: { list: [secret, { deep: secret }] }
+        };
+      }
+    });
+    const contract = makeDefaultContract({ name: "c7", domain: "repo", source: "." });
+    contract.target.domains = ["repo", "cli"];
+    contract.invariants = [
+      { id: "p-repo", domain: "repo", type: "plugin_echo", severity: "hard", description: "", tags: [], input: {}, expected: {}, tolerance: {} },
+      { id: "p-cli", domain: "cli", type: "plugin_echo", severity: "hard", description: "", tags: [], input: {}, expected: {}, tolerance: {} }
+    ];
+    const report = await verifyContract(contract, {
+      target: "fallback-target",
+      targets: { repo: "repo-target" },
+      vars: { TOKEN: secret },
+      cwd: tmp,
+      useCache: true,
+      pluginRegistry: registry
+    });
+    assert.deepEqual(seenTargets, { "p-repo": "repo-target", "p-cli": "fallback-target" });
+    const text = JSON.stringify(report);
+    assert.equal(text.includes(secret), false, "runtime secret leaked from plugin result");
+    assert.equal(text.includes(encodeURIComponent(secret + "/x").slice(0, secret.length)), false);
+    assert.match(text, /\[Circular\]/);
+    assert.equal(fs.existsSync(path.join(tmp, ".vibecode", "cache.json")), false, "runtime vars must bypass the replay cache");
+
+    await assert.rejects(() => verifyContract(contract, { target: "", targets: { desktop: "x" } as never, cwd: tmp }), /Invalid target domain/);
+    await assert.rejects(() => verifyContract(contract, { target: ".", vars: { TOKEN: 7 } as never, cwd: tmp }), /must be a string/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Cycle 7 stream: http_stream interpolates {{vars.*}} in headers/body/path and scrubs runtime values from outcomes", async () => {
+  const { verifyHttpStream } = await import("../dist/oracles/stream.js");
+  const secret = ["vc", "stream", "c7", String(Date.now())].join("_");
+  let seen: { auth?: string; body?: string; url?: string } = {};
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen = { auth: String(req.headers.authorization), body, url: req.url };
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.end(JSON.stringify({ echo: secret }) + "\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const out = await verifyHttpStream(
+      {
+        id: "s", domain: "api", type: "http_stream", severity: "hard", description: "", tags: [],
+        input: { method: "POST", path: "/s/{{vars.TOKEN}}", headers: { Authorization: "Bearer {{vars.TOKEN}}" }, body: { token: "{{vars.TOKEN}}" }, format: "ndjson" },
+        expected: { orderedEvents: [{ dataContains: "never-there" }] },
+        tolerance: {}
+      } as Invariant,
+      { target: `http://127.0.0.1:${port}`, vars: { TOKEN: secret } }
+    );
+    assert.equal(seen.auth, `Bearer ${secret}`);
+    assert.equal(JSON.parse(String(seen.body)).token, secret);
+    assert.equal(seen.url, `/s/${secret}`);
+    assert.equal(out.status, "fail");
+    assert.equal(JSON.stringify(out).includes(secret), false, "runtime secret leaked from http_stream outcome");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

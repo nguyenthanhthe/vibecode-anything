@@ -5,6 +5,7 @@
 import type { HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
 import type { StreamEventExpectation } from "../oracles/stream.js";
 import type { PluginRegistry } from "../plugins/registry.js";
+import type { TargetMap } from "./target-map.js";
 import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
 
 export type { VerifyMode, WcagLevel };
@@ -31,6 +32,7 @@ export type InvariantType =
   | "web_route"
   | "web_flow"
   | "web_network"
+  | "web_ui_states"
   | "image_layout"
   | "image_perceptual"
   | "video_timeline"
@@ -911,6 +913,10 @@ export interface VerifyOptions {
 
 export interface OracleContext {
   target: string;
+  /** Optional per-domain target overrides (e.g. { web: "http://localhost:3000", cli: "./bin/app" }). */
+  targets?: TargetMap;
+  /** Runtime workflow variables (secrets); never cached, always redacted from outputs. */
+  vars?: Record<string, string>;
   cwd?: string;
   contract?: ContractV02;
   artifactsDir?: string;

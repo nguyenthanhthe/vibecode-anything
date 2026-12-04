@@ -10,7 +10,8 @@ import { redactHoldoutResult } from "../core/parity.js";
 import { readRunHistory } from "../core/run.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
 import { redactHeaders } from "../ingestors/trace.js";
-import { verifyContract } from "../oracles/index.js";
+import { redactRuntimeVarsDeep, verifyContract } from "../oracles/index.js";
+import { redactRuntimeVars, validateRuntimeVarsObject, validateTargetMapObject, type TargetMap } from "../core/target-map.js";
 import { probeAdapters } from "../core/adapters.js";
 import { getContractSlices, resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
 import { runDoctor } from "../core/doctor.js";
@@ -213,7 +214,17 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        target: { type: "string", description: "Command or URL of the build under test." },
+        target: { type: "string", description: "Command or URL of the build under test (optional when targets is given)." },
+        targets: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Per-domain targets, e.g. { \"web\": \"http://localhost:3000\", \"cli\": \"node ./bin/app.mjs\" }; target is the fallback."
+        },
+        vars: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Runtime workflow secrets for {{vars.NAME}} templates; never cached and redacted from all output."
+        },
         mode: {
           type: "string",
           enum: ["exact", "structural", "functional", "reskin"],
@@ -233,7 +244,7 @@ const TOOLS = [
         headers: { type: "object", additionalProperties: { type: "string" } },
         storageState: { type: "string" }
       },
-      required: ["target"],
+      required: [],
       additionalProperties: false
     }
   },
@@ -1239,9 +1250,26 @@ export function createMcpServer({
         "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
       );
     }
-    const target = args.target;
-    if (typeof target !== "string" || !target.trim()) {
+    const rawTargets = args.targets !== undefined ? validateTargetMapObject(args.targets) : undefined;
+    const targets = rawTargets && Object.keys(rawTargets).length > 0 ? rawTargets : undefined;
+    const rawVars = args.vars !== undefined ? validateRuntimeVarsObject(args.vars) : undefined;
+    const vars = rawVars && Object.keys(rawVars).length > 0 ? rawVars : undefined;
+    if (!vars) return toolVerifyWithRuntime(args, targets);
+    try {
+      return redactRuntimeVarsDeep(await toolVerifyWithRuntime(args, targets, vars), vars);
+    } catch (err: unknown) {
+      throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", redactRuntimeVars(errorMessage(err), vars));
+    }
+  }
+
+  async function toolVerifyWithRuntime(args: Record<string, unknown>, targets?: TargetMap, vars?: Record<string, string>) {
+    const rawTarget = args.target;
+    if (rawTarget !== undefined && typeof rawTarget !== "string") {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL");
+    }
+    const target = typeof rawTarget === "string" && rawTarget.trim() ? rawTarget : "";
+    if (!target && !targets) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL (or a targets domain map)");
     }
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
@@ -1293,6 +1321,8 @@ export function createMcpServer({
       contract,
       {
         target,
+        ...(targets ? { targets } : {}),
+        ...(vars ? { vars } : {}),
         cwd: rootDir,
         contract,
         artifactsDir,
@@ -1312,12 +1342,19 @@ export function createMcpServer({
     const holdoutIds = new Set(
       [...readHoldouts(rootDir), ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
     );
-    const escapedTarget = target.replace(/"/g, '\\"');
+    const quote = (v: string): string => `"${v.replace(/"/g, '\\"')}"`;
+    const reproPrefix = [
+      "vibecode-anything verify",
+      ...(target ? [`--target ${quote(target)}`] : []),
+      ...Object.entries(targets ?? {}).map(([d, t]) => `--target-map ${quote(`${d}=${String(t)}`)}`)
+    ].join(" ");
+    const varFlags = Object.keys(vars ?? {}).map((name) => ` --var ${name}=<REDACTED>`).join("");
     const strictSuffix = strict ? " --strict" : "";
     const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
     for (const r of report.results || []) {
       if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-        r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}${modeSuffix}`;
+        const repro = `${reproPrefix} --invariant ${r.id}${strictSuffix}${modeSuffix}`;
+        r.repro = (vars ? redactRuntimeVars(repro, vars) : repro) + varFlags;
       }
     }
     writeLastReport(report, rootDir);
