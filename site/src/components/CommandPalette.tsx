@@ -1,0 +1,412 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bug,
+  Check,
+  Compass,
+  Copy,
+  Search,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Terminal,
+  X,
+} from "lucide-react";
+import type { DomainKey } from "../data/playgroundData";
+
+interface CommandItem {
+  id: string;
+  group: "Navigation" | "Oracle Simulation" | "Shader & Motion" | "Quick-Copy CLI";
+  label: string;
+  detail: string;
+  keywords: string;
+  copyText?: string;
+  action: () => void;
+}
+
+interface CommandPaletteProps {
+  open: boolean;
+  onClose: () => void;
+  heroBugInjected: boolean;
+  onToggleHeroBug: () => void;
+  forceSvgFallback: boolean;
+  onToggleShaderFallback: () => void;
+  smoothScrollEnabled: boolean;
+  onToggleSmoothScroll: () => void;
+  onSelectPlaygroundDomain: (domain: DomainKey, injectBug?: boolean, run?: boolean) => void;
+}
+
+export function CommandPalette({
+  open,
+  onClose,
+  heroBugInjected,
+  onToggleHeroBug,
+  forceSvgFallback,
+  onToggleShaderFallback,
+  smoothScrollEnabled,
+  onToggleSmoothScroll,
+  onSelectPlaygroundDomain,
+}: CommandPaletteProps) {
+  const [query, setQuery] = useState("");
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const scrollToSection = (selector: string) => {
+    const el = document.querySelector(selector);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: smoothScrollEnabled ? "smooth" : "auto", block: "start" });
+    }
+    onClose();
+  };
+
+  const copyCommand = async (id: string, cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+    } catch {
+      // Clipboard may be unavailable in headless mode
+    }
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId(null), 1400);
+  };
+
+  const items = useMemo<CommandItem[]>(
+    () => [
+      // Navigation
+      {
+        id: "nav-hero",
+        group: "Navigation",
+        label: "Jump to Differential Oracle Hero",
+        detail: "3D WebGL dual-lattice shader & live bug morph",
+        keywords: "hero 3d webgl top home",
+        action: () => scrollToSection("#hero"),
+      },
+      {
+        id: "nav-pipeline",
+        group: "Navigation",
+        label: "Jump to 5-Stage Pipeline & Node Graph",
+        detail: "Ingest -> Contract -> Build -> Oracle -> Proof",
+        keywords: "pipeline architecture ingestor reporter graph",
+        action: () => scrollToSection("#pipeline"),
+      },
+      {
+        id: "nav-playground",
+        group: "Navigation",
+        label: "Jump to Live Differential Oracle Playground",
+        detail: "6 domains, side-by-side diffs & visual parity slider",
+        keywords: "playground oracle diff slider live",
+        action: () => scrollToSection("#playground"),
+      },
+      {
+        id: "nav-benchmarks",
+        group: "Navigation",
+        label: "Jump to 64/64 Benchmark Arena",
+        detail: "64/64 subtle bugs caught vs 0/64 naive + 2.48x cache",
+        keywords: "benchmark 64 cache speedup anticheat holdout",
+        action: () => scrollToSection("#benchmarks"),
+      },
+      {
+        id: "nav-terminal",
+        group: "Navigation",
+        label: "Jump to Interactive CLI Terminal",
+        detail: "Run simulated vibecode ingest / verify / diff / doctor",
+        keywords: "terminal cli shell sandbox",
+        action: () => scrollToSection("#terminal"),
+      },
+      {
+        id: "nav-ecosystem",
+        group: "Navigation",
+        label: "Jump to Ecosystem & MCP Integration Hub",
+        detail: "Claude Code, Cursor, Antigravity, Codex, MCP, GitHub Action, SDK",
+        keywords: "ecosystem mcp claude cursor antigravity codex windsurf sdk action",
+        action: () => scrollToSection("#ecosystem"),
+      },
+
+      // Oracle Simulation
+      {
+        id: "sim-hero-bug",
+        group: "Oracle Simulation",
+        label: heroBugInjected ? "Hero: Verify Parity (Emerald Lock)" : "Hero: Inject Subtle Bug (Crimson Drift)",
+        detail: "Morph the live 3D GLSL shader between parity lock and drift",
+        keywords: "hero bug inject verify shader morph crimson emerald",
+        action: () => {
+          onToggleHeroBug();
+          onClose();
+        },
+      },
+      {
+        id: "sim-play-cli",
+        group: "Oracle Simulation",
+        label: "Playground: Inject CLI qty Bug & Run Oracle",
+        detail: "invoice-cli — dropped qty multiplier + exit-0 flag drift",
+        keywords: "cli bug inject run invoice",
+        action: () => {
+          onSelectPlaygroundDomain("cli", true, true);
+          scrollToSection("#playground");
+        },
+      },
+      {
+        id: "sim-play-web",
+        group: "Oracle Simulation",
+        label: "Playground: Inspect Web UI Visual Slider + Bug",
+        detail: "StatusPulse — missing <nav> + 18px layout shift (SSIM 0.812)",
+        keywords: "web ui visual slider ssim layout bug",
+        action: () => {
+          onSelectPlaygroundDomain("web", true, true);
+          scrollToSection("#playground");
+        },
+      },
+      {
+        id: "sim-play-graphql",
+        group: "Oracle Simulation",
+        label: "Playground: Inject GraphQL HTTP 200 Error Break",
+        detail: "orders.graphql — non-null Customer.email! violation",
+        keywords: "graphql http 200 errors schema bug",
+        action: () => {
+          onSelectPlaygroundDomain("graphql", true, true);
+          scrollToSection("#playground");
+        },
+      },
+      {
+        id: "sim-play-media",
+        group: "Oracle Simulation",
+        label: "Playground: Inspect Media Frame Desync Slider",
+        detail: "checkout-flow — dropped Confirm Modal keyframe (DP desync)",
+        keywords: "media video frame slider desync",
+        action: () => {
+          onSelectPlaygroundDomain("media", true, true);
+          scrollToSection("#playground");
+        },
+      },
+
+      // Shader & Motion
+      {
+        id: "ctrl-shader",
+        group: "Shader & Motion",
+        label: forceSvgFallback ? "Enable 3D WebGL Shader Mode" : "Switch Hero to 2D Precision SVG Fallback",
+        detail: "Toggle GPU GLSL dual-lattice vs lightweight vector mode",
+        keywords: "webgl shader 3d svg fallback gpu",
+        action: () => {
+          onToggleShaderFallback();
+          onClose();
+        },
+      },
+      {
+        id: "ctrl-scroll",
+        group: "Shader & Motion",
+        label: smoothScrollEnabled ? "Disable Smooth Scroll (Instant Motion)" : "Enable Lenis Smooth Scroll",
+        detail: "Toggle Lenis + ScrollTrigger choreography",
+        keywords: "lenis smooth scroll motion reduced",
+        action: () => {
+          onToggleSmoothScroll();
+          onClose();
+        },
+      },
+
+      // Quick-Copy CLI
+      {
+        id: "copy-setup",
+        group: "Quick-Copy CLI",
+        label: "Copy: npx vibecode-anything setup",
+        detail: "Auto-register stdio MCP + SKILL.md across coding agents",
+        keywords: "copy setup install mcp",
+        copyText: "npx vibecode-anything setup",
+        action: () => copyCommand("copy-setup", "npx vibecode-anything setup"),
+      },
+      {
+        id: "copy-verify",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything verify --strict --cache",
+        detail: "Run two-tier differential oracle with SHA-256 replay cache",
+        keywords: "copy verify strict cache",
+        copyText: "vibecode-anything verify --strict --cache",
+        action: () => copyCommand("copy-verify", "vibecode-anything verify --strict --cache"),
+      },
+      {
+        id: "copy-run",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything run --agent claude --strict",
+        detail: "Launch Goldfish fresh-context autonomous rebuild loop",
+        keywords: "copy run goldfish claude autonomous",
+        copyText: "vibecode-anything run --agent claude --max-iterations 5 --strict --cache",
+        action: () =>
+          copyCommand(
+            "copy-run",
+            "vibecode-anything run --agent claude --max-iterations 5 --strict --cache"
+          ),
+      },
+      {
+        id: "copy-doctor",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything doctor --strict --pretty",
+        detail: "Audit Node >=20 runtime, optional adapters & MCP health",
+        keywords: "copy doctor health check",
+        copyText: "vibecode-anything doctor --strict --pretty",
+        action: () => copyCommand("copy-doctor", "vibecode-anything doctor --strict --pretty"),
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [heroBugInjected, forceSvgFallback, smoothScrollEnabled]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.detail.toLowerCase().includes(q) ||
+        item.keywords.includes(q) ||
+        item.group.toLowerCase().includes(q)
+    );
+  }, [items, query]);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setSelectedIdx(0);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSelectedIdx((i) => (filtered.length === 0 ? 0 : (i + 1) % filtered.length));
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSelectedIdx((i) =>
+          filtered.length === 0 ? 0 : (i - 1 + filtered.length) % filtered.length
+        );
+      } else if (event.key === "Enter" && filtered[selectedIdx]) {
+        event.preventDefault();
+        filtered[selectedIdx].action();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, filtered, selectedIdx, onClose]);
+
+  if (!open) return null;
+
+  const groupIcon = (group: CommandItem["group"]) => {
+    switch (group) {
+      case "Navigation":
+        return <Compass className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />;
+      case "Oracle Simulation":
+        return heroBugInjected ? (
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+        ) : (
+          <Bug className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+        );
+      case "Shader & Motion":
+        return <Sliders className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />;
+      case "Quick-Copy CLI":
+        return <Terminal className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />;
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[#020408]/80 px-4 pt-16 backdrop-blur-sm sm:pt-24"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      data-testid="command-palette-dialog"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-700/90 bg-[#0A0F18] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-3 border-b border-slate-800 px-4 py-3.5">
+          <Search className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+          <input
+            ref={inputRef}
+            data-testid="command-palette-input"
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Navigate, inject subtle bugs, toggle 3D shader, or copy CLI commands..."
+            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            aria-label="Close command palette"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="precision-scroll max-h-[60vh] overflow-y-auto p-2">
+          {filtered.length === 0 ? (
+            <div className="px-4 py-8 text-center font-mono text-xs text-slate-400">
+              No matching commands for &ldquo;{query}&rdquo;
+            </div>
+          ) : (
+            filtered.map((item, idx) => {
+              const active = idx === selectedIdx;
+              const isCopied = copiedId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseEnter={() => setSelectedIdx(idx)}
+                  onClick={item.action}
+                  data-testid={`palette-item-${item.id}`}
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors ${
+                    active ? "bg-slate-800/90 text-white" : "text-slate-300 hover:bg-slate-900"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-[#05070B]">
+                      {groupIcon(item.group)}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium">{item.label}</div>
+                      <div className="truncate font-mono text-[11px] text-slate-400">
+                        {item.detail}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {item.copyText ? (
+                      isCopied ? (
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400">
+                          <Check className="h-3.5 w-3.5" />
+                          Copied
+                        </span>
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                      )
+                    ) : (
+                      <span className="font-mono text-[10px] text-slate-500">{item.group}</span>
+                    )}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-slate-800/90 bg-[#070B12] px-4 py-2.5 font-mono text-[11px] text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <Sparkles className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+            Arrows to move · Enter to execute · Esc to close
+          </span>
+          <span>Cmd+K / Ctrl+K</span>
+        </div>
+      </div>
+    </div>
+  );
+}
