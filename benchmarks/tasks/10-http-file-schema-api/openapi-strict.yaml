@@ -1,0 +1,101 @@
+openapi: 3.0.3
+info:
+  title: Strict Billing & Invoices API
+  version: "1.0.0"
+  description: >-
+    OpenAPI 3.0.3 YAML reference contract for vibecode-anything benchmark task 10.
+    Validates strict JSON Schema Draft 2020-12 / OpenAPI 3.0 keywords: format (uuid, date),
+    additionalProperties: false, uniqueItems: true, nullable: true, enum, and exclusiveMinimum.
+servers:
+  - url: http://127.0.0.1:4100
+    description: Ephemeral loopback benchmark server
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, service, version]
+      properties:
+        ok:
+          type: boolean
+        service:
+          type: string
+          minLength: 1
+        version:
+          type: string
+          minLength: 1
+    InvoiceItem:
+      type: object
+      additionalProperties: false
+      required: [id, sku, amountCents]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        sku:
+          type: string
+          minLength: 1
+        amountCents:
+          type: integer
+          exclusiveMinimum: 0
+    InvoiceResponse:
+      type: object
+      additionalProperties: false
+      required: [invoiceId, issuedOn, status, currency, discountCode, tags, items]
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        issuedOn:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [open, paid, void]
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        discountCode:
+          type: string
+          nullable: true
+        tags:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/InvoiceItem"
+paths:
+  /v1/health:
+    get:
+      summary: Service health check
+      responses:
+        "200":
+          description: Healthy billing service status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /v1/invoices:
+    get:
+      summary: Fetch invoice summary filtered by status
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [open, paid, void]
+            example: open
+      responses:
+        "200":
+          description: Strict invoice response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceResponse"
