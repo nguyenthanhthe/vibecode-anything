@@ -158,7 +158,19 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     const ping = await mcp.request("ping");
     assert.deepEqual(ping.result, {});
 
-    const list = (await mcp.request("tools/list")) as { result: { tools: Array<{ name: string; description?: string; inputSchema: { type: string } }> } };
+    const list = (await mcp.request("tools/list")) as {
+      result: {
+        tools: Array<{
+          name: string;
+          description?: string;
+          inputSchema: {
+            type: string;
+            additionalProperties?: boolean;
+            properties?: Record<string, unknown>;
+          };
+        }>;
+      };
+    };
     assert.deepEqual(
       list.result.tools.map((t) => t.name).sort(),
       ["vibecode_diff", "vibecode_doctor", "vibecode_ingest", "vibecode_status", "vibecode_verify"]
@@ -167,6 +179,20 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
       assert.equal(tool.inputSchema.type, "object", `${tool.name} needs an object inputSchema`);
       assert.equal(typeof tool.description, "string");
     }
+    const ingestTool = list.result.tools.find((t) => t.name === "vibecode_ingest");
+    assert.ok(ingestTool);
+    assert.equal(ingestTool.inputSchema.additionalProperties, false);
+    assert.ok(ingestTool.inputSchema.properties && "noSpec" in ingestTool.inputSchema.properties);
+    assert.ok(ingestTool.inputSchema.properties && "crawlDepth" in ingestTool.inputSchema.properties);
+    assert.ok(ingestTool.inputSchema.properties && "holdoutRoutes" in ingestTool.inputSchema.properties);
+
+    const verifyTool = list.result.tools.find((t) => t.name === "vibecode_verify");
+    assert.ok(verifyTool);
+    assert.equal(verifyTool.inputSchema.additionalProperties, false);
+    assert.equal(
+      verifyTool.inputSchema.properties ? "revealHoldouts" in verifyTool.inputSchema.properties : false,
+      false
+    );
 
     const ingested = (await mcp.request("tools/call", {
       name: "vibecode_ingest",
@@ -176,13 +202,28 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
         force: true,
         probes: [{ args: ["add", "2", "3"] }, { args: ["json"] }]
       }
-    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string; invariants: number; contractPath: string } } };
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          ok: boolean;
+          domain: string;
+          invariants: number;
+          holdouts: number;
+          contractPath: string;
+          specPath?: string;
+        };
+      };
+    };
     assert.equal(ingested.result.isError, undefined);
     const ingestPayload = ingested.result.structuredContent;
     assert.equal(ingestPayload.ok, true);
     assert.equal(ingestPayload.domain, "cli");
     assert.ok(ingestPayload.invariants >= 5, `expected >=5 invariants, got ${ingestPayload.invariants}`);
+    assert.ok(ingestPayload.holdouts >= 1, `expected >=1 holdouts, got ${ingestPayload.holdouts}`);
     assert.ok(fs.existsSync(ingestPayload.contractPath));
+    assert.equal(typeof ingestPayload.specPath, "string");
+    assert.ok(ingestPayload.specPath && fs.existsSync(ingestPayload.specPath));
 
     const verified = (await mcp.request("tools/call", {
       name: "vibecode_verify",
@@ -249,11 +290,27 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     assert.equal(missing.result.structuredContent.error.code, "NOT_FOUND");
 
     const resources = (await mcp.request("resources/list")) as { result: { resources: Array<{ uri: string }> } };
-    assert.deepEqual(resources.result.resources.map((r) => r.uri).sort(), ["vibecode://contract", "vibecode://last-report"]);
+    assert.deepEqual(
+      resources.result.resources.map((r) => r.uri).sort(),
+      ["vibecode://contract", "vibecode://last-report", "vibecode://spec"]
+    );
 
     const contractRes = (await mcp.request("resources/read", { uri: "vibecode://contract" })) as { result: { contents: Array<{ text: string }> } };
     const contractText = contractRes.result.contents[0].text;
-    assert.equal(JSON.parse(contractText).target.name, "mcp-fixture");
+    const contractDoc = JSON.parse(contractText) as { target: { name: string }; invariants: Array<{ holdout?: boolean }> };
+    assert.equal(contractDoc.target.name, "mcp-fixture");
+    assert.equal(contractDoc.invariants.some((inv) => inv.holdout === true), false);
+
+    const specRes = (await mcp.request("resources/read", { uri: "vibecode://spec" })) as {
+      result: { contents: Array<{ mimeType?: string; text: string }> };
+    };
+    assert.equal(specRes.result.contents[0].mimeType, "text/markdown");
+    const specText = specRes.result.contents[0].text;
+    assert.equal(specText, fs.readFileSync(ingestPayload.specPath!, "utf8"));
+    assert.match(specText, /# mcp-fixture — Re-Implementation Specification/);
+    assert.match(specText, /## Holdout Verification/);
+    assert.equal(specText.includes("inv-cli-holdout-"), false);
+    assert.equal(specText.includes("__vibecode_unknown_cmd__"), false);
 
     const reportRes = (await mcp.request("resources/read", { uri: "vibecode://last-report" })) as { result: { contents: Array<{ text: string }> } };
     assert.equal(JSON.parse(reportRes.result.contents[0].text).gate.passed, true);
@@ -629,6 +686,95 @@ process.exit(0);
   } finally {
     await mcp.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v0.4-M3 MCP: noSpec skips SPEC.md, invalid crawlDepth fails CONTRACT_INVALID, and verify forces revealHoldouts=false", async () => {
+  const dir = tempDir("vibecode-mcp-m3-");
+  const vaultDir = path.join(dir, "vault");
+  const cmd = writeFixtureCli(dir);
+  const brokenFile = path.join(dir, "broken-cli.mjs");
+  fs.writeFileSync(
+    brokenFile,
+    `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: ref-cli <command> [options]\\n\\nOptions:\\n  --version  Show version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("ref-cli 1.0.0\\n"); process.exit(0); }
+if (args[0] === "add") { process.stdout.write(String(Number(args[1]) + Number(args[2])) + "\\n"); process.exit(0); }
+if (args[0] === "json") { process.stdout.write(JSON.stringify({ ok: true, items: [1, 2, 3] }) + "\\n"); process.exit(0); }
+process.stdout.write("wrong-ok\\n");
+process.exit(0);
+`,
+    "utf8"
+  );
+  const brokenCmd = `${quote(process.execPath)} ${quote(brokenFile)}`;
+
+  const mcp = startMcp({ cwd: dir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "node-test", version: "0.0.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    const badDepth = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { domain: "web", source: "http://127.0.0.1:9", crawlDepth: 9 }
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+    assert.equal(badDepth.result.isError, true);
+    assert.equal(badDepth.result.structuredContent.error.code, "CONTRACT_INVALID");
+
+    const noSpecIngest = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { source: cmd, name: "nospec-fixture", force: true, noSpec: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; specPath?: string; holdouts: number } } };
+    assert.equal(noSpecIngest.result.isError, undefined);
+    assert.equal(noSpecIngest.result.structuredContent.ok, true);
+    assert.equal("specPath" in noSpecIngest.result.structuredContent, false);
+    assert.ok(noSpecIngest.result.structuredContent.holdouts >= 1);
+    assert.equal(fs.existsSync(path.join(dir, ".vibecode", "SPEC.md")), false);
+
+    const missingSpecRes = (await mcp.request("resources/read", { uri: "vibecode://spec" })) as {
+      error: { code: number };
+    };
+    assert.equal(missingSpecRes.error.code, -32002);
+
+    const verified = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: brokenCmd, revealHoldouts: true }
+    })) as {
+      result: {
+        structuredContent: {
+          gate: { passed: boolean };
+          results: Array<{ id: string; status: string; failures?: string[] }>;
+        };
+      };
+    };
+    assert.equal(verified.result.structuredContent.gate.passed, false);
+    const holdoutResult = verified.result.structuredContent.results.find((r) => r.id.startsWith("inv-cli-holdout-"));
+    assert.ok(holdoutResult);
+    assert.equal(holdoutResult.status, "fail");
+    assert.deepEqual(holdoutResult.failures, ["Unknown subcommand rejection"]);
+    assert.equal(JSON.stringify(holdoutResult).includes("ref-cli: unknown command"), false);
+
+    const diffRes = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { invariantId: holdoutResult.id }
+    })) as {
+      result: {
+        structuredContent: { id: string; status: string; metrics?: Record<string, unknown>; failures?: string[]; diff?: unknown };
+      };
+    };
+    assert.equal(diffRes.result.structuredContent.status, "fail");
+    assert.equal(diffRes.result.structuredContent.metrics?.redacted, true);
+    assert.equal(diffRes.result.structuredContent.diff, undefined);
+    assert.deepEqual(diffRes.result.structuredContent.failures, ["Unknown subcommand rejection"]);
+  } finally {
+    await mcp.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

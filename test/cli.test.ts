@@ -7,6 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { encodePng } from "../dist/core/png.js";
+import { readContract, readContractWithHoldouts, readHoldouts, writeContract } from "../dist/core/store.js";
+import { startWatch } from "../dist/core/watch.js";
+import type { ContractV02, ParityReport } from "../dist/core/types.js";
 
 const CLI = path.resolve("dist/cli.js");
 const quote = (s: string) => `"${s}"`;
@@ -461,5 +464,258 @@ console.log(JSON.stringify({ cmd: args[0] || "none", val: args[1] || "" }));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("ingest writes SPEC.md (--no-spec skips), validates --crawl-depth, wires --holdout-route, and gates --reveal-holdouts", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-m3-cli-"));
+  const noSpecDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-m3-nospec-"));
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-m3-web-"));
+  const vaultDir = path.join(tmpDir, "vault");
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+
+  const writeRefAndBroken = (dir: string): { refCmd: string; brokenCmd: string } => {
+    const refScript = path.join(dir, "ref-cli.mjs");
+    const brokenScript = path.join(dir, "broken-cli.mjs");
+    fs.writeFileSync(
+      refScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd> [options]\\n\\nCommands:\\n  run  Run task\\n\\nOptions:\\n  --format <fmt>  Output format\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args.includes("--__vibecode_unknown_flag__")) { process.stderr.write("Unknown flag\\n"); process.exit(2); }
+const fmtIdx = args.indexOf("--format");
+if (fmtIdx >= 0 && (args[fmtIdx + 1] === undefined || args[fmtIdx + 1].startsWith("--"))) {
+  process.stderr.write("SECRET_MISSING_FORMAT_TOKEN\\n");
+  process.exit(2);
+}
+if (args[0] === "run") { process.stdout.write("SECRET_GOLDEN_OUTPUT\\n"); process.exit(0); }
+if (args.length === 0) { process.stderr.write("Usage: demo\\n"); process.exit(1); }
+process.stderr.write("SECRET_UNKNOWN_CMD_TOKEN: " + args[0] + "\\n");
+process.exit(2);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      brokenScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd> [options]\\n\\nCommands:\\n  run  Run task\\n\\nOptions:\\n  --format <fmt>  Output format\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args.includes("--__vibecode_unknown_flag__")) { process.stderr.write("Unknown flag\\n"); process.exit(2); }
+const fmtIdx = args.indexOf("--format");
+if (fmtIdx >= 0 && (args[fmtIdx + 1] === undefined || args[fmtIdx + 1].startsWith("--"))) {
+  process.stdout.write("wrong-ok\\n");
+  process.exit(0);
+}
+if (args[0] === "run") { process.stdout.write("BROKEN_OUTPUT\\n"); process.exit(0); }
+if (args.length === 0) { process.stderr.write("Usage: demo\\n"); process.exit(1); }
+process.stdout.write("wrong-ok\\n");
+process.exit(0);
+`,
+      "utf8"
+    );
+    return {
+      refCmd: `"${process.execPath}" "${refScript}"`,
+      brokenCmd: `"${process.execPath}" "${brokenScript}"`
+    };
+  };
+
+  try {
+    const { refCmd, brokenCmd } = writeRefAndBroken(tmpDir);
+
+    // 1. Default ingest writes .vibecode/SPEC.md and emits specPath + holdouts
+    const ingestRes = spawnSync(
+      process.execPath,
+      [CLI, "ingest", "--domain", "cli", "--source", refCmd, "--name", "spec-demo", "--force"],
+      { cwd: tmpDir, encoding: "utf8", env }
+    );
+    assert.equal(ingestRes.status, 0, ingestRes.stderr);
+    const ingestJson = JSON.parse(ingestRes.stdout) as {
+      ok: boolean;
+      specPath?: string;
+      holdouts: number;
+      invariants: number;
+    };
+    assert.equal(ingestJson.ok, true);
+    assert.equal(ingestJson.specPath, path.join(tmpDir, ".vibecode", "SPEC.md"));
+    assert.ok(ingestJson.holdouts >= 2, `expected >= 2 holdouts, got ${ingestJson.holdouts}`);
+    assert.ok(fs.existsSync(ingestJson.specPath));
+
+    const specText = fs.readFileSync(ingestJson.specPath, "utf8");
+    assert.match(specText, /# spec-demo — Re-Implementation Specification/);
+    assert.match(specText, /## Visible Invariants/);
+    assert.match(specText, /## Holdout Verification/);
+    assert.equal(specText.includes("SECRET_MISSING_FORMAT_TOKEN"), false);
+    assert.equal(specText.includes("SECRET_UNKNOWN_CMD_TOKEN"), false);
+    assert.equal(specText.includes("inv-cli-holdout-"), false);
+
+    const visibleContract = readContract(tmpDir);
+    assert.equal(visibleContract.invariants.some((inv) => inv.holdout === true), false);
+    assert.ok(readHoldouts(tmpDir).length >= 2);
+
+    // 2. --no-spec skips SPEC.md creation and omits specPath from JSON output
+    const noSpecRefs = writeRefAndBroken(noSpecDir);
+    const noSpecRes = spawnSync(
+      process.execPath,
+      [CLI, "ingest", "--domain", "cli", "--source", noSpecRefs.refCmd, "--name", "spec-demo", "--force", "--no-spec"],
+      { cwd: noSpecDir, encoding: "utf8", env }
+    );
+    assert.equal(noSpecRes.status, 0, noSpecRes.stderr);
+    const noSpecJson = JSON.parse(noSpecRes.stdout) as { ok: boolean; specPath?: string; holdouts: number };
+    assert.equal(noSpecJson.ok, true);
+    assert.equal("specPath" in noSpecJson, false);
+    assert.ok(noSpecJson.holdouts >= 2);
+    assert.equal(fs.existsSync(path.join(noSpecDir, ".vibecode", "SPEC.md")), false);
+
+    // 3. Invalid --crawl-depth exits with code 2 and CONTRACT_INVALID
+    for (const badDepth of ["9", "0", "abc"]) {
+      const badDepthRes = spawnSync(
+        process.execPath,
+        [CLI, "ingest", "--domain", "web", "--source", "http://127.0.0.1:9", "--crawl-depth", badDepth],
+        { cwd: tmpDir, encoding: "utf8", env }
+      );
+      assert.equal(badDepthRes.status, 2, `expected exit 2 for --crawl-depth ${badDepth}, got ${badDepthRes.status}`);
+      const errJson = JSON.parse(badDepthRes.stderr) as { error: { code: string } };
+      assert.equal(errJson.error.code, "CONTRACT_INVALID");
+    }
+
+    // 4. Redacted holdouts vs --reveal-holdouts + slice preservation
+    const merged: ContractV02 = readContractWithHoldouts(tmpDir);
+    merged.invariants.push({
+      id: "inv-cli-holdout-golden",
+      domain: "cli",
+      type: "command",
+      severity: "hard",
+      holdout: true,
+      holdoutHint: "Golden output holdout",
+      description: "Holdout golden stdout check",
+      tags: ["cli", "holdout"],
+      input: { args: ["run", "--holdout"] },
+      expected: { exitCode: 0, goldenStdout: "SECRET_GOLDEN_OUTPUT\n" },
+      tolerance: {}
+    });
+    const visibleHelp = merged.invariants.find((i) => i.holdout !== true);
+    assert.ok(visibleHelp);
+    merged.slices = [{ id: "cli-core", title: "CLI Core", invariantIds: [visibleHelp.id], status: "pending" }];
+    writeContract(merged, tmpDir, { force: true });
+
+    const redactedRes = spawnSync(
+      process.execPath,
+      [CLI, "verify", "--target", brokenCmd],
+      { cwd: tmpDir, encoding: "utf8", env }
+    );
+    assert.equal(redactedRes.status, 1);
+    const redactedReport = JSON.parse(redactedRes.stdout) as ParityReport;
+    const redactedGolden = redactedReport.results.find((r) => r.id === "inv-cli-holdout-golden");
+    assert.ok(redactedGolden);
+    assert.equal(redactedGolden.status, "fail");
+    assert.equal(redactedGolden.metrics?.redacted, true);
+    assert.equal(redactedGolden.diff, undefined);
+    assert.deepEqual(redactedGolden.failures, ["Golden output holdout"]);
+    assert.equal(redactedRes.stdout.includes("SECRET_MISSING_FORMAT_TOKEN"), false);
+    assert.equal(redactedRes.stdout.includes("SECRET_UNKNOWN_CMD_TOKEN"), false);
+    assert.equal(redactedRes.stdout.includes("SECRET_GOLDEN_OUTPUT"), false);
+
+    const revealedRes = spawnSync(
+      process.execPath,
+      [CLI, "verify", "--target", brokenCmd, "--reveal-holdouts"],
+      { cwd: tmpDir, encoding: "utf8", env }
+    );
+    assert.equal(revealedRes.status, 1);
+    const revealedReport = JSON.parse(revealedRes.stdout) as ParityReport;
+    const revealedGolden = revealedReport.results.find((r) => r.id === "inv-cli-holdout-golden");
+    assert.ok(revealedGolden);
+    assert.equal(revealedGolden.status, "fail");
+    assert.notEqual(revealedGolden.metrics?.redacted, true);
+    assert.ok(revealedGolden.diff && "goldenStdout" in revealedGolden.diff);
+    assert.ok(revealedGolden.failures?.some((f) => f.includes("stdout differs from golden")));
+    assert.equal(revealedRes.stdout.includes("SECRET_MISSING_FORMAT_TOKEN"), true);
+    assert.equal(revealedRes.stdout.includes("SECRET_UNKNOWN_CMD_TOKEN"), true);
+
+    // Slice update preserves holdouts
+    const sliceRes = spawnSync(
+      process.execPath,
+      [CLI, "verify", "--target", refCmd, "--slice", "cli-core"],
+      { cwd: tmpDir, encoding: "utf8", env }
+    );
+    assert.equal(sliceRes.status, 0, sliceRes.stdout + sliceRes.stderr);
+    assert.ok(readHoldouts(tmpDir).length >= 3);
+
+    // Watch slice update preserves holdouts and passes preserveHoldouts: true
+    let watchWriteOpts: { force?: boolean; preserveHoldouts?: boolean } | undefined;
+    const watchHandle = await startWatch(
+      { target: refCmd, cwd: tmpDir, sliceIds: ["cli-core"], debounceMs: 5, maxRuns: 1 },
+      {
+        writeContract: (c, dir, opts) => {
+          watchWriteOpts = opts;
+          return writeContract(c, dir, opts);
+        },
+        fsWatch: () => ({ close: () => {} })
+      }
+    );
+    await watchHandle.done;
+    assert.deepEqual(watchWriteOpts, { force: true, preserveHoldouts: true });
+    assert.ok(readHoldouts(tmpDir).length >= 3);
+
+    // 5. Web CLI --crawl-depth 2 and --holdout-route /secret-admin wiring
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      if (req.url === "/about") {
+        res.end("<html><head><title>About</title></head><body><h1>About Page</h1></body></html>");
+      } else if (req.url === "/secret-admin") {
+        res.end("<html><head><title>Admin Secret</title></head><body><h1>Secret Console</h1></body></html>");
+      } else {
+        res.end('<html><head><title>Home</title></head><body><h1>Home</h1><a href="/about">About</a></body></html>');
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const webIngest = await runCliAsync(
+        [
+          "ingest",
+          "--domain",
+          "web",
+          "--source",
+          baseUrl,
+          "--crawl-depth",
+          "2",
+          "--holdout-route",
+          "/secret-admin",
+          "--force"
+        ],
+        { cwd: webDir, env }
+      );
+      assert.equal(webIngest.status, 0, webIngest.stderr);
+      const webJson = JSON.parse(webIngest.stdout) as { ok: boolean; holdouts: number; specPath?: string };
+      assert.equal(webJson.ok, true);
+      assert.ok(webJson.holdouts >= 1);
+      assert.ok(webJson.specPath && fs.existsSync(webJson.specPath));
+
+      const webContract = readContract(webDir);
+      const crawledPaths = webContract.invariants.map((inv) => inv.input.path);
+      assert.ok(crawledPaths.includes("/"), "expected crawled root route /");
+      assert.ok(crawledPaths.includes("/about"), "expected crawled depth-2 route /about");
+      assert.equal(crawledPaths.includes("/secret-admin"), false);
+
+      const webHoldouts = readHoldouts(webDir);
+      assert.ok(webHoldouts.some((inv) => inv.input.path === "/secret-admin"));
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(noSpecDir, { recursive: true, force: true });
+    fs.rmSync(webDir, { recursive: true, force: true });
   }
 });
