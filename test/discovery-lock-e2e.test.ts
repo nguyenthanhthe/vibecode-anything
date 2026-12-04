@@ -126,45 +126,50 @@ test(
   () => {
     const exDir = path.join(ROOT, "examples", "10-discover-refactor-lock");
     const beforeFiles = listFilesSorted(exDir);
-    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+    const spawnCwd = fs.mkdtempSync(path.join(os.tmpdir(), "vca-ex10-cwd-"));
 
-    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
-      cwd: ROOT,
-      encoding: "utf8",
-      timeout: 90000
-    });
-    if (res.error) throw res.error;
+    try {
+      const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+        cwd: spawnCwd,
+        encoding: "utf8",
+        timeout: 90000
+      });
+      if (res.error) throw res.error;
 
-    assert.equal(
-      res.status,
-      0,
-      `10-discover-refactor-lock failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
-    );
-    assert.match(res.stdout, /1\. scaffold mini project -> ok \(/);
-    assert.match(
-      res.stdout,
-      /2\. discover \(--pretty \+ JSON\) -> ok \(cli=bin\/ledger\.mjs, routes=\d+, specs=1, ports=4100, zero secrets\)/
-    );
-    assert.match(
-      res.stdout,
-      /3\. lock --strict --pretty \(no --source\) -> exit 0 \(\[LOCKED\], domain=cli, \d+ visible \+ \d+ vault holdouts, parity=100%\)/
-    );
-    assert.match(
-      res.stdout,
-      /4\. verify buggy refactor --strict -> exit 1 \(gate=fail, hardFailed=\d+, visible=inv-cli-noargs, redactedHoldouts=\d+\)/
-    );
-    assert.match(
-      res.stdout,
-      /5\. lock --check \(tampered contract\) -> exit 1 \(valid=false, contractTampered=true\)/
-    );
-    assert.match(
-      res.stdout,
-      /6\. restore \+ clean refactor -> lock --check exit 0 \(sourceChanged=true, contractTampered=false\) & verify --strict exit 0 \(hard=\d+\/\d+, parity=100%\)/
-    );
+      assert.equal(
+        res.status,
+        0,
+        `10-discover-refactor-lock failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+      );
+      assert.match(res.stdout, /1\. scaffold mini project -> ok \(/);
+      assert.match(
+        res.stdout,
+        /2\. discover \(--pretty \+ JSON\) -> ok \(cli=bin\/ledger\.mjs, routes=\d+, specs=1, ports=4100, zero secrets\)/
+      );
+      assert.match(
+        res.stdout,
+        /3\. lock --strict --pretty \(no --source\) -> exit 0 \(\[LOCKED\], domain=cli, \d+ visible \+ \d+ vault holdouts, parity=100%\)/
+      );
+      assert.match(
+        res.stdout,
+        /4\. verify buggy refactor --strict -> exit 1 \(gate=fail, hardFailed=\d+, visible=inv-cli-noargs, redactedHoldouts=\d+\)/
+      );
+      assert.match(
+        res.stdout,
+        /5\. lock --check \(tampered contract\) -> exit 1 \(valid=false, contractTampered=true\)/
+      );
+      assert.match(
+        res.stdout,
+        /6\. restore \+ clean refactor -> lock --check exit 0 \(sourceChanged=true, contractTampered=false\) & verify --strict exit 0 \(hard=\d+\/\d+, parity=100%\)/
+      );
 
-    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false, "must leave zero .vibecode/ in example dir");
-    assert.deepEqual(listFilesSorted(exDir), beforeFiles, "must leave zero untracked files in example dir");
-    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode, "must leave zero .vibecode/ in repo root");
+      assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false, "must leave zero .vibecode/ in example dir");
+      assert.deepEqual(listFilesSorted(exDir), beforeFiles, "must leave zero untracked files in example dir");
+      assert.equal(fs.existsSync(path.join(spawnCwd, ".vibecode")), false, "must leave zero .vibecode/ in caller cwd");
+      assert.deepEqual(listFilesSorted(spawnCwd), [], "must leave zero residue in caller cwd");
+    } finally {
+      fs.rmSync(spawnCwd, { recursive: true, force: true });
+    }
   }
 );
 
