@@ -1055,7 +1055,7 @@ test("Adversarial scheduler: sync throws (index 0 & middle), 4-way simultaneous 
   }
 });
 
-test("Adversarial scheduler: rejects every invalid concurrency & hostile object, and runs 5,000 items in O(N) (<200ms) in exact order", async () => {
+test("Adversarial scheduler: rejects every invalid concurrency & hostile object, and runs 5,000 items in <50ms in exact order", async () => {
   const nullProtoCircular = Object.create(null) as Record<string, unknown>;
   nullProtoCircular.self = nullProtoCircular;
   const throwingProxy = new Proxy(
@@ -1104,15 +1104,17 @@ test("Adversarial scheduler: rejects every invalid concurrency & hostile object,
     (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
   );
 
-  // Warm up V8 JIT before measuring 5,000 microtask items under parallel CI contention
-  await runBoundedParallel([0, 1, 2, 3, 4, 5, 6, 7], async (x) => x * 3 + 1, { concurrency: 4 });
+  // Warm up V8 JIT before measuring 5,000 microtask items (strict <50ms steady-state ceiling)
+  const warmupItems = Array.from({ length: 64 }, (_, i) => i);
+  const microWorker = async (x: number): Promise<number> => x * 3 + 1;
+  await runBoundedParallel(warmupItems, microWorker, { concurrency: 4 });
   const items = Array.from({ length: 5000 }, (_, i) => i);
   const t0 = performance.now();
-  const out = await runBoundedParallel(items, async (x) => x * 3 + 1, { concurrency: 4 });
+  const out = await runBoundedParallel(items, microWorker, { concurrency: 4 });
   const elapsed = performance.now() - t0;
 
   assert.equal(out.length, 5000);
-  assert.ok(elapsed < 200, `Expected 5,000 microtask items <200ms, got ${elapsed.toFixed(1)}ms`);
+  assert.ok(elapsed < 50, `Expected 5,000 microtask items <50ms, got ${elapsed.toFixed(1)}ms`);
   for (let i = 0; i < 5000; i++) {
     assert.equal(out[i], i * 3 + 1);
   }

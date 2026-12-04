@@ -96,40 +96,88 @@ export async function runBoundedParallel<T, R>(
 
   const workerCount = Math.min(concurrency, total);
   let cursor = 0;
+  let active = workerCount;
   let aborted = false;
   let hasError = false;
   let firstErrorIndex = total;
   let firstError: unknown;
 
-  const runLane = async (): Promise<void> => {
-    while (!aborted) {
-      const idx = cursor;
-      if (idx >= total) {
-        return;
-      }
-      cursor = idx + 1;
-      try {
-        results[idx] = await worker(items[idx], idx);
-      } catch (err: unknown) {
-        aborted = true;
-        if (!hasError || idx < firstErrorIndex) {
-          hasError = true;
-          firstErrorIndex = idx;
-          firstError = err;
+  return new Promise<R[]>((resolve, reject) => {
+    const finishLane = (): void => {
+      if (--active === 0) {
+        if (hasError) {
+          reject(firstError);
+        } else {
+          resolve(results);
         }
-        return;
       }
+    };
+
+    const recordError = (idx: number, err: unknown): void => {
+      aborted = true;
+      if (!hasError || idx < firstErrorIndex) {
+        hasError = true;
+        firstErrorIndex = idx;
+        firstError = err;
+      }
+      finishLane();
+    };
+
+    // Each lane reuses a single pair of settlement callbacks across all items it pulls,
+    // avoiding per-item closures, async-frame suspensions, and Promise.all overhead.
+    for (let lane = 0; lane < workerCount; lane++) {
+      let currentIdx = -1;
+      let awaiting = false;
+
+      const onFulfill = (value: R): void => {
+        if (!awaiting) return;
+        awaiting = false;
+        results[currentIdx] = value;
+        pump();
+      };
+
+      const onReject = (err: unknown): void => {
+        if (!awaiting) return;
+        awaiting = false;
+        recordError(currentIdx, err);
+      };
+
+      const pump = (): void => {
+        while (!aborted) {
+          const idx = cursor;
+          if (idx >= total) {
+            finishLane();
+            return;
+          }
+          cursor = idx + 1;
+          currentIdx = idx;
+          let ret: Promise<R> | R;
+          try {
+            ret = worker(items[idx], idx);
+            if (ret instanceof Promise && ret.then === Promise.prototype.then) {
+              awaiting = true;
+              ret.then(onFulfill, onReject);
+              return;
+            }
+            if (
+              ret !== null &&
+              (typeof ret === "object" || typeof ret === "function") &&
+              typeof (ret as PromiseLike<R>).then === "function"
+            ) {
+              awaiting = true;
+              Promise.resolve(ret).then(onFulfill, onReject);
+              return;
+            }
+          } catch (err: unknown) {
+            recordError(idx, err);
+            return;
+          }
+          results[idx] = ret as R;
+        }
+        finishLane();
+      };
+
+      pump();
     }
-  };
-
-  const lanes = new Array<Promise<void>>(workerCount);
-  for (let lane = 0; lane < workerCount; lane++) {
-    lanes[lane] = runLane();
-  }
-  await Promise.all(lanes);
-
-  if (hasError) {
-    throw firstError;
-  }
-  return results;
+  });
 }
