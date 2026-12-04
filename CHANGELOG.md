@@ -27,6 +27,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **7-client MCP + skill onboarding (`src/setup/index.ts`, `src/core/doctor.ts`):** Added `codex`, `opencode`, `windsurf`, and `cline` alongside `claude-code`, `cursor`, and `antigravity` with smart `--clients auto` / `--clients all`.
 - **Zero-dep OpenAPI `.yaml`/`.yml` parser (`src/core/yaml.ts`), `--pretty` terminal formatter (`src/core/format.ts`), & CI badge/PR Markdown (`src/core/badge.ts`, `report --badge --markdown`):** Auto-detects `.har` and OpenAPI `.yaml`/`.yml`, renders clean human summaries, and exports flat-square SVG badges + redacted PR Markdown summaries.
 - **Adversarial security hardening (`test/adversarial-hardening.test.ts`):** Hardened PNG CRC32/dimension/zlib-bomb checks, fixed `.har` URL query secret token leaks, verified HTML XSS escaping, and added compiled full-journey E2E coverage (`test/v04-full-journey-e2e.test.ts`).
+- **Drop-in Composite GitHub Action (`action.yml`, `test/action-ci.test.ts`):** Exposes `uses: nguyenthanhthe/vibecode-anything@master` with `target`, `strict`, `slice`, `cache`, `badge`, `markdown`, and auto-posted `$GITHUB_STEP_SUMMARY` reports while preserving the exact parity gate exit code.
+- **Programmatic ESM + TypeScript SDK (`src/index.ts`, `package.json`, `test/sdk-exports.test.ts`):** Exposes clean `.` (`dist/index.js` + `dist/index.d.ts`) and `./cli` (`dist/cli.js`) package exports with zero runtime dependencies.
+- **OpenAPI 3.0.3 YAML Walkthrough (`examples/05-openapi-yaml-rebuild`):** Offline showcase covering zero-flag `.yaml` ingest (`$ref` + `allOf`), `--pretty` differential HTTP checks, parity SVG badge, and PR Markdown generation.
+- **Cross-Node CI matrix (`.github/workflows/ci.yml`):** Full test & benchmark suite across `ubuntu-latest` (Node 22/24), `windows-latest` (Node 22), and `ubuntu-latest` Node 20 compiled-JS runtime verification.
 
 ### Changed
 - Replaced Windows `.cmd`/`.bat` `shell: true` invocation with `cmd.exe /d /s /c` + `windowsVerbatimArguments: true` (`src/core/exec.ts`, `src/core/adapters.ts`, `src/ingestors/video.ts`), eliminating Node `DEP0190` deprecation warnings.

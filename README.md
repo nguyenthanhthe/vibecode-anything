@@ -138,6 +138,32 @@ vibecode-anything status
 vibecode-anything diff --invariant inv-cli-help
 ```
 
+### Drop-in GitHub Action (CI Gate)
+
+Enforce behavioral + visual parity on every pull request with `action.yml`, automatically posting `.vibecode/pr-summary.md` to the job summary and emitting a flat-square SVG badge:
+
+```yaml
+- uses: nguyenthanhthe/vibecode-anything@master
+  with:
+    target: "node ./dist/server.js"
+    strict: "true"
+    cache: "true"
+    badge: ".vibecode/parity.svg"
+```
+
+### Programmatic TypeScript SDK
+
+Embed ingestion, differential verification, YAML parsing, interactive HTML reports, and badge generation directly in Node.js `>=20` / TypeScript via `vibecode-anything`:
+
+```ts
+import { ingest, verifyContract, readContract, writeHtmlReport, renderParityBadgeSvg } from "vibecode-anything";
+
+await ingest({ source: "./petstore.yaml", cwd: process.cwd(), force: true });
+const report = await verifyContract(readContract(process.cwd()), { target: "http://127.0.0.1:3000", cwd: process.cwd() });
+writeHtmlReport({ contract: readContract(process.cwd()), report, workspaceDir: process.cwd() });
+const svg = renderParityBadgeSvg(report);
+```
+
 ## How It Works
 
 ```mermaid
@@ -175,6 +201,7 @@ node examples/01-cli-rebuild/run.ts          # CLI ingest -> broken build fails 
 node examples/02-web-image-rebuild/run.ts    # Web HTTP fallback + pure-Node PNG soft-warn vs --strict + diff PNG
 node examples/03-gron-cli-rebuild/run.ts     # Real-world gron CLI rebuild -> external holdout redaction -> deterministic SPEC.md
 node examples/04-autonomous-run-loop/run.ts  # Closed-loop Goldfish run (mock agent): Iter 1 fail -> Iter 2 fix -> 100% + report.html
+node examples/05-openapi-yaml-rebuild/run.ts # OpenAPI 3.0.3 YAML auto-ingest -> HTTP verify --pretty -> badge SVG + PR Markdown
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -183,6 +210,7 @@ node examples/04-autonomous-run-loop/run.ts  # Closed-loop Goldfish run (mock ag
 | [Example 02 — Web & Image Rebuild (`StatusPulse`)](examples/02-web-image-rebuild/README.md) | `web`, `image` | Catches missing `<nav>` / `<table>` / `<title>` on HTTP `200` routes via `fetch` fallback, then compares default soft-warn (`exit 0`) vs `--strict` (`exit 1`) + pixel-diff PNG. |
 | [Example 03 — Real-World `gron` CLI Rebuild (`gron-cli`)](examples/03-gron-cli-rebuild/README.md) | `cli` | Rebuilds `gron` + `--ungron` against isolated external holdout probes, verifies byte-for-byte deterministic `.vibecode/SPEC.md`, redacts failing holdouts, and proves `100%` strict parity. |
 | [Example 04 — Autonomous Goldfish `run` Loop](examples/04-autonomous-run-loop/README.md) | `cli` | Drives `vibecode-anything run` end-to-end with a deterministic fresh-context mock agent from failing build to `100%` parity and writes `.vibecode/report.html`. |
+| [Example 05 — OpenAPI 3.0.3 YAML API Rebuild (`petstore`)](examples/05-openapi-yaml-rebuild/README.md) | `api` | Auto-ingests OpenAPI 3.0.3 YAML (`$ref` + `allOf`) without `--domain`, catches schema/filter/404 bugs on HTTP `200`, passes `--pretty`, and emits `.vibecode/report.html`, parity SVG badge, and PR Markdown summary. |
 
 ## Benchmarks
 

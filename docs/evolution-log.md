@@ -200,3 +200,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **208 / 209 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline; warm `--cache` replay achieved **2.43x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run`):** **84 files**, `187.6 kB` tarball, zero test/temp leaks.
+
+---
+
+## Cycle 9 — Drop-In GitHub Action, Programmatic TypeScript SDK & OpenAPI YAML Showcase (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `sdk-exports` | `0665ae1` | Created typed ESM + `.d.ts` SDK barrel (`src/index.ts`) and `"exports"` (`"."` + `"./cli"`) map in `package.json`, verified by `test/sdk-exports.test.ts` (`3/3` tests) | Swarm `sdk-exports` (`gemini-4-neon-high`) — succeeded cleanly |
+| `openapi-showcase` | `d26c468` | Built offline OpenAPI 3.0.3 YAML walkthrough (`examples/05-openapi-yaml-rebuild/`) with zero-flag `ingest`, `--pretty` HTTP verify, parity SVG badge & PR Markdown summary (`test/examples-docs.test.ts` `8/8` pass) | Swarm `openapi-showcase` (`gemini-4-neon-high`) — succeeded cleanly |
+| `github-action` | `f8ca134` | Built drop-in composite GitHub Action (`action.yml`) with `env:`-safe inputs, `$GITHUB_OUTPUT` metrics, `$GITHUB_STEP_SUMMARY`, and `test/action-ci.test.ts` (`3/3` tests parsing `action.yml` + `ci.yml` via `parseYaml`) | Swarm `github-action` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 9 Docs & Integration | Coordinator | Merged all 3 Cycle 6 branches cleanly, verified green 4/4 GitHub Actions CI (`47270357206`), and updated `README.md` (GitHub Action + TypeScript SDK + Example 05), `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 9`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0; emits `dist/index.js` + `dist/index.d.ts`)**
+- **Test Suite (`npm test`):** **215 / 216 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline.
+- **Package Dry-Run (`npm pack --dry-run`):** **86 files**, `190.1 kB` tarball (`823.0 kB` unpacked), includes `dist/index.js` + `dist/index.d.ts`, zero test/temp leaks.

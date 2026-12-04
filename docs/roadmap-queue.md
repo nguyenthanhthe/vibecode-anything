@@ -43,3 +43,6 @@
 
 - [x] **Zero-Dep OpenAPI YAML Parser, CI Parity Badge/PR Markdown Summary & Full-Journey E2E**
   - **Scope:** Zero-dependency YAML 1.2 subset parser (`src/core/yaml.ts`) wired into `ingestApi()`, GitHub parity SVG badge + PR summary Markdown generator (`src/core/badge.ts`, `report --badge`/`--markdown`), and full-journey offline E2E suite (`test/v04-full-journey-e2e.test.ts`).
+
+- [x] **Drop-In Composite GitHub Action, Public TypeScript SDK Exports & OpenAPI YAML Showcase**
+  - **Scope:** Composite `action.yml` (`uses: nguyenthanhthe/vibecode-anything@master`) + `test/action-ci.test.ts`, public ESM + `.d.ts` barrel `src/index.ts` + `package.json` `exports` + `test/sdk-exports.test.ts`, offline `examples/05-openapi-yaml-rebuild/` showcase, and green Node 20/22/24 CI matrix.
