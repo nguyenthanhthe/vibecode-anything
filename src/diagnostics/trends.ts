@@ -115,6 +115,10 @@ const MAX_BRIEF_CHARS_CAP = 1_000_000;
 const MAX_ID_CHARS = 160;
 const MAX_META_CHARS = 64;
 const MAX_VISIBLE_SAMPLES_PER_ENTRY = 2000;
+const MAX_TREND_ARRAY_SCAN = 100_000;
+const MAX_INVARIANT_ARRAY_SCAN = 20_000;
+const MAX_ID_SANITIZE_CACHE = 4096;
+const READ_CHUNK_BYTES = 64 * 1024;
 const LATENCY_DRIFT_RATIO_THRESHOLD = 1.5;
 const LATENCY_DRIFT_DELTA_MS_THRESHOLD = 25;
 const INVARIANT_DRIFT_MIN_RATIO = 1.2;
@@ -158,10 +162,11 @@ function safeIsArray(value: unknown): value is readonly unknown[] {
   }
 }
 
-function safeLength(arr: readonly unknown[]): number {
+function safeLength(arr: readonly unknown[], maxLen = MAX_TREND_ARRAY_SCAN): number {
   try {
     const len = arr.length;
-    return typeof len === "number" && Number.isFinite(len) && len > 0 ? Math.floor(len) : 0;
+    if (typeof len !== "number" || !Number.isFinite(len) || len <= 0) return 0;
+    return Math.min(maxLen, Math.floor(len));
   } catch {
     return 0;
   }
@@ -228,8 +233,10 @@ function isHoldoutResult(result: unknown): boolean {
   return (
     own(metrics, "redacted") === true ||
     own(metrics, "holdout") === true ||
+    typeof own(metrics, "holdoutHint") === "string" ||
     own(result, "redacted") === true ||
-    own(result, "holdout") === true
+    own(result, "holdout") === true ||
+    typeof own(result, "holdoutHint") === "string"
   );
 }
 
@@ -361,7 +368,7 @@ export function buildTrendEntry(report: ParityReport, options?: RecordTrendOptio
   let inferredSoftTotal = 0;
   const visibleInvariants: TrendInvariantSample[] = [];
 
-  const resultsLen = safeLength(results);
+  const resultsLen = safeLength(results, MAX_INVARIANT_ARRAY_SCAN);
   for (let i = 0; i < resultsLen; i++) {
     let item: unknown;
     try {
@@ -453,22 +460,57 @@ export function buildTrendEntry(report: ParityReport, options?: RecordTrendOptio
   };
 }
 
-function resolveRealOrAncestor(absPath: string): string {
+function resolveRealOrAncestor(
+  absPath: string,
+  hopsLeft = 16,
+  visited = new Set<string>()
+): string {
+  const normKey = process.platform === "win32" ? absPath.toLowerCase() : absPath;
+  if (visited.has(normKey)) {
+    throw configInvalid("Trends ledger symlink cycle detected.");
+  }
+  if (hopsLeft < 0) {
+    throw configInvalid("Trends ledger symlink chain exceeded maximum resolution depth.");
+  }
+  visited.add(normKey);
+
   let probe = absPath;
   const trailing: string[] = [];
   for (let steps = 0; steps < 64; steps++) {
+    let lstat: fs.Stats;
     try {
-      if (fs.existsSync(probe)) {
-        const realAncestor = fs.realpathSync(probe);
-        return trailing.length > 0 ? path.join(realAncestor, ...trailing.reverse()) : realAncestor;
+      lstat = fs.lstatSync(probe);
+    } catch (err: unknown) {
+      const code = errorCode(err);
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        const parent = path.dirname(probe);
+        if (parent === probe) break;
+        trailing.push(path.basename(probe));
+        probe = parent;
+        continue;
       }
-    } catch {
-      return absPath;
+      throw configInvalid(`Trends ledger path could not be verified safely (${code ?? "FS_ERROR"}).`);
     }
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    trailing.push(path.basename(probe));
-    probe = parent;
+
+    if (lstat.isSymbolicLink()) {
+      let linkTarget: string;
+      try {
+        linkTarget = fs.readlinkSync(probe);
+      } catch {
+        throw configInvalid("Trends ledger symlink could not be resolved safely.");
+      }
+      const nextBase = path.resolve(path.dirname(probe), linkTarget);
+      const nextFull = trailing.length > 0 ? path.join(nextBase, ...trailing.reverse()) : nextBase;
+      return resolveRealOrAncestor(nextFull, hopsLeft - 1, visited);
+    }
+
+    try {
+      const realAncestor = fs.realpathSync(probe);
+      return trailing.length > 0 ? path.join(realAncestor, ...trailing.reverse()) : realAncestor;
+    } catch (err: unknown) {
+      const code = errorCode(err);
+      throw configInvalid(`Trends ledger path could not be resolved safely (${code ?? "FS_ERROR"}).`);
+    }
   }
   return absPath;
 }
@@ -492,8 +534,15 @@ function checkSymlinkConfinement(targetPath: string, realCwd: string, label: str
   }
 
   if (lstat.isSymbolicLink()) {
+    const visited = new Set<string>();
     let cursor = targetPath;
     for (let hop = 0; hop < 16; hop++) {
+      const cursorKey = process.platform === "win32" ? cursor.toLowerCase() : cursor;
+      if (visited.has(cursorKey)) {
+        throw configInvalid(`${label} symlink cycle detected.`);
+      }
+      visited.add(cursorKey);
+
       let curStat: fs.Stats;
       try {
         curStat = fs.lstatSync(cursor);
@@ -537,9 +586,10 @@ function checkSymlinkConfinement(targetPath: string, realCwd: string, label: str
     } catch (err: unknown) {
       if (err instanceof VibecodeError) throw err;
       const code = errorCode(err);
-      if (code !== "ENOENT") {
-        throw configInvalid(`${label} symlink could not be verified safely.`);
+      if (code === "ENOENT") {
+        throw configInvalid(`${label} must not be a dangling symlink.`);
       }
+      throw configInvalid(`${label} symlink could not be verified safely.`);
     }
   } else {
     try {
@@ -564,6 +614,7 @@ function resolveConfinedTrendsPaths(cwd: string): {
   realCwd: string;
   vibecodeDir: string;
   trendsPath: string;
+  fileLstat: fs.Stats | null;
 } {
   if (typeof cwd !== "string" || !cwd.trim() || PATH_CONTROL_RE.test(cwd)) {
     throw configInvalid("Workspace directory for trends ledger must be a valid path string.");
@@ -619,14 +670,26 @@ function resolveConfinedTrendsPaths(cwd: string): {
     }
   }
 
-  return { resolvedCwd, realCwd, vibecodeDir, trendsPath };
+  return { resolvedCwd, realCwd, vibecodeDir, trendsPath, fileLstat };
 }
 
 function parseJsonSafely(line: string): unknown {
   return JSON.parse(line, (key, value) => (isForbiddenObjectKey(key) ? undefined : value));
 }
 
-function normalizeTrendEntry(raw: unknown): TrendEntry | null {
+function sanitizeCachedId(rawId: string, cache?: Map<string, string>): string {
+  if (cache) {
+    const hit = cache.get(rawId);
+    if (hit !== undefined) return hit;
+  }
+  const clean = sanitizeSingleLine(rawId, MAX_ID_CHARS);
+  if (cache && cache.size < MAX_ID_SANITIZE_CACHE) {
+    cache.set(rawId, clean);
+  }
+  return clean;
+}
+
+function normalizeTrendEntry(raw: unknown, idCache?: Map<string, string>): TrendEntry | null {
   if (!isRecord(raw)) return null;
 
   const rawTs = own(raw, "timestamp");
@@ -669,7 +732,7 @@ function normalizeTrendEntry(raw: unknown): TrendEntry | null {
   const visibleInvariants: TrendInvariantSample[] = [];
   const rawVisible = own(raw, "visibleInvariants");
   if (safeIsArray(rawVisible)) {
-    const rawVisibleLen = safeLength(rawVisible);
+    const rawVisibleLen = safeLength(rawVisible, MAX_INVARIANT_ARRAY_SCAN);
     for (let i = 0; i < rawVisibleLen && visibleInvariants.length < MAX_VISIBLE_SAMPLES_PER_ENTRY; i++) {
       let sample: unknown;
       try {
@@ -683,7 +746,7 @@ function normalizeTrendEntry(raw: unknown): TrendEntry | null {
       const rawStatus = own(sample, "status");
       if (typeof rawId !== "string" || typeof rawStatus !== "string") continue;
       if (!VALID_INVARIANT_STATUSES.has(rawStatus as InvariantStatus)) continue;
-      const id = sanitizeSingleLine(rawId, MAX_ID_CHARS);
+      const id = sanitizeCachedId(rawId, idCache);
       if (!id) continue;
       const durationMs = roundNum(finiteNonNeg(own(sample, "durationMs"), 0), 3);
       visibleInvariants.push({ id, status: rawStatus as InvariantStatus, durationMs });
@@ -708,16 +771,38 @@ function normalizeTrendEntry(raw: unknown): TrendEntry | null {
   };
 }
 
+function readBoundedFileUtf8(fd: number, maxBytes: number): string {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  const scratch = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+  while (true) {
+    const remaining = maxBytes - totalBytes + 1;
+    const toRead = Math.min(scratch.length, remaining);
+    const n = fs.readSync(fd, scratch, 0, toRead, null);
+    if (n <= 0) break;
+    totalBytes += n;
+    if (totalBytes > maxBytes) {
+      throw configInvalid(`${TRENDS_FILE} exceeds maximum allowed size of ${maxBytes} bytes.`);
+    }
+    chunks.push(Buffer.from(scratch.subarray(0, n)));
+  }
+  return chunks.length === 0 ? "" : Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
 /**
  * Reads chronological trend entries from `.vibecode/trends.ndjson`.
  * Rejects symlink escapes, vault paths, and oversized files (> 4 MiB) with `VibecodeError("CONFIG_INVALID")`.
  */
 export function readTrendEntries(cwd: string, options?: { limit?: number }): TrendEntry[] {
-  const { trendsPath } = resolveConfinedTrendsPaths(cwd);
+  const { trendsPath, fileLstat } = resolveConfinedTrendsPaths(cwd);
 
+  const noFollowFlag =
+    typeof fs.constants.O_NOFOLLOW === "number" && (!fileLstat || !fileLstat.isSymbolicLink())
+      ? fs.constants.O_NOFOLLOW
+      : 0;
   let fd: number;
   try {
-    fd = fs.openSync(trendsPath, "r");
+    fd = fs.openSync(trendsPath, fs.constants.O_RDONLY | noFollowFlag);
   } catch (err: unknown) {
     const code = errorCode(err);
     if (code === "ENOENT" || code === "ENOTDIR") return [];
@@ -735,12 +820,13 @@ export function readTrendEntries(cwd: string, options?: { limit?: number }): Tre
         `${TRENDS_FILE} exceeds maximum allowed size of ${MAX_TRENDS_FILE_BYTES} bytes.`
       );
     }
-    content = fs.readFileSync(fd, "utf8");
+    content = readBoundedFileUtf8(fd, MAX_TRENDS_FILE_BYTES);
   } finally {
     fs.closeSync(fd);
   }
 
   const entries: TrendEntry[] = [];
+  const idCache = new Map<string, string>();
   const lines = content.split(/\r?\n/);
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -751,7 +837,7 @@ export function readTrendEntries(cwd: string, options?: { limit?: number }): Tre
     } catch {
       continue;
     }
-    const normalized = normalizeTrendEntry(parsed);
+    const normalized = normalizeTrendEntry(parsed, idCache);
     if (normalized) entries.push(normalized);
   }
 
@@ -808,14 +894,21 @@ export function appendTrendEntry(
   checkSymlinkConfinement(vibecodeDir, realCwd, ".vibecode directory");
 
   const tmpPath = `${trendsPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  let wroteTmp = false;
   try {
     fs.writeFileSync(tmpPath, payload, { encoding: "utf8", flag: "wx" });
+    wroteTmp = true;
+    // Re-verify confinement right before atomic swap to narrow TOCTOU windows.
+    checkSymlinkConfinement(vibecodeDir, realCwd, ".vibecode directory");
+    checkSymlinkConfinement(trendsPath, realCwd, TRENDS_FILE);
     fs.renameSync(tmpPath, trendsPath);
   } catch (err: unknown) {
-    try {
-      fs.rmSync(tmpPath, { force: true });
-    } catch {
-      // ignore temp file cleanup error
+    if (wroteTmp) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore temp file cleanup error
+      }
     }
     throw err;
   }
@@ -1032,8 +1125,9 @@ export function analyzeTrends(
   options?: AnalyzeTrendsOptions
 ): TrendReport {
   const validEntries: TrendEntry[] = [];
+  const idCache = new Map<string, string>();
   if (safeIsArray(entries)) {
-    const entriesLen = safeLength(entries);
+    const entriesLen = safeLength(entries, MAX_TREND_ARRAY_SCAN);
     for (let i = 0; i < entriesLen; i++) {
       let raw: unknown;
       try {
@@ -1041,7 +1135,7 @@ export function analyzeTrends(
       } catch {
         continue;
       }
-      const normalized = normalizeTrendEntry(raw);
+      const normalized = normalizeTrendEntry(raw, idCache);
       if (normalized) validEntries.push(normalized);
     }
   }
@@ -1183,12 +1277,16 @@ export function formatPrettyTrends(
   );
 
   const latest = own(safeReport, "latest");
-  const scoreDeltaLast = Number.isFinite(own(safeReport, "scoreDeltaLast"))
-    ? (own(safeReport, "scoreDeltaLast") as number)
-    : 0;
-  const scoreDeltaWindow = Number.isFinite(own(safeReport, "scoreDeltaWindow"))
-    ? (own(safeReport, "scoreDeltaWindow") as number)
-    : 0;
+  const rawScoreDeltaLast = own(safeReport, "scoreDeltaLast");
+  const scoreDeltaLast =
+    typeof rawScoreDeltaLast === "number" && Number.isFinite(rawScoreDeltaLast)
+      ? rawScoreDeltaLast
+      : 0;
+  const rawScoreDeltaWindow = own(safeReport, "scoreDeltaWindow");
+  const scoreDeltaWindow =
+    typeof rawScoreDeltaWindow === "number" && Number.isFinite(rawScoreDeltaWindow)
+      ? rawScoreDeltaWindow
+      : 0;
 
   if (isRecord(latest)) {
     const gate = sanitizeSingleLine(safeString(own(latest, "gateStatus")) || "unknown", 32);
@@ -1238,62 +1336,65 @@ export function formatPrettyTrends(
   );
 
   const rawSlowest = own(driftObj, "slowestInvariants");
-  const rawSlowestLen = safeIsArray(rawSlowest) ? safeLength(rawSlowest) : 0;
+  const rawSlowestLen = safeIsArray(rawSlowest) ? safeLength(rawSlowest, MAX_INVARIANT_ARRAY_SCAN) : 0;
   if (safeIsArray(rawSlowest) && rawSlowestLen > 0) {
-    lines.push("Slowest drifting invariants:");
-    for (let i = 0; i < Math.min(rawSlowestLen, MAX_SLOWEST_INVARIANTS); i++) {
+    const slowestLines: string[] = [];
+    for (let i = 0; i < rawSlowestLen && slowestLines.length < MAX_SLOWEST_INVARIANTS; i++) {
       let item: unknown;
       try {
         item = rawSlowest[i];
       } catch {
         continue;
       }
-      if (!isRecord(item)) continue;
+      if (!isRecord(item) || isHoldoutResult(item)) continue;
       const id = sanitizeSingleLine(safeString(own(item, "id")), MAX_ID_CHARS);
       if (!id) continue;
       const b = finiteNonNeg(own(item, "baselineMedianMs"), 0);
       const r = finiteNonNeg(own(item, "recentMedianMs"), 0);
       const ratRaw = own(item, "ratio");
       const rat = typeof ratRaw === "number" && Number.isFinite(ratRaw) ? ratRaw : 1;
-      lines.push(`  - ${id}: ${formatMs(b)} -> ${formatMs(r)} (${rat.toFixed(2)}x)`);
+      slowestLines.push(`  - ${id}: ${formatMs(b)} -> ${formatMs(r)} (${rat.toFixed(2)}x)`);
+    }
+    if (slowestLines.length > 0) {
+      lines.push("Slowest drifting invariants:");
+      lines.push(...slowestLines);
     }
   }
 
   const rawHotspots = own(safeReport, "hotspots");
-  const hotspotItems: Record<string, unknown>[] = [];
+  const hotspotLines: string[] = [];
   if (safeIsArray(rawHotspots)) {
-    const rawHotspotsLen = safeLength(rawHotspots);
-    for (let i = 0; i < Math.min(rawHotspotsLen, MAX_PRETTY_HOTSPOTS); i++) {
+    const rawHotspotsLen = safeLength(rawHotspots, MAX_INVARIANT_ARRAY_SCAN);
+    for (let i = 0; i < rawHotspotsLen && hotspotLines.length < MAX_PRETTY_HOTSPOTS; i++) {
       let item: unknown;
       try {
         item = rawHotspots[i];
       } catch {
         continue;
       }
-      if (isRecord(item)) hotspotItems.push(item);
-    }
-  }
-
-  if (hotspotItems.length === 0) {
-    lines.push("Hotspots: none (all visible invariants stable)");
-  } else {
-    lines.push(`Hotspots (${hotspotItems.length}):`);
-    for (const h of hotspotItems) {
-      const id = sanitizeSingleLine(safeString(own(h, "id")), MAX_ID_CHARS);
+      if (!isRecord(item) || isHoldoutResult(item)) continue;
+      const id = sanitizeSingleLine(safeString(own(item, "id")), MAX_ID_CHARS);
       if (!id) continue;
-      const runs = finiteNonNegInt(own(h, "runs"), 0);
-      const failures = finiteNonNegInt(own(h, "failures"), 0);
-      const failRate = clamp01(own(h, "failRate"));
-      const flips = finiteNonNegInt(own(h, "flips"), 0);
-      const lastStatus = sanitizeSingleLine(safeString(own(h, "lastStatus")) || "unknown", 16);
-      const avgDurationMs = finiteNonNeg(own(h, "avgDurationMs"), 0);
+      const runs = finiteNonNegInt(own(item, "runs"), 0);
+      const failures = finiteNonNegInt(own(item, "failures"), 0);
+      const failRate = clamp01(own(item, "failRate"));
+      const flips = finiteNonNegInt(own(item, "flips"), 0);
+      const lastStatus = sanitizeSingleLine(safeString(own(item, "lastStatus")) || "unknown", 16);
+      const avgDurationMs = finiteNonNeg(own(item, "avgDurationMs"), 0);
       const tag = flips > 0
         ? style("FLAKY", `${ANSI.bold}${ANSI.yellow}`, useColor)
         : style("CHRONIC", `${ANSI.bold}${ANSI.red}`, useColor);
-      lines.push(
+      hotspotLines.push(
         `  - [${tag}] ${id}: fail ${failures}/${runs} (${formatPct(failRate)}), flips ${flips}, last ${lastStatus}, avg ${formatMs(avgDurationMs)}`
       );
     }
+  }
+
+  if (hotspotLines.length === 0) {
+    lines.push("Hotspots: none (all visible invariants stable)");
+  } else {
+    lines.push(`Hotspots (${hotspotLines.length}):`);
+    lines.push(...hotspotLines);
   }
 
   return lines.join("\n");
