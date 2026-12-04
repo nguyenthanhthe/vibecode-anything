@@ -21,7 +21,7 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
   const stat = fs.statSync(INDEX_HTML_PATH);
   assert.ok(stat.size > 0, "docs/index.html must not be empty");
   assert.ok(stat.size < 120 * 1024, `docs/index.html must be < 120 KB, got ${stat.size} bytes`);
-  assert.ok(stat.size < 90 * 1024, `docs/index.html must stay under 90 KB target, got ${stat.size} bytes`);
+  assert.ok(stat.size < 90 * 1024, `docs/index.html must stay under 90 KiB (92,160 bytes) target, got ${stat.size} bytes`);
 
   const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
 
@@ -48,10 +48,13 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
 
   // Required links, commands, and benchmark metrics
   assert.ok(html.includes("demo/index.html"), "docs/index.html must link to demo/index.html");
-  assert.ok(html.includes("112 / 112"), "docs/index.html must include 112 / 112 benchmark accuracy");
+  assert.ok(html.includes("120 / 120"), "docs/index.html must include 120 / 120 benchmark accuracy");
   assert.ok(html.includes("100%"), "docs/index.html must include 100% accuracy");
-  assert.ok(html.includes("0 / 112"), "docs/index.html must include 0 / 112 baseline comparison");
-  assert.ok(html.includes("16 tasks"), "docs/index.html must reference 16 benchmark tasks");
+  assert.ok(html.includes("0 / 120"), "docs/index.html must include 0 / 120 baseline comparison");
+  assert.ok(html.includes("17 tasks"), "docs/index.html must reference 17 benchmark tasks");
+  assert.equal(html.includes("112 / 112"), false, "docs/index.html must not contain stale 112 / 112 benchmark counts");
+  assert.equal(html.includes("0 / 112"), false, "docs/index.html must not contain stale 0 / 112 benchmark counts");
+  assert.equal(html.includes("16 tasks"), false, "docs/index.html must not contain stale 16 tasks copy");
   assert.equal(html.includes("15 tasks"), false, "docs/index.html must not contain stale 15 tasks copy");
   assert.equal(html.includes("14 tasks"), false, "docs/index.html must not contain stale 14 tasks copy");
   assert.equal(html.includes("13 tasks"), false, "docs/index.html must not contain stale 13 tasks copy");
@@ -85,6 +88,11 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
   assert.ok(html.includes("export-load"), "docs/index.html must showcase export-load workflow");
   assert.ok(html.includes("export-load (k6, artillery, node-bench)"), "docs/index.html must showcase export-load formats");
   assert.ok(html.includes("examples/16-schema-load-export/"), "docs/index.html must showcase Example 16 walkthrough");
+  assert.ok(html.includes("export-docs"), "docs/index.html must showcase export-docs workflow");
+  assert.ok(html.includes("export-docs (markdown, html, llms-txt)"), "docs/index.html must showcase export-docs formats");
+  assert.ok(html.includes("llms-txt"), "docs/index.html must showcase export-docs llms-txt format");
+  assert.ok(html.includes("asyncapi"), "docs/index.html must showcase asyncapi ingestor workflow");
+  assert.ok(html.includes("examples/17-docs-asyncapi-export/"), "docs/index.html must showcase Example 17 walkthrough");
   assert.ok(html.includes("export-http"), "docs/index.html must showcase export-http workflow");
   assert.ok(html.includes("http-file"), "docs/index.html must showcase export-http http-file format");
   assert.ok(html.includes("export-client"), "docs/index.html must showcase export-client workflow");
@@ -111,15 +119,15 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
     assert.ok(html.includes(label), `docs/index.html must include domain tab "${label}"`);
   }
 
-  // All 9 benchmark categories and exact 112-mutant distribution
+  // All 9 benchmark categories and exact 120-mutant distribution
   const expectedCategoryCounts: Array<[string, number]> = [
-    ["cli", 11],
+    ["cli", 13],
     ["web", 12],
     ["image", 5],
     ["video", 5],
-    ["api", 50],
+    ["api", 54],
     ["repo", 5],
-    ["anticheat", 15],
+    ["anticheat", 17],
     ["holdout", 6],
     ["sandbox", 3]
   ];

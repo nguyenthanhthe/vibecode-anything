@@ -1,0 +1,215 @@
+asyncapi: "2.6.0"
+info:
+  title: Billing Hooks
+  version: "1.0.0"
+  description: >-
+    Compact AsyncAPI 2.6.0 webhook specification used by examples/17-docs-asyncapi-export
+    to demonstrate offline AsyncAPI ingestion with secret-header redaction, live webhook
+    verification, and interactive documentation export (Markdown, zero-CDN HTML, llms.txt).
+defaultContentType: application/json
+servers:
+  production:
+    url: https://hooks.{env}.billing.example/v1
+    protocol: https
+    description: Production webhook delivery endpoint
+    variables:
+      env:
+        default: prod
+channels:
+  webhooks/invoices/{tenant}:
+    description: Invoice payment settlement webhook channel
+    parameters:
+      tenant:
+        description: Tenant slug
+        schema:
+          type: string
+          default: acme
+    publish:
+      operationId: invoicePaid
+      summary: Deliver invoice paid webhook notification (<billing@example.com>)
+      bindings:
+        http:
+          method: POST
+          statusCode: 202
+          headers:
+            type: object
+            properties:
+              X-Webhook-Source:
+                type: string
+                example: billing-engine
+              X-Hub-Signature-256:
+                type: string
+                example: sha256=deadbeefcafebabe1234567890abcdef
+              Authorization:
+                type: string
+                example: Bearer bh_live_webhook_secret_901
+          response:
+            schema:
+              $ref: "#/components/schemas/InvoiceAck"
+      message:
+        $ref: "#/components/messages/InvoicePaidEvent"
+  webhooks/subscriptions/updated:
+    description: Subscription plan upgrade or downgrade webhook channel
+    publish:
+      operationId: subscriptionUpdated
+      summary: Deliver subscription plan change webhook
+      bindings:
+        http:
+          method: POST
+          statusCode: 200
+          headers:
+            type: object
+            properties:
+              X-Event-Version:
+                type: string
+                example: "2"
+              X-API-Key:
+                type: string
+                example: bh_apikey_demo_secret_444
+          response:
+            schema:
+              $ref: "#/components/schemas/SubscriptionAck"
+      message:
+        $ref: "#/components/messages/SubscriptionUpdatedEvent"
+  webhooks/deliveries/health:
+    description: Webhook receiver liveness probe channel
+    subscribe:
+      operationId: deliveryHealthCheck
+      summary: Query webhook receiver health status
+      bindings:
+        http:
+          method: GET
+          statusCode: 200
+          headers:
+            type: object
+            properties:
+              Accept:
+                type: string
+                example: application/json
+          response:
+            schema:
+              $ref: "#/components/schemas/DeliveryHealth"
+      message:
+        name: DeliveryHealthPing
+        title: Delivery Health Ping
+components:
+  messages:
+    InvoicePaidEvent:
+      name: InvoicePaidEvent
+      title: Invoice Paid Event
+      summary: Emitted when a customer invoice settles
+      contentType: application/json
+      headers:
+        type: object
+        properties:
+          X-Webhook-Secret:
+            type: string
+            example: whsec_billing_demo_secret_888
+      payload:
+        $ref: "#/components/schemas/InvoicePaidPayload"
+      examples:
+        - name: paidInvoiceSample
+          headers:
+            X-Delivery-Attempt: "1"
+          payload:
+            eventId: 11111111-1111-4111-8111-111111111111
+            occurredAt: "2026-04-01T12:00:00Z"
+            invoiceId: INV-2048
+            amountCents: 4900
+            currency: USD
+            customerEmail: billing-buyer@example.com
+    SubscriptionUpdatedEvent:
+      name: SubscriptionUpdatedEvent
+      title: Subscription Updated Event
+      summary: Emitted when a workspace subscription changes tier
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/SubscriptionUpdatedPayload"
+      examples:
+        - name: planUpgradeSample
+          payload:
+            eventId: 22222222-2222-4222-8222-222222222222
+            occurredAt: "2026-04-01T12:05:00Z"
+            subscriptionId: sub_9001
+            plan: pro
+            seats: 5
+  schemas:
+    BaseEvent:
+      type: object
+      required: [eventId, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        occurredAt:
+          type: string
+          format: date-time
+    InvoicePaidPayload:
+      allOf:
+        - $ref: "#/components/schemas/BaseEvent"
+        - type: object
+          required: [invoiceId, amountCents, currency, customerEmail]
+          properties:
+            invoiceId:
+              type: string
+              pattern: "^INV-[0-9]{4}$"
+            amountCents:
+              type: integer
+              minimum: 1
+            currency:
+              type: string
+              enum: [USD, EUR]
+            customerEmail:
+              type: string
+              format: email
+    SubscriptionUpdatedPayload:
+      allOf:
+        - $ref: "#/components/schemas/BaseEvent"
+        - type: object
+          required: [subscriptionId, plan, seats]
+          properties:
+            subscriptionId:
+              type: string
+              minLength: 1
+            plan:
+              type: string
+              enum: [starter, pro, enterprise]
+            seats:
+              type: integer
+              minimum: 1
+    InvoiceAck:
+      type: object
+      required: [accepted, eventId, status]
+      properties:
+        accepted:
+          type: boolean
+        eventId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [queued, processed]
+    SubscriptionAck:
+      type: object
+      required: [ok, subscriptionId, plan]
+      properties:
+        ok:
+          type: boolean
+        subscriptionId:
+          type: string
+          minLength: 1
+        plan:
+          type: string
+          enum: [starter, pro, enterprise]
+    DeliveryHealth:
+      type: object
+      required: [ok, receiver, pendingRetries]
+      properties:
+        ok:
+          type: boolean
+        receiver:
+          type: string
+          enum: [billing-hooks]
+        pendingRetries:
+          type: integer
+          minimum: 0
