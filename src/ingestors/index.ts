@@ -13,6 +13,20 @@ const IMAGE_EXTS_EXT = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VIDEO_EXTS_EXT = new Set([".mp4", ".mov", ".webm", ".mkv", ".gif", ".avi", ".m4v"]);
 // Sidecar files that legitimately accompany an ordered keyframe directory.
 const FRAMES_SIDECAR_EXTS = new Set([".srt", ".vtt"]);
+const OPENAPI_YAML_HEAD_BYTES = 65_536;
+const OPENAPI_YAML_HEADER_RE = /^\s*(?:openapi|swagger)\s*:/m;
+const OPENAPI_YAML_PATHS_RE = /^\s*paths\s*:/m;
+
+function readFileHeadUtf8(filePath: string, maxBytes: number): string {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // Lazy-loaded registries for milestone modules (M2-M4/M3 bridges).
 const LAZY: Record<string, () => Promise<IngestorFn>> = {
@@ -59,6 +73,15 @@ export function detectDomain(source: unknown): Domain {
     const ext = path.extname(s).toLowerCase();
     if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext)) return "image";
     if (VIDEO_EXTS_EXT.has(ext)) return "video";
+    if (ext === ".har") return "api";
+    if (ext === ".yaml" || ext === ".yml") {
+      try {
+        const head = readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES);
+        if (OPENAPI_YAML_HEADER_RE.test(head) && OPENAPI_YAML_PATHS_RE.test(head)) return "api";
+      } catch {
+        // fall through
+      }
+    }
     if (ext === ".json") {
       try {
         const doc: unknown = JSON.parse(fs.readFileSync(s, "utf8"));
@@ -91,6 +114,23 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
 
   let domain: string;
   let result: IngestResult;
+  const resolvedSourceHar =
+    !hasFromHar &&
+    !hasFromCommands &&
+    typeof options.source === "string" &&
+    options.source.trim().length > 0 &&
+    (!options.domain || options.domain === "api")
+      ? (() => {
+          const candidate = path.resolve(options.cwd || process.cwd(), options.source.trim());
+          if (path.extname(candidate).toLowerCase() !== ".har") return null;
+          try {
+            return fs.existsSync(candidate) && fs.statSync(candidate).isFile() ? candidate : null;
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+
   if (hasFromCommands) {
     domain = "cli";
     const { ingestFromCommands } = await import("./trace.js");
@@ -99,6 +139,10 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     domain = "api";
     const { ingestFromHar } = await import("./trace.js");
     result = await ingestFromHar(options, deps);
+  } else if (resolvedSourceHar) {
+    domain = "api";
+    const { ingestFromHar } = await import("./trace.js");
+    result = await ingestFromHar({ ...options, fromHar: resolvedSourceHar }, deps);
   } else {
     domain = options.domain || detectDomain(options.source);
     const fn = await getIngestor(domain);
