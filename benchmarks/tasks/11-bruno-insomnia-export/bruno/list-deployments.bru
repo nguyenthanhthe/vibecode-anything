@@ -1,0 +1,25 @@
+meta {
+  name: List Deployments
+  type: http
+  seq: 1
+}
+
+get {
+  url: /v1/deployments?env={{envName}}
+  body: none
+  auth: bearer
+}
+
+headers {
+  Accept: application/json
+  Authorization: Bearer BENCH_BRUNO_SECRET
+}
+
+auth:bearer {
+  token: BENCH_BRUNO_SECRET
+}
+
+assert {
+  res.status: eq 200
+  res.body.env: eq prod
+}
