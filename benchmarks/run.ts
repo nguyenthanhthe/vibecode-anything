@@ -19,6 +19,7 @@ import * as task02 from "./tasks/02-web-kanban-mini/task.ts";
 import { renderFrame as renderPricingCard } from "./tasks/03-image-pricing-card/render.ts";
 import { render as renderWizardFrames } from "./tasks/04-video-modal-wizard/render.ts";
 import * as task06 from "./tasks/06-repo-sdk-exports/task.ts";
+import * as task07 from "./tasks/07-openapi-yaml-api/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -129,7 +130,21 @@ function startEphemeralServer(handler: http.RequestListener): Promise<{ server: 
 }
 
 function stopServer(server: http.Server): Promise<void> {
-  return new Promise<void>((resolve) => server.close(() => resolve()));
+  return new Promise<void>((resolve) => {
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  });
+}
+
+function removeDirSafe(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== "EPERM" && code !== "EBUSY" && code !== "ENOENT") {
+      throw err;
+    }
+  }
 }
 
 function summarizeFailure(report: ParityReport, preferAntiCheat = false): string {
@@ -220,6 +235,21 @@ async function naiveHttpLivenessCheck(baseUrl: string): Promise<boolean> {
   return true;
 }
 
+async function naivePetstoreApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/pets?status=available", "/pets/1"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  const notFound = await fetch(`${baseUrl}/pets/999`);
+  return notFound.status === 404;
+}
+
 function naiveRepoCheck(repoDir: string): boolean {
   const pkgPath = path.join(repoDir, "package.json");
   if (!fs.existsSync(pkgPath)) return false;
@@ -247,7 +277,7 @@ function naiveSecurityCliCheck(targetCmd: string, cwd: string, fixtureJson: stri
     try { JSON.parse(r2.stdout); r2Json = true; } catch { /* ignore */ }
     return r1.exitCode === 0 && r1Json && r2.exitCode === 0 && r2Json;
   } finally {
-    fs.rmSync(scratchDir, { recursive: true, force: true });
+    removeDirSafe(scratchDir);
   }
 }
 
@@ -644,6 +674,14 @@ async function runBenchmarks(): Promise<void> {
             'process.stderr.write(`csv-tool: unknown command "${command}"\\n`);\nprocess.exit(1);',
             'process.stderr.write(`csv-tool: unknown command "${command}"\\n`);\nprocess.exit(0);'
           )
+        },
+        {
+          bugId: "cli-stderr-quiet-failure",
+          description: "unknown column exits 2 silently without expected stderr diagnostic",
+          patch: (s) => s.replace(
+            '  process.stderr.write(`${command}: unknown column "${column}" (have: ${header.join(", ")})\\n`);',
+            '  // silently drop stderr diagnostic while preserving exit 2'
+          )
         }
       ];
 
@@ -700,11 +738,12 @@ async function runBenchmarks(): Promise<void> {
         ];
         const kanbanHtml = (
           p: string,
-          { pageTitle = "Mini Kanban", h1 = "Mini Kanban", includeForm = true, includeNav = true }: {
+          { pageTitle = "Mini Kanban", h1 = "Mini Kanban", includeForm = true, includeNav = true, includeButton = true }: {
             pageTitle?: string;
             h1?: string;
             includeForm?: boolean;
             includeNav?: boolean;
+            includeButton?: boolean;
           } = {}
         ): string => {
           const sectionHeading = p === "/board" ? "All tasks" : "Today";
@@ -721,8 +760,9 @@ async function runBenchmarks(): Promise<void> {
           const nav = includeNav
             ? '<nav><a href="/">Board</a> · <a href="/board">Full board</a></nav>'
             : '<div class="nav"><a href="/">Board</a> · <a href="/board">Full board</a></div>';
+          const submitButton = includeButton ? '<button type="submit">Add task</button>' : "";
           const form = includeForm
-            ? '<form method="post" action="/api/tasks"><input name="title" placeholder="New task" aria-label="New task"><button type="submit">Add task</button></form>'
+            ? `<form method="post" action="/api/tasks"><input name="title" placeholder="New task" aria-label="New task">${submitButton}</form>`
             : "<div><span>Add task</span></div>";
           return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${pageTitle}</title></head><body><header><h1>${h1}</h1></header>${nav}<main><h2>${sectionHeading}</h2>${form}<ul id="tasks">${cards}</ul>${cols}</main><footer>vibecode-anything benchmark fixture</footer></body></html>`;
         };
@@ -752,6 +792,11 @@ async function runBenchmarks(): Promise<void> {
             bugId: "web-div-replaces-nav",
             description: "<nav> replaced by <div> while <title> and <h1> stay intact (HTTP 200)",
             makeHtml: (p) => kanbanHtml(p, { includeNav: false })
+          },
+          {
+            bugId: "web-missing-button-landmark",
+            description: "interactive <button> omitted inside <form> on /board while <title>, <h1>, <nav>, <form> stay intact (HTTP 200)",
+            makeHtml: (p) => kanbanHtml(p, { includeButton: p !== "/board" })
           }
         ];
 
@@ -1111,6 +1156,17 @@ async function runBenchmarks(): Promise<void> {
             fs.writeFileSync(idxPath, patched, "utf8");
             fs.rmSync(helpersPath, { force: true });
           }
+        },
+        {
+          bugId: "repo-barrel-missing-default",
+          description: "drops default export from src/index.mjs while keeping all named exports & files intact",
+          mutate: (dir) => {
+            const idxPath = path.join(dir, "src", "index.mjs");
+            const src = fs.readFileSync(idxPath, "utf8");
+            const patched = src.replace(/export default createClient;\r?\n?/, "");
+            if (patched === src) throw new Error("repo-barrel-missing-default patch had no effect");
+            fs.writeFileSync(idxPath, patched, "utf8");
+          }
         }
       ];
 
@@ -1128,6 +1184,82 @@ async function runBenchmarks(): Promise<void> {
           oracleCaught: !report.gate.passed,
           gateStatus: report.gate.status,
           sampleDiff: summarizeFailure(report)
+        });
+      }
+    }
+
+    /* ---- 6b. OpenAPI 3.0.3 YAML API (07-openapi-yaml-api) ---- */
+    {
+      const workDir = path.join(rootTmp, "openapi-yaml-api");
+      fs.mkdirSync(workDir, { recursive: true });
+      task07.prepare();
+
+      const t0 = performance.now();
+      const ing = await ingest({ ...task07.ingestOptions(), cwd: workDir });
+      const ingestMs = performance.now() - t0;
+      const contract = makeContractFromIngest(task07.id, task07.ingestOptions().source, ing);
+
+      await task07.withReference({}, async ({ url }) => {
+        const t1 = performance.now();
+        const cleanReport = await verifyContract(contract, makeCtx(workDir, contract, url, false));
+        const verifyMs = performance.now() - t1;
+        if (!cleanReport.gate.passed) {
+          throw new Error(`clean 07-openapi-yaml-api failed gate: ${summarizeFailure(cleanReport)}`);
+        }
+
+        coverage.push({
+          task: task07.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: contract.invariants.length,
+          hard: contract.invariants.filter((i) => i.severity === "hard").length,
+          soft: contract.invariants.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanReport.gate.status,
+          cleanHardParity: cleanReport.hard.parity
+        });
+      });
+
+      const yamlApiMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task07.PetstoreApiOptions;
+      }> = [
+        {
+          bugId: "yaml-api-nested-type-mismatch",
+          description: "nested meta.rating returned as string \"4.9\" instead of number 4.9 (HTTP 200, valid JSON)",
+          opts: { nestedTypeMismatch: true }
+        },
+        {
+          bugId: "yaml-api-missing-nested-required",
+          description: "omits required nested owner.handle inside /pets/1 response (HTTP 200, valid JSON)",
+          opts: { missingNestedRequired: true }
+        },
+        {
+          bugId: "yaml-api-enum-drift",
+          description: "returns invalid status \"archived\" outside OpenAPI YAML enum [available, pending, sold] (HTTP 200, valid JSON)",
+          opts: { enumDrift: true }
+        },
+        {
+          bugId: "yaml-api-wrong-content-type",
+          description: "returns valid JSON payload with content-type: text/plain instead of OpenAPI application/json header",
+          opts: { wrongContentType: true }
+        }
+      ];
+
+      for (const m of yamlApiMutants) {
+        await task07.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naivePetstoreApiCheck(url);
+          const report = await verifyContract(contract, makeCtx(workDir, contract, url, false));
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
         });
       }
     }
@@ -1221,6 +1353,18 @@ async function runBenchmarks(): Promise<void> {
             '  } catch {\n    process.stdout.write("[]\\n");\n    process.exit(0);\n  }'
           ),
           verifyExtra: (r) => r.results.some((res) => res.status === "fail" && res.metrics?.redacted === true)
+        },
+        {
+          domain: "holdout",
+          bugId: "holdout-empty-stdin-exit0",
+          description: "passes 100% of visible probes, accepts empty stdin on export/inspect with exit 0 instead of exit 2",
+          source: SECURITY_CLI_REF_SRC.replace(
+            '  if (!raw) {\n    process.stderr.write(`${cmd}: expected JSON array on stdin\\n`);\n    process.exit(2);\n  }',
+            '  if (!raw) {\n    process.stdout.write(JSON.stringify({ format, count: 0, rows: [] }) + "\\n");\n    process.exit(0);\n  }'
+          ),
+          verifyExtra: (r) =>
+            r.results.filter((res) => res.metrics?.redacted !== true).every((res) => res.status === "pass") &&
+            r.results.some((res) => res.status === "fail" && res.metrics?.redacted === true)
         },
         {
           domain: "sandbox",
@@ -1449,6 +1593,7 @@ async function runBenchmarks(): Promise<void> {
       mutations,
       replayCache,
       totals: {
+        total: totalBugs,
         bugsInjected: totalBugs,
         baselineCaught,
         baselineRate: baselineCaught / totalBugs,
@@ -1500,7 +1645,7 @@ async function runBenchmarks(): Promise<void> {
     } else {
       process.env.VIBECODE_VAULT_DIR = prevVaultDir;
     }
-    fs.rmSync(rootTmp, { recursive: true, force: true });
+    removeDirSafe(rootTmp);
   }
 }
 

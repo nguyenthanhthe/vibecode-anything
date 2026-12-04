@@ -1,0 +1,129 @@
+openapi: 3.0.3
+info:
+  title: Petstore Benchmark API
+  version: "1.0.0"
+  description: >-
+    OpenAPI 3.0.3 YAML reference contract for vibecode-anything benchmark task 07.
+    Exercises $ref resolution, nested object schemas, required fields, enum checks,
+    query parameters, content-type enforcement, and structured 404 error responses.
+servers:
+  - url: http://127.0.0.1:4070
+    description: Ephemeral loopback benchmark server
+components:
+  schemas:
+    Owner:
+      type: object
+      required: [id, handle, verified]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        handle:
+          type: string
+          minLength: 1
+        verified:
+          type: boolean
+    PetMeta:
+      type: object
+      required: [rating, vaccinated]
+      properties:
+        rating:
+          type: number
+          minimum: 0
+          maximum: 5
+        vaccinated:
+          type: boolean
+    Pet:
+      type: object
+      required: [id, name, status, owner, meta]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum: [available, pending, sold]
+        owner:
+          $ref: "#/components/schemas/Owner"
+        meta:
+          $ref: "#/components/schemas/PetMeta"
+    PetListResponse:
+      type: object
+      required: [statusFilter, count, items]
+      properties:
+        statusFilter:
+          type: string
+          enum: [available, pending, sold]
+        count:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Pet"
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [NOT_FOUND]
+        message:
+          type: string
+          minLength: 1
+paths:
+  /pets:
+    get:
+      summary: List pets filtered by availability status
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [available, pending, sold]
+            example: available
+      responses:
+        "200":
+          description: Filtered pet catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PetListResponse"
+  "/pets/{petId}":
+    get:
+      summary: Fetch a single pet by ID
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: integer
+            example: 1
+      responses:
+        "200":
+          description: Pet details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pet"
+        "404":
+          description: Pet not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /pets/999:
+    get:
+      summary: Missing pet returns structured 404 error
+      responses:
+        "404":
+          description: Pet not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
