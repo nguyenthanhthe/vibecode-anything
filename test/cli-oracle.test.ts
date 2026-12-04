@@ -5,6 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
+  buildWindowsCmdSpawn,
+  isWindowsCmdShim,
+  quoteWindowsCmdArg,
+  runCommand
+} from "../dist/core/exec.js";
+import {
   DETERMINISTIC_CLI_ENV,
   MAX_SNAPSHOT_FILE_BYTES,
   MAX_SNAPSHOT_PREVIEW_CHARS,
@@ -615,6 +621,71 @@ setTimeout(() => {}, 30000);
         // Already exited.
       }
     }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Windows .cmd/.bat shim execution quotes paths/empty args cleanly without DEP0190", () => {
+  assert.equal(isWindowsCmdShim("tool.cmd", "win32"), true);
+  assert.equal(isWindowsCmdShim("TOOL.BAT", "win32"), true);
+  assert.equal(isWindowsCmdShim("tool.exe", "win32"), false);
+  assert.equal(isWindowsCmdShim("tool.cmd", "linux"), false);
+
+  assert.equal(quoteWindowsCmdArg(""), '""');
+  assert.equal(quoteWindowsCmdArg("plain"), "plain");
+  assert.equal(quoteWindowsCmdArg("hello world"), '"hello world"');
+  assert.equal(quoteWindowsCmdArg("--flag=1"), '"--flag=1"');
+
+  const spec = buildWindowsCmdSpawn("C:\\my tools\\echo shim.cmd", ["hello world", "", "--flag=1"], "cmd.exe");
+  assert.equal(spec.command, "cmd.exe");
+  assert.equal(spec.windowsVerbatimArguments, true);
+  assert.deepEqual(spec.args, [
+    "/d",
+    "/s",
+    "/c",
+    '""C:\\my tools\\echo shim.cmd" "hello world" "" "--flag=1""'
+  ]);
+
+  if (process.platform !== "win32") return;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cmd-shim-"));
+  try {
+    const spacedDir = path.join(tmpDir, "dir with spaces");
+    fs.mkdirSync(spacedDir, { recursive: true });
+    const helperJs = path.join(spacedDir, "echo-args.mjs");
+    fs.writeFileSync(helperJs, "console.log(JSON.stringify(process.argv.slice(2)));\n", "utf8");
+
+    const shimPath = path.join(spacedDir, "echo shim.cmd");
+    fs.writeFileSync(
+      shimPath,
+      `@echo off\r\n"${process.execPath.replace(/"/g, "")}" "${helperJs.replace(/"/g, "")}" %*\r\n`,
+      "utf8"
+    );
+
+    const expectedArgs = ["hello world", "", "--flag=1"];
+    const directRes = runCommand(shimPath, expectedArgs, { cwd: spacedDir });
+    assert.equal(directRes.exitCode, 0, directRes.stderr);
+    assert.deepEqual(JSON.parse(directRes.stdout.trim()), expectedArgs);
+
+    // Run under --throw-deprecation in a subprocess so any [DEP0190] fails immediately.
+    const execModuleUrl = new URL("../dist/core/exec.js", import.meta.url).href;
+    const probe = spawnSync(
+      process.execPath,
+      [
+        "--throw-deprecation",
+        "--input-type=module",
+        "-e",
+        `import { runCommand } from ${JSON.stringify(execModuleUrl)};
+         const r = runCommand(${JSON.stringify(shimPath)}, ${JSON.stringify(expectedArgs)});
+         if (r.exitCode !== 0) { console.error(r.stderr); process.exit(1); }
+         process.stdout.write(r.stdout);`
+      ],
+      { cwd: spacedDir, encoding: "utf8", windowsHide: true }
+    );
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.equal(probe.stderr.includes("DEP0190"), false, probe.stderr);
+    assert.deepEqual(JSON.parse(probe.stdout.trim()), expectedArgs);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

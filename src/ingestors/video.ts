@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { VibecodeError } from "../core/errors.js";
+import { buildWindowsCmdSpawn, isWindowsCmdShim } from "../core/exec.js";
 import { findFfmpeg } from "../core/adapters.js";
 import {
   decodeImage,
@@ -112,13 +113,6 @@ export function cueAt(cues: readonly SubtitleCue[], timestampMs: number): string
  * ffmpeg adapter (optional, injectable for tests)
  * ------------------------------------------------------------------ */
 
-function quoteWindowsCmdArg(arg: string): string {
-  if (arg.length === 0) return '""';
-  if (!/[\s"&|<>^(),;=%!]/.test(arg)) return arg;
-  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
-  return `"${escaped}"`;
-}
-
 function tailDiagnostic(text: unknown, maxLen = 600): string {
   if (text == null) return "";
   const lines = String(text)
@@ -144,16 +138,18 @@ function spawnCapture(cmd: string, args: readonly string[]) {
     encoding: "utf8" as const,
     timeout: 120000,
     maxBuffer: 16 * 1024 * 1024,
-    windowsHide: true
+    windowsHide: true,
+    shell: false as const
   };
-  const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd);
-  const res = isWinCmd
-    ? spawnSync(
-        process.env.ComSpec || "cmd.exe",
-        ["/d", "/s", "/c", `"${[quoteWindowsCmdArg(cmd), ...args.map(quoteWindowsCmdArg)].join(" ")}"`],
-        { ...opts, windowsVerbatimArguments: true }
-      )
-    : spawnSync(cmd, args, { ...opts, shell: false });
+  const res = isWindowsCmdShim(cmd)
+    ? (() => {
+        const spec = buildWindowsCmdSpawn(cmd, args);
+        return spawnSync(spec.command, spec.args, {
+          ...opts,
+          windowsVerbatimArguments: spec.windowsVerbatimArguments
+        });
+      })()
+    : spawnSync(cmd, args, opts);
 
   if (res.error) {
     const errCode = (res.error as NodeJS.ErrnoException).code;

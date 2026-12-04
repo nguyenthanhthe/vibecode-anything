@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { VibecodeError, errorMessage } from "./errors.js";
+import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
 import type {
   AdapterProbeResults,
   IngestDeps,
@@ -71,8 +72,18 @@ function safeExists(existsFn: (p: string) => boolean, targetPath: string): boole
 
 function spawnOk(cmd: string, args: readonly string[]): boolean {
   try {
-    const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd);
-    const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 5000, shell: useShell, windowsHide: true });
+    const res = isWindowsCmdShim(cmd)
+      ? (() => {
+          const spec = buildWindowsCmdSpawn(cmd, args);
+          return spawnSync(spec.command, spec.args, {
+            encoding: "utf8",
+            timeout: 5000,
+            shell: false,
+            windowsVerbatimArguments: spec.windowsVerbatimArguments,
+            windowsHide: true
+          });
+        })()
+      : spawnSync(cmd, args, { encoding: "utf8", timeout: 5000, shell: false, windowsHide: true });
     return !res.error && res.status === 0;
   } catch {
     return false;
