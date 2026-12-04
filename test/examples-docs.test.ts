@@ -120,6 +120,24 @@ test("examples/02-web-image-rebuild/run.ts executes web + image walkthroughs cle
   assert.deepEqual(listFilesSorted(exDir), beforeFiles);
 });
 
+test("examples/03-gron-cli-rebuild/run.ts executes end-to-end without leaving .vibecode/", () => {
+  const exDir = path.join(ROOT, "examples", "03-gron-cli-rebuild");
+  const beforeFiles = listFilesSorted(exDir);
+
+  const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+    cwd: ROOT,
+    encoding: "utf8",
+    timeout: 30000
+  });
+  assert.equal(res.status, 0, `03-gron-cli-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /1\. ingest -> ok \(\d+ visible \+ \d+ vault holdouts, SPEC\.md deterministic\)/);
+  assert.match(res.stdout, /2\. verify broken-gron\.ts -> exit 1 \(gate=fail, visibleFailed=\d+, redactedHoldouts=\d+\)/);
+  assert.match(res.stdout, /3\. verify fixed-gron\.ts --strict -> exit 0 \(gate=pass, hard=\d+\/\d+, parity=1\)/);
+
+  assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+  assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+});
+
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -132,7 +150,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"),
     path.join(ROOT, "examples", "README.md"),
     path.join(ROOT, "examples", "01-cli-rebuild", "README.md"),
-    path.join(ROOT, "examples", "02-web-image-rebuild", "README.md")
+    path.join(ROOT, "examples", "02-web-image-rebuild", "README.md"),
+    path.join(ROOT, "examples", "03-gron-cli-rebuild", "README.md")
   ];
 
   for (const file of docPaths) {
