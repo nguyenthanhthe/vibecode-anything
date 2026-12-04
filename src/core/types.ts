@@ -2,6 +2,9 @@
  * Shared TypeScript types and interfaces for vibecode-anything.
  */
 
+import type { HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
+import type { StreamEventExpectation } from "../oracles/stream.js";
+
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
 
 export type IngestDomain =
@@ -28,6 +31,9 @@ export type InvariantType =
   | "image_perceptual"
   | "video_timeline"
   | "http"
+  | "http_workflow"
+  | "http_stream"
+  | "ws_protocol"
   | "repo_exports";
 
 export type SoftGateMode = "warn" | "fail";
@@ -379,6 +385,32 @@ export interface WebFlowStep {
   [key: string]: unknown;
 }
 
+export interface InvariantStep {
+  action?: string;
+  selector?: string;
+  value?: unknown;
+  key?: string;
+  url?: string;
+  path?: string;
+  waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit";
+  timeoutMs?: number;
+  text?: string;
+  id?: string;
+  method?: string;
+  query?: Record<string, string | number | boolean>;
+  headers?: Record<string, string>;
+  body?: unknown;
+  extract?: Record<string, string>;
+  expected?: HttpWorkflowStepExpected;
+  json?: unknown;
+  code?: number;
+  textExact?: string;
+  textContains?: string;
+  jsonSchema?: JsonSchema;
+  jsonSubset?: unknown;
+  jsonPaths?: JsonPathAssertion[];
+}
+
 export interface WebDomAssertion {
   selector: string;
   count?: number;
@@ -440,7 +472,14 @@ export interface InvariantInput {
   triggerPath?: string;
   viewport?: Viewport;
   waitUntil?: string;
-  steps?: WebFlowStep[];
+  steps?: Array<WebFlowStep | InvariantStep>;
+  finallySteps?: HttpWorkflowStep[];
+  vars?: Record<string, string>;
+  cookieJar?: boolean;
+  format?: "sse" | "ndjson" | "auto";
+  maxBytes?: number;
+  maxEvents?: number;
+  maxMessageBytes?: number;
   method?: string;
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean>;
@@ -471,6 +510,13 @@ export interface InvariantExpected {
   jsonPaths?: JsonPathAssertion[];
   status?: number | number[];
   maxLatencyMs?: number;
+  maxDurationMs?: number;
+  minEvents?: number;
+  maxEvents?: number;
+  forbidMalformedEvents?: boolean;
+  terminalEvent?: StreamEventExpectation;
+  orderedEvents?: StreamEventExpectation[];
+  closeCode?: number;
   bodyExact?: string;
   bodyContains?: string | string[];
   headers?: Record<string, string>;

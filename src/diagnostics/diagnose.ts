@@ -168,16 +168,42 @@ function extractUnifiedDiff(diff: unknown): string | null {
   return null;
 }
 
+function collectNestedPayloadDiffs(diff: unknown): Array<Record<string, unknown>> {
+  if (!isRecord(diff)) return [];
+  const containers: Array<Record<string, unknown>> = [diff];
+  const steps = ownProp(diff, "steps");
+  if (Array.isArray(steps)) {
+    for (const entry of steps.slice(0, 64)) {
+      if (isRecord(entry)) containers.push(entry);
+    }
+  } else if (isRecord(steps)) {
+    for (const entry of Object.values(steps).slice(0, 64)) {
+      if (isRecord(entry)) containers.push(entry);
+    }
+  }
+  const orderedEvents = ownProp(diff, "orderedEvents");
+  if (Array.isArray(orderedEvents)) {
+    for (const entry of orderedEvents.slice(0, 64)) {
+      if (isRecord(entry)) containers.push(entry);
+    }
+  }
+  const terminalEvent = ownProp(diff, "terminalEvent");
+  if (isRecord(terminalEvent)) containers.push(terminalEvent);
+  return containers;
+}
+
 function extractDiffEntries(result: InvariantResult): Array<Record<string, unknown>> {
   if (!isRecord(result)) return [];
-  const diff = ownProp(result, "diff");
-  if (!isRecord(diff)) return [];
+  const containers = collectNestedPayloadDiffs(ownProp(result, "diff"));
   const out: Array<Record<string, unknown>> = [];
-  for (const key of ["jsonPaths", "jsonSubset"] as const) {
-    const arr = ownProp(diff, key);
-    if (!Array.isArray(arr)) continue;
-    for (const entry of arr.slice(0, 64)) {
-      if (isRecord(entry)) out.push(entry);
+  for (const container of containers) {
+    for (const key of ["jsonPaths", "jsonSubset"] as const) {
+      const arr = ownProp(container, key);
+      if (!Array.isArray(arr)) continue;
+      for (const entry of arr.slice(0, 64)) {
+        if (isRecord(entry)) out.push(entry);
+        if (out.length >= 64) return out;
+      }
     }
   }
   return out;
@@ -259,6 +285,7 @@ function matchesDynamicToken(value: unknown): boolean {
 function hasDynamicDrift(result: InvariantResult, text: string): boolean {
   if (
     /\blatency\s+\d+ms\s*>\s*maxLatencyMs\b/i.test(text) ||
+    /\b(?:stream|ws)\s+duration\s+\d+ms\s*>\s*maxDurationMs\b/i.test(text) ||
     /\b(?:flaky|nondeterminis[a-z]*|non-determinis[a-z]*|intermittent|timestamp\s+drift|uuid\s+(?:drift|mismatch))\b/i.test(
       text
     )
@@ -342,6 +369,20 @@ function detectOffByOne(
   failures: readonly string[],
   unified: string | null
 ): { high: boolean; detail: string } | null {
+  const diffObj = ownProp(result, "diff");
+  if (result.type === "http_stream") {
+    const ordered = ownProp(diffObj, "orderedEvents");
+    if (
+      (Array.isArray(ordered) && ordered.length >= 2) ||
+      failures.some((line) => /\bevent\[\d+\]\.event:/i.test(line))
+    ) {
+      return null;
+    }
+  }
+  if (result.type === "ws_protocol") {
+    const wsSteps = ownProp(diffObj, "steps");
+    if (Array.isArray(wsSteps) && wsSteps.length >= 2) return null;
+  }
   for (const e of extractDiffEntries(result)) {
     if (
       typeof e.expected === "number" &&
@@ -355,7 +396,7 @@ function detectOffByOne(
     }
   }
   for (const line of failures) {
-    if (/^\s*(?:exitCode|status)\s+expected\b/i.test(line)) continue;
+    if (/(?:^|:\s*)(?:exitCode|status|closeCode)\s+expected\b/i.test(line)) continue;
     const expGot = /\bexpected\s+(?:count\s+|length\s+)?(-?\d+)\s*,\s*(?:got|found|actual)\s+(-?\d+)\b/i.exec(line);
     if (expGot && Math.abs(Number.parseInt(expGot[1], 10) - Number.parseInt(expGot[2], 10)) === 1) {
       return { high: true, detail: `expected ${expGot[1]}, got ${expGot[2]} (off by 1)` };
@@ -523,39 +564,72 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   const metricStatus = typeof statusMetric === "number" ? statusMetric : null;
 
   // 4. Authentication / authorization failure.
+  const workflowStepSummaries = ownProp(resultMetrics, "stepSummaries");
+  const workflowAuthStepFailed =
+    result.type === "http_workflow" &&
+    Array.isArray(workflowStepSummaries) &&
+    workflowStepSummaries.some(
+      (s) => isRecord(s) && ownProp(s, "passed") === false && (ownProp(s, "status") === 401 || ownProp(s, "status") === 403)
+    );
   const isHttpAuth =
     metricStatus === 401 ||
     metricStatus === 403 ||
+    workflowAuthStepFailed ||
     /\bstatus\s+expected\b[^\n]{0,120}\bgot\s+(?:401|403)\b/i.test(text) ||
-    /\bstatus\s+expected\s+\[?\s*(?:401|403)\b/i.test(text);
+    /\bstatus\s+expected\s+\[?\s*(?:401|403)\b/i.test(text) ||
+    /\bexpected\s+HTTP\s+\d{3}\s*,\s*got\s+(?:401|403)\b/i.test(text);
   if (
     isHttpAuth ||
     /\b(?:unauthorized|forbidden|authentication\s+(?:failed|required)|invalid\s+(?:token|credentials?|api[_ -]?key)|missing\s+(?:authorization|auth\s+header|bearer|session|credentials?)|access\s+denied)\b/i.test(
       text
     )
   ) {
+    const authFix =
+      result.type === "http_workflow"
+        ? "Check login/session step credentials, cookieJar Set-Cookie propagation, and extracted Authorization/API-key headers between workflow steps."
+        : result.type === "http_stream"
+          ? "Check authentication headers/tokens and 401/403 enforcement on the streaming endpoint before emitting SSE/NDJSON chunks."
+          : result.type === "ws_protocol"
+            ? "Check authentication headers, cookies, or query tokens required during the WebSocket HTTP 101 upgrade handshake."
+            : "Check auth middleware, Authorization/API-key headers, cookies/storageState, and 401/403 status enforcement.";
     return makeCls(
       "AUTH_FAILURE",
       isHttpAuth ? "high" : "medium",
       `Authentication/authorization failed: ${firstLine}`,
-      "Check auth middleware, Authorization/API-key headers, cookies/storageState, and 401/403 status enforcement."
+      authFix
     );
   }
 
-  // 5. Timeout / stream truncation / premature EOF.
+  // 5. Timeout / stream truncation / premature EOF / premature WebSocket close.
+  const isStreamOrWsTruncated =
+    /\b(?:stream\s+exceeded\s+maxBytes|event\s+count\s+\d+\s*<\s*minEvents\s+\d+|missing\s+expected\s+terminal\s+event|incomplete\s+(?:final\s+SSE\s+event|trailing\s+frame)|WebSocket\s+(?:socket\s+)?closed\s+before|Cannot\s+send\s+on\s+closed\s+WebSocket|WebSocket\s+(?:frame\s+length|fragmented\s+message)[^\n]{0,120}\bexceeds\s+maxMessageBytes|closeCode\s+expected\s+\d+\s*,\s*got\s+(?:none|1001|1002|1005|1006|1009|1011))\b/i.test(
+      text
+    ) ||
+    (result.type === "http_stream" &&
+      /\bstream\s+request\s+failed:/i.test(text) &&
+      /\b(?:terminated|aborted|closed|reset|eof|hang\s+up|timeout)\b/i.test(text));
   if (
     diagCode === "EXEC_TIMEOUT" ||
     ownProp(resultMetrics, "timedOut") === true ||
     ownProp(resultMetrics, "truncated") === true ||
+    isStreamOrWsTruncated ||
     /\b(?:TIMEOUT:|timed?\s*out|exceeded\s+\d+\s*ms|AbortError|ETIMEDOUT|unexpected\s+end\s+of\s+(?:json|input|stream)|unexpected\s+eof|truncated|premature\s+close|stream\s+(?:ended|aborted|closed)|socket\s+hang\s+up|ECONNRESET)\b/i.test(
       text
     )
   ) {
+    const streamFix =
+      result.type === "http_stream"
+        ? "Flush every SSE/NDJSON frame completely (including trailing blank lines for SSE), emit the expected terminalEvent before ending the response, and finish within timeoutMs and maxBytes."
+        : result.type === "ws_protocol"
+          ? "Keep the WebSocket connection open until all expected frames are exchanged, reply to pings, stay within maxMessageBytes, and complete the closing handshake with the expected closeCode."
+          : result.type === "http_workflow"
+            ? "Ensure every HTTP workflow step responds and flushes its body completely within step/workflow timeoutMs without dropping the connection."
+            : "Flush stdout/HTTP response streams completely, resolve hanging promises/handles cleanly, and finish within timeoutMs.";
     return makeCls(
       "STREAM_TRUNCATED",
       "high",
       `Execution timed out or stream truncated: ${firstLine}`,
-      "Flush stdout/HTTP response streams completely, resolve hanging promises/handles cleanly, and finish within timeoutMs."
+      streamFix
     );
   }
 
@@ -606,24 +680,41 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
 
   // 9. JSON/payload schema drift.
   const resultDiff = ownProp(result, "diff");
-  const jsonSchemaDiff = ownProp(resultDiff, "jsonSchema");
-  const jsonSubsetDiff = ownProp(resultDiff, "jsonSubset");
-  const hasSchemaDiff = Array.isArray(jsonSchemaDiff) && jsonSchemaDiff.length > 0;
-  const hasSubsetTypeOrMissing =
-    Array.isArray(jsonSubsetDiff) &&
-    jsonSubsetDiff.some(
-      (e) => isRecord(e) && (ownProp(e, "actual") === undefined || typeof ownProp(e, "expected") !== typeof ownProp(e, "actual"))
+  const payloadDiffContainers = collectNestedPayloadDiffs(resultDiff);
+  const malformedEventsDiff = ownProp(resultDiff, "malformedEvents");
+  const hasSchemaDiff =
+    (Array.isArray(malformedEventsDiff) && malformedEventsDiff.length > 0) ||
+    payloadDiffContainers.some((c) => {
+      const js = ownProp(c, "jsonSchema");
+      return Array.isArray(js) && js.length > 0;
+    });
+  const hasSubsetTypeOrMissing = payloadDiffContainers.some((c) => {
+    const sub = ownProp(c, "jsonSubset");
+    return (
+      Array.isArray(sub) &&
+      sub.some(
+        (e) => isRecord(e) && (ownProp(e, "actual") === undefined || typeof ownProp(e, "expected") !== typeof ownProp(e, "actual"))
+      )
     );
+  });
   const schemaTextMatch =
-    /\b(?:jsonSchema\b|not\s+valid\s+JSON|schema\s+(?:drift|mismatch|error|validation)|missing\s+required\s+(?:property|field|key)|additionalProperties|unexpected\s+(?:property|field)|expected\s+type\b|type\s+mismatch)\b/i.test(
+    /\b(?:jsonSchema\b|not\s+valid\s+JSON|malformed\s+ndjson\b|schema\s+(?:drift|mismatch|error|validation)|missing\s+required\s+(?:property|field|key)|additionalProperties|unexpected\s+(?:property|field)|expected\s+type\b|type\s+mismatch)\b/i.test(
       text
     ) || /\bjsonPath\s+[^:\r\n]{1,200}:\s*not\s+found\b/i.test(text);
   if (hasSchemaDiff || hasSubsetTypeOrMissing || schemaTextMatch) {
+    const schemaFix =
+      result.type === "http_workflow"
+        ? "Align the failing HTTP workflow step response JSON structure, required fields, and value types with the step's expected schema."
+        : result.type === "http_stream"
+          ? "Align SSE/NDJSON stream event payloads with the expected JSON schema, required keys, value types, and valid line-delimited JSON."
+          : result.type === "ws_protocol"
+            ? "Align WebSocket message JSON payloads with the expected step schema, required fields, and value types."
+            : "Align response/output JSON structure, required field names, value types, and serialization with the contract schema.";
     return makeCls(
       "SCHEMA_DRIFT",
       hasSchemaDiff || schemaTextMatch ? "high" : "medium",
       `JSON/payload schema drift: ${firstLine}`,
-      "Align response/output JSON structure, required field names, value types, and serialization with the contract schema."
+      schemaFix
     );
   }
 
@@ -660,19 +751,50 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   }
 
   // 12. State progression / ordering failure.
+  const isWorkflowOrderFail =
+    result.type === "http_workflow" ||
+    ownProp(resultDiff, "code") === "STATE_ORDER_BROKEN" ||
+    /\b(?:STATE_ORDER_BROKEN|unresolved\s+template\s+expression|extract\s+"[^"]+"[^:\r\n]*:\s*(?:not\s+found|invalid|unsupported|forbidden))\b/i.test(
+      text
+    );
+  const isStreamOrderFail =
+    result.type === "http_stream" &&
+    (Array.isArray(ownProp(resultDiff, "orderedEvents")) ||
+      /\bevent\[\d+\](?:\.event\b|:|\.(?:jsonSubset|jsonPath)\b)/i.test(text));
+  const isWsOrderFail =
+    result.type === "ws_protocol" &&
+    (Array.isArray(ownProp(resultDiff, "steps")) ||
+      /\bstep\[\d+\](?::|\.(?:jsonSubset|jsonPath)\b)/i.test(text));
   if (
     result.type === "video_timeline" ||
     result.type === "web_flow" ||
+    isWorkflowOrderFail ||
+    isStreamOrderFail ||
+    isWsOrderFail ||
     /\b(?:monotonic|out\s+of\s+order|state\s+order|wrong\s+order|sequence\s+mismatch|transition\s+failed|step\s+\S+\s+failed|finalUrl\b[^\n]{0,200}does\s+not\s+include|state\s+\S+\s+not\s+reachable|sort\s+order)\b/i.test(
       text
     ) ||
     hasReorderedItems(result, unified)
   ) {
+    const orderFix =
+      result.type === "http_workflow"
+        ? "Verify HTTP workflow step ordering, server-side state transitions across steps, cookieJar propagation, and step extract/template expressions (vars.* / steps.<id>.*)."
+        : result.type === "http_stream"
+          ? "Verify stream producer ordering so SSE/NDJSON events are emitted in the exact expected sequence (event types, chunk order, and state progression)."
+          : result.type === "ws_protocol"
+            ? "Verify WebSocket send/expect message ordering and server-side state transitions so frames arrive in the expected protocol sequence."
+            : "Verify state transitions, async step sequencing, route redirects, and deterministic sorting so states appear in the expected order.";
     return makeCls(
       "STATE_ORDER_BROKEN",
-      result.type === "video_timeline" || /\b(?:monotonic|order|step\s+\S+\s+failed)\b/i.test(text) ? "high" : "medium",
+      result.type === "video_timeline" ||
+        isWorkflowOrderFail ||
+        isStreamOrderFail ||
+        isWsOrderFail ||
+        /\b(?:monotonic|order|step\s+\S+\s+failed)\b/i.test(text)
+        ? "high"
+        : "medium",
       `State progression or ordering broken: ${firstLine}`,
-      "Verify state transitions, async step sequencing, route redirects, and deterministic sorting so states appear in the expected order."
+      orderFix
     );
   }
 
@@ -682,6 +804,18 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     ["web_route", "Verify route rendering, title/landmark DOM structure, and expected background network requests."],
     ["web_network", "Verify route rendering, title/landmark DOM structure, and expected background network requests."],
     ["http", "Compare HTTP status code, headers, and response payload against the reference endpoint behavior."],
+    [
+      "http_workflow",
+      "Inspect each HTTP workflow step's request interpolation, cookies/session state, response status/payload, and finallySteps cleanup."
+    ],
+    [
+      "http_stream",
+      "Inspect the streaming endpoint's HTTP status, Content-Type headers, SSE/NDJSON framing, event payloads, and completion behavior."
+    ],
+    [
+      "ws_protocol",
+      "Inspect the WebSocket upgrade handshake, RFC 6455 frame handling, message payloads, and closing handshake behavior."
+    ],
     ["command", "Compare CLI exit code, stdout/stderr, and filesystem side effects against the reference implementation."]
   ]);
   const fallbackFix =

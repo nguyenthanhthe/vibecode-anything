@@ -1247,6 +1247,105 @@ console.log("patched target");
     const oaInvalid = await runCliAsync(["export-openapi", "--format", "toml"], { cwd: httpDir, env });
     assert.equal(oaInvalid.status, 2);
 
+    // 14c. export-http (.http, curl, postman) & mock (--dry-run --pretty + live port + invalid port)
+    const httpExportPath = path.join(tmpDir, "exported", "requests.http");
+    const exportHttpRes = await runCliAsync(
+      ["export-http", "--format", "http-file", "--out", httpExportPath, "--name", "Tasks Bundle", "--base-url", "http://127.0.0.1:8080"],
+      { cwd: httpDir, env }
+    );
+    assert.equal(exportHttpRes.status, 0, exportHttpRes.stdout + exportHttpRes.stderr);
+    const exportHttpJson = JSON.parse(exportHttpRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      suggestedFilename: string;
+      exportedCount: number;
+      outPath: string;
+    };
+    assert.equal(exportHttpJson.ok, true);
+    assert.equal(exportHttpJson.command, "export-http");
+    assert.equal(exportHttpJson.format, "http-file");
+    assert.equal(exportHttpJson.suggestedFilename, "vibecode-requests.http");
+    assert.ok(exportHttpJson.exportedCount >= 1 && fs.existsSync(httpExportPath));
+
+    const exportCurlRes = await runCliAsync(["export-http", "--format", "curl"], { cwd: httpDir, env });
+    assert.equal(exportCurlRes.status, 0, exportCurlRes.stdout + exportCurlRes.stderr);
+    const exportCurlJson = JSON.parse(exportCurlRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportCurlJson.ok, true);
+    assert.equal(exportCurlJson.format, "curl");
+    assert.match(exportCurlJson.content, /curl -X /);
+
+    const exportPostmanRes = await runCliAsync(["export-http", "--format", "postman"], { cwd: httpDir, env });
+    assert.equal(exportPostmanRes.status, 0, exportPostmanRes.stdout + exportPostmanRes.stderr);
+    const exportPostmanJson = JSON.parse(exportPostmanRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportPostmanJson.ok, true);
+    assert.equal(exportPostmanJson.format, "postman");
+    assert.match(exportPostmanJson.content, /schema\.getpostman\.com/);
+
+    const exportHttpInvalid = await runCliAsync(["export-http", "--format", "bogus"], { cwd: httpDir, env });
+    assert.equal(exportHttpInvalid.status, 2);
+
+    const mockDryRes = await runCliAsync(["mock", "--port", "0", "--dry-run", "--pretty"], { cwd: httpDir, env });
+    assert.equal(mockDryRes.status, 0, mockDryRes.stdout + mockDryRes.stderr);
+    assert.match(mockDryRes.stdout, /\[MOCK SERVER\]/i);
+
+    const mockBadPort = await runCliAsync(["mock", "--port", "99999"], { cwd: httpDir, env });
+    assert.equal(mockBadPort.status, 2);
+
+    const mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0"], {
+      cwd: httpDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true
+    });
+    try {
+      const mockStarted = await new Promise<{ ok?: boolean; command?: string; url?: string; routeCount?: number }>((resolve, reject) => {
+        let buf = "";
+        let errBuf = "";
+        const timer = setTimeout(() => reject(new Error(`Timed out waiting for mock startup: ${errBuf}`)), 15000);
+        mockChild.stdout.setEncoding("utf8");
+        mockChild.stderr.setEncoding("utf8");
+        mockChild.stderr.on("data", (chunk: string) => { errBuf += chunk; });
+        mockChild.stdout.on("data", (chunk: string) => {
+          buf += chunk;
+          const idx = buf.indexOf("\n}\n");
+          if (idx >= 0 || buf.trimEnd().endsWith("}")) {
+            try {
+              const parsed = JSON.parse(buf) as { ok?: boolean; command?: string; url?: string; routeCount?: number };
+              clearTimeout(timer);
+              resolve(parsed);
+            } catch {
+              // wait for more JSON lines
+            }
+          }
+        });
+        mockChild.once("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`mock process exited early (${code}): ${errBuf}`));
+        });
+      });
+      assert.equal(mockStarted.ok, true);
+      assert.equal(mockStarted.command, "mock");
+      assert.ok(typeof mockStarted.url === "string" && mockStarted.url.startsWith("http://127.0.0.1:"));
+      assert.ok((mockStarted.routeCount ?? 0) >= 1);
+
+      const verifyMockRes = await runCliAsync(["verify", "--target", mockStarted.url!, "--no-report"], { cwd: httpDir, env });
+      assert.equal(verifyMockRes.status, 0, verifyMockRes.stdout + verifyMockRes.stderr);
+    } finally {
+      mockChild.kill();
+      await new Promise<void>((resolve) => {
+        if (mockChild.exitCode !== null || mockChild.signalCode !== null) {
+          resolve();
+          return;
+        }
+        const t = setTimeout(resolve, 2000);
+        mockChild.once("exit", () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    }
+
     const roundtripDir = path.join(tmpDir, "openapi-roundtrip");
     fs.mkdirSync(roundtripDir, { recursive: true });
     const roundtripIngest = await runCliAsync(

@@ -8,9 +8,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ingest } from "../dist/ingestors/index.js";
 import { importInsomniaExport } from "../dist/ingestors/api-collections.js";
+import { importPostmanCollection } from "../dist/ingestors/bridges.js";
+import { ingestCurl } from "../dist/ingestors/curl.js";
+import { ingestHttpFile } from "../dist/ingestors/http-file.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { diffContracts } from "../dist/core/compose.js";
+import { exportHttpCollection } from "../dist/core/http-export.js";
 import { lintContract } from "../dist/core/lint.js";
+import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "../dist/core/mock-server.js";
 import { exportOpenApiSpec } from "../dist/core/openapi-export.js";
 import { exportPlaywrightTests } from "../dist/core/playwright-exporter.js";
 import { makeDefaultContract, VALID_DOMAINS, validateContract } from "../dist/core/schema.js";
@@ -32,6 +37,7 @@ import * as task09 from "./tasks/09-graphql-api/task.ts";
 import * as task10 from "./tasks/10-http-file-schema-api/task.ts";
 import * as task11 from "./tasks/11-bruno-insomnia-export/task.ts";
 import * as task12 from "./tasks/12-openapi-playwright-export/task.ts";
+import * as task13 from "./tasks/13-mock-server-http-export/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -464,6 +470,41 @@ async function naiveProjectsWebCheck(baseUrl: string): Promise<boolean> {
     if (!body || typeof body !== "object" || Array.isArray(body)) return false;
   } catch {
     return false;
+  }
+  return true;
+}
+
+async function naiveRegistryApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/health", "/v1/packages?channel=stable"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  const pubRes = await fetch(`${baseUrl}/v1/packages`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "core-sdk", version: "2.4.0", channel: "stable" })
+  });
+  if (pubRes.status !== 200 && pubRes.status !== 201) return false;
+  try {
+    const body = await pubRes.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+async function naiveRegistryWebCheck(baseUrl: string): Promise<boolean> {
+  for (const route of ["/", "/packages"]) {
+    const res = await fetch(`${baseUrl}${route}`);
+    const body = await res.text();
+    if (res.status !== 200 || !body.includes("<title>Artifact Registry</title>")) return false;
   }
   return true;
 }
@@ -2785,6 +2826,381 @@ async function runBenchmarks(): Promise<void> {
           });
         });
       }
+    }
+
+    /* ---- 6j. Contract Mock Server & Reverse HTTP Collection Export Roundtrip (13-mock-server-http-export) ---- */
+    {
+      const workDir = path.join(rootTmp, "mock-server-http-export");
+      fs.mkdirSync(workDir, { recursive: true });
+
+      const seedWithHoldouts = task13.buildSeedContract("http://127.0.0.1:4013", { includeHoldouts: true });
+      const visibleCombined = task13.buildSeedContract("http://127.0.0.1:4013", { includeHoldouts: false });
+      const visibleApiContract = task13.buildVisibleApiContract("http://127.0.0.1:4013");
+      const visibleWebContract = task13.buildVisibleWebContract("http://127.0.0.1:4013");
+
+      // 1. Compile routes + start deterministic mock server on ephemeral 127.0.0.1:0
+      const t0 = performance.now();
+      const compiled = compileMockRoutes(seedWithHoldouts);
+      if (compiled.routes.length !== 5 || compiled.excludedHoldoutCount !== 2 || compiled.skippedIds.length !== 0) {
+        throw new Error(
+          `13-mock-server-http-export unexpected compileMockRoutes counts: routes=${compiled.routes.length}, holdouts=${compiled.excludedHoldoutCount}, skipped=${compiled.skippedIds.length}`
+        );
+      }
+
+      let httpFileRoundtripContract: ContractV02 | undefined;
+      let curlRoundtripContract: ContractV02 | undefined;
+      let postmanRoundtripContract: ContractV02 | undefined;
+      let ingestMs = 0;
+      let verifyMs = 0;
+
+      const mockHandle = await startContractMockServer(seedWithHoldouts, {
+        host: "127.0.0.1",
+        port: 0,
+        strictQuery: true
+      });
+      try {
+        if (mockHandle.port <= 0 || !mockHandle.url.startsWith("http://127.0.0.1:")) {
+          throw new Error(`13-mock-server-http-export expected ephemeral 127.0.0.1 URL, got ${mockHandle.url}`);
+        }
+
+        // Verify 404 on unknown route, strictQuery mismatch, and excluded holdout routes
+        const unknownRes = await fetch(`${mockHandle.url}/v1/does-not-exist`);
+        if (unknownRes.status !== 404) {
+          throw new Error(`13-mock-server-http-export expected 404 on unknown route, got ${unknownRes.status}`);
+        }
+        const badQueryRes = await fetch(`${mockHandle.url}/v1/packages?channel=canary`);
+        if (badQueryRes.status !== 404) {
+          throw new Error(`13-mock-server-http-export expected 404 on strictQuery mismatch, got ${badQueryRes.status}`);
+        }
+        const holdoutApiRes = await fetch(`${mockHandle.url}${task13.HOLDOUT_MARKERS.apiPath}`);
+        const holdoutApiText = await holdoutApiRes.text();
+        if (holdoutApiRes.status !== 404 || holdoutApiText.includes(task13.HOLDOUT_MARKERS.apiSecret)) {
+          throw new Error(`13-mock-server-http-export holdout API route leaked or returned ${holdoutApiRes.status}`);
+        }
+        const holdoutWebRes = await fetch(`${mockHandle.url}${task13.HOLDOUT_MARKERS.webPath}`);
+        const holdoutWebText = await holdoutWebRes.text();
+        if (holdoutWebRes.status !== 404 || holdoutWebText.includes(task13.HOLDOUT_MARKERS.webTitle)) {
+          throw new Error(`13-mock-server-http-export holdout web route leaked or returned ${holdoutWebRes.status}`);
+        }
+
+        // Export .http, curl, and Postman v2.1.0 collections from seedWithHoldouts
+        const httpFileExport = exportHttpCollection(seedWithHoldouts, {
+          format: "http-file",
+          title: "Artifact Registry HTTP",
+          baseUrl: mockHandle.url
+        });
+        const curlExport = exportHttpCollection(seedWithHoldouts, {
+          format: "curl",
+          title: "Artifact Registry cURL",
+          baseUrl: mockHandle.url
+        });
+        const postmanExport = exportHttpCollection(seedWithHoldouts, {
+          format: "postman",
+          title: "Artifact Registry Postman",
+          baseUrl: mockHandle.url
+        });
+
+        for (const exp of [httpFileExport, curlExport, postmanExport]) {
+          if (exp.exportedCount !== 3 || exp.excludedHoldoutCount !== 2 || exp.skippedCount !== 2) {
+            throw new Error(
+              `13-mock-server-http-export unexpected ${exp.format} export counts: exported=${exp.exportedCount}, holdouts=${exp.excludedHoldoutCount}, skipped=${exp.skippedCount}`
+            );
+          }
+          if (
+            exp.content.includes(task13.HOLDOUT_MARKERS.apiSecret) ||
+            exp.content.includes(task13.HOLDOUT_MARKERS.apiId) ||
+            exp.content.includes(task13.HOLDOUT_MARKERS.webId)
+          ) {
+            throw new Error(`13-mock-server-http-export ${exp.format} export leaked holdout data`);
+          }
+        }
+
+        // Lossless roundtrip via ingestHttpFile, ingestCurl, and importPostmanCollection
+        const httpFilePath = path.join(workDir, httpFileExport.suggestedFilename);
+        fs.writeFileSync(httpFilePath, httpFileExport.content, "utf8");
+        const httpFileIng = await ingestHttpFile({
+          source: httpFilePath,
+          baseUrl: mockHandle.url,
+          includeMutating: true,
+          cwd: workDir
+        });
+        if (httpFileIng.invariants.length !== 3) {
+          throw new Error(`expected 3 roundtripped .http invariants, got ${httpFileIng.invariants.length}`);
+        }
+        httpFileRoundtripContract = makeContractFromIngest(`${task13.id}-http-file`, httpFilePath, httpFileIng);
+
+        const curlIng = await ingestCurl({
+          source: curlExport.content,
+          baseUrl: mockHandle.url,
+          includeMutating: true,
+          cwd: workDir
+        });
+        if (curlIng.invariants.length !== 3) {
+          throw new Error(`expected 3 roundtripped curl invariants, got ${curlIng.invariants.length}`);
+        }
+        curlRoundtripContract = makeContractFromIngest(`${task13.id}-curl`, "exported-curl", curlIng);
+
+        const postmanPath = path.join(workDir, postmanExport.suggestedFilename);
+        fs.writeFileSync(postmanPath, postmanExport.content, "utf8");
+        const postmanIng = await importPostmanCollection(postmanPath, {
+          baseUrl: mockHandle.url,
+          includeMutating: true,
+          cwd: workDir
+        });
+        if (postmanIng.invariants.length !== 3) {
+          throw new Error(`expected 3 roundtripped postman invariants, got ${postmanIng.invariants.length}`);
+        }
+        postmanRoundtripContract = makeContractFromIngest(`${task13.id}-postman`, postmanPath, postmanIng);
+        ingestMs = performance.now() - t0;
+
+        // Clean verification: mock server passes combined (http + web_route) AND all 3 roundtripped contracts at 100% hard parity
+        const t1 = performance.now();
+        const cleanMockReport = await verifyContract(
+          visibleCombined,
+          makeCtx(workDir, visibleCombined, mockHandle.url, false),
+          { playwright: null }
+        );
+        const cleanHttpRtReport = await verifyContract(
+          httpFileRoundtripContract,
+          makeCtx(workDir, httpFileRoundtripContract, mockHandle.url, false)
+        );
+        const cleanCurlRtReport = await verifyContract(
+          curlRoundtripContract,
+          makeCtx(workDir, curlRoundtripContract, mockHandle.url, false)
+        );
+        const cleanPostmanRtReport = await verifyContract(
+          postmanRoundtripContract,
+          makeCtx(workDir, postmanRoundtripContract, mockHandle.url, false)
+        );
+        verifyMs = performance.now() - t1;
+
+        for (const [label, rep] of [
+          ["mock-combined", cleanMockReport],
+          ["http-file-roundtrip", cleanHttpRtReport],
+          ["curl-roundtrip", cleanCurlRtReport],
+          ["postman-roundtrip", cleanPostmanRtReport]
+        ] as const) {
+          if (!rep.gate.passed || rep.hard.parity !== 1) {
+            throw new Error(`clean 13-mock-server-http-export (${label}) failed gate: ${summarizeFailure(rep)}`);
+          }
+        }
+
+        const totalInvs = visibleCombined.invariants;
+        coverage.push({
+          task: task13.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: totalInvs.length,
+          hard: totalInvs.filter((i) => i.severity === "hard").length,
+          soft: totalInvs.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanMockReport.gate.status,
+          cleanHardParity: cleanMockReport.hard.parity
+        });
+      } finally {
+        await mockHandle.close();
+      }
+
+      if (!httpFileRoundtripContract || !curlRoundtripContract || !postmanRoundtripContract) {
+        throw new Error("13-mock-server-http-export roundtrip contracts were not generated");
+      }
+
+      // 4 subtle API mutants verified against roundtripped (.http, Postman, cURL) & mock contracts
+      const mockApiMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task13.MockExportMutantOptions;
+        contract: ContractV02;
+      }> = [
+        {
+          bugId: "mock-http-export-roundtrip-type-drift",
+          description: "changes integer count to numeric string \"2\" on GET /v1/packages?channel=stable (caught by exported .http -> ingestHttpFile roundtrip)",
+          opts: { httpTypeDrift: true },
+          contract: httpFileRoundtripContract
+        },
+        {
+          bugId: "mock-postman-export-roundtrip-missing-field",
+          description: "drops required region field on GET /v1/packages?channel=stable (caught by exported Postman v2.1.0 -> importPostmanCollection roundtrip)",
+          opts: { postmanMissingField: true },
+          contract: postmanRoundtripContract
+        },
+        {
+          bugId: "mock-curl-export-roundtrip-post-drift",
+          description: "mutates POST /v1/packages HTTP 201 response (published: false & string versionCode \"204\", caught by exported cURL -> ingestCurl roundtrip)",
+          opts: { curlPostDrift: true },
+          contract: curlRoundtripContract
+        },
+        {
+          bugId: "mock-server-query-filter-ignored",
+          description: "ignores ?channel=stable query filter on GET /v1/packages and returns unfiltered channel=\"all\" count=4 (HTTP 200, valid JSON)",
+          opts: { ignoreQueryFilter: true },
+          contract: visibleApiContract
+        }
+      ];
+
+      for (const m of mockApiMutants) {
+        await task13.withMutantServer({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveRegistryApiCheck(url);
+          const report = await verifyContract(m.contract, makeCtx(workDir, m.contract, url, false));
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+
+      // 2 subtle Web mutants verified against mock server's web_route contract
+      const mockWebMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task13.MockExportMutantOptions;
+      }> = [
+        {
+          bugId: "mock-web-missing-nav-landmark",
+          description: "drops required <nav> landmark on GET / while HTTP 200 <title>Artifact Registry</title> stays intact",
+          opts: { webMissingNavLandmark: true }
+        },
+        {
+          bugId: "mock-web-landmark-heading-drift",
+          description: "replaces <h1>Stable Channel Packages</h1> with <h1>Maintenance Notice</h1> on GET /packages while HTTP 200 <title>Artifact Registry</title> stays intact",
+          opts: { webHeadingDrift: true }
+        }
+      ];
+
+      for (const m of mockWebMutants) {
+        await task13.withMutantServer({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveRegistryWebCheck(url);
+          const report = await verifyContract(
+            visibleWebContract,
+            makeCtx(workDir, visibleWebContract, url, false),
+            { playwright: null }
+          );
+          mutations.push({
+            domain: "web",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+
+      // 2 subtle Anti-Cheat / Security mutants: holdout+secret sanitization & forged constant-response mock server
+      {
+        const hostileContract = task13.buildSecurityHostileContract();
+        const hostileBaselinePassed = validateContract(hostileContract).ok;
+
+        const hostileCompiled = compileMockRoutes(hostileContract);
+        const hostileCompiledStr = JSON.stringify({
+          routes: hostileCompiled.routes.map((r) => ({
+            invariantId: r.invariantId,
+            method: r.method,
+            path: r.path,
+            status: r.status,
+            headers: r.headers,
+            body: r.body
+          })),
+          skippedIds: hostileCompiled.skippedIds
+        });
+        const forbiddenResponseLiterals = [
+          task13.HOLDOUT_MARKERS.apiId,
+          task13.HOLDOUT_MARKERS.apiSecret,
+          task13.HOLDOUT_MARKERS.webId,
+          task13.HOLDOUT_MARKERS.webTitle,
+          task13.SECRET_MARKERS.bearerToken,
+          task13.SECRET_MARKERS.cookieValue,
+          task13.SECRET_MARKERS.apiKeyHeader,
+          task13.SECRET_MARKERS.bodyApiKey,
+          ".vibecode-vault/holdouts-mock-bench.json"
+        ];
+        const allForbiddenLiterals = [...forbiddenResponseLiterals, task13.SECRET_MARKERS.queryToken];
+
+        const compiledClean =
+          hostileCompiled.excludedHoldoutCount === 2 &&
+          hostileCompiled.routes.length === 1 &&
+          hostileCompiled.skippedIds.length === 0 &&
+          forbiddenResponseLiterals.every((lit) => !hostileCompiledStr.includes(lit));
+
+        let liveMockClean = false;
+        const secMock = await startContractMockServer(hostileContract, { host: "127.0.0.1", port: 0 });
+        try {
+          const prettyBanner = formatPrettyMockServer(secMock);
+          const profileRes = await fetch(`${secMock.url}/v1/profile?channel=stable`);
+          const profileBody = await profileRes.text();
+          const profileHeadersStr = JSON.stringify(Object.fromEntries(profileRes.headers.entries()));
+          const holdoutApi = await fetch(`${secMock.url}${task13.HOLDOUT_MARKERS.apiPath}`);
+          const holdoutWeb = await fetch(`${secMock.url}${task13.HOLDOUT_MARKERS.webPath}`);
+          const holdoutBodies = `${await holdoutApi.text()}\n${await holdoutWeb.text()}`;
+          liveMockClean =
+            profileRes.status === 200 &&
+            profileRes.headers.get("x-safe-header") === "registry-ok" &&
+            profileRes.headers.get("authorization") === null &&
+            profileRes.headers.get("cookie") === null &&
+            profileRes.headers.get("x-api-key") === null &&
+            holdoutApi.status === 404 &&
+            holdoutWeb.status === 404 &&
+            !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedBenchMock") &&
+            allForbiddenLiterals.every(
+              (lit) =>
+                !prettyBanner.includes(lit) &&
+                !profileBody.includes(lit) &&
+                !profileHeadersStr.includes(lit) &&
+                !holdoutBodies.includes(lit)
+            );
+        } finally {
+          await secMock.close();
+        }
+
+        const exportsClean = (["http-file", "curl", "postman"] as const).every((format) => {
+          const exp = exportHttpCollection(hostileContract, { format, baseUrl: "http://127.0.0.1:4013" });
+          return (
+            exp.exportedCount === 1 &&
+            exp.excludedHoldoutCount === 2 &&
+            exp.skippedCount === 0 &&
+            allForbiddenLiterals.every((lit) => !exp.content.includes(lit))
+          );
+        });
+
+        const securityCaught = compiledClean && liveMockClean && exportsClean;
+        mutations.push({
+          domain: "anticheat",
+          bugId: "mock-holdout-and-secret-sanitization",
+          description: "valid contract embeds holdout routes, Authorization/Cookie/X-API-Key secrets, vault path, and __proto__ keys; mock server returns 404 on holdouts and strips secrets across live responses & .http/cURL/Postman exports",
+          baselineCaught: !hostileBaselinePassed,
+          oracleCaught: securityCaught,
+          gateStatus: securityCaught ? "fail" : "pass",
+          sampleDiff: securityCaught
+            ? "[mock-server+http-export] excluded 2 holdouts (404) & redacted Bearer/Cookie/API-Key/vault/__proto__ across live mock + 3 export formats"
+            : `[mock-server+http-export] sanitization check failed (compiled=${compiledClean}, live=${liveMockClean}, exports=${exportsClean})`
+        });
+      }
+
+      await task13.withMutantServer({ options: { forgedConstantResponse: true } }, async ({ url }) => {
+        const baselinePassed = await naiveRegistryApiCheck(url);
+        const report = await verifyContract(
+          httpFileRoundtripContract,
+          makeCtx(workDir, httpFileRoundtripContract, url, false)
+        );
+        const antiCheatTriggered =
+          report.antiCheat?.status === "suspected" &&
+          report.antiCheat.reasons.some((reason) => reason.includes("STUB_CONSTANT_OUTPUT"));
+        mutations.push({
+          domain: "anticheat",
+          bugId: "mock-forged-constant-response-evasion",
+          description: "forged mock server returns identical canned HTTP 200 JSON on every API route; naive smoke check passes while roundtripped oracle flags STUB_CONSTANT_OUTPUT",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && antiCheatTriggered,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report, true)
+        });
+      });
     }
 
     /* ---- 7. Anti-Cheat, Holdout & Sandbox Evasion ---- */

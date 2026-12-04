@@ -607,3 +607,232 @@ test("formatPrettyLint renders PASS, WARN, and FAIL with zero ANSI when color is
   assert.match(failPlain, /\[WARN\]\s+WEAK_INVARIANT \$\.invariants\[1\]\.expected/);
   assert.ok(failPlain.indexOf("Errors (1):") < failPlain.indexOf("Warnings (1):"));
 });
+
+test("lintContract recognizes strong http_workflow, http_stream, and ws_protocol invariants without false WEAK_INVARIANT", () => {
+  const contract = makeCleanContract();
+  contract.slices = undefined;
+  contract.target.domains = ["api"];
+  contract.invariants = [
+    {
+      id: "inv-wf-strong",
+      domain: "api",
+      type: "http_workflow",
+      severity: "hard",
+      description: "Stateful workflow with step assertions and template auth",
+      tags: [],
+      input: {
+        vars: { username: "alice", apiKey: "{{API_KEY}}", password: "[REDACTED]" },
+        steps: [
+          { id: "login", method: "POST", path: "/login", extract: { token: "$.token" }, expected: { status: 200 } },
+          {
+            id: "orders",
+            method: "GET",
+            path: "/orders",
+            headers: { Authorization: "Bearer {{steps.login.extracted.token}}" },
+            expected: { status: 200, jsonSubset: { ok: true } }
+          }
+        ]
+      },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "inv-stream-status",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Stream checking status",
+      tags: [],
+      input: { path: "/sse-1", format: "sse" },
+      expected: { status: 200 },
+      tolerance: {}
+    },
+    {
+      id: "inv-stream-headers",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Stream checking headers",
+      tags: [],
+      input: { path: "/sse-2", format: "sse" },
+      expected: { headers: { "content-type": "text/event-stream" } },
+      tolerance: {}
+    },
+    {
+      id: "inv-stream-bounds",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Stream checking minEvents/maxEvents/forbidMalformedEvents",
+      tags: [],
+      input: { path: "/ndjson-1", format: "ndjson" },
+      expected: { minEvents: 2, maxEvents: 10, forbidMalformedEvents: true },
+      tolerance: {}
+    },
+    {
+      id: "inv-stream-terminal",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Stream checking terminalEvent",
+      tags: [],
+      input: { path: "/sse-3", format: "sse" },
+      expected: { terminalEvent: { event: "done" } },
+      tolerance: {}
+    },
+    {
+      id: "inv-stream-ordered",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Stream checking orderedEvents",
+      tags: [],
+      input: { path: "/sse-4", format: "sse" },
+      expected: { orderedEvents: [{ dataContains: "chunk" }] },
+      tolerance: {}
+    },
+    {
+      id: "inv-ws-expect",
+      domain: "api",
+      type: "ws_protocol",
+      severity: "hard",
+      description: "WS with expect step",
+      tags: [],
+      input: {
+        path: "/ws-1",
+        steps: [
+          { action: "send", text: "ping" },
+          { action: "expect", textExact: "pong" }
+        ]
+      },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "inv-ws-close",
+      domain: "api",
+      type: "ws_protocol",
+      severity: "hard",
+      description: "WS with closeCode expectation",
+      tags: [],
+      input: {
+        path: "/ws-2",
+        steps: [{ action: "close", code: 1000 }]
+      },
+      expected: { closeCode: 1000 },
+      tolerance: {}
+    }
+  ];
+
+  const report = lintContract(contract);
+  assert.equal(report.ok, true, `Unexpected lint issues: ${JSON.stringify(report.issues)}`);
+  assert.deepEqual(report.issues, []);
+});
+
+test("lintContract flags assertion-less http_workflow/http_stream/ws_protocol checks and catches secrets in steps[].headers & vars", () => {
+  const secrets = {
+    stepBearer: "wf_secret_bearer_token_998877",
+    stepApiKey: "sk_live_step_api_key_665544",
+    finallyCookie: "sid=finally_cookie_secret_332211",
+    varPassword: "workflow_var_password_112233",
+    varApiKey: "sk_live_var_secret_445566",
+    varAuthToken: "var_auth_token_778899"
+  };
+
+  const contract = makeCleanContract();
+  contract.slices = undefined;
+  contract.target.domains = ["api"];
+  contract.invariants = [
+    {
+      id: "inv-wf-weak-and-leaky",
+      domain: "api",
+      type: "http_workflow",
+      severity: "hard",
+      description: "Workflow with no step assertions and leaked secrets",
+      tags: [],
+      input: {
+        vars: {
+          username: "alice",
+          password: secrets.varPassword,
+          apiKey: secrets.varApiKey,
+          authToken: secrets.varAuthToken
+        },
+        steps: [
+          {
+            id: "s1",
+            method: "POST",
+            path: "/login",
+            headers: {
+              Authorization: `Bearer ${secrets.stepBearer}`,
+              "X-API-Key": secrets.stepApiKey
+            }
+          }
+        ],
+        finallySteps: [
+          {
+            id: "cleanup",
+            method: "POST",
+            path: "/logout",
+            headers: { Cookie: secrets.finallyCookie }
+          }
+        ]
+      },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "inv-stream-weak",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Assertion-less stream check",
+      tags: [],
+      input: { path: "/events", format: "sse" },
+      expected: { minEvents: 0, forbidMalformedEvents: false, orderedEvents: [] },
+      tolerance: {}
+    },
+    {
+      id: "inv-ws-weak",
+      domain: "api",
+      type: "ws_protocol",
+      severity: "hard",
+      description: "Assertion-less ws check",
+      tags: [],
+      input: {
+        path: "/ws",
+        steps: [
+          { action: "send", text: "fire-and-forget" },
+          { action: "close", code: 1000 }
+        ]
+      },
+      expected: {},
+      tolerance: {}
+    }
+  ];
+
+  const report = lintContract(contract);
+  assert.equal(report.ok, false);
+  assert.equal(report.exitCode, 1);
+
+  const weakIssues = report.issues.filter((i) => i.code === "WEAK_INVARIANT");
+  assert.deepEqual(
+    weakIssues.map((i) => i.path),
+    ["$.invariants[0].expected", "$.invariants[1].expected", "$.invariants[2].expected"]
+  );
+
+  const secretPaths = new Set(report.issues.filter((i) => i.code === "SECRET_EXPOSED").map((i) => i.path));
+  assert.ok(secretPaths.has("$.invariants[0].input.vars.password"));
+  assert.ok(secretPaths.has("$.invariants[0].input.vars.apiKey"));
+  assert.ok(secretPaths.has("$.invariants[0].input.vars.authToken"));
+  assert.ok(secretPaths.has("$.invariants[0].input.steps[0].headers.Authorization"));
+  assert.ok(secretPaths.has("$.invariants[0].input.steps[0].headers.X-API-Key"));
+  assert.ok(secretPaths.has("$.invariants[0].input.finallySteps[0].headers.Cookie"));
+
+  // Never echo raw secrets into report JSON or pretty output
+  const serialized = JSON.stringify(report);
+  const pretty = formatPrettyLint(report, { color: false });
+  for (const [label, secretVal] of Object.entries(secrets)) {
+    assert.equal(serialized.includes(secretVal), false, `Secret "${label}" leaked in lint JSON`);
+    assert.equal(pretty.includes(secretVal), false, `Secret "${label}" leaked in pretty lint`);
+  }
+});

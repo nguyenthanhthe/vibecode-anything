@@ -80,6 +80,8 @@ const SANITIZE_BEARER_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
 const SANITIZE_COOKIE_RE = /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
 const SENSITIVE_ENV_KEY_RE =
   /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_HEADER|AUTHORIZATION|COOKIE)(?:$|_)/i;
+const SENSITIVE_VAR_KEY_RE =
+  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.-])(?:auth|sid|sig|signature)(?:$|[_.-])/i;
 // eslint-disable-next-line no-control-regex
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 // eslint-disable-next-line no-control-regex
@@ -316,7 +318,7 @@ function scanValueForSecrets(
   issues: ContractLintIssue[],
   seen: WeakSet<object>,
   depth = 0,
-  context: { inHeaders?: boolean; inQuery?: boolean; inArgs?: boolean; inEnv?: boolean } = {}
+  context: { inHeaders?: boolean; inQuery?: boolean; inArgs?: boolean; inEnv?: boolean; inVars?: boolean } = {}
 ): void {
   if (depth > MAX_WALK_DEPTH || value === null || value === undefined) return;
 
@@ -398,16 +400,69 @@ function scanValueForSecrets(
       }
     }
 
+    if (
+      context.inVars &&
+      (SENSITIVE_VAR_KEY_RE.test(key) ||
+        SENSITIVE_ENV_KEY_RE.test(key) ||
+        isSensitiveHeaderName(key) ||
+        isSensitiveQueryParam(key))
+    ) {
+      if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") {
+        const strVal = String(entry);
+        if (strVal.trim().length > 0 && !isSafePlaceholder(strVal)) {
+          issues.push({
+            code: "SECRET_EXPOSED",
+            severity: "error",
+            path: childPath,
+            message: `Sensitive workflow variable "${sanitizeLine(key)}" contains an unredacted value.`,
+            suggestion: `Remove "${sanitizeLine(key)}" from input.vars or replace its value with "[REDACTED]" or a "{{...}}" placeholder.`
+          });
+          if (typeof entry === "string") {
+            scanStringForSecrets(entry, childPath, issues, { skipRawBearerAndCookie: true });
+          }
+          continue;
+        }
+      }
+    }
+
     const lowerKey = key.toLowerCase();
     scanValueForSecrets(entry, childPath, issues, seen, depth + 1, {
       inHeaders: lowerKey === "headers",
       inQuery: lowerKey === "query",
       inArgs: lowerKey === "args",
-      inEnv: lowerKey === "env"
+      inEnv: lowerKey === "env",
+      inVars: lowerKey === "vars"
     });
   }
 
   seen.delete(value);
+}
+
+function hasHttpExpectation(expected: Record<string, unknown>): boolean {
+  return (
+    typeof expected.status === "number" ||
+    isNonEmptyArray(expected.status) ||
+    isNonEmptyObject(expected.jsonSchema) ||
+    expected.jsonSubset !== undefined ||
+    isNonEmptyArray(expected.jsonPaths) ||
+    isNonEmptyString(expected.bodyContains) ||
+    isNonEmptyArray(expected.bodyContains) ||
+    typeof expected.bodyExact === "string" ||
+    isNonEmptyObject(expected.headers) ||
+    typeof expected.maxLatencyMs === "number"
+  );
+}
+
+function hasStreamEventExpectation(rule: unknown): boolean {
+  if (!isObject(rule)) return false;
+  return (
+    isNonEmptyString(rule.event) ||
+    typeof rule.dataExact === "string" ||
+    isNonEmptyString(rule.dataContains) ||
+    isNonEmptyObject(rule.jsonSchema) ||
+    rule.jsonSubset !== undefined ||
+    isNonEmptyArray(rule.jsonPaths)
+  );
 }
 
 function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>, input: Record<string, unknown>): boolean {
@@ -430,18 +485,42 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
       );
 
     case "http":
+      return hasHttpExpectation(expected);
+
+    case "http_workflow": {
+      if (!isNonEmptyArray(input.steps)) return false;
+      const allSteps = [
+        ...input.steps,
+        ...(Array.isArray(input.finallySteps) ? input.finallySteps : [])
+      ];
+      return allSteps.some(
+        (step) => isObject(step) && isObject(step.expected) && hasHttpExpectation(step.expected)
+      );
+    }
+
+    case "http_stream":
       return (
         typeof expected.status === "number" ||
         isNonEmptyArray(expected.status) ||
-        isNonEmptyObject(expected.jsonSchema) ||
-        expected.jsonSubset !== undefined ||
-        isNonEmptyArray(expected.jsonPaths) ||
-        isNonEmptyString(expected.bodyContains) ||
-        isNonEmptyArray(expected.bodyContains) ||
-        typeof expected.bodyExact === "string" ||
         isNonEmptyObject(expected.headers) ||
-        typeof expected.maxLatencyMs === "number"
+        (typeof expected.minEvents === "number" && Number.isFinite(expected.minEvents) && expected.minEvents > 0) ||
+        (typeof expected.maxEvents === "number" && Number.isFinite(expected.maxEvents) && expected.maxEvents >= 0) ||
+        (typeof expected.maxDurationMs === "number" && Number.isFinite(expected.maxDurationMs) && expected.maxDurationMs > 0) ||
+        expected.forbidMalformedEvents === true ||
+        hasStreamEventExpectation(expected.terminalEvent) ||
+        (Array.isArray(expected.orderedEvents) && expected.orderedEvents.some((ev) => hasStreamEventExpectation(ev)))
       );
+
+    case "ws_protocol": {
+      const hasExpectStep =
+        Array.isArray(input.steps) &&
+        input.steps.some((step) => isObject(step) && step.action === "expect");
+      return (
+        hasExpectStep ||
+        (typeof expected.closeCode === "number" && Number.isFinite(expected.closeCode)) ||
+        (typeof expected.maxDurationMs === "number" && Number.isFinite(expected.maxDurationMs) && expected.maxDurationMs > 0)
+      );
+    }
 
     case "web_route":
       return (

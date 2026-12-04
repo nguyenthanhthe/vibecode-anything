@@ -85,3 +85,9 @@
 
 - [x] **80/80 Subtle-Bug Benchmark Milestone, Example 11 & GitHub Pages 80/80 Refresh**
   - **Scope:** Added `benchmarks/tasks/12-openapi-playwright-export` + 8 mutants expanding benchmarks to **80 / 80 (`100.0%`)** across **12** tasks & **9** categories vs `0 / 80` baseline (`benchmarks/run.ts`), added offline runnable `examples/11-openapi-playwright-export/` (`test/examples-docs.test.ts`, `examples/README.md`), and synced zero-asset `docs/index.html` (`test/pages-site.test.ts`) + `README.md` to `80 / 80`.
+
+- [x] **Deterministic Contract Mock Server (`mock`), Reverse `.http`/cURL/Postman Export (`export-http`) & Cycle 21 Red-Team Audit**
+  - **Scope:** Built zero-dep `startContractMockServer`/`compileMockRoutes`/`createContractMockServer`/`formatPrettyMockServer` (`src/core/mock-server.ts`, CLI `mock`, `test/mock-server.test.ts`), reverse collection exporter `exportHttpCollection`/`writeHttpCollection` (`src/core/http-export.ts`, CLI `export-http` for `.http`/`curl`/`postman`, `test/http-export.test.ts`), SDK exports (`src/index.ts`, `docs/sdk.md`), and `test/adversarial-cycle21.test.ts` + 6 security/validation fixes across `openapi-export.ts`, `playwright-exporter.ts`, and `trace.ts`.
+
+- [x] **88/88 Subtle-Bug Benchmark Milestone, Example 12 & GitHub Pages 88/88 Refresh**
+  - **Scope:** Added `benchmarks/tasks/13-mock-server-http-export` + 8 mutants expanding benchmarks to **88 / 88 (`100.0%`)** across **13** tasks & **9** categories vs `0 / 88` baseline (`benchmarks/run.ts`), added offline runnable `examples/12-mock-server-http-export/` (`test/examples-docs.test.ts`, `examples/README.md`), and synced zero-asset `docs/index.html` (`88,120` bytes, `test/pages-site.test.ts`) + `README.md` to `88 / 88`.

@@ -63,6 +63,40 @@ export {
   verifyContract,
   verifyInvariant
 } from "./oracles/index.js";
+export {
+  CookieJar,
+  interpolateWorkflowValue,
+  verifyHttpWorkflow
+} from "./oracles/http-workflow.js";
+export type {
+  HttpWorkflowInput,
+  HttpWorkflowStep,
+  HttpWorkflowStepExpected,
+  WorkflowScope,
+  WorkflowStepRecord,
+  WorkflowStepSummary
+} from "./oracles/http-workflow.js";
+export {
+  decodeWsFrames,
+  encodeWsClientFrame,
+  parseNdjsonText,
+  parseSseText,
+  verifyHttpStream,
+  verifyWsProtocol
+} from "./oracles/stream.js";
+export type {
+  DecodeWsFramesResult,
+  HttpStreamExpected,
+  HttpStreamInput,
+  NdjsonParseError,
+  NdjsonParseResult,
+  SseEvent,
+  StreamEventExpectation,
+  WsFrame,
+  WsProtocolExpected,
+  WsProtocolInput,
+  WsProtocolStep
+} from "./oracles/stream.js";
 
 // Parity scoring & holdout redaction
 export {
@@ -272,6 +306,31 @@ export type {
   WriteOpenApiOptions,
   WriteOpenApiResult
 } from "./core/openapi-export.js";
+export {
+  exportHttpCollection,
+  writeHttpCollection
+} from "./core/http-export.js";
+export type {
+  ExportHttpOptions,
+  ExportHttpResult,
+  HttpExportFormat,
+  WriteHttpExportOptions,
+  WriteHttpExportResult
+} from "./core/http-export.js";
+export {
+  compileMockRoutes,
+  createContractMockServer,
+  formatPrettyMockServer,
+  startContractMockServer
+} from "./core/mock-server.js";
+export type {
+  CompiledMockRoutes,
+  CreatedMockServer,
+  FormatPrettyMockServerOptions,
+  MockRouteSpec,
+  MockServerHandle,
+  MockServerOptions
+} from "./core/mock-server.js";
 export {
   diffContracts,
   formatPrettyContractDiff,

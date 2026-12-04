@@ -458,6 +458,39 @@ console.log({ yamlBytes: roundtripYaml.length, pwGeneric: pwViaGeneric.exportedC
 
 ---
 
+### Deterministic Contract Mock Server & HTTP Collection Export (`startContractMockServer`, `exportHttpCollection`)
+
+Spin up an offline contract mock server (synthesizing schema-valid JSON & HTML landmarks while keeping holdouts invisible) or export visible HTTP invariants as `.http`, Copy-as-cURL, or Postman v2.1 collections:
+
+```ts
+import {
+  exportHttpCollection,
+  formatPrettyMockServer,
+  readContract,
+  startContractMockServer,
+  verifyContract,
+  writeHttpCollection
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+
+// 1. Export lossless .http, curl, or postman collections (secrets & holdouts stripped)
+const curlBundle = exportHttpCollection(contract, { format: "curl", baseUrl: "http://127.0.0.1:8080" });
+writeHttpCollection(contract, { format: "postman", outPath: "./postman.collection.json" });
+
+// 2. Start a deterministic HTTP/web mock server directly from the contract
+const mock = await startContractMockServer(contract, { host: "127.0.0.1", port: 0 });
+try {
+  console.log(formatPrettyMockServer(mock));
+  const selfVerify = await verifyContract(contract, { target: mock.url, cwd: process.cwd() });
+  console.log({ curlCount: curlBundle.exportedCount, mockSelfParity: selfVerify.hard.parity });
+} finally {
+  await mock.close();
+}
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -467,7 +500,7 @@ console.log({ yamlBytes: roundtripYaml.length, pwGeneric: pwViaGeneric.exportedC
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
 | **Reports, Badges & Formatters** | `buildHtmlReport`, `writeHtmlReport`, `escapeHtml`, `renderParityBadgeSvg`, `writeParityBadgeSvg`, `renderPrCommentMarkdown`, `writePrCommentMarkdown`, `formatPrettyReport`, `formatPrettyRun`, `formatPrettyStatus`, `formatPrettyDiff` | `BuildHtmlReportOptions`, `WriteHtmlReportOptions`, `BadgeOptions`, `PrSummaryOptions`, `FormatPrettyReportOptions`, `FormatPrettyRunOptions`, `FormatPrettyStatusOptions`, `PrettyStatusInput`, `FormatPrettyDiffOptions` |
-| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult` |
+| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec`, `exportHttpCollection`, `writeHttpCollection`, `compileMockRoutes`, `createContractMockServer`, `startContractMockServer`, `formatPrettyMockServer` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult`, `HttpExportFormat`, `ExportHttpOptions`, `ExportHttpResult`, `WriteHttpExportOptions`, `WriteHttpExportResult`, `MockServerOptions`, `MockRouteSpec`, `MockServerHandle`, `CompiledMockRoutes`, `CreatedMockServer`, `FormatPrettyMockServerOptions` |
 | **YAML & Spec Writer** | `parseYaml`, `serializeYaml`, `MAX_GOLDEN_CHARS`, `buildSpecMarkdown`, `writeSpecFile` | `SerializeYamlOptions`, `WriteSpecOptions` |
 | **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
 | **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |

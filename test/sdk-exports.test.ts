@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import * as sdk from "../dist/index.js";
 import {
+  CookieJar,
   ERROR_CODES,
   IGNORED_DISCOVERY_DIRS,
   LOCK_FILE,
@@ -17,6 +18,7 @@ import {
   SUPPORTED_CLIENTS,
   VALID_DOMAINS,
   VALID_SLICE_STATUSES,
+  VALID_TYPES,
   VibecodeError,
   addOrUpdateSlice,
   analyzeFlakes,
@@ -28,13 +30,16 @@ import {
   buildSpecMarkdown,
   checkLockStatus,
   classifyFailure,
+  compileMockRoutes,
   compareReports,
   computeBBoxShiftVectors,
   computeFileSha256,
   computeSpatialHeatmapFromFiles,
   computeSpatialQuadrantHeatmap,
   computeWorkspaceFingerprint,
+  createContractMockServer,
   createMcpServer,
+  decodeWsFrames,
   deriveDefaultSlices,
   detectAvailableAgent,
   detectDomain,
@@ -42,9 +47,11 @@ import {
   diagnoseReport,
   diffContracts,
   discoverProject,
+  encodeWsClientFrame,
   errorCode,
   errorMessage,
   exportContractTests,
+  exportHttpCollection,
   exportOpenApiSpec,
   exportPlaywrightTests,
   extractFileSystemRoutes,
@@ -57,6 +64,7 @@ import {
   formatPrettyLint,
   formatPrettyLock,
   formatPrettyLockCheck,
+  formatPrettyMockServer,
   formatPrettyReport,
   formatPrettyRegression,
   formatPrettyRun,
@@ -71,6 +79,7 @@ import {
   ingestCurl,
   ingestGraphql,
   ingestHttpFile,
+  interpolateWorkflowValue,
   invokeAgent,
   isBrunoCollectionDir,
   isBrunoFileText,
@@ -90,6 +99,8 @@ import {
   parseCurlCommands,
   parseGraphqlSchema,
   parseHttpFile,
+  parseNdjsonText,
+  parseSseText,
   parseYaml,
   readContract,
   readContractWithHoldouts,
@@ -113,6 +124,7 @@ import {
   safeReadTextFile,
   scoreReport,
   serializeYaml,
+  startContractMockServer,
   startWatch,
   summarizeSlices,
   synthesizeNormalizeRules,
@@ -120,10 +132,14 @@ import {
   updateSliceProgress,
   validateContract,
   verifyContract,
+  verifyHttpStream,
+  verifyHttpWorkflow,
   verifyInvariant,
+  verifyWsProtocol,
   writeContract,
   writeExportedTests,
   writeHtmlReport,
+  writeHttpCollection,
   writeLastReport,
   writeOpenApiSpec,
   writeParityBadgeSvg,
@@ -137,13 +153,21 @@ import type {
   BBoxShiftVector,
   BadgeOptions,
   ContractV02,
+  DecodeWsFramesResult,
   DiagnoseReportOptions,
   DiagnosisReport,
   DoctorOptions,
   FailureCategory,
   FlakeAnalysisReport,
+  HttpStreamExpected,
+  HttpStreamInput,
+  HttpWorkflowInput,
+  HttpWorkflowStep,
+  HttpWorkflowStepExpected,
   IngestOptions,
   McpServerOptions,
+  NdjsonParseError,
+  NdjsonParseResult,
   NondeterminismKind,
   OracleContext,
   ParityReport,
@@ -151,9 +175,18 @@ import type {
   RunLoopOptions,
   SetupOptions,
   SpatialHeatmapResult,
+  SseEvent,
+  StreamEventExpectation,
   SuggestedNormalizeRule,
   WatchOptions,
-  WriteHtmlReportOptions
+  WorkflowScope,
+  WorkflowStepRecord,
+  WorkflowStepSummary,
+  WriteHtmlReportOptions,
+  WsFrame,
+  WsProtocolExpected,
+  WsProtocolInput,
+  WsProtocolStep
 } from "../dist/index.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -186,6 +219,15 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["listDomains", listDomains],
     ["verifyContract", verifyContract],
     ["verifyInvariant", verifyInvariant],
+    ["verifyHttpWorkflow", verifyHttpWorkflow],
+    ["CookieJar", CookieJar],
+    ["interpolateWorkflowValue", interpolateWorkflowValue],
+    ["verifyHttpStream", verifyHttpStream],
+    ["verifyWsProtocol", verifyWsProtocol],
+    ["parseSseText", parseSseText],
+    ["parseNdjsonText", parseNdjsonText],
+    ["encodeWsClientFrame", encodeWsClientFrame],
+    ["decodeWsFrames", decodeWsFrames],
     ["getOracle", getOracle],
     ["scoreReport", scoreReport],
     ["redactHoldoutResult", redactHoldoutResult],
@@ -230,6 +272,12 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["writePlaywrightTests", writePlaywrightTests],
     ["exportOpenApiSpec", exportOpenApiSpec],
     ["writeOpenApiSpec", writeOpenApiSpec],
+    ["exportHttpCollection", exportHttpCollection],
+    ["writeHttpCollection", writeHttpCollection],
+    ["compileMockRoutes", compileMockRoutes],
+    ["createContractMockServer", createContractMockServer],
+    ["startContractMockServer", startContractMockServer],
+    ["formatPrettyMockServer", formatPrettyMockServer],
     ["serializeYaml", serializeYaml],
     ["mergeContracts", mergeContracts],
     ["diffContracts", diffContracts],
@@ -294,6 +342,7 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
   assert.equal(typeof SCHEMA_VERSION, "string");
   assert.ok(SCHEMA_VERSION.length > 0);
   assert.ok(VALID_DOMAINS instanceof Set && VALID_DOMAINS.has("api"));
+  assert.ok(VALID_TYPES instanceof Set && VALID_TYPES.has("http_workflow") && VALID_TYPES.has("http_stream") && VALID_TYPES.has("ws_protocol"));
   assert.ok(VALID_SLICE_STATUSES instanceof Set && VALID_SLICE_STATUSES.has("passed"));
   assert.ok(Array.isArray(SUPPORTED_CLIENTS) && SUPPORTED_CLIENTS.includes("claude-code"));
   assert.equal(typeof LOCK_FILE, "string");
@@ -351,6 +400,17 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bserializeYaml\b/);
   assert.match(dtsContent, /\bexportOpenApiSpec\b/);
   assert.match(dtsContent, /\bexportPlaywrightTests\b/);
+  assert.match(dtsContent, /\bexportHttpCollection\b/);
+  assert.match(dtsContent, /\bstartContractMockServer\b/);
+  assert.match(dtsContent, /\bverifyHttpWorkflow\b/);
+  assert.match(dtsContent, /\bCookieJar\b/);
+  assert.match(dtsContent, /\binterpolateWorkflowValue\b/);
+  assert.match(dtsContent, /\bverifyHttpStream\b/);
+  assert.match(dtsContent, /\bverifyWsProtocol\b/);
+  assert.match(dtsContent, /\bparseSseText\b/);
+  assert.match(dtsContent, /\bparseNdjsonText\b/);
+  assert.match(dtsContent, /\bencodeWsClientFrame\b/);
+  assert.match(dtsContent, /\bdecodeWsFrames\b/);
 
   const dynamicMod = await import("../dist/index.js");
   assert.equal(dynamicMod.ingest, sdk.ingest);
@@ -578,4 +638,169 @@ test("offline programmatic SDK pipeline: YAML OpenAPI -> ingest -> verify -> HTM
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmTempDir(tmpDir);
   }
+});
+
+test("SDK exports workflow/stream/ws helpers, types, and diagnose classifications cleanly", () => {
+  const jar = new CookieJar();
+  jar.storeFromHeaders("https://example.com/api", ["sid=abc123; Path=/api"]);
+  assert.equal(jar.getCookieHeader("https://example.com/api/orders"), "sid=abc123");
+
+  const scope: WorkflowScope = { vars: { id: "42" } };
+  const interp = interpolateWorkflowValue("/orders/{{vars.id}}", scope);
+  assert.equal(interp.value, "/orders/42");
+  assert.deepEqual(interp.unresolved, []);
+
+  const sse: SseEvent[] = parseSseText("event: done\ndata: {\"ok\":true}\n\n");
+  assert.equal(sse.length, 1);
+  assert.equal(sse[0].event, "done");
+
+  const nd: NdjsonParseResult = parseNdjsonText('{"a":1}\n{"b":2}\n');
+  assert.equal(nd.items.length, 2);
+  const _ndErr: NdjsonParseError = { line: 1, message: "bad" };
+
+  const frameBuf = encodeWsClientFrame(0x1, "hi", Buffer.from([1, 2, 3, 4]));
+  const decoded: DecodeWsFramesResult = decodeWsFrames(frameBuf);
+  const _frame: WsFrame = decoded.frames[0];
+  assert.equal(_frame.payload.toString("utf8"), "hi");
+
+  // Compile-time checks for exported workflow/stream/ws types
+  const _stepExp: HttpWorkflowStepExpected = { status: 200 };
+  const _wfStep: HttpWorkflowStep = { id: "s1", path: "/a", expected: _stepExp };
+  const _wfIn: HttpWorkflowInput = { steps: [_wfStep] };
+  const _wfRec: WorkflowStepRecord = { status: 200, headers: {}, body: null, text: "", extracted: {} };
+  const _wfSum: WorkflowStepSummary = { id: "s1", method: "GET", url: "http://127.0.0.1/a", status: 200, durationMs: 1, passed: true, phase: "main", failures: [] };
+  const _streamRule: StreamEventExpectation = { event: "done" };
+  const _streamIn: HttpStreamInput = { path: "/sse", format: "sse" };
+  const _streamExp: HttpStreamExpected = { terminalEvent: _streamRule };
+  const _wsStep: WsProtocolStep = { action: "expect", textExact: "pong" };
+  const _wsIn: WsProtocolInput = { path: "/ws", steps: [_wsStep] };
+  const _wsExp: WsProtocolExpected = { closeCode: 1000 };
+  assert.ok(_ndErr && _wfIn && _wfRec && _wfSum && _streamIn && _streamExp && _wsIn && _wsExp);
+
+  // Diagnose classifications & type-specific guidance for http_workflow, http_stream, ws_protocol
+  const wfAuth = classifyFailure({
+    id: "wf-auth",
+    type: "http_workflow",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["step profile failed (STATE_ORDER_BROKEN): status expected [200], got 401"]
+  });
+  assert.equal(wfAuth.category, "AUTH_FAILURE");
+  assert.match(wfAuth.suggestedFix, /cookieJar|workflow/i);
+
+  const wfSchema = classifyFailure({
+    id: "wf-schema",
+    type: "http_workflow",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["step patch failed (STATE_ORDER_BROKEN): jsonSchema $.qty: expected integer, got string"],
+    diff: { code: "STATE_ORDER_BROKEN", failedStepId: "patch", steps: { patch: { jsonSchema: [{ path: "$.qty", message: "expected integer, got string" }] } } }
+  });
+  assert.equal(wfSchema.category, "SCHEMA_DRIFT");
+  assert.match(wfSchema.suggestedFix, /workflow/i);
+
+  const wfOrder = classifyFailure({
+    id: "wf-extract",
+    type: "http_workflow",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ['step create failed (STATE_ORDER_BROKEN): extract "orderId" ($.id): not found'],
+    diff: { code: "STATE_ORDER_BROKEN", failedStepId: "create" }
+  });
+  assert.equal(wfOrder.category, "STATE_ORDER_BROKEN");
+  assert.match(wfOrder.suggestedFix, /workflow|extract/i);
+
+  const sseTrunc = classifyFailure({
+    id: "sse-trunc",
+    type: "http_stream",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["stream truncated: missing expected terminal event (received 1 events)"]
+  });
+  assert.equal(sseTrunc.category, "STREAM_TRUNCATED");
+  assert.match(sseTrunc.suggestedFix, /SSE\/NDJSON|terminalEvent/i);
+
+  const sseSchema = classifyFailure({
+    id: "sse-schema",
+    type: "http_stream",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["event[0].jsonSchema $.delta: expected string, got number"],
+    diff: { orderedEvents: [{ index: 0, jsonSchema: [{ path: "$.delta", message: "expected string, got number" }] }] }
+  });
+  assert.equal(sseSchema.category, "SCHEMA_DRIFT");
+  assert.match(sseSchema.suggestedFix, /SSE\/NDJSON/i);
+
+  const sseOrder = classifyFailure({
+    id: "sse-order",
+    type: "http_stream",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ['event[0].event: expected "start", got "delta"'],
+    diff: { orderedEvents: [{ index: 0, event: { expected: "start", actual: "delta" } }] }
+  });
+  assert.equal(sseOrder.category, "STATE_ORDER_BROKEN");
+  assert.match(sseOrder.suggestedFix, /SSE\/NDJSON|ordering/i);
+
+  const wsClose = classifyFailure({
+    id: "ws-close",
+    type: "ws_protocol",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["closeCode expected 1000, got 1001"]
+  });
+  assert.equal(wsClose.category, "STREAM_TRUNCATED");
+  assert.match(wsClose.suggestedFix, /WebSocket|closeCode/i);
+
+  const wsPremature = classifyFailure({
+    id: "ws-premature",
+    type: "ws_protocol",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["step[1] expect failed: WebSocket closed before expected message (code 1006)"]
+  });
+  assert.equal(wsPremature.category, "STREAM_TRUNCATED");
+
+  const wsAuth = classifyFailure({
+    id: "ws-auth",
+    type: "ws_protocol",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["ws_protocol error: WebSocket handshake failed: expected HTTP 101, got 401"]
+  });
+  assert.equal(wsAuth.category, "AUTH_FAILURE");
+  assert.match(wsAuth.suggestedFix, /WebSocket/i);
+
+  const wsSchema = classifyFailure({
+    id: "ws-schema",
+    type: "ws_protocol",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ["step[1].jsonSchema $.type: expected string, got number"],
+    diff: { steps: [{ step: 1, jsonSchema: [{ path: "$.type", message: "expected string, got number" }] }] }
+  });
+  assert.equal(wsSchema.category, "SCHEMA_DRIFT");
+  assert.match(wsSchema.suggestedFix, /WebSocket/i);
+
+  const wsOrder = classifyFailure({
+    id: "ws-order",
+    type: "ws_protocol",
+    severity: "hard",
+    status: "fail",
+    score: 0,
+    failures: ['step[1]: exact text mismatch (expected "ready", got "welcome")'],
+    diff: { steps: [{ step: 1, textExact: { expected: "ready", actual: "welcome" } }] }
+  });
+  assert.equal(wsOrder.category, "STATE_ORDER_BROKEN");
+  assert.match(wsOrder.suggestedFix, /WebSocket/i);
 });

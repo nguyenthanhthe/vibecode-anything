@@ -104,8 +104,37 @@ function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean
   return Object.keys(record).some((key) => record[key] !== undefined);
 }
 
+const SENSITIVE_SPEC_VAR_RE =
+  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.-])(?:auth|sid|sig|signature)(?:$|[_.-])/i;
+
 function redactSpecHeaders(headers: Record<string, string> | undefined): Record<string, string> {
   return redactHeaders(headers, "mask");
+}
+
+function redactSpecVars(vars: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    out[k] = SENSITIVE_SPEC_VAR_RE.test(k) ? "[REDACTED]" : v;
+  }
+  return out;
+}
+
+function redactWorkflowStepsForSpec(steps: unknown[]): unknown[] {
+  return steps.map((step) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return step;
+    const rec = { ...(step as Record<string, unknown>) };
+    if (rec.headers && typeof rec.headers === "object" && !Array.isArray(rec.headers)) {
+      rec.headers = redactSpecHeaders(rec.headers as Record<string, string>);
+    }
+    if (rec.expected && typeof rec.expected === "object" && !Array.isArray(rec.expected)) {
+      const exp = { ...(rec.expected as Record<string, unknown>) };
+      if (exp.headers && typeof exp.headers === "object" && !Array.isArray(exp.headers)) {
+        exp.headers = redactSpecHeaders(exp.headers as Record<string, string>);
+      }
+      rec.expected = exp;
+    }
+    return rec;
+  });
 }
 
 function pushTextAssertionBlock(lines: string[], label: string, value: string): void {
@@ -431,6 +460,93 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderHttpWorkflowInvariant(lines: string[], inv: Invariant): void {
+  const { input } = inv;
+
+  if (typeof input.cookieJar === "boolean") {
+    lines.push(`- **Cookie Jar:** \`${String(input.cookieJar)}\``);
+  }
+  if (hasNonEmptyRecord(input.vars)) {
+    lines.push("- **Variables:**");
+    lines.push(renderJsonBlock(redactSpecVars(input.vars as Record<string, string>)));
+  }
+  if (Array.isArray(input.steps) && input.steps.length > 0) {
+    lines.push("- **Workflow Steps:**");
+    lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.steps), true));
+  }
+  if (Array.isArray(input.finallySteps) && input.finallySteps.length > 0) {
+    lines.push("- **Finally Steps:**");
+    lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.finallySteps), true));
+  }
+}
+
+function renderHttpStreamInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+
+  if (typeof input.format === "string") {
+    lines.push(`- **Stream Format:** ${inlineCode(input.format)}`);
+  }
+  renderHttpInvariant(lines, inv);
+  if (typeof input.maxBytes === "number") {
+    lines.push(`- **Max Bytes:** \`${input.maxBytes}\``);
+  }
+  if (typeof input.maxEvents === "number") {
+    lines.push(`- **Input Max Events:** \`${input.maxEvents}\``);
+  }
+  if (typeof expected.minEvents === "number") {
+    lines.push(`- **Min Events:** \`${expected.minEvents}\``);
+  }
+  if (typeof expected.maxEvents === "number") {
+    lines.push(`- **Max Events:** \`${expected.maxEvents}\``);
+  }
+  if (typeof expected.maxDurationMs === "number") {
+    lines.push(`- **Max Duration (ms):** \`${expected.maxDurationMs}\``);
+  }
+  if (typeof expected.forbidMalformedEvents === "boolean") {
+    lines.push(`- **Forbid Malformed Events:** \`${String(expected.forbidMalformedEvents)}\``);
+  }
+  if (Array.isArray(expected.orderedEvents) && expected.orderedEvents.length > 0) {
+    lines.push("- **Ordered Events:**");
+    lines.push(renderJsonBlock(expected.orderedEvents, true));
+  }
+  if (expected.terminalEvent !== undefined) {
+    lines.push("- **Terminal Event:**");
+    lines.push(renderJsonBlock(expected.terminalEvent));
+  }
+}
+
+function renderWsProtocolInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+
+  if (typeof input.path === "string") {
+    lines.push(`- **Path:** ${inlineCode(input.path)}`);
+  }
+  if (hasNonEmptyRecord(input.query)) {
+    lines.push("- **Query:**");
+    lines.push(renderJsonBlock(input.query));
+  }
+  if (hasNonEmptyRecord(input.headers)) {
+    const safeHeaders = redactSpecHeaders(input.headers);
+    if (hasNonEmptyRecord(safeHeaders)) {
+      lines.push("- **Request Headers:**");
+      lines.push(renderJsonBlock(safeHeaders));
+    }
+  }
+  if (typeof input.maxMessageBytes === "number") {
+    lines.push(`- **Max Message Bytes:** \`${input.maxMessageBytes}\``);
+  }
+  if (Array.isArray(input.steps) && input.steps.length > 0) {
+    lines.push("- **Protocol Steps:**");
+    lines.push(renderJsonBlock(input.steps, true));
+  }
+  if (typeof expected.closeCode === "number") {
+    lines.push(`- **Expected Close Code:** \`${expected.closeCode}\``);
+  }
+  if (typeof expected.maxDurationMs === "number") {
+    lines.push(`- **Max Duration (ms):** \`${expected.maxDurationMs}\``);
+  }
+}
+
 function formatImageDimensions(dims: ImageDimensionsExpected): string {
   const parts: string[] = [];
   if (typeof dims.width === "number" || typeof dims.height === "number") {
@@ -592,6 +708,15 @@ function renderInvariantSection(inv: Invariant): string {
       break;
     case "http":
       renderHttpInvariant(lines, inv);
+      break;
+    case "http_workflow":
+      renderHttpWorkflowInvariant(lines, inv);
+      break;
+    case "http_stream":
+      renderHttpStreamInvariant(lines, inv);
+      break;
+    case "ws_protocol":
+      renderWsProtocolInvariant(lines, inv);
       break;
     case "image_layout":
     case "image_perceptual":

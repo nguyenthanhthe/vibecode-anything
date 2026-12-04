@@ -450,12 +450,24 @@ test("WS-2B: takeFsSnapshot ignores .git/node_modules, enforces 256KB/4096 caps,
 });
 
 test("WS-2B: fsDiff ingest + verify catches content/missing/extra file mutations and leaves zero temp dirs", async () => {
+  const origTmpDir = os.tmpdir();
+  const prevTmpEnv = {
+    TMPDIR: process.env.TMPDIR,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP
+  };
+  const isolatedTmpRoot = fs.mkdtempSync(path.join(origTmpDir, "vibecode-ws2b-tmproot-"));
+  const tmpDir = fs.mkdtempSync(path.join(origTmpDir, "vibecode-ws2b-fsdiff-"));
   const listFsTempDirs = (): string[] =>
-    fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("vibecode-cli-fs-") || d.startsWith("vibecode-verify-fs-"));
+    fs
+      .readdirSync(isolatedTmpRoot)
+      .filter((d) => d.startsWith("vibecode-cli-fs-") || d.startsWith("vibecode-verify-fs-"));
 
-  const baselineTempDirs = new Set(listFsTempDirs());
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-ws2b-fsdiff-"));
   try {
+    process.env.TMPDIR = isolatedTmpRoot;
+    process.env.TEMP = isolatedTmpRoot;
+    process.env.TMP = isolatedTmpRoot;
+    assert.equal(path.resolve(os.tmpdir()), path.resolve(isolatedTmpRoot));
     const writeGenCli = (
       filePath: string,
       mode: "match" | "mutate" | "missing" | "extra"
@@ -521,10 +533,7 @@ process.exit(2);
     // Reference probe must not pollute tmpDir or leak vibecode-cli-fs-* dirs.
     assert.equal(fs.existsSync(path.join(tmpDir, "out")), false);
     assert.equal(fs.existsSync(path.join(tmpDir, "summary.json")), false);
-    assert.deepEqual(
-      listFsTempDirs().filter((d) => !baselineTempDirs.has(d)),
-      []
-    );
+    assert.deepEqual(listFsTempDirs(), []);
 
     const buildInv = ing.invariants.find((i) => i.id === "inv-cli-build");
     assert.ok(buildInv);
@@ -559,12 +568,17 @@ process.exit(2);
     assert.equal(extraRes.status, "fail");
     assert.ok(extraRes.failures?.some((f) => f.includes("extra.tmp: unexpected created")));
 
-    assert.deepEqual(
-      listFsTempDirs().filter((d) => !baselineTempDirs.has(d)),
-      []
-    );
+    assert.deepEqual(listFsTempDirs(), []);
   } finally {
+    for (const [key, value] of Object.entries(prevTmpEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(isolatedTmpRoot, { recursive: true, force: true });
   }
 });
 

@@ -294,13 +294,46 @@ test(
       encoding: "utf8",
       timeout: 90000
     });
-    assert.equal(res.status, 0, `11-openapi-playwright-export failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.equal(
+      res.status,
+      0,
+      `11-openapi-playwright-export failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
     assert.match(res.stdout, /1\. curl ingest -> ok \(/);
     assert.match(res.stdout, /2\. export-openapi yaml -> ok \(/);
     assert.match(res.stdout, /3\. openapi roundtrip ingest & verify -> ok \(clean=exit 0, broken=exit 1\)/);
     assert.match(
       res.stdout,
       /4\. export-tests playwright & live http execution -> ok \(exported 2 tests, pass=ok, mutated=fail\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/12-mock-server-http-export/run.ts executes mock server, verify parity, export-http, and lossless roundtrip cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "12-mock-server-http-export");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `12-mock-server-http-export failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ingest openapi\.yaml \+ merge web-routes -> ok \(/);
+    assert.match(res.stdout, /2\. mock server & verify -> ok \(4\/4 hard parity=100%, exit 0/);
+    assert.match(
+      res.stdout,
+      /3\. export-http \(http-file, curl, postman\) & roundtrip -> ok \(/
     );
 
     assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
@@ -328,7 +361,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "08-graphql-api-rebuild", "README.md"),
     path.join(ROOT, "examples", "09-http-file-regression", "README.md"),
     path.join(ROOT, "examples", "10-export-tests-bruno-merge", "README.md"),
-    path.join(ROOT, "examples", "11-openapi-playwright-export", "README.md")
+    path.join(ROOT, "examples", "11-openapi-playwright-export", "README.md"),
+    path.join(ROOT, "examples", "12-mock-server-http-export", "README.md")
   ];
 
   for (const file of docPaths) {

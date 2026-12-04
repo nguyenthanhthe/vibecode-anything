@@ -20,7 +20,9 @@ export const SENSITIVE_HEADER_NAMES: Set<string> = new Set([
   "set-cookie",
   "x-api-key",
   "proxy-authorization",
-  "x-auth-token"
+  "x-auth-token",
+  "x-csrf-token",
+  "x-xsrf-token"
 ]);
 
 const HAR_MAX_ENTRIES = 40;

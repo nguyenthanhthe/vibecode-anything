@@ -25,6 +25,9 @@ const LAZY: Record<string, () => Promise<OracleFn>> = {
   web_flow: async () => (await import("./web.js")).verifyInvariant,
   web_network: async () => (await import("./web.js")).verifyInvariant,
   http: async () => (await import("./api-repo.js")).verifyInvariant,
+  http_workflow: async () => (await import("./http-workflow.js")).verifyHttpWorkflow,
+  http_stream: async () => (await import("./stream.js")).verifyHttpStream,
+  ws_protocol: async () => (await import("./stream.js")).verifyWsProtocol,
   repo_exports: async () => (await import("./api-repo.js")).verifyInvariant,
   video_timeline: async () => (await import("./video.js")).verifyInvariant
 };

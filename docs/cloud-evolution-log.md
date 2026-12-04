@@ -112,3 +112,36 @@ Build **AI-Agent Force Multipliers**: zero-dependency **Root-Cause Failure Triag
 
 ### Top Next-Cycle Hypothesis (Cycle 4)
 Build **Deep Real-World Stateful API Workflows & Streaming Parity Oracles** (`http_workflow` with `{{steps.<id>.body.*}}` extraction, RFC 6265 Cookie Jar, and guaranteed `finally` cleanup steps + `http_stream` for SSE `text/event-stream` & NDJSON chunk/order/terminal-event verification + zero-dep pure-Node RFC 6455 `ws_protocol` WebSocket message-sequence oracle).
+
+---
+
+## Cycle 4 — Deep Real-World Stateful API Workflows (`http_workflow`) & Streaming Parity Oracles (`http_stream`, `ws_protocol`)
+
+- **Date:** 2026-12-04
+- **Base `origin/master` synced:** `fd24f97` (v0.4.0, Cycles 23–24 — mock server, `.http`/cURL/Postman exporter, 88/88 benchmarks, Example 12 preserved 100%)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Zero-Dep Stateful Chained API Workflow Oracle (`src/oracles/http-workflow.ts`, type `http_workflow`)**
+   - Multi-step stateful HTTP execution with RFC 6265 `CookieJar` (domain/path/hostOnly/Secure/HttpOnly/Max-Age/Expires/cap eviction + comma-in-`Expires` parsing), prototype-safe `{{steps.<id>.body.*}}` / `{{vars.*}}` template interpolation, `$.path` / `header:<name>` / `status` extraction, full per-step JSON Schema / subset / JSONPath / latency assertions, and guaranteed `finallySteps` cleanup execution even when mid-workflow steps fail.
+2. **Zero-Dep Streaming Parity Oracle (`src/oracles/stream.ts`, types `http_stream` & `ws_protocol`)**
+   - **SSE (`text/event-stream`) & NDJSON (`http_stream`):** Spec-accurate O(N) incremental chunked streaming parsers (`parseSseText`, `parseNdjsonText`) using `fetch` + `ReadableStream` + `TextDecoder({ stream: true })`, verifying `minEvents`/`maxEvents`, `orderedEvents`, `terminalEvent` (catching `STREAM_TRUNCATED`), malformed line reporting, `maxBytes` caps, and immediate abort/cleanup.
+   - **Pure-Node RFC 6455 WebSocket Oracle (`ws_protocol`):** Zero-dependency `node:net`/`node:tls`/`node:crypto` `ws://`/`wss://` client with HTTP/1.1 `101` + `Sec-WebSocket-Accept` validation, masked client frames, 7/16/64-bit frame decoding, fragmentation + interleaved `ping`→masked `pong`, ordered `send`/`expect`/`close` verification, close code checks, and deterministic socket teardown.
+3. **Full Core, Diagnostics, Lint, Spec-Writer, SDK & Dogfood Wiring**
+   - Wired across `src/core/types.ts`, `src/core/schema.ts`, `src/oracles/index.ts`, `src/core/lint.ts`, `src/core/spec-writer.ts`, `src/diagnostics/diagnose.ts`, `src/index.ts`, `README.md`, and `skills/vibecode-anything/SKILL.md` (**66 lines**, `< 80`, zero new CLI flags).
+   - Added offline walkthrough `examples/stateful-stream-ws/run.ts` + CLI/MCP E2E test suite `test/stateful-stream-e2e.test.ts` (`~840ms` immediate exit, zero residue).
+
+### Real Red-Team Bugs Caught and Fixed (`red-team-c4` — `test/adversarial-workflow-stream.test.ts`, 18 adversarial suites)
+- **Windows `JSON.stringify` Vault-Path Escape Leak:** Added O(N) `redactEscapedVaultPaths` across double/quad-escaped `\` levels + `realpathSync`.
+- **Cookie Jar & RFC 6265 Hardening:** Blocked raw control chars before `.trim()`, enforced 4 KB cookie / 64 KiB header caps, rewrote `splitSetCookieHeader` from O(N²) to O(N), blocked bare TLD supercookies (`Domain=com`) and IPv4 `Domain=127.0.0.1` cross-host leaks.
+- **Template, Prototype & Header Injection:** Fixed O(N²) template regexes, replaced `in`-based JSONPath lookup with `hasOwn`-only `safeQueryJsonPath`, added `WeakSet` cycle guards, RFC 7230 header/method validation, and `http:`/`https:` protocol allowlists.
+- **Streaming & RFC 6455 WebSocket Hardening:** Fixed >64 KiB handshake bypass, rejected reserved opcodes (`0x3–0x7`, `0xB–0xF`), invalid control frames (`!fin || len>=126`), masked server frames (§5.1), 1-byte `CLOSE` (§5.5.1), zero-byte fragment floods, runaway stream `ctrl.abort()` teardown, and uncaught `ECONNRESET` crashes.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **527 passed, 0 failed, 1 skipped** (528 total tests; zero hanging handles)
+- `npm run bench`: **88 / 88 (100.0%)** subtle bugs caught vs `0 / 88` baseline (`2.91x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **66 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 5)
+Build **Pure-Node WCAG 2.1 AA/AAA Design-Token Contrast Audit, Multi-Viewport Responsive Layout Verification & Semantic Visual Verification Modes (`--mode exact | structural | functional | reskin`)** so teams and AI agents can verify exact functional/structural parity and WCAG accessibility even during dark-mode or full visual reskins.

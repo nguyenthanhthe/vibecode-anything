@@ -1,15 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import {
   normalizeContract,
   validateContract,
   validateJsonSchema,
   queryJsonPath,
-  makeDefaultContract
+  makeDefaultContract,
+  VALID_TYPES
 } from "../dist/core/schema.js";
 import { scoreReport } from "../dist/core/parity.js";
 import { normalizeText, diffLines, diffJsonSubset } from "../dist/core/diff.js";
-import type { Invariant, InvariantResult, InvariantStatus } from "../dist/core/types.js";
+import { buildSpecMarkdown } from "../dist/core/spec-writer.js";
+import { getOracle, verifyContract } from "../dist/oracles/index.js";
+import type { ContractV02, Invariant, InvariantResult, InvariantStatus } from "../dist/core/types.js";
 
 function v02Contract() {
   const base = makeDefaultContract({ name: "demo", domain: "cli", source: "node ref.mjs" });
@@ -196,4 +204,356 @@ test("M1 regression: hard error status, skipped soft exclusion, strict individua
   const nanVal = validateContract({ ...c, thresholds: { ...c.thresholds, hardBehavioralParity: Number.NaN } });
   assert.equal(nanVal.ok, false);
   assert.ok(nanVal.errors.some((e) => e.path === "$.thresholds.hardBehavioralParity"));
+});
+
+test("Cycle 4 schema: validates http_workflow, http_stream, and ws_protocol invariants and rejects invalid shapes", () => {
+  assert.equal(VALID_TYPES.has("http_workflow"), true);
+  assert.equal(VALID_TYPES.has("http_stream"), true);
+  assert.equal(VALID_TYPES.has("ws_protocol"), true);
+
+  const valid = makeDefaultContract({ name: "proto-suite", domain: "api", source: "http://127.0.0.1:8080" });
+  valid.invariants = [
+    {
+      id: "inv-wf",
+      domain: "api",
+      type: "http_workflow",
+      severity: "hard",
+      description: "Stateful workflow",
+      tags: ["api", "workflow"],
+      input: {
+        cookieJar: true,
+        vars: { user: "alice" },
+        steps: [
+          { id: "login", method: "POST", path: "/login", extract: { token: "$.token" }, expected: { status: 200 } },
+          { id: "me", method: "GET", path: "/me", headers: { Authorization: "Bearer {{steps.login.extracted.token}}" }, expected: { status: 200 } }
+        ],
+        finallySteps: [{ id: "logout", method: "POST", path: "/logout", expected: { status: 204 } }]
+      },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "inv-sse",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "SSE stream",
+      tags: ["api", "stream"],
+      input: { path: "/events", format: "sse", maxBytes: 65536, maxEvents: 50 },
+      expected: {
+        status: 200,
+        minEvents: 2,
+        maxEvents: 10,
+        maxDurationMs: 5000,
+        forbidMalformedEvents: true,
+        orderedEvents: [{ event: "start" }],
+        terminalEvent: { event: "done", dataExact: "[DONE]" }
+      },
+      tolerance: {}
+    },
+    {
+      id: "inv-ndjson",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "NDJSON stream",
+      tags: ["api", "stream"],
+      input: { path: "/ndjson", format: "ndjson" },
+      expected: { status: 200, minEvents: 1 },
+      tolerance: {}
+    },
+    {
+      id: "inv-auto-stream",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Auto-detected stream",
+      tags: ["api", "stream"],
+      input: { path: "/auto", format: "auto" },
+      expected: { status: 200 },
+      tolerance: {}
+    },
+    {
+      id: "inv-ws",
+      domain: "api",
+      type: "ws_protocol",
+      severity: "hard",
+      description: "WebSocket echo",
+      tags: ["api", "ws"],
+      input: {
+        path: "/ws",
+        maxMessageBytes: 65536,
+        steps: [
+          { action: "send", text: "ping" },
+          { action: "expect", textExact: "pong" },
+          { action: "close", code: 1000 }
+        ]
+      },
+      expected: { closeCode: 1000, maxDurationMs: 5000 },
+      tolerance: {}
+    }
+  ];
+
+  const validRes = validateContract(valid);
+  assert.deepEqual(validRes.errors, []);
+  assert.equal(validRes.ok, true);
+
+  // Spec writer deterministically renders all 3 types while redacting sensitive vars/headers
+  const specContract: ContractV02 = {
+    ...valid,
+    invariants: [
+      {
+        ...valid.invariants[0],
+        input: {
+          ...valid.invariants[0].input,
+          vars: { user: "alice", apiKey: "sk_live_never_render_this" }
+        }
+      },
+      valid.invariants[1],
+      valid.invariants[4]
+    ]
+  };
+  const specMd = buildSpecMarkdown(specContract);
+  assert.match(specMd, /inv-wf \(http_workflow, hard\)/);
+  assert.match(specMd, /inv-sse \(http_stream, hard\)/);
+  assert.match(specMd, /inv-ws \(ws_protocol, hard\)/);
+  assert.equal(specMd.includes("sk_live_never_render_this"), false);
+
+  // Invalid shapes must fail with exact error paths
+  const invalid = makeDefaultContract({ name: "proto-bad", domain: "api", source: "http://127.0.0.1:8080" });
+  invalid.invariants = [
+    {
+      id: "bad-wf-empty",
+      domain: "api",
+      type: "http_workflow",
+      severity: "hard",
+      description: "Missing workflow steps",
+      tags: [],
+      input: { steps: [] },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "bad-wf-step",
+      domain: "api",
+      type: "http_workflow",
+      severity: "hard",
+      description: "Malformed workflow step",
+      tags: [],
+      input: { steps: [{ id: "", method: "GET" }] as unknown as Invariant["input"]["steps"], finallySteps: "nope" as unknown as Invariant["input"]["finallySteps"] },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "bad-ws-empty",
+      domain: "api",
+      type: "ws_protocol",
+      severity: "hard",
+      description: "Missing ws steps",
+      tags: [],
+      input: {},
+      expected: { closeCode: 1000 },
+      tolerance: {}
+    },
+    {
+      id: "bad-ws-action",
+      domain: "api",
+      type: "ws_protocol",
+      severity: "hard",
+      description: "Invalid ws action",
+      tags: [],
+      input: { steps: [{ action: "bogus" }] as unknown as Invariant["input"]["steps"] },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "bad-stream-format",
+      domain: "api",
+      type: "http_stream",
+      severity: "hard",
+      description: "Invalid stream format",
+      tags: [],
+      input: { path: "/s", format: "xml" as unknown as "sse" },
+      expected: { status: 200 },
+      tolerance: {}
+    }
+  ];
+
+  const badRes = validateContract(invalid);
+  assert.equal(badRes.ok, false);
+  const paths = badRes.errors.map((e) => e.path);
+  assert.ok(paths.includes("$.invariants[0].input.steps"));
+  assert.ok(paths.includes("$.invariants[1].input.steps[0].id"));
+  assert.ok(paths.includes("$.invariants[1].input.steps[0].path"));
+  assert.ok(paths.includes("$.invariants[1].input.finallySteps"));
+  assert.ok(paths.includes("$.invariants[2].input.steps"));
+  assert.ok(paths.includes("$.invariants[3].input.steps[0].action"));
+  assert.ok(paths.includes("$.invariants[4].input.format"));
+});
+
+test("Cycle 4 wiring: verifyContract executes http_workflow, http_stream, and ws_protocol end-to-end with cache, holdout redaction, and anti-cheat", async () => {
+  assert.equal(typeof (await getOracle("http_workflow")), "function");
+  assert.equal(typeof (await getOracle("http_stream")), "function");
+  assert.equal(typeof (await getOracle("ws_protocol")), "function");
+
+  const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  let cleanedUp = false;
+  const server = http.createServer((req, res) => {
+    const reqPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (req.method === "POST" && reqPath === "/login") {
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Set-Cookie": "sid=sess_e2e_ok; Path=/; HttpOnly"
+      });
+      res.end(JSON.stringify({ token: "tok_e2e_ok" }));
+      return;
+    }
+    if (req.method === "GET" && reqPath === "/profile") {
+      const ok = req.headers.authorization === "Bearer tok_e2e_ok" && String(req.headers.cookie || "").includes("sid=sess_e2e_ok");
+      res.writeHead(ok ? 200 : 401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(ok ? { user: "alice" } : { error: "unauthorized" }));
+      return;
+    }
+    if (req.method === "DELETE" && reqPath === "/session") {
+      cleanedUp = true;
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && reqPath === "/sse") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end("event: delta\ndata: {\"chunk\":\"hi\"}\n\nevent: done\ndata: [DONE]\n\n");
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "not_found" }));
+  });
+
+  server.on("upgrade", (req, socket) => {
+    const key = String(req.headers["sec-websocket-key"] || "");
+    const accept = crypto.createHash("sha1").update(key + WS_GUID, "ascii").digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.on("data", (buf: Buffer) => {
+      const opcode = buf[0] & 0x0f;
+      if (opcode === 0x1) {
+        const reply = Buffer.from(JSON.stringify({ ok: true, echo: "hello" }), "utf8");
+        socket.write(Buffer.concat([Buffer.from([0x81, reply.length]), reply]));
+      } else if (opcode === 0x8) {
+        socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8]));
+      }
+    });
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c4-wiring-"));
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const contract = makeDefaultContract({ name: "c4-e2e", domain: "api", source: baseUrl });
+    contract.invariants = [
+      {
+        id: "inv-wf-e2e",
+        domain: "api",
+        type: "http_workflow",
+        severity: "hard",
+        description: "Login, fetch profile, and clean up session",
+        tags: ["api"],
+        input: {
+          cookieJar: true,
+          steps: [
+            { id: "login", method: "POST", path: "/login", extract: { token: "$.token" }, expected: { status: 200 } },
+            {
+              id: "profile",
+              method: "GET",
+              path: "/profile",
+              headers: { Authorization: "Bearer {{steps.login.extracted.token}}" },
+              expected: { status: 200, jsonSubset: { user: "alice" } }
+            }
+          ],
+          finallySteps: [{ id: "cleanup", method: "DELETE", path: "/session", expected: { status: 204 } }]
+        },
+        expected: {},
+        tolerance: {}
+      },
+      {
+        id: "inv-sse-e2e",
+        domain: "api",
+        type: "http_stream",
+        severity: "hard",
+        description: "SSE stream emits delta and done",
+        tags: ["api"],
+        input: { path: "/sse", format: "sse" },
+        expected: {
+          status: 200,
+          minEvents: 2,
+          orderedEvents: [{ event: "delta", jsonSubset: { chunk: "hi" } }],
+          terminalEvent: { event: "done", dataExact: "[DONE]" }
+        },
+        tolerance: {}
+      },
+      {
+        id: "inv-ws-e2e",
+        domain: "api",
+        type: "ws_protocol",
+        severity: "hard",
+        description: "WebSocket sends JSON and closes cleanly",
+        tags: ["api"],
+        input: {
+          path: "/ws",
+          steps: [
+            { action: "send", text: "hello" },
+            { action: "expect", jsonSubset: { ok: true, echo: "hello" } },
+            { action: "close", code: 1000 }
+          ]
+        },
+        expected: { closeCode: 1000 },
+        tolerance: {}
+      }
+    ];
+
+    const passReport = await verifyContract(contract, { target: baseUrl, cwd: tmpDir, useCache: true });
+    assert.equal(passReport.gate.passed, true, `Expected pass: ${JSON.stringify(passReport)}`);
+    assert.equal(passReport.hard.passed, 3);
+    assert.equal(passReport.hard.total, 3);
+    assert.equal(passReport.antiCheat?.status, "clean");
+    assert.equal(cleanedUp, true);
+
+    // Holdout failure in http_workflow must be redacted when revealHoldouts is false
+    const holdoutContract: ContractV02 = {
+      ...contract,
+      invariants: [
+        ...contract.invariants,
+        {
+          id: "inv-wf-holdout",
+          domain: "api",
+          type: "http_workflow",
+          severity: "hard",
+          description: "Hidden workflow check",
+          tags: ["holdout"],
+          holdout: true,
+          holdoutHint: "Verify admin workflow access control",
+          input: {
+            steps: [{ id: "admin", method: "GET", path: "/missing-secret-route", expected: { status: 200 } }]
+          },
+          expected: {},
+          tolerance: {}
+        }
+      ]
+    };
+    const holdoutReport = await verifyContract(holdoutContract, { target: baseUrl, cwd: tmpDir, useCache: true });
+    assert.equal(holdoutReport.gate.passed, false);
+    const hiddenRes = holdoutReport.results.find((r) => r.id === "inv-wf-holdout");
+    assert.ok(hiddenRes);
+    assert.equal(hiddenRes.status, "fail");
+    assert.equal(hiddenRes.metrics?.redacted, true);
+    assert.deepEqual(hiddenRes.failures, ["Verify admin workflow access control"]);
+    assert.equal(JSON.stringify(hiddenRes).includes("missing-secret-route"), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });

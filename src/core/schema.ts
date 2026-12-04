@@ -24,6 +24,8 @@ export const VALID_SLICE_STATUSES: Set<string> = new Set(["pending", "in_progres
 const VALID_DOMAINS: Set<string> = new Set(["cli", "web", "image", "video", "api", "repo"]);
 const VALID_SEVERITIES: Set<string> = new Set(["hard", "soft"]);
 const VALID_FS_EFFECT_STATUSES: Set<string> = new Set(["created", "modified", "deleted"]);
+const VALID_STREAM_FORMATS: Set<string> = new Set(["sse", "ndjson", "auto"]);
+const VALID_WS_STEP_ACTIONS: Set<string> = new Set(["send", "expect", "close"]);
 const VALID_TYPES: Set<string> = new Set([
   "command",
   "web_route",
@@ -33,6 +35,9 @@ const VALID_TYPES: Set<string> = new Set([
   "image_perceptual",
   "video_timeline",
   "http",
+  "http_workflow",
+  "http_stream",
+  "ws_protocol",
   "repo_exports"
 ]);
 
@@ -339,7 +344,67 @@ export function validateContract(contract: unknown): ValidationResult {
       if (typeof inv.severity !== "string" || !VALID_SEVERITIES.has(inv.severity)) {
         errors.push({ path: `${p}.severity`, message: `Invalid severity: ${String(inv.severity)}` });
       }
-      if (!isObject(inv.input)) errors.push({ path: `${p}.input`, message: "input must be an object" });
+      if (!isObject(inv.input)) {
+        errors.push({ path: `${p}.input`, message: "input must be an object" });
+      } else {
+        if (inv.type === "http_workflow") {
+          if (!Array.isArray(inv.input.steps) || inv.input.steps.length === 0) {
+            errors.push({ path: `${p}.input.steps`, message: "http_workflow requires a non-empty steps array" });
+          } else {
+            inv.input.steps.forEach((step, j) => {
+              const sp = `${p}.input.steps[${j}]`;
+              if (!isObject(step)) {
+                errors.push({ path: sp, message: "http_workflow step must be an object" });
+                return;
+              }
+              if (typeof step.id !== "string" || !step.id.trim()) {
+                errors.push({ path: `${sp}.id`, message: "http_workflow step.id must be a non-empty string" });
+              }
+              if (typeof step.path !== "string") {
+                errors.push({ path: `${sp}.path`, message: "http_workflow step.path must be a string" });
+              }
+            });
+          }
+          if (inv.input.finallySteps !== undefined) {
+            if (!Array.isArray(inv.input.finallySteps)) {
+              errors.push({ path: `${p}.input.finallySteps`, message: "http_workflow finallySteps must be an array" });
+            } else {
+              inv.input.finallySteps.forEach((step, j) => {
+                const sp = `${p}.input.finallySteps[${j}]`;
+                if (!isObject(step)) {
+                  errors.push({ path: sp, message: "http_workflow finallyStep must be an object" });
+                  return;
+                }
+                if (typeof step.id !== "string" || !step.id.trim()) {
+                  errors.push({ path: `${sp}.id`, message: "http_workflow finallyStep.id must be a non-empty string" });
+                }
+                if (typeof step.path !== "string") {
+                  errors.push({ path: `${sp}.path`, message: "http_workflow finallyStep.path must be a string" });
+                }
+              });
+            }
+          }
+        } else if (inv.type === "ws_protocol") {
+          if (!Array.isArray(inv.input.steps) || inv.input.steps.length === 0) {
+            errors.push({ path: `${p}.input.steps`, message: "ws_protocol requires a non-empty steps array" });
+          } else {
+            inv.input.steps.forEach((step, j) => {
+              const sp = `${p}.input.steps[${j}]`;
+              if (!isObject(step)) {
+                errors.push({ path: sp, message: "ws_protocol step must be an object" });
+                return;
+              }
+              if (typeof step.action !== "string" || !VALID_WS_STEP_ACTIONS.has(step.action)) {
+                errors.push({ path: `${sp}.action`, message: "ws_protocol step.action must be 'send', 'expect', or 'close'" });
+              }
+            });
+          }
+        } else if (inv.type === "http_stream" && inv.input.format !== undefined) {
+          if (typeof inv.input.format !== "string" || !VALID_STREAM_FORMATS.has(inv.input.format)) {
+            errors.push({ path: `${p}.input.format`, message: "http_stream format must be 'sse', 'ndjson', or 'auto'" });
+          }
+        }
+      }
       if (!isObject(inv.expected)) {
         errors.push({ path: `${p}.expected`, message: "expected must be an object" });
       } else if (inv.expected.fsEffects !== undefined) {
