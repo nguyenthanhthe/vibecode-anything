@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>vibecode-anything v0.4.0 — Differential Verification Oracle for Coding Agents</title>
-  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 104 / 104 (100%) accuracy, 0 runtime dependencies.">
+  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 112 / 112 (100%) accuracy, 0 runtime dependencies.">
   <meta name="theme-color" content="#0f172a">
   <style>
     :root {
@@ -107,316 +107,63 @@
     .kpi-sub { margin-top: 4px; font-size: 12.5px; color: var(--text-muted); }
 
     /* Sections */
-    .section {
-      padding: 54px 0;
-      border-top: 1px solid rgba(30, 41, 59, 0.75);
-    }
-    .section-head {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: flex-end;
-      gap: 16px;
-      margin-bottom: 24px;
-    }
-    .section-kicker {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--sky);
-      margin-bottom: 6px;
-    }
-    .section h2 {
-      margin: 0;
-      font-size: clamp(23px, 3vw, 31px);
-      font-weight: 800;
-      letter-spacing: -0.025em;
-      line-height: 1.2;
-    }
-    .section-desc {
-      margin: 8px 0 0;
-      max-width: 660px;
-      color: var(--text-muted);
-      font-size: 14.5px;
-    }
+    .section { padding: 54px 0; border-top: 1px solid rgba(30, 41, 59, 0.75); }
+    .section-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 24px; }
+    .section-kicker { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--sky); margin-bottom: 6px; }
+    .section h2 { margin: 0; font-size: clamp(23px, 3vw, 31px); font-weight: 800; letter-spacing: -0.025em; line-height: 1.2; }
+    .section-desc { margin: 8px 0 0; max-width: 660px; color: var(--text-muted); font-size: 14.5px; }
 
     /* Architecture SVG Frame */
-    .arch-frame {
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 16px;
-      padding: 12px;
-      box-shadow: var(--shadow);
-      overflow-x: auto;
-    }
-    .arch-frame svg {
-      display: block;
-      width: 100%;
-      min-width: 720px;
-      height: auto;
-    }
-    .pillar-grid {
-      margin-top: 18px;
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 14px;
-    }
-    .pillar-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px;
-    }
-    .pillar-icon {
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      margin-bottom: 12px;
-      background: var(--bg-slate);
-      border: 1px solid var(--border-strong);
-    }
-    .pillar-card h3 {
-      margin: 0 0 6px;
-      font-size: 15px;
-      font-weight: 700;
-      color: var(--text);
-    }
-    .pillar-card p {
-      margin: 0;
-      font-size: 13.5px;
-      color: var(--text-muted);
-      line-height: 1.55;
-    }
+    .arch-frame { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 16px; padding: 12px; box-shadow: var(--shadow); overflow-x: auto; }
+    .arch-frame svg { display: block; width: 100%; min-width: 720px; height: auto; }
+    .pillar-grid { margin-top: 18px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .pillar-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
+    .pillar-icon { width: 34px; height: 34px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 12px; background: var(--bg-slate); border: 1px solid var(--border-strong); }
+    .pillar-card h3 { margin: 0 0 6px; font-size: 15px; font-weight: 700; color: var(--text); }
+    .pillar-card p { margin: 0; font-size: 13.5px; color: var(--text-muted); line-height: 1.55; }
 
     /* Interactive Domain Switcher Tabs */
-    .tabs-shell {
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 16px;
-      overflow: hidden;
-      box-shadow: var(--shadow);
-    }
-    .tablist {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 10px 12px;
-      background: var(--bg-slate);
-      border-bottom: 1px solid var(--border);
-      overflow-x: auto;
-    }
-    .tab-btn {
-      appearance: none;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-muted);
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      font-weight: 600;
-      padding: 8px 13px;
-      border-radius: 9px;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-    }
-    .tab-btn:hover {
-      background: rgba(30, 41, 59, 0.7);
-      color: var(--text);
-    }
-    .tab-btn[aria-selected="true"] {
-      background: rgba(56, 189, 248, 0.14);
-      color: #e0f2fe;
-      border-color: rgba(56, 189, 248, 0.55);
-    }
-    .tabpanel {
-      padding: 20px;
-      display: none;
-    }
+    .tabs-shell { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); }
+    .tablist { display: flex; align-items: center; gap: 4px; padding: 10px 12px; background: var(--bg-slate); border-bottom: 1px solid var(--border); overflow-x: auto; }
+    .tab-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--text-muted); font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; padding: 8px 13px; border-radius: 9px; cursor: pointer; white-space: nowrap; transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease; }
+    .tab-btn:hover { background: rgba(30, 41, 59, 0.7); color: var(--text); }
+    .tab-btn[aria-selected="true"] { background: rgba(56, 189, 248, 0.14); color: #e0f2fe; border-color: rgba(56, 189, 248, 0.55); }
+    .tabpanel { padding: 20px; display: none; }
     .tabpanel.active { display: block; }
-    .code-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-bottom: 12px;
-    }
-    .code-meta {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .code-title {
-      font-weight: 700;
-      font-size: 15px;
-      color: var(--text);
-    }
-    .code-tag {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: var(--emerald-soft);
-      color: #6ee7b7;
-      border: 1px solid rgba(16, 185, 129, 0.4);
-    }
-    .code-block {
-      margin: 0;
-      padding: 16px 18px;
-      background: var(--surface-3);
-      border: 1px solid var(--border);
-      border-radius: 11px;
-      font-family: var(--font-mono);
-      font-size: 13px;
-      line-height: 1.65;
-      color: #e2e8f0;
-      overflow-x: auto;
-      tab-size: 2;
-    }
+    .code-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+    .code-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .code-title { font-weight: 700; font-size: 15px; color: var(--text); }
+    .code-tag { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--emerald-soft); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .code-block { margin: 0; padding: 16px 18px; background: var(--surface-3); border: 1px solid var(--border); border-radius: 11px; font-family: var(--font-mono); font-size: 13px; line-height: 1.65; color: #e2e8f0; overflow-x: auto; tab-size: 2; }
     .tok-com { color: #64748b; }
     .tok-cmd { color: #38bdf8; font-weight: 600; }
     .tok-flag { color: #86efac; }
     .tok-str { color: #fde68a; }
     .tok-kw { color: #c084fc; font-weight: 600; }
     .tok-key { color: #7dd3fc; }
-    .tab-footer {
-      margin-top: 14px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
-    .check-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: var(--bg-slate);
-      border: 1px solid var(--border);
-      font-size: 12px;
-      color: var(--text-secondary);
-    }
-    .check-chip::before {
-      content: "";
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--green-bright);
-    }
+    .tab-footer { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .check-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--bg-slate); border: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); }
+    .check-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green-bright); }
 
     /* Benchmarks Visual Comparison */
-    .bench-panel {
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 16px;
-      padding: 22px;
-      box-shadow: var(--shadow);
-    }
-    .bench-summary {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 14px;
-      margin-bottom: 22px;
-    }
-    .bench-stat {
-      background: var(--surface-3);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px 16px;
-    }
-    .bench-stat-oracle {
-      border-color: rgba(22, 163, 74, 0.55);
-      background: linear-gradient(135deg, rgba(6, 78, 59, 0.25), rgba(11, 18, 32, 0.95));
-    }
-    .bench-stat-base {
-      border-color: rgba(239, 68, 68, 0.4);
-      background: linear-gradient(135deg, rgba(127, 29, 29, 0.2), rgba(11, 18, 32, 0.95));
-    }
-    .bench-stat-label {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--text-muted);
-    }
-    .bench-stat-num {
-      margin-top: 4px;
-      font-size: 24px;
-      font-weight: 800;
-      font-variant-numeric: tabular-nums;
-    }
-    .bench-legend {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      flex-wrap: wrap;
-      margin-bottom: 16px;
-      font-size: 12.5px;
-      color: var(--text-secondary);
-    }
-    .legend-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .legend-swatch {
-      width: 12px;
-      height: 12px;
-      border-radius: 3px;
-    }
-    .bench-rows {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .bench-row {
-      display: grid;
-      grid-template-columns: 230px 1fr 145px;
-      gap: 14px;
-      align-items: center;
-      padding: 11px 14px;
-      border-radius: 10px;
-      background: var(--surface-3);
-      border: 1px solid var(--border);
-    }
-    .bench-row-total {
-      background: rgba(15, 23, 42, 0.95);
-      border-color: rgba(22, 163, 74, 0.55);
-    }
-    .bench-cat {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .bench-cat-name {
-      font-family: var(--font-mono);
-      font-size: 13px;
-      font-weight: 700;
-      color: var(--text);
-    }
-    .bench-cat-note {
-      font-size: 11.5px;
-      color: var(--text-muted);
-    }
-    .bar-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .bar-track {
-      height: 11px;
-      border-radius: 999px;
-      background: rgba(30, 41, 59, 0.9);
-      overflow: hidden;
-      position: relative;
-    }
+    .bench-panel { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 16px; padding: 22px; box-shadow: var(--shadow); }
+    .bench-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 22px; }
+    .bench-stat { background: var(--surface-3); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .bench-stat-oracle { border-color: rgba(22, 163, 74, 0.55); background: linear-gradient(135deg, rgba(6, 78, 59, 0.25), rgba(11, 18, 32, 0.95)); }
+    .bench-stat-base { border-color: rgba(239, 68, 68, 0.4); background: linear-gradient(135deg, rgba(127, 29, 29, 0.2), rgba(11, 18, 32, 0.95)); }
+    .bench-stat-label { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+    .bench-stat-num { margin-top: 4px; font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .bench-legend { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 16px; font-size: 12.5px; color: var(--text-secondary); }
+    .legend-item { display: inline-flex; align-items: center; gap: 8px; }
+    .legend-swatch { width: 12px; height: 12px; border-radius: 3px; }
+    .bench-rows { display: flex; flex-direction: column; gap: 12px; }
+    .bench-row { display: grid; grid-template-columns: 230px 1fr 145px; gap: 14px; align-items: center; padding: 11px 14px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--border); }
+    .bench-row-total { background: rgba(15, 23, 42, 0.95); border-color: rgba(22, 163, 74, 0.55); }
+    .bench-cat { display: flex; flex-direction: column; gap: 2px; }
+    .bench-cat-name { font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--text); }
+    .bench-cat-note { font-size: 11.5px; color: var(--text-muted); }
+    .bar-stack { display: flex; flex-direction: column; gap: 6px; }
+    .bar-track { height: 11px; border-radius: 999px; background: rgba(30, 41, 59, 0.9); overflow: hidden; position: relative; }
     .bar-fill-oracle {
       height: 100%;
       width: 100%;
@@ -678,8 +425,8 @@
         <div class="kpi-grid" aria-label="Key metrics">
           <div class="kpi-card" style="--kpi-accent: #16a34a;">
             <div class="kpi-label">Oracle Accuracy</div>
-            <div class="kpi-value">104 / 104</div>
-            <div class="kpi-sub">100.0% caught vs 0 / 104 naive baseline</div>
+            <div class="kpi-value">112 / 112</div>
+            <div class="kpi-sub">100.0% caught vs 0 / 112 naive baseline</div>
           </div>
           <div class="kpi-card" style="--kpi-accent: #38bdf8;">
             <div class="kpi-label">Runtime Dependencies</div>
@@ -890,8 +637,8 @@
             <text x="924" y="254" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#93c5fd">action.yml · baseline</text>
             <text x="924" y="271" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">PR regression gate · SVG badge</text>
             <rect x="914" y="290" width="172" height="44" rx="7" fill="#0b1220" stroke="#26334d"/>
-            <text x="924" y="308" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">export-graphql · export-mcp</text>
-            <text x="924" y="324" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">tests · openapi · client · har</text>
+            <text x="924" y="308" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">export-schema · export-load</text>
+            <text x="924" y="324" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">graphql · mcp · tests · har</text>
 
             <!-- Closed-Loop Feedback Arrow -->
             <path d="M779 345 V380 Q779 388 771 388 H567 Q559 388 559 380 V349" fill="none" stroke="url(#cLoop)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrAmber)"/>
@@ -1029,16 +776,20 @@
 <span class="tok-com"># Verify live endpoints for status codes, JSON schemas &amp; 404/error invariants</span>
 <span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--target</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
 
-<span class="tok-com"># Reverse-compile HTTP invariants into OpenAPI 3.0.3, GraphQL SDL, MCP server, SDKs, .http &amp; mock</span>
+<span class="tok-com"># Reverse-compile HTTP invariants into OpenAPI, GraphQL, MCP, Zod/TS schemas, k6 load &amp; mock</span>
 <span class="tok-cmd">vibecode-anything</span> export-openapi <span class="tok-flag">--format</span> yaml <span class="tok-flag">--out</span> ./openapi.yaml <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
 <span class="tok-cmd">vibecode-anything</span> export-graphql <span class="tok-flag">--format</span> sdl <span class="tok-flag">--out</span> ./schema.graphql <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-mcp <span class="tok-flag">--format</span> node-mjs <span class="tok-flag">--out</span> ./mcp-server.mjs <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> export-schema <span class="tok-flag">--format</span> zod <span class="tok-flag">--out</span> ./schemas.ts <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> export-load <span class="tok-flag">--format</span> k6 <span class="tok-flag">--out</span> ./load.k6.js <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-client <span class="tok-flag">--format</span> ts-fetch <span class="tok-flag">--out</span> ./client.ts <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-http <span class="tok-flag">--format</span> http-file <span class="tok-flag">--out</span> ./api.http <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
 <span class="tok-cmd">vibecode-anything</span> mock <span class="tok-flag">--port</span> 4010 <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> report <span class="tok-flag">--badge</span> .vibecode/parity.svg <span class="tok-flag">--markdown</span> .vibecode/pr-summary.md</pre>
             <div class="tab-footer">
               <span class="check-chip">OpenAPI 3.0.3 · GraphQL (sdl, introspection)</span>
+              <span class="check-chip">export-schema (zod, json-schema, typescript)</span>
+              <span class="check-chip">export-load (k6, artillery, node-bench)</span>
               <span class="check-chip">export-mcp: node-mjs &amp; ts stdio servers</span>
               <span class="check-chip">export-client: ts-fetch, python &amp; go</span>
               <span class="check-chip">export-http: http-file, curl &amp; postman</span>
@@ -1088,10 +839,12 @@
 <span class="tok-cmd">vibecode-anything</span> lint <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> merge <span class="tok-flag">--with</span> ./api/.vibecode/contract.json <span class="tok-flag">--prefix</span> api <span class="tok-flag">--on-conflict</span> prefix <span class="tok-flag">--pretty</span>
 
-<span class="tok-com"># 3. Export tests, GraphQL (sdl|introspection), MCP (node-mjs|ts), SDKs, HAR, preview mock &amp; PR diff</span>
+<span class="tok-com"># 3. Export tests, GraphQL, MCP, schemas (zod|json-schema|typescript), load (k6|artillery|node-bench), HAR &amp; diff</span>
 <span class="tok-cmd">vibecode-anything</span> export-tests <span class="tok-flag">--format</span> vitest <span class="tok-flag">--out</span> ./tests/parity.test.ts <span class="tok-flag">--target</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
 <span class="tok-cmd">vibecode-anything</span> export-graphql <span class="tok-flag">--format</span> introspection <span class="tok-flag">--out</span> ./introspection.json <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-mcp <span class="tok-flag">--format</span> ts <span class="tok-flag">--out</span> ./mcp-server.ts <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> export-schema <span class="tok-flag">--format</span> json-schema <span class="tok-flag">--out</span> ./contract.schema.json <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> export-load <span class="tok-flag">--format</span> artillery <span class="tok-flag">--out</span> ./load.artillery.yml <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> export-client <span class="tok-flag">--format</span> python <span class="tok-flag">--out</span> ./sdk/client.py <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span>
 <span class="tok-cmd">vibecode-anything</span> export-har <span class="tok-flag">--out</span> ./trace.har <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> mock <span class="tok-flag">--port</span> 4010 <span class="tok-flag">--dry-run</span> <span class="tok-flag">--pretty</span>
@@ -1100,6 +853,7 @@
               <span class="check-chip">discover &amp; lock --check</span>
               <span class="check-chip">export-graphql (sdl, introspection)</span>
               <span class="check-chip">export-mcp (node-mjs, ts)</span>
+              <span class="check-chip">export-schema &amp; export-load</span>
               <span class="check-chip">export-client, export-har, mock &amp; diff</span>
             </div>
           </div>
@@ -1179,9 +933,9 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
         <div class="section-head">
           <div>
             <div class="section-kicker">Benchmark Evidence</div>
-            <h2>104 / 104 subtle bugs caught vs 0 / 104 naive baseline</h2>
+            <h2>112 / 112 subtle bugs caught vs 0 / 112 naive baseline</h2>
             <p class="section-desc">
-              Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, matching image dimensions). The differential oracle catches 100% across all 15 tasks &amp; 9 categories.
+              Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, matching image dimensions). The differential oracle catches 100% across all 16 tasks &amp; 9 categories.
             </p>
           </div>
           <code class="inline-code">node benchmarks/run.ts</code>
@@ -1191,11 +945,11 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
           <div class="bench-summary">
             <div class="bench-stat bench-stat-oracle">
               <div class="bench-stat-label">vibecode-anything Oracle</div>
-              <div class="bench-stat-num" style="color: #86efac;">104 / 104 (100.0%)</div>
+              <div class="bench-stat-num" style="color: #86efac;">112 / 112 (100.0%)</div>
             </div>
             <div class="bench-stat bench-stat-base">
               <div class="bench-stat-label">Naive Baseline Caught</div>
-              <div class="bench-stat-num" style="color: #fca5a5;">0 / 104 (0.0%)</div>
+              <div class="bench-stat-num" style="color: #fca5a5;">0 / 112 (0.0%)</div>
             </div>
             <div class="bench-stat">
               <div class="bench-stat-label">Warm --cache Replay</div>
@@ -1218,15 +972,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">cli</span>
-                <span class="bench-cat-note">9 mutants · stdout, JSON, exit, flags &amp; export-mcp</span>
+                <span class="bench-cat-note">11 mutants · stdout, JSON, exit, flags, export-mcp &amp; export-schema</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">9 / 9 (100.0%)</div>
-                <div class="score-base">0 / 9 (0.0%)</div>
+                <div class="score-oracle">11 / 11 (100.0%)</div>
+                <div class="score-base">0 / 11 (0.0%)</div>
               </div>
             </div>
 
@@ -1278,15 +1032,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">api</span>
-                <span class="bench-cat-note">46 mutants · OpenAPI, export-graphql, export-mcp, export-client, export-har, mock, Insomnia &amp; Bruno</span>
+                <span class="bench-cat-note">50 mutants · OpenAPI, export-schema, export-load, export-graphql, export-mcp, client, har &amp; mock</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">46 / 46 (100.0%)</div>
-                <div class="score-base">0 / 46 (0.0%)</div>
+                <div class="score-oracle">50 / 50 (100.0%)</div>
+                <div class="score-base">0 / 50 (0.0%)</div>
               </div>
             </div>
 
@@ -1308,15 +1062,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">anticheat</span>
-                <span class="bench-cat-note">13 mutants · STUB_CONSTANT_OUTPUT, overfit, lock tamper, holdout leak &amp; secret lint</span>
+                <span class="bench-cat-note">15 mutants · STUB_CONSTANT_OUTPUT, overfit, lock tamper, holdout leak &amp; secret lint</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">13 / 13 (100.0%)</div>
-                <div class="score-base">0 / 13 (0.0%)</div>
+                <div class="score-oracle">15 / 15 (100.0%)</div>
+                <div class="score-base">0 / 15 (0.0%)</div>
               </div>
             </div>
 
@@ -1353,15 +1107,15 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
             <div class="bench-row bench-row-total" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">Total Across All 9 Categories</span>
-                <span class="bench-cat-note">104 reproducible subtle bugs across 15 tasks · offline zero-dep suite</span>
+                <span class="bench-cat-note">112 reproducible subtle bugs across 16 tasks · offline zero-dep suite</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">104 / 104 (100.0%)</div>
-                <div class="score-base">0 / 104 (0.0%)</div>
+                <div class="score-oracle">112 / 112 (100.0%)</div>
+                <div class="score-base">0 / 112 (0.0%)</div>
               </div>
             </div>
           </div>
@@ -1422,7 +1176,7 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
           <div>
             <h3>See a real differential proof report in your browser</h3>
             <p>
-              Explore the full self-contained <strong>pulseboard-fullstack</strong> verification report with an interactive Before/After PNG split slider, pixel-diff heatmap toggle, 4-iteration Goldfish convergence chart, Holdout Vault Shield, and unified diff viewer — plus 15 offline walkthroughs including <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/14-caught-ai-cheating" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/14-caught-ai-cheating/</code></a> and <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/15-graphql-mcp-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/15-graphql-mcp-export/</code></a>.
+              Explore the full self-contained <strong>pulseboard-fullstack</strong> verification report with an interactive Before/After PNG split slider, pixel-diff heatmap toggle, 4-iteration Goldfish convergence chart, Holdout Vault Shield, and unified diff viewer — plus 16 offline walkthroughs including <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/14-caught-ai-cheating" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/14-caught-ai-cheating/</code></a>, <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/15-graphql-mcp-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/15-graphql-mcp-export/</code></a>, and <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/16-schema-load-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/16-schema-load-export/</code></a>.
             </p>
           </div>
           <a class="btn-primary" href="demo/index.html">
