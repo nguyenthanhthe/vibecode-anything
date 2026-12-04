@@ -60,6 +60,12 @@ import {
   formatPrettyDocsExport,
   type DocsExportFormat
 } from "./core/docs-export.js";
+import {
+  exportCiPipeline,
+  writeCiPipeline,
+  formatPrettyCiExport,
+  type CiExportFormat
+} from "./core/ci-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "./core/mock-server.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
@@ -1355,6 +1361,7 @@ const VALID_MCP_EXPORT_FORMATS = new Set(["node-mjs", "ts"]);
 const VALID_SCHEMA_EXPORT_FORMATS = new Set(["zod", "json-schema", "typescript"]);
 const VALID_LOAD_EXPORT_FORMATS = new Set(["k6", "artillery", "node-bench"]);
 const VALID_DOCS_EXPORT_FORMATS = new Set(["markdown", "html", "llms-txt"]);
+const VALID_CI_EXPORT_FORMATS = new Set(["github-actions", "gitlab-ci", "makefile"]);
 
 function resolveOptionalOutFlag(flags: FlagsMap): string | undefined {
   if (flags.out === undefined) return undefined;
@@ -1488,6 +1495,33 @@ function cmdExportDocs(flags: FlagsMap): void {
     return;
   }
   emit({ ok: true, command: "export-docs", ...(outPath ? { outPath } : {}), ...result });
+}
+
+function cmdExportCi(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: CiExportFormat = "github-actions";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_CI_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected github-actions, gitlab-ci, or makefile"
+      );
+    }
+    format = flags.format.trim() as CiExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const target = typeof flags.target === "string" && flags.target.trim() ? flags.target.trim() : undefined;
+  const strict = flags.strict === true;
+  const cache = flags.cache === true;
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeCiPipeline(contract, outPath, { format, title, target, strict, cache })
+    : exportCiPipeline(contract, { format, title, target, strict, cache });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyCiExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-ci", ...(outPath ? { outPath } : {}), ...result });
 }
 
 async function cmdMock(flags: FlagsMap): Promise<void> {
@@ -1643,7 +1677,7 @@ Commands:
        [--no-spec] [--no-verify] [--check] [--pretty]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -1677,6 +1711,8 @@ Commands:
                                                Compile visible HTTP/web invariants into k6, Artillery, or Node load suites
   export-docs [--format <markdown|html|llms-txt>] [--out <file>] [--name <title>] [--base-url <url>] [--strict] [--pretty]
                                                Export visible API/web/CLI invariants as Markdown, zero-CDN HTML, or llms.txt
+  export-ci [--format <github-actions|gitlab-ci|makefile>] [--out <file>] [--name <title>] [--target <cmd-or-url>] [--strict] [--cache] [--pretty]
+                                               Generate GitHub Actions, GitLab CI, or Makefile parity verification pipelines
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
@@ -1721,6 +1757,7 @@ async function main(): Promise<void> {
     else if (command === "export-schema") cmdExportSchema(flags);
     else if (command === "export-load") cmdExportLoad(flags);
     else if (command === "export-docs") cmdExportDocs(flags);
+    else if (command === "export-ci") cmdExportCi(flags);
     else if (command === "mock") await cmdMock(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);

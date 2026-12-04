@@ -8,6 +8,7 @@ import { isGraphqlIntrospectionDoc, isGraphqlSchemaText } from "./graphql.js";
 import { isHttpFileText } from "./http-file.js";
 import { isBrunoCollectionDir, isBrunoFileText, isInsomniaExportDoc } from "./api-collections.js";
 import { isAsyncApiDoc, isAsyncApiText } from "./asyncapi.js";
+import { isProtoSchemaText } from "./proto.js";
 import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
 const INGESTORS: Record<string, IngestorFn> = {
@@ -71,7 +72,8 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
     const mod = await import("./api-collections.js");
     return (options = {}, deps = {}) => mod.ingestBrunoCollection(options.source || "", options, deps);
   },
-  asyncapi: async () => (await import("./asyncapi.js")).ingestAsyncApi
+  asyncapi: async () => (await import("./asyncapi.js")).ingestAsyncApi,
+  proto: async () => (await import("./proto.js")).ingestProto
 };
 
 export function listDomains(): string[] {
@@ -107,6 +109,7 @@ export function detectDomain(source: unknown): Domain {
     if (ext === ".bru") return "api";
     if (ext === ".http" || ext === ".rest") return "api";
     if (ext === ".graphql" || ext === ".gql") return "api";
+    if (ext === ".proto") return "api";
     if (ext === ".sh" || ext === ".txt") {
       try {
         const head = readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES);
@@ -114,6 +117,7 @@ export function detectDomain(source: unknown): Domain {
         if (isHttpFileText(head)) return "api";
         if (isGraphqlSchemaText(head)) return "api";
         if (isBrunoFileText(head)) return "api";
+        if (isProtoSchemaText(head)) return "api";
       } catch {
         // fall through
       }
@@ -149,6 +153,7 @@ export function detectDomain(source: unknown): Domain {
   if (isBrunoFileText(s)) return "api";
   if (isGraphqlSchemaText(s)) return "api";
   if (isAsyncApiText(s)) return "api";
+  if (isProtoSchemaText(s)) return "api";
   if (s.startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(s);
@@ -432,9 +437,42 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
               const { ingestBrunoCollection } = await import("./api-collections.js");
               result = await ingestBrunoCollection(options.source || "", options, deps);
             } else {
-              domain = options.domain || detectDomain(options.source);
-              const fn = await getIngestor(domain);
-              result = await fn(options, deps);
+              let routeProto = false;
+              if (
+                typeof options.source === "string" &&
+                options.source.trim().length > 0 &&
+                (!options.domain || options.domain === "api")
+              ) {
+                const trimmed = options.source.trim();
+                if (isProtoSchemaText(trimmed)) {
+                  routeProto = true;
+                } else if (!/[\r\n]/.test(trimmed)) {
+                  const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+                  const ext = path.extname(candidate).toLowerCase();
+                  if (ext === ".proto") {
+                    routeProto = true;
+                  } else if (ext === ".txt") {
+                    try {
+                      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                        if (isProtoSchemaText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES))) {
+                          routeProto = true;
+                        }
+                      }
+                    } catch {
+                      // fall through
+                    }
+                  }
+                }
+              }
+              if (routeProto) {
+                domain = "api";
+                const { ingestProto } = await import("./proto.js");
+                result = await ingestProto(options, deps);
+              } else {
+                domain = options.domain || detectDomain(options.source);
+                const fn = await getIngestor(domain);
+                result = await fn(options, deps);
+              }
             }
           }
         }

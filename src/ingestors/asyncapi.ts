@@ -46,7 +46,7 @@ const SENSITIVE_HEADER_RE =
   /(?:^x-hub-signature(?:-256)?$|^x-signature(?:-256|-sha256|-hmac)?$|^x-webhook-signature$|^x-webhook-secret$|^x-hmac(?:-signature|-sha256)?$|signature|hmac|secret|token|password|passwd|api[-_]?key|apikey|auth|jwt|cookie|csrf|xsrf|private[-_]?key|signing[-_]?key|credential)/i;
 
 const SENSITIVE_FIELD_RE =
-  /(?:secret|hmac|signature|signing[-_]?key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|password|passwd|private[-_]?key|client[-_]?secret|webhook[-_]?secret|vault[-_]?path|bearer|jwt|credential)/i;
+  /(?:secret|hmac|signature|signing[-_]?key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|password|passwd|passphrase|private[-_]?key|client[-_]?secret|webhook[-_]?secret|vault[-_]?path|bearer|jwt|credential|cookie|set[-_]?cookie|session[-_]?id|authorization|proxy[-_]?authorization|csrf|xsrf)/i;
 
 const SENSITIVE_QUERY_RE =
   /(?:hmac|webhook[-_]?secret|signing[-_]?key|secret|token|signature|sig|api[-_]?key|apikey|password|passwd|auth|jwt|credential)/i;
@@ -59,9 +59,14 @@ const INLINE_TOKEN_RE = /\b(?:whsec|sk_live|sk_test|gh[pousr])_[A-Za-z0-9_=-]{4,
 const INLINE_HMAC_SIG_RE = /\b(?:hmac-)?(?:sha512|sha256|sha1)=[0-9a-fA-F]{8,}|\bt=\d+,v\d+=[0-9a-fA-F]{8,}/gi;
 const VAULT_PATH_RE =
   /(?:file:\/\/)?(?:[A-Za-z]:)?(?:[\\/][^\\/\s"'`<>|]*)*[\\/]?\.vibecode-vault(?:[\\/][^\\/\s"'`<>|]*)*/gi;
-const URL_USERINFO_RE = /(https?:\/\/)([^:@/\s]+):([^@/\s]*)@/gi;
-const URL_USERONLY_RE = /(https?:\/\/)([^:@/\s]+)@/gi;
-const INLINE_URL_RE = /https?:\/\/[^\s"'`<>)\]}]+/gi;
+// Greedy userinfo capture before the authority delimiter so multi-@ and non-HTTP URL credentials are stripped.
+const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/|(?:^|[\s"'`(\[{=])\/\/)([^/\s"'`<>]+)@/gi;
+const INLINE_URL_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\]}]+/gi;
+const INLINE_SENSITIVE_QUERY_RE = /([?&])([^=&\s#"'`<>]+)=([^&\s#"'`<>]+)/g;
+const INLINE_SENSITIVE_HEADER_RE =
+  /\b(?:(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;]+(?:\s*;\s*[A-Za-z0-9_.-]+(?:=[^\s,\r\n;]+)?)*|(Authorization|Proxy-Authorization)\s*[:=]\s*(?:[A-Za-z][A-Za-z0-9_-]*\s+(?:\[REDACTED\]|[^\s,;]+)|\[REDACTED\]|[^\s,;]+)|(X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token|X-Hub-Signature(?:-256)?|X-HMAC(?:-SHA256|-Signature)?|X-Webhook-(?:Signature|Secret))\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest|HMAC)\s+(?:\[REDACTED\]|[^\s,;]+)|\[REDACTED\]|[^\s,;]+))/gi;
+const INLINE_JSON_SECRET_KV_RE =
+  /(["'])([A-Za-z_][A-Za-z0-9_.-]*)\1\s*:\s*(?:(")((?:\\.|[^"\\\r\n])*)"|(')((?:\\.|[^'\\\r\n])*)')/g;
 const ENV_SECRET_ASSIGN_RE =
   /\b([A-Z0-9_]*(?:SECRET|HMAC|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|SIGNING_KEY|WEBHOOK_KEY|CREDENTIAL)[A-Z0-9_]*)\s*=\s*([^\s"'`,;]+)/gi;
 
@@ -216,23 +221,25 @@ function sanitizeUrlString(
   }
 
   // Strip raw userinfo before URL parsing in case the URL contains templates
-  cleaned = cleaned.replace(URL_USERINFO_RE, (_m, scheme: string, user: string, pass: string) => {
+  cleaned = cleaned.replace(URL_USERINFO_RE, (_m, scheme: string, userinfo: string) => {
     redacted = true;
+    const colonIdx = userinfo.indexOf(":");
+    const rawUser = colonIdx >= 0 ? userinfo.slice(0, colonIdx) : userinfo;
+    const rawPass = colonIdx >= 0 ? userinfo.slice(colonIdx + 1) : "";
     try {
-      recordSecretValue(secretValues, decodeURIComponent(user));
-      recordSecretValue(secretValues, decodeURIComponent(pass));
+      recordSecretValue(secretValues, decodeURIComponent(userinfo));
+      recordSecretValue(secretValues, decodeURIComponent(rawUser));
+      if (rawPass) recordSecretValue(secretValues, decodeURIComponent(rawPass));
     } catch {
-      recordSecretValue(secretValues, user);
-      recordSecretValue(secretValues, pass);
+      recordSecretValue(secretValues, userinfo);
+      recordSecretValue(secretValues, rawUser);
+      if (rawPass) recordSecretValue(secretValues, rawPass);
     }
-    return scheme;
-  });
-  cleaned = cleaned.replace(URL_USERONLY_RE, (_m, scheme: string, user: string) => {
-    redacted = true;
-    try {
-      recordSecretValue(secretValues, decodeURIComponent(user));
-    } catch {
-      recordSecretValue(secretValues, user);
+    recordSecretValue(secretValues, rawUser);
+    if (rawPass) {
+      recordSecretValue(secretValues, rawPass);
+      const lastColon = rawPass.lastIndexOf(":");
+      if (lastColon >= 0) recordSecretValue(secretValues, rawPass.slice(lastColon + 1));
     }
     return scheme;
   });
@@ -298,22 +305,52 @@ function scrubText(text: string, secretValues: Set<string>): { value: string; re
   });
 
   out = out.replace(INLINE_URL_RE, (rawMatch) => {
-    const res = sanitizeUrlString(rawMatch, secretValues, { requireHttp: true });
+    const res = sanitizeUrlString(rawMatch, secretValues, { requireHttp: false });
     if (res.redacted) redacted = true;
-    return res.valid && res.redacted ? res.safeUrl : rawMatch;
+    if (res.valid && res.redacted) return res.safeUrl;
+    const hashIdx = rawMatch.indexOf("#");
+    let fallback = hashIdx >= 0 ? (recordSecretValue(secretValues, rawMatch.slice(hashIdx + 1)), rawMatch.slice(0, hashIdx)) : rawMatch;
+    if (hashIdx >= 0 && rawMatch.length > hashIdx + 1) redacted = true;
+    fallback = fallback.replace(URL_USERINFO_RE, (_m, scheme: string, userinfo: string) => {
+      redacted = true;
+      recordSecretValue(secretValues, userinfo);
+      const colonIdx = userinfo.indexOf(":");
+      if (colonIdx >= 0) {
+        const rawPass = userinfo.slice(colonIdx + 1);
+        recordSecretValue(secretValues, rawPass);
+        const lastColon = rawPass.lastIndexOf(":");
+        if (lastColon >= 0) recordSecretValue(secretValues, rawPass.slice(lastColon + 1));
+      }
+      return `${scheme}[REDACTED]@`;
+    });
+    fallback = fallback.replace(INLINE_SENSITIVE_QUERY_RE, (match, sep: string, qKey: string, qVal: string) => {
+      if (!isAsyncApiSensitiveQueryParam(qKey) && !SENSITIVE_HEADER_VALUE_RE.test(qVal)) return match;
+      redacted = true;
+      recordSecretValue(secretValues, qVal);
+      return `${sep}${qKey}=[REDACTED]`;
+    });
+    return fallback;
   });
 
-  out = out.replace(URL_USERINFO_RE, (_m, scheme: string, user: string, pass: string) => {
+  out = out.replace(URL_USERINFO_RE, (_m, scheme: string, userinfo: string) => {
     redacted = true;
-    recordSecretValue(secretValues, user);
-    recordSecretValue(secretValues, pass);
+    recordSecretValue(secretValues, userinfo);
+    const colonIdx = userinfo.indexOf(":");
+    if (colonIdx >= 0) {
+      recordSecretValue(secretValues, userinfo.slice(0, colonIdx));
+      const rawPass = userinfo.slice(colonIdx + 1);
+      recordSecretValue(secretValues, rawPass);
+      const lastColon = rawPass.lastIndexOf(":");
+      if (lastColon >= 0) recordSecretValue(secretValues, rawPass.slice(lastColon + 1));
+    }
     return `${scheme}[REDACTED]@`;
   });
 
-  out = out.replace(URL_USERONLY_RE, (_m, scheme: string, user: string) => {
+  out = out.replace(INLINE_SENSITIVE_QUERY_RE, (match, sep: string, qKey: string, qVal: string) => {
+    if (!isAsyncApiSensitiveQueryParam(qKey) && !SENSITIVE_HEADER_VALUE_RE.test(qVal)) return match;
     redacted = true;
-    recordSecretValue(secretValues, user);
-    return `${scheme}[REDACTED]@`;
+    recordSecretValue(secretValues, qVal);
+    return `${sep}${qKey}=[REDACTED]`;
   });
 
   out = out.replace(INLINE_AUTH_VALUE_RE, (match, scheme: string, val: string) => {
@@ -322,6 +359,24 @@ function scrubText(text: string, secretValues: Set<string>): { value: string; re
     recordSecretValue(secretValues, val);
     return `${scheme} [REDACTED]`;
   });
+
+  out = out.replace(
+    INLINE_SENSITIVE_HEADER_RE,
+    (
+      match,
+      cookieHdr: string | undefined,
+      authHdr: string | undefined,
+      otherHdr: string | undefined
+    ) => {
+      redacted = true;
+      const hdrName = cookieHdr || authHdr || otherHdr || "Authorization";
+      const sepIdx = match.search(/[:=]/);
+      if (sepIdx >= 0) {
+        recordSecretValue(secretValues, match.slice(sepIdx + 1));
+      }
+      return `${hdrName}: [REDACTED]`;
+    }
+  );
 
   out = out.replace(INLINE_TOKEN_RE, (match) => {
     redacted = true;
@@ -334,6 +389,28 @@ function scrubText(text: string, secretValues: Set<string>): { value: string; re
     recordSecretValue(secretValues, match);
     return "[REDACTED]";
   });
+
+  out = out.replace(
+    INLINE_JSON_SECRET_KV_RE,
+    (
+      match,
+      q1: string,
+      key: string,
+      dq: string | undefined,
+      dv: string | undefined,
+      sq: string | undefined,
+      sv: string | undefined
+    ) => {
+      if (!isSensitiveFieldName(key)) return match;
+      redacted = true;
+      const q2 = dq ?? sq ?? '"';
+      const innerVal = dv ?? sv ?? "";
+      if (innerVal && innerVal !== "[REDACTED]") {
+        recordSecretValue(secretValues, innerVal);
+      }
+      return `${q1}${key}${q1}: ${q2}[REDACTED]${q2}`;
+    }
+  );
 
   out = out.replace(ENV_SECRET_ASSIGN_RE, (match, envName: string, envVal: string) => {
     if (envVal === "[REDACTED]") return match;
@@ -370,6 +447,25 @@ function scrubValueDeep(
       }
       return { value: "[REDACTED]", redacted: false };
     }
+    const trimmedJson = value.trim();
+    if (
+      depth + 1 < MAX_SANITIZE_DEPTH &&
+      trimmedJson.length <= 65536 &&
+      ((trimmedJson.startsWith("{") && trimmedJson.endsWith("}")) ||
+        (trimmedJson.startsWith("[") && trimmedJson.endsWith("]")))
+    ) {
+      try {
+        const parsedJson: unknown = JSON.parse(trimmedJson);
+        if (parsedJson !== null && typeof parsedJson === "object") {
+          const nested = scrubValueDeep(parsedJson, secretValues, depth + 1, false);
+          if (nested.redacted) {
+            return { value: JSON.stringify(nested.value), redacted: true };
+          }
+        }
+      } catch {
+        // Fall through to text scrubbing
+      }
+    }
     return scrubText(value, secretValues);
   }
   if (value === null || typeof value !== "object") {
@@ -395,6 +491,58 @@ function scrubValueDeep(
     out[key] = res.value;
   }
   return { value: out, redacted };
+}
+
+function scrubSchemaDeep(
+  schema: unknown,
+  secretValues: Set<string>,
+  depth = 0,
+  inSensitiveProp = false
+): unknown {
+  if (depth >= MAX_SANITIZE_DEPTH) return undefined;
+  if (Array.isArray(schema)) {
+    return schema.map((item) => scrubSchemaDeep(item, secretValues, depth + 1, inSensitiveProp));
+  }
+  if (!isObject(schema)) return schema;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(schema)) {
+    if (isUnsafeKey(key)) continue;
+    const val = schema[key];
+    if ((key === "properties" || key === "$defs" || key === "definitions") && isObject(val)) {
+      const cleanedMap: Record<string, unknown> = {};
+      for (const propKey of Object.keys(val)) {
+        if (isUnsafeKey(propKey)) continue;
+        cleanedMap[propKey] = scrubSchemaDeep(
+          val[propKey],
+          secretValues,
+          depth + 1,
+          isSensitiveFieldName(propKey)
+        );
+      }
+      out[key] = cleanedMap;
+    } else if (key === "items" || key === "not" || key === "allOf" || key === "anyOf" || key === "oneOf") {
+      out[key] = scrubSchemaDeep(val, secretValues, depth + 1, inSensitiveProp);
+    } else if (key === "additionalProperties") {
+      out[key] = typeof val === "boolean" ? val : scrubSchemaDeep(val, secretValues, depth + 1, false);
+    } else if (key === "const" || key === "default" || key === "example" || key === "examples" || key === "enum") {
+      if (inSensitiveProp) {
+        scrubValueDeep(val, secretValues, 0, true);
+      } else {
+        out[key] = scrubValueDeep(val, secretValues).value;
+      }
+    } else if (key === "description" || key === "title" || key === "$comment" || key === "$ref") {
+      out[key] = typeof val === "string" ? scrubText(val, secretValues).value : val;
+    } else if (typeof val === "string" || typeof val === "number" || typeof val === "boolean" || val === null) {
+      out[key] = val;
+    } else if (Array.isArray(val)) {
+      out[key] = val.map((item) =>
+        typeof item === "string" ? scrubText(item, secretValues).value : item
+      );
+    } else if (isObject(val)) {
+      out[key] = scrubSchemaDeep(val, secretValues, depth + 1, false);
+    }
+  }
+  return out;
 }
 
 function sanitizeHeaderEntry(
@@ -1713,10 +1861,10 @@ function finalScrubChannel(ch: ParsedAsyncApiChannel, secretValues: Set<string>)
     path: scrubText(ch.path, secretValues).value,
     ...(ch.summary ? { summary: scrubText(ch.summary, secretValues).value } : {}),
     headers: scrubbedHeaders,
-    ...(ch.payloadSchema ? { payloadSchema: scrubValueDeep(ch.payloadSchema, secretValues).value as JsonSchema } : {}),
+    ...(ch.payloadSchema ? { payloadSchema: scrubSchemaDeep(ch.payloadSchema, secretValues) as JsonSchema } : {}),
     ...(ch.samplePayload !== undefined ? { samplePayload: scrubValueDeep(ch.samplePayload, secretValues).value } : {}),
     expectedStatus: ch.expectedStatus,
-    ...(ch.responseSchema ? { responseSchema: scrubValueDeep(ch.responseSchema, secretValues).value as JsonSchema } : {})
+    ...(ch.responseSchema ? { responseSchema: scrubSchemaDeep(ch.responseSchema, secretValues) as JsonSchema } : {})
   };
 }
 
@@ -1754,7 +1902,11 @@ function parseRawDocument(rawText: string): Record<string, unknown> {
       parsed = parseYaml(cleaned);
     }
   } catch (err: unknown) {
-    throw new VibecodeError("CONTRACT_INVALID", `Failed to parse AsyncAPI document: ${errorMessage(err)}`, {
+    const scrubbedErr = scrubText(errorMessage(err), new Set()).value
+      .replace(CONTROL_CHAR_GLOBAL_RE, " ")
+      .replace(/"[^"\r\n]{1,200}"\s+is not valid JSON/gi, '"[REDACTED_INPUT]" is not valid JSON')
+      .slice(0, 160);
+    throw new VibecodeError("CONTRACT_INVALID", `Failed to parse AsyncAPI document: ${scrubbedErr}`, {
       fallbackHint: "Ensure the input is valid JSON or YAML conforming to AsyncAPI 2.x or 3.0."
     });
   }
@@ -1828,9 +1980,12 @@ function parseAsyncApiInternal(rawText: string): InternalParseResult {
   if (!isAsyncApiDoc(doc)) {
     const rawVersion = safeGet(doc, "asyncapi");
     if (typeof rawVersion === "string" && rawVersion.trim()) {
+      const safeVer = scrubText(rawVersion.trim(), new Set()).value
+        .replace(CONTROL_CHAR_GLOBAL_RE, " ")
+        .slice(0, 64);
       throw new VibecodeError(
         "UNSUPPORTED_FORMAT",
-        `Unsupported AsyncAPI version "${rawVersion.trim()}"; supported versions are AsyncAPI 2.x and 3.0.`,
+        `Unsupported AsyncAPI version "${safeVer}"; supported versions are AsyncAPI 2.x and 3.0.`,
         { fallbackHint: "Use an AsyncAPI 2.x (e.g. 2.6.0) or 3.0.0 specification." }
       );
     }
@@ -2125,7 +2280,7 @@ export async function ingestAsyncApi(options: IngestOptions = {}, _deps: IngestD
     const bodyValue =
       ch.samplePayload !== undefined ? scrubValueDeep(ch.samplePayload, secretValues).value : undefined;
     const responseSchemaValue = ch.responseSchema
-      ? (scrubValueDeep(ch.responseSchema, secretValues).value as JsonSchema)
+      ? (scrubSchemaDeep(ch.responseSchema, secretValues) as JsonSchema)
       : undefined;
 
     const input: InvariantInput = {

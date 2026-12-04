@@ -16,7 +16,8 @@ export type IngestDomain =
   | "http-file"
   | "insomnia"
   | "bruno"
-  | "asyncapi";
+  | "asyncapi"
+  | "proto";
 
 export type InvariantSeverity = "hard" | "soft";
 

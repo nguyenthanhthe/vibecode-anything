@@ -1629,6 +1629,81 @@ console.log("patched target");
     assert.ok(asyncExplicitJson.domain === "asyncapi" || asyncExplicitJson.domain === "api");
     assert.ok((asyncExplicitJson.invariants ?? 0) >= 1);
 
+    // 14j. export-ci (github-actions, gitlab-ci, makefile, --out, --name, --target, --strict, --cache, --pretty, invalid --format)
+    const ciOutPath = path.join(tmpDir, "exported", "vibecode-parity.yml");
+    const exportCiGhRes = await runCliAsync(
+      ["export-ci", "--format", "github-actions", "--out", ciOutPath, "--name", "Tasks Parity", "--target", "http://127.0.0.1:8080", "--strict", "--cache"],
+      { cwd: schemaDir, env }
+    );
+    assert.equal(exportCiGhRes.status, 0, exportCiGhRes.stdout + exportCiGhRes.stderr);
+    const exportCiGhJson = JSON.parse(exportCiGhRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      invariantCount: number;
+      outPath?: string;
+    };
+    assert.equal(exportCiGhJson.ok, true);
+    assert.equal(exportCiGhJson.command, "export-ci");
+    assert.equal(exportCiGhJson.format, "github-actions");
+    assert.ok(exportCiGhJson.invariantCount >= 1 && fs.existsSync(ciOutPath));
+    assert.match(fs.readFileSync(ciOutPath, "utf8"), /actions\/checkout@v4/);
+
+    const exportCiMakeRes = await runCliAsync(["export-ci", "--format", "makefile", "--strict", "--cache"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportCiMakeRes.status, 0, exportCiMakeRes.stdout + exportCiMakeRes.stderr);
+    const exportCiMakeJson = JSON.parse(exportCiMakeRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportCiMakeJson.ok, true);
+    assert.equal(exportCiMakeJson.format, "makefile");
+    assert.match(exportCiMakeJson.content, /^\t/m);
+
+    const exportCiPrettyRes = await runCliAsync(["export-ci", "--format", "gitlab-ci", "--pretty"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportCiPrettyRes.status, 0, exportCiPrettyRes.stdout + exportCiPrettyRes.stderr);
+    assert.match(exportCiPrettyRes.stdout, /\[CI EXPORT\]/i);
+
+    const exportCiInvalid = await runCliAsync(["export-ci", "--format", "bogus"], { cwd: schemaDir, env });
+    assert.equal(exportCiInvalid.status, 2);
+
+    // 14k. proto auto-ingest & --domain proto
+    const protoDir = path.join(tmpDir, "proto-ws");
+    fs.mkdirSync(protoDir, { recursive: true });
+    const protoSpecPath = path.join(protoDir, "orders.proto");
+    fs.writeFileSync(
+      protoSpecPath,
+      [
+        'syntax = "proto3";',
+        "package acme.orders.v1;",
+        "message GetOrderRequest { string order_id = 1; }",
+        "message GetOrderResponse { string order_id = 1; string status = 2; }",
+        "service OrdersService {",
+        "  rpc GetOrder (GetOrderRequest) returns (GetOrderResponse);",
+        "}",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+    const protoAutoRes = await runCliAsync(["ingest", "--source", protoSpecPath, "--no-spec"], { cwd: protoDir, env });
+    assert.equal(protoAutoRes.status, 0, protoAutoRes.stdout + protoAutoRes.stderr);
+    const protoAutoJson = JSON.parse(protoAutoRes.stdout) as { ok: boolean; domain?: string; invariants?: number };
+    assert.equal(protoAutoJson.ok, true);
+    assert.ok(protoAutoJson.domain === "proto" || protoAutoJson.domain === "api");
+    assert.ok((protoAutoJson.invariants ?? 0) >= 1);
+
+    const protoExplicitRes = await runCliAsync(
+      ["ingest", "--domain", "proto", "--source", protoSpecPath, "--force", "--no-spec"],
+      { cwd: protoDir, env }
+    );
+    assert.equal(protoExplicitRes.status, 0, protoExplicitRes.stdout + protoExplicitRes.stderr);
+    const protoExplicitJson = JSON.parse(protoExplicitRes.stdout) as { ok: boolean; domain?: string; invariants?: number };
+    assert.equal(protoExplicitJson.ok, true);
+    assert.ok(protoExplicitJson.domain === "proto" || protoExplicitJson.domain === "api");
+    assert.ok((protoExplicitJson.invariants ?? 0) >= 1);
+
     const mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0"], {
       cwd: httpDir,
       env,

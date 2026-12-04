@@ -115,3 +115,6 @@
 
 - [x] **120/120 Benchmark Milestone, Example 17 Showcase & GitHub Pages 120/120 Refresh**
   - **Scope:** Added `benchmarks/tasks/17-docs-asyncapi-export/` (`+2 cli`, `+4 api`, `+2 anticheat`, total **120 / 120** caught vs `0 / 120` across `17` tasks & `9` categories), offline runnable `examples/17-docs-asyncapi-export/` (`asyncapi.yaml` + `cli-tool.mjs` `ingest`/`merge` -> live webhook `verify` -> `export-docs` `markdown`/`html`/`llms-txt`), updated `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and synced `docs/index.html` (`89,691` bytes, `< 90 KB`, zero external assets) + `test/pages-site.test.ts`.
+
+- [x] **Zero-Dep Protobuf `.proto` Ingestor (`proto`), CI Pipeline Exporter (`export-ci`) & Cycle 31 Security Hardening**
+  - **Scope:** Built zero-dep `.proto` ingestor `ingestProto`/`parseProtoSpec`/`isProtoSchemaText` (`src/ingestors/proto.ts`, auto-detected via `src/ingestors/index.ts`, `test/proto-ingestor.test.ts`), CI pipeline exporter `exportCiPipeline`/`writeCiPipeline`/`formatPrettyCiExport` (`src/core/ci-export.ts`, CLI `export-ci` for `github-actions`/`gitlab-ci`/`makefile`, `test/ci-export.test.ts`), SDK/docs (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle31.test.ts` + all 12 hardened security fixes (`A1`–`A6` in `asyncapi.ts`, `D1`–`D6` in `docs-export.ts`).
