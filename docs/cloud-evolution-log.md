@@ -326,5 +326,43 @@ Execute a ruthless 3rd-cycle consolidation, hardening, and cross-feature gauntle
 
 ### Top Next-Cycle Hypothesis (Cycle 10)
 Eliminate the final two major everyday engineering blind spots (performance regressions & cross-run amnesia):
-1. **Latency & Payload Budget Oracle (`src/core/perf-budget.ts`, type `perf_budget` + inline `expected.maxDurationMs`/`maxBytes`)** catching N+1 queries, slow CLI startups, and payload/bundle bloat with multi-sample p50/p95/p99 latency stats & byte-size ceilings.
-2. **Persistent Verification Trend & Hotspot Ledger (`src/diagnostics/trends.ts` + `status --trends` + MCP `vibecode_status({ includeTrends: true })`)** recording bounded, holdout-opaque verification history in `.vibecode/trends.ndjson` with ASCII parity/latency sparklines, latency drift detection, and chronic-failure hotspot ranking.
+1. **Latency & Payload Budget Oracle (`src/oracles/perf-budget.ts`, type `perf_budget`)** catching N+1 queries, slow CLI startups, and payload/bundle bloat with multi-sample p50/p95/p99 latency stats & byte-size ceilings.
+2. **Persistent Verification Trend & Hotspot Ledger (`src/diagnostics/trends.ts` + `status --trends` + MCP `vibecode_status({ includeTrends: true })`)** recording bounded, holdout-opaque verification history in `.vibecode/trends.ndjson` with Unicode parity/latency sparklines, latency drift detection, and chronic-failure hotspot ranking.
+
+---
+
+## Cycle 10 — Live Latency/Payload Budget Oracle (`perf_budget`) & Persistent Verification Trends Ledger (`.vibecode/trends.ndjson` / `status --trends`)
+
+- **Date:** 2026-12-05
+- **Base `origin/master` synced:** `38993ea` (v0.4.0, Cycle 35 — zero-dep OpenRPC 1.x / JSON-RPC 2.0 ingestor, `export-server` runnable scaffold generator, Cycle 33 security hardening, and 128/128 benchmarks preserved 100%; `openrpc` reserved in `RESERVED_CORE_DOMAINS`)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Zero-Dep Live Latency & Payload Budget Oracle (`src/oracles/perf-budget.ts`)**
+   - New core invariant type `perf_budget` supporting live HTTP (`kind: "http"`) and CLI (`kind: "command"`) sampling with `warmupRuns` (`0..5`), measured `runs` (`1..20`), per-run timeout enforcement, exact nearest-rank percentiles (`computeLatencyPercentiles`: `p50Ms`/`p95Ms`/`p99Ms`/`meanMs`/`minMs`/`maxMs`), and UTF-8 response/stdout byte budgets (`maxP50Ms`/`maxP95Ms`/`maxP99Ms`/`maxMeanMs`/`maxMaxMs`/`maxBytes`).
+   - Always bypasses `.vibecode/cache/replay.json` (`cacheBypassedReason` preserved) so live N+1 latency and payload regressions are NEVER masked by `--cache`, while coexisting with cached local `command` invariants in the same contract.
+   - Full `{{vars.NAME}}` secret interpolation + redaction, `diagnose` `PERFORMANCE_REGRESSION` classification, and `lint --strength` checks (`PERF_NO_BUDGET`, `PERF_SINGLE_RUN`).
+2. **Zero-Dep Persistent Verification Trends & Hotspot Ledger (`src/diagnostics/trends.ts`)**
+   - Appends bounded, atomic, holdout-opaque NDJSON summaries to `.vibecode/trends.ndjson` (`appendTrendEntry`, `readTrendEntries`, `analyzeTrends`, `formatPrettyTrends`, `DEFAULT_TREND_MAX_ENTRIES = 500`, `TRENDS_FILE = ".vibecode/trends.ndjson"`).
+   - Computes Unicode parity & duration sparklines (`▁▂▃▄▅▆▇█`), baseline-vs-recent latency drift (`deltaPct`, `drifted`), per-invariant chronic failure & pass/fail flip hotspot ranking (`hotspots`), and strict holdout opacity (aggregates `holdoutCount` / `holdoutPassed` / `holdoutFailed` ONLY — never writes holdout IDs, hints, secrets, or vault paths).
+3. **CLI, MCP, SDK, Docs & Offline End-to-End Walkthrough**
+   - Added ONLY 1 boolean CLI flag (`--trends` on `status`) in `src/cli.ts`; `verify` and MCP `vibecode_verify` best-effort record `.vibecode/trends.ndjson` (unless `--no-report`); MCP `vibecode_status` gained `includeTrends` & `trendWindow`.
+   - Updated `src/index.ts`, `README.md`, `docs/sdk.md`, and `skills/vibecode-anything/SKILL.md` (**75 lines**, `< 80`).
+   - Added offline 6-run walkthrough `examples/perf-budget-and-trends/run.ts` + CLI/git/MCP E2E suite `test/perf-trends-e2e.test.ts`.
+
+### Real Red-Team & Dogfood Bugs Caught and Fixed
+- **11 Adversarial Vulnerabilities Hardened (`red-team-c10` — `test/adversarial-perf-trends.test.ts`, 46/46 pass):**
+  - `perf-budget.ts`: Closed hostile Proxy getter TOCTOU via descriptor-only reads, O(1)-memory streaming CLI byte cap (preventing OOM on runaway stdout/stderr), cross-origin `input.path` SSRF (`http://evil`, `//evil`, `@` userinfo, backslash tricks), 4B sparse-array DoS, and `Float64Array.sort()` lexicographic bug.
+  - `trends.ts`: Closed 2-hop dangling symlink & `.tmp` clobber TOCTOU on atomic ledger writes, strict symlink/vault rejection on `trends.ndjson`, holdout ID / secret / ANSI-split leakage across all ledger fields, and O(N) bounded window scanning.
+- **Real Dogfood Bug Caught & Fixed (`dogfood-c10` — `ea42bda`):** `src/core/impact.ts` (`affinityMatches` / `prepareInvariants`) omitted `perf_budget` from HTTP/CLI `domain_affinity` matching, causing `verify --affected` to silently skip `perf_budget` invariants when shared API/CLI files changed; fixed by classifying `perf_budget` by `input.kind`/`domain` (and excluding ephemeral `.vibecode/trends.ndjson` from git-diff false fallbacks).
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **1,051 passed, 0 failed, 1 skipped** (1,052 total tests; 126.4s; 100% CLI/README/SKILL parity verified)
+- `npm run bench`: **128 / 128 (100.0%)** subtle bugs caught vs `0 / 128` baseline (`2.51x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **75 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 11)
+Eliminate brownfield adoption friction and stateful test pollution with zero new `SKILL.md` lines:
+1. **Zero-Dep Static Test-Suite-to-Contract Importer (`src/discovery/test-importer.ts` — `ingest --from-tests <path>` & MCP `vibecode_ingest({ fromTests })`):** Statically scans existing Jest, Vitest, `node:test`, Supertest, and Pytest (`requests`/`httpx`/`subprocess`) files (zero untrusted code execution, strictly O(N), workspace/symlink/vault confined) into secret-scrubbed `.vibecode/contract.json` + `.vibecode/SPEC.md` with automatic slice grouping and negative-case holdout partitioning — enabling 10-second adoption on any brownfield repository.
+2. **Zero-Dep Declarative Stateful Fixture & Guaranteed Rollback Engine (`src/core/fixtures.ts` — `ContractV02.fixtures` + `verify`/`watch`/`flake`/`lint`):** Workspace-confined `seedFiles`, atomic `snapshotPaths` backup + guaranteed `finally` rollback (even on crash/failure), target-origin-confined `httpSetup`/`httpTeardown` with `{{vars.NAME}}` secret redaction, and strictly opt-in CLI-only `commandSetup`/`commandTeardown` (never auto-executed over MCP).
