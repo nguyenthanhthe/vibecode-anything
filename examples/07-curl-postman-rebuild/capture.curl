@@ -1,0 +1,15 @@
+# Copy-as-cURL capture from browser DevTools / terminal
+# Contains 2 read-only GET requests (with secrets in query/headers that must be stripped)
+# plus 1 mutating DELETE request (safely skipped by default during auto-ingest).
+
+curl -sS "https://orders.example.test/health" \
+  -H "Accept: application/json"
+
+curl -sS "https://orders.example.test/v1/orders?status=open&api_key=sk_live_secret" \
+  -H "Accept: application/json" \
+  -H "Authorization: Bearer super-secret-token" \
+  -H "Cookie: session=secret_cookie"
+
+curl -X DELETE "https://orders.example.test/v1/orders/ord-1" \
+  -H "Accept: application/json" \
+  -H "Authorization: Bearer super-secret-token"
