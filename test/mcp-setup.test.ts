@@ -342,12 +342,22 @@ test("M5: setup dry-run reports every planned change and writes nothing", async 
   const cwd = tempDir("vibecode-setup-dry-cwd-");
   const homeDir = tempDir("vibecode-setup-dry-home-");
   try {
-    const report = await runSetup({ cwd, homeDir, dryRun: true });
-    assert.equal(report.dryRun, true);
-    assert.deepEqual(report.clients, SUPPORTED_CLIENTS);
-    assert.equal(report.changes.length, SUPPORTED_CLIENTS.length * 2);
-    assert.deepEqual(report.written, []);
-    for (const change of report.changes) {
+    const autoReport = await runSetup({ cwd, homeDir, dryRun: true });
+    assert.equal(autoReport.dryRun, true);
+    assert.deepEqual(autoReport.clients, ["claude-code", "cursor", "antigravity"]);
+    assert.equal(autoReport.changes.length, 6);
+    assert.deepEqual(autoReport.written, []);
+    for (const change of autoReport.changes) {
+      assert.equal(change.action, "create");
+      assert.equal(fs.existsSync(change.path), false, `dry-run wrote ${change.path}`);
+    }
+
+    const allReport = await runSetup({ cwd, homeDir, clients: ["all"], dryRun: true });
+    assert.equal(allReport.dryRun, true);
+    assert.deepEqual(allReport.clients, SUPPORTED_CLIENTS);
+    assert.equal(allReport.changes.length, SUPPORTED_CLIENTS.length * 2);
+    assert.deepEqual(allReport.written, []);
+    for (const change of allReport.changes) {
       assert.equal(change.action, "create");
       assert.equal(fs.existsSync(change.path), false, `dry-run wrote ${change.path}`);
     }
@@ -458,6 +468,161 @@ test("M5: setup rejects an invalid scope and warns on unknown clients", async ()
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
     fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * Ecosystem clients — codex, opencode, windsurf, cline + smart auto/all
+ * ---------------------------------------------------------------- */
+test("setup supports codex, opencode, windsurf, and cline across project and global scopes with --clients all", async () => {
+  assert.deepEqual(SUPPORTED_CLIENTS, [
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "codex",
+    "opencode",
+    "windsurf",
+    "cline"
+  ]);
+
+  for (const scope of ["project", "global"] as const) {
+    const cwd = tempDir(`vibecode-setup-all-${scope}-cwd-`);
+    const homeDir = tempDir(`vibecode-setup-all-${scope}-home-`);
+    const base = scope === "global" ? homeDir : cwd;
+    try {
+      const first = await runSetup({ cwd, homeDir, scope, clients: ["all"] });
+      assert.equal(first.ok, true);
+      assert.deepEqual(first.clients, SUPPORTED_CLIENTS);
+      assert.equal(first.written.length, 14);
+      assert.deepEqual(first.summary, { created: 14, updated: 0, unchanged: 0, written: 14, warnings: 0 });
+
+      const codexMcp = JSON.parse(fs.readFileSync(path.join(base, ".codex", "mcp.json"), "utf8"));
+      assert.deepEqual(codexMcp.mcpServers["vibecode-anything"], { command: "vibecode-anything", args: ["mcp"] });
+
+      const opencodePath =
+        scope === "global" ? path.join(homeDir, ".config", "opencode", "opencode.json") : path.join(cwd, "opencode.json");
+      const opencodeCfg = JSON.parse(fs.readFileSync(opencodePath, "utf8"));
+      assert.deepEqual(opencodeCfg.mcp["vibecode-anything"], {
+        type: "local",
+        command: ["vibecode-anything", "mcp"],
+        enabled: true
+      });
+      assert.equal("mcpServers" in opencodeCfg, false);
+
+      const windsurfPath =
+        scope === "global"
+          ? path.join(homeDir, ".codeium", "windsurf", "mcp_config.json")
+          : path.join(cwd, ".windsurf", "mcp.json");
+      const windsurfCfg = JSON.parse(fs.readFileSync(windsurfPath, "utf8"));
+      assert.deepEqual(windsurfCfg.mcpServers["vibecode-anything"], { command: "vibecode-anything", args: ["mcp"] });
+
+      const clinePath =
+        scope === "global" ? path.join(homeDir, ".cline", "mcp_settings.json") : path.join(cwd, ".cline", "mcp.json");
+      const clineCfg = JSON.parse(fs.readFileSync(clinePath, "utf8"));
+      assert.deepEqual(clineCfg.mcpServers["vibecode-anything"], { command: "vibecode-anything", args: ["mcp"] });
+
+      for (const skill of [
+        path.join(base, ".codex", "skills", "vibecode-anything", "SKILL.md"),
+        path.join(base, ".opencode", "skills", "vibecode-anything", "SKILL.md"),
+        path.join(base, ".windsurf", "skills", "vibecode-anything", "SKILL.md"),
+        path.join(base, ".cline", "skills", "vibecode-anything", "SKILL.md")
+      ]) {
+        assert.ok(fs.existsSync(skill), `${scope}: missing skill at ${skill}`);
+        assert.match(fs.readFileSync(skill, "utf8"), /name: vibecode-anything/);
+      }
+
+      // Idempotent second run
+      const second = await runSetup({ cwd, homeDir, scope, clients: ["all"] });
+      assert.deepEqual(second.written, []);
+      assert.equal(second.summary.unchanged, 14);
+      assert.ok(second.changes.every((c) => c.action === "unchanged"));
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("setup smart auto-detection adds present ecosystem clients and explicit comma lists select exact clients", async () => {
+  const cwd = tempDir("vibecode-setup-auto-cwd-");
+  const homeDir = tempDir("vibecode-setup-auto-home-");
+  try {
+    // Seed project .codex and opencode.json plus global ~/.codeium/windsurf and ~/.cline
+    fs.mkdirSync(path.join(cwd, ".codex"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cwd, "opencode.json"),
+      JSON.stringify({ theme: "nord", mcp: { existing: { type: "local", command: ["other"], enabled: true } } }, null, 2) + "\n"
+    );
+    fs.mkdirSync(path.join(homeDir, ".codeium", "windsurf"), { recursive: true });
+    fs.mkdirSync(path.join(homeDir, ".cline"), { recursive: true });
+
+    const autoReport = await runSetup({ cwd, homeDir, clients: ["auto"], scope: "project" });
+    assert.deepEqual(autoReport.clients, SUPPORTED_CLIENTS);
+    assert.equal(autoReport.written.length, 14);
+
+    // OpenCode merge preserves unrelated keys and existing mcp entries
+    const opencodeCfg = JSON.parse(fs.readFileSync(path.join(cwd, "opencode.json"), "utf8"));
+    assert.equal(opencodeCfg.theme, "nord");
+    assert.deepEqual(opencodeCfg.mcp.existing, { type: "local", command: ["other"], enabled: true });
+    assert.deepEqual(opencodeCfg.mcp["vibecode-anything"], {
+      type: "local",
+      command: ["vibecode-anything", "mcp"],
+      enabled: true
+    });
+
+    // Re-running auto is byte-for-byte idempotent
+    const second = await runSetup({ cwd, homeDir, clients: ["auto"], scope: "project" });
+    assert.deepEqual(second.written, []);
+    assert.equal(second.summary.unchanged, 14);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+
+  // Explicit comma list configures only requested clients and supports --local for OpenCode
+  const cwd2 = tempDir("vibecode-setup-explicit-cwd-");
+  const homeDir2 = tempDir("vibecode-setup-explicit-home-");
+  try {
+    const report = await runSetup({ cwd: cwd2, homeDir: homeDir2, clients: "codex,opencode", local: true });
+    assert.deepEqual(report.clients, ["codex", "opencode"]);
+    assert.equal(report.written.length, 4);
+    assert.equal(fs.existsSync(path.join(cwd2, ".mcp.json")), false);
+
+    const opencodeCfg = JSON.parse(fs.readFileSync(path.join(cwd2, "opencode.json"), "utf8"));
+    assert.equal(opencodeCfg.mcp["vibecode-anything"].type, "local");
+    assert.equal(opencodeCfg.mcp["vibecode-anything"].enabled, true);
+    assert.equal(opencodeCfg.mcp["vibecode-anything"].command[0], process.execPath);
+    assert.equal(path.basename(opencodeCfg.mcp["vibecode-anything"].command[1]), "cli.js");
+    assert.equal(opencodeCfg.mcp["vibecode-anything"].command[2], "mcp");
+  } finally {
+    fs.rmSync(cwd2, { recursive: true, force: true });
+    fs.rmSync(homeDir2, { recursive: true, force: true });
+  }
+});
+
+test("setup rejects non-object opencode mcp field with CONFIG_INVALID without partial writes", async () => {
+  for (const badMcp of [["not-an-object"], "invalid", null, 123]) {
+    const cwd = tempDir("vibecode-setup-badopencode-cwd-");
+    const homeDir = tempDir("vibecode-setup-badopencode-home-");
+    try {
+      const opencodeFile = path.join(cwd, "opencode.json");
+      const raw = JSON.stringify({ theme: "dark", mcp: badMcp }, null, 2) + "\n";
+      fs.writeFileSync(opencodeFile, raw, "utf8");
+
+      await assert.rejects(
+        () => runSetup({ cwd, homeDir, clients: ["codex", "opencode"] }),
+        (err: unknown) => {
+          const e = err as { code?: string; message: string };
+          return e.code === "CONFIG_INVALID" && /"mcp"/.test(e.message) && /Refusing to overwrite/.test(e.message);
+        }
+      );
+
+      assert.equal(fs.readFileSync(opencodeFile, "utf8"), raw);
+      assert.equal(fs.existsSync(path.join(cwd, ".codex")), false);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
   }
 });
 

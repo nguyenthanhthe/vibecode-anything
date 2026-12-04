@@ -152,39 +152,164 @@ test("rea and cli-anything are detected; partial ffmpeg degrades with an ffprobe
 });
 
 test("MCP registration is detected for project and global scopes with a custom antigravity dir", async () => {
+  const expectedClients = ["claude-code", "cursor", "antigravity", "codex", "opencode", "windsurf", "cline"];
+
   for (const scope of ["project", "global"] as const) {
     const cwd = tempDir(`vibecode-doctor-mcp-${scope}-cwd-`);
     const homeDir = tempDir(`vibecode-doctor-mcp-${scope}-home-`);
     const antigravityDir = tempDir(`vibecode-doctor-mcp-${scope}-ag-`);
     try {
+      // 1. Default auto setup registers the 3 core clients on a clean dir
       await runSetup({ cwd, homeDir, antigravityDir, scope, clients: ["auto"] });
-      const report = await runDoctor({ cwd, homeDir, scope, antigravityDir }, healthyDeps());
-      const mcp = checkById(report, "mcp");
+      const autoReport = await runDoctor({ cwd, homeDir, scope, antigravityDir }, healthyDeps());
+      const autoMcp = checkById(autoReport, "mcp");
 
-      assert.equal(report.scope, scope);
-      assert.equal(mcp?.status, "ok", `${scope}: mcp should be ok`);
-      assert.match(mcp?.message ?? "", /MCP registered for 3\/3 client\(s\)/);
+      assert.equal(autoReport.scope, scope);
+      assert.equal(autoReport.summary.total, 7);
+      assert.equal(autoMcp?.status, "ok", `${scope}: mcp should be ok`);
+      assert.match(autoMcp?.message ?? "", /MCP registered for 3\/7 client\(s\)/);
 
-      const clients = mcp?.details?.clients as
-        | Array<{ client: string; mcpPath: string; registered: boolean; skillInstalled: boolean }>
-        | undefined;
-      assert.equal(clients?.length, 3);
+      type DoctorClientEntry = {
+        client: string;
+        mcpPath: string;
+        skillPath: string;
+        registered: boolean;
+        skillInstalled: boolean;
+      };
+      const autoClients = autoMcp?.details?.clients as DoctorClientEntry[] | undefined;
+      assert.equal(autoClients?.length, 7);
       assert.deepEqual(
-        clients?.map((client) => client.client),
-        ["claude-code", "cursor", "antigravity"]
+        autoClients?.map((client) => client.client),
+        expectedClients
       );
-      for (const client of clients ?? []) {
+      for (const name of ["claude-code", "cursor", "antigravity"]) {
+        const found: DoctorClientEntry | undefined = autoClients?.find((c) => c.client === name);
+        assert.equal(found?.registered, true, `${scope}: ${name} should be registered`);
+        assert.equal(found?.skillInstalled, true, `${scope}: ${name} skill should be installed`);
+      }
+      for (const name of ["codex", "opencode", "windsurf", "cline"]) {
+        const found: DoctorClientEntry | undefined = autoClients?.find((c) => c.client === name);
+        assert.equal(found?.registered, false, `${scope}: ${name} should not be registered on clean auto`);
+      }
+
+      // 2. --clients all registers all 7 clients (including OpenCode mcp schema)
+      await runSetup({ cwd, homeDir, antigravityDir, scope, clients: ["all"] });
+      const allReport = await runDoctor({ cwd, homeDir, scope, antigravityDir }, healthyDeps());
+      const allMcp = checkById(allReport, "mcp");
+
+      assert.equal(allReport.summary.total, 7);
+      assert.equal(allMcp?.status, "ok", `${scope}: all mcp should be ok`);
+      assert.match(allMcp?.message ?? "", /MCP registered for 7\/7 client\(s\)/);
+
+      const allClients = allMcp?.details?.clients as DoctorClientEntry[] | undefined;
+      assert.equal(allClients?.length, 7);
+      for (const client of allClients ?? []) {
         assert.equal(client.registered, true, `${scope}: ${client.client} should be registered`);
         assert.equal(client.skillInstalled, true, `${scope}: ${client.client} skill should be installed`);
       }
-      assert.equal(clients?.find((c) => c.client === "antigravity")?.mcpPath, path.join(antigravityDir, "mcp_config.json"));
+      assert.equal(allClients?.find((c) => c.client === "antigravity")?.mcpPath, path.join(antigravityDir, "mcp_config.json"));
       assert.equal(
-        clients?.find((c) => c.client === "claude-code")?.mcpPath,
+        allClients?.find((c) => c.client === "claude-code")?.mcpPath,
         scope === "global" ? path.join(homeDir, ".claude.json") : path.join(cwd, ".mcp.json")
+      );
+      assert.equal(
+        allClients?.find((c) => c.client === "codex")?.mcpPath,
+        scope === "global" ? path.join(homeDir, ".codex", "mcp.json") : path.join(cwd, ".codex", "mcp.json")
+      );
+      assert.equal(
+        allClients?.find((c) => c.client === "opencode")?.mcpPath,
+        scope === "global" ? path.join(homeDir, ".config", "opencode", "opencode.json") : path.join(cwd, "opencode.json")
+      );
+      assert.equal(
+        allClients?.find((c) => c.client === "windsurf")?.mcpPath,
+        scope === "global"
+          ? path.join(homeDir, ".codeium", "windsurf", "mcp_config.json")
+          : path.join(cwd, ".windsurf", "mcp.json")
+      );
+      assert.equal(
+        allClients?.find((c) => c.client === "cline")?.mcpPath,
+        scope === "global" ? path.join(homeDir, ".cline", "mcp_settings.json") : path.join(cwd, ".cline", "mcp.json")
       );
     } finally {
       cleanup(cwd, homeDir, antigravityDir);
     }
+  }
+});
+
+test("doctor handles disabled and corrupt OpenCode mcp configs cleanly", async () => {
+  // Disabled OpenCode server is treated as not registered without error
+  const cwd = tempDir("vibecode-doctor-opencode-disabled-cwd-");
+  const homeDir = tempDir("vibecode-doctor-opencode-disabled-home-");
+  try {
+    fs.writeFileSync(
+      path.join(cwd, "opencode.json"),
+      JSON.stringify({ mcp: { "vibecode-anything": { type: "local", command: ["vibecode-anything", "mcp"], enabled: false } } }),
+      "utf8"
+    );
+    const report = await runDoctor({ cwd, homeDir }, healthyDeps());
+    const mcp = checkById(report, "mcp");
+    assert.equal(mcp?.status, "warn");
+    const clients = mcp?.details?.clients as Array<{ client: string; registered: boolean; error?: string }> | undefined;
+    const oc = clients?.find((c) => c.client === "opencode");
+    assert.equal(oc?.registered, false);
+    assert.equal(oc?.error, undefined);
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+
+  // Non-object mcp in opencode.json fails mcp check cleanly
+  for (const badPayload of [JSON.stringify({ mcp: ["not-an-object"] }), JSON.stringify({ mcp: null })]) {
+    const badCwd = tempDir("vibecode-doctor-opencode-bad-cwd-");
+    const badHome = tempDir("vibecode-doctor-opencode-bad-home-");
+    try {
+      fs.writeFileSync(path.join(badCwd, "opencode.json"), badPayload, "utf8");
+      const report = await runDoctor({ cwd: badCwd, homeDir: badHome }, healthyDeps());
+      const mcp = checkById(report, "mcp");
+      assert.equal(mcp?.status, "fail");
+      assert.equal(report.exitCode, 1);
+      const clients = mcp?.details?.clients as Array<{ client: string; error?: string }> | undefined;
+      assert.match(clients?.find((c) => c.client === "opencode")?.error ?? "", /"mcp"/);
+    } finally {
+      cleanup(badCwd, badHome);
+    }
+  }
+});
+
+test("defaultProbeBinary probes Windows .cmd shims without DEP0190 deprecation warnings", async () => {
+  const cwd = tempDir("vibecode-doctor-shim-cwd-");
+  const homeDir = tempDir("vibecode-doctor-shim-home-");
+  const prevRea = process.env.VIBECODE_REA_PATH;
+  const prevCli = process.env.VIBECODE_CLI_ANYTHING_PATH;
+  try {
+    const isWin = process.platform === "win32";
+    const shimPath = path.join(cwd, isWin ? "fake-rea.cmd" : "fake-rea.sh");
+    if (isWin) {
+      fs.writeFileSync(shimPath, "@echo off\r\necho rea 2.3.4\r\n", "utf8");
+    } else {
+      fs.writeFileSync(shimPath, "#!/bin/sh\necho 'rea 2.3.4'\n", "utf8");
+      fs.chmodSync(shimPath, 0o755);
+    }
+    process.env.VIBECODE_REA_PATH = shimPath;
+    process.env.VIBECODE_CLI_ANYTHING_PATH = path.join(cwd, "definitely-missing-cli-anything");
+
+    const report = await runDoctor(
+      { cwd, homeDir },
+      {
+        nodeVersion: "24.14.1",
+        tsStrippingSupported: true,
+        probeAdapters: async () => probeResults(true)
+      }
+    );
+    const rea = checkById(report, "rea");
+    assert.equal(rea?.status, "ok");
+    assert.equal(rea?.version, "rea 2.3.4");
+    assert.equal(rea?.path, shimPath);
+  } finally {
+    if (prevRea === undefined) delete process.env.VIBECODE_REA_PATH;
+    else process.env.VIBECODE_REA_PATH = prevRea;
+    if (prevCli === undefined) delete process.env.VIBECODE_CLI_ANYTHING_PATH;
+    else process.env.VIBECODE_CLI_ANYTHING_PATH = prevCli;
+    cleanup(cwd, homeDir);
   }
 });
 

@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { probeAdapters } from "./adapters.js";
 import { VibecodeError, errorMessage } from "./errors.js";
+import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
 import type { AdapterProbeEntry, AdapterProbeResults, SetupScope } from "./types.js";
 
 export type DoctorCheckStatus = "ok" | "warn" | "fail";
@@ -120,8 +121,17 @@ function defaultProbeBinary(bin: string, args: readonly string[]): BinaryProbeRe
   for (const arg of attempts) {
     let res: ReturnType<typeof spawnSync>;
     try {
-      const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
-      res = spawnSync(bin, [arg], { encoding: "utf8", timeout: 5000, shell: useShell });
+      if (isWindowsCmdShim(bin)) {
+        const spec = buildWindowsCmdSpawn(bin, [arg]);
+        res = spawnSync(spec.command, spec.args, {
+          encoding: "utf8",
+          timeout: 5000,
+          windowsHide: true,
+          windowsVerbatimArguments: spec.windowsVerbatimArguments
+        });
+      } else {
+        res = spawnSync(bin, [arg], { encoding: "utf8", timeout: 5000, windowsHide: true });
+      }
     } catch (err: unknown) {
       return { available: false, error: errorMessage(err) };
     }
@@ -203,17 +213,24 @@ async function binaryCheck(
   };
 }
 
+interface ClientSpec {
+  client: string;
+  configKey: "mcpServers" | "mcp";
+  layout: ClientLayout;
+}
+
 /** Mirrors the exact client path layouts used by `vibecode-anything setup`. */
 function clientLayouts(
   scope: SetupScope,
   cwd: string,
   homeDir: string,
   antigravityDir?: string
-): Array<{ client: string; layout: ClientLayout }> {
+): ClientSpec[] {
   const base = scope === "global" ? homeDir : cwd;
   return [
     {
       client: "claude-code",
+      configKey: "mcpServers",
       layout: {
         mcpPath: scope === "global" ? path.join(homeDir, ".claude.json") : path.join(cwd, ".mcp.json"),
         skillPath: path.join(base, ".claude", "skills", SERVER_ID, "SKILL.md")
@@ -221,6 +238,7 @@ function clientLayouts(
     },
     {
       client: "cursor",
+      configKey: "mcpServers",
       layout: {
         mcpPath: path.join(base, ".cursor", "mcp.json"),
         skillPath: path.join(base, ".cursor", "skills", SERVER_ID, "SKILL.md")
@@ -228,6 +246,7 @@ function clientLayouts(
     },
     {
       client: "antigravity",
+      configKey: "mcpServers",
       layout: {
         mcpPath: antigravityDir
           ? path.join(antigravityDir, "mcp_config.json")
@@ -236,6 +255,47 @@ function clientLayouts(
           scope === "global"
             ? path.join(homeDir, ".gemini", "antigravity", "skills", SERVER_ID, "SKILL.md")
             : path.join(cwd, ".agents", "skills", SERVER_ID, "SKILL.md")
+      }
+    },
+    {
+      client: "codex",
+      configKey: "mcpServers",
+      layout: {
+        mcpPath: path.join(base, ".codex", "mcp.json"),
+        skillPath: path.join(base, ".codex", "skills", SERVER_ID, "SKILL.md")
+      }
+    },
+    {
+      client: "opencode",
+      configKey: "mcp",
+      layout: {
+        mcpPath:
+          scope === "global"
+            ? path.join(homeDir, ".config", "opencode", "opencode.json")
+            : path.join(cwd, "opencode.json"),
+        skillPath: path.join(base, ".opencode", "skills", SERVER_ID, "SKILL.md")
+      }
+    },
+    {
+      client: "windsurf",
+      configKey: "mcpServers",
+      layout: {
+        mcpPath:
+          scope === "global"
+            ? path.join(homeDir, ".codeium", "windsurf", "mcp_config.json")
+            : path.join(cwd, ".windsurf", "mcp.json"),
+        skillPath: path.join(base, ".windsurf", "skills", SERVER_ID, "SKILL.md")
+      }
+    },
+    {
+      client: "cline",
+      configKey: "mcpServers",
+      layout: {
+        mcpPath:
+          scope === "global"
+            ? path.join(homeDir, ".cline", "mcp_settings.json")
+            : path.join(cwd, ".cline", "mcp.json"),
+        skillPath: path.join(base, ".cline", "skills", SERVER_ID, "SKILL.md")
       }
     }
   ];
@@ -246,7 +306,7 @@ function inspectMcp(scope: SetupScope, cwd: string, homeDir: string, antigravity
   const errors: string[] = [];
   let registeredCount = 0;
 
-  for (const { client, layout } of clientLayouts(scope, cwd, homeDir, antigravityDir)) {
+  for (const { client, configKey, layout } of clientLayouts(scope, cwd, homeDir, antigravityDir)) {
     const detail: ClientCheckDetail = {
       client,
       mcpPath: layout.mcpPath,
@@ -273,13 +333,23 @@ function inspectMcp(scope: SetupScope, cwd: string, homeDir: string, antigravity
               if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
                 detail.error = `${client}: ${layout.mcpPath} must contain a top-level JSON object, found ${describeType(parsed)}.`;
               } else {
-                const servers = (parsed as Record<string, unknown>).mcpServers;
+                const servers = (parsed as Record<string, unknown>)[configKey];
                 if (servers !== undefined && (!servers || typeof servers !== "object" || Array.isArray(servers))) {
-                  detail.error = `${client}: "mcpServers" in ${layout.mcpPath} must be a JSON object, found ${describeType(
+                  detail.error = `${client}: "${configKey}" in ${layout.mcpPath} must be a JSON object, found ${describeType(
                     servers
                   )}.`;
                 } else if (servers && typeof servers === "object") {
-                  detail.registered = Boolean((servers as Record<string, unknown>)[SERVER_ID]);
+                  const entry = (servers as Record<string, unknown>)[SERVER_ID];
+                  if (configKey === "mcp") {
+                    detail.registered = Boolean(
+                      entry &&
+                        typeof entry === "object" &&
+                        !Array.isArray(entry) &&
+                        (entry as Record<string, unknown>).enabled !== false
+                    );
+                  } else {
+                    detail.registered = Boolean(entry);
+                  }
                 }
               }
             }
