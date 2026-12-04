@@ -61,6 +61,8 @@ const MAX_IMAGE_DIM = 16_384;
 const MAX_IMAGE_PIXELS = 33_554_432;
 const DEFAULT_MAX_REGIONS = 32;
 const MAX_REGIONS_CAP = 128;
+const MAX_CLONE_DEPTH = 32;
+const DANGEROUS_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const PERCEPTUAL_TOLERANCE_KEYS = [
   "minSSIM", "maxPixelDiffRatio", "colorDelta", "minPaletteSimilarity", "maxHammingDistance", "minKeyframeSSIM"
 ] as const;
@@ -68,6 +70,32 @@ const ANSI = {
   reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m",
   red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m"
 } as const;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_TERMINAL_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*(?:\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]{0,4}[0-~]|\x9b[0-?]*[ -/]*[@-~]|\x9d[^\x07\x1b\x9c\x9d]*(?:\x07|\x9c)|[\x00-\x1f\x7f-\x9f]/g;
+
+function cleanTerminal(value: unknown): string {
+  return typeof value === "string" ? value.replace(UNSAFE_TERMINAL_RE, " ").trim() : "";
+}
+
+function safeDescribe(value: unknown): string {
+  if (typeof value === "string") {
+    const clean = cleanTerminal(value);
+    return clean.length > 64 ? `${clean.slice(0, 64)}...` : clean;
+  }
+  if (value === null || value === undefined || typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (typeof value === "symbol") return value.description ? `Symbol(${value.description})` : "Symbol()";
+  return typeof value;
+}
+
+function safeFixed(value: unknown, digits: number): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : (0).toFixed(digits);
+}
+
+function safeInt(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0;
+}
 
 type RegionKind = NonNullable<LayoutRegion["kind"]>;
 interface Bucket { count: number; borderCount: number; r: number; g: number; b: number; }
@@ -81,7 +109,7 @@ function clampChannel(v: number): number {
 }
 
 export function parseHexColor(hex: string): RgbColor | null {
-  if (typeof hex !== "string") return null;
+  if (typeof hex !== "string" || (hex.length !== 4 && hex.length !== 7)) return null;
   const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex);
   if (!match) return null;
   const d = match[1];
@@ -110,10 +138,10 @@ export function computeRelativeLuminance(rgb: RgbColor): number {
 function resolveColorInput(color: RgbColor | string, label: string): RgbColor {
   if (typeof color === "string") {
     const parsed = parseHexColor(color);
-    if (!parsed) throw new VibecodeError("CONTRACT_INVALID", `Invalid ${label} hex color: ${JSON.stringify(color)}`);
+    if (!parsed) throw new VibecodeError("CONTRACT_INVALID", `Invalid ${label} hex color: ${JSON.stringify(safeDescribe(color))}`);
     return parsed;
   }
-  if (!color || typeof color !== "object" || !Number.isFinite(color.r) || !Number.isFinite(color.g) || !Number.isFinite(color.b)) {
+  if (!color || typeof color !== "object" || Array.isArray(color) || !Number.isFinite(color.r) || !Number.isFinite(color.g) || !Number.isFinite(color.b)) {
     throw new VibecodeError("CONTRACT_INVALID", `Invalid ${label} RGB color: channels must be finite numbers`);
   }
   return { r: Math.max(0, Math.min(255, color.r)), g: Math.max(0, Math.min(255, color.g)), b: Math.max(0, Math.min(255, color.b)) };
@@ -144,7 +172,7 @@ function isChromatic(c: ColorCluster): boolean {
 function assertValidRgbaImage(img: RgbaImage): void {
   if (!img || typeof img !== "object") throw new VibecodeError("UNSUPPORTED_FORMAT", "Invalid RGBA image: expected an object");
   if (!Number.isSafeInteger(img.width) || !Number.isSafeInteger(img.height) || img.width <= 0 || img.height <= 0) {
-    throw new VibecodeError("UNSUPPORTED_FORMAT", `Invalid RGBA image dimensions: ${String(img.width)}x${String(img.height)}`);
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Invalid RGBA image dimensions: ${safeDescribe(img.width)}x${safeDescribe(img.height)}`);
   }
   if (img.width > MAX_IMAGE_DIM || img.height > MAX_IMAGE_DIM || img.width * img.height > MAX_IMAGE_PIXELS) {
     throw new VibecodeError("UNSUPPORTED_FORMAT", `RGBA image dimensions exceed safe cap: ${img.width}x${img.height}`);
@@ -164,16 +192,37 @@ function readCompositedRgb(data: Uint8Array, p: number): RgbColor {
   return { r: Math.round(data[p] * alpha + inv), g: Math.round(data[p + 1] * alpha + inv), b: Math.round(data[p + 2] * alpha + inv) };
 }
 
-function addSample(buckets: Map<number, Bucket>, rgb: RgbColor, isBorder = false): void {
-  const key = ((rgb.r >> 3) << 10) | ((rgb.g >> 3) << 5) | (rgb.b >> 3);
+function addSampleRgb(buckets: Map<number, Bucket>, r: number, g: number, b: number, isBorder = false): void {
+  const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
   let entry = buckets.get(key);
   if (!entry) { entry = { count: 0, borderCount: 0, r: 0, g: 0, b: 0 }; buckets.set(key, entry); }
-  entry.count++; entry.r += rgb.r; entry.g += rgb.g; entry.b += rgb.b;
+  entry.count++; entry.r += r; entry.g += g; entry.b += b;
   if (isBorder) entry.borderCount++;
+}
+
+function addCompositedSample(buckets: Map<number, Bucket>, data: Uint8Array, p: number, isBorder = false): void {
+  const a = data[p + 3];
+  if (a >= 255) {
+    addSampleRgb(buckets, data[p], data[p + 1], data[p + 2], isBorder);
+  } else if (a <= 0) {
+    addSampleRgb(buckets, 255, 255, 255, isBorder);
+  } else {
+    const alpha = a / 255, inv = 255 * (1 - alpha);
+    addSampleRgb(buckets, Math.round(data[p] * alpha + inv), Math.round(data[p + 1] * alpha + inv), Math.round(data[p + 2] * alpha + inv), isBorder);
+  }
 }
 
 function bucketToRgb(e: Bucket): RgbColor {
   return { r: Math.round(e.r / e.count), g: Math.round(e.g / e.count), b: Math.round(e.b / e.count) };
+}
+
+function bucketToCluster(e: Bucket, totalSamples: number): ColorCluster {
+  const rgb = bucketToRgb(e);
+  const { chroma, saturation } = computeChromaAndSat(rgb);
+  return {
+    rgb, hex: rgbToHex(rgb), count: e.count, borderCount: e.borderCount,
+    weight: e.count / (totalSamples || 1), luminance: computeRelativeLuminance(rgb), chroma, saturation
+  };
 }
 
 export function extractDesignTokens(img: RgbaImage): DesignTokenReport {
@@ -190,29 +239,35 @@ export function extractDesignTokens(img: RgbaImage): DesignTokenReport {
     const rowOff = y * width * 4;
     for (let x = 0; x < width; x += stride) {
       const isBorder = isBorderY || x < borderBand || x >= width - borderBand;
-      addSample(buckets, readCompositedRgb(data, rowOff + x * 4), isBorder);
+      addCompositedSample(buckets, data, rowOff + x * 4, isBorder);
       totalSamples++;
       if (isBorder) totalBorder++;
     }
   }
 
-  const clusters: ColorCluster[] = [...buckets.values()]
-    .sort((a, b) => b.count - a.count)
-    .map((e) => {
-      const rgb = bucketToRgb(e);
-      const { chroma, saturation } = computeChromaAndSat(rgb);
-      return {
-        rgb, hex: rgbToHex(rgb), count: e.count, borderCount: e.borderCount,
-        weight: e.count / (totalSamples || 1), luminance: computeRelativeLuminance(rgb), chroma, saturation
-      };
-    });
+  const sortedBuckets = [...buckets.values()].sort((a, b) => b.count - a.count);
+  let topBorderBucket = sortedBuckets[0];
+  for (let i = 1; i < sortedBuckets.length; i++) {
+    if (sortedBuckets[i].borderCount > topBorderBucket.borderCount) topBorderBucket = sortedBuckets[i];
+  }
 
-  const topBorder = [...clusters].sort((a, b) => b.borderCount - a.borderCount)[0];
+  const minSig = totalSamples < 400 ? 1 : Math.max(2, Math.floor(totalSamples * 0.0005));
+  let sigEnd = 0;
+  while (sigEnd < sortedBuckets.length && sortedBuckets[sigEnd].count >= minSig) sigEnd++;
+  const keepCount = Math.min(sortedBuckets.length, Math.max(256, sigEnd));
+  const clusters: ColorCluster[] = new Array(keepCount);
+  let topBorder: ColorCluster | null = null;
+  for (let i = 0; i < keepCount; i++) {
+    const c = bucketToCluster(sortedBuckets[i], totalSamples);
+    clusters[i] = c;
+    if (sortedBuckets[i] === topBorderBucket) topBorder = c;
+  }
+  if (!topBorder) topBorder = bucketToCluster(topBorderBucket, totalSamples);
+
   const bg = topBorder && totalBorder > 0 && topBorder.borderCount / totalBorder >= 0.4 && topBorder.weight >= 0.12
     ? topBorder : clusters[0];
   const theme: "light" | "dark" = bg.luminance < 0.35 ? "dark" : "light";
-  const minSig = totalSamples < 400 ? 1 : Math.max(2, Math.floor(totalSamples * 0.0005));
-  const significant = clusters.filter((c) => c.count >= minSig);
+  const significant = sigEnd > 0 ? clusters.slice(0, sigEnd) : [];
   const pool = significant.length > 1 ? significant : clusters;
 
   const distinctFromBg = pool.filter((c) => rgbDist(c.rgb, bg.rgb) >= 16);
@@ -266,7 +321,7 @@ function sampleRectClusters(
   const step = ringOnly ? Math.max(1, Math.floor((rw + rh) / 400)) : Math.max(1, Math.floor(Math.sqrt((rw * rh) / 16_000)));
   const buckets = new Map<number, Bucket>();
   let total = 0;
-  const add = (x: number, y: number): void => { addSample(buckets, readCompositedRgb(data, (y * width + x) * 4)); total++; };
+  const add = (x: number, y: number): void => { addCompositedSample(buckets, data, (y * width + x) * 4); total++; };
   if (ringOnly) {
     for (let x = x0; x < x1; x += step) { add(x, y0); if (y1 - 1 > y0) add(x, y1 - 1); }
     for (let y = y0 + 1; y < y1 - 1; y += step) { add(x0, y); if (x1 - 1 > x0) add(x1 - 1, y); }
@@ -287,7 +342,7 @@ function sampleOuterRingBg(img: RgbaImage, box: BBox): RgbColor {
   const step = Math.max(1, Math.floor((box.w + box.h) / 300));
   const buckets = new Map<number, Bucket>();
   const add = (x: number, y: number): void => {
-    if (x >= 0 && x < width && y >= 0 && y < height) addSample(buckets, readCompositedRgb(data, (y * width + x) * 4));
+    if (x >= 0 && x < width && y >= 0 && y < height) addCompositedSample(buckets, data, (y * width + x) * 4);
   };
   for (let d = 1; d <= 2; d++) {
     for (let x = x0 - d; x < x1 + d; x += step) { add(x, y0 - d); add(x, y1 - 1 + d); }
@@ -318,6 +373,7 @@ function findActiveRuns(active: Uint8Array, minGap: number): Array<[number, numb
 }
 
 function scanNonBg(img: RgbaImage, box: BBox, bg: RgbColor): { tight: BBox; rowActive: Uint8Array; colActive: Uint8Array; step: number } | null {
+  if (box.w <= 0 || box.h <= 0) return null;
   const { width, data } = img;
   const x0 = box.x, y0 = box.y, x1 = box.x + box.w, y1 = box.y + box.h;
   const step = Math.max(1, Math.floor(Math.sqrt((box.w * box.h) / 32_000)));
@@ -347,9 +403,10 @@ function scanNonBg(img: RgbaImage, box: BBox, bg: RgbColor): { tight: BBox; rowA
 
 function splitSubRegions(
   img: RgbaImage, box: BBox, outerBg: RgbColor | null, fallbackKind: RegionKind,
-  depth: number, out: Array<{ bbox: BBox; kind: RegionKind }>, limit: number
+  depth: number, out: Array<{ bbox: BBox; kind: RegionKind }>, limit: number, budget: { remaining: number }
 ): void {
-  if (out.length >= limit || box.w < 4 || box.h < 4) return;
+  if (out.length >= limit || budget.remaining <= 0 || box.w < 4 || box.h < 4) return;
+  budget.remaining--;
   const push = (b: BBox): void => {
     if (out.length >= limit) return;
     const kind: RegionKind =
@@ -378,8 +435,9 @@ function splitSubRegions(
   const hRuns = findActiveRuns(rowActive, Math.max(2, step + 1, Math.round(tight.h * 0.02)));
   if (hRuns.length > 1) {
     for (const [sy, ey] of hRuns) {
+      if (out.length >= limit || budget.remaining <= 0) break;
       const sub = scanNonBg(img, { x: tight.x, y: tight.y + sy, w: tight.w, h: ey - sy }, bg);
-      if (sub) splitSubRegions(img, sub.tight, bg, fallbackKind, depth + 1, out, limit);
+      if (sub) splitSubRegions(img, sub.tight, bg, fallbackKind, depth + 1, out, limit, budget);
     }
     return;
   }
@@ -387,24 +445,26 @@ function splitSubRegions(
   const vRuns = findActiveRuns(colActive, Math.max(6, step + 1, Math.round(tight.w * 0.04)));
   if (vRuns.length > 1) {
     for (const [sx, ex] of vRuns) {
+      if (out.length >= limit || budget.remaining <= 0) break;
       const sub = scanNonBg(img, { x: tight.x + sx, y: tight.y, w: ex - sx, h: tight.h }, bg);
-      if (sub) splitSubRegions(img, sub.tight, bg, fallbackKind, depth + 1, out, limit);
+      if (sub) splitSubRegions(img, sub.tight, bg, fallbackKind, depth + 1, out, limit, budget);
     }
     return;
   }
 
   if (tight.w === box.w && tight.h === box.h) { push(box); return; }
-  splitSubRegions(img, tight, bg, fallbackKind, depth + 1, out, limit);
+  splitSubRegions(img, tight, bg, fallbackKind, depth + 1, out, limit, budget);
 }
 
 export function auditWcagContrast(
   img: RgbaImage,
   options?: { level?: WcagLevel; largeText?: boolean; maxRegions?: number }
 ): WcagContrastAuditReport {
-  const designTokens = extractDesignTokens(img);
+  assertValidRgbaImage(img);
   if (options?.level !== undefined && options.level !== "AA" && options.level !== "AAA") {
-    throw new VibecodeError("CONFIG_INVALID", `Invalid WCAG level: ${String(options.level)} (expected "AA" or "AAA")`);
+    throw new VibecodeError("CONFIG_INVALID", `Invalid WCAG level: ${safeDescribe(options.level)} (expected "AA" or "AAA")`);
   }
+  const designTokens = extractDesignTokens(img);
   const level: WcagLevel = options?.level ?? "AA";
   const forceLarge = options?.largeText === true;
   const maxRegions =
@@ -415,9 +475,10 @@ export function auditWcagContrast(
   const pad = Math.min(3, Math.max(1, Math.ceil(Math.max(img.width, img.height) / 192)));
   const seenBoxes = new Set<string>();
   const detected: Array<{ id: string; bbox: BBox; kind: RegionKind }> = [];
+  const splitBudget = { remaining: Math.max(128, maxRegions * 8) };
 
   for (const region of extractLayoutRegions(img, { maxDepth: 3 })) {
-    if (detected.length >= maxRegions) break;
+    if (detected.length >= maxRegions || splitBudget.remaining <= 0) break;
     const ex0 = Math.max(0, Math.min(img.width - 1, Math.round(region.bbox.x * img.width)));
     const ey0 = Math.max(0, Math.min(img.height - 1, Math.round(region.bbox.y * img.height)));
     const ex1 = Math.max(ex0, Math.min(img.width, Math.round((region.bbox.x + region.bbox.w) * img.width)));
@@ -427,7 +488,7 @@ export function auditWcagContrast(
       ? { x: ex0, y: ey0, w: ex1 - ex0, h: ey1 - ey0 }
       : { x: Math.max(0, ex0 - pad), y: Math.max(0, ey0 - pad), w: Math.min(img.width, ex1 + pad) - Math.max(0, ex0 - pad), h: Math.min(img.height, ey1 + pad) - Math.max(0, ey0 - pad) };
     const expanded: Array<{ bbox: BBox; kind: RegionKind }> = [];
-    splitSubRegions(img, startBox, null, region.kind ?? "media_block", 0, expanded, maxRegions - detected.length);
+    splitSubRegions(img, startBox, null, region.kind ?? "media_block", 0, expanded, maxRegions - detected.length, splitBudget);
     for (let i = 0; i < expanded.length; i++) {
       const b = expanded[i].bbox;
       const key = `${b.x},${b.y},${b.w},${b.h}`;
@@ -469,7 +530,7 @@ export function auditWcagContrast(
     }
   }
 
-  if (checkedRegions === 0 && designTokens.palette.length >= 2) {
+  if (checkedRegions === 0 && designTokens.palette.length >= 2 && designTokens.foreground !== designTokens.background) {
     checkedRegions = 1;
     worstContrastRatio = designTokens.foregroundContrast;
     const requiredRatio = getRequiredContrast(level, forceLarge);
@@ -488,19 +549,56 @@ export function auditWcagContrast(
   };
 }
 
+function deepCloneSafe<T>(value: T, seen: WeakMap<object, unknown> = new WeakMap(), depth = 0): T {
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_CLONE_DEPTH) return (Array.isArray(value) ? [] : {}) as T;
+  const cached = seen.get(value as object);
+  if (cached !== undefined) return cached as T;
+  if (value instanceof Date) return new Date(value.getTime()) as T;
+  if (value instanceof RegExp) return new RegExp(value.source, value.flags) as T;
+  if (value instanceof Uint8Array) return new Uint8Array(value) as T;
+  if (Array.isArray(value)) {
+    const arr: unknown[] = [];
+    seen.set(value, arr);
+    for (let i = 0; i < value.length; i++) arr.push(deepCloneSafe(value[i], seen, depth + 1));
+    return arr as T;
+  }
+  const out: Record<string, unknown> = {};
+  seen.set(value as object, out);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    const cloned = deepCloneSafe((value as Record<string, unknown>)[key], seen, depth + 1);
+    Object.defineProperty(out, key, { value: cloned, enumerable: true, writable: true, configurable: true });
+  }
+  return out as T;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function stripPerceptualTolerances(tolerance: Invariant["tolerance"]): Invariant["tolerance"] {
-  const next: Invariant["tolerance"] = { ...(tolerance || {}) };
+  const next: Invariant["tolerance"] = isPlainRecord(tolerance) ? deepCloneSafe(tolerance) : {};
   for (const key of PERCEPTUAL_TOLERANCE_KEYS) delete next[key];
   return next;
 }
 
 export function applyVerifyModeToInvariant(invariant: Invariant, mode: VerifyMode): SemanticModeDecision {
-  if (!VALID_VERIFY_MODES.has(mode)) {
-    throw new VibecodeError("CONFIG_INVALID", `Invalid verify mode: ${String(mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`);
+  if (typeof mode !== "string" || !VALID_VERIFY_MODES.has(mode)) {
+    throw new VibecodeError("CONFIG_INVALID", `Invalid verify mode: ${safeDescribe(mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`);
   }
+  if (!invariant || typeof invariant !== "object" || Array.isArray(invariant)) {
+    throw new VibecodeError("CONTRACT_INVALID", "Invalid invariant: expected a non-null object");
+  }
+  const base = deepCloneSafe(invariant) as Invariant;
   const adjusted: Invariant = {
-    ...invariant, tags: [...(invariant.tags || [])],
-    input: { ...(invariant.input || {}) }, expected: { ...(invariant.expected || {}) }, tolerance: { ...(invariant.tolerance || {}) }
+    ...base,
+    tags: Array.isArray(base.tags) ? base.tags : [],
+    input: isPlainRecord(base.input) ? (base.input as Invariant["input"]) : {},
+    expected: isPlainRecord(base.expected) ? (base.expected as Invariant["expected"]) : {},
+    tolerance: isPlainRecord(base.tolerance) ? (base.tolerance as Invariant["tolerance"]) : {}
   };
   const decide = (shouldRun: boolean, enforceWcagAudit: boolean, relaxColorChecks: boolean, skipReason?: string): SemanticModeDecision => ({
     mode, shouldRun, ...(skipReason ? { skipReason } : {}), enforceWcagAudit, relaxColorChecks, adjustedInvariant: adjusted
@@ -538,23 +636,37 @@ function style(text: string, codes: string, useColor: boolean): string {
 
 export function formatPrettyWcagAudit(report: WcagContrastAuditReport, options?: { color?: boolean }): string {
   const color = Boolean(options?.color);
-  const badge = report.passed ? style("PASS", `${ANSI.bold}${ANSI.green}`, color) : style("FAIL", `${ANSI.bold}${ANSI.red}`, color);
-  const tokens = report.designTokens;
+  const badge = report?.passed ? style("PASS", `${ANSI.bold}${ANSI.green}`, color) : style("FAIL", `${ANSI.bold}${ANSI.red}`, color);
+  const levelLabel = cleanTerminal(report?.level) || "AA";
+  const checked = safeInt(report?.checkedRegions);
+  const tokens = report?.designTokens;
+  const violations = Array.isArray(report?.violations) ? report.violations : [];
   const lines = [
-    `${style(`WCAG 2.1 ${report.level} Contrast Audit`, ANSI.bold, color)}: ${badge} (min ${report.minRequiredRatio.toFixed(1)}:1, worst ${report.worstContrastRatio.toFixed(2)}:1, checked ${report.checkedRegions} ${report.checkedRegions === 1 ? "region" : "regions"})`
+    `${style(`WCAG 2.1 ${levelLabel} Contrast Audit`, ANSI.bold, color)}: ${badge} (min ${safeFixed(report?.minRequiredRatio, 1)}:1, worst ${safeFixed(report?.worstContrastRatio, 2)}:1, checked ${checked} ${checked === 1 ? "region" : "regions"})`
   ];
-  const tokenParts = [`bg=${tokens.background}`, `surface=${tokens.surface}`, `fg=${tokens.foreground} (${tokens.foregroundContrast.toFixed(2)}:1)`];
-  if (tokens.accent) tokenParts.push(`accent=${tokens.accent}${tokens.accentContrast !== null ? ` (${tokens.accentContrast.toFixed(2)}:1)` : ""}`);
-  if (tokens.muted) tokenParts.push(`muted=${tokens.muted}`);
-  lines.push(`  ${style(`Design Tokens [${tokens.theme}]`, ANSI.cyan, color)}: ${tokenParts.join("  ")}`);
+  const bgHex = cleanTerminal(tokens?.background) || "#000000";
+  const surfaceHex = cleanTerminal(tokens?.surface) || bgHex;
+  const fgHex = cleanTerminal(tokens?.foreground) || bgHex;
+  const themeLabel = cleanTerminal(tokens?.theme) || "light";
+  const tokenParts = [`bg=${bgHex}`, `surface=${surfaceHex}`, `fg=${fgHex} (${safeFixed(tokens?.foregroundContrast, 2)}:1)`];
+  const accentHex = cleanTerminal(tokens?.accent);
+  if (accentHex) tokenParts.push(`accent=${accentHex}${tokens?.accentContrast !== null && tokens?.accentContrast !== undefined ? ` (${safeFixed(tokens.accentContrast, 2)}:1)` : ""}`);
+  const mutedHex = cleanTerminal(tokens?.muted);
+  if (mutedHex) tokenParts.push(`muted=${mutedHex}`);
+  lines.push(`  ${style(`Design Tokens [${themeLabel}]`, ANSI.cyan, color)}: ${tokenParts.join("  ")}`);
 
-  if (report.violations.length === 0) {
+  if (violations.length === 0) {
     lines.push(`  ${style("No contrast violations detected.", ANSI.dim, color)}`);
   } else {
-    lines.push(`  ${style(`Violations (${report.violations.length})`, ANSI.yellow, color)}:`);
-    for (const v of report.violations) {
+    lines.push(`  ${style(`Violations (${violations.length})`, ANSI.yellow, color)}:`);
+    for (const v of violations) {
+      const regionId = cleanTerminal(v?.regionId) || "region";
+      const fg = cleanTerminal(v?.foregroundHex) || "#000000";
+      const bg = cleanTerminal(v?.backgroundHex) || "#000000";
+      const vLevel = cleanTerminal(v?.level) || levelLabel;
+      const bx = safeInt(v?.bbox?.x), by = safeInt(v?.bbox?.y), bw = safeInt(v?.bbox?.w), bh = safeInt(v?.bbox?.h);
       lines.push(
-        `  - [${v.regionId}] ${v.foregroundHex} on ${v.backgroundHex} -> ${style(`${v.contrastRatio.toFixed(2)}:1`, ANSI.red, color)} < ${v.requiredRatio.toFixed(1)}:1 (${v.level} ${v.isLargeText ? "large" : "normal"}) @ (${v.bbox.x},${v.bbox.y} ${v.bbox.w}x${v.bbox.h})`
+        `  - [${regionId}] ${fg} on ${bg} -> ${style(`${safeFixed(v?.contrastRatio, 2)}:1`, ANSI.red, color)} < ${safeFixed(v?.requiredRatio, 1)}:1 (${vLevel} ${v?.isLargeText ? "large" : "normal"}) @ (${bx},${by} ${bw}x${bh})`
       );
     }
   }
