@@ -430,3 +430,31 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **315 / 316 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **64 / 64 subtle bugs caught (100.0%)** across all 10 benchmark tasks & 9 categories vs. **0 / 64 (0.0%)** baseline; warm `--cache` replay achieved **2.48x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **98 files**, `267.9 kB` tarball (`1.2 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 19 — Standalone `export-tests` Codegen, Insomnia v4 / Bruno `.bru` Ingestors & Multi-Domain Contract `merge` / `diff`
+
+**Theme:** Let teams export visible contracts into dependency-free regression suites (`node-test`, `vitest`, `pytest`, `shell`), ingest Insomnia v4 and Bruno `.bru` collections natively, and compose/audit multi-domain contracts with structural tamper/drift detection.
+
+### Parallel Agent Swarm Execution (`3 Workers`, `gemini-4-neon-high`, `workspace: "share"`)
+
+| Agent Role | Branch Commit | Key Deliverables |
+| :--- | :---: | :--- |
+| `contract-compose-diff` | `1508ab0` | Built `src/core/compose.ts` (`mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown`) with deep-clone safety, incoming holdout stripping, source/slice/ID collision remapping (`prefix`/`overwrite`/`skip`), tolerance/severity downgrade detection, and `test/compose.test.ts` (10/10 passing) |
+| `test-exporter-engine` | `f050186` | Built `src/core/test-exporter.ts` (`exportContractTests`, `writeExportedTests`) emitting zero-dep `node-test`, `vitest`, `pytest`, and `shell` suites across `command`/`http`/`web_route`/`repo_exports` with holdout exclusion, `VIBECODE_AUTH_HEADER` secret scrubbing, injection-safe serialization, and `test/test-exporter.test.ts` (7/7 passing, including real E2E `node --test` runs) |
+| `bruno-insomnia-ingest` | `53bc8cc` | Built `src/ingestors/api-collections.ts` (`importInsomniaExport`, `ingestBrunoCollection`, `parseBrunoFile`, `isInsomniaExportDoc`, `isBrunoFileText`, `isBrunoCollectionDir`) supporting JSON/YAML Insomnia v4 exports, Bruno `.bru` / `bruno.json` collections, GraphQL requests, env substitution, `includeMutating` safety, prototype-pollution isolation, and `test/api-collections.test.ts` (7/7 passing) |
+
+### Coordinator Integration (`CLI`, `Ingestors`, `MCP`, `SDK`, `Docs`)
+
+- **Auto-Detection & MCP Parity:** Added `"insomnia"` and `"bruno"` to `IngestDomain` (`src/core/types.ts`), registered lazy ingestors + BOM-safe JSON/YAML/dir auto-detection in `src/ingestors/index.ts`, and added both domains to `vibecode_ingest` in `src/mcp/server.ts`.
+- **CLI, SDK & Docs Alignment:** Implemented `export-tests` (`cmdExportTests`) and `merge` (`cmdMerge`) in `src/cli.ts`, exported all Cycle 19 functions/types from `src/index.ts`, extended `test/cli.test.ts` (real `export-tests` execution + `merge --dry-run --pretty` + Bruno/Insomnia CLI auto-ingest) and `test/sdk-exports.test.ts`, and updated `README.md`, `skills/vibecode-anything/SKILL.md`, `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 19`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **339 / 340 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **64 / 64 subtle bugs caught (100.0%)** across all 10 benchmark tasks & 9 categories vs. **0 / 64 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **104 files**, `319.8 kB` tarball (`1.5 MB` unpacked), zero test/temp leaks.

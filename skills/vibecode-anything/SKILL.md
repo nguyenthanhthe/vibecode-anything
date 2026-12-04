@@ -5,7 +5,7 @@ description: Differential vibecoding workflow — ingest any reference into .vib
 
 # vibecode-anything
 
-Use this skill to rebuild, clone, port, or verify software against a reference (`cli`, `script`, `web`, `url`, `api`, `repo`, `image`, `video`, `rea`, `cli-anything`, `postman`, `curl`, `graphql`, `http-file`) using **automated differential verification**.
+Use this skill to rebuild, clone, port, or verify software against a reference (`cli`, `script`, `web`, `url`, `api`, `repo`, `image`, `video`, `rea`, `cli-anything`, `postman`, `curl`, `graphql`, `http-file`, `insomnia`, `bruno`) using **automated differential verification**.
 
 ## Core loop
 
@@ -22,6 +22,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]`
    - `vibecode-anything run --target "<cmd-or-url>" [--source <ref>] [--domain <domain>] [--agent <auto|claude|codex|agy|opencode|mock:script>] [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force] [--no-report] [--cache] [--pretty]`
    - `vibecode-anything report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]` generates `.vibecode/report.html`, SVG badges, PR Markdown, SARIF 2.1.0, and JUnit XML.
+   - `vibecode-anything export-tests [--format <node-test|vitest|pytest|shell>] [--out <file>] [--target <cmd-or-url>]` emits standalone regression tests (holdouts excluded).
    - `--strict` promotes soft perceptual mismatches to exit `1`; `--cache` reuses SHA-256 passing local results; `--pretty` prints human terminal summaries; `--reveal-holdouts` is CLI-only (never exposed over MCP).
    - Visible failures include copy-pasteable `repro` commands and `antiCheat` diagnostics.
 
@@ -33,6 +34,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 5. **Inspect Status & Diffs**
    - `vibecode-anything status [--pretty]` prints contract metadata, holdout/adapter counts, slices, and the last report summary.
    - `vibecode-anything diff [--invariant <id> | --id <id>] [--baseline <report.json>] [--strict] [--pretty]` compares against a baseline report or prints invariant diffs.
+   - `vibecode-anything merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]` composes multi-domain contracts safely.
    - `vibecode-anything help` (or `--help` / `-h` after any subcommand) prints CLI usage safely.
 
 ## MCP & Setup

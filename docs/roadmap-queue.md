@@ -73,3 +73,6 @@
 
 - [x] **GitHub Action `baseline` Gate, Contract `lint` Auditor & Adversarial Fuzzing Hardening**
   - **Scope:** Added `baseline` input & `regressed` output + `$GITHUB_STEP_SUMMARY` regression section to `action.yml` (`test/action-ci.test.ts`, `docs/github-action.md`), built zero-dep `lintContract`/`formatPrettyLint` + CLI `lint` (`src/core/lint.ts`, `src/cli.ts`, `src/index.ts`, `test/contract-lint.test.ts`), and added `test/adversarial-ingestors.test.ts` alongside localized redaction/BOM/size/Markdown fixes in `bridges.ts`, `graphql.ts`, `http-file.ts`, and `regression.ts`.
+
+- [x] **Standalone `export-tests` Codegen, Insomnia v4 / Bruno `.bru` Ingestors & Multi-Domain Contract `merge`/`diff`**
+  - **Scope:** Built zero-dep `exportContractTests`/`writeExportedTests` (`src/core/test-exporter.ts`, `test/test-exporter.test.ts`) + CLI `export-tests` (`node-test`, `vitest`, `pytest`, `shell`), zero-dep `importInsomniaExport` & `ingestBrunoCollection` (`src/ingestors/api-collections.ts`, `src/ingestors/index.ts`, `src/mcp/server.ts`, `test/api-collections.test.ts`), and `mergeContracts`/`diffContracts` + CLI `merge` (`src/core/compose.ts`, `src/cli.ts`, `src/index.ts`, `test/compose.test.ts`).

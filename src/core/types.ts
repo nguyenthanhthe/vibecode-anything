@@ -4,7 +4,18 @@
 
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
 
-export type IngestDomain = Domain | "script" | "url" | "rea" | "cli-anything" | "postman" | "curl" | "graphql" | "http-file";
+export type IngestDomain =
+  | Domain
+  | "script"
+  | "url"
+  | "rea"
+  | "cli-anything"
+  | "postman"
+  | "curl"
+  | "graphql"
+  | "http-file"
+  | "insomnia"
+  | "bruno";
 
 export type InvariantSeverity = "hard" | "soft";
 

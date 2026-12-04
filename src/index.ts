@@ -45,6 +45,17 @@ export {
 export type {
   ParsedHttpFileRequest
 } from "./ingestors/http-file.js";
+export {
+  importInsomniaExport,
+  ingestBrunoCollection,
+  isBrunoCollectionDir,
+  isBrunoFileText,
+  isInsomniaExportDoc,
+  parseBrunoFile
+} from "./ingestors/api-collections.js";
+export type {
+  ParsedBrunoRequest
+} from "./ingestors/api-collections.js";
 
 // Oracles
 export {
@@ -227,6 +238,30 @@ export type {
   FormatPrettyLintOptions,
   LintSeverity
 } from "./core/lint.js";
+export {
+  exportContractTests,
+  writeExportedTests
+} from "./core/test-exporter.js";
+export type {
+  ExportTestsOptions,
+  ExportTestsResult,
+  TestExportFormat,
+  WriteExportedTestsOptions,
+  WriteExportedTestsResult
+} from "./core/test-exporter.js";
+export {
+  diffContracts,
+  formatPrettyContractDiff,
+  mergeContracts,
+  renderContractDiffMarkdown
+} from "./core/compose.js";
+export type {
+  ContractDiffResult,
+  ContractInvariantModification,
+  FormatPrettyContractDiffOptions,
+  MergeContractsOptions,
+  MergeContractsResult
+} from "./core/compose.js";
 
 // Incremental slices
 export {

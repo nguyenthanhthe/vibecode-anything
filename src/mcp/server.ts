@@ -96,7 +96,9 @@ const TOOLS = [
             "postman",
             "curl",
             "graphql",
-            "http-file"
+            "http-file",
+            "insomnia",
+            "bruno"
           ]
         },
         source: { type: "string", description: "Command, URL, repo path, image path, video path, or keyframe directory." },

@@ -1146,6 +1146,141 @@ console.log("patched target");
     assert.equal(lintDirty.status, 1, lintDirty.stdout + lintDirty.stderr);
     assert.match(lintDirty.stdout, /SECRET_EXPOSED/);
     assert.equal(lintDirty.stdout.includes("TOP_SECRET_LINT_999"), false, "lint output must not echo secret literal");
+
+    // 14. export-tests (real node --test execution) + merge --dry-run/--pretty & real merge + Insomnia/Bruno auto-ingest
+    const exportedTestPath = path.join(tmpDir, "exported", "contract.test.mjs");
+    const exportRes = await runCliAsync(
+      ["export-tests", "--format", "node-test", "--out", exportedTestPath, "--target", refCmd],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(exportRes.status, 0, exportRes.stdout + exportRes.stderr);
+    const exportJson = JSON.parse(exportRes.stdout) as {
+      ok: boolean;
+      command: string;
+      exportedCount: number;
+      excludedHoldoutCount: number;
+      outPath: string;
+    };
+    assert.equal(exportJson.ok, true);
+    assert.equal(exportJson.command, "export-tests");
+    assert.ok(exportJson.exportedCount >= 1);
+    assert.equal(exportJson.excludedHoldoutCount, 0);
+    assert.ok(fs.existsSync(exportedTestPath));
+
+    const cleanChildEnv: Record<string, string | undefined> = { ...process.env };
+    delete cleanChildEnv.NODE_TEST_CONTEXT;
+
+    const runExportedPass = spawnSync(process.execPath, ["--test", exportedTestPath], {
+      cwd: tmpDir,
+      env: cleanChildEnv,
+      encoding: "utf8"
+    });
+    assert.equal(runExportedPass.status, 0, runExportedPass.stdout + runExportedPass.stderr);
+    assert.match(runExportedPass.stdout, /pass [1-9]/i);
+
+    const runExportedFail = spawnSync(process.execPath, ["--test", exportedTestPath], {
+      cwd: tmpDir,
+      env: { ...cleanChildEnv, VIBECODE_TARGET: brokenCmd },
+      encoding: "utf8"
+    });
+    assert.equal(runExportedFail.status, 1, "exported standalone suite must fail against broken target");
+    assert.match(runExportedFail.stdout, /fail [1-9]/i);
+
+    const exportInvalid = await runCliAsync(["export-tests", "--format", "bogus"], { cwd: tmpDir, env });
+    assert.equal(exportInvalid.status, 2);
+
+    // merge --with (dry-run --pretty + actual merge updating contract.json and SPEC.md)
+    const incomingContractPath = path.join(tmpDir, "incoming-api-contract.json");
+    fs.copyFileSync(path.join(httpDir, ".vibecode", "contract.json"), incomingContractPath);
+    const baseBeforeMerge = fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8");
+
+    const mergeDryRun = await runCliAsync(
+      ["merge", "--with", incomingContractPath, "--prefix", "api", "--on-conflict", "prefix", "--dry-run", "--pretty"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(mergeDryRun.status, 0, mergeDryRun.stdout + mergeDryRun.stderr);
+    assert.match(mergeDryRun.stdout, /Contract Diff|Added Invariants/i);
+    assert.equal(fs.readFileSync(path.join(tmpDir, ".vibecode", "contract.json"), "utf8"), baseBeforeMerge);
+
+    const mergeReal = await runCliAsync(
+      ["merge", "--with", incomingContractPath, "--prefix", "api", "--on-conflict", "prefix"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(mergeReal.status, 0, mergeReal.stdout + mergeReal.stderr);
+    const mergeJson = JSON.parse(mergeReal.stdout) as {
+      ok: boolean;
+      command: string;
+      dryRun: boolean;
+      addedInvariants: number;
+      mergedDomains: string[];
+    };
+    assert.equal(mergeJson.ok, true);
+    assert.equal(mergeJson.command, "merge");
+    assert.equal(mergeJson.dryRun, false);
+    assert.equal(mergeJson.addedInvariants, 1);
+    assert.ok(mergeJson.mergedDomains.includes("cli") && mergeJson.mergedDomains.includes("api"));
+
+    // Bruno .bru & Insomnia v4 JSON zero-flag CLI auto-ingest
+    const brunoDir = path.join(tmpDir, "bruno-auto");
+    fs.mkdirSync(brunoDir, { recursive: true });
+    const bruFile = path.join(brunoDir, "status.bru");
+    fs.writeFileSync(
+      bruFile,
+      [
+        "meta {",
+        "  name: Health Check",
+        "  type: http",
+        "  seq: 1",
+        "}",
+        "get {",
+        "  url: http://127.0.0.1:8080/health?api_key=BRU_SECRET_999",
+        "  auth: bearer",
+        "}",
+        "auth:bearer {",
+        "  token: BRU_BEARER_SECRET_888",
+        "}"
+      ].join("\n"),
+      "utf8"
+    );
+    const bruIngest = await runCliAsync(["ingest", "--source", bruFile, "--force"], { cwd: brunoDir, env });
+    assert.equal(bruIngest.status, 0, bruIngest.stderr);
+    const bruJson = JSON.parse(bruIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(bruJson.ok, true);
+    assert.equal(bruJson.domain, "api");
+    assert.equal(bruJson.invariants, 1);
+    const bruContractRaw = fs.readFileSync(path.join(brunoDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(bruContractRaw.includes("BRU_SECRET_999"), false);
+    assert.equal(bruContractRaw.includes("BRU_BEARER_SECRET_888"), false);
+
+    const insomniaDir = path.join(tmpDir, "insomnia-auto");
+    fs.mkdirSync(insomniaDir, { recursive: true });
+    const insomniaFile = path.join(insomniaDir, "insomnia.json");
+    fs.writeFileSync(
+      insomniaFile,
+      JSON.stringify({
+        _type: "export",
+        __export_format: 4,
+        resources: [
+          {
+            _id: "req_1",
+            _type: "request",
+            name: "Get Items",
+            method: "GET",
+            url: "http://127.0.0.1:8080/items",
+            headers: [{ name: "Authorization", value: "Bearer INSOMNIA_SECRET_777" }]
+          }
+        ]
+      }),
+      "utf8"
+    );
+    const insIngest = await runCliAsync(["ingest", "--source", insomniaFile, "--force"], { cwd: insomniaDir, env });
+    assert.equal(insIngest.status, 0, insIngest.stderr);
+    const insJson = JSON.parse(insIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(insJson.ok, true);
+    assert.equal(insJson.domain, "api");
+    assert.equal(insJson.invariants, 1);
+    const insContractRaw = fs.readFileSync(path.join(insomniaDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(insContractRaw.includes("INSOMNIA_SECRET_777"), false);
   } finally {
     removeDirSafe(tmpDir);
   }
