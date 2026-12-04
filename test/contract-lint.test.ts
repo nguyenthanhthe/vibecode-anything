@@ -976,3 +976,143 @@ test("Cycle 7 lint: web_ui_states flags empty checks and literal secrets in trig
   assert.equal(serialized.includes(stored), false);
   assert.equal(report.ok, false);
 });
+
+test("Cycle 8 lint --strength: combines contract lint with oracle strength audit in JSON & --pretty and enforces combined exit code", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const { writeContract } = await import("../dist/core/store.js");
+
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const cliPath = path.join(root, "dist", "cli.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-lint-strength-"));
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+
+  try {
+    // 1. Weak contract: lint passes (no errors), but lint --strength --strict fails due to low oracle strength
+    const weakDir = path.join(tmpDir, "weak");
+    fs.mkdirSync(weakDir, { recursive: true });
+    const weakContract = makeCleanContract();
+    weakContract.slices = undefined;
+    weakContract.target.domains = ["cli"];
+    weakContract.invariants = [
+      {
+        id: "inv-exit-only",
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        description: "Only checks exit code",
+        tags: [],
+        input: { args: ["--run"] },
+        expected: { exitCode: 0 },
+        tolerance: {}
+      }
+    ];
+    writeContract(weakContract, weakDir, { force: true });
+
+    const lintOnly = spawnSync(process.execPath, [cliPath, "lint"], { cwd: weakDir, env, encoding: "utf8" });
+    assert.equal(lintOnly.status, 0, lintOnly.stdout + lintOnly.stderr);
+
+    const weakStrengthStrict = spawnSync(process.execPath, [cliPath, "lint", "--strength", "--strict"], {
+      cwd: weakDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(weakStrengthStrict.status, 1, weakStrengthStrict.stdout + weakStrengthStrict.stderr);
+    const weakJson = JSON.parse(weakStrengthStrict.stdout) as {
+      ok: boolean;
+      exitCode: number;
+      strength?: { ok: boolean; score: number; grade: string; topRisks: Array<{ code: string }>; hardeningBrief: string };
+    };
+    assert.equal(weakJson.ok, false);
+    assert.equal(weakJson.exitCode, 1);
+    assert.ok(weakJson.strength);
+    assert.equal(weakJson.strength.ok, false);
+    assert.ok(weakJson.strength.topRisks.some((r) => r.code === "CLI_EXIT_ONLY"));
+    assert.ok(weakJson.strength.hardeningBrief.length > 0);
+
+    const weakPretty = spawnSync(process.execPath, [cliPath, "lint", "--strength", "--strict", "--pretty"], {
+      cwd: weakDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(weakPretty.status, 1);
+    assert.equal(ANSI_RE.test(weakPretty.stdout), false, "piped --pretty must emit zero ANSI");
+    assert.match(weakPretty.stdout, /Oracle strength audit:/);
+    assert.match(weakPretty.stdout, /CLI_EXIT_ONLY/);
+
+    // 2. Strong contract with vault holdout passes lint --strength --strict with exit 0
+    const strongDir = path.join(tmpDir, "strong");
+    fs.mkdirSync(strongDir, { recursive: true });
+    const strongContract = makeCleanContract();
+    strongContract.invariants = [
+      {
+        id: "inv-health",
+        domain: "api",
+        type: "http",
+        severity: "hard",
+        description: "Health endpoint with schema and content-type",
+        tags: ["api"],
+        input: { method: "GET", path: "/health" },
+        expected: {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          jsonSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } },
+          jsonSubset: { ok: true }
+        },
+        tolerance: {}
+      },
+      {
+        id: "inv-help",
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        description: "CLI exact output",
+        tags: ["cli"],
+        input: { args: ["--help"] },
+        expected: { exitCode: 0, stdoutExact: "Usage: demo [options]\n" },
+        tolerance: {}
+      },
+      {
+        id: "inv-holdout-1",
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        description: "Vault holdout",
+        tags: ["holdout"],
+        holdout: true,
+        input: { args: ["--bad"] },
+        expected: { exitCode: 2, stderrContains: ["Unknown option"] },
+        tolerance: {}
+      }
+    ];
+    writeContract(strongContract, strongDir, { force: true, replaceHoldouts: true });
+
+    const strongRes = spawnSync(process.execPath, [cliPath, "lint", "--strength", "--strict"], {
+      cwd: strongDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(strongRes.status, 0, strongRes.stdout + strongRes.stderr);
+    const strongJson = JSON.parse(strongRes.stdout) as {
+      ok: boolean;
+      exitCode: number;
+      strength?: { ok: boolean; score: number; grade: string; summary: { holdouts: number } };
+    };
+    assert.equal(strongJson.ok, true);
+    assert.equal(strongJson.exitCode, 0);
+    assert.equal(strongJson.strength?.ok, true);
+    assert.equal(strongJson.strength?.summary.holdouts, 1);
+    assert.ok((strongJson.strength?.score ?? 0) >= 80);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

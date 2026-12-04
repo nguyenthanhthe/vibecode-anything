@@ -654,3 +654,278 @@ test("formatPrettyWatchEvent renders plain/colorized summaries for all gate stat
     "existing formatWatchEvent output must remain 100% unchanged"
   );
 });
+
+test("Cycle 8 watch: native targets/vars/mode/concurrency forwarding and TARGET_MISSING validation", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const contract = contractWith([inv("a", "api", "http"), inv("b", "cli", "command")]);
+  writeContract(contract, dir, { force: true });
+
+  await assert.rejects(
+    () => startWatch({ cwd: dir }),
+    (err: unknown) => err instanceof VibecodeError && err.code === "TARGET_MISSING"
+  );
+  await assert.rejects(
+    () => startWatch({ target: "   ", targets: {}, cwd: dir }),
+    (err: unknown) => err instanceof VibecodeError && err.code === "TARGET_MISSING"
+  );
+
+  const secret = ["vc", "watch", "c8", String(process.pid)].join("_");
+  const seen: OracleContext[] = [];
+  const fake = makeFakeWatcher();
+  const handle = await startWatch(
+    {
+      targets: { api: "http://127.0.0.1:4200", cli: "node ./app.mjs" },
+      vars: { API_TOKEN: secret },
+      mode: "structural",
+      concurrency: 4,
+      cwd: dir,
+      maxRuns: 1
+    },
+    {
+      verifyContract: async (_contract, ctx) => {
+        seen.push(ctx);
+        return reportFor([["a", "pass", 1], ["b", "pass", 1]]);
+      },
+      fsWatch: fake.fsWatch
+    }
+  );
+  await withTimeout(handle.done, 3000, "multi-target watch run");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].target, "");
+  assert.deepEqual(seen[0].targets, { api: "http://127.0.0.1:4200", cli: "node ./app.mjs" });
+  assert.deepEqual(seen[0].vars, { API_TOKEN: secret });
+  assert.equal(seen[0].mode, "structural");
+  assert.equal(seen[0].concurrency, 4);
+});
+
+test("Cycle 8 smart watch: selective re-run, docs-only skip, previous-failure retry, merged scoring, fallback & formatting", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const invUsers: Invariant = {
+    id: "inv-users",
+    domain: "api",
+    type: "http",
+    severity: "hard",
+    description: "GET /users",
+    tags: [],
+    input: { method: "GET", path: "/users" },
+    expected: { status: 200 },
+    tolerance: {}
+  };
+  const invOrders: Invariant = {
+    id: "inv-orders",
+    domain: "api",
+    type: "http",
+    severity: "hard",
+    description: "GET /orders",
+    tags: [],
+    input: { method: "GET", path: "/orders" },
+    expected: { status: 200 },
+    tolerance: {}
+  };
+  const invCli: Invariant = {
+    id: "inv-cli",
+    domain: "cli",
+    type: "command",
+    severity: "hard",
+    description: "CLI helper",
+    tags: [],
+    input: { command: "node src/cli.ts", args: ["--help"] },
+    expected: { exitCode: 0, stdoutContains: ["Usage"] },
+    tolerance: {}
+  };
+  const contract = contractWith([invUsers, invOrders, invCli]);
+  writeContract(contract, dir, { force: true });
+
+  // Prebuilt graph: src/users.ts imports src/user-helper.ts
+  const impactGraph = new Map<string, ReadonlySet<string>>([
+    ["src/users.ts", new Set(["src/user-helper.ts"])],
+    ["src/user-helper.ts", new Set()]
+  ]);
+
+  const statusById = new Map<string, InvariantStatus>([
+    ["inv-users", "pass"],
+    ["inv-orders", "fail"],
+    ["inv-cli", "pass"]
+  ]);
+  const verifyCalls: Array<string[] | undefined> = [];
+  const events: WatchRunEvent[] = [];
+  const fake = makeFakeWatcher();
+
+  const handle = await startWatch(
+    {
+      target: "http://127.0.0.1:4300",
+      cwd: dir,
+      smart: true,
+      impactGraph,
+      debounceMs: 10,
+      maxRuns: 5,
+      onRun: (ev) => events.push(ev)
+    },
+    {
+      verifyContract: async (c, ctx) => {
+        verifyCalls.push(ctx.invariantIds ? [...ctx.invariantIds] : undefined);
+        const ids = ctx.invariantIds && ctx.invariantIds.length > 0
+          ? ctx.invariantIds
+          : c.invariants.map((i) => i.id);
+        return reportFor(ids.map((id) => [id, statusById.get(id) ?? "pass", statusById.get(id) === "pass" ? 1 : 0]));
+      },
+      fsWatch: fake.fsWatch
+    }
+  );
+
+  // Run 1 (initial): full run establishes baseline (inv-orders failing)
+  assert.equal(events.length, 1);
+  assert.equal(events[0].impact, undefined);
+  assert.equal(verifyCalls.length, 1);
+  assert.equal(verifyCalls[0], undefined);
+  assert.equal(events[0].report.gate.status, "fail");
+
+  // Run 2 (docs edit while inv-orders is failing): only previously failed inv-orders re-runs and gets fixed
+  statusById.set("inv-orders", "pass");
+  fake.emit("README.md");
+  await waitForRun(events, 2, "docs edit with prior failure");
+  assert.equal(verifyCalls.length, 2);
+  assert.deepEqual(verifyCalls[1], ["inv-orders"]);
+  assert.equal(events[1].impact?.docsOnly, true);
+  assert.deepEqual(events[1].newlyFixed, ["inv-orders"]);
+  assert.deepEqual(events[1].newlyBroken, []);
+  assert.equal(events[1].report.gate.status, "pass");
+  assert.deepEqual(events[1].report.results.map((r) => r.id), ["inv-users", "inv-orders", "inv-cli"]);
+  assert.match(formatWatchEvent(events[1]), /smart=1\/3$/);
+
+  // Run 3 (docs-only edit when everything passes): skips verifyContract completely, reuses lastReport
+  fake.emit("docs/guide.md");
+  await waitForRun(events, 3, "docs-only skip");
+  assert.equal(verifyCalls.length, 2, "docs-only edit with zero prior failures must skip oracle execution");
+  assert.equal(events[2].impact?.docsOnly, true);
+  assert.deepEqual(events[2].impact?.selectedInvariantIds, []);
+  assert.equal(events[2].report.gate.status, "pass");
+  assert.deepEqual(events[2].newlyFixed, []);
+  assert.deepEqual(events[2].newlyBroken, []);
+  assert.match(formatWatchEvent(events[2]), /smart=docs-only$/);
+  const docsPrettyPlain = formatPrettyWatchEvent(events[2], { color: false });
+  const docsPrettyColor = formatPrettyWatchEvent(events[2], { color: true });
+  assert.equal(docsPrettyPlain.includes("\x1b["), false);
+  assert.equal(docsPrettyColor.includes("\x1b["), true);
+  assert.ok(docsPrettyPlain.includes("smart=docs-only"));
+
+  // Run 4 (transitive helper edit -> inv-users breaks): runs ONLY inv-users, merges in contract order
+  statusById.set("inv-users", "fail");
+  fake.emit("src/user-helper.ts");
+  await waitForRun(events, 4, "targeted transitive edit");
+  assert.equal(verifyCalls.length, 3);
+  assert.deepEqual(verifyCalls[2], ["inv-users"]);
+  assert.equal(events[3].impact?.fallbackToFull, false);
+  assert.deepEqual(events[3].newlyBroken, ["inv-users"]);
+  assert.equal(events[3].report.gate.status, "fail");
+  assert.deepEqual(events[3].report.results.map((r) => r.id), ["inv-users", "inv-orders", "inv-cli"]);
+  assert.match(formatWatchEvent(events[3]), /smart=1\/3$/);
+
+  // Run 5 (global config edit package.json): fail-closed full run
+  statusById.set("inv-users", "pass");
+  fake.emit("package.json");
+  await withTimeout(handle.done, 3000, "global config fallback run");
+  assert.equal(events.length, 5);
+  assert.equal(verifyCalls.length, 4);
+  assert.equal(verifyCalls[3], undefined, "fallbackToFull must run full verification without invariantIds restriction");
+  assert.equal(events[4].impact?.fallbackToFull, true);
+  assert.equal(events[4].impact?.fallbackReason, "global_config");
+  assert.deepEqual(events[4].newlyFixed, ["inv-users"]);
+  assert.equal(events[4].report.gate.status, "pass");
+  assert.match(formatWatchEvent(events[4]), /smart=full\(global_config\)$/);
+  assert.ok(formatPrettyWatchEvent(events[4], { color: false }).includes("smart=full(global_config)"));
+
+  // Runtime vars redaction in watch formatters
+  const secret = ["vc", "watchfmt", "c8", String(process.pid)].join("_");
+  const leakyEvent: WatchRunEvent = {
+    ...events[4],
+    newlyFixed: [`inv-${secret}`]
+  };
+  assert.equal(formatWatchEvent(leakyEvent, { vars: { TOK: secret } }).includes(secret), false);
+  assert.equal(formatPrettyWatchEvent(leakyEvent, { color: false, vars: { TOK: secret } }).includes(secret), false);
+});
+
+test("Cycle 8 smart watch: intersects selected invariants with active sliceIds cleanly", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const contract = contractWith([
+    {
+      id: "inv-users",
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description: "GET /users",
+      tags: [],
+      input: { method: "GET", path: "/users" },
+      expected: { status: 200 },
+      tolerance: {}
+    },
+    {
+      id: "inv-orders",
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description: "GET /orders",
+      tags: [],
+      input: { method: "GET", path: "/orders" },
+      expected: { status: 200 },
+      tolerance: {}
+    },
+    {
+      id: "inv-cli",
+      domain: "cli",
+      type: "command",
+      severity: "hard",
+      description: "CLI helper",
+      tags: [],
+      input: { command: "node src/cli.ts", args: ["--help"] },
+      expected: { exitCode: 0, stdoutContains: ["Usage"] },
+      tolerance: {}
+    }
+  ]);
+  contract.slices = [
+    { id: "api-slice", title: "API", invariantIds: ["inv-users", "inv-orders"], status: "pending" },
+    { id: "cli-slice", title: "CLI", invariantIds: ["inv-cli"], status: "pending" }
+  ];
+  writeContract(contract, dir, { force: true });
+
+  const calls: Array<string[] | undefined> = [];
+  const events: WatchRunEvent[] = [];
+  const fake = makeFakeWatcher();
+  const handle = await startWatch(
+    {
+      target: "http://127.0.0.1:4301",
+      cwd: dir,
+      sliceIds: ["api-slice"],
+      smart: true,
+      debounceMs: 10,
+      maxRuns: 3,
+      onRun: (ev) => events.push(ev)
+    },
+    {
+      verifyContract: async (_c, ctx) => {
+        calls.push(ctx.invariantIds ? [...ctx.invariantIds] : undefined);
+        return reportFor((ctx.invariantIds ?? []).map((id) => [id, "pass", 1]));
+      },
+      fsWatch: fake.fsWatch
+    }
+  );
+
+  assert.deepEqual(calls[0], ["inv-users", "inv-orders"]);
+
+  // Edit out-of-slice file src/cli.ts -> intersection with api-slice is empty -> skips verify
+  fake.emit("src/cli.ts");
+  await waitForRun(events, 2, "out-of-slice edit");
+  assert.equal(calls.length, 1, "out-of-slice edit must skip verification");
+
+  // Edit in-slice file src/users.ts -> runs only inv-users
+  fake.emit("src/users.ts");
+  await withTimeout(handle.done, 3000, "in-slice targeted edit");
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], ["inv-users"]);
+  assert.deepEqual(events[2].report.results.map((r) => r.id), ["inv-users", "inv-orders"]);
+});

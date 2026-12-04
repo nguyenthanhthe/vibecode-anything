@@ -1092,3 +1092,75 @@ test("Cycle 7 SDK: target-map, runtime-var, and web_ui_states public symbols are
   const typedCtx: import("../dist/index.js").OracleContext = { target: "", targets: { cli: "node app.mjs" }, vars: { K: "v" } };
   assert.equal(typedCtx.targets?.cli, "node app.mjs");
 });
+
+test("Cycle 8 SDK: impact analyzer and mutation strength auditor symbols & types are exported cleanly", async () => {
+  const impactMod = await import("../dist/core/impact.js");
+  const mutationMod = await import("../dist/diagnostics/mutation-audit.js");
+  const exported = sdk as unknown as Record<string, unknown>;
+
+  for (const name of Object.keys(impactMod)) {
+    assert.equal(exported[name], (impactMod as Record<string, unknown>)[name], `SDK must re-export impact symbol ${name}`);
+  }
+  for (const name of Object.keys(mutationMod)) {
+    assert.equal(exported[name], (mutationMod as Record<string, unknown>)[name], `SDK must re-export mutation-audit symbol ${name}`);
+  }
+
+  const dtsPath = path.join(REPO_ROOT, "dist", "index.d.ts");
+  const dtsContent = fs.readFileSync(dtsPath, "utf8");
+  for (const sym of [
+    "MAX_IMPACT_GRAPH_FILES",
+    "MAX_IMPACT_FILE_BYTES",
+    "MAX_IMPACT_FILES_INPUT",
+    "getGitChangedFiles",
+    "extractLocalImportSpecifiers",
+    "isImportGraphTruncated",
+    "buildLocalImportGraph",
+    "collectTransitiveImporters",
+    "analyzeImpact",
+    "formatPrettyImpact",
+    "DEFAULT_MAX_HARDENING_BRIEF_CHARS",
+    "DEFAULT_MIN_STRENGTH_SCORE",
+    "scoreToGrade",
+    "auditContractStrength",
+    "formatPrettyMutationAudit"
+  ]) {
+    assert.match(dtsContent, new RegExp(`\\b${sym}\\b`), `dist/index.d.ts missing ${sym}`);
+  }
+
+  const contract = makeDefaultContract({ name: "c8-sdk-smoke", domain: "api", source: "http://127.0.0.1:3000" });
+  contract.invariants = [
+    {
+      id: "inv-users",
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description: "Users endpoint",
+      tags: ["api"],
+      input: { method: "GET", path: "/users" },
+      expected: { status: 200, headers: { "content-type": "application/json" }, jsonSchema: { type: "array" } },
+      tolerance: {}
+    }
+  ];
+
+  // Runtime + compile-time type checks for all Cycle 8 SDK exports
+  const gitOpts: import("../dist/index.js").GitChangedFilesOptions = { includeUntracked: true };
+  const impactOpts: import("../dist/index.js").ImpactAnalysisOptions = { selectAllOnEmpty: false };
+  const impactReport: import("../dist/index.js").ImpactAnalysisReport = sdk.analyzeImpact(contract, ["README.md"], impactOpts);
+  const reason: import("../dist/index.js").ImpactFallbackReason = impactReport.fallbackReason;
+  const matches: import("../dist/index.js").InvariantImpactMatch[] = impactReport.matches;
+  assert.equal(impactReport.docsOnly, true);
+  assert.equal(reason, "none");
+  assert.deepEqual(matches, []);
+  assert.match(sdk.formatPrettyImpact(impactReport, { color: false }), /Impact analysis:/);
+
+  const auditOpts: import("../dist/index.js").MutationAuditOptions = { strict: true, holdoutCount: 2 };
+  const auditReport: import("../dist/index.js").MutationAuditReport = sdk.auditContractStrength(contract, auditOpts);
+  const grade: import("../dist/index.js").StrengthGrade = sdk.scoreToGrade(auditReport.score);
+  const invScores: import("../dist/index.js").InvariantStrengthScore[] = auditReport.invariants;
+  const risks: import("../dist/index.js").MutationRisk[] = auditReport.topRisks;
+  const sev: import("../dist/index.js").MutationRiskSeverity = risks[0]?.severity ?? "low";
+  assert.equal(auditReport.grade, grade);
+  assert.equal(invScores.length, 1);
+  assert.match(sdk.formatPrettyMutationAudit(auditReport, { color: false }), /Oracle strength audit:/);
+  assert.ok(gitOpts && sev);
+});

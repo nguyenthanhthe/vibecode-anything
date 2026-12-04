@@ -2554,3 +2554,193 @@ test("Cycle 7 CLI: --target-map routes domains without --target, --var/VIBECODE_
     removeDirSafe(tmpDir);
   }
 });
+
+test("Cycle 8 CLI: verify --affected, watch --smart, lint --strength, and --help wiring", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c8-cli-"));
+  const repoDir = path.join(tmpDir, "repo");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
+
+  const git = (args: string[]): void => {
+    const res = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], {
+      cwd: repoDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stdout}\n${res.stderr}`);
+  };
+
+  try {
+    // 1. CLI help documents --affected, --smart, and --strength
+    const helpRes = await runCliAsync(["help"], { cwd: repoDir, env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /verify[\s\S]*--affected/);
+    assert.match(helpRes.stdout, /watch[\s\S]*--smart/);
+    assert.match(helpRes.stdout, /lint[^\n]*--strength/);
+
+    // 2. Build a clean git repository with two CLI scripts & contract invariants
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo Repo\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "c8-demo", type: "module" }, null, 2) + "\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), 'process.stdout.write("users-ok\\n");\n', "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "orders.mjs"), 'process.stdout.write("orders-ok\\n");\n', "utf8");
+    fs.writeFileSync(
+      path.join(repoDir, "src", "dispatch.mjs"),
+      [
+        'import { spawnSync } from "node:child_process";',
+        'const script = process.argv[2];',
+        'const res = spawnSync(process.execPath, [script], { encoding: "utf8" });',
+        'process.stdout.write(res.stdout ?? "");',
+        'process.exit(res.status ?? 1);'
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "c8-cli-impact", domains: ["cli"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-users",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "Runs src/users.mjs",
+          tags: ["users"],
+          input: { args: ["src/users.mjs"] },
+          expected: { exitCode: 0, stdoutExact: "users-ok\n" },
+          tolerance: {}
+        },
+        {
+          id: "inv-orders",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "Runs src/orders.mjs",
+          tags: ["orders"],
+          input: { args: ["src/orders.mjs"] },
+          expected: { exitCode: 0, stdoutExact: "orders-ok\n" },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, repoDir, { force: true });
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), ".vibecode/last-report.json\n.vibecode/report.html\n", "utf8");
+
+    git(["init"]);
+    git(["add", "."]);
+    git(["commit", "-m", "initial"]);
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(repoDir, "src", "dispatch.mjs"))}`;
+
+    // 3. Clean git tree -> verify --affected returns clean pass exit 0 (never exit 2)
+    const cleanRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(cleanRes.status, 0, cleanRes.stdout + cleanRes.stderr);
+    const cleanJson = JSON.parse(cleanRes.stdout) as ParityReport & {
+      note?: string;
+      impact?: { selectedInvariantIds: string[]; fallbackToFull: boolean; docsOnly: boolean };
+    };
+    assert.equal(cleanJson.gate.status, "pass");
+    assert.equal(cleanJson.gate.exitCode, 0);
+    assert.equal(cleanJson.note, "No impacted invariants to re-run");
+    assert.deepEqual(cleanJson.results, []);
+    assert.deepEqual(cleanJson.impact?.selectedInvariantIds, []);
+
+    const cleanPretty = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report", "--pretty"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(cleanPretty.status, 0, cleanPretty.stdout + cleanPretty.stderr);
+    assert.match(cleanPretty.stdout, /Impact analysis:/);
+    assert.match(cleanPretty.stdout, /\[PASS\]/);
+    assert.match(cleanPretty.stdout, /No impacted invariants to re-run/);
+
+    // 4. Docs-only edit -> clean pass exit 0 with impact.docsOnly = true
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo Repo Updated\n", "utf8");
+    const docsRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(docsRes.status, 0, docsRes.stdout + docsRes.stderr);
+    const docsJson = JSON.parse(docsRes.stdout) as ParityReport & {
+      impact?: { docsOnly: boolean; selectedInvariantIds: string[] };
+    };
+    assert.equal(docsJson.gate.status, "pass");
+    assert.equal(docsJson.impact?.docsOnly, true);
+    assert.deepEqual(docsJson.impact?.selectedInvariantIds, []);
+    assert.deepEqual(docsJson.results, []);
+
+    // 5. Targeted code edit (src/users.mjs) -> runs ONLY inv-users
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), '/* edit */\nprocess.stdout.write("users-ok\\n");\n', "utf8");
+    const targetedRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(targetedRes.status, 0, targetedRes.stdout + targetedRes.stderr);
+    const targetedJson = JSON.parse(targetedRes.stdout) as ParityReport & {
+      impact?: { selectedInvariantIds: string[]; skippedInvariantIds: string[]; fallbackToFull: boolean };
+    };
+    assert.equal(targetedJson.gate.status, "pass");
+    assert.equal(targetedJson.impact?.fallbackToFull, false);
+    assert.deepEqual(targetedJson.impact?.selectedInvariantIds, ["inv-users"]);
+    assert.deepEqual(targetedJson.impact?.skippedInvariantIds, ["inv-orders"]);
+    assert.deepEqual(targetedJson.results.map((r) => r.id), ["inv-users"]);
+
+    // 6. Intersecting --affected with disjoint --invariant yields clean pass exit 0 (no re-run needed)
+    const disjointRes = await runCliAsync(
+      ["verify", "--target", targetCmd, "--affected", "--invariant", "inv-orders", "--no-report"],
+      { cwd: repoDir, env }
+    );
+    assert.equal(disjointRes.status, 0, disjointRes.stdout + disjointRes.stderr);
+    const disjointJson = JSON.parse(disjointRes.stdout) as ParityReport & { note?: string };
+    assert.equal(disjointJson.note, "No impacted invariants to re-run");
+    assert.deepEqual(disjointJson.results, []);
+
+    // 7. --affected --pretty renders Impact analysis above Parity report
+    const targetedPretty = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report", "--pretty"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(targetedPretty.status, 0, targetedPretty.stdout + targetedPretty.stderr);
+    const impactIdx = targetedPretty.stdout.indexOf("Impact analysis:");
+    const passIdx = targetedPretty.stdout.indexOf("[PASS]");
+    assert.ok(impactIdx >= 0 && passIdx > impactIdx, "formatPrettyImpact must render above formatPrettyReport");
+
+    // 8. Global config change (package.json) -> fail-closed fallback runs ALL invariants
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "c8-demo", version: "1.0.1", type: "module" }, null, 2) + "\n", "utf8");
+    const fallbackRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(fallbackRes.status, 0, fallbackRes.stdout + fallbackRes.stderr);
+    const fallbackJson = JSON.parse(fallbackRes.stdout) as ParityReport & {
+      impact?: { fallbackToFull: boolean; fallbackReason: string };
+    };
+    assert.equal(fallbackJson.impact?.fallbackToFull, true);
+    assert.equal(fallbackJson.impact?.fallbackReason, "global_config");
+    assert.deepEqual(fallbackJson.results.map((r) => r.id), ["inv-users", "inv-orders"]);
+
+    // 9. lint --strength emits strength report and honors --pretty
+    const lintStrengthRes = await runCliAsync(["lint", "--strength"], { cwd: repoDir, env });
+    assert.equal(lintStrengthRes.status, 0, lintStrengthRes.stdout + lintStrengthRes.stderr);
+    const lintStrengthJson = JSON.parse(lintStrengthRes.stdout) as {
+      ok: boolean;
+      strength?: { ok: boolean; score: number; grade: string; hardeningBrief: string };
+    };
+    assert.equal(lintStrengthJson.ok, true);
+    assert.ok(lintStrengthJson.strength);
+    assert.equal(typeof lintStrengthJson.strength.score, "number");
+    assert.match(lintStrengthJson.strength.grade, /^[ABCDF]$/);
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});

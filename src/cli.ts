@@ -58,12 +58,14 @@ import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } fr
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
 import { analyzeFlakes, formatPrettyFlake } from "./diagnostics/flake.js";
+import { auditContractStrength, formatPrettyMutationAudit, type MutationAuditReport } from "./diagnostics/mutation-audit.js";
+import { analyzeImpact, formatPrettyImpact, getGitChangedFiles, type ImpactAnalysisReport } from "./core/impact.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { normalizeConcurrency } from "./core/scheduler.js";
 import { VALID_VERIFY_MODES } from "./core/visual-semantic.js";
 import { createDefaultPluginRegistry } from "./plugins/builtins.js";
 import { loadLocalPlugins, type PluginRegistry } from "./plugins/registry.js";
-import { makeDefaultContract, normalizeContract, VALID_DOMAINS, validateContract } from "./core/schema.js";
+import { makeDefaultContract, normalizeContract, SCHEMA_VERSION, VALID_DOMAINS, validateContract } from "./core/schema.js";
 import { parseRuntimeVarEntries, parseTargetMapEntries, redactRuntimeVars, type TargetMap } from "./core/target-map.js";
 import type {
   ApiEndpointOption,
@@ -138,7 +140,7 @@ const VALUE_FLAGS = new Set([
   "target-map",
   "var"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "help", "h"]);
+const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "affected", "smart", "strength", "help", "h"]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -624,6 +626,67 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     }
   }
 
+  let impact: ImpactAnalysisReport | undefined;
+  let effectiveInvariantIds = invariantIds;
+  if (flags.affected === true) {
+    const changedFiles = getGitChangedFiles(process.cwd());
+    const lastReport = readLastReport(process.cwd());
+    const failedIdsFromLastReport = (lastReport?.results ?? [])
+      .filter((r) => r.status !== "pass" && r.status !== "skipped")
+      .map((r) => r.id);
+    impact = analyzeImpact(contract, changedFiles, {
+      cwd: process.cwd(),
+      previousFailedIds: failedIdsFromLastReport,
+      selectAllOnEmpty: false
+    });
+    if (!impact.fallbackToFull) {
+      if (invariantIds.length > 0) {
+        const impactedSet = new Set(impact.selectedInvariantIds);
+        effectiveInvariantIds = invariantIds.filter((id) => impactedSet.has(id));
+      } else {
+        effectiveInvariantIds = [...impact.selectedInvariantIds];
+      }
+      if (effectiveInvariantIds.length === 0) {
+        const noImpactReport: ParityReport = {
+          schemaVersion: contract.schemaVersion || SCHEMA_VERSION,
+          timestamp: new Date().toISOString(),
+          passed: 0,
+          total: 0,
+          parity: 1.0,
+          compositeScore: 1.0,
+          hard: { passed: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, parity: 1.0 },
+          soft: { passed: 0, warned: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, meanScore: 1.0, parity: 1.0 },
+          gate: {
+            passed: true,
+            status: "pass",
+            exitCode: 0,
+            reasons: ["No impacted invariants to re-run"]
+          },
+          nextAction: "none",
+          results: []
+        };
+        if (flags.pretty === true) {
+          const color = Boolean(process.stdout.isTTY);
+          const impactText = formatPrettyImpact(impact, { color }).trimEnd();
+          const reportText = formatPrettyReport(noImpactReport, {
+            target: target || Object.entries(rt.targets ?? {}).map(([d, t]) => `${d}=${t}`).join(", "),
+            contractName: contract.target.name,
+            color
+          });
+          process.stdout.write(scrubOutput(`${impactText}\n\n${reportText}`) + "\n");
+        } else {
+          emit({
+            ...noImpactReport,
+            note: "No impacted invariants to re-run",
+            impact
+          });
+        }
+        process.exitCode = 0;
+        return;
+      }
+    }
+  }
+
   const ctx: OracleContext = {
     target,
     ...(rt.targets ? { targets: rt.targets } : {}),
@@ -638,7 +701,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     ...(pluginRegistry ? { pluginRegistry } : {}),
     revealHoldouts: flags["reveal-holdouts"] === true,
     useCache: flags.cache === true,
-    invariantIds,
+    invariantIds: effectiveInvariantIds,
     ...(headers !== undefined ? { headers } : {}),
     ...(storageState !== undefined ? { storageState } : {}),
     runtimeCache: {}
@@ -689,18 +752,20 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
         workspaceDir: process.cwd()
       });
   if (flags.pretty === true) {
-    process.stdout.write(
-      scrubOutput(formatPrettyReport(report, {
-        target: target || Object.entries(rt.targets ?? {}).map(([d, t]) => `${d}=${t}`).join(", "),
-        contractName: contract.target.name,
-        ...(reportHtmlPath ? { reportHtmlPath } : {}),
-        color: Boolean(process.stdout.isTTY),
-        ...(sliceSummary ? { slices: sliceSummary } : {})
-      })) + "\n"
-    );
+    const color = Boolean(process.stdout.isTTY);
+    const reportText = formatPrettyReport(report, {
+      target: target || Object.entries(rt.targets ?? {}).map(([d, t]) => `${d}=${t}`).join(", "),
+      contractName: contract.target.name,
+      ...(reportHtmlPath ? { reportHtmlPath } : {}),
+      color,
+      ...(sliceSummary ? { slices: sliceSummary } : {})
+    });
+    const combined = impact ? `${formatPrettyImpact(impact, { color }).trimEnd()}\n\n${reportText}` : reportText;
+    process.stdout.write(scrubOutput(combined) + "\n");
   } else {
     emit({
       ...report,
+      ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
       ...(reportHtmlPath ? { reportHtmlPath } : {})
     });
@@ -884,7 +949,6 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
     return;
   }
   requireTargetOrMap(rt, "watch");
-  const target = rt.target ?? "";
 
   let debounceMs: number | undefined;
   if (flags.debounce !== undefined) {
@@ -910,31 +974,13 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
   process.on("SIGTERM", stop);
 
   try {
-    const watchDeps =
-      mode || concurrency !== undefined || rt.targets || rt.vars
-        ? {
-            verifyContract: (
-              watchContract: ContractV02,
-              watchCtx: OracleContext,
-              watchVerifyDeps?: VerifyDeps
-            ) =>
-              verifyContract(
-                watchContract,
-                {
-                  ...watchCtx,
-                  // startWatch requires a non-empty target; restore the real (possibly empty) fallback here.
-                  target,
-                  ...(rt.targets ? { targets: rt.targets } : {}),
-                  ...(rt.vars ? { vars: rt.vars } : {}),
-                  ...(mode ? { mode } : {}),
-                  ...(concurrency !== undefined ? { concurrency } : {})
-                },
-                watchVerifyDeps
-              )
-          }
-        : {};
     const handle = await startWatch({
-      target: target || "[target-map]",
+      ...(rt.target ? { target: rt.target } : {}),
+      ...(rt.targets ? { targets: rt.targets } : {}),
+      ...(rt.vars ? { vars: rt.vars } : {}),
+      ...(mode ? { mode } : {}),
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      ...(flags.smart === true ? { smart: true } : {}),
       cwd: process.cwd(),
       ...(watchPaths.length > 0 ? { watchPaths } : {}),
       ...(debounceMs !== undefined ? { debounceMs } : {}),
@@ -947,15 +993,15 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
       signal: controller.signal,
       onRun: (event) => {
         const line = usePretty
-          ? formatPrettyWatchEvent(event, { color: Boolean(process.stdout.isTTY) })
-          : formatWatchEvent(event);
+          ? formatPrettyWatchEvent(event, { color: Boolean(process.stdout.isTTY), ...(rt.vars ? { vars: rt.vars } : {}) })
+          : formatWatchEvent(event, rt.vars ? { vars: rt.vars } : {});
         process.stdout.write(scrubOutput(line) + "\n");
         process.exitCode = event.report.gate.exitCode;
       },
       onError: (err) => {
         fail(err);
       }
-    }, watchDeps);
+    });
     await handle.done;
   } finally {
     process.removeListener("SIGINT", stop);
@@ -1110,13 +1156,46 @@ function cmdLint(flags: FlagsMap): void {
     if (err instanceof VibecodeError) throw err;
     throw new VibecodeError("CONTRACT_INVALID", `Failed to parse .vibecode/contract.json: ${(err as Error)?.message ?? String(err)}`);
   }
-  const report = lintContract(rawContract, { strict: flags.strict === true });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyLint(report, { color: Boolean(process.stdout.isTTY) }) + "\n");
-  } else {
-    emit({ command: "lint", ...report });
+  const strict = flags.strict === true;
+  const report = lintContract(rawContract, { strict });
+  let strength: MutationAuditReport | undefined;
+  if (flags.strength === true) {
+    let contractForAudit = rawContract as ContractV02;
+    try {
+      if (
+        rawContract &&
+        typeof rawContract === "object" &&
+        !Array.isArray(rawContract) &&
+        Array.isArray((rawContract as { invariants?: unknown }).invariants)
+      ) {
+        contractForAudit = normalizeContract(rawContract);
+      }
+    } catch {
+      contractForAudit = rawContract as ContractV02;
+    }
+    strength = auditContractStrength(contractForAudit, {
+      strict,
+      holdoutCount: readHoldouts(process.cwd()).length
+    });
   }
-  process.exitCode = report.exitCode;
+  const combinedOk = strength ? report.ok && strength.ok : report.ok;
+  const combinedExitCode = strength ? (combinedOk ? 0 : 1) : report.exitCode;
+  if (flags.pretty === true) {
+    const color = Boolean(process.stdout.isTTY);
+    const lintText = formatPrettyLint(report, { color });
+    if (strength) {
+      process.stdout.write(`${lintText}\n\n${formatPrettyMutationAudit(strength, { color }).trimEnd()}\n`);
+    } else {
+      process.stdout.write(`${lintText}\n`);
+    }
+  } else {
+    emit({
+      command: "lint",
+      ...report,
+      ...(strength ? { ok: combinedOk, exitCode: combinedExitCode, strength } : {})
+    });
+  }
+  process.exitCode = combinedExitCode;
 }
 
 const EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?|benchmarks?)\//i;
@@ -1904,8 +1983,9 @@ Commands:
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>
   verify --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
-         [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+         [--affected] [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle, parity gate & report.html
+                                               --affected verifies only git-changed impacted invariants (fail-closed full fallback);
                                                --target-map routes domains (web=http://localhost:3000, cli=./bin/app; repeatable,
                                                --target optional when given); --var / VIBECODE_VAR_* inject redacted {{vars.*}} secrets
   run --target "<command-or-url>" [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
@@ -1936,8 +2016,8 @@ Commands:
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
   watch --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--slice <id>] [--watch-path <dir>]
-        [--debounce <ms>] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
-                                               Re-run verification automatically on file changes
+        [--debounce <ms>] [--smart] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+                                               Re-run verification automatically on file changes (--smart runs only impacted invariants)
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
   diff [--invariant <id>] [--baseline <report.json>] [--strict] [--pretty]
                                                Compare vs baseline report or show last result/diff
@@ -1945,7 +2025,7 @@ Commands:
   flake --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict]
         [--reveal-holdouts] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run multi-pass flake & nondeterminism detection with normalize hints
-  lint [--strict] [--pretty]                   Audit .vibecode/contract.json for secret leaks, weak checks & slice issues
+  lint [--strength] [--strict] [--pretty]      Audit .vibecode/contract.json for secret leaks, weak checks, slice issues & oracle strength
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]
                                                Check Node, adapters, agent CLIs, and MCP registration
   mcp                                          Start the stdio MCP server

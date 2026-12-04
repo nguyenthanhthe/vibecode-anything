@@ -445,7 +445,7 @@ export {
   updateSliceProgress
 } from "./core/slices.js";
 
-// Watch mode
+// Watch mode & diff-driven impact analysis
 export {
   formatPrettyWatchEvent,
   formatWatchEvent,
@@ -460,6 +460,25 @@ export type {
   WatchRunEvent,
   WatchRunReason
 } from "./core/watch.js";
+export {
+  MAX_IMPACT_FILE_BYTES,
+  MAX_IMPACT_FILES_INPUT,
+  MAX_IMPACT_GRAPH_FILES,
+  analyzeImpact,
+  buildLocalImportGraph,
+  collectTransitiveImporters,
+  extractLocalImportSpecifiers,
+  formatPrettyImpact,
+  getGitChangedFiles,
+  isImportGraphTruncated
+} from "./core/impact.js";
+export type {
+  GitChangedFilesOptions,
+  ImpactAnalysisOptions,
+  ImpactAnalysisReport,
+  ImpactFallbackReason,
+  InvariantImpactMatch
+} from "./core/impact.js";
 
 // Environment diagnostics (doctor)
 export {
@@ -592,6 +611,21 @@ export type {
   NondeterminismKind,
   SuggestedNormalizeRule
 } from "./diagnostics/flake.js";
+export {
+  DEFAULT_MAX_HARDENING_BRIEF_CHARS,
+  DEFAULT_MIN_STRENGTH_SCORE,
+  auditContractStrength,
+  formatPrettyMutationAudit,
+  scoreToGrade
+} from "./diagnostics/mutation-audit.js";
+export type {
+  InvariantStrengthScore,
+  MutationAuditOptions,
+  MutationAuditReport,
+  MutationRisk,
+  MutationRiskSeverity,
+  StrengthGrade
+} from "./diagnostics/mutation-audit.js";
 
 // Client MCP + skill setup
 export {
