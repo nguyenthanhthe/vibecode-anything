@@ -472,6 +472,16 @@ function isInsideVaultDir(targetPath: string): boolean {
   return false;
 }
 
+function hasCrossPlatformTraversalOrDriveEscape(rawPath: string): boolean {
+  if (rawPath.startsWith("\\")) return true;
+  if (process.platform !== "win32" && /^[A-Za-z]:/.test(rawPath)) return true;
+  if (rawPath.includes("\\")) {
+    const posixNorm = path.posix.normalize(rawPath.replace(/\\/g, "/"));
+    if (posixNorm === ".." || posixNorm.startsWith("../")) return true;
+  }
+  return false;
+}
+
 function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || !raw.trim()) {
@@ -481,6 +491,9 @@ function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string):
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
+  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
   const baseRoot = path.resolve(rootDir);
   const resolved = path.resolve(baseRoot, trimmed);
   const rel = path.relative(baseRoot, resolved);
@@ -536,6 +549,9 @@ function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: 
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
+  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
   const baseRoot = path.resolve(rootDir);
   const resolved = path.resolve(baseRoot, trimmed);
   const rel = path.relative(baseRoot, resolved);
@@ -588,6 +604,9 @@ function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
+  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
   const resolved = path.resolve(baseRoot, trimmed);
   if (isInsideVaultDir(resolved)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths.`);
