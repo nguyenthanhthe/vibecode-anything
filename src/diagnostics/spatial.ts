@@ -4,6 +4,8 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { bboxIoU, compareRegionsIoU, decodeImage, resizeRgba } from "../core/visual.js";
 import type { BBox, LayoutRegion, MatchedRegion, RgbaImage } from "../core/types.js";
 
@@ -57,7 +59,17 @@ export interface BBoxShiftVector {
 
 const DEFAULT_CHANNEL_DELTA_THRESHOLD = 16;
 const DEFAULT_MAX_EDGE = 512;
+const MAX_ALLOWED_EDGE = 4096;
+const MAX_INPUT_PIXELS = 64 * 1024 * 1024;
+const MAX_IMAGE_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_BBOX_REGIONS = 256;
 const GENERIC_REGION_ID_RE = /^r-\d+$/;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const UNC_OR_DEVICE_PATH_RE = /^(?:\\\\|\/\/)/;
+const DRIVE_RELATIVE_PATH_RE = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
+const HOLDOUT_FILE_RE = /(?:^|[\\/_])holdouts?(?:-[a-z0-9._-]+)?\.json(?:$|[?#:,;])|\bholdouts?(?:-[a-z0-9._-]+)?\.json\b/i;
 
 const QUADRANTS: ReadonlyArray<{ id: SpatialQuadrantId; short: string; row: 0 | 1 | 2; col: 0 | 1 | 2 }> = [
   { id: "top-left", short: "TL", row: 0, col: 0 },
@@ -118,34 +130,83 @@ function buildSummary(cells: readonly SpatialCell[], hottest: readonly SpatialQu
   return `Overall diff ${(overallDiffRatio * 100).toFixed(1)}%; hottest quadrants: ${topDesc}.`;
 }
 
+function isSameOrInsideDir(baseDir: string, targetPath: string): boolean {
+  const normBase = process.platform === "win32" ? baseDir.toLowerCase() : baseDir;
+  const normTarget = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
+  const rel = path.relative(normBase, normTarget);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel));
+}
+
+function isVaultOrHoldoutPath(rawOrReal: string): boolean {
+  if (rawOrReal.toLowerCase().includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(rawOrReal)) {
+    return true;
+  }
+  const defaultVault = path.join(os.homedir(), ".vibecode-vault");
+  if (isSameOrInsideDir(defaultVault, rawOrReal)) return true;
+  try {
+    if (fs.existsSync(defaultVault) && isSameOrInsideDir(fs.realpathSync(defaultVault), rawOrReal)) {
+      return true;
+    }
+  } catch {
+    // ignore inaccessible default vault
+  }
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (envVault) {
+    const vaultAbs = path.resolve(envVault);
+    if (isSameOrInsideDir(vaultAbs, rawOrReal)) return true;
+    try {
+      if (fs.existsSync(vaultAbs) && isSameOrInsideDir(fs.realpathSync(vaultAbs), rawOrReal)) {
+        return true;
+      }
+    } catch {
+      // ignore inaccessible env vault
+    }
+  }
+  return false;
+}
+
+function isSafeDirectImagePath(filePath: unknown): filePath is string {
+  if (typeof filePath !== "string") return false;
+  if (UNSAFE_PATH_CHARS_RE.test(filePath)) return false;
+  const raw = filePath.trim();
+  if (!raw) return false;
+  if (UNC_OR_DEVICE_PATH_RE.test(raw) || DRIVE_RELATIVE_PATH_RE.test(raw)) return false;
+  if (process.platform !== "win32" && (WINDOWS_DRIVE_PATH_RE.test(raw) || raw.startsWith("\\"))) return false;
+  if (raw.includes("\\")) {
+    const posixNorm = path.posix.normalize(raw.replace(/\\/g, "/"));
+    if (posixNorm === ".." || posixNorm.startsWith("../")) return false;
+  }
+  if (isVaultOrHoldoutPath(raw)) return false;
+  return true;
+}
+
+function isValidRgbaImage(img: RgbaImage | null | undefined): img is RgbaImage {
+  if (!img || typeof img !== "object") return false;
+  if (!Number.isSafeInteger(img.width) || !Number.isSafeInteger(img.height)) return false;
+  if (img.width <= 0 || img.height <= 0) return false;
+  if (img.width * img.height > MAX_INPUT_PIXELS) return false;
+  if (!(img.data instanceof Uint8Array)) return false;
+  return img.data.length >= img.width * img.height * 4;
+}
+
 export function computeSpatialQuadrantHeatmap(
   refImg: RgbaImage,
   candImg: RgbaImage,
   options: SpatialHeatmapOptions = {}
 ): SpatialHeatmapResult {
+  const opts = options && typeof options === "object" ? options : {};
   const threshold =
-    typeof options.channelDeltaThreshold === "number" &&
-    Number.isFinite(options.channelDeltaThreshold) &&
-    options.channelDeltaThreshold >= 0
-      ? options.channelDeltaThreshold
+    typeof opts.channelDeltaThreshold === "number" &&
+    Number.isFinite(opts.channelDeltaThreshold) &&
+    opts.channelDeltaThreshold >= 0
+      ? opts.channelDeltaThreshold
       : DEFAULT_CHANNEL_DELTA_THRESHOLD;
   const maxEdge =
-    typeof options.maxEdge === "number" && Number.isFinite(options.maxEdge) && options.maxEdge >= 3
-      ? Math.floor(options.maxEdge)
+    typeof opts.maxEdge === "number" && Number.isFinite(opts.maxEdge) && opts.maxEdge >= 3
+      ? Math.min(MAX_ALLOWED_EDGE, Math.floor(opts.maxEdge))
       : DEFAULT_MAX_EDGE;
 
-  if (
-    !refImg ||
-    !candImg ||
-    refImg.width <= 0 ||
-    refImg.height <= 0 ||
-    candImg.width <= 0 ||
-    candImg.height <= 0 ||
-    !(refImg.data instanceof Uint8Array) ||
-    !(candImg.data instanceof Uint8Array) ||
-    refImg.data.length < refImg.width * refImg.height * 4 ||
-    candImg.data.length < candImg.width * candImg.height * 4
-  ) {
+  if (!isValidRgbaImage(refImg) || !isValidRgbaImage(candImg)) {
     const emptyCells: SpatialCell[] = QUADRANTS.map((q) => ({
       id: q.id,
       row: q.row,
@@ -258,12 +319,19 @@ export async function computeSpatialHeatmapFromFiles(
   candPath: string,
   options: SpatialHeatmapOptions = {}
 ): Promise<SpatialHeatmapResult | null> {
-  if (typeof refPath !== "string" || typeof candPath !== "string") return null;
-  if (!refPath.trim() || !candPath.trim()) return null;
+  if (!isSafeDirectImagePath(refPath) || !isSafeDirectImagePath(candPath)) return null;
   try {
-    if (!fs.existsSync(refPath) || !fs.statSync(refPath).isFile()) return null;
-    if (!fs.existsSync(candPath) || !fs.statSync(candPath).isFile()) return null;
-    const [refImg, candImg] = await Promise.all([decodeImage(refPath), decodeImage(candPath)]);
+    const refResolved = path.resolve(refPath.trim());
+    const candResolved = path.resolve(candPath.trim());
+    const refStat = fs.statSync(refResolved);
+    const candStat = fs.statSync(candResolved);
+    if (!refStat.isFile() || !candStat.isFile()) return null;
+    if (refStat.size <= 0 || refStat.size > MAX_IMAGE_FILE_BYTES) return null;
+    if (candStat.size <= 0 || candStat.size > MAX_IMAGE_FILE_BYTES) return null;
+    const realRef = fs.realpathSync(refResolved);
+    const realCand = fs.realpathSync(candResolved);
+    if (isVaultOrHoldoutPath(realRef) || isVaultOrHoldoutPath(realCand)) return null;
+    const [refImg, candImg] = await Promise.all([decodeImage(realRef), decodeImage(realCand)]);
     return computeSpatialQuadrantHeatmap(refImg, candImg, options);
   } catch {
     return null;
@@ -290,11 +358,14 @@ function formatShiftDirection(dx: number, dy: number, dw: number, dh: number): s
 
 function isValidBBox(box: BBox | null | undefined): box is BBox {
   return (
-    Boolean(box) &&
-    Number.isFinite(box!.x) &&
-    Number.isFinite(box!.y) &&
-    Number.isFinite(box!.w) &&
-    Number.isFinite(box!.h)
+    box !== null &&
+    typeof box === "object" &&
+    Number.isFinite(box.x) &&
+    Number.isFinite(box.y) &&
+    Number.isFinite(box.w) &&
+    Number.isFinite(box.h) &&
+    box.w >= 0 &&
+    box.h >= 0
   );
 }
 
@@ -339,16 +410,19 @@ export function computeBBoxShiftVectors(
 
   const refById = new Map<string, LayoutRegion>();
   for (const r of refRegions) {
-    if (r && typeof r.id === "string" && isValidBBox(r.bbox)) {
+    if (refById.size >= MAX_BBOX_REGIONS) break;
+    if (r && typeof r === "object" && typeof r.id === "string" && r.id.length > 0 && isValidBBox(r.bbox)) {
       refById.set(r.id, r);
     }
   }
   const candById = new Map<string, LayoutRegion>();
   for (const c of candRegions) {
-    if (c && typeof c.id === "string" && isValidBBox(c.bbox)) {
+    if (candById.size >= MAX_BBOX_REGIONS) break;
+    if (c && typeof c === "object" && typeof c.id === "string" && c.id.length > 0 && isValidBBox(c.bbox)) {
       candById.set(c.id, c);
     }
   }
+  if (refById.size === 0 || candById.size === 0) return [];
 
   const pairs =
     Array.isArray(matches) && matches.length > 0
@@ -357,6 +431,9 @@ export function computeBBoxShiftVectors(
 
   const vectors: BBoxShiftVector[] = [];
   for (const pair of pairs) {
+    if (!pair || typeof pair !== "object" || typeof pair.refId !== "string" || typeof pair.candId !== "string") {
+      continue;
+    }
     const ref = refById.get(pair.refId);
     const cand = candById.get(pair.candId);
     if (!ref || !cand) continue;
@@ -366,7 +443,8 @@ export function computeBBoxShiftVectors(
     const dw = round2(cand.bbox.w - ref.bbox.w);
     const dh = round2(cand.bbox.h - ref.bbox.h);
     const magnitudePx = round2(Math.hypot(dx, dy));
-    const iou = Number.isFinite(pair.iou) ? round4(pair.iou) : round4(bboxIoU(ref.bbox, cand.bbox));
+    const rawIou = typeof pair.iou === "number" && Number.isFinite(pair.iou) ? pair.iou : bboxIoU(ref.bbox, cand.bbox);
+    const iou = round4(Math.max(0, Math.min(1, Number.isFinite(rawIou) ? rawIou : 0)));
     const direction = formatShiftDirection(dx, dy, dw, dh);
 
     vectors.push({

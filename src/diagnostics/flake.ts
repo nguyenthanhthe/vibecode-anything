@@ -2,6 +2,8 @@
  * Zero-dependency multi-run flake & nondeterminism detector for vibecode-anything.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import { VibecodeError } from "../core/errors.js";
 import { resolveWorkspace } from "../core/store.js";
 import { verifyContract } from "../oracles/index.js";
@@ -81,9 +83,11 @@ const DEFAULT_RUNS = 3;
 const MIN_RUNS = 2;
 const MAX_RUNS = 10;
 const MAX_SAMPLE_FAILURES = 3;
+const MAX_SAMPLE_FAILURE_CHARS = 4096;
 const MAX_SCAN_SAMPLES = 64;
 const MAX_SCAN_CHARS = 32_768;
 const MAX_ORDER_ITEMS = 200;
+const SKIPPED_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const KIND_ORDER: readonly NondeterminismKind[] = [
   "timestamps", "uuids_or_ids", "paths_or_pids", "line_or_array_order", "latency_jitter", "ansi_or_crlf"
@@ -122,17 +126,21 @@ const EXPECTED_ARRAY_PAIR_RE = /expected\s+(\[[^\r\n]{1,500}\]),\s*got\s+(\[[^\r
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const TOKEN_RE = /[^\s"'`<>()[\]{}=]+/g;
-const HOLDOUT_FILE_RE = /\bholdouts?(?:-[A-Za-z0-9._-]+)?\.json\b/i;
-const URL_CREDS_RE = /([a-z][a-z0-9+.-]*:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
-const BARE_USERPASS_RE = /(^|[\s"'`(<\[=])([A-Za-z0-9._~%-]+:[^@\s"'`<>\/]+)(@[A-Za-z0-9.-]+)/g;
+const HOLDOUT_FILE_RE = /(?:^|[\\/_])holdouts?(?:-[A-Za-z0-9._-]+)?\.json(?:$|[?#:,;])|\bholdouts?(?:-[A-Za-z0-9._-]+)?\.json\b/i;
+const VAULT_ENV_ASSIGN_RE =
+  /(\bVIBECODE_VAULT_DIR\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
+const URL_CREDS_RE = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{1,15}:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi;
+const BARE_USERPASS_RE = /(^|[\s"'`(<\[=])([A-Za-z0-9._~%-]{1,64}:[^@\s"'`<>\/()[\]{}=,;]{1,128})(@[A-Za-z0-9.-]+)/g;
 const SENSITIVE_QUERY_PARAM_RE =
   /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
-const SENSITIVE_COOKIE_RE = /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
 const SENSITIVE_JSON_FIELD_RE =
-  /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["']\s*[:=]\s*["'])([^"'\r\n]+)(["'])/gi;
+  /(["']\b(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["'][ \t]*[:=][ \t]*["'])((?:\\[^\r\n]|[^"'\\\r\n])+)(["'])/gi;
+const SENSITIVE_COOKIE_RE = /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)([^\r\n}]+)/gi;
 const SENSITIVE_HEADER_VALUE_RE =
-  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|password|passwd|secret)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
-const AUTH_SCHEME_TOKEN_RE = /(\b(?:Bearer|Basic|Digest|Token)\s+)([A-Za-z0-9._~+/=-]{4,})/gi;
+  /(\b(?:authorization|proxy-authorization|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|password|passwd|secret)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)[ \t]+)?[^\s'",;})&#]+)/gi;
+const SENSITIVE_ENV_ASSIGN_RE =
+  /(\b[A-Z0-9_]{0,40}(?:SECRET|TOKEN|API_?KEY|PASSWORD|PASSWD|PRIVATE_?KEY|JWT|AUTH_?KEY|CLIENT_?SECRET|SIGNING_?KEY|ACCESS_?KEY)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
+const AUTH_SCHEME_TOKEN_RE = /(\b(?:Bearer|Basic|Digest|Token)[ \t]+)([A-Za-z0-9._~+/=-]{4,})/gi;
 const STANDALONE_API_KEY_RE =
   /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|pk_(?:live|test)_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,})\b/g;
 
@@ -140,22 +148,92 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function ownProp(obj: unknown, key: string): unknown {
+  return isRecord(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function getActiveVaultPrefixes(): string[] {
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (!envVault) return [];
+  const out = new Set<string>();
+  const addVariant = (candidate: string): void => {
+    const trimmed = candidate.trim().replace(/[\\/]+$/, "");
+    if (trimmed.length < 4) return;
+    const abs = path.resolve(trimmed);
+    if (abs === path.parse(abs).root) return;
+    out.add(trimmed.replace(/\\/g, "/").toLowerCase());
+  };
+  addVariant(envVault);
+  const absVault = path.resolve(envVault);
+  addVariant(absVault);
+  try {
+    if (fs.existsSync(absVault)) addVariant(fs.realpathSync(absVault));
+  } catch {
+    // ignore inaccessible vault path
+  }
+  return [...out];
+}
+
+function redactVaultSubstringsWithSpaces(text: string, vaultPrefixes: readonly string[]): string {
+  const spaced = vaultPrefixes.filter((p) => p.includes(" "));
+  if (spaced.length === 0) return text;
+  let current = text;
+  for (const needle of spaced) {
+    const normalized = current.replace(/\\/g, "/").toLowerCase();
+    let idx = normalized.indexOf(needle);
+    if (idx === -1) continue;
+    let out = "";
+    let cursor = 0;
+    while (idx !== -1) {
+      out += current.slice(cursor, idx) + "[REDACTED_VAULT]";
+      let end = idx + needle.length;
+      while (end < current.length && !/[\s"'`<>()[\]{}=]/.test(current[end])) end++;
+      cursor = end;
+      idx = normalized.indexOf(needle, cursor);
+    }
+    out += current.slice(cursor);
+    current = out;
+  }
+  return current;
+}
+
 function sanitizeLine(input: string): string {
-  return String(input)
-    .replace(TOKEN_RE, (tok) => (tok.toLowerCase().includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(tok) ? "[REDACTED_VAULT]" : tok))
+  const vaultPrefixes = getActiveVaultPrefixes();
+  let text = String(input)
     .replace(ANSI_CSI_RE, "")
     .replace(CONTROL_CHARS_RE, "")
+    .replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
+  if (vaultPrefixes.length > 0) {
+    text = redactVaultSubstringsWithSpaces(text, vaultPrefixes);
+  }
+  return text
+    .replace(TOKEN_RE, (tok) => {
+      const normTok = tok.replace(/\\/g, "/").toLowerCase();
+      if (normTok.includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(tok)) return "[REDACTED_VAULT]";
+      for (const prefix of vaultPrefixes) {
+        if (normTok.includes(prefix)) return "[REDACTED_VAULT]";
+      }
+      return tok;
+    })
     .replace(URL_CREDS_RE, "$1[REDACTED]$3")
     .replace(BARE_USERPASS_RE, "$1[REDACTED]$3")
     .replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
     .replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3")
+    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
     .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]")
+    .replace(SENSITIVE_ENV_ASSIGN_RE, "$1[REDACTED]")
     .replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]")
     .replace(STANDALONE_API_KEY_RE, "[REDACTED]")
     .replace(/\r?\n/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function sanitizeBoundedLine(input: string, maxChars: number): string {
+  const raw = String(input);
+  if (raw.length <= maxChars) return sanitizeLine(raw);
+  const sliced = sanitizeLine(raw.slice(0, maxChars + 256));
+  return sliced.length > maxChars ? `${sliced.slice(0, Math.max(0, maxChars - 3))}...` : sliced;
 }
 
 function isPermutation(a: readonly string[], b: readonly string[]): boolean {
@@ -221,6 +299,7 @@ function hasLongRandomHex(text: string): boolean {
 
 /** Pure linear-time detector for nondeterminism signals across failure/diff/output samples. */
 export function detectNondeterminismKinds(samples: readonly string[]): NondeterminismKind[] {
+  if (!Array.isArray(samples)) return [];
   const found = new Set<NondeterminismKind>();
   const bounded: string[] = [];
   const idValuesByKey = new Map<string, Set<string>>();
@@ -315,50 +394,114 @@ const RULE_SPECS: Record<
   }
 };
 
+function isNondeterminismKind(value: unknown): value is NondeterminismKind {
+  return typeof value === "string" && Object.hasOwn(RULE_SPECS, value);
+}
+
 /** Synthesizes actionable `expected.normalize` modes and contract hints, omitting modes already configured. */
 export function synthesizeNormalizeRules(
   kinds: readonly NondeterminismKind[],
   existingNormalize: readonly NormalizeMode[] = []
 ): SuggestedNormalizeRule[] {
-  const existing = new Set<NormalizeMode>(existingNormalize);
+  if (!Array.isArray(kinds)) return [];
+  const existing = new Set<NormalizeMode>(Array.isArray(existingNormalize) ? existingNormalize : []);
   const seen = new Set<NondeterminismKind>();
   const rules: SuggestedNormalizeRule[] = [];
-  for (const kind of kinds) {
-    if (seen.has(kind)) continue;
-    seen.add(kind);
-    const spec = RULE_SPECS[kind];
+  for (const rawKind of kinds) {
+    if (!isNondeterminismKind(rawKind) || seen.has(rawKind)) continue;
+    seen.add(rawKind);
+    const spec = RULE_SPECS[rawKind];
     const normalizeModes = spec.modes.filter((m) => !existing.has(m));
     const contractHint = sanitizeLine(
       normalizeModes.length > 0 ? spec.hintMissing(normalizeModes) : spec.hintConfigured
     );
-    rules.push({ kind, normalizeModes, description: spec.description, contractHint });
+    rules.push({ kind: rawKind, normalizeModes, description: spec.description, contractHint });
   }
   return rules;
 }
 
-function extractDiffSignals(diff: unknown, out: string[], depth = 0): void {
-  if (depth > 3 || diff === null || diff === undefined) return;
-  if (typeof diff === "string") { if (diff.length > 0) out.push(diff); return; }
-  if (Array.isArray(diff)) {
-    for (const item of diff.slice(0, 12)) {
-      if (isRecord(item)) {
-        const parts: string[] = [];
-        if (typeof item.path === "string") parts.push(item.path);
-        if (typeof item.message === "string") parts.push(item.message);
-        if ("expected" in item || "actual" in item) {
-          parts.push(`expected ${JSON.stringify(item.expected)}, got ${JSON.stringify(item.actual)}`);
-        }
-        if (parts.length > 0) out.push(parts.join(": "));
-      } else {
-        extractDiffSignals(item, out, depth + 1);
-      }
+function safeJsonPreview(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>(),
+  budget: { count: number } = { count: 0 }
+): string {
+  if (budget.count >= 128) return '"[Truncated]"';
+  budget.count++;
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (typeof value === "string") return JSON.stringify(value.length > 256 ? value.slice(0, 256) : value);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "bigint") return `${value.toString()}n`;
+  if (typeof value !== "object") return JSON.stringify(String(value));
+  const obj = value as object;
+  if (seen.has(obj)) return '"[Circular]"';
+  if (depth >= 4) return '"[MaxDepth]"';
+  seen.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      const items = obj.slice(0, 24).map((item) => safeJsonPreview(item, depth + 1, seen, budget));
+      return `[${items.join(",")}]`;
     }
+    const rec = obj as Record<string, unknown>;
+    const keys = Object.keys(rec).slice(0, 24);
+    const parts: string[] = [];
+    for (const k of keys) {
+      if (SKIPPED_PROTOTYPE_KEYS.has(k)) continue;
+      let v: unknown;
+      try {
+        v = rec[k];
+      } catch {
+        v = "[Unreadable]";
+      }
+      parts.push(`${JSON.stringify(k)}:${safeJsonPreview(v, depth + 1, seen, budget)}`);
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(obj);
+  }
+}
+
+function extractDiffSignals(diff: unknown, out: string[], depth = 0, seen: WeakSet<object> = new WeakSet<object>()): void {
+  if (depth > 3 || diff === null || diff === undefined || out.length >= MAX_SCAN_SAMPLES) return;
+  if (typeof diff === "string") {
+    if (diff.length > 0) out.push(diff.length > MAX_SCAN_CHARS ? diff.slice(0, MAX_SCAN_CHARS) : diff);
     return;
   }
-  if (isRecord(diff)) {
-    for (const [k, v] of Object.entries(diff)) {
-      if (!SKIPPED_DIFF_KEYS.has(k)) extractDiffSignals(v, out, depth + 1);
+  if (typeof diff !== "object") return;
+  if (seen.has(diff)) return;
+  seen.add(diff);
+  try {
+    if (Array.isArray(diff)) {
+      for (const item of diff.slice(0, 12)) {
+        if (out.length >= MAX_SCAN_SAMPLES) break;
+        if (isRecord(item)) {
+          const parts: string[] = [];
+          const itemPath = ownProp(item, "path");
+          const itemMsg = ownProp(item, "message");
+          if (typeof itemPath === "string") parts.push(itemPath);
+          if (typeof itemMsg === "string") parts.push(itemMsg);
+          if (Object.hasOwn(item, "expected") || Object.hasOwn(item, "actual")) {
+            parts.push(`expected ${safeJsonPreview(item.expected)}, got ${safeJsonPreview(item.actual)}`);
+          }
+          if (parts.length > 0) out.push(parts.join(": "));
+        } else {
+          extractDiffSignals(item, out, depth + 1, seen);
+        }
+      }
+      return;
     }
+    if (isRecord(diff)) {
+      let keysVisited = 0;
+      for (const [k, v] of Object.entries(diff)) {
+        if (out.length >= MAX_SCAN_SAMPLES || keysVisited >= 64) break;
+        keysVisited++;
+        if (SKIPPED_DIFF_KEYS.has(k) || SKIPPED_PROTOTYPE_KEYS.has(k)) continue;
+        extractDiffSignals(v, out, depth + 1, seen);
+      }
+    }
+  } finally {
+    seen.delete(diff);
   }
 }
 
@@ -370,6 +513,7 @@ interface InvariantAccumulator {
   passCount: number;
   failCount: number;
   skippedCount: number;
+  statusesSeen: Set<string>;
   outputHashes: Set<string>;
   failureSignatures: Set<string>;
   rawSignals: string[];
@@ -381,81 +525,124 @@ interface InvariantAccumulator {
 export async function analyzeFlakes(
   contract: ContractV02,
   options: AnalyzeFlakesOptions = {},
-  deps: VerifyDeps = {}
+  deps: VerifyDeps & { verifyContract?: typeof verifyContract } = {}
 ): Promise<FlakeAnalysisReport> {
-  const runs = options.runs === undefined ? DEFAULT_RUNS : options.runs;
+  const opts = isRecord(options) ? (options as AnalyzeFlakesOptions) : {};
+  const safeDeps = isRecord(deps) ? (deps as VerifyDeps & { verifyContract?: typeof verifyContract }) : {};
+  const runs = opts.runs === undefined ? DEFAULT_RUNS : opts.runs;
   if (typeof runs !== "number" || !Number.isInteger(runs) || runs < MIN_RUNS || runs > MAX_RUNS) {
-    throw new VibecodeError("CONFIG_INVALID", `Invalid runs=${String(options.runs)}: expected integer ${MIN_RUNS}..${MAX_RUNS}.`);
+    throw new VibecodeError("CONFIG_INVALID", `Invalid runs=${String(opts.runs)}: expected integer ${MIN_RUNS}..${MAX_RUNS}.`);
   }
-  const revealHoldouts = Boolean(options.revealHoldouts);
-  const strict = Boolean(options.strict);
-  const contractInvById = new Map<string, Invariant>((contract.invariants || []).map((inv) => [inv.id, inv]));
-  const workspace = options.cwd ? resolveWorkspace(options.cwd) : null;
+  const safeContract: ContractV02 = isRecord(contract) ? contract : ({ invariants: [] } as unknown as ContractV02);
+  const revealHoldouts = Boolean(opts.revealHoldouts);
+  const strict = Boolean(opts.strict);
+  const contractInvById = new Map<string, Invariant>();
+  const contractInvs = Array.isArray(safeContract.invariants) ? safeContract.invariants : [];
+  for (const inv of contractInvs) {
+    if (isRecord(inv) && typeof inv.id === "string") {
+      contractInvById.set(inv.id, inv as unknown as Invariant);
+    }
+  }
+  const workspace = typeof opts.cwd === "string" && opts.cwd ? resolveWorkspace(opts.cwd) : null;
   const baseCtx: Omit<OracleContext, "runtimeCache"> = {
-    target: options.target ?? "",
-    contract,
+    target: typeof opts.target === "string" ? opts.target : "",
+    contract: safeContract,
     strict,
     useCache: false,
     revealHoldouts,
-    ...(options.cwd ? { cwd: options.cwd } : {}),
+    ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
     ...(workspace ? { artifactsDir: workspace.artifactsDir, cacheDir: workspace.cacheDir } : {}),
-    ...(options.invariantIds ? { invariantIds: options.invariantIds } : {}),
-    ...(options.headers ? { headers: options.headers } : {}),
-    ...(options.storageState ? { storageState: options.storageState } : {})
+    ...(Array.isArray(opts.invariantIds) ? { invariantIds: opts.invariantIds } : {}),
+    ...(isRecord(opts.headers) ? { headers: opts.headers } : {}),
+    ...(typeof opts.storageState === "string" && opts.storageState ? { storageState: opts.storageState } : {})
   };
+  const runVerify = typeof safeDeps.verifyContract === "function" ? safeDeps.verifyContract : verifyContract;
 
   const accumulators = new Map<string, InvariantAccumulator>();
   for (let runIdx = 0; runIdx < runs; runIdx++) {
-    const report = await verifyContract(contract, { ...baseCtx, runtimeCache: {} }, deps);
-    for (const res of report.results) {
+    const report = await runVerify(safeContract, { ...baseCtx, runtimeCache: {} }, safeDeps);
+    const results = isRecord(report) && Array.isArray(report.results) ? report.results : [];
+    for (const res of results) {
+      if (!isRecord(res) || typeof res.id !== "string") continue;
       let acc = accumulators.get(res.id);
       if (!acc) {
         acc = {
-          id: res.id, type: String(res.type), severity: res.severity, redacted: false,
-          passCount: 0, failCount: 0, skippedCount: 0,
-          outputHashes: new Set<string>(), failureSignatures: new Set<string>(),
-          rawSignals: [], sampleFailures: [], sampleFailureSet: new Set<string>()
+          id: res.id,
+          type: String(res.type ?? "unknown"),
+          severity: String(res.severity ?? "hard"),
+          redacted: false,
+          passCount: 0,
+          failCount: 0,
+          skippedCount: 0,
+          statusesSeen: new Set<string>(),
+          outputHashes: new Set<string>(),
+          failureSignatures: new Set<string>(),
+          rawSignals: [],
+          sampleFailures: [],
+          sampleFailureSet: new Set<string>()
         };
         accumulators.set(res.id, acc);
       }
 
       const contractInv = contractInvById.get(res.id);
-      const isHoldout = !revealHoldouts && (contractInv?.holdout === true || !contractInvById.has(res.id));
-      if (isHoldout || res.metrics?.redacted === true) acc.redacted = true;
+      const resMetrics = ownProp(res, "metrics");
+      const isHoldout =
+        !revealHoldouts &&
+        (contractInv?.holdout === true ||
+          !contractInvById.has(res.id) ||
+          ownProp(res, "redacted") === true ||
+          ownProp(res, "holdout") === true ||
+          ownProp(resMetrics, "holdout") === true);
+      if (isHoldout || ownProp(resMetrics, "redacted") === true) acc.redacted = true;
 
-      if (res.status === "pass" || (res.status === "warn" && !strict)) acc.passCount++;
-      else if (res.status === "skipped") acc.skippedCount++;
+      const status = typeof res.status === "string" ? res.status : "fail";
+      acc.statusesSeen.add(status);
+      if (status === "pass" || (status === "warn" && !strict)) acc.passCount++;
+      else if (status === "skipped") acc.skippedCount++;
       else acc.failCount++;
 
       if (acc.redacted) continue;
-      if (typeof res.metrics?.candidateOutputHash === "string" && res.metrics.candidateOutputHash.length > 0) {
-        acc.outputHashes.add(res.metrics.candidateOutputHash);
+      const candHash = ownProp(resMetrics, "candidateOutputHash");
+      if (typeof candHash === "string" && candHash.length > 0) {
+        acc.outputHashes.add(candHash);
       }
-      if (res.status === "fail" || res.status === "error" || (res.status === "warn" && strict)) {
+      if (status === "fail" || status === "error" || status === "warn") {
         const runSignals: string[] = [];
         const failureLines: string[] = [];
-        for (const f of res.failures || []) {
-          if (typeof f === "string" && f.length > 0) { runSignals.push(f); failureLines.push(f); }
+        const rawFailures = ownProp(res, "failures");
+        if (Array.isArray(rawFailures)) {
+          for (const f of rawFailures) {
+            if (typeof f === "string" && f.length > 0) {
+              runSignals.push(f);
+              failureLines.push(f);
+            }
+          }
         }
-        if (typeof res.reason === "string" && res.reason.length > 0) {
-          runSignals.push(res.reason);
-          if (failureLines.length === 0) failureLines.push(res.reason);
+        const reason = ownProp(res, "reason");
+        if (typeof reason === "string" && reason.length > 0) {
+          runSignals.push(reason);
+          if (failureLines.length === 0) failureLines.push(reason);
         }
-        if (typeof res.diagnostic?.message === "string" && res.diagnostic.message.length > 0) {
-          runSignals.push(res.diagnostic.message);
-          if (failureLines.length === 0) failureLines.push(res.diagnostic.message);
+        const diagMsg = ownProp(ownProp(res, "diagnostic"), "message");
+        if (typeof diagMsg === "string" && diagMsg.length > 0) {
+          runSignals.push(diagMsg);
+          if (failureLines.length === 0) failureLines.push(diagMsg);
         }
-        extractDiffSignals(res.diff, runSignals);
+        extractDiffSignals(ownProp(res, "diff"), runSignals);
         for (const sig of runSignals) {
           if (acc.rawSignals.length < MAX_SCAN_SAMPLES) acc.rawSignals.push(sig);
         }
-        acc.failureSignatures.add(runSignals.length > 0 ? runSignals.join("\n---\n") : `status:${res.status}`);
-        for (const line of failureLines) {
-          if (acc.sampleFailures.length >= MAX_SAMPLE_FAILURES) break;
-          const clean = sanitizeLine(line);
-          if (clean.length > 0 && !acc.sampleFailureSet.has(clean)) {
-            acc.sampleFailureSet.add(clean);
-            acc.sampleFailures.push(clean);
+        acc.failureSignatures.add(
+          runSignals.length > 0 ? `${status}:${runSignals.join("\n---\n")}` : `status:${status}`
+        );
+        if (status !== "warn" || strict) {
+          for (const line of failureLines) {
+            if (acc.sampleFailures.length >= MAX_SAMPLE_FAILURES) break;
+            const clean = sanitizeBoundedLine(line, MAX_SAMPLE_FAILURE_CHARS);
+            if (clean.length > 0 && !acc.sampleFailureSet.has(clean)) {
+              acc.sampleFailureSet.add(clean);
+              acc.sampleFailures.push(clean);
+            }
           }
         }
       }
@@ -470,30 +657,70 @@ export async function analyzeFlakes(
     const distinctOutputHashes = acc.redacted ? 0 : acc.outputHashes.size;
     const distinctFailureSignatures = acc.redacted ? 0 : acc.failureSignatures.size;
     const nondeterminismKinds = acc.redacted ? [] : detectNondeterminismKinds(acc.rawSignals);
-    const suggestedRules = acc.redacted ? [] : synthesizeNormalizeRules(nondeterminismKinds, contractInvById.get(acc.id)?.expected?.normalize);
+    const existingNorm = contractInvById.get(acc.id)?.expected?.normalize;
+    const suggestedRules = acc.redacted ? [] : synthesizeNormalizeRules(nondeterminismKinds, existingNorm);
     const sampleFailures = acc.redacted ? [] : acc.sampleFailures;
+    const sawStatusDrift = acc.statusesSeen.size > 1;
+    const totalSeen = acc.passCount + acc.failCount + acc.skippedCount;
 
     let classification: FlakeClassification;
-    if (acc.skippedCount === runs) { classification = "skipped"; skipped++; }
-    else if (acc.passCount > 0 && acc.failCount > 0) { classification = "flaky_intermittent"; flakyIntermittent++; }
-    else if (acc.passCount === runs && distinctOutputHashes > 1) { classification = "nondeterministic_output"; nondeterministicOutput++; }
-    else if (acc.failCount === runs && (distinctOutputHashes > 1 || distinctFailureSignatures > 1 || nondeterminismKinds.length > 0)) {
-      classification = "nondeterministic_output"; nondeterministicOutput++;
-    } else if (acc.passCount === runs) { classification = "deterministic_pass"; deterministicPass++; }
-    else { classification = "deterministic_fail"; deterministicFail++; }
+    if (acc.skippedCount === runs && totalSeen === runs) {
+      classification = "skipped";
+      skipped++;
+    } else if (
+      (acc.passCount > 0 && acc.failCount > 0) ||
+      (acc.skippedCount > 0 && (acc.passCount > 0 || acc.failCount > 0)) ||
+      totalSeen !== runs
+    ) {
+      classification = "flaky_intermittent";
+      flakyIntermittent++;
+    } else if (
+      acc.passCount === runs &&
+      (distinctOutputHashes > 1 || sawStatusDrift || (!acc.redacted && (distinctFailureSignatures > 1 || nondeterminismKinds.length > 0)))
+    ) {
+      classification = "nondeterministic_output";
+      nondeterministicOutput++;
+    } else if (
+      acc.failCount === runs &&
+      (distinctOutputHashes > 1 || distinctFailureSignatures > 1 || nondeterminismKinds.length > 0 || sawStatusDrift)
+    ) {
+      classification = "nondeterministic_output";
+      nondeterministicOutput++;
+    } else if (acc.passCount === runs) {
+      classification = "deterministic_pass";
+      deterministicPass++;
+    } else {
+      classification = "deterministic_fail";
+      deterministicFail++;
+    }
 
     for (const rule of suggestedRules) for (const m of rule.normalizeModes) allSuggestedModes.add(m);
     invariants.push({
-      id: acc.id, type: acc.type, severity: acc.severity, redacted: acc.redacted, runs,
-      passCount: acc.passCount, failCount: acc.failCount, skippedCount: acc.skippedCount,
-      classification, distinctOutputHashes, distinctFailureSignatures, nondeterminismKinds, suggestedRules, sampleFailures
+      id: sanitizeLine(acc.id),
+      type: sanitizeLine(acc.type),
+      severity: sanitizeLine(acc.severity),
+      redacted: acc.redacted,
+      runs,
+      passCount: acc.passCount,
+      failCount: acc.failCount,
+      skippedCount: acc.skippedCount,
+      classification,
+      distinctOutputHashes,
+      distinctFailureSignatures,
+      nondeterminismKinds,
+      suggestedRules,
+      sampleFailures
     });
   }
 
   const hasFlakes = flakyIntermittent > 0 || nondeterministicOutput > 0;
+  const targetName =
+    isRecord(safeContract.target) && typeof safeContract.target.name === "string"
+      ? safeContract.target.name
+      : "unknown";
   return {
     ok: !hasFlakes && deterministicFail === 0,
-    contractName: sanitizeLine(contract.target?.name || "unknown"),
+    contractName: sanitizeLine(targetName),
     runs,
     evaluated: invariants.length - skipped,
     deterministicPass,
@@ -524,30 +751,39 @@ function classificationBadge(classification: FlakeClassification, useColor: bool
 
 /** Formats a FlakeAnalysisReport for human-readable terminal display (plain or ANSI color). */
 export function formatPrettyFlake(report: FlakeAnalysisReport, options: FormatPrettyFlakeOptions = {}): string {
-  const useColor = options.color === true;
-  const bannerText = report.ok ? "STABLE" : report.hasFlakes ? "FLAKY" : "DETERMINISTIC FAIL";
-  const bannerColor = report.ok ? `${ANSI.bold}${ANSI.green}` : report.hasFlakes ? `${ANSI.bold}${ANSI.yellow}` : `${ANSI.bold}${ANSI.red}`;
+  const opts = isRecord(options) ? options : {};
+  const useColor = opts.color === true;
+  const bannerText = report?.ok ? "STABLE" : report?.hasFlakes ? "FLAKY" : "DETERMINISTIC FAIL";
+  const bannerColor = report?.ok ? `${ANSI.bold}${ANSI.green}` : report?.hasFlakes ? `${ANSI.bold}${ANSI.yellow}` : `${ANSI.bold}${ANSI.red}`;
   const lines = [
-    `${style(`[${bannerText}]`, bannerColor, useColor)} ${style(sanitizeLine(report.contractName), ANSI.bold, useColor)} (${report.runs} runs)`,
-    `Summary:         evaluated=${report.evaluated}, pass=${report.deterministicPass}, fail=${report.deterministicFail}, flaky=${report.flakyIntermittent}, nondeterministic=${report.nondeterministicOutput}, skipped=${report.skipped}`
+    `${style(`[${bannerText}]`, bannerColor, useColor)} ${style(sanitizeLine(String(report?.contractName ?? "unknown")), ANSI.bold, useColor)} (${report?.runs ?? 0} runs)`,
+    `Summary:         evaluated=${report?.evaluated ?? 0}, pass=${report?.deterministicPass ?? 0}, fail=${report?.deterministicFail ?? 0}, flaky=${report?.flakyIntermittent ?? 0}, nondeterministic=${report?.nondeterministicOutput ?? 0}, skipped=${report?.skipped ?? 0}`
   ];
 
-  if (report.suggestedNormalizeModes.length > 0) {
-    lines.push(`Normalize Modes: ${style(report.suggestedNormalizeModes.join(", "), ANSI.cyan, useColor)}`);
+  const suggestedModes = Array.isArray(report?.suggestedNormalizeModes) ? report.suggestedNormalizeModes : [];
+  if (suggestedModes.length > 0) {
+    lines.push(`Normalize Modes: ${style(suggestedModes.map((m) => sanitizeLine(String(m))).join(", "), ANSI.cyan, useColor)}`);
   }
-  if (report.invariants.length > 0) {
-    lines.push(`Invariants (${report.invariants.length}):`);
-    for (const inv of report.invariants) {
+  const invs = Array.isArray(report?.invariants) ? report.invariants : [];
+  if (invs.length > 0) {
+    lines.push(`Invariants (${invs.length}):`);
+    for (const inv of invs) {
+      if (!isRecord(inv)) continue;
       const counts = `${inv.passCount}/${inv.runs} pass, ${inv.failCount} fail${inv.skippedCount > 0 ? `, ${inv.skippedCount} skipped` : ""}`;
       const redactedTag = inv.redacted ? ` ${style("[holdout redacted]", ANSI.dim, useColor)}` : "";
-      lines.push(`  - ${classificationBadge(inv.classification, useColor)} ${sanitizeLine(inv.id)} ${style(`(${inv.type}, ${inv.severity})`, ANSI.dim, useColor)} ${counts}${redactedTag}`);
+      lines.push(`  - ${classificationBadge(inv.classification, useColor)} ${sanitizeLine(String(inv.id))} ${style(`(${sanitizeLine(String(inv.type))}, ${sanitizeLine(String(inv.severity))})`, ANSI.dim, useColor)} ${counts}${redactedTag}`);
       if (inv.redacted) continue;
       const signals: string[] = [];
       if (inv.distinctOutputHashes > 1) signals.push(`hashes=${inv.distinctOutputHashes}`);
-      if (inv.nondeterminismKinds.length > 0) signals.push(`kinds=${inv.nondeterminismKinds.join(", ")}`);
+      const kinds = Array.isArray(inv.nondeterminismKinds) ? inv.nondeterminismKinds : [];
+      if (kinds.length > 0) signals.push(`kinds=${kinds.join(", ")}`);
       if (signals.length > 0) lines.push(`    ${style("signals:", ANSI.dim, useColor)} ${signals.join("; ")}`);
-      for (const rule of inv.suggestedRules) lines.push(`    ${style("hint:", ANSI.dim, useColor)} ${sanitizeLine(rule.contractHint)}`);
-      for (const sample of inv.sampleFailures) lines.push(`    ${style("failure:", ANSI.dim, useColor)} ${sanitizeLine(sample)}`);
+      const rules = Array.isArray(inv.suggestedRules) ? inv.suggestedRules : [];
+      for (const rule of rules) {
+        if (isRecord(rule)) lines.push(`    ${style("hint:", ANSI.dim, useColor)} ${sanitizeLine(String(rule.contractHint ?? ""))}`);
+      }
+      const samples = Array.isArray(inv.sampleFailures) ? inv.sampleFailures : [];
+      for (const sample of samples) lines.push(`    ${style("failure:", ANSI.dim, useColor)} ${sanitizeLine(String(sample))}`);
     }
   }
   return lines.join("\n");
