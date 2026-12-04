@@ -1,0 +1,341 @@
+/**
+ * Zero-dependency, linear-time (ReDoS-safe) security helpers shared across
+ * discovery, lock integrity, and diagnostics: secret/vault redaction and
+ * cross-platform path/vault/secret-file containment checks.
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// eslint-disable-next-line no-control-regex
+const ANSI_CSI_RE = /\x1b\[[0-?]{0,64}[ -/]{0,16}[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_NON_WS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+const UNC_OR_DEVICE_PATH_RE = /^(?:\\\\|\/\/)/;
+const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_DRIVE_ANY_RE = /^[A-Za-z]:/;
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+
+const TOKEN_RE = /[^\s"'`<>()[\]{}=]+/g;
+const HOLDOUT_FILENAME_RE = /^holdouts?(?:-[a-z0-9._-]+)?\.json$/i;
+const HOLDOUT_TOKEN_RE =
+  /(?:^|[\\/_])holdouts?(?:-[a-z0-9._-]{1,64})?\.json(?:$|[?#:,;.])|\bholdouts?(?:-[a-z0-9._-]{1,64})?\.json\b/i;
+
+const VAULT_ENV_ASSIGN_RE =
+  /(\bVIBECODE_VAULT_DIR\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
+const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^@\s"'`<>/?#]{1,512})(@)/gi;
+const BARE_USERPASS_RE =
+  /(^|[\s"'`(<\[=])([A-Za-z0-9._~%-]{1,64}:[^@\s"'`<>\/()[\]{}=,;]{1,128})(@[A-Za-z0-9.-]+)/g;
+const SENSITIVE_QUERY_PARAM_RE =
+  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
+const SENSITIVE_JSON_FIELD_RE =
+  /(["']\b(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["'][ \t]*[:=][ \t]*["'])((?:\\[^\r\n]|[^"'\\\r\n])+)(["'])/gi;
+const SENSITIVE_COOKIE_RE = /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)([^\r\n}]+)/gi;
+const SENSITIVE_HEADER_VALUE_RE =
+  /(\b(?:authorization|proxy-authorization|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|password|passwd|secret)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)[ \t]+)?[^\s'",;})&#]+)/gi;
+const SENSITIVE_ENV_KEYWORD_RE =
+  /secret|token|password|passwd|api_?key|private_?key|auth_?key|access_?key|signing_?key|session_?key|jwt|credential/i;
+const SENSITIVE_ENV_ASSIGN_RE =
+  /(\b[A-Z0-9_]{0,48}(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|AUTH_?KEY|CLIENT_?SECRET|ACCESS_?KEY|SIGNING_?KEY|SESSION_?KEY|JWT|CREDENTIAL)[A-Z0-9_]{0,32}[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`;|&},)#]+)/gi;
+const DIGEST_AUTH_RE =
+  /(\bDigest[ \t]+)(?:[A-Za-z0-9_]{1,32}=(?:"[^"\r\n]*"|[^\s,;]+)(?:[ \t]*,[ \t]*[A-Za-z0-9_]{1,32}=(?:"[^"\r\n]*"|[^\s,;]+))*|[A-Za-z0-9._~+/=-]{3,})/gi;
+const AUTH_SCHEME_TOKEN_RE =
+  /(\b(?:Bearer|Basic|Token|ApiKey)[ \t]+)(?:[A-Za-z0-9._~+/=-]{3,}|[^:\s"'`<>]{1,128}:[^\s"'`<>]{1,256})/gi;
+const STANDALONE_API_KEY_RE =
+  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,})\b/g;
+
+const ENV_EXAMPLE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template"]);
+const SECRET_EXACT_NAMES: ReadonlySet<string> = new Set([
+  ".envrc", ".npmrc", ".pypirc", ".netrc", ".htpasswd",
+  "id_rsa", "id_ed25519", "id_dsa", "id_ecdsa",
+  "credentials.json", "service-account.json",
+  "secrets.json", "secrets.yaml", "secrets.yml", "secrets.toml", "token.json"
+]);
+const SECRET_FILE_EXTENSIONS: ReadonlySet<string> = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".crt"]);
+
+/** ASCII-safe lowercase + backslash-to-slash normalizer preserving exact UTF-16 indices. */
+function asciiLowerSlash(value: string): string {
+  return value.replace(/[A-Z\\]/g, (ch) => (ch === "\\" ? "/" : ch.toLowerCase()));
+}
+
+function getActiveVaultPrefixes(): string[] {
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (!envVault) return [];
+  const out = new Set<string>();
+  const addVariant = (candidate: string): void => {
+    const trimmed = candidate.trim().replace(/[\\/]+$/, "");
+    if (trimmed.length < 3 || trimmed === "." || trimmed === "..") return;
+    if (path.parse(trimmed).root === trimmed) return;
+    const abs = path.resolve(trimmed);
+    if (abs === path.parse(abs).root) return;
+    out.add(asciiLowerSlash(trimmed));
+  };
+  addVariant(envVault);
+  const absVault = path.resolve(envVault);
+  addVariant(absVault);
+  try {
+    if (fs.existsSync(absVault)) addVariant(fs.realpathSync(absVault));
+  } catch {
+    // ignore inaccessible vault path
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
+function redactSpacedVaultPrefixes(text: string, spacedPrefixes: readonly string[]): string {
+  let current = text;
+  for (const needle of spacedPrefixes) {
+    const normalized = asciiLowerSlash(current);
+    let idx = normalized.indexOf(needle);
+    if (idx === -1) continue;
+    let out = "";
+    let cursor = 0;
+    while (idx !== -1) {
+      out += current.slice(cursor, idx) + "[REDACTED_VAULT]";
+      let end = idx + needle.length;
+      while (end < current.length && !/[\s"'`<>()[\]{}=]/.test(current[end])) end++;
+      cursor = end;
+      idx = normalized.indexOf(needle, cursor);
+    }
+    out += current.slice(cursor);
+    current = out;
+  }
+  return current;
+}
+
+/**
+ * Redacts secrets, credentials, auth headers/tokens, sensitive query/env/JSON fields,
+ * `.vibecode-vault` paths, holdout filenames, and active `VIBECODE_VAULT_DIR` paths
+ * in strict O(N) linear time (ReDoS-proof).
+ */
+export function redactSensitiveText(text: string): string {
+  let out = String(text ?? "");
+  if (!out) return "";
+
+  if (out.includes("\x1b")) out = out.replace(ANSI_CSI_RE, "");
+  out = out.replace(CONTROL_CHARS_NON_WS_RE, "");
+
+  let norm = asciiLowerSlash(out);
+  if (norm.includes("vibecode_vault_dir")) {
+    out = out.replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
+    norm = asciiLowerSlash(out);
+  }
+
+  const vaultPrefixes = getActiveVaultPrefixes();
+  const matchedPrefixes = vaultPrefixes.filter((p) => norm.includes(p));
+  if (matchedPrefixes.length > 0) {
+    const spaced = matchedPrefixes.filter((p) => p.includes(" "));
+    if (spaced.length > 0) {
+      out = redactSpacedVaultPrefixes(out, spaced);
+      norm = asciiLowerSlash(out);
+    }
+  }
+
+  const tokenPrefixes = matchedPrefixes.filter((p) => !p.includes(" "));
+  if (norm.includes(".vibecode-vault") || norm.includes("holdout") || tokenPrefixes.length > 0) {
+    out = out.replace(TOKEN_RE, (tok) => {
+      const normTok = asciiLowerSlash(tok);
+      if (normTok.includes(".vibecode-vault")) return "[REDACTED_VAULT]";
+      if (normTok.includes("holdout") && HOLDOUT_TOKEN_RE.test(tok)) return "[REDACTED_VAULT]";
+      for (const prefix of tokenPrefixes) {
+        if (normTok.includes(prefix)) return "[REDACTED_VAULT]";
+      }
+      return tok;
+    });
+  }
+
+  if (out.includes("@")) {
+    if (out.includes("://")) out = out.replace(URL_USERINFO_RE, "$1[REDACTED]$3");
+    if (out.includes(":")) out = out.replace(BARE_USERPASS_RE, "$1[REDACTED]$3");
+  }
+
+  const hasAssign = out.includes("=") || out.includes(":");
+  if (hasAssign) {
+    if (out.includes("=") && (out.includes("?") || out.includes("&"))) {
+      out = out.replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]");
+    }
+    if (out.includes('"') || out.includes("'")) {
+      out = out.replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3");
+    }
+    out = out
+      .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
+      .replace(DIGEST_AUTH_RE, "$1[REDACTED]")
+      .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]");
+    if (SENSITIVE_ENV_KEYWORD_RE.test(out)) {
+      out = out.replace(SENSITIVE_ENV_ASSIGN_RE, "$1[REDACTED]");
+    }
+  } else if (/digest[ \t]/i.test(out)) {
+    out = out.replace(DIGEST_AUTH_RE, "$1[REDACTED]");
+  }
+
+  return out
+    .replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]")
+    .replace(STANDALONE_API_KEY_RE, "[REDACTED]");
+}
+
+/** Redacts text, collapses whitespace/newlines to a single line, and optionally bounds length. */
+export function sanitizeSingleLine(text: string, maxChars?: number): string {
+  const raw = String(text ?? "");
+  const boundedInput =
+    typeof maxChars === "number" && maxChars > 0 && raw.length > maxChars
+      ? raw.slice(0, maxChars + 256)
+      : raw;
+  const clean = redactSensitiveText(boundedInput).replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
+  if (typeof maxChars === "number" && maxChars > 0 && clean.length > maxChars) {
+    return `${clean.slice(0, Math.max(0, maxChars - 3))}...`;
+  }
+  return clean;
+}
+
+/**
+ * Rejects NUL bytes, ASCII control chars, UNC/device paths, drive-relative paths,
+ * leading backslashes, Windows drive-letter paths on POSIX, and backslash-normalized
+ * `..` / `../` parent escapes.
+ */
+export function hasCrossPlatformPathEscape(rawPath: string): boolean {
+  if (typeof rawPath !== "string") return true;
+  if (UNSAFE_PATH_CONTROL_RE.test(rawPath)) return true;
+  const raw = rawPath.trim();
+  if (!raw) return false;
+  if (UNC_OR_DEVICE_PATH_RE.test(raw) || WINDOWS_DRIVE_RELATIVE_RE.test(raw) || raw.startsWith("\\")) {
+    return true;
+  }
+  if (process.platform !== "win32" && WINDOWS_DRIVE_ANY_RE.test(raw)) {
+    return true;
+  }
+  const isAbsLike = path.isAbsolute(raw) || WINDOWS_DRIVE_ABS_RE.test(raw);
+  if (!isAbsLike) {
+    const posixNorm = path.posix.normalize(raw.replace(/\\/g, "/"));
+    if (posixNorm === ".." || posixNorm.startsWith("../") || posixNorm.startsWith("/")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether `targetPath` is contained within `baseDir`, handling Windows
+ * case-insensitivity and cross-drive paths safely.
+ */
+export function isPathWithinDir(
+  targetPath: string,
+  baseDir: string,
+  options: { allowEqual?: boolean } = {}
+): boolean {
+  if (!targetPath || !baseDir) return false;
+  const allowEqual = options.allowEqual !== false;
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const baseCmp = process.platform === "win32" ? resolvedBase.toLowerCase() : resolvedBase;
+  const targetCmp = process.platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const rel = path.relative(baseCmp, targetCmp);
+  if (rel === "") return allowEqual;
+  if (path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`) || rel.startsWith("../")) {
+    return false;
+  }
+  return true;
+}
+
+/** Checks path segments split on `/` or `\` for `.vibecode-vault`, `holdout`/`holdouts`, or `holdout(s)-*.json`. */
+export function hasVaultOrHoldoutSegment(relPath: string): boolean {
+  if (typeof relPath !== "string" || !relPath) return false;
+  for (const segment of relPath.split(/[/\\]+/)) {
+    if (!segment) continue;
+    const lower = segment.toLowerCase();
+    if (
+      lower.includes(".vibecode-vault") ||
+      lower === "holdout" ||
+      lower === "holdouts" ||
+      HOLDOUT_FILENAME_RE.test(lower)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectVaultRoots(): string[] {
+  const roots: string[] = [];
+  const addRoot = (raw: string): void => {
+    const abs = path.resolve(raw);
+    if (abs === path.parse(abs).root) return;
+    roots.push(abs);
+    try {
+      if (fs.existsSync(abs)) {
+        const real = fs.realpathSync(abs);
+        if (real !== abs && real !== path.parse(real).root) roots.push(real);
+      }
+    } catch {
+      // ignore inaccessible vault root
+    }
+  };
+  addRoot(path.join(os.homedir(), ".vibecode-vault"));
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (envVault) addRoot(envVault);
+  return roots;
+}
+
+/**
+ * Returns true if `targetPath` (or its `realpathSync` target when existing) refers
+ * to a vault/holdout path or lies inside `VIBECODE_VAULT_DIR` or `~/.vibecode-vault`.
+ */
+export function isInsideVaultDirectory(targetPath: string): boolean {
+  if (typeof targetPath !== "string" || !targetPath.trim()) return false;
+  const trimmed = targetPath.trim();
+  if (hasVaultOrHoldoutSegment(trimmed)) return true;
+
+  const candidates = [path.resolve(trimmed)];
+  try {
+    if (fs.existsSync(candidates[0])) {
+      const real = fs.realpathSync(candidates[0]);
+      if (real !== candidates[0]) {
+        if (hasVaultOrHoldoutSegment(real)) return true;
+        candidates.push(real);
+      }
+    }
+  } catch {
+    // ignore inaccessible target path
+  }
+
+  for (const vaultRoot of collectVaultRoots()) {
+    for (const candidate of candidates) {
+      if (isPathWithinDir(candidate, vaultRoot, { allowEqual: true })) return true;
+    }
+  }
+  return false;
+}
+
+export function isEnvExampleFileName(baseName: string): boolean {
+  return ENV_EXAMPLE_NAMES.has(baseName.toLowerCase());
+}
+
+/** Checks whether a relative path refers to a secret, vault/holdout, or excluded file. */
+export function isSecretRelativePath(
+  relPath: string,
+  options: { allowEnvExample?: boolean; ignoredSegments?: ReadonlySet<string> } = {}
+): boolean {
+  if (typeof relPath !== "string" || !relPath) return true;
+  const normalized = relPath.replace(/\\/g, "/");
+  if (hasVaultOrHoldoutSegment(normalized)) return true;
+  const segments = normalized.split("/");
+  const lastIdx = segments.length - 1;
+  const baseName = segments[lastIdx]?.toLowerCase() ?? "";
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const lower = seg.toLowerCase();
+    if (!seg || seg === "." || seg === "..") continue;
+    if (options.ignoredSegments?.has(lower)) return true;
+    if (lower === ".env" || lower.startsWith(".env.")) {
+      if (!(i === lastIdx && options.allowEnvExample && ENV_EXAMPLE_NAMES.has(lower))) {
+        return true;
+      }
+    }
+  }
+  if (options.allowEnvExample && ENV_EXAMPLE_NAMES.has(baseName)) return false;
+  if (SECRET_EXACT_NAMES.has(baseName) || baseName.includes(".secret")) return true;
+  return SECRET_FILE_EXTENSIONS.has(path.posix.extname(baseName));
+}

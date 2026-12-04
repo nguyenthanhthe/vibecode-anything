@@ -4,8 +4,8 @@
  */
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { hasCrossPlatformPathEscape, isInsideVaultDirectory } from "../core/security.js";
 import { bboxIoU, compareRegionsIoU, decodeImage, resizeRgba } from "../core/visual.js";
 import type { BBox, LayoutRegion, MatchedRegion, RgbaImage } from "../core/types.js";
 
@@ -64,12 +64,6 @@ const MAX_INPUT_PIXELS = 64 * 1024 * 1024;
 const MAX_IMAGE_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_BBOX_REGIONS = 256;
 const GENERIC_REGION_ID_RE = /^r-\d+$/;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_PATH_CHARS_RE = /[\u0000-\u001f\u007f]/;
-const UNC_OR_DEVICE_PATH_RE = /^(?:\\\\|\/\/)/;
-const DRIVE_RELATIVE_PATH_RE = /^[A-Za-z]:(?![\\/])/;
-const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
-const HOLDOUT_FILE_RE = /(?:^|[\\/_])holdouts?(?:-[a-z0-9._-]+)?\.json(?:$|[?#:,;])|\bholdouts?(?:-[a-z0-9._-]+)?\.json\b/i;
 
 const QUADRANTS: ReadonlyArray<{ id: SpatialQuadrantId; short: string; row: 0 | 1 | 2; col: 0 | 1 | 2 }> = [
   { id: "top-left", short: "TL", row: 0, col: 0 },
@@ -130,54 +124,10 @@ function buildSummary(cells: readonly SpatialCell[], hottest: readonly SpatialQu
   return `Overall diff ${(overallDiffRatio * 100).toFixed(1)}%; hottest quadrants: ${topDesc}.`;
 }
 
-function isSameOrInsideDir(baseDir: string, targetPath: string): boolean {
-  const normBase = process.platform === "win32" ? baseDir.toLowerCase() : baseDir;
-  const normTarget = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
-  const rel = path.relative(normBase, normTarget);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel));
-}
-
-function isVaultOrHoldoutPath(rawOrReal: string): boolean {
-  if (rawOrReal.toLowerCase().includes(".vibecode-vault") || HOLDOUT_FILE_RE.test(rawOrReal)) {
-    return true;
-  }
-  const defaultVault = path.join(os.homedir(), ".vibecode-vault");
-  if (isSameOrInsideDir(defaultVault, rawOrReal)) return true;
-  try {
-    if (fs.existsSync(defaultVault) && isSameOrInsideDir(fs.realpathSync(defaultVault), rawOrReal)) {
-      return true;
-    }
-  } catch {
-    // ignore inaccessible default vault
-  }
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (envVault) {
-    const vaultAbs = path.resolve(envVault);
-    if (isSameOrInsideDir(vaultAbs, rawOrReal)) return true;
-    try {
-      if (fs.existsSync(vaultAbs) && isSameOrInsideDir(fs.realpathSync(vaultAbs), rawOrReal)) {
-        return true;
-      }
-    } catch {
-      // ignore inaccessible env vault
-    }
-  }
-  return false;
-}
-
 function isSafeDirectImagePath(filePath: unknown): filePath is string {
   if (typeof filePath !== "string") return false;
-  if (UNSAFE_PATH_CHARS_RE.test(filePath)) return false;
   const raw = filePath.trim();
-  if (!raw) return false;
-  if (UNC_OR_DEVICE_PATH_RE.test(raw) || DRIVE_RELATIVE_PATH_RE.test(raw)) return false;
-  if (process.platform !== "win32" && (WINDOWS_DRIVE_PATH_RE.test(raw) || raw.startsWith("\\"))) return false;
-  if (raw.includes("\\")) {
-    const posixNorm = path.posix.normalize(raw.replace(/\\/g, "/"));
-    if (posixNorm === ".." || posixNorm.startsWith("../")) return false;
-  }
-  if (isVaultOrHoldoutPath(raw)) return false;
-  return true;
+  return Boolean(raw) && !hasCrossPlatformPathEscape(filePath) && !isInsideVaultDirectory(raw);
 }
 
 function isValidRgbaImage(img: RgbaImage | null | undefined): img is RgbaImage {
@@ -330,7 +280,7 @@ export async function computeSpatialHeatmapFromFiles(
     if (candStat.size <= 0 || candStat.size > MAX_IMAGE_FILE_BYTES) return null;
     const realRef = fs.realpathSync(refResolved);
     const realCand = fs.realpathSync(candResolved);
-    if (isVaultOrHoldoutPath(realRef) || isVaultOrHoldoutPath(realCand)) return null;
+    if (isInsideVaultDirectory(realRef) || isInsideVaultDirectory(realCand)) return null;
     const [refImg, candImg] = await Promise.all([decodeImage(realRef), decodeImage(realCand)]);
     return computeSpatialQuadrantHeatmap(refImg, candImg, options);
   } catch {
