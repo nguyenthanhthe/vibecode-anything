@@ -232,6 +232,29 @@ test(
   }
 );
 
+test(
+  "examples/09-http-file-regression/run.ts executes .http auto-ingest, secret stripping, and diff --baseline gating cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "09-http-file-regression");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(res.status, 0, `09-http-file-regression failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. ingest requests\.http -> ok \(/);
+    assert.match(res.stdout, /2\. baseline verify fixed-api -> exit 0 \(/);
+    assert.match(res.stdout, /3\. regression diff --baseline \(broken-api\) -> exit 1 \(\[REGRESSION\], /);
+    assert.match(res.stdout, /4\. recovery diff --baseline \(fixed-api\) -> exit 0 \(\[IMPROVED\], /);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -249,7 +272,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "04-autonomous-run-loop", "README.md"),
     path.join(ROOT, "examples", "05-openapi-yaml-rebuild", "README.md"),
     path.join(ROOT, "examples", "07-curl-postman-rebuild", "README.md"),
-    path.join(ROOT, "examples", "08-graphql-api-rebuild", "README.md")
+    path.join(ROOT, "examples", "08-graphql-api-rebuild", "README.md"),
+    path.join(ROOT, "examples", "09-http-file-regression", "README.md")
   ];
 
   for (const file of docPaths) {
