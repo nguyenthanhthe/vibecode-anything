@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import { VibecodeError } from "./errors.js";
-import { decodePng, readImageDimensions, encodePng } from "./png.js";
+import { VibecodeError, errorMessage } from "./errors.js";
+import { PNG_SIG, decodePng, readImageDimensions, encodePng } from "./png.js";
 import { loadSharp } from "./adapters.js";
 import type {
   BBox,
@@ -21,8 +21,10 @@ export async function decodeImage(
 ): Promise<DecodedImage> {
   const buf = fs.readFileSync(filePath);
   const dims = readImageDimensions(buf);
+  const hasPngSig = buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIG);
+  const looksLikePng = dims?.format === "png" || hasPngSig || /\.png$/i.test(filePath);
   let pngErr: unknown = null;
-  if (dims && dims.format === "png") {
+  if (dims?.format === "png" || hasPngSig) {
     try {
       const decoded = decodePng(buf);
       return { ...decoded, format: "png", backend: "png-native" };
@@ -34,21 +36,32 @@ export async function decodeImage(
   const explicitSharp = Object.prototype.hasOwnProperty.call(deps, "sharp") ? deps.sharp : undefined;
   const sharp = explicitSharp === null ? null : (explicitSharp || (await loadSharp(deps)));
   if (sharp) {
-    const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-    return {
-      width: info.width,
-      height: info.height,
-      data: new Uint8Array(data),
-      format: dims?.format || "unknown",
-      backend: "sharp"
-    };
+    try {
+      const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      return {
+        width: info.width,
+        height: info.height,
+        data: new Uint8Array(data),
+        format: dims?.format || "unknown",
+        backend: "sharp"
+      };
+    } catch (err: unknown) {
+      if (err instanceof VibecodeError) throw err;
+      throw new VibecodeError("UNSUPPORTED_FORMAT", `Failed to decode image ${filePath}: ${errorMessage(err)}`);
+    }
   }
 
   if (pngErr) throw pngErr;
+  if (!dims) {
+    throw new VibecodeError(
+      "UNSUPPORTED_FORMAT",
+      looksLikePng ? `Not a valid PNG image: ${filePath}` : `Unrecognized or corrupt image format: ${filePath}`
+    );
+  }
 
   throw new VibecodeError(
     "ADAPTER_MISSING",
-    `Cannot decode ${dims?.format || "unknown"} image without the optional 'sharp' adapter`,
+    `Cannot decode ${dims.format} image without the optional 'sharp' adapter`,
     {
       adapter: "sharp",
       installHint: "npm install sharp",

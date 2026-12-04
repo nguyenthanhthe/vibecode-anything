@@ -3,6 +3,9 @@ import { VibecodeError, errorMessage } from "./errors.js";
 import type { ImageDimensions, RgbaImage } from "./types.js";
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_PNG_CHUNK_LEN = 0x7fffffff;
+const MAX_PNG_DIMENSION = 32768;
+const MAX_PNG_PIXELS = 64 * 1024 * 1024; // 64 MP cap (~256 MB RGBA) to prevent OOM/decompression bombs
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -63,6 +66,8 @@ export function decodePng(buffer: Buffer | Uint8Array): RgbaImage {
   }
   let off = 8;
   let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
+  let sawIhdr = false;
+  let sawIend = false;
   let palette: Buffer | null = null;
   let trns: Buffer | null = null;
   const idat: Buffer[] = [];
@@ -71,14 +76,36 @@ export function decodePng(buffer: Buffer | Uint8Array): RgbaImage {
     const type = buf.toString("ascii", off + 4, off + 8);
     const dataStart = off + 8;
     const dataEnd = dataStart + len;
-    if (dataEnd + 4 > buf.length) throw new VibecodeError("UNSUPPORTED_FORMAT", "Truncated PNG chunk");
+    if (len > MAX_PNG_CHUNK_LEN || dataEnd + 4 > buf.length) {
+      throw new VibecodeError("UNSUPPORTED_FORMAT", "Truncated or oversized PNG chunk");
+    }
+    const expectedCrc = readUInt32(buf, dataEnd);
+    const actualCrc = crc32(buf.subarray(off + 4, dataEnd));
+    if (actualCrc !== expectedCrc) {
+      throw new VibecodeError(
+        "UNSUPPORTED_FORMAT",
+        `Corrupt PNG chunk CRC in ${type} (expected 0x${expectedCrc.toString(16)}, got 0x${actualCrc.toString(16)})`
+      );
+    }
     const data = buf.subarray(dataStart, dataEnd);
     if (type === "IHDR") {
+      if (data.length !== 13) {
+        throw new VibecodeError("UNSUPPORTED_FORMAT", `Invalid PNG IHDR chunk length ${data.length}`);
+      }
+      sawIhdr = true;
       width = readUInt32(data, 0);
       height = readUInt32(data, 4);
       bitDepth = data[8];
       colorType = data[9];
+      const compression = data[10];
+      const filterMethod = data[11];
       interlace = data[12];
+      if (compression !== 0 || filterMethod !== 0) {
+        throw new VibecodeError(
+          "UNSUPPORTED_FORMAT",
+          `Unsupported PNG compression/filter method (${compression}/${filterMethod})`
+        );
+      }
     } else if (type === "PLTE") {
       palette = Buffer.from(data);
     } else if (type === "tRNS") {
@@ -86,26 +113,37 @@ export function decodePng(buffer: Buffer | Uint8Array): RgbaImage {
     } else if (type === "IDAT") {
       idat.push(Buffer.from(data));
     } else if (type === "IEND") {
+      sawIend = true;
       break;
     }
-    off = dataEnd + 4; // skip CRC
+    off = dataEnd + 4;
   }
 
-  if (!width || !height) throw new VibecodeError("UNSUPPORTED_FORMAT", "PNG missing IHDR");
+  if (!sawIend && off < buf.length) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", "Truncated PNG chunk header");
+  }
+  if (!sawIhdr || !width || !height) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", "PNG missing IHDR or has zero dimensions");
+  }
+  if (width > MAX_PNG_DIMENSION || height > MAX_PNG_DIMENSION || width * height > MAX_PNG_PIXELS) {
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `PNG dimensions ${width}x${height} exceed maximum supported size`);
+  }
   if (bitDepth !== 8) throw new VibecodeError("UNSUPPORTED_FORMAT", `Unsupported PNG bit depth ${bitDepth} (only 8-bit supported)`);
   if (interlace !== 0) throw new VibecodeError("UNSUPPORTED_FORMAT", "Interlaced PNG is not supported; convert to non-interlaced");
   const channels = channelsFor(colorType);
   if (colorType === 3 && !palette) throw new VibecodeError("UNSUPPORTED_FORMAT", "Indexed PNG missing PLTE");
+  if (idat.length === 0) throw new VibecodeError("UNSUPPORTED_FORMAT", "PNG missing IDAT chunk");
+
+  const rowLen = width * channels;
+  const expected = (rowLen + 1) * height;
 
   let raw: Buffer;
   try {
-    raw = zlib.inflateSync(Buffer.concat(idat));
+    raw = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: expected + 1024 });
   } catch (err: unknown) {
     throw new VibecodeError("UNSUPPORTED_FORMAT", `Failed to inflate PNG data: ${errorMessage(err)}`);
   }
 
-  const rowLen = width * channels;
-  const expected = (rowLen + 1) * height;
   if (raw.length < expected) throw new VibecodeError("UNSUPPORTED_FORMAT", "PNG pixel data is truncated");
 
   const pixels = new Uint8Array(height * rowLen);
@@ -206,7 +244,11 @@ export function readImageDimensions(buffer: Buffer | Uint8Array): ImageDimension
   const buf = toBuffer(buffer);
   if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIG)) {
     if (buf.length < 24) return null;
-    return { format: "png", width: readUInt32(buf, 16), height: readUInt32(buf, 20) };
+    if (buf.toString("ascii", 12, 16) !== "IHDR" || readUInt32(buf, 8) < 13) return null;
+    const width = readUInt32(buf, 16);
+    const height = readUInt32(buf, 20);
+    if (!width || !height) return null;
+    return { format: "png", width, height };
   }
   // JPEG
   if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {

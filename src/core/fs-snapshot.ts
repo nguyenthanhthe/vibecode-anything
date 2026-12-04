@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { diffLines } from "./diff.js";
+import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
 import type { CommandExecOptions, CommandExecResult, DiffLinesResult, FsEffectEntry } from "./types.js";
 
 export const DETERMINISTIC_CLI_ENV: Readonly<Record<string, string>> = {
@@ -305,20 +306,35 @@ export async function runSandboxedCommand(
   options: CommandExecOptions = {}
 ): Promise<CommandExecResult> {
   const timeoutMs = options.timeoutMs ?? 10000;
-  const useShell = Boolean(options.shell) || (process.platform === "win32" && /\.(cmd|bat)$/i.test(target));
+  const strArgs = args.map(String);
+  const useShell = Boolean(options.shell);
+  const winCmd = !useShell && isWindowsCmdShim(target);
   const env = options.env ? { ...process.env, ...options.env } : process.env;
   const started = Date.now();
 
   let child: ChildProcess;
   try {
-    child = spawn(target, args.map(String), {
-      cwd: options.cwd,
-      env,
-      shell: useShell,
-      windowsHide: true,
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"]
-    });
+    if (winCmd) {
+      const spec = buildWindowsCmdSpawn(target, strArgs);
+      child = spawn(spec.command, spec.args, {
+        cwd: options.cwd,
+        env,
+        shell: false,
+        windowsVerbatimArguments: true,
+        windowsHide: true,
+        detached: false,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } else {
+      child = spawn(target, strArgs, {
+        cwd: options.cwd,
+        env,
+        shell: useShell,
+        windowsHide: true,
+        detached: process.platform !== "win32",
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    }
   } catch (err: unknown) {
     const errObj = err instanceof Error ? err : new Error(String(err));
     return {
