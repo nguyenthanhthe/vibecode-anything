@@ -636,3 +636,27 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **474 / 475 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **88 / 88 subtle bugs caught (100.0%)** across all **13** benchmark tasks & **9** categories vs. **0 / 88 (0.0%)** baseline; warm `--cache` replay achieved **2.65x** speedup (`3437.9 ms` cold vs. `1295.8 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **122 files**, `446.6 kB` tarball (`2.1 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 26 — `96/96` Subtle-Bug Benchmark Milestone, Example 13 & GitHub Pages `96/96` Sync (`feat/cycle-26`)
+
+### Shipped Changes (3-Worker Disjoint Neon Swarm)
+
+1. **`bench-96-milestone` (`benchmarks/tasks/14-client-codegen-har-replay/TASK.md`, `benchmarks/tasks/14-client-codegen-har-replay/task.ts`, `benchmarks/run.ts`):**
+   - Added benchmark Task 14 verifying `exportClientCode` (`ts-fetch`, `python`, `go` + strict `tsc --noEmit` & live execution against `startContractMockServer`), `exportHarArchive` (W3C HAR 1.2 `http` + `web_route` lossless `ingest()` -> `verifyContract()` roundtrip in isolated `os.tmpdir()` + `VIBECODE_VAULT_DIR`), and hardened Cycle 23/25 security defenses (holdout opacity, CRLF/C0/non-Latin1 HTTP header filtering, circular schema DoS break at depth 1, secret/CSRF/XSRF/`#hash`/vault stripping).
+   - Added **8** new subtle-bug mutants (`+2 web`, `+4 api`, `+2 anticheat`), scaling the benchmark suite from `88 / 88` to **96 / 96 (`100.0%`)** caught across **14** tasks and **9** categories (`cli: 7, web: 12, image: 5, video: 5, api: 42, repo: 5, anticheat: 11, holdout: 6, sandbox: 3`) vs. `0 / 96` baseline.
+2. **`example-13-showcase` (`examples/13-client-codegen-har-replay/`):**
+   - Created self-contained offline walkthrough (`openapi.yaml`, `web-routes.contract.json`, `run.ts`, `README.md`) executing in `os.tmpdir()` + isolated `VIBECODE_VAULT_DIR`, proving `ingest` + `merge` -> `export-client` (`ts-fetch`, `python`, `go` + live `200`/`201`/`404` execution against `startContractMockServer`) -> `export-har` (HAR 1.2 lossless `verify` at `5/5` hard parity `100%`).
+3. **`viral-pages-96-sync` (`docs/index.html`, `test/pages-site.test.ts`):**
+   - Updated zero-asset static GitHub Pages showcase to **96 / 96** vs **0 / 96** across **14 tasks** & **9 categories**, showcased `export-client` (`ts-fetch`, `python`, `go`) and `export-har` (`W3C HAR 1.2`), kept `docs/index.html` at **88,930 bytes** (`< 90 KB`), and updated `test/pages-site.test.ts` guards.
+- **Coordinator Wiring:** Wired Example 13 E2E & CLI-parity checks into `test/examples-docs.test.ts` and `examples/README.md`, synced `README.md` (`96/96` badge, benchmark breakdown, Example 13), `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 26`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **475 / 476 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **96 / 96 subtle bugs caught (100.0%)** across all **14** benchmark tasks & **9** categories vs. **0 / 96 (0.0%)** baseline; warm `--cache` replay achieved **2.56x** speedup (`3763.2 ms` cold vs. `1468 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **122 files**, `446.7 kB` tarball (`2.1 MB` unpacked), zero test/temp leaks.

@@ -94,3 +94,6 @@
 
 - [x] **Typed Client Codegen (`export-client`), W3C HAR 1.2 Export (`export-har`) & Cycle 23 Red-Team Hardening**
   - **Scope:** Built zero-dep `exportClientCode`/`writeClientCode`/`formatPrettyClientExport` (`src/core/client-codegen.ts`, CLI `export-client` for `ts-fetch`/`python`/`go`, `test/client-codegen.test.ts`), reverse HAR 1.2 exporter `exportHarArchive`/`writeHarArchive`/`formatPrettyHarExport` (`src/core/har-export.ts`, CLI `export-har`, `test/har-export.test.ts`), SDK exports (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle23.test.ts` + 10 hardened security/DoS fixes (`M1`–`M5c` in `mock-server.ts`, `H1`–`H3` in `http-export.ts`).
+
+- [x] **96/96 Subtle-Bug Benchmark Milestone, Example 13 & GitHub Pages 96/96 Refresh**
+  - **Scope:** Added `benchmarks/tasks/14-client-codegen-har-replay` + 8 mutants expanding benchmarks to **96 / 96 (`100.0%`)** across **14** tasks & **9** categories vs `0 / 96` baseline (`benchmarks/run.ts`), added offline runnable `examples/13-client-codegen-har-replay/` (`test/examples-docs.test.ts`, `examples/README.md`), and synced zero-asset `docs/index.html` (`88,930` bytes, `test/pages-site.test.ts`) + `README.md` to `96 / 96`.

@@ -341,6 +341,38 @@ test(
   }
 );
 
+test(
+  "examples/13-client-codegen-har-replay/run.ts executes export-client, live ts-fetch calls, and export-har roundtrip cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "13-client-codegen-har-replay");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `13-client-codegen-har-replay failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ingest openapi\.yaml \+ merge web-routes -> ok \(/);
+    assert.match(
+      res.stdout,
+      /2\. export-client \(ts-fetch, python, go\) & live ts-fetch execution -> ok \(/
+    );
+    assert.match(
+      res.stdout,
+      /3\. export-har \(HAR 1\.2\) & lossless roundtrip verify -> ok \(/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -362,7 +394,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "09-http-file-regression", "README.md"),
     path.join(ROOT, "examples", "10-export-tests-bruno-merge", "README.md"),
     path.join(ROOT, "examples", "11-openapi-playwright-export", "README.md"),
-    path.join(ROOT, "examples", "12-mock-server-http-export", "README.md")
+    path.join(ROOT, "examples", "12-mock-server-http-export", "README.md"),
+    path.join(ROOT, "examples", "13-client-codegen-har-replay", "README.md")
   ];
 
   for (const file of docPaths) {
