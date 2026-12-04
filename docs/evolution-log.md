@@ -848,3 +848,28 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **667 / 668 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **128 / 128 subtle bugs caught (100.0%)** across all **18** benchmark tasks & **9** categories vs. **0 / 128 (0.0%)** baseline; warm `--cache` replay achieved **2.76x** speedup (`4462.9 ms` cold vs. `1614.7 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **138 files**, `590.1 kB` tarball (`2.8 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 35 — OpenRPC 1.x Ingestor (`openrpc`), Server Scaffold Generator (`export-server`) & Cycle 33 Red-Team Security Hardening
+
+- **Spawned Swarm Workers (`workspace: "share"`, model: `gemini-4-neon-high`, all merged & retired cleanly):**
+  1. **`openrpc-jsonrpc-ingestor` (`src/ingestors/openrpc.ts`, `test/openrpc-ingestor.test.ts`):**
+     - Built zero-dep OpenRPC 1.x JSON/YAML ingestor supporting `$ref` / `allOf` / `oneOf` with depth/cycle bounds, `paramStructure` (`by-name`, `by-position`, `either`), JSON-RPC 2.0 request/result envelope synthesis, server URL extraction, and secret/URL/header/KV redaction (`6 / 6` tests pass).
+  2. **`server-scaffold-exporter` (`src/core/server-export.ts`, `test/server-export.test.ts`):**
+     - Built zero-dep contract-to-server code generator compiling visible HTTP & web route invariants into runnable `node-http`, `express-ts` (strict TypeScript), and `python-http` starter servers (`--port`, `--strict`, `--pretty`) with 100% holdout invisibility, Day-1 secret/vault stripping, and template/prototype-pollution defenses (`9 / 9` tests pass).
+  3. **`adversarial-cycle33-sec` (`test/adversarial-cycle33.test.ts`):**
+     - Audited Cycle 33 `src/ingestors/proto.ts` & `src/core/ci-export.ts` across `28` adversarial tests (`P1`–`P14` & `C1`–`C14`), identifying 13 subtle vulnerabilities (`P1`–`P7`, `C1`–`C6`) and 15 hardened controls.
+- **Coordinator Hardening (`src/ingestors/proto.ts`, `src/core/ci-export.ts`, `test/adversarial-cycle33.test.ts`):**
+  - Hardened all `13` Cycle 33 findings: added schema-aware `scrubSchemaDeep` to avoid JSON Schema keyword poisoning, generalized RFC 3986 + protocol-relative `//` userinfo regexes, added malformed/templated URL query-param filtering, expanded `SENSITIVE_FIELD_RE` + RFC 7616 `Digest` + escape-aware inline JSON KVs, scrubbed parser errors & `sources[0].ref`, stripped decoded NUL/ANSI/CRLF controls and normalized path spaces in `proto.ts`; implemented Bidi-first + two-phase fixed-point expression stripping, OAuth/`hmac`/`signature`/`//`/escaped-quote redaction, decoded URL query key/value filtering, Makefile `#`/`\` escaping, unsafe target scheme & `[REDACTED_URL]` slice rejection, and `CONTRACT_INVALID` / scrubbed directory error paths in `ci-export.ts`. Flipped all 13 findings to `[HARDENED]` (`49 / 49` pass across `proto-ingestor`, `ci-export`, and `adversarial-cycle33`).
+- **End-to-End Wiring:** Wired `openrpc` & `export-server` across `src/core/types.ts`, `src/ingestors/index.ts` (including single-line JSON detection), `src/index.ts`, `src/cli.ts`, `test/sdk-exports.test.ts`, `test/cli.test.ts` (`14l`, `14m`), `skills/vibecode-anything/SKILL.md` (`72` lines `< 80`), `README.md`, `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 35`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Skill Budget (`skills/vibecode-anything/SKILL.md`):** **72 lines** (`< 80`).
+- **Test Suite (`npm test`):** **710 / 711 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **128 / 128 subtle bugs caught (100.0%)** across all **18** benchmark tasks & **9** categories vs. **0 / 128 (0.0%)** baseline; warm `--cache` replay achieved **2.68x** speedup (`4419.7 ms` cold vs. `1650.4 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **142 files**, `637.2 kB` tarball (`3.1 MB` unpacked), zero test/temp leaks.

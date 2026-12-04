@@ -77,6 +77,17 @@ export type {
   ParsedProtoRpc,
   ParsedProtoSpec
 } from "./ingestors/proto.js";
+export {
+  ingestOpenRpc,
+  isOpenRpcDoc,
+  isOpenRpcText,
+  parseOpenRpcSpec
+} from "./ingestors/openrpc.js";
+export type {
+  ParsedOpenRpcMethod,
+  ParsedOpenRpcParam,
+  ParsedOpenRpcSpec
+} from "./ingestors/openrpc.js";
 
 // Oracles
 export {
@@ -383,6 +394,16 @@ export type {
   ExportCiOptions,
   ExportCiResult
 } from "./core/ci-export.js";
+export {
+  exportServerScaffold,
+  formatPrettyServerExport,
+  writeServerScaffold
+} from "./core/server-export.js";
+export type {
+  ExportServerOptions,
+  ExportServerResult,
+  ServerExportFormat
+} from "./core/server-export.js";
 export {
   compileMockRoutes,
   createContractMockServer,

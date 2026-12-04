@@ -66,6 +66,12 @@ import {
   formatPrettyCiExport,
   type CiExportFormat
 } from "./core/ci-export.js";
+import {
+  exportServerScaffold,
+  writeServerScaffold,
+  formatPrettyServerExport,
+  type ServerExportFormat
+} from "./core/server-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "./core/mock-server.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
@@ -1362,6 +1368,7 @@ const VALID_SCHEMA_EXPORT_FORMATS = new Set(["zod", "json-schema", "typescript"]
 const VALID_LOAD_EXPORT_FORMATS = new Set(["k6", "artillery", "node-bench"]);
 const VALID_DOCS_EXPORT_FORMATS = new Set(["markdown", "html", "llms-txt"]);
 const VALID_CI_EXPORT_FORMATS = new Set(["github-actions", "gitlab-ci", "makefile"]);
+const VALID_SERVER_EXPORT_FORMATS = new Set(["node-http", "express-ts", "python-http"]);
 
 function resolveOptionalOutFlag(flags: FlagsMap): string | undefined {
   if (flags.out === undefined) return undefined;
@@ -1524,6 +1531,41 @@ function cmdExportCi(flags: FlagsMap): void {
   emit({ ok: true, command: "export-ci", ...(outPath ? { outPath } : {}), ...result });
 }
 
+function cmdExportServer(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: ServerExportFormat = "node-http";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_SERVER_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected node-http, express-ts, or python-http"
+      );
+    }
+    format = flags.format.trim() as ServerExportFormat;
+  }
+  let port: number | undefined;
+  if (flags.port !== undefined) {
+    if (typeof flags.port !== "string" || !/^\d+$/.test(flags.port.trim())) {
+      throw new VibecodeError("CONTRACT_INVALID", "--port must be an integer between 0 and 65535");
+    }
+    port = Number.parseInt(flags.port.trim(), 10);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new VibecodeError("CONTRACT_INVALID", "--port must be between 0 and 65535");
+    }
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const strict = flags.strict === true;
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeServerScaffold(contract, outPath, { format, title, port, strict })
+    : exportServerScaffold(contract, { format, title, port, strict });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyServerExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-server", ...(outPath ? { outPath } : {}), ...result });
+}
+
 async function cmdMock(flags: FlagsMap): Promise<void> {
   const contract = readContract(process.cwd());
   let port = 0;
@@ -1677,7 +1719,7 @@ Commands:
        [--no-spec] [--no-verify] [--check] [--pretty]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -1713,6 +1755,8 @@ Commands:
                                                Export visible API/web/CLI invariants as Markdown, zero-CDN HTML, or llms.txt
   export-ci [--format <github-actions|gitlab-ci|makefile>] [--out <file>] [--name <title>] [--target <cmd-or-url>] [--strict] [--cache] [--pretty]
                                                Generate GitHub Actions, GitLab CI, or Makefile parity verification pipelines
+  export-server [--format <node-http|express-ts|python-http>] [--out <file>] [--name <title>] [--port <n>] [--strict] [--pretty]
+                                               Generate runnable Node HTTP, Express TypeScript, or Python HTTP server scaffolds
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
@@ -1758,6 +1802,7 @@ async function main(): Promise<void> {
     else if (command === "export-load") cmdExportLoad(flags);
     else if (command === "export-docs") cmdExportDocs(flags);
     else if (command === "export-ci") cmdExportCi(flags);
+    else if (command === "export-server") cmdExportServer(flags);
     else if (command === "mock") await cmdMock(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);

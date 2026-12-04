@@ -1704,6 +1704,111 @@ console.log("patched target");
     assert.ok(protoExplicitJson.domain === "proto" || protoExplicitJson.domain === "api");
     assert.ok((protoExplicitJson.invariants ?? 0) >= 1);
 
+    // 14l. export-server (node-http, express-ts, python-http, --out, --name, --port, --strict, --pretty, invalid --format/--port)
+    const serverOutPath = path.join(tmpDir, "exported", "server.mjs");
+    const exportServerNodeRes = await runCliAsync(
+      ["export-server", "--format", "node-http", "--out", serverOutPath, "--name", "Tasks Server", "--port", "4040", "--strict"],
+      { cwd: schemaDir, env }
+    );
+    assert.equal(exportServerNodeRes.status, 0, exportServerNodeRes.stdout + exportServerNodeRes.stderr);
+    const exportServerNodeJson = JSON.parse(exportServerNodeRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      routeCount: number;
+      outPath?: string;
+    };
+    assert.equal(exportServerNodeJson.ok, true);
+    assert.equal(exportServerNodeJson.command, "export-server");
+    assert.equal(exportServerNodeJson.format, "node-http");
+    assert.ok(exportServerNodeJson.routeCount >= 1 && fs.existsSync(serverOutPath));
+    assert.match(fs.readFileSync(serverOutPath, "utf8"), /4040/);
+
+    const exportServerExpressRes = await runCliAsync(["export-server", "--format", "express-ts"], { cwd: schemaDir, env });
+    assert.equal(exportServerExpressRes.status, 0, exportServerExpressRes.stdout + exportServerExpressRes.stderr);
+    const exportServerExpressJson = JSON.parse(exportServerExpressRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportServerExpressJson.ok, true);
+    assert.equal(exportServerExpressJson.format, "express-ts");
+    assert.match(exportServerExpressJson.content, /express/i);
+
+    const exportServerPyPrettyRes = await runCliAsync(["export-server", "--format", "python-http", "--pretty"], {
+      cwd: schemaDir,
+      env
+    });
+    assert.equal(exportServerPyPrettyRes.status, 0, exportServerPyPrettyRes.stdout + exportServerPyPrettyRes.stderr);
+    assert.match(exportServerPyPrettyRes.stdout, /\[SERVER EXPORT\]/i);
+
+    const exportServerBadFmt = await runCliAsync(["export-server", "--format", "bogus"], { cwd: schemaDir, env });
+    assert.equal(exportServerBadFmt.status, 2);
+
+    const exportServerBadPort = await runCliAsync(["export-server", "--port", "99999"], { cwd: schemaDir, env });
+    assert.equal(exportServerBadPort.status, 2);
+
+    // 14m. openrpc auto-ingest (json & yaml) + --domain openrpc
+    const openrpcDir = path.join(tmpDir, "openrpc-ws");
+    fs.mkdirSync(openrpcDir, { recursive: true });
+    const openrpcJsonPath = path.join(openrpcDir, "petstore.openrpc.json");
+    fs.writeFileSync(
+      openrpcJsonPath,
+      JSON.stringify(
+        {
+          openrpc: "1.3.2",
+          info: { title: "Pets RPC", version: "1.0.0" },
+          servers: [{ url: "http://127.0.0.1:4100/rpc" }],
+          methods: [
+            {
+              name: "listPets",
+              paramStructure: "by-name",
+              params: [{ name: "limit", required: false, schema: { type: "integer", example: 5 } }],
+              result: { name: "pets", schema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] } }
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    const openrpcAutoRes = await runCliAsync(["ingest", "--source", openrpcJsonPath], { cwd: openrpcDir, env });
+    assert.equal(openrpcAutoRes.status, 0, openrpcAutoRes.stdout + openrpcAutoRes.stderr);
+    const openrpcAutoJson = JSON.parse(openrpcAutoRes.stdout) as { ok: boolean; domain?: string; invariants?: number; specPath?: string };
+    assert.equal(openrpcAutoJson.ok, true);
+    assert.ok(openrpcAutoJson.domain === "openrpc" || openrpcAutoJson.domain === "api");
+    assert.ok((openrpcAutoJson.invariants ?? 0) >= 1);
+    assert.ok(openrpcAutoJson.specPath && fs.existsSync(openrpcAutoJson.specPath));
+
+    const openrpcYamlPath = path.join(openrpcDir, "petstore.openrpc.yaml");
+    fs.writeFileSync(
+      openrpcYamlPath,
+      [
+        'openrpc: "1.3.2"',
+        "info:",
+        "  title: Pets YAML",
+        "  version: 1.0.0",
+        "methods:",
+        "  - name: getStatus",
+        "    params: []",
+        "    result:",
+        "      name: status",
+        "      schema:",
+        "        type: object",
+        "        properties:",
+        "          ok:",
+        "            type: boolean",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+    const openrpcExplicitRes = await runCliAsync(
+      ["ingest", "--domain", "openrpc", "--source", openrpcYamlPath, "--force", "--no-spec"],
+      { cwd: openrpcDir, env }
+    );
+    assert.equal(openrpcExplicitRes.status, 0, openrpcExplicitRes.stdout + openrpcExplicitRes.stderr);
+    const openrpcExplicitJson = JSON.parse(openrpcExplicitRes.stdout) as { ok: boolean; domain?: string; invariants?: number };
+    assert.equal(openrpcExplicitJson.ok, true);
+    assert.ok(openrpcExplicitJson.domain === "openrpc" || openrpcExplicitJson.domain === "api");
+    assert.ok((openrpcExplicitJson.invariants ?? 0) >= 1);
+
     const mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0"], {
       cwd: httpDir,
       env,

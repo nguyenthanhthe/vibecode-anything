@@ -50,6 +50,7 @@ import {
   exportMcpServer,
   exportOpenApiSpec,
   exportPlaywrightTests,
+  exportServerScaffold,
   extractFileSystemRoutes,
   extractRoutesFromSource,
   formatPrettyClientExport,
@@ -70,6 +71,7 @@ import {
   formatPrettyRegression,
   formatPrettyRun,
   formatPrettySchemaExport,
+  formatPrettyServerExport,
   formatPrettyWatchEvent,
   formatWatchEvent,
   getContractSlices,
@@ -82,6 +84,7 @@ import {
   ingestCurl,
   ingestGraphql,
   ingestHttpFile,
+  ingestOpenRpc,
   ingestProto,
   invokeAgent,
   isAsyncApiDoc,
@@ -93,6 +96,8 @@ import {
   isGraphqlSchemaText,
   isHttpFileText,
   isInsomniaExportDoc,
+  isOpenRpcDoc,
+  isOpenRpcText,
   isProtoSchemaText,
   lintContract,
   listDomains,
@@ -106,6 +111,7 @@ import {
   parseCurlCommands,
   parseGraphqlSchema,
   parseHttpFile,
+  parseOpenRpcSpec,
   parseProtoSpec,
   parseYaml,
   readContract,
@@ -156,6 +162,7 @@ import {
   writePlaywrightTests,
   writePrCommentMarkdown,
   writeRunHistory,
+  writeServerScaffold,
   writeSpecFile
 } from "../dist/index.js";
 import type {
@@ -199,6 +206,10 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["ingestProto", ingestProto],
     ["isProtoSchemaText", isProtoSchemaText],
     ["parseProtoSpec", parseProtoSpec],
+    ["ingestOpenRpc", ingestOpenRpc],
+    ["isOpenRpcDoc", isOpenRpcDoc],
+    ["isOpenRpcText", isOpenRpcText],
+    ["parseOpenRpcSpec", parseOpenRpcSpec],
     ["importInsomniaExport", importInsomniaExport],
     ["ingestBrunoCollection", ingestBrunoCollection],
     ["isInsomniaExportDoc", isInsomniaExportDoc],
@@ -280,6 +291,9 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["exportCiPipeline", exportCiPipeline],
     ["writeCiPipeline", writeCiPipeline],
     ["formatPrettyCiExport", formatPrettyCiExport],
+    ["exportServerScaffold", exportServerScaffold],
+    ["writeServerScaffold", writeServerScaffold],
+    ["formatPrettyServerExport", formatPrettyServerExport],
     ["compileMockRoutes", compileMockRoutes],
     ["createContractMockServer", createContractMockServer],
     ["startContractMockServer", startContractMockServer],
@@ -402,6 +416,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bingestAsyncApi\b/);
   assert.match(dtsContent, /\bexportCiPipeline\b/);
   assert.match(dtsContent, /\bingestProto\b/);
+  assert.match(dtsContent, /\bingestOpenRpc\b/);
+  assert.match(dtsContent, /\bexportServerScaffold\b/);
   assert.match(dtsContent, /\bstartContractMockServer\b/);
 
   const dynamicMod = await import("../dist/index.js");

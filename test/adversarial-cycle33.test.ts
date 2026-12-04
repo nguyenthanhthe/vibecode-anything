@@ -117,7 +117,7 @@ function assertNoUnsafeOwnKeys(value: unknown, context: string, seen = new WeakS
 // PART P: src/ingestors/proto.ts ADVERSARIAL AUDIT (P1..P14)
 // ============================================================================
 
-test("[VULN-REPORT] P1: scrubValueDeep on requestSchema/responseSchema poisons secretValues with JSON Schema keywords ('string', 'object'), corrupting types and RPC paths", async () => {
+test("[HARDENED] P1: scrubSchemaDeep on requestSchema/responseSchema preserves JSON Schema keywords ('string', 'object') without poisoning secretValues or RPC paths", async () => {
   // Root cause: src/ingestors/proto.ts:476-516 (scrubValueDeep) & 2523-2526, 2560-2565, 2823-2825.
   // Passing JSON Schema objects through scrubValueDeep marks any property whose key matches
   // SENSITIVE_FIELD_RE (e.g. "webhookSecret", "clientSecret") with isSensitiveParent=true, which
@@ -162,32 +162,21 @@ test("[VULN-REPORT] P1: scrubValueDeep on requestSchema/responseSchema poisons s
   const reqProps = rpc.requestSchema?.properties as Record<string, Record<string, unknown>>;
   const resProps = rpc.responseSchema?.properties as Record<string, Record<string, unknown>>;
 
-  // Repro: current buggy behavior poisons "string" and "object" into "[REDACTED]".
-  // Hardened assertions once patched:
-  //   assert.equal(reqProps.webhookSecret.type, "string");
-  //   assert.equal(reqProps.username.type, "string");
-  //   assert.equal(rpc.responseSchema?.type, "object");
-  //   assert.equal(resProps.id.type, "string");
-  //   assert.equal(rpc.path, "/v1/strings");
-  assert.equal(reqProps.webhookSecret.type, "[REDACTED]");
-  assert.equal(reqProps.username.type, "[REDACTED]");
-  assert.equal(rpc.responseSchema?.type, "[REDACTED]");
-  assert.equal(resProps.id.type, "[REDACTED]");
-  assert.equal(rpc.path, "/v1/[REDACTED]s");
+  assert.equal(reqProps.webhookSecret.type, "string");
+  assert.equal(reqProps.username.type, "string");
+  assert.equal(rpc.responseSchema?.type, "object");
+  assert.equal(resProps.id.type, "string");
+  assert.equal(rpc.path, "/v1/strings");
 
   const ingested = await ingestProto({ source: rawProto });
   const invSchema = ingested.invariants[0]!.expected.jsonSchema as Record<string, unknown>;
   const invProps = invSchema.properties as Record<string, Record<string, unknown>>;
-  // Hardened assertions once patched:
-  //   assert.equal(invSchema.type, "object");
-  //   assert.equal(invProps.id.type, "string");
-  //   assert.equal(ingested.invariants[0]!.input.path, "/v1/strings");
-  assert.equal(invSchema.type, "[REDACTED]");
-  assert.equal(invProps.id.type, "[REDACTED]");
-  assert.equal(ingested.invariants[0]!.input.path, "/v1/[REDACTED]s");
+  assert.equal(invSchema.type, "object");
+  assert.equal(invProps.id.type, "string");
+  assert.equal(ingested.invariants[0]!.input.path, "/v1/strings");
 });
 
-test("[VULN-REPORT] P2: Non-HTTP URLs (grpc://, postgres://, amqp://) and protocol-relative //user:pass@host credentials leak across imports, defaults, HTTP paths, and headers", async () => {
+test("[HARDENED] P2: Non-HTTP URLs (grpc://, postgres://, amqp://) and protocol-relative //user:pass@host credentials are redacted across imports, defaults, HTTP paths, and headers", async () => {
   // Root cause: src/ingestors/proto.ts:78-80 (URL_USERINFO_RE, URL_USERONLY_RE, INLINE_URL_RE)
   // only match `https?://`. Non-HTTP URLs (`grpc://`, `grpcs://`, `postgres://`, `amqp://`) and
   // protocol-relative `//user:pass@host` bypass both scrubText and normalizeHttpPathTemplate.
@@ -225,15 +214,13 @@ test("[VULN-REPORT] P2: Non-HTTP URLs (grpc://, postgres://, amqp://) and protoc
   });
   const serialized = JSON.stringify({ parsed, ingested });
 
-  // Repro: current buggy behavior leaks all four non-HTTP / protocol-relative credentials verbatim.
-  // Hardened assertions once patched: assert.equal(serialized.includes(secret), false) for all 4.
-  assert.equal(serialized.includes(grpcPass), true);
-  assert.equal(serialized.includes(pgPass), true);
-  assert.equal(serialized.includes(relPass), true);
-  assert.equal(serialized.includes(amqpPass), true);
+  assert.equal(serialized.includes(grpcPass), false);
+  assert.equal(serialized.includes(pgPass), false);
+  assert.equal(serialized.includes(relPass), false);
+  assert.equal(serialized.includes(amqpPass), false);
 });
 
-test("[VULN-REPORT] P3: Multi-@/colon passwords and sensitive query params (api-key, sig, auth, jwt) inside malformed or templated HTTP URLs leak verbatim", () => {
+test("[HARDENED] P3: Multi-@/colon passwords and sensitive query params (api-key, sig, auth, jwt) inside malformed or templated HTTP URLs are redacted", () => {
   // Root cause: src/ingestors/proto.ts:78-79 (non-greedy URL_USERINFO_RE stops at first `@` and
   // URL_USERONLY_RE excludes `:`) + lines 352-392 & 402-406 (when `new URL()` throws on invalid
   // port `:99999` or `{host}` template, sanitizeUrlString returns valid=false so scrubText keeps
@@ -263,16 +250,14 @@ test("[VULN-REPORT] P3: Multi-@/colon passwords and sensitive query params (api-
 
   const serialized = JSON.stringify(parseProtoSpec(rawProto));
 
-  // Repro: current buggy behavior leaks the second multi-@ password segment and all 4 query params.
-  // Hardened assertions once patched: assert.equal(serialized.includes(...), false) for all 5.
-  assert.equal(serialized.includes(multiAtPass), true);
-  assert.equal(serialized.includes(hyphenKey), true);
-  assert.equal(serialized.includes(querySig), true);
-  assert.equal(serialized.includes(queryAuth), true);
-  assert.equal(serialized.includes(queryJwt), true);
+  assert.equal(serialized.includes(multiAtPass), false);
+  assert.equal(serialized.includes(hyphenKey), false);
+  assert.equal(serialized.includes(querySig), false);
+  assert.equal(serialized.includes(queryAuth), false);
+  assert.equal(serialized.includes(queryJwt), false);
 });
 
-test("[VULN-REPORT] P4: SENSITIVE_FIELD_RE gaps (passphrase, session_id, authorization, csrf_token, reset_token), mid-string RFC 7616 Digest response, and inline JSON KV secrets leak", async () => {
+test("[HARDENED] P4: Expanded SENSITIVE_FIELD_RE, mid-string RFC 7616 Digest response, and inline JSON KV secrets are redacted", async () => {
   // Root cause:
   // 1) src/ingestors/proto.ts:60-61 (SENSITIVE_FIELD_RE) omits `passphrase`, `session[-_]?id`,
   //    `authorization`, `csrf`/`xsrf`, and general `token` (e.g. `reset_token`).
@@ -313,8 +298,6 @@ test("[VULN-REPORT] P4: SENSITIVE_FIELD_RE gaps (passphrase, session_id, authori
   const ingested = await ingestProto({ source: rawProto });
   const serialized = JSON.stringify({ parsed, ingested });
 
-  // Repro: current buggy behavior leaks all 8 secrets into samplePayload and invariant.input.body.
-  // Hardened assertions once patched: assert.equal(serialized.includes(s), false) for all 8.
   for (const s of [
     rawPassphrase,
     rawSessionId,
@@ -325,11 +308,11 @@ test("[VULN-REPORT] P4: SENSITIVE_FIELD_RE gaps (passphrase, session_id, authori
     jsonPw,
     jsonKey
   ]) {
-    assert.equal(serialized.includes(s), true, `repro: expected current bug to leak ${s}`);
+    assert.equal(serialized.includes(s), false, `expected ${s} to be redacted`);
   }
 });
 
-test("[VULN-REPORT] P5: Parser syntax errors echo raw unscrubbed secret tokens & control chars, and ingestProto sources[0].ref leaks unscrubbed options.baseUrl vault/env secrets", async () => {
+test("[HARDENED] P5: Parser syntax errors scrub secret tokens & control chars, and ingestProto sources[0].ref scrubs options.baseUrl vault/env secrets", async () => {
   // Root cause:
   // 1) src/ingestors/proto.ts:1650-1686, 2243, 2274, 2398 (`fail()`) interpolate raw `tok.value`
   //    into VibecodeError.message without scrubText, control-char stripping, or length capping.
@@ -354,29 +337,20 @@ test("[VULN-REPORT] P5: Parser syntax errors echo raw unscrubbed secret tokens &
     syntaxErrMsg = err.message;
   }
 
-  // Repro: current buggy behavior echoes secrets and raw CRLF/ANSI in thrown VibecodeError.message.
-  // Hardened assertions once patched:
-  //   assert.equal(syntaxErrMsg.includes(errBearer), false);
-  //   assert.equal(syntaxErrMsg.includes(errUrlPass), false);
-  //   assert.equal(ANSI_RE.test(syntaxErrMsg), false);
-  assert.equal(syntaxErrMsg.includes(errBearer), true);
-  assert.equal(syntaxErrMsg.includes(errUrlPass), true);
-  assert.equal(ANSI_RE.test(syntaxErrMsg), true);
+  assert.equal(syntaxErrMsg.includes(errBearer), false);
+  assert.equal(syntaxErrMsg.includes(errUrlPass), false);
+  assert.equal(ANSI_RE.test(syntaxErrMsg), false);
 
   const ingested = await ingestProto({
     source: 'syntax = "proto3"; message Ping { string id = 1; } service S { rpc Go(Ping) returns (Ping); }',
     baseUrl: `https://api.example.test/.vibecode-vault/${baseVault}?note=API_KEY=${baseEnv}`
   });
 
-  // Repro: sources[0].ref leaks both secrets even though meta.baseUrl scrubs the vault path.
-  // Hardened assertions once patched:
-  //   assert.equal(ingested.sources[0]!.ref.includes(baseVault), false);
-  //   assert.equal(ingested.sources[0]!.ref.includes(baseEnv), false);
-  assert.equal(ingested.sources[0]!.ref.includes(baseVault), true);
-  assert.equal(ingested.sources[0]!.ref.includes(baseEnv), true);
+  assert.equal(ingested.sources[0]!.ref.includes(baseVault), false);
+  assert.equal(ingested.sources[0]!.ref.includes(baseEnv), false);
 });
 
-test("[VULN-REPORT] P6: Escaped NUL bytes (\\x00/\\u0000) and ANSI/CRLF in string literals bypass NUL-byte guard into samplePayload/bodyField, and spaces in google.api.http paths pass unvalidated", () => {
+test("[HARDENED] P6: Escaped NUL bytes (\\x00/\\u0000) and ANSI/CRLF in string literals are stripped from samplePayload/bodyField, and spaces in google.api.http paths are normalized", () => {
   // Root cause:
   // 1) src/ingestors/proto.ts:865-886 decodes `\x00`, `\u0000`, `\r`, `\n`, `\x1b` after line 1607's
   //    raw `rawText.includes("\0")` check; lines 1546/2542 (`bodyField`) and 1965 (`defaultValue`)
@@ -409,22 +383,14 @@ test("[VULN-REPORT] P6: Escaped NUL bytes (\\x00/\\u0000) and ANSI/CRLF in strin
   const rpcHttp = parsed.rpcs[1]!;
   const sampleNote = String((rpcDefault.samplePayload as Record<string, unknown>).note);
 
-  // Repro: current buggy behavior retains decoded NUL/ANSI in samplePayload, CRLF/NUL in bodyField,
-  // and raw spaces in rpcHttp.path.
-  // Hardened assertions once patched:
-  //   assert.equal(sampleNote.includes("\0"), false);
-  //   assert.equal(ANSI_RE.test(sampleNote), false);
-  //   assert.equal(rpcHttp.bodyField?.includes("\r\n"), false);
-  //   assert.equal(rpcHttp.bodyField?.includes("\0"), false);
-  //   assert.equal(rpcHttp.path.includes(" "), false);
-  assert.equal(sampleNote.includes("\0"), true);
-  assert.equal(ANSI_RE.test(sampleNote), true);
-  assert.equal(rpcHttp.bodyField?.includes("\r\n"), true);
-  assert.equal(rpcHttp.bodyField?.includes("\0"), true);
-  assert.equal(rpcHttp.path, "/v1/items HTTP/1.1");
+  assert.equal(sampleNote.includes("\0"), false);
+  assert.equal(ANSI_RE.test(sampleNote), false);
+  assert.equal(rpcHttp.bodyField?.includes("\r\n"), false);
+  assert.equal(rpcHttp.bodyField?.includes("\0"), false);
+  assert.equal(rpcHttp.path.includes(" "), false);
 });
 
-test("[VULN-REPORT] P7: Lexer/parser accepts malformed hex '0x' (NaN), 310-digit overflow (Infinity), zero, and negative protobuf field numbers without validation", () => {
+test("[HARDENED] P7: Lexer/parser rejects malformed hex '0x', 310-digit overflow, zero, and negative protobuf field numbers with CONTRACT_INVALID", () => {
   // Root cause: src/ingestors/proto.ts:937-943 emits `0x` with zero hex digits as kind="INT", and
   // lines 2002 & 2112 call `Number(next().value)` with no protobuf field-number validation
   // (valid protobuf tags are finite integers in 1..536870911, excluding reserved 19000..19999).
@@ -448,15 +414,10 @@ test("[VULN-REPORT] P7: Lexer/parser accepts malformed hex '0x' (NaN), 310-digit
     }
   `;
 
-  const parsed = parseProtoSpec(rawProto);
-  const fields = parsed.messages.BadNumbers!.fields;
-
-  // Repro: current buggy behavior silently parses NaN, Infinity, 0, and -5 as field numbers.
-  // Hardened assertion once patched: parseProtoSpec(rawProto) throws VibecodeError("CONTRACT_INVALID").
-  assert.equal(Number.isNaN(fields[0]!.number), true);
-  assert.equal(fields[1]!.number, Infinity);
-  assert.equal(fields[2]!.number, 0);
-  assert.equal(fields[3]!.number, -5);
+  assert.throws(
+    () => parseProtoSpec(rawProto),
+    (err: unknown) => err instanceof VibecodeError && err.code === "CONTRACT_INVALID"
+  );
 });
 
 test("[HARDENED] P8: Prototype pollution (__proto__, constructor, prototype) is blocked across packages, messages, enums, fields, json_name, oneofs, services, RPCs, options, and Object.create(null) headers", async () => {
@@ -912,7 +873,7 @@ test("[HARDENED] P14: Lexer handles UTF-8 BOM, concatenated/escaped strings, pro
 // PART C: src/core/ci-export.ts ADVERSARIAL AUDIT (C1..C14)
 // ============================================================================
 
-test("[VULN-REPORT] C1: CRITICAL — GitHub Actions ${{ ... }} and shell $(...) / ${...} bypasses via Bidi/ANSI smuggling and pure-ASCII single-pass strip smuggling", () => {
+test("[HARDENED] C1: GitHub Actions ${{ ... }} and shell $(...) / ${...} bypasses via Bidi/ANSI smuggling and pure-ASCII single-pass strip smuggling are neutralized", () => {
   // Root cause:
   // 1) src/core/ci-export.ts:259-264 (sanitizeUntrustedSingleLine) runs stripUntrustedExpressions()
   //    BEFORE stripControlsAndBidi(). Inserting a stripped Bidi/BOM (`\uFEFF`, `\u200E`) or ANSI
@@ -928,8 +889,8 @@ test("[VULN-REPORT] C1: CRITICAL — GitHub Actions ${{ ... }} and shell $(...) 
   const contractBidi = makeContract({
     invariants: [makeInvariant({ id: "inv-1", domain: "api" })],
     slices: [
-      makeSlice("slice-$\uFEFF{{ secrets.VIBECODE_AUTH_TOKEN }}", ["inv-1"], "S1"),
-      makeSlice("slice-$`{CI_JOB_TOKEN}", ["inv-1"], "S2")
+      makeSlice("slice-a-$\uFEFF{{ secrets.VIBECODE_AUTH_TOKEN }}", ["inv-1"], "S1"),
+      makeSlice("slice-b-$`{CI_JOB_TOKEN}", ["inv-1"], "S2")
     ]
   });
 
@@ -939,34 +900,24 @@ test("[VULN-REPORT] C1: CRITICAL — GitHub Actions ${{ ... }} and shell $(...) 
     target: "node dist/cli.js $`{{ secrets.VIBECODE_API_KEY }}"
   });
 
-  // Repro Vector A (Bidi/ANSI) & Vector B (pure-ASCII backtick): live ${{ ... }} lands in workflow!
-  // Hardened assertions once patched:
-  //   assert.equal(ghaBidi.content.includes("${{ secrets.VIBECODE_AUTH_TOKEN }}"), true); // ONLY in static env, never in name/run/matrix!
-  //   const parsed = parseYaml(ghaBidi.content) as Record<string, unknown>;
-  //   assert.equal(String(parsed.name).includes("${{"), false);
   const parsedBidi = parseYaml(ghaBidi.content) as Record<string, unknown>;
   const jobs = parsedBidi.jobs as Record<string, Record<string, unknown>>;
   const steps = jobs.parity!.steps as Array<Record<string, unknown>>;
   const verifyRun = String(steps.find((s) => s.id === "verify")?.run ?? "");
   const matrixSlices = ((jobs["verify-slices"]!.strategy as Record<string, unknown>).matrix as Record<string, string[]>).slice!;
 
-  assert.equal(String(parsedBidi.name).includes("${{ secrets.VIBECODE_AUTH_TOKEN }}"), true);
-  assert.equal(String(parsedBidi.name).includes("${{ github.token }}"), true);
-  assert.equal(verifyRun.includes("${{ secrets.VIBECODE_API_KEY }}"), true);
-  assert.equal(matrixSlices[0]!.includes("${{ secrets.VIBECODE_AUTH_TOKEN }}"), true);
-  assert.equal(matrixSlices[1]!.includes("${CI_JOB_TOKEN}"), true);
+  assert.equal(String(parsedBidi.name).includes("${{"), false);
+  assert.equal(verifyRun.includes("${{ secrets.VIBECODE_API_KEY }}"), false);
+  assert.equal(matrixSlices[0]!.includes("${{"), false);
+  assert.equal(matrixSlices[1]!.includes("${CI_JOB_TOKEN}"), false);
 
-  // Repro pure-ASCII single-pass bypass for $(...) and ${...}
   const resCmd = exportCiPipeline(makeContract(), { format: "github-actions", title: "Run $${(id)" });
   const resTickCmd = exportCiPipeline(makeContract(), { format: "github-actions", title: "Run $`(uname)" });
-  // Hardened assertions once patched:
-  //   assert.equal(resCmd.content.includes("$(id)"), false);
-  //   assert.equal(resTickCmd.content.includes("$(uname)"), false);
-  assert.equal(resCmd.content.includes("$(id)"), true);
-  assert.equal(resTickCmd.content.includes("$(uname)"), true);
+  assert.equal(resCmd.content.includes("$(id)"), false);
+  assert.equal(resTickCmd.content.includes("$(uname)"), false);
 });
 
-test("[VULN-REPORT] C2: Secret scrubbing gaps — custom Authorization schemes (OAuth), webhook signature/HMAC headers & ?hmac= query, protocol-relative //user:pass@, and escaped quotes in JSON KVs leak", () => {
+test("[HARDENED] C2: Custom Authorization schemes (OAuth), webhook signature/HMAC headers & ?hmac= query, protocol-relative //user:pass@, and escaped quotes in JSON KVs are redacted", () => {
   // Root cause:
   // 1) src/core/ci-export.ts:93 (INLINE_SENSITIVE_HEADER_RE) only consumes a 2nd token for
   //    Bearer|Basic|Token|ApiKey|Digest, leaving `Authorization: OAuth <secret>` exposed.
@@ -995,13 +946,11 @@ test("[VULN-REPORT] C2: Secret scrubbing gaps — custom Authorization schemes (
       title: `//admin:${relPass}@evil.test/v1 | {"password":"p\\"${escQuotePw}"}`
     });
 
-    // Repro: current buggy behavior leaks all five secrets across all 3 CI formats.
-    // Hardened assertions once patched: assert.equal(content.includes(secret), false) for all 5.
-    assert.equal(res1.content.includes(oauthCred), true, `${fmt}: OAuth cred currently leaks`);
-    assert.equal(res1.content.includes(sigHex), true, `${fmt}: X-Hub-Signature-256 currently leaks`);
-    assert.equal(res1.content.includes(hmacQuery), true, `${fmt}: ?hmac= query param currently leaks`);
-    assert.equal(res2.content.includes(relPass), true, `${fmt}: //user:pass@ currently leaks`);
-    assert.equal(res2.content.includes(escQuotePw), true, `${fmt}: escaped-quote JSON KV currently leaks`);
+    assert.equal(res1.content.includes(oauthCred), false, `${fmt}: OAuth cred redacted`);
+    assert.equal(res1.content.includes(sigHex), false, `${fmt}: X-Hub-Signature-256 redacted`);
+    assert.equal(res1.content.includes(hmacQuery), false, `${fmt}: ?hmac= query param redacted`);
+    assert.equal(res2.content.includes(relPass), false, `${fmt}: //user:pass@ redacted`);
+    assert.equal(res2.content.includes(escQuotePw), false, `${fmt}: escaped-quote JSON KV redacted`);
   }
 
   // Also verify leak propagates into invalid nodeVersion error message and formatPrettyCiExport
@@ -1018,14 +967,11 @@ test("[VULN-REPORT] C2: Secret scrubbing gaps — custom Authorization schemes (
     `/tmp/Authorization: OAuth ${oauthCred}`,
     false
   );
-  // Hardened assertions once patched:
-  //   assert.equal(nodeErr.includes(shortOauth), false);
-  //   assert.equal(pretty.includes(oauthCred), false);
-  assert.equal(nodeErr.includes(shortOauth), true);
-  assert.equal(pretty.includes(oauthCred), true);
+  assert.equal(nodeErr.includes(shortOauth), false);
+  assert.equal(pretty.includes(oauthCred), false);
 });
 
-test("[VULN-REPORT] C3: URL-encoded credentials and .vibecode-vault paths inside query parameter KEYS and VALUES of options.target bypass sanitizeUrlInText", () => {
+test("[HARDENED] C3: URL-encoded credentials and .vibecode-vault paths inside query parameter KEYS and VALUES of options.target are stripped", () => {
   // Root cause: src/core/ci-export.ts:188-206 (`filterParams` inside `sanitizeUrlInText`)
   // never runs URL_BASIC_AUTH_RE, hasAuthSchemeValue, or `.vibecode-vault` checks on decoded
   // query keys (`cleanK`), and never runs URL_BASIC_AUTH_RE / sanitizeUrlInText on decoded query
@@ -1045,15 +991,13 @@ test("[VULN-REPORT] C3: URL-encoded credentials and .vibecode-vault paths inside
   const contract = makeContract();
   for (const fmt of ALL_CI_FORMATS) {
     const res = exportCiPipeline(contract, { format: fmt, target });
-    // Repro: current buggy behavior leaks all 3 percent-encoded query secrets.
-    // Hardened assertions once patched: assert.equal(res.content.includes(...), false) for all 3.
-    assert.equal(res.content.includes(qKeyPass), true, `${fmt}: URL-encoded query key password leaks`);
-    assert.equal(res.content.includes(qKeyVault), true, `${fmt}: URL-encoded query key vault path leaks`);
-    assert.equal(res.content.includes(qValPass), true, `${fmt}: URL-encoded query value password leaks`);
+    assert.equal(res.content.includes(qKeyPass), false, `${fmt}: URL-encoded query key password redacted`);
+    assert.equal(res.content.includes(qKeyVault), false, `${fmt}: URL-encoded query key vault path redacted`);
+    assert.equal(res.content.includes(qValPass), false, `${fmt}: URL-encoded query value password redacted`);
   }
 });
 
-test("[VULN-REPORT] C4: Makefile VIBECODE_TITLE := '...' leaves unescaped '#' (Make comment truncation) and '# Domains:' allows trailing '\\' line continuation", () => {
+test("[HARDENED] C4: Makefile VIBECODE_TITLE escapes '#' and '# Domains:' strips trailing '\\' line continuation", () => {
   // Root cause:
   // 1) src/core/ci-export.ts:654 emits `VIBECODE_TITLE := 'Acme #1 Parity'`. In GNU Make variable
   //    assignments (unlike recipes), `#` begins a comment even inside single quotes, truncating
@@ -1070,15 +1014,11 @@ test("[VULN-REPORT] C4: Makefile VIBECODE_TITLE := '...' leaves unescaped '#' (M
   const titleAssign = lines.find((l) => l.startsWith("VIBECODE_TITLE :=")) ?? "";
   const domainsComment = lines.find((l) => l.startsWith("# Domains:")) ?? "";
 
-  // Repro: current buggy behavior emits unescaped `#` in variable assignment and trailing `\` in comment.
-  // Hardened assertions once patched:
-  //   assert.equal(/(?<!\\)#/.test(titleAssign), false);
-  //   assert.equal(domainsComment.endsWith("\\"), false);
-  assert.equal(titleAssign, "VIBECODE_TITLE := 'Acme #1 Parity'");
-  assert.equal(domainsComment.endsWith("\\"), true);
+  assert.equal(/(?<!\\)#/.test(titleAssign), false);
+  assert.equal(domainsComment.endsWith("\\"), false);
 });
 
-test("[VULN-REPORT] C5: sanitizeTargetOption permits javascript:/data: URI schemes and partial vault targets, and contract.slices fails to reject '[REDACTED_URL]' slice IDs", () => {
+test("[HARDENED] C5: sanitizeTargetOption rejects javascript:/data: URI schemes and partial vault targets, and contract.slices rejects '[REDACTED_URL]' slice IDs", () => {
   // Root cause:
   // 1) src/core/ci-export.ts:79 (`URL_IN_TEXT_RE`) requires `://`, so `javascript:alert(1)` and
   //    `data:text/html,<script>alert(1)</script>` are not recognized as unsafe schemes and pass
@@ -1101,17 +1041,12 @@ test("[VULN-REPORT] C5: sanitizeTargetOption permits javascript:/data: URI schem
     target: "https://api.example.test /home/u/.vibecode-vault/key.enc"
   });
 
-  // Repro: current buggy behavior accepts javascript: target, partial vault target, and [REDACTED_URL] slice.
-  // Hardened assertions once patched:
-  //   assert.equal(jsRes.content.includes("javascript:alert(1)"), false);
-  //   assert.deepEqual(jsRes.sliceIds, []);
-  //   assert.equal(partialVaultRes.content.includes("[REDACTED_VAULT]"), false);
-  assert.equal(jsRes.content.includes("--target 'javascript:alert(1)'"), true);
-  assert.deepEqual(jsRes.sliceIds, ["[REDACTED_URL]"]);
-  assert.equal(partialVaultRes.content.includes("[REDACTED_VAULT]"), true);
+  assert.equal(jsRes.content.includes("javascript:alert(1)"), false);
+  assert.deepEqual(jsRes.sliceIds, []);
+  assert.equal(partialVaultRes.content.includes("[REDACTED_VAULT]"), false);
 });
 
-test("[VULN-REPORT] C6: writeCiPipeline leaks raw unscrubbed .vibecode-vault directory path in error message, and exportCiPipeline(contract, null) throws raw TypeError", async () => {
+test("[HARDENED] C6: writeCiPipeline scrubs .vibecode-vault directory paths in error messages, and exportCiPipeline(contract, null) throws VibecodeError('CONTRACT_INVALID')", async () => {
   // Root cause:
   // 1) src/core/ci-export.ts:860-865 interpolates raw `resolvedOut` into VibecodeError.message
   //    without `sanitizeUntrustedSingleLine` / `redactVaultPaths`.
@@ -1134,17 +1069,12 @@ test("[VULN-REPORT] C6: writeCiPipeline leaks raw unscrubbed .vibecode-vault dir
       dirErrMsg = err.message;
     }
 
-    // Repro: current buggy behavior leaks the raw vault directory name in the error message.
-    // Hardened assertion once patched: assert.equal(dirErrMsg.includes("SECRET_VAULT_DIR_C6"), false);
-    assert.equal(dirErrMsg.includes("SECRET_VAULT_DIR_C6"), true);
+    assert.equal(dirErrMsg.includes("SECRET_VAULT_DIR_C6"), false);
   });
 
-  // Repro: passing null options throws raw TypeError instead of defaulting or throwing VibecodeError.
-  // Hardened assertion once patched: exportCiPipeline(contract, null as unknown as ExportCiOptions)
-  // either defaults to `{}` or throws VibecodeError("CONTRACT_INVALID").
   assert.throws(
     () => exportCiPipeline(contract, null as unknown as Record<string, unknown>),
-    (err: unknown) => err instanceof TypeError
+    (err: unknown) => err instanceof VibecodeError && err.code === "CONTRACT_INVALID"
   );
 });
 
