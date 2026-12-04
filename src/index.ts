@@ -598,6 +598,46 @@ export type {
   ViewportAuditResult
 } from "./core/responsive.js";
 
+// Bounded parallel scheduler
+export {
+  DEFAULT_VERIFY_CONCURRENCY,
+  MAX_VERIFY_CONCURRENCY,
+  normalizeConcurrency,
+  runBoundedParallel
+} from "./core/scheduler.js";
+export type {
+  BoundedParallelOptions
+} from "./core/scheduler.js";
+
+// Local Plugin SDK & built-in reference plugins
+export {
+  DEFAULT_PLUGIN_TIMEOUT_MS,
+  MAX_PLUGIN_TIMEOUT_MS,
+  MIN_PLUGIN_TIMEOUT_MS,
+  PluginRegistry,
+  RESERVED_CORE_DOMAINS,
+  RESERVED_CORE_INVARIANT_TYPES,
+  loadLocalPlugins,
+  runWithPluginTimeout
+} from "./plugins/registry.js";
+export type {
+  IngestorPlugin,
+  LoadLocalPluginsOptions,
+  LoadLocalPluginsResult,
+  OraclePlugin,
+  PluginKind,
+  PluginSummary,
+  RegisterPluginOptions,
+  ReporterPlugin,
+  VibecodePlugin
+} from "./plugins/registry.js";
+export {
+  createDefaultPluginRegistry,
+  ndjsonSummaryReporterPlugin,
+  stateFileDiffOraclePlugin,
+  svgA11yOraclePlugin
+} from "./plugins/builtins.js";
+
 // Structured errors & diagnostics
 export {
   ERROR_CODES,

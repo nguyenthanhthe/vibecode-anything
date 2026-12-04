@@ -17,6 +17,9 @@ import { scoreReport } from "../dist/core/parity.js";
 import { normalizeText, diffLines, diffJsonSubset } from "../dist/core/diff.js";
 import { buildSpecMarkdown } from "../dist/core/spec-writer.js";
 import { getOracle, verifyContract } from "../dist/oracles/index.js";
+import { VibecodeError } from "../dist/core/errors.js";
+import { createDefaultPluginRegistry } from "../dist/plugins/builtins.js";
+import { PluginRegistry } from "../dist/plugins/registry.js";
 import type { ContractV02, Invariant, InvariantResult, InvariantStatus } from "../dist/core/types.js";
 
 function v02Contract() {
@@ -554,6 +557,255 @@ test("Cycle 4 wiring: verifyContract executes http_workflow, http_stream, and ws
     assert.equal(JSON.stringify(hiddenRes).includes("missing-secret-route"), false);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Cycle 6 schema & spec-writer: validates plugin_* invariant types, preserves plugin fields, rejects malformed names, and redacts spec secrets", () => {
+  const secretToken = ["tok", "spec", "plugin", "secret9911"].join("_");
+  const rawContract = {
+    schemaVersion: "0.2.0",
+    target: { name: "plugin-demo", domains: ["repo", "image"], sources: [{ id: "src-1", kind: "repo", ref: "." }] },
+    thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn" },
+    invariants: [
+      {
+        id: "inv-svg-1",
+        domain: "image",
+        type: "plugin_svg_a11y",
+        severity: "hard",
+        description: "Audit accessible SVG icon",
+        tags: ["svg", "a11y"],
+        input: { path: "assets/logo.svg" },
+        expected: { requireViewBox: true, requireAccessibleName: true, minElements: 2, requiredIds: ["root"] },
+        tolerance: {}
+      },
+      {
+        id: "inv-state-1",
+        domain: "repo",
+        type: "plugin_state_file",
+        severity: "hard",
+        description: "Verify normalized state JSON",
+        tags: ["state"],
+        input: { path: "state.json", ignorePaths: ["$.updatedAt"] },
+        expected: { jsonSubset: { version: 2 }, jsonPaths: [{ path: "$.status", equals: "ready" }] },
+        tolerance: {}
+      },
+      {
+        id: "inv-custom-1",
+        domain: "repo",
+        type: "plugin_custom-check_2",
+        severity: "hard",
+        description: "Custom plugin invariant",
+        tags: ["custom"],
+        input: {
+          path: "data.txt",
+          customParam: "kept",
+          apiKey: secretToken,
+          headers: { Authorization: `Bearer ${secretToken}` },
+          vaultNote: "/home/dev/.vibecode-vault/abc123/holdouts.json"
+        },
+        expected: { customRule: "strict", secret: secretToken },
+        tolerance: { maxDrift: 0 }
+      }
+    ]
+  };
+
+  const normalized = normalizeContract(rawContract);
+  const val = validateContract(normalized);
+  assert.deepEqual(val.errors, []);
+  assert.equal(val.ok, true);
+  assert.deepEqual(normalized.invariants[0].expected.requiredIds, ["root"]);
+  assert.deepEqual(normalized.invariants[1].input.ignorePaths, ["$.updatedAt"]);
+  assert.equal(normalized.invariants[2].input.customParam, "kept");
+  assert.equal(normalized.invariants[2].expected.customRule, "strict");
+
+  const specMd = buildSpecMarkdown(normalized);
+  assert.match(specMd, /inv-svg-1 \(plugin_svg_a11y, hard\)/);
+  assert.match(specMd, /inv-state-1 \(plugin_state_file, hard\)/);
+  assert.match(specMd, /inv-custom-1 \(plugin_custom-check_2, hard\)/);
+  assert.match(specMd, /assets\/logo\.svg/);
+  assert.match(specMd, /\$\.updatedAt/);
+  assert.equal(specMd.includes(secretToken), false, "spec-writer must redact plugin secrets");
+  assert.equal(specMd.includes(".vibecode-vault"), false, "spec-writer must redact vault paths in plugin inputs");
+
+  for (const badType of ["plugin_", "plugin_1bad", "plugin_Upper", "plugin_a/b", `plugin_${"a".repeat(49)}`]) {
+    const bad = makeDefaultContract({ name: "bad-plugin-type", domain: "repo", source: "." });
+    bad.invariants = [
+      {
+        id: "inv-bad",
+        domain: "repo",
+        type: badType as Invariant["type"],
+        severity: "hard",
+        description: "invalid plugin type",
+        tags: [],
+        input: { path: "x" },
+        expected: { ok: true },
+        tolerance: {}
+      }
+    ];
+    const res = validateContract(bad);
+    assert.equal(res.ok, false, `Expected invalid plugin type "${badType}" to fail validation`);
+    assert.ok(res.errors.some((e) => e.path === "$.invariants[0].type"));
+  }
+});
+
+test("Cycle 6 wiring: verifyContract runs built-in plugins, custom pluginRegistry, unregistered skip, and deterministic parallel concurrency with replay cache", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c6-wiring-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "logo.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><title>Logo</title><rect id="bg" width="24" height="24"/><circle cx="12" cy="12" r="6"/></svg>',
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "state.json"),
+      JSON.stringify({ version: 2, status: "ready", updatedAt: "2026-12-04T00:00:00Z" }),
+      "utf8"
+    );
+
+    const builtinContract = makeDefaultContract({ name: "c6-builtins", domain: "repo", source: "." });
+    builtinContract.invariants = [
+      {
+        id: "inv-svg",
+        domain: "repo",
+        type: "plugin_svg_a11y",
+        severity: "hard",
+        description: "Built-in SVG a11y plugin",
+        tags: ["plugin"],
+        input: { path: "logo.svg" },
+        expected: { minElements: 2, requiredIds: ["bg"] },
+        tolerance: {}
+      },
+      {
+        id: "inv-state",
+        domain: "repo",
+        type: "plugin_state_file",
+        severity: "hard",
+        description: "Built-in state JSON plugin",
+        tags: ["plugin"],
+        input: { path: "state.json", ignorePaths: ["$.updatedAt"] },
+        expected: { jsonSubset: { version: 2, status: "ready" } },
+        tolerance: {}
+      },
+      {
+        id: "inv-unregistered",
+        domain: "repo",
+        type: "plugin_not_installed",
+        severity: "soft",
+        description: "Missing plugin skips cleanly",
+        tags: ["plugin"],
+        input: { path: "state.json" },
+        expected: {},
+        tolerance: {}
+      }
+    ];
+
+    const builtinReport = await verifyContract(builtinContract, {
+      target: ".",
+      cwd: tmpDir,
+      concurrency: 3,
+      useCache: true
+    });
+    assert.equal(builtinReport.gate.passed, true, JSON.stringify(builtinReport));
+    assert.deepEqual(
+      builtinReport.results.map((r) => [r.id, r.status]),
+      [
+        ["inv-svg", "pass"],
+        ["inv-state", "pass"],
+        ["inv-unregistered", "skipped"]
+      ]
+    );
+    assert.match(builtinReport.results[2].reason ?? "", /No plugin registered for invariant type: plugin_not_installed/);
+
+    // Replay cache second run under concurrency=3 hits cached passing invariants cleanly
+    const cachedReport = await verifyContract(builtinContract, {
+      target: ".",
+      cwd: tmpDir,
+      concurrency: 3,
+      useCache: true
+    });
+    assert.equal(cachedReport.results[0].metrics?.cached, true);
+    assert.equal(cachedReport.results[1].metrics?.cached, true);
+
+    // Parallel custom plugin execution with reverse-skewed delays keeps 100% deterministic order + holdout redaction
+    const reg = createDefaultPluginRegistry();
+    const completionOrder: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    reg.register({
+      kind: "oracle",
+      name: "skewed-delay-plugin",
+      invariantTypes: ["plugin_skew"],
+      async verify(inv) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const delayMs = typeof inv.input.delayMs === "number" ? inv.input.delayMs : 10;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        completionOrder.push(inv.id);
+        inFlight--;
+        if (inv.expected.shouldFail === true) {
+          return { status: "fail", score: 0, failures: [`secret detail ${inv.id}`] };
+        }
+        return { status: "pass", score: 1, metrics: { candidateOutputHash: `hash-${inv.id}` } };
+      }
+    });
+
+    const parallelContract = makeDefaultContract({ name: "c6-parallel", domain: "repo", source: "." });
+    parallelContract.invariants = [
+      { id: "p-0", domain: "repo", type: "plugin_skew", severity: "hard", description: "0", tags: [], input: { delayMs: 80 }, expected: { ok: true }, tolerance: {} },
+      { id: "p-1", domain: "repo", type: "plugin_skew", severity: "hard", description: "1", tags: [], input: { delayMs: 55 }, expected: { ok: true }, tolerance: {} },
+      { id: "p-2", domain: "repo", type: "plugin_skew", severity: "hard", description: "2", tags: [], input: { delayMs: 25 }, expected: { ok: true }, tolerance: {} },
+      { id: "p-3", domain: "repo", type: "plugin_skew", severity: "hard", description: "3", tags: [], input: { delayMs: 5 }, expected: { ok: true }, tolerance: {} },
+      {
+        id: "p-4-holdout",
+        domain: "repo",
+        type: "plugin_skew",
+        severity: "hard",
+        description: "4",
+        tags: ["holdout"],
+        holdout: true,
+        holdoutHint: "Holdout plugin hint",
+        input: { delayMs: 10 },
+        expected: { shouldFail: true },
+        tolerance: {}
+      }
+    ];
+
+    const parReport = await verifyContract(parallelContract, {
+      target: ".",
+      cwd: tmpDir,
+      concurrency: 4,
+      pluginRegistry: reg
+    });
+    assert.ok(maxInFlight >= 2 && maxInFlight <= 4, `Expected 2 <= maxInFlight <= 4, got ${maxInFlight}`);
+    assert.deepEqual(
+      parReport.results.map((r) => r.id),
+      ["p-0", "p-1", "p-2", "p-3", "p-4-holdout"],
+      "verifyContract must preserve exact deterministic invariant ordering under parallel execution"
+    );
+    assert.notDeepEqual(completionOrder, ["p-0", "p-1", "p-2", "p-3", "p-4-holdout"]);
+    const holdoutRes = parReport.results[4];
+    assert.equal(holdoutRes.status, "fail");
+    assert.equal(holdoutRes.metrics?.redacted, true);
+    assert.deepEqual(holdoutRes.failures, ["Holdout plugin hint"]);
+    assert.equal(JSON.stringify(holdoutRes).includes("secret detail"), false);
+
+    // Custom empty PluginRegistry returns skipped for built-in types if explicitly isolated
+    const emptyReg = new PluginRegistry();
+    const isolatedReport = await verifyContract(
+      { ...builtinContract, invariants: [builtinContract.invariants[0]] },
+      { target: ".", cwd: tmpDir, pluginRegistry: emptyReg }
+    );
+    assert.equal(isolatedReport.results[0].status, "skipped");
+
+    // Invalid concurrency rejects with CONFIG_INVALID
+    for (const badConcurrency of [0, 9, 1.5, -1]) {
+      await assert.rejects(
+        () => verifyContract(builtinContract, { target: ".", cwd: tmpDir, concurrency: badConcurrency }),
+        (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
+      );
+    }
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

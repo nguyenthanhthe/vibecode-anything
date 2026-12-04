@@ -2103,3 +2103,204 @@ test("CLI verify and watch support --mode (exact, structural, functional, reskin
     removeDirSafe(tmpDir);
   }
 });
+
+test("CLI verify and watch support --concurrency <1-8>, built-in plugins, and repeatable --plugin <file.mjs> with strict exit 2 validation", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-c6-"));
+  const workDir = path.join(tmpDir, "ws");
+  const outsideDir = path.join(tmpDir, "outside");
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  try {
+    // 1. help documents --concurrency and --plugin on verify, and --concurrency on watch
+    const helpRes = await runCliAsync(["help"], { cwd: workDir, env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /verify[^\n]*--concurrency <1-8>[^\n]*--plugin <file\.mjs>/);
+    assert.match(helpRes.stdout, /watch[^\n]*--concurrency <1-8>/);
+
+    // 2. Invalid --concurrency on verify and watch exits 2 with CONFIG_INVALID
+    for (const badConc of ["0", "9", "-1", "1.5", "abc"]) {
+      const badVerify = await runCliAsync(["verify", "--target", ".", "--concurrency", badConc], { cwd: workDir, env });
+      assert.equal(badVerify.status, 2, `Expected exit 2 for verify --concurrency ${badConc}`);
+      assert.match(badVerify.stderr, /CONFIG_INVALID/);
+
+      const badWatch = await runCliAsync(["watch", "--target", ".", "--concurrency", badConc], { cwd: workDir, env });
+      assert.equal(badWatch.status, 2, `Expected exit 2 for watch --concurrency ${badConc}`);
+      assert.match(badWatch.stderr, /CONFIG_INVALID/);
+    }
+
+    // 3. Create workspace fixtures: accessible SVG, JSON state file, and 2 local custom ESM plugins
+    fs.writeFileSync(
+      path.join(workDir, "icon.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><title>Check</title><path id="p1" d="M2 12l6 6L22 4"/></svg>',
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(workDir, "state.json"),
+      JSON.stringify({ status: "ok", count: 3, generatedAt: "2026-12-04T00:00:00Z" }),
+      "utf8"
+    );
+    fs.mkdirSync(path.join(workDir, "plugins"), { recursive: true });
+    fs.writeFileSync(
+      path.join(workDir, "plugins", "alpha.mjs"),
+      [
+        "export default {",
+        '  kind: "oracle",',
+        '  name: "local-alpha",',
+        '  invariantTypes: ["plugin_alpha"],',
+        "  async verify(inv) {",
+        "    await new Promise((r) => setTimeout(r, 30));",
+        '    return { status: "pass", score: 1, metrics: { tag: inv.input.tag } };',
+        "  }",
+        "};"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(workDir, "plugins", "beta.mjs"),
+      [
+        "export default {",
+        '  kind: "oracle",',
+        '  name: "local-beta",',
+        '  invariantTypes: ["plugin_beta"],',
+        "  verify(inv) {",
+        '    return { status: inv.expected.ok === true ? "pass" : "fail", score: inv.expected.ok === true ? 1 : 0 };',
+        "  }",
+        "};"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(path.join(workDir, "plugins", "bad.json"), "{}", "utf8");
+    fs.writeFileSync(
+      path.join(outsideDir, "escape.mjs"),
+      'export default { kind: "oracle", name: "evil", invariantTypes: ["plugin_evil"], verify: () => ({ status: "pass", score: 1 }) };',
+      "utf8"
+    );
+
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "cli-c6-plugins", domains: ["repo", "image"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-svg-a11y",
+          domain: "image",
+          type: "plugin_svg_a11y",
+          severity: "hard",
+          description: "SVG passes a11y audit",
+          tags: ["svg"],
+          input: { path: "icon.svg" },
+          expected: { minElements: 1, requiredIds: ["p1"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-state-json",
+          domain: "repo",
+          type: "plugin_state_file",
+          severity: "hard",
+          description: "State JSON matches after ignoring timestamp",
+          tags: ["state"],
+          input: { path: "state.json", ignorePaths: ["$.generatedAt"] },
+          expected: { jsonSubset: { status: "ok", count: 3 } },
+          tolerance: {}
+        },
+        {
+          id: "inv-alpha",
+          domain: "repo",
+          type: "plugin_alpha",
+          severity: "hard",
+          description: "Custom alpha plugin",
+          tags: ["plugin"],
+          input: { tag: "a1" },
+          expected: { ok: true },
+          tolerance: {}
+        },
+        {
+          id: "inv-beta",
+          domain: "repo",
+          type: "plugin_beta",
+          severity: "hard",
+          description: "Custom beta plugin",
+          tags: ["plugin"],
+          input: { tag: "b1" },
+          expected: { ok: true },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, workDir, { force: true });
+
+    // 4. Built-in plugins pass via CLI verify with --concurrency 4; custom types without --plugin skip cleanly
+    const builtinOnly = await runCliAsync(
+      ["verify", "--target", ".", "--concurrency", "4", "--invariant", "inv-svg-a11y", "--invariant", "inv-state-json", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(builtinOnly.status, 0, builtinOnly.stdout + builtinOnly.stderr);
+    const builtinJson = JSON.parse(builtinOnly.stdout) as ParityReport;
+    assert.equal(builtinJson.gate.passed, true);
+    assert.deepEqual(builtinJson.results.map((r) => [r.id, r.status]), [
+      ["inv-svg-a11y", "pass"],
+      ["inv-state-json", "pass"]
+    ]);
+
+    // 5. Repeatable --plugin loads both custom plugins alongside built-ins under --concurrency 4 in deterministic order
+    const allPlugins = await runCliAsync(
+      [
+        "verify",
+        "--target",
+        ".",
+        "--concurrency",
+        "4",
+        "--plugin",
+        "plugins/alpha.mjs",
+        "--plugin",
+        "plugins/beta.mjs",
+        "--no-report"
+      ],
+      { cwd: workDir, env }
+    );
+    assert.equal(allPlugins.status, 0, allPlugins.stdout + allPlugins.stderr);
+    const allJson = JSON.parse(allPlugins.stdout) as ParityReport;
+    assert.equal(allJson.gate.passed, true);
+    assert.equal(allJson.hard.passed, 4);
+    assert.deepEqual(
+      allJson.results.map((r) => r.id),
+      ["inv-svg-a11y", "inv-state-json", "inv-alpha", "inv-beta"]
+    );
+
+    // 6. Confined --plugin security: path traversal, non-JS extension, and missing file exit 2
+    for (const [badPluginPath, expectedCode] of [
+      ["../outside/escape.mjs", /CONFIG_INVALID/],
+      ["plugins/bad.json", /CONFIG_INVALID/],
+      ["plugins/does-not-exist.mjs", /NOT_FOUND/]
+    ] as const) {
+      const badPluginRes = await runCliAsync(
+        ["verify", "--target", ".", "--plugin", badPluginPath, "--no-report"],
+        { cwd: workDir, env }
+      );
+      assert.equal(badPluginRes.status, 2, `Expected exit 2 for --plugin ${badPluginPath}`);
+      assert.match(badPluginRes.stderr, expectedCode);
+    }
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});

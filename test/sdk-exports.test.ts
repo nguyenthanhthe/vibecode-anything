@@ -10,11 +10,19 @@ import { fileURLToPath } from "node:url";
 import * as sdk from "../dist/index.js";
 import {
   CookieJar,
+  DEFAULT_PLUGIN_TIMEOUT_MS,
   DEFAULT_RESPONSIVE_VIEWPORTS,
+  DEFAULT_VERIFY_CONCURRENCY,
   ERROR_CODES,
   IGNORED_DISCOVERY_DIRS,
   LOCK_FILE,
+  MAX_PLUGIN_TIMEOUT_MS,
   MAX_ROUTE_FILE_BYTES,
+  MAX_VERIFY_CONCURRENCY,
+  MIN_PLUGIN_TIMEOUT_MS,
+  PluginRegistry,
+  RESERVED_CORE_DOMAINS,
+  RESERVED_CORE_INVARIANT_TYPES,
   SCHEMA_VERSION,
   SUPPORTED_CLIENTS,
   VALID_DOMAINS,
@@ -46,6 +54,7 @@ import {
   computeSpatialQuadrantHeatmap,
   computeWorkspaceFingerprint,
   createContractMockServer,
+  createDefaultPluginRegistry,
   createMcpServer,
   decodeWsFrames,
   deriveDefaultSlices,
@@ -113,9 +122,12 @@ import {
   isInsomniaExportDoc,
   lintContract,
   listDomains,
+  loadLocalPlugins,
   lockProject,
   makeDefaultContract,
   mergeContracts,
+  ndjsonSummaryReporterPlugin,
+  normalizeConcurrency,
   normalizeContract,
   parseAgentSpec,
   parseBrunoFile,
@@ -143,15 +155,19 @@ import {
   resolveSliceInvariants,
   resolveWorkspace,
   rgbToHex,
+  runBoundedParallel,
   runClosedLoop,
   runDoctor,
   runSetup,
+  runWithPluginTimeout,
   safeReadTextFile,
   scoreReport,
   serializeYaml,
   startContractMockServer,
   startWatch,
+  stateFileDiffOraclePlugin,
   summarizeSlices,
+  svgA11yOraclePlugin,
   synthesizeNormalizeRules,
   toDiagnostic,
   updateSliceProgress,
@@ -181,6 +197,7 @@ import type {
   AnalyzeFlakesOptions,
   BBoxShiftVector,
   BadgeOptions,
+  BoundedParallelOptions,
   ContractV02,
   DecodeWsFramesResult,
   DesignTokenReport,
@@ -195,13 +212,21 @@ import type {
   HttpWorkflowStep,
   HttpWorkflowStepExpected,
   IngestOptions,
+  IngestorPlugin,
+  LoadLocalPluginsOptions,
+  LoadLocalPluginsResult,
   McpServerOptions,
   NdjsonParseError,
   NdjsonParseResult,
   NondeterminismKind,
   OracleContext,
+  OraclePlugin,
   ParityReport,
+  PluginKind,
+  PluginSummary,
   PrSummaryOptions,
+  RegisterPluginOptions,
+  ReporterPlugin,
   ResponsiveAuditOptions,
   ResponsiveAuditReport,
   ResponsiveElementBox,
@@ -219,6 +244,7 @@ import type {
   StreamEventExpectation,
   SuggestedNormalizeRule,
   VerifyMode,
+  VibecodePlugin,
   ViewportAuditResult,
   WatchOptions,
   WcagContrastAuditReport,
@@ -971,4 +997,61 @@ test("SDK exports visual-semantic (WCAG/tokens/modes) and responsive audit engin
   assert.equal(_issues.length, 0);
   assert.match(formatPrettyResponsive(respReport), /\[PASS\]/);
   assert.ok(_box && _kind);
+});
+
+test("SDK exports Plugin SDK, built-in reference plugins, and bounded parallel scheduler symbols & types", async () => {
+  assert.equal(typeof PluginRegistry, "function");
+  assert.equal(typeof loadLocalPlugins, "function");
+  assert.equal(typeof runWithPluginTimeout, "function");
+  assert.equal(typeof createDefaultPluginRegistry, "function");
+  assert.equal(typeof normalizeConcurrency, "function");
+  assert.equal(typeof runBoundedParallel, "function");
+
+  assert.equal(DEFAULT_VERIFY_CONCURRENCY, 1);
+  assert.equal(MAX_VERIFY_CONCURRENCY, 8);
+  assert.equal(DEFAULT_PLUGIN_TIMEOUT_MS, 10_000);
+  assert.equal(MIN_PLUGIN_TIMEOUT_MS, 50);
+  assert.equal(MAX_PLUGIN_TIMEOUT_MS, 60_000);
+  assert.ok(RESERVED_CORE_INVARIANT_TYPES instanceof Set && RESERVED_CORE_INVARIANT_TYPES.has("command"));
+  assert.ok(RESERVED_CORE_DOMAINS instanceof Set && RESERVED_CORE_DOMAINS.has("cli"));
+  assert.equal(svgA11yOraclePlugin.name, "builtin-svg-a11y");
+  assert.equal(stateFileDiffOraclePlugin.name, "builtin-state-file");
+  assert.equal(ndjsonSummaryReporterPlugin.name, "builtin-ndjson-summary");
+
+  const reg = createDefaultPluginRegistry();
+  const summaries: PluginSummary[] = reg.list();
+  assert.equal(summaries.length, 3);
+  assert.equal(normalizeConcurrency(4), 4);
+  const parallelOpts: BoundedParallelOptions = { concurrency: 2 };
+  const doubled = await runBoundedParallel([1, 2, 3], async (n) => n * 2, parallelOpts);
+  assert.deepEqual(doubled, [2, 4, 6]);
+
+  const dtsPath = path.join(REPO_ROOT, "dist", "index.d.ts");
+  const dtsContent = fs.readFileSync(dtsPath, "utf8");
+  for (const sym of [
+    "PluginRegistry",
+    "loadLocalPlugins",
+    "runWithPluginTimeout",
+    "createDefaultPluginRegistry",
+    "svgA11yOraclePlugin",
+    "stateFileDiffOraclePlugin",
+    "ndjsonSummaryReporterPlugin",
+    "DEFAULT_VERIFY_CONCURRENCY",
+    "MAX_VERIFY_CONCURRENCY",
+    "normalizeConcurrency",
+    "runBoundedParallel"
+  ]) {
+    assert.match(dtsContent, new RegExp(`\\b${sym}\\b`), `dist/index.d.ts missing ${sym}`);
+  }
+
+  // Compile-time checks for exported plugin types
+  const _kind: PluginKind = "oracle";
+  const _regOpts: RegisterPluginOptions = { allowOverride: false };
+  const _loadOpts: LoadLocalPluginsOptions = { registry: reg, maxPlugins: 4 };
+  const _loadRes: LoadLocalPluginsResult = { registry: reg, loaded: [] };
+  const _ing: IngestorPlugin = { kind: "ingestor", name: "t-ing", domains: ["custom_d"], ingest: () => makeDefaultContract() };
+  const _ora: OraclePlugin = svgA11yOraclePlugin;
+  const _rep: ReporterPlugin = ndjsonSummaryReporterPlugin;
+  const _anyPlugin: VibecodePlugin = _ora;
+  assert.ok(_kind && _regOpts && _loadOpts && _loadRes && _ing && _rep && _anyPlugin);
 });

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, resolveWorkspace } from "./store.js";
+import { redactSensitiveText } from "./security.js";
 import { redactHeaders } from "../ingestors/trace.js";
 import type {
   BBox,
@@ -106,6 +107,38 @@ function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean
 
 const SENSITIVE_SPEC_VAR_RE =
   /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.-])(?:auth|sid|sig|signature)(?:$|[_.-])/i;
+const FORBIDDEN_SPEC_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_PLUGIN_SPEC_DEPTH = 16;
+
+function redactPluginSpecValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return redactSensitiveText(value);
+  if (value === null || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "object") return value;
+  if (depth >= MAX_PLUGIN_SPEC_DEPTH) return "[Truncated]";
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactPluginSpecValue(item, depth + 1, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_SPEC_KEYS.has(key) || entry === undefined) continue;
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === "headers" && entry && typeof entry === "object" && !Array.isArray(entry)) {
+        out[key] = redactSpecHeaders(entry as Record<string, string>);
+      } else if (SENSITIVE_SPEC_VAR_RE.test(key)) {
+        out[key] = "[REDACTED]";
+      } else {
+        out[key] = redactPluginSpecValue(entry, depth + 1, seen);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
 
 function redactSpecHeaders(headers: Record<string, string> | undefined): Record<string, string> {
   return redactHeaders(headers, "mask");
@@ -687,6 +720,80 @@ function renderRepoExportsInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderPluginSvgA11yInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **SVG Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (typeof expected.requireViewBox === "boolean") {
+    lines.push(`- **Require ViewBox:** \`${String(expected.requireViewBox)}\``);
+  }
+  if (typeof expected.requireAccessibleName === "boolean") {
+    lines.push(`- **Require Accessible Name:** \`${String(expected.requireAccessibleName)}\``);
+  }
+  if (typeof expected.minElements === "number" && Number.isFinite(expected.minElements)) {
+    lines.push(`- **Min Graphical Elements:** \`${expected.minElements}\``);
+  }
+  if (Array.isArray(expected.requiredIds) && expected.requiredIds.length > 0) {
+    const ids = expected.requiredIds
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+      .map((id) => inlineCode(redactSensitiveText(id)));
+    if (ids.length > 0) {
+      lines.push(`- **Required IDs:** ${ids.join(", ")}`);
+    }
+  }
+}
+
+function renderPluginStateFileInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **State File Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (Array.isArray(input.ignorePaths) && input.ignorePaths.length > 0) {
+    const ignored = input.ignorePaths
+      .filter((p): p is string => typeof p === "string" && p.length > 0)
+      .map((p) => inlineCode(redactSensitiveText(p)));
+    if (ignored.length > 0) {
+      lines.push(`- **Ignore Paths:** ${ignored.join(", ")}`);
+    }
+  }
+  if (expected.jsonSchema !== undefined) {
+    lines.push("- **JSON Schema:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSchema), true));
+  }
+  if (expected.jsonSubset !== undefined) {
+    lines.push("- **JSON Subset:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSubset), true));
+  }
+  if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
+    const safePaths = expected.jsonPaths.map((jp) => ({
+      path: redactSensitiveText(jp.path),
+      ...(jp.equals !== undefined ? { equals: redactPluginSpecValue(jp.equals) } : {}),
+      ...(typeof jp.matches === "string" ? { matches: redactSensitiveText(jp.matches) } : {})
+    }));
+    renderJsonPaths(lines, safePaths);
+  }
+}
+
+function renderGenericPluginInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected, tolerance } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (hasNonEmptyRecord(input)) {
+    lines.push("- **Plugin Input:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(input), true));
+  }
+  if (hasNonEmptyRecord(expected)) {
+    lines.push("- **Plugin Expected:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected), true));
+  }
+  if (hasNonEmptyRecord(tolerance)) {
+    lines.push("- **Plugin Tolerance:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(tolerance), true));
+  }
+}
+
 function renderInvariantSection(inv: Invariant): string {
   const lines: string[] = [`### ${escapeFence(normalizeNewlines(inv.id))} (${inv.type}, ${inv.severity})`];
 
@@ -728,9 +835,15 @@ function renderInvariantSection(inv: Invariant): string {
     case "repo_exports":
       renderRepoExportsInvariant(lines, inv);
       break;
+    case "plugin_svg_a11y":
+      renderPluginSvgA11yInvariant(lines, inv);
+      break;
+    case "plugin_state_file":
+      renderPluginStateFileInvariant(lines, inv);
+      break;
     default: {
-      const _exhaustive: never = inv.type;
-      void _exhaustive;
+      renderGenericPluginInvariant(lines, inv);
+      break;
     }
   }
 

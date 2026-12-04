@@ -47,7 +47,10 @@ import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
 import { analyzeFlakes, formatPrettyFlake } from "./diagnostics/flake.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
+import { normalizeConcurrency } from "./core/scheduler.js";
 import { VALID_VERIFY_MODES } from "./core/visual-semantic.js";
+import { createDefaultPluginRegistry } from "./plugins/builtins.js";
+import { loadLocalPlugins, type PluginRegistry } from "./plugins/registry.js";
 import { makeDefaultContract, normalizeContract, VALID_DOMAINS, validateContract } from "./core/schema.js";
 import type {
   ApiEndpointOption,
@@ -116,7 +119,9 @@ const VALUE_FLAGS = new Set([
   "prefix",
   "on-conflict",
   "runs",
-  "mode"
+  "mode",
+  "concurrency",
+  "plugin"
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "cache", "pretty", "brief", "help", "h"]);
 
@@ -279,6 +284,39 @@ function parseVerifyModeFlag(flags: FlagsMap): VerifyMode | undefined {
     );
   }
   return raw.trim() as VerifyMode;
+}
+
+function parseConcurrencyFlag(flags: FlagsMap): number | undefined {
+  const raw = flags.concurrency;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    const display = Array.isArray(raw) ? raw.map(String).join(", ") : String(raw);
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Invalid --concurrency value: ${display} (expected an integer between 1 and 8)`
+    );
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Invalid --concurrency value: ${trimmed || "(empty)"} (expected an integer between 1 and 8)`
+    );
+  }
+  return normalizeConcurrency(Number.parseInt(trimmed, 10));
+}
+
+function parsePluginFlags(flags: FlagsMap): string[] {
+  const rawList = flagList(flags, "plugin");
+  if (rawList.length === 0) return [];
+  const paths: string[] = [];
+  for (const entry of rawList) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new VibecodeError("CONFIG_INVALID", "--plugin requires a non-empty .mjs or .js file path.");
+    }
+    paths.push(entry.trim());
+  }
+  return paths;
 }
 
 function sanitizeReportResult(result: InvariantResult): InvariantResult {
@@ -448,8 +486,12 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
 
 async function cmdVerify(flags: FlagsMap): Promise<void> {
   let mode: VerifyMode | undefined;
+  let concurrency: number | undefined;
+  let pluginPaths: string[] = [];
   try {
     mode = parseVerifyModeFlag(flags);
+    concurrency = parseConcurrencyFlag(flags);
+    pluginPaths = parsePluginFlags(flags);
   } catch (err: unknown) {
     fail(err, 2);
     return;
@@ -461,6 +503,17 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   }
   const headers = parseHeaderFlags(flags);
   const storageState = parseFileFlag(flags, "storage-state");
+  let pluginRegistry: PluginRegistry | undefined;
+  if (pluginPaths.length > 0) {
+    const registry = createDefaultPluginRegistry();
+    try {
+      await loadLocalPlugins(process.cwd(), pluginPaths, { registry });
+    } catch (err: unknown) {
+      fail(err, errorCode(err) === "CONFIG_INVALID" ? 2 : 1);
+      return;
+    }
+    pluginRegistry = registry;
+  }
 
   const { artifactsDir, cacheDir } = resolveWorkspace(process.cwd());
   const sliceArgs = splitCsvFlags(flagList(flags, "slice"));
@@ -493,6 +546,8 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     cacheDir,
     strict: flags.strict === true,
     ...(mode ? { mode } : {}),
+    ...(concurrency !== undefined ? { concurrency } : {}),
+    ...(pluginRegistry ? { pluginRegistry } : {}),
     revealHoldouts: flags["reveal-holdouts"] === true,
     useCache: flags.cache === true,
     invariantIds,
@@ -732,8 +787,10 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
 
 async function cmdWatch(flags: FlagsMap): Promise<void> {
   let mode: VerifyMode | undefined;
+  let concurrency: number | undefined;
   try {
     mode = parseVerifyModeFlag(flags);
+    concurrency = parseConcurrencyFlag(flags);
   } catch (err: unknown) {
     fail(err, 2);
     return;
@@ -767,15 +824,25 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
   process.on("SIGTERM", stop);
 
   try {
-    const watchDeps = mode
-      ? {
-          verifyContract: (
-            watchContract: ContractV02,
-            watchCtx: OracleContext,
-            watchVerifyDeps?: VerifyDeps
-          ) => verifyContract(watchContract, { ...watchCtx, mode }, watchVerifyDeps)
-        }
-      : {};
+    const watchDeps =
+      mode || concurrency !== undefined
+        ? {
+            verifyContract: (
+              watchContract: ContractV02,
+              watchCtx: OracleContext,
+              watchVerifyDeps?: VerifyDeps
+            ) =>
+              verifyContract(
+                watchContract,
+                {
+                  ...watchCtx,
+                  ...(mode ? { mode } : {}),
+                  ...(concurrency !== undefined ? { concurrency } : {})
+                },
+                watchVerifyDeps
+              )
+          }
+        : {};
     const handle = await startWatch({
       target,
       cwd: process.cwd(),
@@ -1683,7 +1750,7 @@ Commands:
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>
-  verify --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--strict] [--invariant <id>] [--slice <id>]
+  verify --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
          [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle, parity gate & report.html
   run --target "<command-or-url>" [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
@@ -1709,7 +1776,7 @@ Commands:
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
-  watch --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--slice <id>] [--watch-path <dir>]
+  watch --target "<command-or-url>" [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--slice <id>] [--watch-path <dir>]
         [--debounce <ms>] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes
   status [--pretty]                            Show contract metadata, adapters, slices, and last report

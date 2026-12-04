@@ -609,7 +609,14 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
         typeof expected.durationMs === "number"
       );
 
+    case "plugin_svg_a11y":
+    case "plugin_state_file":
+      return isNonEmptyObject(expected) || isNonEmptyObject(input);
+
     default:
+      if (type.startsWith("plugin_")) {
+        return isNonEmptyObject(expected) || isNonEmptyObject(input);
+      }
       return Object.keys(expected).length > 0;
   }
 }
@@ -731,6 +738,9 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
       }
       if (inv.expected !== undefined) {
         scanValueForSecrets(inv.expected, `${basePath}.expected`, issues, secretSeen);
+      }
+      if (inv.tolerance !== undefined) {
+        scanValueForSecrets(inv.tolerance, `${basePath}.tolerance`, issues, secretSeen);
       }
 
       // e. DUPLICATE_PROBE

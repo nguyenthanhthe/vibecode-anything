@@ -4,6 +4,7 @@
 
 import type { HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
 import type { StreamEventExpectation } from "../oracles/stream.js";
+import type { PluginRegistry } from "../plugins/registry.js";
 import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
 
 export type { VerifyMode, WcagLevel };
@@ -37,7 +38,10 @@ export type InvariantType =
   | "http_workflow"
   | "http_stream"
   | "ws_protocol"
-  | "repo_exports";
+  | "repo_exports"
+  | "plugin_svg_a11y"
+  | "plugin_state_file"
+  | `plugin_${string}`;
 
 export type SoftGateMode = "warn" | "fail";
 
@@ -495,6 +499,7 @@ export interface InvariantInput {
   dimensions?: ImageDimensionsExpected;
   fsDiff?: boolean;
   storageState?: string;
+  ignorePaths?: string[];
   [key: string]: unknown;
 }
 
@@ -551,6 +556,10 @@ export interface InvariantExpected {
   noServerErrors?: boolean;
   wcagLevel?: WcagLevel;
   responsiveViewports?: Array<{ name: string; width: number; height: number }>;
+  requireViewBox?: boolean;
+  requireAccessibleName?: boolean;
+  minElements?: number;
+  requiredIds?: string[];
   [key: string]: unknown;
 }
 
@@ -891,6 +900,8 @@ export interface VerifyOptions {
   target: string;
   strict?: boolean;
   mode?: VerifyMode;
+  concurrency?: number;
+  pluginRegistry?: PluginRegistry;
   invariantIds?: string[];
   sliceIds?: string[];
   cwd?: string;
@@ -906,6 +917,8 @@ export interface OracleContext {
   cacheDir?: string;
   strict?: boolean;
   mode?: VerifyMode;
+  concurrency?: number;
+  pluginRegistry?: PluginRegistry;
   invariantIds?: string[];
   viewport?: Viewport;
   currentInvariantId?: string;

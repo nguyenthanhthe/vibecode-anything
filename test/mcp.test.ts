@@ -1551,3 +1551,131 @@ test("MCP vibecode_verify exposes and forwards semantic mode (exact/structural/f
     cleanupDir(tmpDir);
   }
 });
+
+test("MCP vibecode_verify exposes concurrency (1..8), runs built-in plugins automatically, rejects invalid concurrency, and blocks arbitrary plugin execution", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-c6-");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const mcp = startMcp({ cwd: tmpDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+
+  try {
+    await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+
+    // 1. tools/list exposes concurrency (integer 1..8) and NEVER exposes plugin/plugins
+    const listRes = (await mcp.request("tools/list")) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema: {
+            properties?: Record<string, { type?: string; minimum?: number; maximum?: number }>;
+          };
+        }>;
+      };
+    };
+    const verifyTool = listRes.result.tools.find((t) => t.name === "vibecode_verify");
+    assert.ok(verifyTool);
+    const props = verifyTool.inputSchema.properties ?? {};
+    assert.equal(props.concurrency?.type, "integer");
+    assert.equal(props.concurrency?.minimum, 1);
+    assert.equal(props.concurrency?.maximum, 8);
+    assert.equal("plugin" in props, false, "MCP vibecode_verify must never expose plugin loading");
+    assert.equal("plugins" in props, false, "MCP vibecode_verify must never expose plugins loading");
+
+    // 2. Write contract with built-in plugin_svg_a11y & plugin_state_file + workspace files
+    fs.writeFileSync(
+      path.join(tmpDir, "badge.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30"><title>Parity Badge</title><rect id="bg" width="100" height="30"/></svg>',
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "state.json"),
+      JSON.stringify({ ok: true, count: 4, updatedAt: "2026-12-04T00:00:00Z" }),
+      "utf8"
+    );
+    fs.mkdirSync(path.join(tmpDir, ".vibecode"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, ".vibecode", "contract.json"),
+      JSON.stringify(
+        {
+          schemaVersion: "0.2.0",
+          createdAt: new Date().toISOString(),
+          generator: { name: "test", version: "0.4.0", adapter: "test" },
+          target: { name: "mcp-c6", domains: ["repo", "image"], sources: [] },
+          artifacts: { root: ".vibecode/artifacts", files: {} },
+          thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn" },
+          invariants: [
+            {
+              id: "inv-mcp-svg",
+              domain: "image",
+              type: "plugin_svg_a11y",
+              severity: "hard",
+              description: "Built-in SVG a11y audit over MCP",
+              tags: ["svg"],
+              input: { path: "badge.svg" },
+              expected: { minElements: 1, requiredIds: ["bg"] },
+              tolerance: {}
+            },
+            {
+              id: "inv-mcp-state",
+              domain: "repo",
+              type: "plugin_state_file",
+              severity: "hard",
+              description: "Built-in state JSON diff over MCP",
+              tags: ["state"],
+              input: { path: "state.json", ignorePaths: ["$.updatedAt"] },
+              expected: { jsonSubset: { ok: true, count: 4 } },
+              tolerance: {}
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    // 3. Built-in plugins execute cleanly with concurrency=4 in deterministic order
+    const passRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: ".", concurrency: 4, noReport: true }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          gate: { passed: boolean; status: string };
+          results: Array<{ id: string; status: string }>;
+        };
+      };
+    };
+    assert.equal(passRes.result.isError, undefined);
+    assert.equal(passRes.result.structuredContent.gate.passed, true);
+    assert.deepEqual(
+      passRes.result.structuredContent.results.map((r) => [r.id, r.status]),
+      [
+        ["inv-mcp-svg", "pass"],
+        ["inv-mcp-state", "pass"]
+      ]
+    );
+
+    // 4. Reject invalid concurrency values and any attempt to pass plugin/plugins over MCP
+    for (const badArgs of [
+      { target: ".", concurrency: 0, noReport: true },
+      { target: ".", concurrency: 9, noReport: true },
+      { target: ".", concurrency: 2.5, noReport: true },
+      { target: ".", concurrency: "4", noReport: true },
+      { target: ".", concurrency: null, noReport: true },
+      { target: ".", plugin: "./evil.mjs", noReport: true },
+      { target: ".", plugins: ["./evil.mjs"], noReport: true }
+    ]) {
+      const badRes = (await mcp.request("tools/call", {
+        name: "vibecode_verify",
+        arguments: badArgs
+      })) as { result: { isError?: boolean; structuredContent: { error?: { code?: string } } } };
+      assert.equal(badRes.result.isError, true, `Expected isError for ${JSON.stringify(badArgs)}`);
+      assert.equal(badRes.result.structuredContent.error?.code, "CONFIG_INVALID");
+    }
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});

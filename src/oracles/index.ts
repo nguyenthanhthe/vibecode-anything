@@ -3,7 +3,10 @@ import { evaluateAntiCheat } from "../core/anti-cheat.js";
 import { loadReplayCache, lookupCachedResult, saveReplayCache, storeCachedResult, type ReplayCacheStore } from "../core/cache.js";
 import { readHoldouts } from "../core/store.js";
 import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
+import { normalizeConcurrency, runBoundedParallel } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES, applyVerifyModeToInvariant } from "../core/visual-semantic.js";
+import { createDefaultPluginRegistry } from "../plugins/builtins.js";
+import type { PluginRegistry } from "../plugins/registry.js";
 import { verifyInvariant as verifyCli } from "./cli.js";
 import type {
   ContractV02,
@@ -33,6 +36,15 @@ const LAZY: Record<string, () => Promise<OracleFn>> = {
   repo_exports: async () => (await import("./api-repo.js")).verifyInvariant,
   video_timeline: async () => (await import("./video.js")).verifyInvariant
 };
+
+let defaultPluginRegistry: PluginRegistry | null = null;
+
+function getDefaultPluginRegistry(): PluginRegistry {
+  if (!defaultPluginRegistry) {
+    defaultPluginRegistry = createDefaultPluginRegistry();
+  }
+  return defaultPluginRegistry;
+}
 
 export async function getOracle(type: string): Promise<OracleFn | null> {
   if (DIRECT[type]) return DIRECT[type];
@@ -65,6 +77,35 @@ async function executeInvariantRaw(
   const effectiveInvariant = decision.adjustedInvariant;
   const fn = await getOracle(effectiveInvariant.type);
   if (!fn) {
+    if (typeof effectiveInvariant.type === "string" && effectiveInvariant.type.startsWith("plugin_")) {
+      const registry = ctx.pluginRegistry ?? getDefaultPluginRegistry();
+      const outcome = await registry.runOracle(effectiveInvariant, ctx, deps);
+      if (!outcome) {
+        return {
+          id: invariant.id,
+          type: invariant.type,
+          severity: invariant.severity,
+          status: "skipped",
+          score: 0,
+          failures: [],
+          reason: `No plugin registered for invariant type: ${invariant.type}`,
+          durationMs: Date.now() - started
+        };
+      }
+      return {
+        id: invariant.id,
+        type: invariant.type,
+        severity: invariant.severity,
+        status: outcome.status || "fail",
+        score: typeof outcome.score === "number" ? outcome.score : (outcome.status === "pass" ? 1 : 0),
+        ...(outcome.failures ? { failures: outcome.failures } : {}),
+        ...(outcome.reason ? { reason: outcome.reason } : {}),
+        ...(outcome.diff ? { diff: outcome.diff } : {}),
+        ...(outcome.metrics ? { metrics: outcome.metrics } : {}),
+        ...(outcome.diagnostic ? { diagnostic: outcome.diagnostic } : {}),
+        durationMs: Date.now() - started
+      };
+    }
     return {
       id: invariant.id,
       type: invariant.type,
@@ -140,6 +181,7 @@ export async function verifyContract(
       `Invalid verify mode: ${String(mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
     );
   }
+  const concurrency = normalizeConcurrency(ctx.concurrency);
   const mergedInvariants: Invariant[] = [...(contract.invariants || [])];
   if (ctx.cwd) {
     const seen = new Set(mergedInvariants.map((inv) => inv.id));
@@ -150,22 +192,38 @@ export async function verifyContract(
       }
     }
   }
-  const evaluatedInvariants: Invariant[] = [];
-  const results: InvariantResult[] = [];
-  const candidateHashes = new Map<string, string>();
   const ids = Array.isArray(ctx.invariantIds) && ctx.invariantIds.length ? new Set(ctx.invariantIds) : null;
+  const evaluatedInvariants = mergedInvariants.filter((inv) => !ids || ids.has(inv.id));
   const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact");
   const replayCache: ReplayCacheStore | null = useReplayCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;
+
+  // Perform replay-cache lookups sequentially before launching bounded parallel workers
+  // so replayCache is never mutated concurrently.
+  const cachedByIndex = new Map<number, InvariantResult>();
+  for (let i = 0; i < evaluatedInvariants.length; i++) {
+    const hit = replayCache ? lookupCachedResult(replayCache, evaluatedInvariants[i], ctx) : null;
+    if (hit) cachedByIndex.set(i, hit);
+  }
+
+  const executionRecords = await runBoundedParallel(
+    evaluatedInvariants,
+    async (inv, idx): Promise<{ rawOutcome: InvariantResult; fromCache: boolean }> => {
+      const cached = cachedByIndex.get(idx);
+      if (cached) return { rawOutcome: cached, fromCache: true };
+      const rawOutcome = await executeInvariantRaw(inv, ctx, deps);
+      return { rawOutcome, fromCache: false };
+    },
+    { concurrency }
+  );
+
+  const results: InvariantResult[] = [];
+  const candidateHashes = new Map<string, string>();
   let cacheDirty = false;
-  for (const inv of mergedInvariants) {
-    if (ids && !ids.has(inv.id)) continue;
-    evaluatedInvariants.push(inv);
-    let rawOutcome = replayCache ? lookupCachedResult(replayCache, inv, ctx) : null;
-    if (!rawOutcome) {
-      rawOutcome = await executeInvariantRaw(inv, ctx, deps);
-      if (replayCache && storeCachedResult(replayCache, inv, ctx, rawOutcome)) {
-        cacheDirty = true;
-      }
+  for (let i = 0; i < evaluatedInvariants.length; i++) {
+    const inv = evaluatedInvariants[i];
+    const { rawOutcome, fromCache } = executionRecords[i];
+    if (!fromCache && replayCache && storeCachedResult(replayCache, inv, ctx, rawOutcome)) {
+      cacheDirty = true;
     }
     const rawHash = rawOutcome.metrics?.candidateOutputHash;
     if (typeof rawHash === "string" && rawHash.length > 0) {

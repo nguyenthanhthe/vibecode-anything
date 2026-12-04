@@ -40,6 +40,11 @@ const VALID_TYPES: Set<string> = new Set([
   "ws_protocol",
   "repo_exports"
 ]);
+const PLUGIN_INVARIANT_TYPE_RE = /^plugin_[a-z][a-z0-9_-]{0,47}$/;
+
+function isValidInvariantType(type: unknown): type is InvariantType {
+  return typeof type === "string" && (VALID_TYPES.has(type) || PLUGIN_INVARIANT_TYPE_RE.test(type));
+}
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -338,7 +343,7 @@ export function validateContract(contract: unknown): ValidationResult {
       if (typeof inv.domain !== "string" || !VALID_DOMAINS.has(inv.domain)) {
         errors.push({ path: `${p}.domain`, message: `Invalid domain: ${String(inv.domain)}` });
       }
-      if (typeof inv.type !== "string" || !VALID_TYPES.has(inv.type)) {
+      if (!isValidInvariantType(inv.type)) {
         errors.push({ path: `${p}.type`, message: `Invalid type: ${String(inv.type)}` });
       }
       if (typeof inv.severity !== "string" || !VALID_SEVERITIES.has(inv.severity)) {

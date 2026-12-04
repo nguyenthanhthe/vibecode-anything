@@ -21,6 +21,7 @@ import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js"
 import { diagnoseReport } from "../diagnostics/diagnose.js";
 import { analyzeFlakes } from "../diagnostics/flake.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
+import { normalizeConcurrency } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
 import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
 import type {
@@ -217,6 +218,12 @@ const TOOLS = [
           type: "string",
           enum: ["exact", "structural", "functional", "reskin"],
           description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
+        },
+        concurrency: {
+          type: "integer",
+          minimum: 1,
+          maximum: 8,
+          description: "Bounded parallel invariant worker count (1..8, default 1; deterministic result ordering)."
         },
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
         invariantIds: { type: "array", items: { type: "string" } },
@@ -1226,6 +1233,12 @@ export function createMcpServer({
   }
 
   async function toolVerify(args: Record<string, unknown> = {}) {
+    if (args.plugin !== undefined || args.plugins !== undefined || args.pluginRegistry !== undefined) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
+      );
+    }
     const target = args.target;
     if (typeof target !== "string" || !target.trim()) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL");
@@ -1241,6 +1254,13 @@ export function createMcpServer({
         );
       }
       mode = args.mode.trim() as VerifyMode;
+    }
+    let concurrency: number | undefined;
+    if (args.concurrency !== undefined) {
+      if (args.concurrency === null) {
+        throw new VibecodeError("CONFIG_INVALID", "Invalid verify concurrency null: expected an integer between 1 and 8.");
+      }
+      concurrency = normalizeConcurrency(args.concurrency);
     }
     const strict = Boolean(args.strict);
     const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
@@ -1279,6 +1299,7 @@ export function createMcpServer({
         cacheDir,
         strict,
         ...(mode ? { mode } : {}),
+        ...(concurrency !== undefined ? { concurrency } : {}),
         revealHoldouts: false,
         ...(useCache ? { useCache: true } : {}),
         invariantIds,

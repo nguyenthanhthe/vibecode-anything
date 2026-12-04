@@ -836,3 +836,107 @@ test("lintContract flags assertion-less http_workflow/http_stream/ws_protocol ch
     assert.equal(pretty.includes(secretVal), false, `Secret "${label}" leaked in pretty lint`);
   }
 });
+
+test("lintContract accepts plugin_svg_a11y, plugin_state_file, and plugin_* with non-empty input/expected while still auditing secrets & vault paths", () => {
+  const contract = makeCleanContract();
+  contract.slices = undefined;
+  contract.target.domains = ["repo", "image"];
+  contract.invariants = [
+    {
+      id: "inv-plugin-svg-input-only",
+      domain: "image",
+      type: "plugin_svg_a11y",
+      severity: "hard",
+      description: "SVG a11y with default expected checks",
+      tags: ["plugin"],
+      input: { path: "assets/badge.svg" },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "inv-plugin-state",
+      domain: "repo",
+      type: "plugin_state_file",
+      severity: "hard",
+      description: "State JSON diff plugin",
+      tags: ["plugin"],
+      input: { path: "state.json", ignorePaths: ["$.ts"] },
+      expected: { jsonSubset: { ok: true } },
+      tolerance: {}
+    },
+    {
+      id: "inv-plugin-custom-expected-only",
+      domain: "repo",
+      type: "plugin_custom_validator",
+      severity: "hard",
+      description: "Custom plugin using target fallback",
+      tags: ["plugin"],
+      input: {},
+      expected: { mode: "strict" },
+      tolerance: {}
+    }
+  ];
+
+  const cleanReport = lintContract(contract);
+  assert.equal(cleanReport.ok, true, `Unexpected lint issues: ${JSON.stringify(cleanReport.issues)}`);
+  assert.deepEqual(cleanReport.issues, []);
+
+  // Empty plugin invariant (both input and expected empty) still flags WEAK_INVARIANT,
+  // and nested secrets/vault paths inside plugin_* invariants are still caught as SECRET_EXPOSED.
+  const leakedBearer = ["bearer", "plugin", "secret", "884422"].join("_");
+  const leakedCookie = "sid=plugin_cookie_secret_773311";
+  const dirtyContract = makeCleanContract();
+  dirtyContract.slices = undefined;
+  dirtyContract.target.domains = ["repo"];
+  dirtyContract.invariants = [
+    {
+      id: "inv-plugin-empty",
+      domain: "repo",
+      type: "plugin_empty_check",
+      severity: "hard",
+      description: "Plugin with empty input and empty expected",
+      tags: [],
+      input: {},
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "inv-plugin-leaky",
+      domain: "repo",
+      type: "plugin_state_file",
+      severity: "hard",
+      description: "Plugin leaking secrets and vault path",
+      tags: [],
+      input: {
+        path: "/home/dev/.vibecode-vault/abc123/holdouts.json",
+        nested: {
+          headers: { Authorization: `Bearer ${leakedBearer}`, Cookie: leakedCookie }
+        }
+      },
+      expected: {
+        jsonSubset: { note: `Bearer ${leakedBearer}` }
+      },
+      tolerance: {
+        vaultHint: ".vibecode/holdouts.json"
+      }
+    }
+  ];
+
+  const dirtyReport = lintContract(dirtyContract);
+  assert.equal(dirtyReport.ok, false);
+  assert.equal(dirtyReport.exitCode, 1);
+
+  const weakIssues = dirtyReport.issues.filter((i) => i.code === "WEAK_INVARIANT");
+  assert.deepEqual(weakIssues.map((i) => i.path), ["$.invariants[0].expected"]);
+
+  const secretPaths = new Set(dirtyReport.issues.filter((i) => i.code === "SECRET_EXPOSED").map((i) => i.path));
+  assert.ok(secretPaths.has("$.invariants[1].input.path"));
+  assert.ok(secretPaths.has("$.invariants[1].input.nested.headers.Authorization"));
+  assert.ok(secretPaths.has("$.invariants[1].input.nested.headers.Cookie"));
+  assert.ok(secretPaths.has("$.invariants[1].expected.jsonSubset.note"));
+  assert.ok(secretPaths.has("$.invariants[1].tolerance.vaultHint"));
+
+  const serialized = JSON.stringify(dirtyReport);
+  assert.equal(serialized.includes(leakedBearer), false);
+  assert.equal(serialized.includes(leakedCookie), false);
+});
