@@ -106,3 +106,6 @@
 
 - [x] **Zero-Dep Schema Codegen (`export-schema`), Contract Load Suites (`export-load`) & Cycle 27 Red-Team Hardening**
   - **Scope:** Built `exportContractSchemas`/`writeContractSchemas`/`formatPrettySchemaExport` (`src/core/schema-export.ts`, CLI `export-schema` for `zod`/`json-schema`/`typescript` + `is<Name>()` guards, `test/schema-export.test.ts`), `exportLoadSuite`/`writeLoadSuite`/`formatPrettyLoadExport` (`src/core/load-export.ts`, CLI `export-load` for `k6`/`artillery`/`node-bench`, `test/load-export.test.ts`), SDK/docs (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle27.test.ts` + 14 hardened security fixes (`G1`–`G7` in `graphql-export.ts`, `M1`–`M7` in `mcp-export.ts`).
+
+- [x] **112/112 Benchmark Milestone, Example 16 Showcase & GitHub Pages 112/112 Refresh**
+  - **Scope:** Added `benchmarks/tasks/16-schema-load-export/` (`+2 cli`, `+4 api`, `+2 anticheat`, total **112 / 112** caught vs `0 / 112` across `16` tasks & `9` categories), offline runnable `examples/16-schema-load-export/` (`ingest` + `merge` -> `export-schema` guards -> live `export-load` mock pass vs drift), updated `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and synced `docs/index.html` (`< 90 KB`, zero external assets) + `test/pages-site.test.ts`.

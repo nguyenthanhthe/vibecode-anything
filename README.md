@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(104%2F104)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(112%2F112)-16a34a?style=flat-square)](#benchmarks)
 
 [Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
@@ -222,6 +222,7 @@ node examples/12-mock-server-http-export/run.ts   # OpenAPI + web_route -> live 
 node examples/13-client-codegen-har-replay/run.ts # export-client (TS/Py/Go + live TS client) -> export-har HAR 1.2 roundtrip
 node examples/14-caught-ai-cheating/run.ts         # A/B proof catching stub, overfit & tamper vs honest vault pass
 node examples/15-graphql-mcp-export/run.ts        # ingest + merge -> export-graphql lossless roundtrip -> live export-mcp JSON-RPC 2.0
+node examples/16-schema-load-export/run.ts        # ingest + merge -> export-schema (Zod/JSON Schema/TS guards) -> live export-load
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -240,6 +241,7 @@ node examples/15-graphql-mcp-export/run.ts        # ingest + merge -> export-gra
 | [Example 13 — Typed Client Codegen & W3C HAR 1.2 Replay](examples/13-client-codegen-har-replay/README.md) | `api`, `web` | Offline workflow compiling `export-client` (`ts-fetch`, `python`, `go`), executing live `ts-fetch` calls against the mock server, and verifying lossless `export-har` HAR 1.2 roundtrips. |
 | [Example 14 — Caught the AI Cheating (A/B Proof)](examples/14-caught-ai-cheating/README.md) | `cli` | Side-by-side proof where naive `4/4` suites false-pass `STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`, and `CONTRACT_TAMPERED` while clean rebuilds pass external vault holdouts. |
 | [Example 15 — GraphQL & Standalone MCP Server Export](examples/15-graphql-mcp-export/README.md) | `api`, `cli` | Offline workflow ingesting OpenAPI + CLI specs into a merged contract, compiling lossless `export-graphql` (`sdl`/`introspection`) roundtrips, and running live spawned `export-mcp` stdio JSON-RPC 2.0 tools. |
+| [Example 16 — Schema Codegen & Live Load Benchmarks](examples/16-schema-load-export/README.md) | `api`, `cli` | Offline workflow ingesting OpenAPI + CLI specs into `export-schema` (`zod`/`json-schema`/live `is<Name>()` TypeScript guards) and `export-load` (`k6`/`artillery`/live `node-bench` mock pass vs drift failure). |
 
 ## Benchmarks
 
@@ -247,16 +249,16 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 
 | Domain / Category | Tasks / Mutants | Naive Baseline Caught | `vibecode-anything` Oracle Caught |
 | :--- | :---: | :---: | :---: |
-| `cli` | 9 | 0 / 9 (0.0%) | **9 / 9 (100.0%)** |
+| `cli` | 11 | 0 / 11 (0.0%) | **11 / 11 (100.0%)** |
 | `web` | 12 | 0 / 12 (0.0%) | **12 / 12 (100.0%)** |
 | `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `api` | 46 | 0 / 46 (0.0%) | **46 / 46 (100.0%)** |
+| `api` | 50 | 0 / 50 (0.0%) | **50 / 50 (100.0%)** |
 | `repo` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `anticheat` (`STUB_CONSTANT_OUTPUT`, overfit, contract tamper/lint, injection) | 13 | 0 / 13 (0.0%) | **13 / 13 (100.0%)** |
+| `anticheat` (`STUB_CONSTANT_OUTPUT`, overfit, contract tamper/lint, injection) | 15 | 0 / 15 (0.0%) | **15 / 15 (100.0%)** |
 | `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `sandbox` (`--fs-diff` silent mutations & env drift) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
-| **Total** | **104** | **0 / 104 (0.0%)** | **104 / 104 (100.0%)** |
+| **Total** | **112** | **0 / 112 (0.0%)** | **112 / 112 (100.0%)** |
 
 Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
 
