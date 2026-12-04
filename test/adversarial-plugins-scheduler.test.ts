@@ -1104,17 +1104,25 @@ test("Adversarial scheduler: rejects every invalid concurrency & hostile object,
     (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
   );
 
-  // Warm up V8 JIT before measuring 5,000 microtask items (strict <50ms steady-state ceiling)
+  // Warm up V8 JIT before measuring 5,000 microtask items: strict <50ms CPU ceiling (immune to
+  // 2-core CI cross-process preemption while catching any O(N^2) / closure regression) + <500ms wall bound
   const warmupItems = Array.from({ length: 64 }, (_, i) => i);
   const microWorker = async (x: number): Promise<number> => x * 3 + 1;
   await runBoundedParallel(warmupItems, microWorker, { concurrency: 4 });
   const items = Array.from({ length: 5000 }, (_, i) => i);
+  const cpu0 = process.cpuUsage();
   const t0 = performance.now();
   const out = await runBoundedParallel(items, microWorker, { concurrency: 4 });
-  const elapsed = performance.now() - t0;
+  const cpu = process.cpuUsage(cpu0);
+  const cpuMs = (cpu.user + cpu.system) / 1000;
+  const wallMs = performance.now() - t0;
 
   assert.equal(out.length, 5000);
-  assert.ok(elapsed < 50, `Expected 5,000 microtask items <50ms, got ${elapsed.toFixed(1)}ms`);
+  assert.ok(
+    cpuMs < 50,
+    `Expected 5,000 microtask items CPU time <50ms, got ${cpuMs.toFixed(1)}ms (wall ${wallMs.toFixed(1)}ms)`
+  );
+  assert.ok(wallMs < 500, `Expected 5,000 microtask items wall time <500ms, got ${wallMs.toFixed(1)}ms`);
   for (let i = 0; i < 5000; i++) {
     assert.equal(out[i], i * 3 + 1);
   }

@@ -387,8 +387,16 @@ function auditSvgDocument(source: string, expected: Record<string, unknown>) {
         const c1 = source.charCodeAt(attrStart + 1) | 32;
         const maybeEvent = c0 === 111 && c1 === 110;
         const maybeSrcdoc = attrLen === 6 && c0 === 115 && c1 === 114;
-        const colonIdx = source.indexOf(":", attrStart);
-        if (!maybeEvent && !maybeSrcdoc && (colonIdx === -1 || colonIdx >= attrEnd)) continue;
+        if (!maybeEvent && !maybeSrcdoc) {
+          let hasColon = false;
+          for (let k = attrStart; k < attrEnd; k++) {
+            if (source.charCodeAt(k) === 58) {
+              hasColon = true;
+              break;
+            }
+          }
+          if (!hasColon) continue;
+        }
       }
 
       const attrLower = asciiLower(source.slice(attrStart, attrEnd));
