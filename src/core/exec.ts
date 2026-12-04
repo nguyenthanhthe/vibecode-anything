@@ -37,15 +37,45 @@ export function splitCommand(cmdString: unknown): string[] {
   return args;
 }
 
-function isCmdShim(target: string): boolean {
-  return /\.(cmd|bat)$/i.test(target);
+export function isWindowsCmdShim(target: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "win32" && /\.(cmd|bat)$/i.test(target);
+}
+
+export function quoteWindowsCmdArg(arg: string): string {
+  if (arg.length === 0) return '""';
+  if (!/[\s"&|<>^(),;=%!]/.test(arg)) return arg;
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
+
+export interface WindowsCmdSpawnSpec {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments: true;
+}
+
+/**
+ * Build a shell-free cmd.exe invocation for Windows .cmd/.bat shims so Node 24+
+ * does not emit [DEP0190] (passing args with shell: true).
+ */
+export function buildWindowsCmdSpawn(
+  target: string,
+  args: readonly string[],
+  comSpec: string = process.env.ComSpec || "cmd.exe"
+): WindowsCmdSpawnSpec {
+  const cmdLine = [quoteWindowsCmdArg(target), ...args.map(quoteWindowsCmdArg)].join(" ");
+  return {
+    command: comSpec,
+    args: ["/d", "/s", "/c", `"${cmdLine}"`],
+    windowsVerbatimArguments: true
+  };
 }
 
 /**
  * Safe command execution wrapper.
  * Spawns directly (shell: false) by default to preserve exact arg boundaries
- * and prevent injection; on Windows, falls back to shell: true only for
- * .cmd/.bat shims or explicit shell: true.
+ * and prevent injection; on Windows, invokes .cmd/.bat shims via cmd.exe /d /s /c
+ * with windowsVerbatimArguments: true to avoid Node 24+ [DEP0190] warnings.
  */
 export function runCommand(
   target: string,
@@ -61,13 +91,16 @@ export function runCommand(
   } = options;
 
   const started = Date.now();
-  const useShell = shell || (process.platform === "win32" && isCmdShim(target));
+  const strArgs = args.map(String);
+  const winCmd = !shell && isWindowsCmdShim(target);
 
   const spawnOpts: SpawnSyncOptionsWithStringEncoding = {
     cwd,
     encoding: "utf8",
     timeout: timeoutMs,
-    shell: useShell,
+    shell,
+    windowsHide: true,
+    ...(winCmd ? { windowsVerbatimArguments: true } : {}),
     env: env ? { ...process.env, ...env } : process.env,
     maxBuffer: 10 * 1024 * 1024
   };
@@ -78,7 +111,12 @@ export function runCommand(
 
   let res: SpawnSyncReturns<string>;
   try {
-    res = spawnSync(target, args.map(String), spawnOpts);
+    if (winCmd) {
+      const spec = buildWindowsCmdSpawn(target, strArgs);
+      res = spawnSync(spec.command, spec.args, spawnOpts);
+    } else {
+      res = spawnSync(target, strArgs, spawnOpts);
+    }
   } catch (err: unknown) {
     const errObj = err instanceof Error ? err : new Error(String(err));
     return {
