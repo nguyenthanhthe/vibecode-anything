@@ -211,12 +211,34 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
       toolsRes.result.tools.map((t) => t.name).sort(),
       [
         "vibecode_diff",
+        "vibecode_discover",
         "vibecode_doctor",
         "vibecode_ingest",
+        "vibecode_lock",
         "vibecode_report",
         "vibecode_status",
         "vibecode_verify"
       ]
+    );
+
+    const discoverTool = toolsRes.result.tools.find((t) => t.name === "vibecode_discover");
+    assert.ok(discoverTool, "Expected vibecode_discover in tools/list");
+    assert.equal(discoverTool.inputSchema.type, "object");
+    assert.equal(discoverTool.inputSchema.additionalProperties, false);
+    assert.equal(discoverTool.inputSchema.properties?.dir?.type, "string");
+    assert.equal(discoverTool.inputSchema.properties?.maxDepth?.type, "integer");
+    assert.equal(discoverTool.inputSchema.properties?.maxFiles?.type, "integer");
+
+    const lockTool = toolsRes.result.tools.find((t) => t.name === "vibecode_lock");
+    assert.ok(lockTool, "Expected vibecode_lock in tools/list");
+    assert.equal(lockTool.inputSchema.type, "object");
+    assert.equal(lockTool.inputSchema.additionalProperties, false);
+    assert.equal(lockTool.inputSchema.properties?.check?.type, "boolean");
+    assert.equal(lockTool.inputSchema.properties?.noVerify?.type, "boolean");
+    assert.equal(
+      lockTool.inputSchema.properties ? "revealHoldouts" in lockTool.inputSchema.properties : false,
+      false,
+      "vibecode_lock must never expose revealHoldouts"
     );
 
     const ingestTool = toolsRes.result.tools.find((t) => t.name === "vibecode_ingest");
@@ -958,6 +980,179 @@ test("MCP vibecode_diff baselinePath detects regressions and improvements, honor
       assert.equal(badRes.result.isError, true, `Expected error for ${JSON.stringify(badArgs)}`);
       assert.equal(badRes.result.structuredContent.error.code, "CONTRACT_INVALID");
     }
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP vibecode_discover and vibecode_lock enforce workspace containment, auto-discover targets, detect tamper/drift, and never leak holdouts", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-discover-lock-");
+  const workDir = path.join(tmpDir, "workspace");
+  const vaultDir = path.join(tmpDir, "vault-secret-01");
+  const subAppDir = path.join(workDir, "packages", "api");
+  fs.mkdirSync(subAppDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const holdoutSentinel = "MCP_LOCK_HOLDOUT_SENTINEL_7331";
+  const binScript = path.join(workDir, "bin.mjs");
+  fs.writeFileSync(
+    binScript,
+    `const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stdout.write("Usage: demo-lock <cmd>\\n\\nCommands:\\n  ping  Ping\\n\\nOptions:\\n  --version  Show version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("1.0.0\\n"); process.exit(0); }
+if (args[0] === "ping") { process.stdout.write(JSON.stringify({ ok: true }) + "\\n"); process.exit(0); }
+process.stderr.write("${holdoutSentinel}\\n");
+process.exit(2);
+`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(workDir, "package.json"),
+    JSON.stringify({ name: "demo-lock", version: "1.0.0", bin: { "demo-lock": "bin.mjs" } }, null, 2),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(subAppDir, "server.js"),
+    `import express from "express";\nconst app = express();\napp.get("/health", () => {});\napp.listen(4123);\n`,
+    "utf8"
+  );
+
+  const mcp = startMcp({ cwd: workDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-discover-lock-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    // 1. vibecode_discover on workspace root and contained subdir
+    const discRoot = (await mcp.request("tools/call", {
+      name: "vibecode_discover",
+      arguments: {}
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          ok: boolean;
+          tool: string;
+          projectName: string;
+          entrypoints: Array<{ kind: string; path?: string }>;
+          routes: Array<{ method: string; path: string }>;
+        };
+      };
+    };
+    assert.equal(discRoot.result.isError, undefined);
+    assert.equal(discRoot.result.structuredContent.ok, true);
+    assert.equal(discRoot.result.structuredContent.tool, "vibecode_discover");
+    assert.equal(discRoot.result.structuredContent.projectName, "demo-lock");
+    assert.ok(discRoot.result.structuredContent.entrypoints.some((e) => e.kind === "cli" && e.path === "bin.mjs"));
+    assert.ok(discRoot.result.structuredContent.routes.some((r) => r.method === "GET" && r.path === "/health"));
+
+    const discSub = (await mcp.request("tools/call", {
+      name: "vibecode_discover",
+      arguments: { dir: "packages/api", maxDepth: 2, maxFiles: 50 }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; ports: number[] } } };
+    assert.equal(discSub.result.isError, undefined);
+    assert.equal(discSub.result.structuredContent.ok, true);
+    assert.ok(discSub.result.structuredContent.ports.includes(4123));
+
+    // Traversal & vault escape rejected
+    for (const badDir of ["..", "../vault-secret-01", tmpDir, ".vibecode-vault"]) {
+      const badDisc = (await mcp.request("tools/call", {
+        name: "vibecode_discover",
+        arguments: { dir: badDir }
+      })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+      assert.equal(badDisc.result.isError, true, `Expected rejection for dir=${badDir}`);
+      assert.equal(badDisc.result.structuredContent.error.code, "CONTRACT_INVALID");
+    }
+
+    // 2. vibecode_lock rejects revealHoldouts
+    const badLock = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { revealHoldouts: true }
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+    assert.equal(badLock.result.isError, true);
+    assert.equal(badLock.result.structuredContent.error.code, "CONTRACT_INVALID");
+
+    // 3. vibecode_lock check before locking -> exists: false
+    const preCheck = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { check: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; exists: boolean } } };
+    assert.equal(preCheck.result.isError, undefined);
+    assert.equal(preCheck.result.structuredContent.ok, false);
+    assert.equal(preCheck.result.structuredContent.exists, false);
+
+    // 4. vibecode_lock with omitted source auto-discovers bin.mjs, verifies baseline, redacts holdouts/vault
+    const lockRes = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { probes: ["ping"] }
+    })) as {
+      result: {
+        isError?: boolean;
+        content: Array<{ text: string }>;
+        structuredContent: {
+          ok: boolean;
+          tool: string;
+          manifest: { domain: string; baselineVerified: boolean; holdoutInvariants: number };
+        };
+      };
+    };
+    assert.equal(lockRes.result.isError, undefined);
+    assert.equal(lockRes.result.structuredContent.ok, true);
+    assert.equal(lockRes.result.structuredContent.tool, "vibecode_lock");
+    assert.equal(lockRes.result.structuredContent.manifest.domain, "cli");
+    assert.equal(lockRes.result.structuredContent.manifest.baselineVerified, true);
+    assert.ok(lockRes.result.structuredContent.manifest.holdoutInvariants >= 1);
+    const lockRawText = lockRes.result.content[0]?.text ?? "";
+    assert.equal(lockRawText.includes(holdoutSentinel), false, "vibecode_lock must never leak holdout sentinel");
+    assert.equal(lockRawText.includes("vault-secret-01"), false, "vibecode_lock must never leak vault path");
+
+    // 5. vibecode_lock check: clean -> sourceChanged -> contractTampered
+    const cleanCheck = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { check: true }
+    })) as {
+      result: {
+        structuredContent: { ok: boolean; exists: boolean; valid: boolean; contractTampered: boolean; sourceChanged: boolean };
+      };
+    };
+    assert.equal(cleanCheck.result.structuredContent.ok, true);
+    assert.equal(cleanCheck.result.structuredContent.valid, true);
+    assert.equal(cleanCheck.result.structuredContent.contractTampered, false);
+    assert.equal(cleanCheck.result.structuredContent.sourceChanged, false);
+
+    fs.appendFileSync(binScript, "\n// refactored comment\n", "utf8");
+    const driftCheck = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { check: true }
+    })) as {
+      result: {
+        structuredContent: { ok: boolean; valid: boolean; contractTampered: boolean; sourceChanged: boolean };
+      };
+    };
+    assert.equal(driftCheck.result.structuredContent.ok, true);
+    assert.equal(driftCheck.result.structuredContent.valid, true);
+    assert.equal(driftCheck.result.structuredContent.contractTampered, false);
+    assert.equal(driftCheck.result.structuredContent.sourceChanged, true);
+
+    fs.appendFileSync(path.join(workDir, ".vibecode", "contract.json"), "\n", "utf8");
+    const tamperCheck = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { check: true }
+    })) as {
+      result: {
+        structuredContent: { ok: boolean; valid: boolean; contractTampered: boolean };
+      };
+    };
+    assert.equal(tamperCheck.result.structuredContent.ok, false);
+    assert.equal(tamperCheck.result.structuredContent.valid, false);
+    assert.equal(tamperCheck.result.structuredContent.contractTampered, true);
   } finally {
     await mcp.close();
     cleanupDir(tmpDir);

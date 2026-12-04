@@ -108,7 +108,7 @@ vibecode-anything doctor --strict     # promote optional adapter/MCP warnings to
 
 `vibecode-anything mcp` speaks **newline-delimited JSON-RPC 2.0 over stdio** (zero stdout log noise):
 
-- **Tools:** `vibecode_ingest`, `vibecode_verify`, `vibecode_report`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
+- **Tools:** `vibecode_discover`, `vibecode_lock`, `vibecode_ingest`, `vibecode_verify`, `vibecode_report`, `vibecode_status`, `vibecode_diff`, `vibecode_doctor`
 - **Resources:** `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`
 - **Prompts:** `vibecode_rebuild_slice`, `vibecode_fix_failures` (`prompts/list`, `prompts/get`)
 - **Incremental slices & holdouts:** `vibecode_verify` accepts `sliceIds`, `useCache`, and `noReport`; `vibecode_status` includes a per-slice progress summary; `vibecode://spec` serves `.vibecode/SPEC.md`; `vibecode://report` serves `.vibecode/report.html`; and isolated holdouts stay hidden from MCP reads.
@@ -116,6 +116,11 @@ vibecode-anything doctor --strict     # promote optional adapter/MCP warnings to
 ### Use from the terminal (CLI)
 
 ```bash
+# 0. Inspect a project or lock working behavior before a refactor
+vibecode-anything discover --pretty
+vibecode-anything lock --pretty
+vibecode-anything lock --check --pretty
+
 # 1. Ingest a reference into .vibecode/contract.json + .vibecode/SPEC.md (+ hidden holdouts)
 vibecode-anything ingest --domain cli --source "node ./ref-cli.ts" --force
 vibecode-anything ingest --domain web --source "http://localhost:3000" --route / --crawl-depth 2 --holdout-route /admin --force
@@ -262,6 +267,8 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 
 | Command | Purpose | Flags & Options |
 | :--- | :--- | :--- |
+| `discover` | Inspect a workspace for frameworks, entrypoints, routes, API specs, ports, slices, and ready-to-run commands | `--dir <path>`, `--pretty` |
+| `lock` | Snapshot working behavior into `.vibecode/contract.json`, `.vibecode/SPEC.md`, external holdouts, and `.vibecode/lock.json` (or check tamper/drift with `--check`) | `--check`, `--source`, `--domain`, `--target <cmd-or-url>`, `--name`, `--force`, `--strict`, `--no-spec`, `--no-verify`, `--pretty`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--crawl-depth <1-3>`, `--holdout-route <path>` (repeatable), `--endpoints <file.json>`, `--base-url <url>`, `--header <Key: Value>` (repeatable), `--storage-state <file>`, `--env <KEY=VAL>` (repeatable), `--fs-diff` |
 | `init` | Create a starter v0.1-compatible `.vibecode/contract.json` | `--domain`, `--source`, `--name`, `--force` |
 | `ingest` | Probe a reference and write `.vibecode/contract.json`, `.vibecode/SPEC.md`, and isolated holdouts | `--source`, `--domain`, `--name`, `--force`, `--no-spec`, `--probe` (repeatable), `--probes <file.json>`, `--route` (repeatable), `--crawl-depth <1-3>`, `--holdout-route <path>` (repeatable), `--flow <file.json>`, `--endpoints <file.json>`, `--base-url <url>`, `--scene-threshold <n>`, `--max-frames <n>`, `--crop <w:h:x:y>`, `--env <KEY=VAL>` (repeatable), `--fs-diff`, `--header <Key: Value>` (repeatable), `--storage-state <file>`, `--from-commands <file>`, `--from-har <file>` |
 | `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
@@ -279,7 +286,7 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `setup` | Idempotently merge MCP config and install `SKILL.md` for coding agents | `--clients <auto\|all\|claude-code,cursor,antigravity,codex,opencode,windsurf,cline>`, `--scope <project\|global>`, `--local`, `--dry-run`, `--antigravity-dir <dir>` |
 | `help` | Print CLI usage summary (also `--help` / `-h` after any subcommand) | `--help`, `-h` |
 
-**Exit codes:** `0` = command succeeded or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, existing contract without `--force` on `init`, `doctor` check failure (or warning with `--strict`), or setup config error; `2` = missing/invalid target or contract, missing required adapter (`incomplete` gate), missing `diff` invariant ID, or unknown command.
+**Exit codes:** `0` = command succeeded, `lock --check` valid, or parity gate `pass` / `pass_with_warnings`; `1` = parity gate `fail`, `lock` baseline failure / overwrite conflict / tamper detected, existing contract without `--force` on `init`, `doctor` check failure (or warning with `--strict`), or setup config error; `2` = missing/invalid target, directory, lock, or contract, missing required adapter (`incomplete` gate), missing `diff` invariant ID, or unknown command.
 
 ---
 
