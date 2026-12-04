@@ -31,8 +31,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Programmatic ESM + TypeScript SDK (`src/index.ts`, `package.json`, `test/sdk-exports.test.ts`):** Exposes clean `.` (`dist/index.js` + `dist/index.d.ts`) and `./cli` (`dist/cli.js`) package exports with zero runtime dependencies.
 - **OpenAPI 3.0.3 YAML Walkthrough (`examples/05-openapi-yaml-rebuild`):** Offline showcase covering zero-flag `.yaml` ingest (`$ref` + `allOf`), `--pretty` differential HTTP checks, parity SVG badge, and PR Markdown generation.
 - **Cross-Node CI matrix (`.github/workflows/ci.yml`):** Full test & benchmark suite across `ubuntu-latest` (Node 22/24), `windows-latest` (Node 22), and `ubuntu-latest` Node 20 compiled-JS runtime verification.
+- **45-mutant benchmark suite (`benchmarks/run.ts`, `benchmarks/tasks/07-openapi-yaml-api`):** Added OpenAPI YAML nested schema/enum/content-type task and 8 new subtle regressions (`45 / 45` caught vs `0 / 45` baseline).
+- **Recursive TypeScript/ESM barrel `repo_exports` oracle (`src/ingestors/api-repo.ts`, `src/oracles/api-repo.ts`, `test/repo-exports.test.ts`):** Skips `.d.ts`/`types` conditions, isolates multi-subpath invariants, filters TS type-only exports, and resolves relative `export *` / named re-export barrels safely.
+- **Architecture diagram & integration guides (`assets/architecture-v04.svg`, `docs/github-action.md`, `docs/sdk.md`):** Added zero-external-asset v0.4.0 closed-loop SVG architecture diagram and dedicated Action + SDK documentation.
 
 ### Changed
+- Added `--ignore-scripts` to `npm pack --dry-run` inside `test/sdk-exports.test.ts` to eliminate parallel `tsc` rebuild races during concurrent `node --test` execution.
 - Replaced Windows `.cmd`/`.bat` `shell: true` invocation with `cmd.exe /d /s /c` + `windowsVerbatimArguments: true` (`src/core/exec.ts`, `src/core/adapters.ts`, `src/ingestors/video.ts`), eliminating Node `DEP0190` deprecation warnings.
 - Preserved non-root API URL paths and query strings during single-URL API ingestion (`src/ingestors/api-repo.ts`) and routed URL image capture through shared `launchBrowser()` (`src/oracles/image.ts`).
 - Extended `vibecode_verify` MCP tool with `useCache` and `noReport` options while keeping isolated holdouts invisible to MCP reads.

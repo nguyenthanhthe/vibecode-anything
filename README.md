@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(37%2F37)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(45%2F45)-16a34a?style=flat-square)](#benchmarks)
 
 [Why It Exists](#why-vibecode-anything) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
@@ -166,6 +166,10 @@ const svg = renderParityBadgeSvg(report);
 
 ## How It Works
 
+<p align="center">
+  <img src="assets/architecture-v04.svg" width="900" alt="vibecode-anything v0.4.0 closed-loop architecture" />
+</p>
+
 ```mermaid
 flowchart LR
   Ref["Reference<br/>CLI · Web · API · Repo · Image · Video · HAR"] -->|"ingest"| Contract[".vibecode/contract.json<br/>SPEC.md + Vault Holdouts"]
@@ -218,16 +222,16 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 
 | Domain / Category | Tasks / Mutants | Naive Baseline Caught | `vibecode-anything` Oracle Caught |
 | :--- | :---: | :---: | :---: |
-| `cli` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `web` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
+| `cli` | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
+| `web` | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `api` | 4 | 0 / 4 (0.0%) | **4 / 4 (100.0%)** |
-| `repo` | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
+| `api` | 8 | 0 / 8 (0.0%) | **8 / 8 (100.0%)** |
+| `repo` | 4 | 0 / 4 (0.0%) | **4 / 4 (100.0%)** |
 | `anticheat` (`STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
-| `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
+| `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `sandbox` (`--fs-diff` silent mutations & env drift) | 2 | 0 / 2 (0.0%) | **2 / 2 (100.0%)** |
-| **Total** | **37** | **0 / 37 (0.0%)** | **37 / 37 (100.0%)** |
+| **Total** | **45** | **0 / 45 (0.0%)** | **45 / 45 (100.0%)** |
 
 Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
 
@@ -315,6 +319,8 @@ No. All ingestion, sandboxing, differential verification, image diffing, HTML pr
 - [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md)
 - [Examples Index](examples/README.md)
+- [GitHub Action Guide](docs/github-action.md)
+- [TypeScript SDK Guide](docs/sdk.md)
 - [System Architecture](docs/architecture.md)
 - [Benchmark Protocol](benchmarks/PROTOCOL.md)
 - [Agent Skill](skills/vibecode-anything/SKILL.md)

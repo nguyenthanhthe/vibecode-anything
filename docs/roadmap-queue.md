@@ -46,3 +46,6 @@
 
 - [x] **Drop-In Composite GitHub Action, Public TypeScript SDK Exports & OpenAPI YAML Showcase**
   - **Scope:** Composite `action.yml` (`uses: nguyenthanhthe/vibecode-anything@master`) + `test/action-ci.test.ts`, public ESM + `.d.ts` barrel `src/index.ts` + `package.json` `exports` + `test/sdk-exports.test.ts`, offline `examples/05-openapi-yaml-rebuild/` showcase, and green Node 20/22/24 CI matrix.
+
+- [x] **Recursive TS/ESM Barrel `repo_exports` Oracle, 45-Mutant Benchmarks & SVG/Action/SDK Docs**
+  - **Scope:** Type-stripped recursive barrel & multi-subpath `repo_exports` oracle (`test/repo-exports.test.ts` dogfooding `vibecode-anything`), `07-openapi-yaml-api` + 45-mutant benchmark suite (`45/45` caught), `assets/architecture-v04.svg`, `docs/github-action.md`, `docs/sdk.md`, and `--ignore-scripts` CI test-race fix.

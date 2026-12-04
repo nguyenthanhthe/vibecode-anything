@@ -222,3 +222,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **215 / 216 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **37 / 37 subtle bugs caught (100.0%)** vs. **0 / 37 (0.0%)** baseline.
 - **Package Dry-Run (`npm pack --dry-run`):** **86 files**, `190.1 kB` tarball (`823.0 kB` unpacked), includes `dist/index.js` + `dist/index.d.ts`, zero test/temp leaks.
+
+---
+
+## Cycle 10 — Recursive TS/ESM Barrel Oracle, 45-Mutant Benchmarks, Architecture SVG & CI Pack Race Fix (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `repo-barrel-upgrade` | `1bc5596` | Upgraded `repo_exports` (`src/ingestors/api-repo.ts`, `src/oracles/api-repo.ts`) to skip `.d.ts`/`"types"`, isolate multi-subpath invariants, strip TS type-only exports, follow relative `export *` / named re-export barrels safely (`maxDepth=4`), and dogfood `vibecode-anything` (`test/repo-exports.test.ts`, `5/5` tests) | Swarm `repo-barrel-upgrade` (`gemini-4-neon-high`) — succeeded cleanly |
+| `bench-v04-expansion` | `7abafd8` | Added `benchmarks/tasks/07-openapi-yaml-api` (OpenAPI 3.0.3 YAML nested schema/enum/content-type task) and 4 more cross-domain mutants expanding `benchmarks/run.ts` to **45 / 45 subtle bugs caught (`100.0%`)** vs `0 / 45` baseline | Swarm `bench-v04-expansion` (`gemini-4-neon-high`) — succeeded cleanly |
+| `viral-demo-polish` | `f0b3d20` | Created `assets/architecture-v04.svg` (self-contained dark-slate v0.4.0 diagram), `docs/github-action.md`, and `docs/sdk.md` with strict symbol/flag/TS parity (`14/14` docs & action tests) | Swarm `viral-demo-polish` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 10 Integration & CI Fix | Coordinator | Fixed parallel `tsc` rebuild race in `test/sdk-exports.test.ts` (`--ignore-scripts` on `npm pack --dry-run --json`), updated `README.md` (`45/45` badge, architecture diagram, docs links), `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 10`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **220 / 221 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **45 / 45 subtle bugs caught (100.0%)** vs. **0 / 45 (0.0%)** baseline; warm `--cache` replay achieved **2.67x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **86 files**, `193.8 kB` tarball (`838.0 kB` unpacked), zero test/temp leaks.

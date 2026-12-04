@@ -218,8 +218,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   const packRes = spawnSync(
     process.platform === "win32" ? "cmd.exe" : "npm",
     process.platform === "win32"
-      ? ["/d", "/s", "/c", "npm pack --dry-run --json"]
-      : ["pack", "--dry-run", "--json"],
+      ? ["/d", "/s", "/c", "npm pack --dry-run --json --ignore-scripts"]
+      : ["pack", "--dry-run", "--json", "--ignore-scripts"],
     { cwd: REPO_ROOT, encoding: "utf8", windowsHide: true, timeout: 30_000 }
   );
   assert.equal(packRes.status, 0, `npm pack --dry-run failed: ${packRes.stderr || packRes.stdout}`);
