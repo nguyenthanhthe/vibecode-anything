@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { validateContract } from "../core/schema.js";
+import { isSensitiveHeader, isSensitiveQueryParam, redactHeaders } from "./trace.js";
 import type {
   Diagnostic,
   Domain,
@@ -13,6 +14,7 @@ import type {
   InvariantSeverity,
   InvariantTolerance,
   InvariantType,
+  JsonSchema,
   WebFlowStep
 } from "../core/types.js";
 
@@ -562,4 +564,730 @@ export async function importRea(filePath: string, options: IngestOptions = {}): 
 
 export async function importCliAnything(filePath: string, options: IngestOptions = {}): Promise<IngestResult> {
   return importBridge("cli-anything", filePath, options);
+}
+
+const POSTMAN_MAX_DEPTH = 16;
+const POSTMAN_MAX_INVARIANTS = 50;
+const POSTMAN_MAX_BODY_BYTES = 128 * 1024;
+const POSTMAN_MAX_JSON_SCHEMA_DEPTH = 16;
+const POSTMAN_MAX_JSON_SCHEMA_KEYS = 200;
+const POSTMAN_SECRET_VAR_RE =
+  /(?:token|secret|pass(?:word|wd)?|api[-_]?key|apikey|auth|jwt|cookie|session|credential|private[-_]?key)/i;
+const POSTMAN_VAR_RE = /\{\{\s*([^{}\s][^{}]*?)\s*\}\}/g;
+const POSTMAN_VAR_TEST_RE = /\{\{\s*([^{}\s][^{}]*?)\s*\}\}/;
+const POSTMAN_SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
+const POSTMAN_MUTATING_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+interface PostmanVariableContext {
+  safeVars: Map<string, string>;
+  secretVarNames: Set<string>;
+}
+
+interface ParsedPostmanUrl {
+  pathname: string;
+  query: Record<string, string>;
+  origin: string;
+}
+
+function isPostmanItemLike(entry: unknown, depth = 0): boolean {
+  if (!isObject(entry) || depth > POSTMAN_MAX_DEPTH) return false;
+  if (typeof entry.request === "string" || isObject(entry.request)) return true;
+  if (Array.isArray(entry.item)) {
+    return entry.item.length === 0 || entry.item.some((child) => isPostmanItemLike(child, depth + 1));
+  }
+  return false;
+}
+
+export function isPostmanCollectionDoc(doc: unknown): doc is Record<string, unknown> {
+  if (!isObject(doc)) return false;
+  // Reject OpenAPI/Swagger, HAR, and vibecode/rea/cli-anything documents cleanly
+  if (doc.openapi !== undefined || doc.swagger !== undefined || isObject(doc.paths)) return false;
+  if (isObject(doc.log) && Array.isArray(doc.log.entries)) return false;
+  if (Array.isArray(doc.invariants) || isObject(doc.contract)) return false;
+  if (doc.cli_anything !== undefined || doc.cliAnything !== undefined || doc.rea !== undefined) return false;
+
+  if (!Array.isArray(doc.item)) return false;
+  if (!isObject(doc.info)) return false;
+
+  const info = doc.info;
+  if (typeof info.schema === "string") {
+    const schemaLower = info.schema.toLowerCase();
+    if (
+      schemaLower.includes("schema.getpostman.com/json/collection") ||
+      schemaLower.includes("schema.postman.com/json/collection")
+    ) {
+      return true;
+    }
+  }
+  if (typeof info._postman_id === "string" && info._postman_id.trim().length > 0) {
+    return true;
+  }
+  if (typeof info.name === "string" && info.name.trim().length > 0) {
+    return doc.item.length > 0 && doc.item.some((entry) => isPostmanItemLike(entry, 0));
+  }
+  return false;
+}
+
+function isSecretPostmanVarName(name: string, secretVarNames: ReadonlySet<string>): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return secretVarNames.has(trimmed.toLowerCase()) || POSTMAN_SECRET_VAR_RE.test(trimmed);
+}
+
+function containsSecretVarPlaceholder(text: string, secretVarNames: ReadonlySet<string>): boolean {
+  POSTMAN_VAR_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = POSTMAN_VAR_RE.exec(text)) !== null) {
+    if (isSecretPostmanVarName(match[1], secretVarNames)) return true;
+  }
+  return false;
+}
+
+function buildSafePostmanVariables(doc: Record<string, unknown>): PostmanVariableContext {
+  const safeVars = new Map<string, string>();
+  const secretVarNames = new Set<string>();
+  for (const entry of asArray(doc.variable)) {
+    if (!isObject(entry) || entry.disabled === true) continue;
+    const key = typeof entry.key === "string" ? entry.key.trim() : "";
+    if (!key) continue;
+    const isSecretType = typeof entry.type === "string" && entry.type.trim().toLowerCase() === "secret";
+    if (isSecretType || POSTMAN_SECRET_VAR_RE.test(key)) {
+      secretVarNames.add(key.toLowerCase());
+      continue;
+    }
+    if (entry.value !== undefined && entry.value !== null) {
+      safeVars.set(key, String(entry.value));
+    }
+  }
+  return { safeVars, secretVarNames };
+}
+
+function interpolateSafePostmanVars(text: string, vars: PostmanVariableContext): string {
+  let out = text;
+  for (let pass = 0; pass < 2; pass++) {
+    let changed = false;
+    out = out.replace(POSTMAN_VAR_RE, (full, rawName: string) => {
+      const name = rawName.trim();
+      if (isSecretPostmanVarName(name, vars.secretVarNames)) return full;
+      const val = vars.safeVars.get(name);
+      if (val === undefined) return full;
+      changed = true;
+      return val;
+    });
+    if (!changed) break;
+  }
+  return out;
+}
+
+function synthesizePostmanJsonSchema(value: unknown, depth = 0): JsonSchema {
+  if (depth >= POSTMAN_MAX_JSON_SCHEMA_DEPTH) return {};
+  if (value === null) return { type: "null" };
+  if (Array.isArray(value)) {
+    return { type: "array", items: value.length ? synthesizePostmanJsonSchema(value[0], depth + 1) : {} };
+  }
+  if (isObject(value)) {
+    const entries = Object.entries(value).slice(0, POSTMAN_MAX_JSON_SCHEMA_KEYS);
+    const properties: Record<string, JsonSchema> = {};
+    const required: string[] = [];
+    for (const [k, v] of entries) {
+      properties[k] = synthesizePostmanJsonSchema(v, depth + 1);
+      required.push(k);
+    }
+    return { type: "object", required, properties };
+  }
+  if (Number.isInteger(value)) return { type: "integer" };
+  return { type: typeof value };
+}
+
+function buildPostmanPathVariables(rawVariables: unknown, vars: PostmanVariableContext): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of asArray(rawVariables)) {
+    if (!isObject(entry) || entry.disabled === true) continue;
+    const key = typeof entry.key === "string" ? entry.key.trim() : "";
+    if (!key || isSecretPostmanVarName(key, vars.secretVarNames)) continue;
+    if (entry.value === undefined || entry.value === null) continue;
+    const rawVal = String(entry.value);
+    if (containsSecretVarPlaceholder(rawVal, vars.secretVarNames)) continue;
+    const resolved = interpolateSafePostmanVars(rawVal, vars).trim();
+    if (resolved && !POSTMAN_VAR_TEST_RE.test(resolved)) {
+      out.set(key, resolved);
+    }
+  }
+  return out;
+}
+
+function normalizePostmanPathSegment(
+  rawSegment: string,
+  vars: PostmanVariableContext,
+  pathVars: ReadonlyMap<string, string>
+): string[] {
+  let seg = rawSegment;
+  try {
+    seg = decodeURIComponent(seg);
+  } catch {
+    // keep raw segment if percent-encoding is malformed
+  }
+  const colonMatch = /^:([A-Za-z0-9_-]+)$/.exec(seg);
+  if (colonMatch) {
+    const paramName = colonMatch[1];
+    if (isSecretPostmanVarName(paramName, vars.secretVarNames)) return ["sample"];
+    return [encodeURIComponent(pathVars.get(paramName) ?? "sample")];
+  }
+  if (containsSecretVarPlaceholder(seg, vars.secretVarNames)) {
+    return ["sample"];
+  }
+  let interpolated = interpolateSafePostmanVars(seg, vars);
+  if (containsSecretVarPlaceholder(interpolated, vars.secretVarNames)) {
+    return ["sample"];
+  }
+  interpolated = interpolated.replace(POSTMAN_VAR_RE, "sample");
+  return interpolated
+    .split("/")
+    .filter((part) => part.length > 0)
+    .map((part) => encodeURIComponent(part));
+}
+
+function normalizePostmanPathname(
+  rawPathname: string,
+  vars: PostmanVariableContext,
+  pathVars: ReadonlyMap<string, string>
+): string {
+  const out: string[] = [];
+  for (const part of rawPathname.split("/").filter((s) => s.length > 0)) {
+    out.push(...normalizePostmanPathSegment(part, vars, pathVars));
+  }
+  return out.length === 0 ? "/" : `/${out.join("/")}`;
+}
+
+function sanitizePostmanQueryPairs(
+  pairs: ReadonlyArray<readonly [string, string]>,
+  vars: PostmanVariableContext
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [rawKey, rawVal] of pairs) {
+    if (containsSecretVarPlaceholder(rawKey, vars.secretVarNames)) continue;
+    const key = interpolateSafePostmanVars(rawKey, vars).trim();
+    if (!key || containsSecretVarPlaceholder(key, vars.secretVarNames)) continue;
+    if (isSensitiveQueryParam(key) || POSTMAN_SECRET_VAR_RE.test(key)) continue;
+    if (containsSecretVarPlaceholder(rawVal, vars.secretVarNames)) continue;
+    const val = interpolateSafePostmanVars(rawVal, vars);
+    if (containsSecretVarPlaceholder(val, vars.secretVarNames)) continue;
+    out[key] = val;
+  }
+  return out;
+}
+
+function parseOriginAndBasePath(rawBase: string | undefined): { origin: string; basePath: string } {
+  if (!rawBase || !rawBase.trim()) return { origin: "", basePath: "" };
+  try {
+    const u = new URL(/^https?:\/\//i.test(rawBase.trim()) ? rawBase.trim() : `http://${rawBase.trim()}`);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return { origin: "", basePath: "" };
+    return { origin: u.origin, basePath: u.pathname.replace(/\/+$/, "") };
+  } catch {
+    return { origin: "", basePath: "" };
+  }
+}
+
+function parsePostmanUrlString(
+  rawUrl: string,
+  vars: PostmanVariableContext,
+  pathVars: ReadonlyMap<string, string>,
+  fallbackBaseUrl?: string
+): ParsedPostmanUrl | null {
+  let candidate = interpolateSafePostmanVars(rawUrl.trim(), vars);
+  if (!candidate) return null;
+
+  const fallback = parseOriginAndBasePath(fallbackBaseUrl);
+  const leadingVar = /^\{\{\s*([^{}\s][^{}]*?)\s*\}\}/.exec(candidate);
+  if (leadingVar) {
+    // Unresolved or secret leading origin placeholder: strip it and fall back to options.baseUrl or relative path
+    candidate = candidate.slice(leadingVar[0].length) || "/";
+  }
+
+  let origin = "";
+  let rawPathname = "/";
+  const rawQueryPairs: Array<readonly [string, string]> = [];
+
+  const tryParseAbsolute = (input: string): URL | null => {
+    try {
+      const u = new URL(input);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      return u;
+    } catch {
+      return null;
+    }
+  };
+
+  let parsed: URL | null = null;
+  let syntheticOrigin = false;
+  if (/^https?:\/\//i.test(candidate)) {
+    parsed = tryParseAbsolute(candidate);
+    if (!parsed) {
+      // Unresolved variable inside authority (e.g. https://{{host}}/items): salvage path+query
+      const authMatch = /^https?:\/\/[^/?#]*(.*)$/i.exec(candidate);
+      const rest = authMatch?.[1] || "/";
+      parsed = tryParseAbsolute(`${fallback.origin || "http://localhost"}${rest.startsWith("/") || rest.startsWith("?") ? rest : `/${rest}`}`);
+      syntheticOrigin = !fallback.origin;
+    }
+  } else if (candidate.startsWith("/") || candidate.startsWith("?")) {
+    const base = fallback.origin ? `${fallback.origin}${fallback.basePath}` : "http://localhost";
+    const joined = candidate.startsWith("?")
+      ? `${base}/${candidate}`
+      : `${base}${candidate}`;
+    parsed = tryParseAbsolute(joined);
+    syntheticOrigin = !fallback.origin;
+  } else {
+    // Schemeless host/path such as "api.example.com/v1/items"
+    parsed = tryParseAbsolute(`https://${candidate}`);
+    if (!parsed) {
+      const restMatch = /^[^/?#]*(.*)$/.exec(candidate);
+      const rest = restMatch?.[1] || "/";
+      parsed = tryParseAbsolute(`${fallback.origin || "http://localhost"}${rest.startsWith("/") ? rest : `/${rest}`}`);
+      syntheticOrigin = !fallback.origin;
+    }
+  }
+
+  if (!parsed) return null;
+  origin = syntheticOrigin ? "" : parsed.origin;
+  rawPathname = parsed.pathname || "/";
+  for (const [k, v] of parsed.searchParams.entries()) {
+    rawQueryPairs.push([k, v]);
+  }
+
+  return {
+    origin,
+    pathname: normalizePostmanPathname(rawPathname, vars, pathVars),
+    query: sanitizePostmanQueryPairs(rawQueryPairs, vars)
+  };
+}
+
+function parsePostmanUrl(
+  rawUrl: unknown,
+  vars: PostmanVariableContext,
+  fallbackBaseUrl?: string
+): ParsedPostmanUrl | null {
+  if (typeof rawUrl === "string") {
+    return parsePostmanUrlString(rawUrl, vars, new Map(), fallbackBaseUrl);
+  }
+  if (!isObject(rawUrl)) return null;
+
+  const pathVars = buildPostmanPathVariables(rawUrl.variable, vars);
+  const hasHost = (Array.isArray(rawUrl.host) && rawUrl.host.length > 0) || (typeof rawUrl.host === "string" && rawUrl.host.trim().length > 0);
+  const hasPath = Array.isArray(rawUrl.path) || (typeof rawUrl.path === "string" && rawUrl.path.trim().length > 0);
+  const hasQuery = Array.isArray(rawUrl.query);
+
+  if (!hasHost && !hasPath) {
+    if (typeof rawUrl.raw === "string") {
+      const fromRaw = parsePostmanUrlString(rawUrl.raw, vars, pathVars, fallbackBaseUrl);
+      if (!fromRaw) return null;
+      if (hasQuery) {
+        const pairs = collectPostmanQueryPairs(rawUrl.query as unknown[]);
+        fromRaw.query = sanitizePostmanQueryPairs(pairs, vars);
+      }
+      return fromRaw;
+    }
+    return null;
+  }
+
+  const fallback = parseOriginAndBasePath(fallbackBaseUrl);
+  let origin = "";
+  let hostBasePath = "";
+
+  if (hasHost) {
+    const rawHost = Array.isArray(rawUrl.host)
+      ? rawUrl.host.filter((s): s is string => typeof s === "string" && s.trim().length > 0).join(".")
+      : String(rawUrl.host).trim();
+    const interpHost = interpolateSafePostmanVars(rawHost, vars).trim();
+    if (interpHost && !POSTMAN_VAR_TEST_RE.test(interpHost)) {
+      if (/^https?:\/\//i.test(interpHost)) {
+        const parsedHost = parseOriginAndBasePath(interpHost);
+        origin = parsedHost.origin;
+        hostBasePath = parsedHost.basePath;
+      } else {
+        const rawProto = typeof rawUrl.protocol === "string" && rawUrl.protocol.trim()
+          ? interpolateSafePostmanVars(rawUrl.protocol.trim(), vars).replace(/:$/, "")
+          : "https";
+        const proto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
+        const rawPort = typeof rawUrl.port === "string" || typeof rawUrl.port === "number"
+          ? interpolateSafePostmanVars(String(rawUrl.port).trim(), vars)
+          : "";
+        const portPart = /^\d+$/.test(rawPort) ? `:${rawPort}` : "";
+        const parsedHost = parseOriginAndBasePath(`${proto}://${interpHost}${portPart}`);
+        origin = parsedHost.origin;
+        hostBasePath = parsedHost.basePath;
+      }
+    } else if (fallback.origin) {
+      origin = fallback.origin;
+      hostBasePath = fallback.basePath;
+    }
+  } else if (fallback.origin) {
+    origin = fallback.origin;
+    hostBasePath = fallback.basePath;
+  }
+
+  const segments: string[] = [];
+  if (hostBasePath) {
+    for (const seg of hostBasePath.split("/").filter((s) => s.length > 0)) {
+      segments.push(seg);
+    }
+  }
+  if (Array.isArray(rawUrl.path)) {
+    for (const seg of rawUrl.path) {
+      if (typeof seg === "string" && seg.length > 0) {
+        segments.push(...normalizePostmanPathSegment(seg, vars, pathVars));
+      }
+    }
+  } else if (typeof rawUrl.path === "string" && rawUrl.path.trim().length > 0) {
+    const cleanPath = rawUrl.path.split(/[?#]/)[0];
+    for (const seg of cleanPath.split("/").filter((s) => s.length > 0)) {
+      segments.push(...normalizePostmanPathSegment(seg, vars, pathVars));
+    }
+  } else if (typeof rawUrl.raw === "string") {
+    const fromRaw = parsePostmanUrlString(rawUrl.raw, vars, pathVars, fallbackBaseUrl);
+    if (fromRaw) {
+      if (!origin && fromRaw.origin) origin = fromRaw.origin;
+      const query = hasQuery
+        ? sanitizePostmanQueryPairs(collectPostmanQueryPairs(rawUrl.query as unknown[]), vars)
+        : fromRaw.query;
+      return { origin, pathname: fromRaw.pathname, query };
+    }
+  }
+
+  let query: Record<string, string> = {};
+  if (hasQuery) {
+    query = sanitizePostmanQueryPairs(collectPostmanQueryPairs(rawUrl.query as unknown[]), vars);
+  } else if (typeof rawUrl.raw === "string") {
+    const fromRaw = parsePostmanUrlString(rawUrl.raw, vars, pathVars, fallbackBaseUrl);
+    if (fromRaw) query = fromRaw.query;
+  }
+
+  return {
+    origin,
+    pathname: segments.length > 0 ? `/${segments.join("/")}` : "/",
+    query
+  };
+}
+
+function collectPostmanQueryPairs(rawQuery: unknown[]): Array<readonly [string, string]> {
+  const pairs: Array<readonly [string, string]> = [];
+  for (const entry of rawQuery) {
+    if (!isObject(entry) || entry.disabled === true) continue;
+    const key = typeof entry.key === "string" ? entry.key.trim() : "";
+    if (!key) continue;
+    const val = entry.value === undefined || entry.value === null ? "" : String(entry.value);
+    pairs.push([key, val]);
+  }
+  return pairs;
+}
+
+function collectPostmanHeaders(rawHeader: unknown, vars: PostmanVariableContext): Record<string, string> {
+  const entries: Array<readonly [string, string]> = [];
+  if (Array.isArray(rawHeader)) {
+    for (const item of rawHeader) {
+      if (!isObject(item) || item.disabled === true) continue;
+      const key = str(item.key, str(item.name, "")).trim();
+      if (!key) continue;
+      const val = item.value === undefined || item.value === null ? "" : String(item.value);
+      entries.push([key, val]);
+    }
+  } else if (typeof rawHeader === "string") {
+    for (const line of rawHeader.split(/\r?\n/)) {
+      const idx = line.indexOf(":");
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).trim();
+      const val = line.slice(idx + 1).trim();
+      if (key) entries.push([key, val]);
+    }
+  } else if (isObject(rawHeader)) {
+    for (const [rawKey, rawVal] of Object.entries(rawHeader)) {
+      const key = rawKey.trim();
+      if (!key || rawVal === undefined || rawVal === null) continue;
+      entries.push([key, String(rawVal)]);
+    }
+  }
+
+  const candidate: Record<string, string> = {};
+  for (const [key, rawVal] of entries) {
+    if (isSensitiveHeader(key) || POSTMAN_SECRET_VAR_RE.test(key)) continue;
+    if (containsSecretVarPlaceholder(rawVal, vars.secretVarNames)) continue;
+    const resolvedVal = interpolateSafePostmanVars(rawVal, vars);
+    if (containsSecretVarPlaceholder(resolvedVal, vars.secretVarNames)) continue;
+    candidate[key] = resolvedVal;
+  }
+  return redactHeaders(candidate, "strip");
+}
+
+function extractPostmanRequestBody(rawBody: unknown, vars: PostmanVariableContext): { body: unknown; isJson: boolean } {
+  if (!isObject(rawBody) || rawBody.disabled === true) return { body: undefined, isJson: false };
+  const mode = typeof rawBody.mode === "string" ? rawBody.mode.trim().toLowerCase() : "";
+  if (mode === "raw" || (mode === "" && typeof rawBody.raw === "string")) {
+    if (typeof rawBody.raw !== "string" || !rawBody.raw.trim()) return { body: undefined, isJson: false };
+    if (rawBody.raw.length > POSTMAN_MAX_BODY_BYTES) return { body: undefined, isJson: false };
+    const safeRaw = interpolateSafePostmanVars(rawBody.raw, vars).replace(POSTMAN_VAR_RE, (full, rawName: string) =>
+      isSecretPostmanVarName(rawName, vars.secretVarNames) ? "[REDACTED]" : full
+    );
+    try {
+      const parsed: unknown = JSON.parse(safeRaw);
+      return { body: parsed, isJson: true };
+    } catch {
+      return { body: safeRaw, isJson: false };
+    }
+  }
+  if (mode === "urlencoded" && Array.isArray(rawBody.urlencoded)) {
+    const params = new URLSearchParams();
+    for (const entry of rawBody.urlencoded) {
+      if (!isObject(entry) || entry.disabled === true) continue;
+      const key = typeof entry.key === "string" ? entry.key.trim() : "";
+      if (!key || isSensitiveQueryParam(key) || POSTMAN_SECRET_VAR_RE.test(key)) continue;
+      const rawVal = entry.value === undefined || entry.value === null ? "" : String(entry.value);
+      if (containsSecretVarPlaceholder(rawVal, vars.secretVarNames)) continue;
+      params.append(key, interpolateSafePostmanVars(rawVal, vars));
+    }
+    const serialized = params.toString();
+    return serialized ? { body: serialized, isJson: false } : { body: undefined, isJson: false };
+  }
+  return { body: undefined, isJson: false };
+}
+
+function extractPostmanResponseStatusCode(resp: Record<string, unknown>): number | null {
+  for (const field of [resp.code, resp.status]) {
+    if (typeof field === "number" && Number.isInteger(field) && field >= 100 && field <= 599) {
+      return field;
+    }
+    if (typeof field === "string" && /^\d{3}$/.test(field.trim())) {
+      const num = Number(field.trim());
+      if (num >= 100 && num <= 599) return num;
+    }
+  }
+  return null;
+}
+
+function findPostmanResponseContentType(resp: Record<string, unknown>): string | null {
+  const rawHeaders = resp.header ?? resp.headers;
+  if (Array.isArray(rawHeaders)) {
+    for (const item of rawHeaders) {
+      if (!isObject(item)) continue;
+      const key = str(item.key, str(item.name, "")).trim().toLowerCase();
+      if (key === "content-type" && typeof item.value === "string" && item.value.trim()) {
+        return item.value.trim();
+      }
+    }
+  } else if (isObject(rawHeaders)) {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (k.trim().toLowerCase() === "content-type" && typeof v === "string" && v.trim()) {
+        return v.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function buildPostmanExpected(rawResponses: unknown): InvariantExpected {
+  const candidates: Array<{ resp: Record<string, unknown>; code: number }> = [];
+  for (const entry of asArray(rawResponses)) {
+    if (!isObject(entry)) continue;
+    const code = extractPostmanResponseStatusCode(entry);
+    if (code !== null) candidates.push({ resp: entry, code });
+  }
+
+  const chosen = candidates.find((c) => c.code >= 200 && c.code < 300) ?? candidates[0];
+  if (!chosen) return { status: 200 };
+
+  const expected: InvariantExpected = { status: chosen.code };
+  const rawBody = typeof chosen.resp.body === "string" ? chosen.resp.body : "";
+  const trimmedBody = rawBody.trim();
+  let parsedJsonOk = false;
+
+  if (trimmedBody.length > 0 && rawBody.length <= POSTMAN_MAX_BODY_BYTES) {
+    try {
+      const parsed: unknown = JSON.parse(trimmedBody);
+      parsedJsonOk = true;
+      if (isObject(parsed) || Array.isArray(parsed)) {
+        expected.jsonSchema = synthesizePostmanJsonSchema(parsed);
+      }
+      if (isObject(parsed)) {
+        expected.jsonSubset = parsed;
+      }
+    } catch {
+      // non-JSON example body; keep status assertion only
+    }
+  }
+
+  const rawContentType = findPostmanResponseContentType(chosen.resp);
+  if (rawContentType && (parsedJsonOk || rawContentType.toLowerCase().includes("json"))) {
+    const mediaType = rawContentType.split(";")[0].trim().toLowerCase();
+    if (mediaType) {
+      expected.headers = { "content-type": mediaType };
+    }
+  }
+
+  return expected;
+}
+
+export async function importPostmanCollection(
+  sourcePath: string,
+  options: IngestOptions = {}
+): Promise<IngestResult> {
+  if (!sourcePath || typeof sourcePath !== "string") {
+    throw new VibecodeError("TARGET_MISSING", "postman bridge requires --source <collection.postman_collection.json>");
+  }
+  const abs = path.resolve(options.cwd || process.cwd(), sourcePath);
+  const doc = loadJson(abs);
+  if (!isPostmanCollectionDoc(doc)) {
+    throw new VibecodeError(
+      "BRIDGE_FORMAT_ERROR",
+      "File is not a valid Postman Collection v2.0/v2.1 JSON document"
+    );
+  }
+
+  const info = isObject(doc.info) ? doc.info : {};
+  const collectionName = str(info.name, path.basename(sourcePath));
+  const vars = buildSafePostmanVariables(doc);
+  const includeMutating = options.includeMutating === true;
+  const warnings: Diagnostic[] = [];
+  const invariants: Invariant[] = [];
+  const usedIds = new Set<string>();
+  let skippedMutatingCount = 0;
+  let truncatedByCap = false;
+  let truncatedByDepth = false;
+  let firstOrigin = "";
+
+  const walkItems = (items: unknown[], folderTrail: string[], depth: number): void => {
+    for (const entry of items) {
+      if (!isObject(entry)) continue;
+
+      const entryName = str(entry.name, "");
+      if (entry.request !== undefined && (typeof entry.request === "string" || isObject(entry.request))) {
+        const req = entry.request;
+        const method = typeof req === "string" ? "GET" : str(req.method, "GET").trim().toUpperCase();
+
+        if (POSTMAN_MUTATING_METHODS.has(method)) {
+          if (!includeMutating) {
+            skippedMutatingCount += 1;
+          } else {
+            emitRequest(req, method, entryName, folderTrail, entry.response);
+          }
+        } else if (POSTMAN_SAFE_METHODS.has(method)) {
+          emitRequest(req, method, entryName, folderTrail, entry.response);
+        }
+      }
+
+      if (Array.isArray(entry.item)) {
+        if (depth >= POSTMAN_MAX_DEPTH) {
+          truncatedByDepth = true;
+          continue;
+        }
+        const nextTrail = entryName ? [...folderTrail, entryName] : folderTrail;
+        walkItems(entry.item, nextTrail, depth + 1);
+      }
+    }
+  };
+
+  const emitRequest = (
+    req: string | Record<string, unknown>,
+    method: string,
+    itemName: string,
+    folderTrail: string[],
+    rawResponses: unknown
+  ): void => {
+    if (invariants.length >= POSTMAN_MAX_INVARIANTS) {
+      truncatedByCap = true;
+      return;
+    }
+    const rawUrl = typeof req === "string" ? req : req.url;
+    const parsedUrl = parsePostmanUrl(rawUrl, vars, options.baseUrl);
+    if (!parsedUrl) {
+      pushWarning(
+        warnings,
+        "BRIDGE_FORMAT_WARNING",
+        `Skipped Postman request "${[...folderTrail, itemName || method].join(" / ")}" with missing or invalid URL.`
+      );
+      return;
+    }
+    if (!firstOrigin && parsedUrl.origin) firstOrigin = parsedUrl.origin;
+
+    const headers = typeof req === "string" ? {} : collectPostmanHeaders(req.header ?? req.headers, vars);
+    const { body, isJson } = typeof req === "string" ? { body: undefined, isJson: false } : extractPostmanRequestBody(req.body, vars);
+    if (isJson && body !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+      headers["content-type"] = "application/json";
+    }
+
+    const expected = buildPostmanExpected(rawResponses);
+    const breadcrumbParts = [...folderTrail, ...(itemName ? [itemName] : [])];
+    const breadcrumb = breadcrumbParts.join(" / ");
+    const description = breadcrumb
+      ? `Postman ${breadcrumb} (${method} ${parsedUrl.pathname})`
+      : `Postman ${method} ${parsedUrl.pathname}`;
+    const folderTags = folderTrail.map((f) => slugify(f)).filter(Boolean);
+    const idSeed = breadcrumbParts.length > 0 ? `${method.toLowerCase()}-${breadcrumbParts.join("-")}` : `${method.toLowerCase()}-${parsedUrl.pathname}`;
+
+    const input: InvariantInput = {
+      method,
+      path: parsedUrl.pathname,
+      ...(Object.keys(parsedUrl.query).length > 0 ? { query: parsedUrl.query } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(body !== undefined ? { body } : {})
+    };
+
+    invariants.push({
+      id: uniqueId(`inv-postman-${slugify(idSeed)}`, usedIds),
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description,
+      tags: normalizeTags(folderTags, ["bridge", "postman", "api", "http"]),
+      sourceId: "src-1",
+      input,
+      expected,
+      tolerance: {}
+    });
+  };
+
+  walkItems(asArray(doc.item), [], 0);
+
+  if (skippedMutatingCount > 0) {
+    pushWarning(
+      warnings,
+      "BRIDGE_FORMAT_WARNING",
+      `Skipped ${skippedMutatingCount} mutating Postman request(s) (POST/PUT/PATCH/DELETE); pass includeMutating: true to include them.`,
+      { skippedMutatingCount }
+    );
+  }
+  if (truncatedByCap) {
+    pushWarning(
+      warnings,
+      "BRIDGE_FORMAT_WARNING",
+      `Postman collection exceeded maximum of ${POSTMAN_MAX_INVARIANTS} emitted invariants; remaining requests were skipped.`
+    );
+  }
+  if (truncatedByDepth) {
+    pushWarning(
+      warnings,
+      "BRIDGE_FORMAT_WARNING",
+      `Postman collection folder nesting exceeded maximum depth of ${POSTMAN_MAX_DEPTH}; deeper folders were skipped.`
+    );
+  }
+
+  validateInvariantsOrThrow(invariants, "postman");
+
+  const resolvedBaseUrl =
+    (typeof options.baseUrl === "string" && options.baseUrl.trim()) || firstOrigin || undefined;
+
+  return {
+    domain: "api",
+    sources: [
+      {
+        id: "src-1",
+        kind: "postman",
+        ref: sourcePath,
+        meta: {
+          collectionName,
+          ...(resolvedBaseUrl ? { baseUrl: resolvedBaseUrl } : {})
+        }
+      }
+    ],
+    artifacts: { root: ".vibecode/artifacts", files: {} },
+    invariants,
+    warnings
+  };
 }
