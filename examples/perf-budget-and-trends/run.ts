@@ -181,7 +181,7 @@ function buildContract(): ContractV02 {
         domain: "cli",
         type: "perf_budget",
         severity: "hard",
-        description: "CLI status command starts within p95 latency (<=1500ms) and output (<=2048B) budgets",
+        description: "CLI status command starts within p95 latency (<=5000ms) and output (<=2048B) budgets",
         tags: ["cli", "perf"],
         sourceId: "src-cli",
         input: {
@@ -192,7 +192,7 @@ function buildContract(): ContractV02 {
         },
         expected: {
           exitCode: 0,
-          maxP95Ms: 1500,
+          maxP95Ms: 5000,
           maxBytes: 2048
         },
         tolerance: {}

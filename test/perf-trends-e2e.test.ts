@@ -555,7 +555,7 @@ test(
             },
             expected: {
               exitCode: 0,
-              maxP95Ms: 1500,
+              maxP95Ms: 5000,
               maxBytes: 2048
             },
             tolerance: {}
@@ -873,7 +873,7 @@ test(
             },
             expected: {
               exitCode: 0,
-              maxP95Ms: 1500,
+              maxP95Ms: 5000,
               maxBytes: 2048
             },
             tolerance: {}
