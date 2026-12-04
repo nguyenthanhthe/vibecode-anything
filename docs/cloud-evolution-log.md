@@ -81,3 +81,34 @@ Build **AI-Agent Force Multipliers**: zero-dependency **Root-Cause Failure Triag
 ### Top Next-Cycle Hypothesis (Cycle 3 — Mandatory 3rd-Cycle Deep Red-Team, Full-Stack Gauntlet & Ruthless Simplification)
 1. **Shared Security & Redaction Consolidation (Ruthless Simplification):** Notice `src/discovery/discover.ts`, `src/discovery/lock.ts`, `src/diagnostics/diagnose.ts`, and `src/diagnostics/flake.ts` each maintain overlapping secret/vault sanitization and cross-platform path-containment helpers (~400+ duplicated lines!). Extract ONE single battle-tested, ReDoS-free zero-dep security utility (`src/core/redact.ts`) and slim down `src/discovery/*` and `src/diagnostics/*` while keeping 100% of every adversarial test green!
 2. **Real-World Multi-Tier Full-Stack Gauntlet (`test/full-stack-gauntlet-e2e.test.ts`):** Dogfood the ENTIRE chain (`discover` -> `lock` -> mutate subtle bugs across CLI + HTTP API + Repo Exports -> `verify` -> `diagnose --brief` -> `flake --runs 3` -> `lock --check` -> fix -> `verify --strict`) against a realistic offline multi-tier Node app AND audit all edge cases / papercuts discovered (including `lock --check` compatibility when a contract has `slices` updated by `verify`!).
+
+---
+
+## Cycle 3 — Deep Red-Team, Real-World Multi-Tier Full-Stack Gauntlet & Ruthless Simplification
+
+- **Date:** 2026-12-04
+- **Base `origin/master` synced:** `02babf1` (v0.4.0, Cycles 21–22 — reverse OpenAPI 3.0.3 export, Playwright `.spec.ts` codegen, 80/80 benchmarks, Example 11 preserved 100%)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Unified O(N) Security & Path Confinement Module (`src/core/security.ts`) — Ruthless Deduplication**
+   - Consolidated 7 overlapping secret/vault redaction & cross-platform path-containment implementations (`discover.ts`, `lock.ts`, `diagnose.ts`, `flake.ts`, `spatial.ts`, `ci-formats.ts`, `badge.ts`) into ONE ReDoS-proof single source of truth (`redactSensitiveText`, `hasCrossPlatformPathEscape`, `isPathWithinDir`, `hasVaultOrHoldoutSegment`, `isInsideVaultDirectory`), deleting **-236 net lines** across `src/` (`-577` across the 5 refactored discovery/diagnostics files + `-85` across `ci-formats.ts`/`badge.ts`).
+   - Exported `redactSensitiveText`, `hasCrossPlatformPathEscape`, and `computeCanonicalContractSha256` from the public SDK (`src/index.ts`).
+2. **Lock + Slices Integrity Preservation (`src/discovery/lock.ts`)**
+   - Added `computeCanonicalContractSha256()` + optional `canonicalContractSha256` on sliced `LockManifest`s so `verify` updating mutable slice progress (`status`, `lastVerifiedAt`, `lastScore`, `notes`) no longer triggers false `contractTampered: true` in `lock --check`, while any tampering of invariants, thresholds, slice membership/IDs, or unsliced whitespace is still 100% caught.
+3. **Real-World Multi-Tier Full-Stack Offline Gauntlet (`test/full-stack-gauntlet-e2e.test.ts`)**
+   - End-to-end offline lifecycle proof across a realistic multi-tier app (CLI bin + live local HTTP API + OpenAPI 3.0.3 YAML + ESM exports + `.env`/`.env.example` + vault holdouts): `discover` → `lock --strict` → `merge --with` → `lint --strict` → `export-tests --format node-test` (**executing the generated standalone `node:test` suites to exit 0**) → bug injection (`OFF_BY_ONE`, `MISSING_FLAG`, `SCHEMA_DRIFT`, `AUTH_FAILURE`, flaky timestamps) → `verify` → `diagnose --brief` → `flake --runs 3` → `diff --baseline` → `report --sarif --junit --badge --markdown` → tamper/restore `lock --check` → live stdio MCP round-trip.
+
+### Real Red-Team & Dogfood Bugs Caught and Fixed
+- **CRITICAL `__proto__` Smuggling Bypass (`red-team-c3`):** `inspectCanonicalContract` used `{}` so smuggling `"__proto__"` into `slices[0]` vanished from `Object.keys()` without changing `canonicalContractSha256`. Fixed with `Object.create(null)`, strict `ALLOWED_SLICE_FIELDS`, and `DANGEROUS_KEYS` rejection.
+- **Forged `canonicalContractSha256` & Slice DoS (`red-team-c3`):** Enforced canonical validation whenever `canonicalContractSha256` is present, restricted emission to valid sliced contracts, added 16 MiB contract cap, 64-depth + `WeakSet` cycle guards, and bounded/sanitized `slices[].notes` and `lastVerifiedAt`.
+- **Stripe/JWT/AWS/Basic Auth/Spaced Vault Redaction Gaps (`gauntlet-c3` + `red-team-c3`):** Closed Stripe `sk_live_`/`sk_test_`/`rk_live_`/`rk_test_`/`whsec_`, standalone JWT (`eyJ...`), AWS `ASIA...`, `Basic user:password` password leakage, unquoted spaced `VIBECODE_VAULT_DIR=...`, quoted `-H "Cookie: ..."`, dangling vault symlinks, Windows `\\?\` & `/\server/share` escapes, and unified SARIF/JUnit/SVG-badge/PR-Markdown redaction (including `renderParityBadgeSvg` `options.label`).
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **454 passed, 0 failed, 1 skipped** (455 total tests; 19×250 KB ReDoS payloads all `< 50ms`)
+- `npm run bench`: **80 / 80 (100.0%)** subtle bugs caught vs `0 / 80` baseline (`2.74x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **63 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 4)
+Build **Deep Real-World Stateful API Workflows & Streaming Parity Oracles** (`http_workflow` with `{{steps.<id>.body.*}}` extraction, RFC 6265 Cookie Jar, and guaranteed `finally` cleanup steps + `http_stream` for SSE `text/event-stream` & NDJSON chunk/order/terminal-event verification + zero-dep pure-Node RFC 6455 `ws_protocol` WebSocket message-sequence oracle).
