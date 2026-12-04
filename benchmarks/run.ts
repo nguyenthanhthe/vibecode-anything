@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -12,7 +12,9 @@ import { importPostmanCollection } from "../dist/ingestors/bridges.js";
 import { ingestCurl } from "../dist/ingestors/curl.js";
 import { ingestHttpFile } from "../dist/ingestors/http-file.js";
 import { verifyContract } from "../dist/oracles/index.js";
+import { exportClientCode, formatPrettyClientExport } from "../dist/core/client-codegen.js";
 import { diffContracts } from "../dist/core/compose.js";
+import { exportHarArchive, formatPrettyHarExport } from "../dist/core/har-export.js";
 import { exportHttpCollection } from "../dist/core/http-export.js";
 import { lintContract } from "../dist/core/lint.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "../dist/core/mock-server.js";
@@ -38,9 +40,13 @@ import * as task10 from "./tasks/10-http-file-schema-api/task.ts";
 import * as task11 from "./tasks/11-bruno-insomnia-export/task.ts";
 import * as task12 from "./tasks/12-openapi-playwright-export/task.ts";
 import * as task13 from "./tasks/13-mock-server-http-export/task.ts";
+import * as task14 from "./tasks/14-client-codegen-har-replay/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..");
 const TASKS_DIR = path.join(HERE, "tasks");
+const TSC_BIN = path.join(REPO_ROOT, "node_modules", "typescript", "bin", "tsc");
+const TYPE_ROOTS = path.join(REPO_ROOT, "node_modules", "@types");
 
 type Rgb = [number, number, number];
 
@@ -507,6 +513,83 @@ async function naiveRegistryWebCheck(baseUrl: string): Promise<boolean> {
     if (res.status !== 200 || !body.includes("<title>Artifact Registry</title>")) return false;
   }
   return true;
+}
+
+async function naiveBillingApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/ledger/status", "/v1/invoices?status=open"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  const createRes = await fetch(`${baseUrl}/v1/invoices`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ customer: "Acme Corp", amountCents: 4900, currency: "USD" })
+  });
+  if (createRes.status !== 200 && createRes.status !== 201) return false;
+  try {
+    const body = await createRes.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+async function naiveBillingWebCheck(baseUrl: string): Promise<boolean> {
+  for (const route of ["/", "/invoices"]) {
+    const res = await fetch(`${baseUrl}${route}`);
+    const body = await res.text();
+    if (res.status !== 200 || !body.includes("<title>Billing Ledger</title>")) return false;
+  }
+  return true;
+}
+
+function typecheckGeneratedTsClient(workDir: string, code: string, filename = "client.ts"): string {
+  const pkgPath = path.join(workDir, "package.json");
+  if (!fs.existsSync(pkgPath)) {
+    fs.writeFileSync(pkgPath, '{"type":"module"}\n', "utf8");
+  }
+  const clientPath = path.join(workDir, filename);
+  const tsconfigPath = path.join(workDir, `tsconfig.${filename}.json`);
+  fs.writeFileSync(clientPath, code, "utf8");
+  fs.writeFileSync(
+    tsconfigPath,
+    JSON.stringify(
+      {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+          erasableSyntaxOnly: true,
+          typeRoots: [TYPE_ROOTS],
+          types: ["node"]
+        },
+        include: [filename]
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+  const res = spawnSync(process.execPath, [TSC_BIN, "-p", tsconfigPath], {
+    encoding: "utf8",
+    windowsHide: true
+  });
+  if (res.status !== 0) {
+    throw new Error(
+      `Generated ts-fetch client failed strict tsc --noEmit:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+  }
+  return clientPath;
 }
 
 const PLAYWRIGHT_MOCK_SHIM_SRC = `import assert from "node:assert/strict";
@@ -3201,6 +3284,601 @@ async function runBenchmarks(): Promise<void> {
           sampleDiff: summarizeFailure(report, true)
         });
       });
+    }
+
+    /* ---- 6k. Typed API Client Codegen, W3C HAR 1.2 Replay & Cycle 23/25 Hardening (14-client-codegen-har-replay) ---- */
+    {
+      const workDir = path.join(rootTmp, "client-codegen-har-replay");
+      fs.mkdirSync(workDir, { recursive: true });
+
+      const seedWithHoldouts = task14.buildSeedContract("http://127.0.0.1:4014", { includeHoldouts: true });
+      const visibleCombined = task14.buildSeedContract("http://127.0.0.1:4014", { includeHoldouts: false });
+
+      let harRoundtripContract: ContractV02 | undefined;
+      let tsClientPath = "";
+      let statusMethod = "";
+      let listInvoicesMethod = "";
+      let createInvoiceMethod = "";
+      let ingestMs = 0;
+      let verifyMs = 0;
+
+      const t0 = performance.now();
+      const mockHandle = await startContractMockServer(seedWithHoldouts, {
+        host: "127.0.0.1",
+        port: 0,
+        strictQuery: true
+      });
+      try {
+        if (mockHandle.port <= 0 || !mockHandle.url.startsWith("http://127.0.0.1:")) {
+          throw new Error(`14-client-codegen-har-replay expected ephemeral 127.0.0.1 URL, got ${mockHandle.url}`);
+        }
+        if (mockHandle.routes.length !== 5 || mockHandle.excludedHoldoutCount !== 2 || mockHandle.skippedIds.length !== 0) {
+          throw new Error(
+            `14-client-codegen-har-replay unexpected mock route counts: routes=${mockHandle.routes.length}, holdouts=${mockHandle.excludedHoldoutCount}, skipped=${mockHandle.skippedIds.length}`
+          );
+        }
+
+        // 1. Typed API Client SDK Codegen across ts-fetch, python, and go (holdouts completely opaque)
+        const tsClientExport = exportClientCode(seedWithHoldouts, {
+          format: "ts-fetch",
+          title: "Billing Ledger SDK",
+          baseUrl: mockHandle.url,
+          className: "BillingLedgerClient"
+        });
+        const pyClientExport = exportClientCode(seedWithHoldouts, {
+          format: "python",
+          title: "Billing Ledger SDK",
+          baseUrl: mockHandle.url,
+          className: "BillingLedgerClient"
+        });
+        const goClientExport = exportClientCode(seedWithHoldouts, {
+          format: "go",
+          title: "Billing Ledger SDK",
+          baseUrl: mockHandle.url,
+          className: "BillingLedgerClient",
+          packageName: "billingledger"
+        });
+
+        const holdoutLiterals = [
+          task14.HOLDOUT_MARKERS.apiId,
+          task14.HOLDOUT_MARKERS.apiPath,
+          task14.HOLDOUT_MARKERS.apiSecret,
+          task14.HOLDOUT_MARKERS.webId,
+          task14.HOLDOUT_MARKERS.webPath,
+          task14.HOLDOUT_MARKERS.webTitle,
+          task14.HOLDOUT_MARKERS.webH1
+        ];
+        for (const exp of [tsClientExport, pyClientExport, goClientExport]) {
+          if (exp.exportedCount !== 3 || exp.skippedCount !== 2 || exp.methodNames.length !== 3) {
+            throw new Error(
+              `14-client-codegen-har-replay unexpected ${exp.format} counts: exported=${exp.exportedCount}, skipped=${exp.skippedCount}, methods=${exp.methodNames.length}`
+            );
+          }
+          const prettySummary = formatPrettyClientExport(exp);
+          const combinedText = `${exp.content}\n${exp.warnings.join("\n")}\n${exp.methodNames.join("\n")}\n${prettySummary}`;
+          for (const marker of holdoutLiterals) {
+            if (combinedText.includes(marker)) {
+              throw new Error(`14-client-codegen-har-replay ${exp.format} client leaked holdout marker: ${marker}`);
+            }
+          }
+        }
+        if (
+          !pyClientExport.content.includes("class BillingLedgerClient:") ||
+          !pyClientExport.content.includes("def create_client(") ||
+          !pyClientExport.content.includes("TypedDict(")
+        ) {
+          throw new Error("14-client-codegen-har-replay python client missing expected class/TypedDict/factory symbols");
+        }
+        if (
+          !goClientExport.content.includes("package billingledger") ||
+          !goClientExport.content.includes("type ApiError struct") ||
+          !goClientExport.content.includes("net/http")
+        ) {
+          throw new Error("14-client-codegen-har-replay go client missing expected package/ApiError/net/http symbols");
+        }
+
+        // Strict tsc --noEmit verification + live Node 24 execution of generated TS client against mock server
+        tsClientPath = typecheckGeneratedTsClient(workDir, tsClientExport.content, "billing-client.ts");
+        [statusMethod, listInvoicesMethod, createInvoiceMethod] = tsClientExport.methodNames;
+
+        const tsClientMod = (await import(pathToFileURL(tsClientPath).href)) as {
+          createClient: (opts?: { baseUrl?: string }) => Record<string, (...args: unknown[]) => Promise<Record<string, unknown>>>;
+          ApiClientError: new (...args: never[]) => Error & { status: number };
+        };
+        const liveMockClient = tsClientMod.createClient({ baseUrl: mockHandle.url });
+        const mockStatus = await liveMockClient[statusMethod]();
+        const mockList = await liveMockClient[listInvoicesMethod]();
+        const mockCreated = await liveMockClient[createInvoiceMethod]({
+          customer: "Acme Corp",
+          amountCents: 4900,
+          currency: "USD"
+        });
+        if (
+          mockStatus.ok !== true ||
+          mockStatus.service !== "billing-ledger" ||
+          mockStatus.currency !== "USD" ||
+          mockList.status !== "open" ||
+          mockList.currency !== "USD" ||
+          mockList.count !== 2 ||
+          mockList.totalCents !== 14500 ||
+          mockCreated.created !== true ||
+          mockCreated.status !== "open" ||
+          mockCreated.amountCents !== 4900
+        ) {
+          throw new Error("14-client-codegen-har-replay generated TS client returned unexpected clean mock payload");
+        }
+        let strictQueryRejected = false;
+        try {
+          await liveMockClient[listInvoicesMethod]({ query: { status: "paid" } });
+        } catch (err: unknown) {
+          strictQueryRejected = err instanceof tsClientMod.ApiClientError && err.status === 404;
+        }
+        if (!strictQueryRejected) {
+          throw new Error("14-client-codegen-har-replay expected generated TS client to throw ApiClientError(404) on strictQuery mismatch");
+        }
+
+        // 2. W3C HAR 1.2 Archive Export (http + web_route) -> write .har -> lossless ingest() roundtrip
+        const harExport = exportHarArchive(seedWithHoldouts, {
+          title: "Billing Ledger Archive",
+          baseUrl: mockHandle.url,
+          includeWebRoutes: true
+        });
+        const harRepeat = exportHarArchive(seedWithHoldouts, {
+          title: "Billing Ledger Archive",
+          baseUrl: mockHandle.url,
+          includeWebRoutes: true
+        });
+        if (harExport.content !== harRepeat.content) {
+          throw new Error("14-client-codegen-har-replay exportHarArchive was not byte-for-byte deterministic");
+        }
+        if (harExport.exportedCount !== 5 || harExport.skippedCount !== 0) {
+          throw new Error(
+            `14-client-codegen-har-replay unexpected HAR export counts: exported=${harExport.exportedCount}, skipped=${harExport.skippedCount}`
+          );
+        }
+        const harPretty = formatPrettyHarExport(harExport);
+        const harCombinedText = `${harExport.content}\n${harExport.warnings.join("\n")}\n${harPretty}`;
+        for (const marker of holdoutLiterals) {
+          if (harCombinedText.includes(marker)) {
+            throw new Error(`14-client-codegen-har-replay HAR export leaked holdout marker: ${marker}`);
+          }
+        }
+        const harDoc = JSON.parse(harExport.content) as { log?: { version?: string; entries?: unknown[] } };
+        if (harDoc.log?.version !== "1.2" || !Array.isArray(harDoc.log.entries) || harDoc.log.entries.length !== 5) {
+          throw new Error("14-client-codegen-har-replay exported HAR 1.2 structure invalid");
+        }
+
+        const harPath = path.join(workDir, "billing-ledger.har");
+        fs.writeFileSync(harPath, harExport.content, "utf8");
+        const harIng = await ingest({
+          source: harPath,
+          baseUrl: mockHandle.url,
+          cwd: workDir
+        });
+        const harHttpCount = harIng.invariants.filter((inv) => inv.type === "http").length;
+        const harWebCount = harIng.invariants.filter((inv) => inv.type === "web_route").length;
+        if (harIng.invariants.length !== 5 || harHttpCount !== 3 || harWebCount !== 2) {
+          throw new Error(
+            `14-client-codegen-har-replay expected 5 HAR roundtrip invariants (3 http + 2 web_route), got total=${harIng.invariants.length} (http=${harHttpCount}, web=${harWebCount})`
+          );
+        }
+        harRoundtripContract = makeContractFromIngest(`${task14.id}-har-roundtrip`, harPath, harIng);
+        ingestMs = performance.now() - t0;
+
+        // Clean verification: mock server passes both seed contract AND HAR 1.2 roundtripped contract at 100% hard parity
+        const t1 = performance.now();
+        const cleanMockReport = await verifyContract(
+          visibleCombined,
+          makeCtx(workDir, visibleCombined, mockHandle.url, false),
+          { playwright: null }
+        );
+        const cleanHarMockReport = await verifyContract(
+          harRoundtripContract,
+          makeCtx(workDir, harRoundtripContract, mockHandle.url, false),
+          { playwright: null }
+        );
+        verifyMs = performance.now() - t1;
+
+        for (const [label, rep] of [
+          ["mock-combined", cleanMockReport],
+          ["har-roundtrip-mock", cleanHarMockReport]
+        ] as const) {
+          if (!rep.gate.passed || rep.hard.parity !== 1) {
+            throw new Error(`clean 14-client-codegen-har-replay (${label}) failed gate: ${summarizeFailure(rep)}`);
+          }
+        }
+
+        const totalInvs = visibleCombined.invariants;
+        coverage.push({
+          task: task14.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: totalInvs.length,
+          hard: totalInvs.filter((i) => i.severity === "hard").length,
+          soft: totalInvs.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanHarMockReport.gate.status,
+          cleanHardParity: cleanHarMockReport.hard.parity
+        });
+      } finally {
+        await mockHandle.close();
+      }
+
+      if (!harRoundtripContract || !tsClientPath) {
+        throw new Error("14-client-codegen-har-replay artifacts were not generated");
+      }
+
+      const tsClientMod = (await import(pathToFileURL(tsClientPath).href)) as {
+        createClient: (opts?: { baseUrl?: string }) => Record<string, (...args: unknown[]) => Promise<Record<string, unknown>>>;
+        ApiClientError: new (...args: never[]) => Error & { status: number };
+      };
+
+      // Clean sanity check: unmutated billing server passes HAR roundtrip contract at 100% hard parity
+      await task14.withMutantServer({ options: {} }, async ({ url }) => {
+        const cleanBillingReport = await verifyContract(
+          harRoundtripContract!,
+          makeCtx(workDir, harRoundtripContract!, url, false),
+          { playwright: null }
+        );
+        if (!cleanBillingReport.gate.passed || cleanBillingReport.hard.parity !== 1) {
+          throw new Error(`clean 14-client-codegen-har-replay (billing-server) failed gate: ${summarizeFailure(cleanBillingReport)}`);
+        }
+      });
+
+      // 4 subtle API mutants (+4 api): exercised by BOTH generated typed TS client AND HAR 1.2 roundtrip oracle
+      // Mutant 1 (api): integer totalCents/count mutated to numeric strings
+      await task14.withMutantServer({ options: { amountTypeDrift: true } }, async ({ url }) => {
+        const baselinePassed = await naiveBillingApiCheck(url);
+        const client = tsClientMod.createClient({ baseUrl: url });
+        const listRes = await client[listInvoicesMethod]();
+        const tsClientObservedTypeDrift =
+          typeof listRes.totalCents !== "number" || typeof listRes.count !== "number";
+        const report = await verifyContract(
+          harRoundtripContract!,
+          makeCtx(workDir, harRoundtripContract!, url, false),
+          { playwright: null }
+        );
+        mutations.push({
+          domain: "api",
+          bugId: "client-codegen-ts-status-and-type-drift",
+          description: "mutates integer totalCents/count to numeric strings on GET /v1/invoices?status=open (caught by generated typed TS client + HAR 1.2 roundtrip schema)",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && tsClientObservedTypeDrift,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
+        });
+      });
+
+      // Mutant 2 (api): POST /v1/invoices returns HTTP 200 (instead of 201) with created=false & status="pending"
+      await task14.withMutantServer({ options: { postStatusDrift: true } }, async ({ url }) => {
+        const baselinePassed = await naiveBillingApiCheck(url);
+        const client = tsClientMod.createClient({ baseUrl: url });
+        let tsClientThrewApiError = false;
+        let clientErrMsg = "";
+        try {
+          await client[createInvoiceMethod]({ customer: "Acme Corp", amountCents: 4900, currency: "USD" });
+        } catch (err: unknown) {
+          if (err instanceof tsClientMod.ApiClientError && err.status === 200) {
+            tsClientThrewApiError = true;
+            clientErrMsg = err.message;
+          }
+        }
+        const report = await verifyContract(
+          harRoundtripContract!,
+          makeCtx(workDir, harRoundtripContract!, url, false),
+          { playwright: null }
+        );
+        mutations.push({
+          domain: "api",
+          bugId: "client-codegen-ts-post-status-drift",
+          description: "returns HTTP 200 (instead of 201) with created=false & status=\"pending\" on POST /v1/invoices (generated TS client throws ApiClientError & HAR roundtrip fails)",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && tsClientThrewApiError,
+          gateStatus: report.gate.status,
+          sampleDiff: tsClientThrewApiError ? `[ts-client] ${clientErrMsg}` : summarizeFailure(report)
+        });
+      });
+
+      // Mutant 3 (api): ignores ?status=open default query filter sent by generated TS client
+      await task14.withMutantServer({ options: { ignoreQueryFilter: true } }, async ({ url }) => {
+        const baselinePassed = await naiveBillingApiCheck(url);
+        const client = tsClientMod.createClient({ baseUrl: url });
+        const listRes = await client[listInvoicesMethod]();
+        const tsClientObservedQueryDrift = listRes.status !== "open" || listRes.count !== 2;
+        const report = await verifyContract(
+          harRoundtripContract!,
+          makeCtx(workDir, harRoundtripContract!, url, false),
+          { playwright: null }
+        );
+        mutations.push({
+          domain: "api",
+          bugId: "client-codegen-ts-query-filter-ignored",
+          description: "ignores ?status=open default query sent by generated TS client and returns unfiltered status=\"all\" count=4 (HTTP 200, valid JSON)",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed && tsClientObservedQueryDrift,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
+        });
+      });
+
+      // Mutant 4 (api): omits required currency field (caught by exported W3C HAR 1.2 -> ingest() roundtrip)
+      await task14.withMutantServer({ options: { missingCurrencyField: true } }, async ({ url }) => {
+        const baselinePassed = await naiveBillingApiCheck(url);
+        const report = await verifyContract(
+          harRoundtripContract!,
+          makeCtx(workDir, harRoundtripContract!, url, false),
+          { playwright: null }
+        );
+        mutations.push({
+          domain: "api",
+          bugId: "har-export-roundtrip-missing-currency-field",
+          description: "omits required currency field from GET /v1/ledger/status & GET /v1/invoices (caught by W3C HAR 1.2 export -> ingest() roundtrip)",
+          baselineCaught: !baselinePassed,
+          oracleCaught: !report.gate.passed,
+          gateStatus: report.gate.status,
+          sampleDiff: summarizeFailure(report)
+        });
+      });
+
+      // 2 subtle Web mutants (+2 web): caught by W3C HAR 1.2 web_route roundtrip via ingest() -> verifyContract()
+      const harWebMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task14.BillingReplayMutantOptions;
+      }> = [
+        {
+          bugId: "har-web-roundtrip-missing-nav-landmark",
+          description: "drops required <nav> landmark on GET / while HTTP 200 <title>Billing Ledger</title> stays intact (caught by HAR 1.2 web_route roundtrip)",
+          opts: { webMissingNavLandmark: true }
+        },
+        {
+          bugId: "har-web-roundtrip-heading-drift",
+          description: "replaces <h1>Open Invoices Queue</h1> with <h1>Billing System Notice</h1> on GET /invoices while HTTP 200 <title>Billing Ledger</title> stays intact (caught by HAR 1.2 web_route roundtrip)",
+          opts: { webHeadingDrift: true }
+        }
+      ];
+
+      for (const m of harWebMutants) {
+        await task14.withMutantServer({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveBillingWebCheck(url);
+          const report = await verifyContract(
+            harRoundtripContract!,
+            makeCtx(workDir, harRoundtripContract!, url, false),
+            { playwright: null }
+          );
+          mutations.push({
+            domain: "web",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+
+      // 2 Cycle 23/25 security hardening checks (+2 anticheat)
+      // Security Mutant 1: holdout opacity + secret/CSRF/XSRF/#hash/basic-auth/vault/__proto__ stripping across client-codegen, HAR 1.2 & mock-server
+      {
+        const hostileContract = task14.buildSecurityHostileContract();
+        const hostileBaselinePassed = validateContract(hostileContract).ok;
+
+        const forbiddenHoldoutResponseLiterals = [
+          task14.HOLDOUT_MARKERS.apiId,
+          task14.HOLDOUT_MARKERS.apiSecret,
+          task14.HOLDOUT_MARKERS.webId,
+          task14.HOLDOUT_MARKERS.webTitle,
+          task14.HOLDOUT_MARKERS.webH1,
+          task14.SECRET_MARKERS.bearerToken,
+          task14.SECRET_MARKERS.cookieValue,
+          task14.SECRET_MARKERS.apiKeyHeader,
+          task14.SECRET_MARKERS.csrfHeader,
+          task14.SECRET_MARKERS.xsrfHeader,
+          task14.SECRET_MARKERS.bodyApiKey,
+          task14.SECRET_MARKERS.bodyCsrf,
+          task14.SECRET_MARKERS.queryToken,
+          task14.SECRET_MARKERS.queryCsrf,
+          task14.SECRET_MARKERS.queryXsrf,
+          task14.SECRET_MARKERS.pathHash,
+          task14.SECRET_MARKERS.baseHash,
+          task14.SECRET_MARKERS.basicAuthPass,
+          ".vibecode-vault/holdouts-c26-bench.json"
+        ];
+        const allForbiddenLiterals = [
+          ...forbiddenHoldoutResponseLiterals,
+          task14.HOLDOUT_MARKERS.apiPath,
+          task14.HOLDOUT_MARKERS.webPath
+        ];
+
+        const clientsClean = (["ts-fetch", "python", "go"] as const).every((format) => {
+          const exp = exportClientCode(hostileContract, {
+            format,
+            includeSkippedComments: true
+          });
+          const combined = `${exp.content}\n${exp.warnings.join("\n")}\n${exp.methodNames.join("\n")}\n${formatPrettyClientExport(exp)}`;
+          return (
+            exp.exportedCount === 1 &&
+            exp.skippedCount === 0 &&
+            allForbiddenLiterals.every((lit) => !combined.includes(lit))
+          );
+        });
+
+        const harSec = exportHarArchive(hostileContract, {
+          includeWebRoutes: true,
+          includeSkippedComments: true
+        });
+        const harSecCombined = `${harSec.content}\n${harSec.warnings.join("\n")}\n${formatPrettyHarExport(harSec)}`;
+        const harSecDoc = JSON.parse(harSec.content) as { log?: { version?: string; entries?: unknown[] } };
+        const harClean =
+          harSec.exportedCount === 1 &&
+          harSec.skippedCount === 0 &&
+          harSecDoc.log?.version === "1.2" &&
+          Array.isArray(harSecDoc.log.entries) &&
+          harSecDoc.log.entries.length === 1 &&
+          allForbiddenLiterals.every((lit) => !harSecCombined.includes(lit));
+
+        let liveMockClean = false;
+        const secMock = await startContractMockServer(hostileContract, { host: "127.0.0.1", port: 0 });
+        try {
+          const prettyBanner = formatPrettyMockServer(secMock);
+          const profileRes = await fetch(`${secMock.url}/v1/ledger/profile?region=us-west`);
+          const profileBody = await profileRes.text();
+          const profileHeadersStr = JSON.stringify(Object.fromEntries(profileRes.headers.entries()));
+          const holdoutApi = await fetch(`${secMock.url}${task14.HOLDOUT_MARKERS.apiPath}`);
+          const holdoutWeb = await fetch(`${secMock.url}${task14.HOLDOUT_MARKERS.webPath}`);
+          const holdoutBodies = `${await holdoutApi.text()}\n${await holdoutWeb.text()}`;
+          liveMockClean =
+            secMock.routes.length === 1 &&
+            secMock.excludedHoldoutCount === 2 &&
+            secMock.skippedIds.length === 0 &&
+            profileRes.status === 200 &&
+            profileRes.headers.get("x-ledger-mode") === "strict" &&
+            profileRes.headers.get("authorization") === null &&
+            profileRes.headers.get("cookie") === null &&
+            profileRes.headers.get("x-api-key") === null &&
+            profileRes.headers.get("x-csrf-token") === null &&
+            profileRes.headers.get("x-xsrf-token") === null &&
+            holdoutApi.status === 404 &&
+            holdoutWeb.status === 404 &&
+            !Object.prototype.hasOwnProperty.call(Object.prototype, "pollutedC26Bench") &&
+            allForbiddenLiterals.every(
+              (lit) =>
+                !prettyBanner.includes(lit) &&
+                !profileBody.includes(lit) &&
+                !profileHeadersStr.includes(lit)
+            ) &&
+            forbiddenHoldoutResponseLiterals.every((lit) => !holdoutBodies.includes(lit));
+        } finally {
+          await secMock.close();
+        }
+
+        const secCaught = clientsClean && harClean && liveMockClean;
+        mutations.push({
+          domain: "anticheat",
+          bugId: "client-har-holdout-secret-csrf-hash-sanitization",
+          description: "valid contract embeds holdouts, Bearer/Cookie/API-Key/CSRF/XSRF secrets, URL #hash & basic-auth, vault path, and __proto__ keys; client-codegen (TS/Py/Go), HAR 1.2, and mock-server keep holdouts opaque and strip all secrets",
+          baselineCaught: !hostileBaselinePassed,
+          oracleCaught: secCaught,
+          gateStatus: secCaught ? "fail" : "pass",
+          sampleDiff: secCaught
+            ? "[client-codegen+har-export+mock-server] holdouts opaque (0 leaked) & stripped Bearer/Cookie/API-Key/CSRF/XSRF/#hash/vault/__proto__"
+            : `[client-codegen+har-export+mock-server] sanitization check failed (clients=${clientsClean}, har=${harClean}, mock=${liveMockClean})`
+        });
+      }
+
+      // Security Mutant 2: CRLF/C0/DEL/ANSI/non-Latin1 HTTP header sanitization (ERR_INVALID_CHAR prevention) + circular JSON schema DoS break at depth 1
+      {
+        const advContract = task14.buildAdversarialDosAndHeaderContract();
+        const advBaselinePassed = validateContract(advContract).ok;
+
+        const compiled = compileMockRoutes(advContract);
+        const hdrRoute = compiled.routes.find((r) => r.path === "/v1/headers-probe");
+        const circRoute = compiled.routes.find((r) => r.path === "/v1/circular-dos");
+
+        let headersValidated = false;
+        if (hdrRoute) {
+          let noThrow = true;
+          for (const [hKey, hVal] of Object.entries(hdrRoute.headers)) {
+            try {
+              http.validateHeaderName(hKey);
+              http.validateHeaderValue(hKey, hVal);
+            } catch {
+              noThrow = false;
+            }
+          }
+          headersValidated =
+            noThrow &&
+            hdrRoute.headers["bad\r\nheader"] === undefined &&
+            hdrRoute.headers["bad name"] === undefined &&
+            hdrRoute.headers["content-length"] === undefined &&
+            hdrRoute.headers["transfer-encoding"] === undefined &&
+            hdrRoute.headers.connection === undefined &&
+            !/[\r\n\0\x07\x0b\x1b\x7f]/.test(hdrRoute.headers["x-safe"] || "") &&
+            !/[\r\n\0\x07\x0b\x1b\x7f]/.test(hdrRoute.headers["x-ctrl"] || "") &&
+            !(hdrRoute.headers["x-emoji"] || "").includes("\u{1F680}") &&
+            !/[\r\n\0]/.test(hdrRoute.contentType);
+        }
+
+        let circularDepth = -1;
+        if (circRoute) {
+          const parsedCirc = JSON.parse(circRoute.body) as Record<string, unknown>;
+          circularDepth = 0;
+          let cur: unknown = parsedCirc;
+          while (cur && typeof cur === "object" && "self" in (cur as Record<string, unknown>) && circularDepth < 32) {
+            cur = (cur as Record<string, unknown>).self;
+            circularDepth += 1;
+          }
+        }
+        const circularBrokenAtDepth1 = circularDepth === 1;
+
+        let liveAdvClean = false;
+        const advMock = await startContractMockServer(advContract, { host: "127.0.0.1", port: 0 });
+        try {
+          const hdrRes = await fetch(`${advMock.url}/v1/headers-probe`);
+          const hdrBody = (await hdrRes.json()) as Record<string, unknown>;
+          const circRes = await fetch(`${advMock.url}/v1/circular-dos`);
+          const circBody = (await circRes.json()) as Record<string, unknown>;
+          liveAdvClean =
+            hdrRes.status === 200 &&
+            hdrBody.ok === true &&
+            hdrRes.headers.get("set-cookie") === null &&
+            hdrRes.headers.get("x-injected") === null &&
+            hdrRes.headers.get("x-split") === null &&
+            circRes.status === 200 &&
+            typeof circBody === "object" &&
+            circBody !== null;
+        } finally {
+          await advMock.close();
+        }
+
+        const exportersBounded =
+          (["ts-fetch", "python", "go"] as const).every((format) => {
+            const exp = exportClientCode(advContract, { format });
+            return (
+              exp.exportedCount === 2 &&
+              !exp.content.includes("Set-Cookie: evil=1") &&
+              !exp.content.includes("\u{1F680}")
+            );
+          }) &&
+          (() => {
+            const harExp = exportHarArchive(advContract);
+            const parsedHar = JSON.parse(harExp.content) as {
+              log?: {
+                entries?: Array<{
+                  response?: { headers?: Array<{ name: string; value: string }> };
+                }>;
+              };
+            };
+            const firstHeaders = parsedHar.log?.entries?.[0]?.response?.headers ?? [];
+            return (
+              harExp.exportedCount === 2 &&
+              firstHeaders.length > 0 &&
+              firstHeaders.every(
+                (h) =>
+                  !/[\r\n\0\x07\x0b\x1b\x7f]/.test(h.name) &&
+                  !/[\r\n\0\x07\x0b\x1b\x7f]/.test(h.value) &&
+                  !h.value.includes("\u{1F680}") &&
+                  h.name.toLowerCase() !== "set-cookie" &&
+                  h.name.toLowerCase() !== "x-injected" &&
+                  h.name.toLowerCase() !== "x-split"
+              )
+            );
+          })();
+
+        const advCaught = headersValidated && circularBrokenAtDepth1 && liveAdvClean && exportersBounded;
+        mutations.push({
+          domain: "anticheat",
+          bugId: "mock-header-crlf-nonlatin1-and-circular-dos-hardening",
+          description: "valid contract injects CRLF/C0/ANSI/non-Latin1 HTTP headers (ERR_INVALID_CHAR risk) and circular jsonSchema DoS; mock-server sanitizes headers, breaks circular schema at depth 1, and client-codegen/HAR stay bounded",
+          baselineCaught: !advBaselinePassed,
+          oracleCaught: advCaught,
+          gateStatus: advCaught ? "fail" : "pass",
+          sampleDiff: advCaught
+            ? "[mock-server+client-codegen+har-export] sanitized CRLF/C0/non-Latin1 headers (no ERR_INVALID_CHAR) & broke circular schema cleanly at depth=1"
+            : `[mock-server+client-codegen+har-export] hardening failed (headers=${headersValidated}, circDepth=${circularDepth}, live=${liveAdvClean}, exporters=${exportersBounded})`
+        });
+      }
     }
 
     /* ---- 7. Anti-Cheat, Holdout & Sandbox Evasion ---- */
