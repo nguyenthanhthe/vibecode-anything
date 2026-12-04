@@ -1,0 +1,55 @@
+_type: export
+__export_format: 4
+resources:
+  - _id: wrk_release
+    _type: workspace
+    parentId: null
+    name: Release Flags API
+  - _id: env_base
+    _type: base_environment
+    parentId: wrk_release
+    name: Base Environment
+    data:
+      region: us-east
+      apiToken: BENCH_INSOMNIA_SECRET
+  - _id: fld_flags
+    _type: request_group
+    parentId: wrk_release
+    name: Flags
+  - _id: req_health
+    _type: request
+    parentId: wrk_release
+    metaSortKey: 1
+    name: Health Check
+    method: GET
+    url: /v1/health
+    headers:
+      - name: Accept
+        value: application/json
+  - _id: req_flags
+    _type: request
+    parentId: fld_flags
+    metaSortKey: 2
+    name: Get Release Flags
+    method: GET
+    url: /v1/flags
+    parameters:
+      - name: region
+        value: '{{ _.region }}'
+      - name: token
+        value: '{{ _.apiToken }}'
+    headers:
+      - name: Accept
+        value: application/json
+      - name: Authorization
+        value: 'Bearer {{ _.apiToken }}'
+  - _id: req_delete_flag
+    _type: request
+    parentId: fld_flags
+    metaSortKey: 3
+    name: Delete Flag
+    method: DELETE
+    url: /v1/flags/flg-1
+    headers:
+      - name: Authorization
+        value: 'Bearer {{ _.apiToken }}'

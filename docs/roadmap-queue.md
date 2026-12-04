@@ -76,3 +76,6 @@
 
 - [x] **Standalone `export-tests` Codegen, Insomnia v4 / Bruno `.bru` Ingestors & Multi-Domain Contract `merge`/`diff`**
   - **Scope:** Built zero-dep `exportContractTests`/`writeExportedTests` (`src/core/test-exporter.ts`, `test/test-exporter.test.ts`) + CLI `export-tests` (`node-test`, `vitest`, `pytest`, `shell`), zero-dep `importInsomniaExport` & `ingestBrunoCollection` (`src/ingestors/api-collections.ts`, `src/ingestors/index.ts`, `src/mcp/server.ts`, `test/api-collections.test.ts`), and `mergeContracts`/`diffContracts` + CLI `merge` (`src/core/compose.ts`, `src/cli.ts`, `src/index.ts`, `test/compose.test.ts`).
+
+- [x] **72/72 Subtle-Bug Benchmark Milestone, Example 10 & GitHub Pages Refresh**
+  - **Scope:** Added `benchmarks/tasks/11-bruno-insomnia-export` + 8 mutants expanding benchmarks to **72 / 72 (`100.0%`)** vs `0 / 72` baseline (`benchmarks/run.ts`), added offline runnable `examples/10-export-tests-bruno-merge/` (`test/examples-docs.test.ts`, `examples/README.md`), and refreshed zero-asset `docs/index.html` (`test/pages-site.test.ts`) + `README.md` to `72 / 72` and Cycle 18–20 features.

@@ -1,0 +1,49 @@
+_type: export
+__export_format: 4
+resources:
+  - _id: wrk_storefront
+    _type: workspace
+    name: Storefront Orders API
+  - _id: env_base
+    _type: base_environment
+    parentId: wrk_storefront
+    name: Base Environment
+    data:
+      tenant: acme
+      apiToken: INSOMNIA_DEMO_ENV_TOKEN_903
+  - _id: fld_orders
+    _type: request_group
+    parentId: wrk_storefront
+    name: Orders
+  - _id: req_health
+    _type: request
+    parentId: fld_orders
+    name: Service Health
+    method: GET
+    metaSortKey: 1
+    url: "{{ _.baseUrl }}/v1/health"
+    headers:
+      - name: Accept
+        value: application/json
+  - _id: req_orders
+    _type: request
+    parentId: fld_orders
+    name: Open Orders
+    method: GET
+    metaSortKey: 2
+    url: "{{ _.baseUrl }}/v1/orders"
+    authentication:
+      type: bearer
+      token: INSOMNIA_DEMO_BEARER_TOKEN_904
+    parameters:
+      - name: status
+        value: open
+      - name: tenant
+        value: "{{ tenant }}"
+      - name: api_key
+        value: INSOMNIA_DEMO_QUERY_KEY_905
+    headers:
+      - name: Accept
+        value: application/json
+      - name: X-API-Key
+        value: INSOMNIA_DEMO_HEADER_KEY_906

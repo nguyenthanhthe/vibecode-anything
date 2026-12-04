@@ -48,11 +48,20 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
 
   // Required links, commands, and benchmark metrics
   assert.ok(html.includes("demo/index.html"), "docs/index.html must link to demo/index.html");
-  assert.ok(html.includes("64 / 64"), "docs/index.html must include 64 / 64 benchmark accuracy");
+  assert.ok(html.includes("72 / 72"), "docs/index.html must include 72 / 72 benchmark accuracy");
   assert.ok(html.includes("100%"), "docs/index.html must include 100% accuracy");
-  assert.ok(html.includes("0 / 64"), "docs/index.html must include 0 / 64 baseline comparison");
+  assert.ok(html.includes("0 / 72"), "docs/index.html must include 0 / 72 baseline comparison");
+  assert.equal(html.includes("64 / 64"), false, "docs/index.html must not contain stale 64 / 64 benchmark counts");
+  assert.equal(html.includes("0 / 64"), false, "docs/index.html must not contain stale 0 / 64 benchmark counts");
+  assert.equal(html.includes("45 / 45"), false, "docs/index.html must not contain stale 45 / 45 benchmark counts");
   assert.ok(html.includes("vibecode-anything setup"), "docs/index.html must include vibecode-anything setup command");
   assert.ok(html.includes("v0.4.0"), "docs/index.html must display v0.4.0");
+  assert.ok(html.includes("export-tests"), "docs/index.html must showcase export-tests workflow");
+  assert.ok(html.includes("lint"), "docs/index.html must showcase lint workflow");
+  assert.ok(html.includes("merge"), "docs/index.html must showcase merge workflow");
+  assert.ok(html.includes("--baseline"), "docs/index.html must showcase diff --baseline workflow");
+  assert.ok(html.includes("Insomnia v4"), "docs/index.html must highlight Insomnia v4 support");
+  assert.ok(html.includes("Bruno .bru"), "docs/index.html must highlight Bruno .bru support");
   assert.ok(
     html.includes("https://github.com/nguyenthanhthe/vibecode-anything"),
     "docs/index.html must link to the GitHub repository"
@@ -63,11 +72,30 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
     assert.ok(html.includes(label), `docs/index.html must include domain tab "${label}"`);
   }
 
-  // All 9 benchmark categories
-  for (const category of ["cli", "web", "image", "video", "api", "repo", "anticheat", "holdout", "sandbox"]) {
+  // All 9 benchmark categories and exact 72-mutant distribution
+  const expectedCategoryCounts: Array<[string, number]> = [
+    ["cli", 7],
+    ["web", 6],
+    ["image", 5],
+    ["video", 5],
+    ["api", 30],
+    ["repo", 5],
+    ["anticheat", 5],
+    ["holdout", 6],
+    ["sandbox", 3]
+  ];
+  for (const [category, count] of expectedCategoryCounts) {
     assert.ok(
       html.includes(`<span class="bench-cat-name">${category}</span>`),
       `docs/index.html must include benchmark category "${category}"`
+    );
+    assert.ok(
+      html.includes(`${count} / ${count} (100.0%)`),
+      `docs/index.html must include ${count} / ${count} (100.0%) for category "${category}"`
+    );
+    assert.ok(
+      html.includes(`0 / ${count} (0.0%)`),
+      `docs/index.html must include 0 / ${count} (0.0%) baseline for category "${category}"`
     );
   }
 

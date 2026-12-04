@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(64%2F64)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(72%2F72)-16a34a?style=flat-square)](#benchmarks)
 
 [Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
@@ -216,6 +216,7 @@ node examples/05-openapi-yaml-rebuild/run.ts # OpenAPI 3.0.3 YAML auto-ingest ->
 node examples/07-curl-postman-rebuild/run.ts # Copy-as-cURL & Postman v2.1 auto-ingest -> pretty DX -> SARIF/JUnit/badge/MD
 node examples/08-graphql-api-rebuild/run.ts  # GraphQL SDL auto-ingest -> HTTP 200 errors/non-null drift -> doctor --pretty
 node examples/09-http-file-regression/run.ts # .http file auto-ingest -> secret redaction -> diff --baseline REGRESSION/IMPROVED
+node examples/10-export-tests-bruno-merge/run.ts # Bruno .bru & Insomnia YAML ingest -> merge -> lint -> standalone export-tests
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -228,6 +229,7 @@ node examples/09-http-file-regression/run.ts # .http file auto-ingest -> secret 
 | [Example 07 — Copy-as-cURL & Postman v2.1 Rebuild](examples/07-curl-postman-rebuild/README.md) | `api` | Zero-flag Copy-as-cURL & Postman v2.1 auto-ingest with secret stripping, `--pretty` (`verify`, `status`, `diff`), and HTML/SVG/Markdown/SARIF 2.1.0/JUnit XML exports. |
 | [Example 08 — GraphQL SDL API Rebuild](examples/08-graphql-api-rebuild/README.md) | `api` | Zero-flag GraphQL SDL auto-ingest with secret stripping & mutation skipping, HTTP 200 `errors`/non-null drift detection, `verify --pretty`, and `doctor --pretty`. |
 | [Example 09 — `.http` File & `diff --baseline` Regression](examples/09-http-file-regression/README.md) | `api` | Zero-flag `.http` auto-ingest with secret `@var`/query stripping and CI-ready `diff --baseline --pretty` catching `[REGRESSION]` (`exit 1`) and `[IMPROVED]` (`exit 0`). |
+| [Example 10 — Standalone `export-tests`, Bruno & Insomnia Merge](examples/10-export-tests-bruno-merge/README.md) | `api` | Zero-flag Bruno `.bru` & Insomnia v4 YAML auto-ingest with secret stripping, `merge --with --pretty`, `lint --pretty`, and zero-dep runnable `export-tests --format node-test`. |
 
 ## Benchmarks
 
@@ -235,16 +237,16 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 
 | Domain / Category | Tasks / Mutants | Naive Baseline Caught | `vibecode-anything` Oracle Caught |
 | :--- | :---: | :---: | :---: |
-| `cli` | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
+| `cli` | 7 | 0 / 7 (0.0%) | **7 / 7 (100.0%)** |
 | `web` | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `api` | 25 | 0 / 25 (0.0%) | **25 / 25 (100.0%)** |
+| `api` | 30 | 0 / 30 (0.0%) | **30 / 30 (100.0%)** |
 | `repo` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `anticheat` (`STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
+| `anticheat` (`STUB_CONSTANT_OUTPUT`, overfit, contract tamper/lint) | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `sandbox` (`--fs-diff` silent mutations & env drift) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
-| **Total** | **64** | **0 / 64 (0.0%)** | **64 / 64 (100.0%)** |
+| **Total** | **72** | **0 / 72 (0.0%)** | **72 / 72 (100.0%)** |
 
 Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
 
