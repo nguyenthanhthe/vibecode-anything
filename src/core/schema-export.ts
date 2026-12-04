@@ -45,17 +45,21 @@ const SENSITIVE_QUERY_RE =
 const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf|auth(?:orization|entication|[_-]?(?:token|header|key|secret|code|pass))|(?:^|[_-])auth(?:$|[_-]))/i;
 
-const AUTH_SCHEME_VALUE_RE = /^\s*(?:bearer|basic|token|digest|apikey)\s+\S+/i;
+const AUTH_SCHEME_VALUE_RE = /(?:^|[\s"'=+])(?:bearer|basic|token|digest|apikey)(?:\s+|\+)[^\s&]+/i;
 const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/g;
-const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
+const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
 const INLINE_BASIC_TOKEN_RE = /\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
 const INLINE_SCHEME_TOKEN_RE = /\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{3,}/gi;
 const INLINE_DIGEST_TOKEN_RE =
   /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{4,}={0,2})/gi;
+const INLINE_COOKIE_HEADER_RE =
+  /\b(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;|]+(?:\s*;\s*[A-Za-z0-9_.-]+=[^\s,\r\n;|]+)*/gi;
+const INLINE_AUTH_HEADER_RE =
+  /\b(Authorization|Proxy-Authorization)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+(?:\[REDACTED\]|[^\s,;|]+)|[A-Za-z0-9._-]+\s+[^\s,;|]+|[^\s,;|]+)/gi;
 const INLINE_SENSITIVE_ASSIGNMENT_RE =
-  /\b([A-Za-z0-9_.-]*(?:secret|token|password|passwd|passphrase|api[_-]?key|apikey|private[_-]?key|access[_-]?key|credential|authorization|cookie|bearer|csrf|xsrf|jwt)[A-Za-z0-9_.-]*)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;'"`<>]+)/gi;
+  /\b([A-Za-z0-9_.-]*(?:secret|token|password|passwd|passphrase|api[_-]?key|apikey|private[_-]?key|access[_-]?key|credential|authorization|cookie|bearer|csrf|xsrf|jwt|session(?:[_-]?id)?)[A-Za-z0-9_.-]*)(["']?)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;'"`<>]+)/gi;
 
 const TS_RESERVED_AND_GLOBALS = new Set<string>([
   "abstract", "any", "as", "asserts", "async", "await", "bigint", "boolean",
@@ -170,53 +174,60 @@ function redactVaultPaths(text: string): string {
   return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
+function scrubInlineSecretsOnly(raw: string): string {
+  return redactVaultPaths(raw)
+    .replace(URL_BASIC_AUTH_RE, "$1")
+    .replace(INLINE_BEARER_TOKEN_RE, "$1 [REDACTED]")
+    .replace(INLINE_BASIC_TOKEN_RE, "$1 [REDACTED]")
+    .replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]")
+    .replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]")
+    .replace(INLINE_COOKIE_HEADER_RE, "$1: [REDACTED]")
+    .replace(INLINE_AUTH_HEADER_RE, "$1: [REDACTED]")
+    .replace(INLINE_SENSITIVE_ASSIGNMENT_RE, (_m, key: string, q: string, sep: string) =>
+      q ? `${key}${q}${sep}"[REDACTED]"` : `${key}${sep}[REDACTED]`
+    );
+}
+
 function sanitizeUrlInText(rawUrl: string): string {
   const withoutVault = redactVaultPaths(rawUrl);
   const withoutAuth = withoutVault.replace(URL_BASIC_AUTH_RE, "$1");
+  const filterParams = (entries: Iterable<[string, string]>): string => {
+    const safeParams = new URLSearchParams();
+    for (const [k, v] of entries) {
+      const trimmedKey = k.trim();
+      if (!trimmedKey || isForbiddenKey(trimmedKey) || isSensitiveQueryName(trimmedKey)) continue;
+      if (isAuthSchemeValue(v) || /\.vibecode-vault/i.test(v)) continue;
+      const scrubbed = scrubInlineSecretsOnly(v);
+      if (/\[REDACTED/i.test(scrubbed)) continue;
+      safeParams.append(k, scrubbed);
+    }
+    return safeParams.toString();
+  };
   try {
     const parsed = new URL(withoutAuth);
     parsed.username = "";
     parsed.password = "";
     parsed.hash = "";
-    const safeParams = new URLSearchParams();
-    for (const [k, v] of parsed.searchParams.entries()) {
-      const trimmedKey = k.trim();
-      if (!trimmedKey || isForbiddenKey(trimmedKey) || isSensitiveQueryName(trimmedKey)) continue;
-      if (isAuthSchemeValue(v) || /\.vibecode-vault/i.test(v)) continue;
-      safeParams.append(k, redactVaultPaths(v));
-    }
-    const serialized = safeParams.toString();
+    const serialized = filterParams(parsed.searchParams.entries());
     parsed.search = serialized ? `?${serialized}` : "";
     return parsed.toString();
   } catch {
-    const hashIdx = withoutAuth.indexOf("#");
-    const noHash = hashIdx >= 0 ? withoutAuth.slice(0, hashIdx) : withoutAuth;
+    const cleanFallback = withoutAuth.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#@]*@+/, "$1");
+    const hashIdx = cleanFallback.indexOf("#");
+    const noHash = hashIdx >= 0 ? cleanFallback.slice(0, hashIdx) : cleanFallback;
     const qIdx = noHash.indexOf("?");
     if (qIdx < 0) return noHash;
     const basePart = noHash.slice(0, qIdx);
-    const params = new URLSearchParams(noHash.slice(qIdx + 1));
-    const safeParams = new URLSearchParams();
-    for (const [k, v] of params.entries()) {
-      const trimmedKey = k.trim();
-      if (!trimmedKey || isForbiddenKey(trimmedKey) || isSensitiveQueryName(trimmedKey)) continue;
-      if (isAuthSchemeValue(v) || /\.vibecode-vault/i.test(v)) continue;
-      safeParams.append(k, redactVaultPaths(v));
-    }
-    const serialized = safeParams.toString();
+    const serialized = filterParams(new URLSearchParams(noHash.slice(qIdx + 1)).entries());
     return serialized ? `${basePart}?${serialized}` : basePart;
   }
 }
 
 function sanitizeText(raw: string): string {
-  const noNul = raw.replace(/\0/g, "");
+  const noNul = raw.replace(/[\0\u2028\u2029]/g, "");
   const noVault = redactVaultPaths(noNul);
   const noUrls = noVault.replace(URL_IN_TEXT_RE, (match) => sanitizeUrlInText(match));
-  const noBasicAuth = noUrls.replace(URL_BASIC_AUTH_RE, "$1");
-  const noBearer = noBasicAuth.replace(INLINE_BEARER_TOKEN_RE, "$1 [REDACTED]");
-  const noBasic = noBearer.replace(INLINE_BASIC_TOKEN_RE, "$1 [REDACTED]");
-  const noScheme = noBasic.replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]");
-  const noDigest = noScheme.replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
-  return noDigest.replace(INLINE_SENSITIVE_ASSIGNMENT_RE, "$1$2[REDACTED]");
+  return scrubInlineSecretsOnly(noUrls);
 }
 
 function sanitizeSingleLineText(raw: string, maxLen = 200): string {
@@ -382,11 +393,16 @@ function sanitizeSchemaNode(
       if (val === undefined) continue;
 
       if (key === "type") {
+        const VALID_SCHEMA_TYPES = new Set(["string", "number", "integer", "boolean", "object", "array", "null"]);
         if (typeof val === "string") {
-          out.type = val;
+          const cleanType = sanitizeText(val).trim();
+          if (VALID_SCHEMA_TYPES.has(cleanType)) out.type = cleanType;
         } else if (Array.isArray(val)) {
-          const types = val.filter((t): t is string => typeof t === "string");
-          if (types.length > 0) out.type = types;
+          const types = val
+            .filter((t): t is string => typeof t === "string")
+            .map((t) => sanitizeText(t).trim())
+            .filter((t) => VALID_SCHEMA_TYPES.has(t));
+          if (types.length > 0) out.type = [...new Set(types)];
         }
       } else if (key === "nullable" && typeof val === "boolean") {
         out.nullable = val;
@@ -433,14 +449,24 @@ function sanitizeSchemaNode(
         const pat = sanitizeRegexPattern(val, warnings);
         if (pat !== undefined) out.pattern = pat;
       } else if (key === "required" && Array.isArray(val)) {
-        const reqs = val.filter(
-          (item): item is string =>
-            typeof item === "string" &&
-            item.length > 0 &&
-            !isForbiddenKey(item) &&
-            !isSecretFieldName(item)
-        );
-        if (reqs.length > 0) out.required = [...new Set(reqs)];
+        const reqs: string[] = [];
+        for (const item of val) {
+          if (typeof item !== "string" || item.length === 0) continue;
+          const cleanReq = sanitizeText(item).replace(/[\0\u2028\u2029]/g, "");
+          if (
+            !cleanReq ||
+            isForbiddenKey(item) ||
+            isForbiddenKey(cleanReq) ||
+            isSecretFieldName(item) ||
+            isSecretFieldName(cleanReq) ||
+            /\.vibecode-vault|\[REDACTED/i.test(cleanReq) ||
+            isAuthSchemeValue(item)
+          ) {
+            continue;
+          }
+          if (!reqs.includes(cleanReq)) reqs.push(cleanReq);
+        }
+        if (reqs.length > 0) out.required = reqs;
       } else if (key === "properties" && isRecord(val)) {
         const props: Record<string, JsonSchema> = Object.create(null) as Record<string, JsonSchema>;
         for (const propKey of Object.keys(val)) {
@@ -794,9 +820,17 @@ function buildQuerySchema(
   const required: string[] = [];
 
   const registerParam = (rawKey: string, valType: "string" | "number" | "integer" | "boolean", rawVal: string): void => {
-    const cleanKey = rawKey.replace(/[\r\n\0\u2028\u2029\x00-\x1f\x7f]+/g, "").trim();
-    if (!cleanKey || isForbiddenKey(cleanKey)) return;
-    if (isSensitiveQueryName(cleanKey) || isSecretFieldName(cleanKey) || /\.vibecode-vault/i.test(cleanKey)) return;
+    const cleanKey = sanitizeText(rawKey)
+      .replace(/[\r\n\0\u2028\u2029\x00-\x1f\x7f]+/g, "")
+      .trim();
+    if (!cleanKey || isForbiddenKey(cleanKey) || isForbiddenKey(rawKey)) return;
+    if (
+      isSensitiveQueryName(cleanKey) ||
+      isSecretFieldName(cleanKey) ||
+      /\.vibecode-vault|\[REDACTED/i.test(cleanKey)
+    ) {
+      return;
+    }
     if (/\.vibecode-vault/i.test(rawVal) || isAuthSchemeValue(rawVal)) return;
     if (!hasOwn(properties, cleanKey)) {
       required.push(cleanKey);
@@ -1275,7 +1309,9 @@ function emitJsonSchemaBundle(
     $defs: defs
   };
 
-  return `${JSON.stringify(bundle, null, 2)}\n`;
+  return `${JSON.stringify(bundle, null, 2)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")}\n`;
 }
 
 // ============================================================================
@@ -1777,6 +1813,7 @@ function emitTsInterfaceLines(
   }
 
   const canBeInterface =
+    !schema.nullable &&
     !target.nullable &&
     !Array.isArray(target.oneOf) &&
     !Array.isArray(target.anyOf) &&
@@ -2073,7 +2110,7 @@ function schemaToGuardExpr(
 
 function buildRuntimeHelpers(usage: GuardHelperUsage): string[] {
   const lines: string[] = [];
-  if (usage.isSafeRecord) {
+  if (usage.isSafeRecord || usage.deepEqual || usage.uniqueItems) {
     lines.push("const __FORBIDDEN_KEYS = new Set<string>([\"__proto__\", \"constructor\", \"prototype\"]);");
     lines.push("");
   }
@@ -2117,6 +2154,9 @@ function buildRuntimeHelpers(usage: GuardHelperUsage): string[] {
     lines.push("  if (Array.isArray(value)) return `[${value.map((v) => __canonicalJson(v, depth + 1)).join(\",\")}]`;");
     lines.push("  if (typeof value === \"object\") {");
     lines.push("    const rec = value as Record<string, unknown>;");
+    lines.push("    for (const ownKey of Object.getOwnPropertyNames(rec)) {");
+    lines.push("      if (__FORBIDDEN_KEYS.has(ownKey)) return \"__FORBIDDEN_OBJECT__\";");
+    lines.push("    }");
     lines.push("    const keys = Object.keys(rec).sort();");
     lines.push("    return `{${keys.map((k) => `${JSON.stringify(k)}:${__canonicalJson(rec[k], depth + 1)}`).join(\",\")}}`;");
     lines.push("  }");

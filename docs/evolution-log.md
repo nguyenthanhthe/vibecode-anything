@@ -760,3 +760,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **569 / 570 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **112 / 112 subtle bugs caught (100.0%)** across all **16** benchmark tasks & **9** categories vs. **0 / 112 (0.0%)** baseline; warm `--cache` replay achieved **2.47x** speedup (`3642.9 ms` cold vs. `1472.5 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **130 files**, `517.3 kB` tarball (`2.5 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 31 — AsyncAPI 2.x/3.x Ingestor, Docs/`llms.txt` Exporter (`export-docs`) & Cycle 29 Security Hardening
+
+- **Spawned Swarm Workers (`workspace: "share"`, model: `gemini-4-neon-high`, all merged & retired cleanly):**
+  1. **`async-webhook-ingestor` (`src/ingestors/asyncapi.ts`, `test/asyncapi-ingestor.test.ts`):**
+     - Built zero-dep AsyncAPI 2.x/3.x YAML/JSON ingestor (`ingestAsyncApi`, `parseAsyncApiSpec`, `isAsyncApiDoc`, `isAsyncApiText`) supporting `channels`, v3 `operations` (`send`/`receive`), v2 `publish`/`subscribe`, `$ref`/`allOf` payload/header synthesis, webhook HTTP invariants, prototype-pollution & CRLF smuggling defense, secret scrubbing, and `2 MiB` / cyclic-$ref / channel bounds (`9/9` tests passing).
+  2. **`docs-portal-exporter` (`src/core/docs-export.ts`, `test/docs-export.test.ts`):**
+     - Built zero-dep interactive documentation & `llms.txt` exporter (`exportContractDocs`, `writeContractDocs`, `formatPrettyDocsExport`) compiling visible HTTP, web, and CLI invariants into Markdown, XSS-hardened zero-CDN HTML portals (interactive search/filter/theme/copy), and `llms-txt` manifests with Day-1 holdout invisibility, `$defs` secret scrubbing, circular-schema bounds, and atomic directory/NUL rejection (`9/9` tests passing).
+  3. **`adversarial-cycle29-sec` (`test/adversarial-cycle29.test.ts`):**
+     - Audited `schema-export.ts` (`S1`–`S7`) and `load-export.ts` (`L1`–`L7`), and verified all 14 hardened fixes (`S1`–`S7`: non-HTTP/CLI scoping, transitive `$defs` secret scrubbing, forbidden/identifier keys, cyclic `$ref` guard, strict `jsonSchema` validation, Unicode/control sanitization, upfront directory `VibecodeError`; `L1`–`L7`: header/URL/credential/env scrubbing, JS/YAML/CRLF breakout guards, empty/duplicate `--base-url` fallback, `node-bench` prototype/redirect/error hygiene, upfront directory `VibecodeError`) across **48 / 48** combined schema/load/adversarial tests.
+- **Coordinator Wiring:** Wired `asyncapi` domain detection/dispatch (`src/core/types.ts`, `src/ingestors/index.ts`), `export-docs` CLI subcommand & help (`src/cli.ts`), SDK barrel (`src/index.ts`), `test/cli.test.ts`, `test/sdk-exports.test.ts`, `README.md`, `docs/sdk.md`, `skills/vibecode-anything/SKILL.md` (`70` lines `< 80`), `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 31`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **616 / 617 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **112 / 112 subtle bugs caught (100.0%)** across all **16** benchmark tasks & **9** categories vs. **0 / 112 (0.0%)** baseline; warm `--cache` replay achieved **2.51x** speedup (`3295.5 ms` cold vs. `1314.8 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **134 files**, `558.9 kB` tarball (`2.7 MB` unpacked), zero test/temp leaks.

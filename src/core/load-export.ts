@@ -160,8 +160,12 @@ const INLINE_SCHEME_TOKEN_RE =
   /\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{4,}/gi;
 const INLINE_DIGEST_RE =
   /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{6,}={0,2})/gi;
+const INLINE_COOKIE_RE =
+  /\b(Cookie|Set-Cookie)\s*[:=]\s*[^\s,\r\n;|]+(?:\s*;\s*[A-Za-z0-9_.-]+=[^\s,\r\n;|]+)*/gi;
+const INLINE_SENSITIVE_HEADER_RE =
+  /\b(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Secret|X-CSRF-Token|X-XSRF-Token|CSRF-Token|XSRF-Token)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+(?:\[REDACTED\]|[^\s,;|]+)|[A-Za-z0-9._-]+\s+[^\s,;|]+|[^\s,;|]+)/gi;
 const INLINE_KV_SECRET_RE =
-  /\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?id|password|passwd|passphrase|secret|token|jwt|credentials?|authorization|cookie|csrf[_-]?token|xsrf[_-]?token)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,;&"'`<>]+))/gi;
+  /\b([A-Za-z0-9_.-]*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?id|password|passwd|passphrase|secret|token|jwt|credentials?|authorization|cookie|csrf[_-]?token|xsrf[_-]?token)[A-Za-z0-9_.-]*)(["']?)\s*([:=])\s*(?:"([^"]*)"|'([^']*)'|([^\s,;&"'`<>]+))/gi;
 
 const ANSI = {
   reset: "\x1b[0m",
@@ -222,10 +226,10 @@ function redactVaultPaths(text: string): string {
 function scrubInlineKvSecrets(text: string): string {
   return text.replace(
     INLINE_KV_SECRET_RE,
-    (full: string, key: string, dq?: string, sq?: string, bare?: string) => {
+    (full: string, key: string, q: string, sep: string, dq?: string, sq?: string, bare?: string) => {
       const val = dq ?? sq ?? bare ?? "";
       if (val === "[REDACTED]" || val === "[REDACTED_VAULT]") return full;
-      return `${key}=[REDACTED]`;
+      return q ? `${key}${q}${sep}"[REDACTED]"` : `${key}${sep}[REDACTED]`;
     }
   );
 }
@@ -233,6 +237,18 @@ function scrubInlineKvSecrets(text: string): string {
 function sanitizeUrlInText(rawUrl: string): string {
   const withoutVault = redactVaultPaths(rawUrl);
   const withoutAuth = withoutVault.replace(URL_BASIC_AUTH_RE, "$1");
+  const filterParams = (entries: Iterable<[string, string]>): string => {
+    const safeParams = new URLSearchParams();
+    for (const [k, v] of entries) {
+      const cleanK = stripControlAndTrim(k);
+      if (!cleanK || isForbiddenKey(cleanK) || isSensitiveQueryName(cleanK)) continue;
+      if (hasAuthSchemeValue(v) || /\.vibecode-vault/i.test(v)) continue;
+      const scrubbed = scrubInlineKvSecrets(redactVaultPaths(v));
+      if (/\[REDACTED/i.test(scrubbed)) continue;
+      safeParams.append(cleanK, scrubbed);
+    }
+    return safeParams.toString();
+  };
   try {
     const parsed = new URL(withoutAuth);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -240,19 +256,19 @@ function sanitizeUrlInText(rawUrl: string): string {
     }
     parsed.username = "";
     parsed.password = "";
-    const safeParams = new URLSearchParams();
-    for (const [k, v] of parsed.searchParams.entries()) {
-      const cleanK = stripControlAndTrim(k);
-      if (!cleanK || isForbiddenKey(cleanK) || isSensitiveQueryName(cleanK)) continue;
-      if (hasAuthSchemeValue(v)) continue;
-      safeParams.append(cleanK, scrubInlineKvSecrets(redactVaultPaths(v)));
-    }
-    const serialized = safeParams.toString();
+    const serialized = filterParams(parsed.searchParams.entries());
     parsed.search = serialized ? `?${serialized}` : "";
     parsed.hash = "";
     return parsed.toString();
   } catch {
-    return withoutAuth.replace(/#.*$/, "");
+    const cleanFallback = withoutAuth.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#@]*@+/, "$1");
+    const hashIdx = cleanFallback.indexOf("#");
+    const noHash = hashIdx >= 0 ? cleanFallback.slice(0, hashIdx) : cleanFallback;
+    const qIdx = noHash.indexOf("?");
+    if (qIdx < 0) return noHash;
+    const basePart = noHash.slice(0, qIdx);
+    const serialized = filterParams(new URLSearchParams(noHash.slice(qIdx + 1)).entries());
+    return serialized ? `${basePart}?${serialized}` : basePart;
   }
 }
 
@@ -265,7 +281,9 @@ function sanitizeText(raw: string): string {
   const noBasic = noBearer.replace(INLINE_BASIC_RE, "$1 [REDACTED]");
   const noScheme = noBasic.replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]");
   const noDigest = noScheme.replace(INLINE_DIGEST_RE, "$1 [REDACTED]");
-  return scrubInlineKvSecrets(noDigest);
+  const noCookie = noDigest.replace(INLINE_COOKIE_RE, "$1: [REDACTED]");
+  const noSensHdr = noCookie.replace(INLINE_SENSITIVE_HEADER_RE, "$1: [REDACTED]");
+  return scrubInlineKvSecrets(noSensHdr);
 }
 
 function sanitizeSingleLine(raw: string): string {
@@ -353,7 +371,16 @@ function sanitizePathname(rawPathname: string): string {
     .trim();
   if (!noControl) return "/";
   const encodedSpaces = noControl.replace(/\s+/g, "%20");
-  return encodedSpaces.startsWith("/") ? encodedSpaces : `/${encodedSpaces}`;
+  const stack: string[] = [];
+  for (const seg of encodedSpaces.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.pop();
+      continue;
+    }
+    stack.push(seg);
+  }
+  return stack.length === 0 ? "/" : `/${stack.join("/")}`;
 }
 
 function splitRelativePathAndQuery(raw: string): {
@@ -649,25 +676,14 @@ function sanitizeSchemaCheck(
       if (filtered.length > 0) out.type = filtered;
     }
 
-    if (Array.isArray(schema.required)) {
-      const reqKeys: string[] = [];
-      for (const item of schema.required) {
-        if (typeof item !== "string") continue;
-        const clean = sanitizeSingleLine(item);
-        if (!clean || isForbiddenKey(clean)) continue;
-        if (!reqKeys.includes(clean)) reqKeys.push(clean);
-      }
-      if (reqKeys.length > 0) out.required = reqKeys;
-    }
-
     if (isRecord(schema.properties)) {
       const props: Record<string, SanitizedSchemaCheck> = {};
       let count = 0;
       for (const key of Object.keys(schema.properties)) {
         if (count >= MAX_SCHEMA_KEYS) break;
-        if (isForbiddenKey(key)) continue;
+        if (isForbiddenKey(key) || isSecretFieldName(key)) continue;
         const cleanKey = sanitizeSingleLine(key);
-        if (!cleanKey || isForbiddenKey(cleanKey)) continue;
+        if (!cleanKey || isForbiddenKey(cleanKey) || isSecretFieldName(cleanKey)) continue;
         const sub = sanitizeSchemaCheck(schema.properties[key], depth + 1, seen, diag);
         if (sub) {
           props[cleanKey] = sub;
@@ -675,6 +691,19 @@ function sanitizeSchemaCheck(
         }
       }
       if (Object.keys(props).length > 0) out.properties = props;
+    }
+
+    if (Array.isArray(schema.required)) {
+      const reqKeys: string[] = [];
+      for (const item of schema.required) {
+        if (typeof item !== "string") continue;
+        if (isForbiddenKey(item) || isSecretFieldName(item)) continue;
+        const clean = sanitizeSingleLine(item);
+        if (!clean || isForbiddenKey(clean) || isSecretFieldName(clean)) continue;
+        if (out.properties && !Object.prototype.hasOwnProperty.call(out.properties, clean)) continue;
+        if (!reqKeys.includes(clean)) reqKeys.push(clean);
+      }
+      if (reqKeys.length > 0) out.required = reqKeys;
     }
 
     if (isRecord(schema.items)) {
@@ -738,14 +767,23 @@ function sanitizeJsonPaths(
     if (!cleanPath || !isSafeJsonPathExpr(cleanPath)) continue;
 
     const entry: SanitizedJsonPathCheck = { path: cleanPath };
+    const segs = cleanPath
+      .replace(/^\$\.?/, "")
+      .split(/[.\[\]]+/)
+      .map((s) => s.replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+    const hasSecretSegment = segs.some((seg) => isSecretFieldName(seg));
     if (jp.equals !== undefined) {
-      const segs = cleanPath.split(/[.\[\]]+/).filter(Boolean);
-      const leaf = segs[segs.length - 1] ?? "";
-      entry.equals = isSecretFieldName(leaf)
+      entry.equals = hasSecretSegment
         ? "[REDACTED]"
         : sanitizeJsonValue(jp.equals, 0, new Set<object>(), diag);
     }
-    if (typeof jp.matches === "string" && jp.matches.length > 0 && jp.matches.length <= MAX_REGEX_LENGTH) {
+    if (
+      !hasSecretSegment &&
+      typeof jp.matches === "string" &&
+      jp.matches.length > 0 &&
+      jp.matches.length <= MAX_REGEX_LENGTH
+    ) {
       const cleanMatch = sanitizeSingleLine(jp.matches);
       if (cleanMatch) entry.matches = cleanMatch;
     }
@@ -1477,15 +1515,57 @@ function emitNodeBenchSuite(
   lines.push(`  return obj !== null && typeof obj === "object" && !FORBIDDEN_KEYS.has(key) && Object.prototype.hasOwnProperty.call(obj, key);`);
   lines.push(`}`);
   lines.push("");
-  lines.push(`function buildHeaders(baseHeaders, authHeader) {`);
-  lines.push(`  const out = {};`);
+  lines.push('const HEADER_NAME_RE = /^[!#$%&\'*+\\-.^_`|~0-9A-Za-z]+$/;');
+  lines.push("");
+  lines.push("function parseAuthHeader(rawAuth) {");
+  lines.push('  if (typeof rawAuth !== "string" || !rawAuth.trim()) return null;');
+  lines.push("  if (/[\\r\\n\\0]/.test(rawAuth)) {");
+  lines.push('    throw new Error("Invalid API_AUTH_HEADER: control characters are not allowed.");');
+  lines.push("  }");
+  lines.push("  const trimmed = rawAuth.trim();");
+  lines.push('  const colonIdx = trimmed.indexOf(":");');
+  lines.push("  if (colonIdx >= 0) {");
+  lines.push("    const name = trimmed.slice(0, colonIdx).trim();");
+  lines.push("    const value = trimmed.slice(colonIdx + 1).trim();");
+  lines.push("    if (!HEADER_NAME_RE.test(name) || FORBIDDEN_KEYS.has(name) || FORBIDDEN_KEYS.has(name.toLowerCase()) || !value) {");
+  lines.push('      throw new Error("Invalid API_AUTH_HEADER: forbidden or malformed header name/value.");');
+  lines.push("    }");
+  lines.push("    return { name, value };");
+  lines.push("  }");
+  lines.push('  return { name: "Authorization", value: trimmed };');
+  lines.push("}");
+  lines.push("");
+  lines.push("function parseTargetBaseUrl(rawUrl) {");
+  lines.push('  const parsed = new URL(String(rawUrl || "").trim());');
+  lines.push('  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {');
+  lines.push('    throw new Error("Invalid API_BASE_URL protocol: only http: and https: are allowed.");');
+  lines.push("  }");
+  lines.push('  parsed.username = "";');
+  lines.push('  parsed.password = "";');
+  lines.push('  parsed.search = "";');
+  lines.push('  parsed.hash = "";');
+  lines.push('  const cleanPath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\\/+$/, "");');
+  lines.push("  const safeBaseUrl = parsed.origin + cleanPath;");
+  lines.push('  const basePrefix = cleanPath ? cleanPath + "/" : "/";');
+  lines.push('  const baseExact = cleanPath || "/";');
+  lines.push("  return { safeBaseUrl, baseOrigin: parsed.origin, basePrefix, baseExact };");
+  lines.push("}");
+  lines.push("");
+  lines.push(`function buildHeaders(baseHeaders, parsedAuth) {`);
+  lines.push(`  const out = Object.create(null);`);
   lines.push(`  if (baseHeaders && typeof baseHeaders === "object") {`);
   lines.push(`    for (const key of Object.keys(baseHeaders)) {`);
   lines.push(`      if (!FORBIDDEN_KEYS.has(key)) out[key] = baseHeaders[key];`);
   lines.push(`    }`);
   lines.push(`  }`);
-  lines.push(`  if (authHeader) {`);
-  lines.push(`    out["Authorization"] = authHeader;`);
+  lines.push(`  if (parsedAuth) {`);
+  lines.push(`    const lower = parsedAuth.name.toLowerCase();`);
+  lines.push(`    for (const existing of Object.keys(out)) {`);
+  lines.push(`      if (existing.toLowerCase() === lower) {`);
+  lines.push(`        delete out[existing];`);
+  lines.push(`      }`);
+  lines.push(`    }`);
+  lines.push(`    out[parsedAuth.name] = parsedAuth.value;`);
   lines.push(`  }`);
   lines.push(`  return out;`);
   lines.push(`}`);
@@ -1590,11 +1670,14 @@ function emitNodeBenchSuite(
   lines.push(`  return Number(sorted[idx].toFixed(3));`);
   lines.push(`}`);
   lines.push("");
-  lines.push(`async function executeScenario(sc, baseUrl, authHeader, timeoutMs) {`);
-  lines.push(`  const url = baseUrl + sc.requestPath;`);
+  lines.push(`async function executeScenario(sc, baseInfo, parsedAuth, timeoutMs) {`);
+  lines.push(`  const targetUrl = new URL(baseInfo.safeBaseUrl + sc.requestPath);`);
+  lines.push('  if (targetUrl.origin !== baseInfo.baseOrigin || (baseInfo.basePrefix !== "/" && targetUrl.pathname !== baseInfo.baseExact && !targetUrl.pathname.startsWith(baseInfo.basePrefix))) {');
+  lines.push('    throw new Error("Resolved request URL escapes configured API_BASE_URL base path.");');
+  lines.push("  }");
   lines.push(`  const init = {`);
   lines.push(`    method: sc.method,`);
-  lines.push(`    headers: buildHeaders(sc.headers, authHeader),`);
+  lines.push(`    headers: buildHeaders(sc.headers, parsedAuth),`);
   lines.push(`    signal: AbortSignal.timeout(timeoutMs)`);
   lines.push(`  };`);
   lines.push(`  if (sc.body !== null && sc.method !== "GET" && sc.method !== "HEAD") {`);
@@ -1604,7 +1687,7 @@ function emitNodeBenchSuite(
   lines.push(`  let res;`);
   lines.push(`  let rawText = "";`);
   lines.push(`  try {`);
-  lines.push(`    res = await fetch(url, init);`);
+  lines.push(`    res = await fetch(targetUrl.toString(), init);`);
   lines.push(`    rawText = await res.text();`);
   lines.push(`  } catch (err) {`);
   lines.push(`    const durationMs = performance.now() - t0;`);
@@ -1678,8 +1761,20 @@ function emitNodeBenchSuite(
   lines.push(`}`);
   lines.push("");
   lines.push(`async function main() {`);
-  lines.push(`  const baseUrl = String(process.env.API_BASE_URL || DEFAULT_BASE_URL).replace(/\\/+$/, "");`);
-  lines.push(`  const authHeader = String(process.env.API_AUTH_HEADER || "");`);
+  lines.push(`  const rawBaseUrl = String(process.env.API_BASE_URL || DEFAULT_BASE_URL);`);
+  lines.push(`  const rawAuthHeader = process.env.API_AUTH_HEADER;`);
+  lines.push(`  let baseInfo;`);
+  lines.push(`  let parsedAuth;`);
+  lines.push(`  try {`);
+  lines.push(`    baseInfo = parseTargetBaseUrl(rawBaseUrl);`);
+  lines.push(`    parsedAuth = parseAuthHeader(rawAuthHeader);`);
+  lines.push(`  } catch (err) {`);
+  lines.push(`    const msg = err && err.message ? err.message : String(err);`);
+  lines.push(`    console.error(msg);`);
+  lines.push(`    process.exitCode = 1;`);
+  lines.push(`    return;`);
+  lines.push(`  }`);
+  lines.push(`  const baseUrl = baseInfo.safeBaseUrl;`);
   lines.push(`  const vus = parsePositiveInt(process.env.LOAD_VUS, DEFAULT_VUS);`);
   lines.push(`  const iterations = parsePositiveInt(process.env.LOAD_ITERATIONS, DEFAULT_ITERATIONS);`);
   lines.push(`  const timeoutMs = parsePositiveInt(process.env.LOAD_TIMEOUT_MS, 15000);`);
@@ -1695,7 +1790,7 @@ function emitNodeBenchSuite(
   lines.push(`      const iter = nextIteration++;`);
   lines.push(`      if (iter >= iterations) break;`);
   lines.push(`      for (const sc of SCENARIOS) {`);
-  lines.push(`        const outcome = await executeScenario(sc, baseUrl, authHeader, timeoutMs);`);
+  lines.push(`        const outcome = await executeScenario(sc, baseInfo, parsedAuth, timeoutMs);`);
   lines.push(`        latencies.push(outcome.durationMs);`);
   lines.push(`        if (outcome.ok) {`);
   lines.push(`          passedRequests += 1;`);
@@ -1929,8 +2024,15 @@ export function writeLoadSuite(
     );
   }
 
-  const result = exportLoadSuite(contract, options);
   const resolvedOut = path.resolve(outPath.trim());
+  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `Cannot write load suite: "${resolvedOut}" is a directory.`,
+      { fallbackHint: "Pass a file path rather than a directory." }
+    );
+  }
+  const result = exportLoadSuite(contract, options);
   const parentDir = path.dirname(resolvedOut);
   fs.mkdirSync(parentDir, { recursive: true });
 

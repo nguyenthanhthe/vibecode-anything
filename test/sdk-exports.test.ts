@@ -39,6 +39,7 @@ import {
   errorCode,
   errorMessage,
   exportClientCode,
+  exportContractDocs,
   exportContractSchemas,
   exportContractTests,
   exportGraphqlSchema,
@@ -54,6 +55,7 @@ import {
   formatPrettyContractDiff,
   formatPrettyDiscovery,
   formatPrettyDoctor,
+  formatPrettyDocsExport,
   formatPrettyGraphqlExport,
   formatPrettyHarExport,
   formatPrettyLint,
@@ -73,11 +75,14 @@ import {
   getOracle,
   importInsomniaExport,
   ingest,
+  ingestAsyncApi,
   ingestBrunoCollection,
   ingestCurl,
   ingestGraphql,
   ingestHttpFile,
   invokeAgent,
+  isAsyncApiDoc,
+  isAsyncApiText,
   isBrunoCollectionDir,
   isBrunoFileText,
   isCurlCommandText,
@@ -92,6 +97,7 @@ import {
   mergeContracts,
   normalizeContract,
   parseAgentSpec,
+  parseAsyncApiSpec,
   parseBrunoFile,
   parseCurlCommands,
   parseGraphqlSchema,
@@ -128,6 +134,8 @@ import {
   verifyContract,
   verifyInvariant,
   writeContract,
+  writeContractDocs,
+  writeContractSchemas,
   writeExportedTests,
   writeHtmlReport,
   writeHttpCollection,
@@ -142,7 +150,6 @@ import {
   writePlaywrightTests,
   writePrCommentMarkdown,
   writeRunHistory,
-  writeContractSchemas,
   writeSpecFile
 } from "../dist/index.js";
 import type {
@@ -179,6 +186,10 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["ingestHttpFile", ingestHttpFile],
     ["isHttpFileText", isHttpFileText],
     ["parseHttpFile", parseHttpFile],
+    ["ingestAsyncApi", ingestAsyncApi],
+    ["isAsyncApiDoc", isAsyncApiDoc],
+    ["isAsyncApiText", isAsyncApiText],
+    ["parseAsyncApiSpec", parseAsyncApiSpec],
     ["importInsomniaExport", importInsomniaExport],
     ["ingestBrunoCollection", ingestBrunoCollection],
     ["isInsomniaExportDoc", isInsomniaExportDoc],
@@ -254,6 +265,9 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["exportLoadSuite", exportLoadSuite],
     ["writeLoadSuite", writeLoadSuite],
     ["formatPrettyLoadExport", formatPrettyLoadExport],
+    ["exportContractDocs", exportContractDocs],
+    ["writeContractDocs", writeContractDocs],
+    ["formatPrettyDocsExport", formatPrettyDocsExport],
     ["compileMockRoutes", compileMockRoutes],
     ["createContractMockServer", createContractMockServer],
     ["startContractMockServer", startContractMockServer],
@@ -372,6 +386,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bexportMcpServer\b/);
   assert.match(dtsContent, /\bexportContractSchemas\b/);
   assert.match(dtsContent, /\bexportLoadSuite\b/);
+  assert.match(dtsContent, /\bexportContractDocs\b/);
+  assert.match(dtsContent, /\bingestAsyncApi\b/);
   assert.match(dtsContent, /\bstartContractMockServer\b/);
 
   const dynamicMod = await import("../dist/index.js");

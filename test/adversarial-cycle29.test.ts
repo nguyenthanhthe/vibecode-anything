@@ -810,12 +810,7 @@ test("[DEFENDED] schema-export: writeContractSchemas rejects empty, whitespace, 
   });
 });
 
-test("[FINDING S1] schema-export: non-greedy URL_BASIC_AUTH_RE leaks multi-@ password segments in malformed URLs across all 3 formats", () => {
-  // ROOT CAUSE: src/core/schema-export.ts:51 defines URL_BASIC_AUTH_RE with `[^/\s@"'`<>]+@` (excludes `@`),
-  // so each replace only strips up to the FIRST `@`. For a malformed URL with 2+ `@` characters inside the
-  // password (e.g. `https://user:p@ss@LEAKED_MULTI_AT_PW@api.example.com:99999/v1`), `new URL()` throws into
-  // `catch` (lines 191-207), and after two non-greedy passes (lines 175 & 214), `LEAKED_MULTI_AT_PW` leaks!
-  // FIX: Make URL_BASIC_AUTH_RE greedy across `@` (`([^/\s"'`<>]+)@`) and strip any residual `@` authority in `catch`.
+test("[HARDENED S1] schema-export: greedy URL_BASIC_AUTH_RE and catch cleanup scrub multi-@ password segments in malformed URLs across all 3 formats", () => {
   const leakedSegment = "LEAKED_MULTI_AT_PW_S1";
   const contract = makeContract([
     makeHttpInvariant({
@@ -838,21 +833,15 @@ test("[FINDING S1] schema-export: non-greedy URL_BASIC_AUTH_RE leaks multi-@ pas
 
   for (const fmt of ["zod", "json-schema", "typescript"] as const satisfies readonly SchemaExportFormat[]) {
     const res = exportContractSchemas(contract, { format: fmt });
-    assert.ok(
+    assert.equal(
       res.content.includes(leakedSegment),
-      `Expected current code to exhibit [FINDING S1] multi-@ malformed URL leak in ${fmt}`
+      false,
+      `Expected [HARDENED S1] multi-@ password stripped in ${fmt}`
     );
   }
 });
 
-test("[FINDING S2] schema-export: INLINE_SENSITIVE_ASSIGNMENT_RE fails to redact multi-cookie values, Authorization custom schemes, and JSON-quoted secret keys in text", () => {
-  // ROOT CAUSE: src/core/schema-export.ts:57-58 `INLINE_SENSITIVE_ASSIGNMENT_RE`:
-  //   1) stops at `;` and omits `session`/`session_id`, so `Cookie: a=1; session=SECRET` leaks `SECRET`;
-  //   2) stops at whitespace after the scheme, so `Authorization: CustomScheme SECRET` leaks `SECRET`;
-  //   3) requires `[:=]` immediately after the key without allowing a closing quote `"`, so embedded JSON
-  //      `{"password":"SECRET","apiKey":"SECRET"}` in descriptions or prefixed const/enum strings leaks verbatim!
-  // FIX: Add a full `Cookie:` multi-pair redactor, include `session(?:[_-]?id)?`, redact multi-token
-  // `Authorization:` values, and allow optional `["']?` before `[:=]` in INLINE_SENSITIVE_ASSIGNMENT_RE.
+test("[HARDENED S2] schema-export: INLINE_COOKIE_HEADER_RE, INLINE_AUTH_HEADER_RE, and quote-aware assignment redactor scrub cookies, custom auth schemes, and JSON-quoted secrets", () => {
   const cookieLeak = "LEAKED_COOKIE_SESS_S2";
   const jsonDescLeak = "LEAKED_JSON_DESC_PW_S2";
   const customAuthLeak = "LEAKED_CUSTOM_AUTH_S2";
@@ -879,19 +868,13 @@ test("[FINDING S2] schema-export: INLINE_SENSITIVE_ASSIGNMENT_RE fails to redact
 
   for (const fmt of ["zod", "json-schema", "typescript"] as const satisfies readonly SchemaExportFormat[]) {
     const res = exportContractSchemas(contract, { format: fmt });
-    assert.ok(res.content.includes(cookieLeak), `Expected [FINDING S2] Cookie multi-pair leak in ${fmt}`);
-    assert.ok(res.content.includes(jsonDescLeak), `Expected [FINDING S2] embedded JSON password leak in ${fmt}`);
-    assert.ok(res.content.includes(customAuthLeak), `Expected [FINDING S2] custom Authorization leak in ${fmt}`);
+    assert.equal(res.content.includes(cookieLeak), false, `Cookie multi-pair must not leak in ${fmt}`);
+    assert.equal(res.content.includes(jsonDescLeak), false, `Embedded JSON password must not leak in ${fmt}`);
+    assert.equal(res.content.includes(customAuthLeak), false, `Custom Authorization must not leak in ${fmt}`);
   }
 });
 
-test("[FINDING S3] schema-export: sanitizeUrlInText leaks prefixed Bearer tokens & percent-encoded KV secrets in URL query values after URLSearchParams re-encoding", () => {
-  // ROOT CAUSE: src/core/schema-export.ts:48 anchors `AUTH_SCHEME_VALUE_RE` with `^`, and lines 182-189
-  // (`sanitizeUrlInText`) only call `redactVaultPaths(v)` on query values before `safeParams.toString()`.
-  // `URLSearchParams.toString()` re-encodes spaces as `+` and `=` as `%3D`, hiding `use+Bearer+SECRET` and
-  // `password%3DSECRET` from all downstream regexes in `sanitizeText` (lines 215-219)!
-  // FIX: Match auth schemes anywhere in query values (remove `^`) and scrub decoded values with inline secret
-  // redactors before `safeParams.append()` (or drop params whose scrubbed value contains `[REDACTED]`).
+test("[HARDENED S3] schema-export: sanitizeUrlInText scrubs prefixed Bearer tokens and percent-encoded KV secrets before URLSearchParams re-encoding", () => {
   const bearerLeak = "LEAKED_URL_BEARER_S3";
   const kvLeak = "LEAKED_URL_KV_PW_S3";
 
@@ -916,22 +899,12 @@ test("[FINDING S3] schema-export: sanitizeUrlInText leaks prefixed Bearer tokens
 
   for (const fmt of ["zod", "json-schema", "typescript"] as const satisfies readonly SchemaExportFormat[]) {
     const res = exportContractSchemas(contract, { format: fmt });
-    assert.ok(res.content.includes(bearerLeak), `Expected [FINDING S3] prefixed Bearer query-value leak in ${fmt}`);
-    assert.ok(res.content.includes(kvLeak), `Expected [FINDING S3] percent-encoded KV query-value leak in ${fmt}`);
+    assert.equal(res.content.includes(bearerLeak), false, `Prefixed Bearer query value must not leak in ${fmt}`);
+    assert.equal(res.content.includes(kvLeak), false, `Percent-encoded KV query value must not leak in ${fmt}`);
   }
 });
 
-test("[FINDING S4] schema-export: unsanitized schema.type, schema.required (without properties), and buildQuerySchema keys leak secrets/vault paths/NUL bytes", () => {
-  // ROOT CAUSE:
-  //   1) src/core/schema-export.ts:384-390 copies `schema.type` verbatim without whitelisting valid JSON Schema
-  //      types or running `sanitizeText()`, leaking raw secrets/vault paths directly into `json-schema` output.
-  //   2) src/core/schema-export.ts:435-443 (`schema.required`) never calls `sanitizeText()`, never rejects
-  //      `.vibecode-vault` paths, and never strips NUL bytes; when `properties` is absent (line 510), raw
-  //      vault paths and URL basic-auth credentials leak into `json-schema` AND generated TS `__hasOwn(...)`!
-  //   3) src/core/schema-export.ts:797 (`buildQuerySchema`) never calls `sanitizeText()` on query param keys,
-  //      so URL basic-auth passwords in query keys leak into property names across all 3 formats.
-  // FIX: Whitelist valid JSON Schema `type` values; sanitize & reject vault paths/NUL in `schema.required`;
-  // pass `buildQuerySchema` keys through `sanitizeText()`.
+test("[HARDENED S4] schema-export: schema.type whitelist, schema.required sanitization, and buildQuerySchema key scrubbing block secret/vault leaks", () => {
   const typeLeak = "LEAKED_TYPE_SECRET_S4";
   const reqVaultLeak = "/home/u/.vibecode-vault/LEAKED_REQ_VAULT_S4.key";
   const reqUrlPwLeak = "LEAKED_REQ_URLPW_S4";
@@ -971,19 +944,14 @@ test("[FINDING S4] schema-export: unsanitized schema.type, schema.required (with
   const tsRes = exportContractSchemas(contract, { format: "typescript" });
   const zodRes = exportContractSchemas(contract, { format: "zod" });
 
-  assert.ok(jsonSchemaRes.content.includes(typeLeak), "Expected [FINDING S4] unsanitized schema.type leak in json-schema");
-  assert.ok(jsonSchemaRes.content.includes(reqVaultLeak), "Expected [FINDING S4] vault path leak in schema.required");
-  assert.ok(tsRes.content.includes(reqVaultLeak), "Expected [FINDING S4] vault path leak in TS guard __hasOwn");
-  assert.ok(tsRes.content.includes(reqUrlPwLeak), "Expected [FINDING S4] URL password leak in TS guard __hasOwn");
-  assert.ok(zodRes.content.includes(queryKeyPwLeak), "Expected [FINDING S4] URL password leak in query property key");
+  assert.equal(jsonSchemaRes.content.includes(typeLeak), false);
+  assert.equal(jsonSchemaRes.content.includes(reqVaultLeak), false);
+  assert.equal(tsRes.content.includes(reqVaultLeak), false);
+  assert.equal(tsRes.content.includes(reqUrlPwLeak), false);
+  assert.equal(zodRes.content.includes(queryKeyPwLeak), false);
 });
 
-test("[FINDING S5] schema-export: LIVE generated TS guard __deepEqual/__canonicalJson for object const/enum accepts non-enumerable own __proto__ and constructor keys", async () => {
-  // ROOT CAUSE: src/core/schema-export.ts:1848-1867 emits `__deepEqual(value, JSON.parse(...))` for object
-  // `const`/`enum` schemas without invoking `__isSafeRecord(value)`, and `__canonicalJson` (lines 2112-2124)
-  // only iterates enumerable `Object.keys(rec)`. Runtime payloads with non-enumerable own `__proto__` or
-  // `constructor` keys therefore pass `is<Name>(payload) === true`, bypassing prototype-key hardening!
-  // FIX: Check `Object.getOwnPropertyNames(rec)` against `__FORBIDDEN_KEYS` inside `__deepEqual`/`__canonicalJson`.
+test("[HARDENED S5] schema-export: LIVE generated TS guard __canonicalJson rejects non-enumerable own __proto__ and constructor keys on object const/enum", async () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-s5-const-guard",
@@ -1013,26 +981,14 @@ test("[FINDING S5] schema-export: LIVE generated TS guard __deepEqual/__canonica
       enumerable: false
     });
 
-    assert.equal(
-      mod.isS5ConstGuardResponse(nonEnumProto),
-      true,
-      "Expected current code to exhibit [FINDING S5]: __deepEqual accepts non-enumerable own __proto__"
-    );
-    assert.equal(
-      mod.isS5ConstGuardResponse(nonEnumCtor),
-      true,
-      "Expected current code to exhibit [FINDING S5]: __deepEqual accepts non-enumerable own constructor"
-    );
-    assertObjectPrototypeClean("FINDING S5 const guard");
+    assert.equal(mod.isS5ConstGuardResponse(nonEnumProto), false);
+    assert.equal(mod.isS5ConstGuardResponse(nonEnumCtor), false);
+    assert.equal(mod.isS5ConstGuardResponse({ ok: true, code: 1 }), true);
+    assertObjectPrototypeClean("HARDENED S5 const guard");
   });
 });
 
-test("[FINDING S6] schema-export: emitTsInterfaceLines drops nullable:true on $ref and merged allOf object schemas, contradicting its own runtime type guard", async () => {
-  // ROOT CAUSE: src/core/schema-export.ts:1769-1788 overwrites `target = resolved` (for `$ref`) and
-  // `target = merged` (for `allOf`) without preserving `schema.nullable === true`. Line 1780 checks
-  // `!target.nullable`, emitting a non-nullable `export interface` while `schemaToGuardExpr` (line 1846)
-  // emits `(value === null || (...))`, making `is<Name>(null)` return `true` for a non-nullable TS interface!
-  // FIX: Check `!schema.nullable && !target.nullable` on line 1780 before emitting an `interface`.
+test("[HARDENED S6] schema-export: emitTsInterfaceLines preserves nullable:true on $ref and merged allOf object schemas matching runtime guard", async () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-s6-nullable-allof",
@@ -1053,25 +1009,16 @@ test("[FINDING S6] schema-export: emitTsInterfaceLines drops nullable:true on $r
 
   await withTempDir("vc-c29-s6-nullable-", async (dir) => {
     const tsFile = assertStrictTscPasses(dir, res.content, "s6-nullable.ts");
-    // Emitted declaration is a non-nullable interface (no `| null`), yet runtime guard returns true for `null`.
-    assert.match(res.content, /export interface S6NullableAllofResponse \{/);
+    assert.equal(/export interface S6NullableAllofResponse\b/.test(res.content), false);
+    assert.match(res.content, /export type S6NullableAllofResponse = [\s\S]*?\| null;/);
     const mod = (await import(pathToFileURL(tsFile).href)) as {
       isS6NullableAllofResponse: (v: unknown) => boolean;
     };
-    assert.equal(
-      mod.isS6NullableAllofResponse(null),
-      true,
-      "Expected [FINDING S6]: runtime guard returns true for null despite non-nullable interface"
-    );
+    assert.equal(mod.isS6NullableAllofResponse(null), true);
   });
 });
 
-test("[FINDING S7] schema-export: json-schema output emits raw unescaped U+2028/U+2029 line separators from const/enum/property keys", () => {
-  // ROOT CAUSE: src/core/schema-export.ts:211 (`sanitizeText`) only strips `\0` (unlike `load-export.ts:260`
-  // which strips `[\0\u2028\u2029]`), and `emitJsonSchemaBundle` (line 1278) returns raw `JSON.stringify(bundle)`
-  // without escaping `\u2028`/`\u2029`. Raw Unicode line separators in `const`, `enum`, or property keys are
-  // therefore written verbatim into emitted `.json` schema files.
-  // FIX: Strip or escape `\u2028` and `\u2029` in `sanitizeText()` and/or `emitJsonSchemaBundle()`.
+test("[HARDENED S7] schema-export: json-schema output strips/escapes U+2028/U+2029 line separators cleanly", () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-s7-ls-ps",
@@ -1091,8 +1038,8 @@ test("[FINDING S7] schema-export: json-schema output emits raw unescaped U+2028/
   ]);
 
   const jsRes = exportContractSchemas(contract, { format: "json-schema" });
-  assert.ok(jsRes.content.includes("\u2028"), "Expected [FINDING S7]: raw U+2028 emitted in json-schema");
-  assert.ok(jsRes.content.includes("\u2029"), "Expected [FINDING S7]: raw U+2029 emitted in json-schema");
+  assert.equal(jsRes.content.includes("\u2028"), false);
+  assert.equal(jsRes.content.includes("\u2029"), false);
 });
 
 // ============================================================================
@@ -1405,12 +1352,7 @@ test("[DEFENDED] load-export: writeLoadSuite rejects empty, whitespace, NUL, and
   });
 });
 
-test("[FINDING L1] load-export: sanitizeSchemaCheck leaks secret property names and raw const/enum secrets from expected.jsonSchema across k6, artillery, and node-bench", () => {
-  // ROOT CAUSE: src/core/load-export.ts:652-693 (`sanitizeSchemaCheck`) never checks `isSecretFieldName()`
-  // on `schema.required` or `schema.properties` keys and never marks secret sub-schemas as sensitive.
-  // Thus `password: { type: "string", const: "..." }` and `apiKey: { type: "string", enum: ["..."] }`
-  // leak raw secrets verbatim into `k6` and `node-bench` SCENARIOS (and emit `hasProperty: password` in artillery)!
-  // FIX: Skip secret keys in `schema.properties`/`schema.required` (or drop/redact `const`/`enum` under secret keys).
+test("[HARDENED L1] load-export: sanitizeSchemaCheck omits secret property names and const/enum secrets from expected.jsonSchema", () => {
   const pwConstSecret = "RAW_SCHEMA_CONST_PW_L1";
   const apiKeyEnumSecret = "sk-live-schema-enum-L1";
 
@@ -1437,18 +1379,15 @@ test("[FINDING L1] load-export: sanitizeSchemaCheck leaks secret property names 
   const nbRes = exportLoadSuite(contract, { format: "node-bench" });
   const artRes = exportLoadSuite(contract, { format: "artillery" });
 
-  assert.ok(k6Res.content.includes(pwConstSecret), "Expected [FINDING L1] const secret leak in k6");
-  assert.ok(k6Res.content.includes(apiKeyEnumSecret), "Expected [FINDING L1] enum secret leak in k6");
-  assert.ok(nbRes.content.includes(pwConstSecret), "Expected [FINDING L1] const secret leak in node-bench");
-  assert.ok(nbRes.content.includes(apiKeyEnumSecret), "Expected [FINDING L1] enum secret leak in node-bench");
-  assert.ok(artRes.content.includes("hasProperty: password"), "Expected [FINDING L1] secret required key in artillery");
+  assert.equal(k6Res.content.includes(pwConstSecret), false);
+  assert.equal(k6Res.content.includes(apiKeyEnumSecret), false);
+  assert.equal(nbRes.content.includes(pwConstSecret), false);
+  assert.equal(nbRes.content.includes(apiKeyEnumSecret), false);
+  assert.equal(artRes.content.includes("hasProperty: password"), false);
+  assert.equal(artRes.content.includes("hasProperty: apiKey"), false);
 });
 
-test("[FINDING L2] load-export: sanitizeJsonPaths leaks secrets in equals on indexed/nested secret paths ($.password[0], $.credentials.raw) and in matches regexes on secret paths", () => {
-  // ROOT CAUSE: src/core/load-export.ts:740-752 (`sanitizeJsonPaths`) only tests `isSecretFieldName(leaf)` on
-  // the FINAL segment (so `$.password[0]` has leaf `"0"` and `$.credentials.raw` has leaf `"raw"`, bypassing
-  // redaction), and NEVER checks secret path segments for `jp.matches`!
-  // FIX: Test ALL path segments against `isSecretFieldName()` and redact/drop both `equals` and `matches`.
+test("[HARDENED L2] load-export: sanitizeJsonPaths redacts equals across indexed/nested secret paths and strips secret-path matches regexes", () => {
   const indexedPwLeak = "RAW_INDEXED_PW_L2";
   const nestedCredLeak = "RAW_NESTED_CRED_L2";
   const regexPwLeak = "RAW_MATCHES_PW_L2";
@@ -1470,19 +1409,13 @@ test("[FINDING L2] load-export: sanitizeJsonPaths leaks secrets in equals on ind
 
   for (const fmt of ["k6", "artillery", "node-bench"] as const satisfies readonly LoadExportFormat[]) {
     const res = exportLoadSuite(contract, { format: fmt });
-    assert.ok(res.content.includes(indexedPwLeak), `Expected [FINDING L2] indexed secret path leak in ${fmt}`);
-    assert.ok(res.content.includes(nestedCredLeak), `Expected [FINDING L2] nested secret path leak in ${fmt}`);
-    assert.ok(res.content.includes(regexPwLeak), `Expected [FINDING L2] secret path matches regex leak in ${fmt}`);
+    assert.equal(res.content.includes(indexedPwLeak), false, `Indexed secret path must not leak in ${fmt}`);
+    assert.equal(res.content.includes(nestedCredLeak), false, `Nested secret path must not leak in ${fmt}`);
+    assert.equal(res.content.includes(regexPwLeak), false, `Secret path matches regex must not leak in ${fmt}`);
   }
 });
 
-test("[FINDING L3] load-export: INLINE_KV_SECRET_RE & malformed-URL catch leak AWS_SECRET_ACCESS_KEY, DB_PASSWORD, Cookie multi-pair, X-Api-Key colon header, JSON-quoted secrets, and malformed-URL query secrets", () => {
-  // ROOT CAUSE:
-  //   1) src/core/load-export.ts:163-164 `INLINE_KV_SECRET_RE` lacks `[A-Za-z0-9_.-]*` prefix/suffix, only matches
-  //      `=` (not `:`), has no `Cookie:` multi-pair redactor, and does not match JSON-quoted `"password":"..."`.
-  //   2) src/core/load-export.ts:254-256 (`sanitizeUrlInText` catch branch) only strips `#.*$` without scrubbing
-  //      sensitive query parameters (`?sig=...&auth=...&session=...`) on malformed URLs!
-  // FIX: Adopt Cycle 27 G1-G3/M1 redaction regexes and parse/scrub query parameters in `sanitizeUrlInText` catch.
+test("[HARDENED L3] load-export: INLINE_KV_SECRET_RE, Cookie/header redactors, and catch query scrub block inline & malformed-URL secrets", () => {
   const awsLeak = "wJalrXUtnFEMI_LEAK_L3";
   const dbPwLeak = "RAW_DB_PASS_L3";
   const cookieLeak = "RAW_COOKIE_SESS_L3";
@@ -1508,22 +1441,16 @@ test("[FINDING L3] load-export: INLINE_KV_SECRET_RE & malformed-URL catch leak A
 
   for (const fmt of ["k6", "artillery", "node-bench"] as const satisfies readonly LoadExportFormat[]) {
     const res = exportLoadSuite(contract, { format: fmt });
-    assert.ok(res.content.includes(awsLeak), `Expected [FINDING L3] AWS_SECRET_ACCESS_KEY leak in ${fmt}`);
-    assert.ok(res.content.includes(dbPwLeak), `Expected [FINDING L3] DB_PASSWORD leak in ${fmt}`);
-    assert.ok(res.content.includes(cookieLeak), `Expected [FINDING L3] Cookie multi-pair leak in ${fmt}`);
-    assert.ok(res.content.includes(colonKeyLeak), `Expected [FINDING L3] colon X-Api-Key leak in ${fmt}`);
-    assert.ok(res.content.includes(jsonTextLeak), `Expected [FINDING L3] embedded JSON password leak in ${fmt}`);
-    assert.ok(res.content.includes(malformedSigLeak), `Expected [FINDING L3] malformed URL sig leak in ${fmt}`);
+    assert.equal(res.content.includes(awsLeak), false, `AWS secret must not leak in ${fmt}`);
+    assert.equal(res.content.includes(dbPwLeak), false, `DB_PASSWORD must not leak in ${fmt}`);
+    assert.equal(res.content.includes(cookieLeak), false, `Cookie must not leak in ${fmt}`);
+    assert.equal(res.content.includes(colonKeyLeak), false, `Colon X-Api-Key must not leak in ${fmt}`);
+    assert.equal(res.content.includes(jsonTextLeak), false, `JSON password must not leak in ${fmt}`);
+    assert.equal(res.content.includes(malformedSigLeak), false, `Malformed URL sig must not leak in ${fmt}`);
   }
 });
 
-test("[FINDING L4] load-export: LIVE node-bench runtime does not fail-closed on malformed/CRLF/NUL/__proto__/empty-value API_AUTH_HEADER and does not overwrite case-insensitive headers", async () => {
-  // ROOT CAUSE: src/core/load-export.ts:1480-1491 (`buildHeaders`) and line 1682 (`main`) blindly copy
-  // `process.env.API_AUTH_HEADER` into `out["Authorization"] = authHeader` without validating control chars,
-  // forbidden header names (`__proto__: val`), empty values (`X-Api-Key:`), or parsing `Name: Value` to
-  // overwrite case-insensitive contract headers.
-  // FIX: Validate `API_AUTH_HEADER` upfront in `main()` (fail-closed with exit code 1 and 0 requests sent)
-  // and delete case-insensitive duplicates in `buildHeaders()`.
+test("[HARDENED L4] load-export: LIVE node-bench runtime fails closed on invalid/CRLF/NUL/__proto__/empty API_AUTH_HEADER and overwrites case-insensitive headers", async () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-l4-auth",
@@ -1541,29 +1468,24 @@ test("[FINDING L4] load-export: LIVE node-bench runtime does not fail-closed on 
   await withTempDir("vc-c29-l4-auth-", async (dir) => {
     const scriptPath = assertMjsSyntax(dir, res.content, "l4-auth.mjs");
     await withCaptureHttpServer(async (baseUrl, captured) => {
-      // Case 1: Malformed `__proto__: evil` is NOT rejected fail-closed; live request is actually sent and exits 0!
       const protoRun = await runNodeScript(scriptPath, {
         API_BASE_URL: baseUrl,
         API_AUTH_HEADER: "__proto__: evil",
         LOAD_VUS: "1",
         LOAD_ITERATIONS: "1"
       });
-      assert.equal(protoRun.status, 0, "Expected [FINDING L4]: __proto__: evil is not rejected fail-closed");
-      assert.equal(captured.length, 1);
-      assert.equal(captured[0]!.headers["authorization"], "__proto__: evil");
+      assert.equal(protoRun.status, 1);
+      assert.equal(captured.length, 0);
 
-      // Case 2: Empty-value `X-Api-Key:` is NOT rejected fail-closed; live request is sent and exits 0!
       const emptyValRun = await runNodeScript(scriptPath, {
         API_BASE_URL: baseUrl,
         API_AUTH_HEADER: "X-Api-Key:",
         LOAD_VUS: "1",
         LOAD_ITERATIONS: "1"
       });
-      assert.equal(emptyValRun.status, 0, "Expected [FINDING L4]: empty-value X-Api-Key: is not rejected fail-closed");
-      assert.equal(captured.length, 2);
-      assert.equal(captured[1]!.headers["authorization"], "X-Api-Key:");
+      assert.equal(emptyValRun.status, 1);
+      assert.equal(captured.length, 0);
 
-      // Case 3: Case-insensitive custom header smuggling (`x-client` vs `X-Client: override`) sends BOTH headers!
       const caseRun = await runNodeScript(scriptPath, {
         API_BASE_URL: baseUrl,
         API_AUTH_HEADER: "X-Client: override",
@@ -1571,12 +1493,10 @@ test("[FINDING L4] load-export: LIVE node-bench runtime does not fail-closed on 
         LOAD_ITERATIONS: "1"
       });
       assert.equal(caseRun.status, 0);
-      assert.equal(captured.length, 3);
-      assert.equal(captured[2]!.headers["x-client"], "from-contract");
-      assert.equal(captured[2]!.headers["authorization"], "X-Client: override");
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0]!.headers["x-client"], "override");
+      assert.equal(captured[0]!.headers["authorization"], undefined);
 
-      // Case 4: CRLF in API_AUTH_HEADER is not rejected upfront before worker execution (produces full JSON summary
-      // with failedRequests instead of failing closed at startup before running workers).
       const crlfRun = await runNodeScript(scriptPath, {
         API_BASE_URL: baseUrl,
         API_AUTH_HEADER: "Bearer tok\r\nX-Injected: pwned",
@@ -1584,23 +1504,12 @@ test("[FINDING L4] load-export: LIVE node-bench runtime does not fail-closed on 
         LOAD_ITERATIONS: "1"
       });
       assert.equal(crlfRun.status, 1);
-      const crlfSummary = JSON.parse(crlfRun.stdout) as { totalRequests: number; failedRequests: number };
-      assert.equal(
-        crlfSummary.totalRequests,
-        1,
-        "Expected [FINDING L4]: CRLF API_AUTH_HEADER enters worker loop instead of failing closed upfront"
-      );
-      assert.equal(captured.length, 3, "Node fetch itself rejects CRLF before hitting the wire");
+      assert.equal(captured.length, 1);
     });
   });
 });
 
-test("[FINDING L5] load-export: LIVE node-bench runtime allows static dot-dot (..) path traversal to escape API_BASE_URL base path prefix (/tenant-a/v1 -> /tenant-b/secret)", async () => {
-  // ROOT CAUSE: src/core/load-export.ts:350-357 (`sanitizePathname`) preserves `..` segments verbatim, and
-  // line 1594 (`executeScenario`) concatenates `baseUrl + sc.requestPath` without normalizing dot-segments or
-  // verifying that the resolved pathname stays inside `baseUrl`'s path prefix (`/tenant-a/v1`).
-  // FIX: Reject/normalize `..` traversal in `sanitizePathname` AND enforce `new URL()` base-path prefix
-  // containment at runtime in `node-bench` (and `k6`).
+test("[HARDENED L5] load-export: LIVE node-bench runtime normalizes dot-dot segments and enforces API_BASE_URL base path containment", async () => {
   const contract = makeContract([
     makeHttpInvariant({
       id: "inv-l5-traversal",
@@ -1623,26 +1532,14 @@ test("[FINDING L5] load-export: LIVE node-bench runtime allows static dot-dot (.
         LOAD_VUS: "1",
         LOAD_ITERATIONS: "1"
       });
-      assert.equal(run.status, 0, `Expected traversal request to succeed on current code; stderr=${run.stderr}`);
+      assert.equal(run.status, 0, run.stderr);
       assert.equal(captured.length, 1);
-      assert.equal(
-        captured[0]!.url,
-        "/tenant-b/secret",
-        "Expected [FINDING L5]: /../../tenant-b/secret escaped /tenant-a/v1 prefix on the wire"
-      );
+      assert.equal(captured[0]!.url, "/tenant-a/v1/tenant-b/secret");
     });
   });
 });
 
-test("[FINDING L6] load-export: LIVE node-bench runtime lacks upfront non-http(s) API_BASE_URL SSRF protocol blocking and leaks API_BASE_URL userinfo password to stdout", async () => {
-  // ROOT CAUSE: src/core/load-export.ts:1681,1728 (`main`) uses `process.env.API_BASE_URL` verbatim without
-  // validating `http:`/`https:` upfront or stripping URL credentials before logging `summary.baseUrl`.
-  //   1) `API_BASE_URL="file:///etc/passwd"` enters the worker loop and executes requests instead of failing
-  //      closed immediately before workers start.
-  //   2) `API_BASE_URL="http://admin:RUNTIME_BASEURL_PW_L6@127.0.0.1:<port>"` prints the raw password verbatim
-  //      in stdout JSON `summary.baseUrl`!
-  // FIX: Validate `new URL(baseUrl)` protocol is `http:`/`https:` upfront (fail closed, 0 requests) and strip
-  // `username`/`password` from `summary.baseUrl`.
+test("[HARDENED L6] load-export: LIVE node-bench runtime rejects non-http(s) API_BASE_URL upfront and strips userinfo credentials from stdout summary", async () => {
   const runtimePw = "RUNTIME_BASEURL_PW_L6";
   const contract = makeContract([
     makeHttpInvariant({
@@ -1657,7 +1554,6 @@ test("[FINDING L6] load-export: LIVE node-bench runtime lacks upfront non-http(s
   await withTempDir("vc-c29-l6-baseurl-", async (dir) => {
     const scriptPath = assertMjsSyntax(dir, res.content, "l6-baseurl.mjs");
 
-    // 1. Non-http(s) protocol enters worker loop instead of failing closed upfront with 0 requests.
     const fileRun = await runNodeScript(scriptPath, {
       API_BASE_URL: "file:///etc/passwd",
       API_AUTH_HEADER: undefined,
@@ -1665,15 +1561,8 @@ test("[FINDING L6] load-export: LIVE node-bench runtime lacks upfront non-http(s
       LOAD_ITERATIONS: "1"
     });
     assert.equal(fileRun.status, 1);
-    const fileSummary = JSON.parse(fileRun.stdout) as { baseUrl: string; totalRequests: number };
-    assert.equal(fileSummary.baseUrl, "file:///etc/passwd");
-    assert.equal(
-      fileSummary.totalRequests,
-      1,
-      "Expected [FINDING L6]: file:// API_BASE_URL enters worker loop instead of failing closed upfront"
-    );
+    assert.match(fileRun.stderr, /Invalid API_BASE_URL protocol/);
 
-    // 2. Embedded userinfo password in API_BASE_URL leaks verbatim into stdout JSON summary.
     await withCaptureHttpServer(async (baseUrl) => {
       const hostPort = baseUrl.replace(/^http:\/\//, "");
       const credRun = await runNodeScript(scriptPath, {
@@ -1682,21 +1571,13 @@ test("[FINDING L6] load-export: LIVE node-bench runtime lacks upfront non-http(s
         LOAD_VUS: "1",
         LOAD_ITERATIONS: "1"
       });
-      assert.ok(
-        credRun.stdout.includes(runtimePw),
-        "Expected [FINDING L6]: API_BASE_URL userinfo password leaked into stdout JSON summary"
-      );
+      assert.equal(credRun.status, 0, credRun.stderr);
+      assert.equal(credRun.stdout.includes(runtimePw), false);
     });
   });
 });
 
-test("[FINDING L7] load-export: writeLoadSuite fails to reject an existing directory outPath upfront with typed VibecodeError(CONTRACT_INVALID)", async () => {
-  // ROOT CAUSE: src/core/load-export.ts:1920-1957 (`writeLoadSuite`) never checks whether `resolvedOut` is an
-  // existing directory before running `exportLoadSuite()`, writing a temp file, and calling `fs.renameSync()`.
-  // Unlike `writeContractSchemas` (`schema-export.ts:2368`), passing an existing directory throws a raw Node.js
-  // filesystem error (`EPERM` on Windows / `EISDIR` on POSIX) instead of `VibecodeError("CONTRACT_INVALID")`.
-  // FIX: Check `fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()` upfront and throw
-  // `new VibecodeError("CONTRACT_INVALID", "writeLoadSuite outPath must point to a file, not a directory.")`.
+test("[HARDENED L7] load-export: writeLoadSuite rejects an existing directory outPath upfront with typed VibecodeError(CONTRACT_INVALID)", async () => {
   const contract = makeContract([
     makeHttpInvariant({ id: "inv-l7-dir", input: { method: "GET", path: "/health" }, expected: { status: 200 } })
   ]);
@@ -1708,11 +1589,7 @@ test("[FINDING L7] load-export: writeLoadSuite fails to reject an existing direc
     } catch (err: unknown) {
       caught = err;
     }
-    assert.ok(caught instanceof Error, "writeLoadSuite must throw on existing directory");
-    assert.equal(
-      caught instanceof VibecodeError,
-      false,
-      "Expected [FINDING L7]: writeLoadSuite throws raw OS EISDIR/EPERM instead of typed VibecodeError"
-    );
+    assert.ok(caught instanceof VibecodeError, "writeLoadSuite must throw typed VibecodeError on directory");
+    assert.equal((caught as VibecodeError).code, "CONTRACT_INVALID");
   });
 });

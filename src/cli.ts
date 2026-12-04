@@ -54,6 +54,12 @@ import {
   formatPrettyLoadExport,
   type LoadExportFormat
 } from "./core/load-export.js";
+import {
+  exportContractDocs,
+  writeContractDocs,
+  formatPrettyDocsExport,
+  type DocsExportFormat
+} from "./core/docs-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "./core/mock-server.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
@@ -1348,6 +1354,7 @@ const VALID_GRAPHQL_EXPORT_FORMATS = new Set(["sdl", "introspection"]);
 const VALID_MCP_EXPORT_FORMATS = new Set(["node-mjs", "ts"]);
 const VALID_SCHEMA_EXPORT_FORMATS = new Set(["zod", "json-schema", "typescript"]);
 const VALID_LOAD_EXPORT_FORMATS = new Set(["k6", "artillery", "node-bench"]);
+const VALID_DOCS_EXPORT_FORMATS = new Set(["markdown", "html", "llms-txt"]);
 
 function resolveOptionalOutFlag(flags: FlagsMap): string | undefined {
   if (flags.out === undefined) return undefined;
@@ -1455,6 +1462,32 @@ function cmdExportLoad(flags: FlagsMap): void {
     return;
   }
   emit({ ok: true, command: "export-load", ...(outPath ? { outPath } : {}), ...result });
+}
+
+function cmdExportDocs(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: DocsExportFormat = "markdown";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_DOCS_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected markdown, html, or llms-txt"
+      );
+    }
+    format = flags.format.trim() as DocsExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
+  const strict = flags.strict === true;
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeContractDocs(contract, outPath, { format, title, baseUrl, strict })
+    : exportContractDocs(contract, { format, title, baseUrl, strict });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyDocsExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-docs", ...(outPath ? { outPath } : {}), ...result });
 }
 
 async function cmdMock(flags: FlagsMap): Promise<void> {
@@ -1610,7 +1643,7 @@ Commands:
        [--no-spec] [--no-verify] [--check] [--pretty]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -1642,6 +1675,8 @@ Commands:
                                                Compile visible HTTP and CLI schemas into Zod, JSON Schema, or TypeScript guards
   export-load [--format <k6|artillery|node-bench>] [--out <file>] [--name <title>] [--base-url <url>] [--strict] [--pretty]
                                                Compile visible HTTP/web invariants into k6, Artillery, or Node load suites
+  export-docs [--format <markdown|html|llms-txt>] [--out <file>] [--name <title>] [--base-url <url>] [--strict] [--pretty]
+                                               Export visible API/web/CLI invariants as Markdown, zero-CDN HTML, or llms.txt
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
@@ -1685,6 +1720,7 @@ async function main(): Promise<void> {
     else if (command === "export-mcp") cmdExportMcp(flags);
     else if (command === "export-schema") cmdExportSchema(flags);
     else if (command === "export-load") cmdExportLoad(flags);
+    else if (command === "export-docs") cmdExportDocs(flags);
     else if (command === "mock") await cmdMock(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);

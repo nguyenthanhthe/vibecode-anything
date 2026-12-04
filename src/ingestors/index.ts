@@ -7,6 +7,7 @@ import { isCurlCommandText } from "./curl.js";
 import { isGraphqlIntrospectionDoc, isGraphqlSchemaText } from "./graphql.js";
 import { isHttpFileText } from "./http-file.js";
 import { isBrunoCollectionDir, isBrunoFileText, isInsomniaExportDoc } from "./api-collections.js";
+import { isAsyncApiDoc, isAsyncApiText } from "./asyncapi.js";
 import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
 const INGESTORS: Record<string, IngestorFn> = {
@@ -69,7 +70,8 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
   bruno: async () => {
     const mod = await import("./api-collections.js");
     return (options = {}, deps = {}) => mod.ingestBrunoCollection(options.source || "", options, deps);
-  }
+  },
+  asyncapi: async () => (await import("./asyncapi.js")).ingestAsyncApi
 };
 
 export function listDomains(): string[] {
@@ -119,6 +121,7 @@ export function detectDomain(source: unknown): Domain {
     if (ext === ".yaml" || ext === ".yml") {
       try {
         const head = stripBomText(readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES));
+        if (isAsyncApiText(head)) return "api";
         if (OPENAPI_YAML_HEADER_RE.test(head) && OPENAPI_YAML_PATHS_RE.test(head)) return "api";
         if (INSOMNIA_YAML_TYPE_RE.test(head) && INSOMNIA_YAML_FORMAT_RE.test(head)) return "api";
       } catch {
@@ -130,6 +133,7 @@ export function detectDomain(source: unknown): Domain {
         const doc: unknown = JSON.parse(stripBomText(fs.readFileSync(s, "utf8")));
         if (doc && typeof doc === "object" && !Array.isArray(doc)) {
           const rec = doc as Record<string, unknown>;
+          if (isAsyncApiDoc(doc)) return "api";
           if ((rec.openapi || rec.swagger) && rec.paths) return "api";
           if (isPostmanCollectionDoc(doc)) return "api";
           if (isInsomniaExportDoc(doc)) return "api";
@@ -144,9 +148,11 @@ export function detectDomain(source: unknown): Domain {
   if (isHttpFileText(s)) return "api";
   if (isBrunoFileText(s)) return "api";
   if (isGraphqlSchemaText(s)) return "api";
+  if (isAsyncApiText(s)) return "api";
   if (s.startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(s);
+      if (isAsyncApiDoc(parsed)) return "api";
       if (isInsomniaExportDoc(parsed)) return "api";
     } catch {
       // ignore
@@ -206,6 +212,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   } else {
     let postmanSource: string | null = null;
     let insomniaSource: string | null = null;
+    let asyncapiSource: string | null = null;
     if (
       typeof options.source === "string" &&
       options.source.trim().length > 0 &&
@@ -220,7 +227,9 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           try {
             if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
               const parsed: unknown = JSON.parse(stripBomText(fs.readFileSync(candidate, "utf8")));
-              if (isPostmanCollectionDoc(parsed)) {
+              if (isAsyncApiDoc(parsed)) {
+                asyncapiSource = candidate;
+              } else if (isPostmanCollectionDoc(parsed)) {
                 postmanSource = candidate;
               } else if (isInsomniaExportDoc(parsed)) {
                 insomniaSource = candidate;
@@ -233,7 +242,9 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           try {
             if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
               const head = stripBomText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES));
-              if (INSOMNIA_YAML_TYPE_RE.test(head) && INSOMNIA_YAML_FORMAT_RE.test(head)) {
+              if (isAsyncApiText(head)) {
+                asyncapiSource = candidate;
+              } else if (INSOMNIA_YAML_TYPE_RE.test(head) && INSOMNIA_YAML_FORMAT_RE.test(head)) {
                 insomniaSource = candidate;
               }
             }
@@ -244,7 +255,9 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       } else if (trimmed.startsWith("{")) {
         try {
           const parsed: unknown = JSON.parse(stripBomText(trimmed));
-          if (isPostmanCollectionDoc(parsed)) {
+          if (isAsyncApiDoc(parsed)) {
+            asyncapiSource = trimmed;
+          } else if (isPostmanCollectionDoc(parsed)) {
             postmanSource = trimmed;
           } else if (isInsomniaExportDoc(parsed)) {
             insomniaSource = trimmed;
@@ -252,11 +265,17 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         } catch {
           // fall through
         }
+      } else if (isAsyncApiText(trimmed)) {
+        asyncapiSource = trimmed;
       } else if (INSOMNIA_YAML_TYPE_RE.test(trimmed) && INSOMNIA_YAML_FORMAT_RE.test(trimmed)) {
         insomniaSource = trimmed;
       }
     }
-    if (postmanSource) {
+    if (asyncapiSource) {
+      domain = "api";
+      const { ingestAsyncApi } = await import("./asyncapi.js");
+      result = await ingestAsyncApi(options, deps);
+    } else if (postmanSource) {
       domain = "api";
       const { importPostmanCollection } = await import("./bridges.js");
       result = await importPostmanCollection(postmanSource, options);
