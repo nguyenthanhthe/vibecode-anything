@@ -1,0 +1,22 @@
+[
+  {
+    "name": "quote-json",
+    "args": ["quote", "--format", "json"],
+    "stdin": "{\"plan\":\"pro\",\"seats\":5,\"coupon\":\"SAVE20\"}"
+  },
+  {
+    "name": "quote-csv",
+    "args": ["quote", "--format", "csv", "--currency", "EUR"],
+    "stdin": "{\"plan\":\"team\",\"seats\":12,\"coupon\":\"\"}"
+  },
+  {
+    "name": "validate-ok",
+    "args": ["validate"],
+    "stdin": "{\"plan\":\"starter\",\"seats\":2}"
+  },
+  {
+    "name": "quote-invalid-seats",
+    "args": ["quote"],
+    "stdin": "{\"plan\":\"pro\",\"seats\":-3}"
+  }
+]
