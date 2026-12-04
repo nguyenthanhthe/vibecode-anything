@@ -21,6 +21,7 @@ import { render as renderWizardFrames } from "./tasks/04-video-modal-wizard/rend
 import * as task06 from "./tasks/06-repo-sdk-exports/task.ts";
 import * as task07 from "./tasks/07-openapi-yaml-api/task.ts";
 import * as task08 from "./tasks/08-postman-collection-api/task.ts";
+import * as task09 from "./tasks/09-graphql-api/task.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(HERE, "tasks");
@@ -253,6 +254,44 @@ async function naivePetstoreApiCheck(baseUrl: string): Promise<boolean> {
 
 async function naiveCatalogApiCheck(baseUrl: string): Promise<boolean> {
   for (const p of ["/v1/health", "/v1/catalog?active=true"]) {
+    const res = await fetch(`${baseUrl}${p}`);
+    if (res.status !== 200) return false;
+    try {
+      const body = await res.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function naiveGraphqlApiCheck(baseUrl: string): Promise<boolean> {
+  const queries = [
+    "query { health { status version } }",
+    "query { catalog { id sku priceCents status } }",
+    'query { order(id: "sample") { id sku priceCents status } }'
+  ];
+  for (const query of queries) {
+    const res = await fetch(`${baseUrl}/graphql`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query })
+    });
+    if (res.status !== 200) return false;
+    try {
+      const body = (await res.json()) as Record<string, unknown> | null;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+      if (!body.data || typeof body.data !== "object" || Array.isArray(body.data)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function naiveCurlApiCheck(baseUrl: string): Promise<boolean> {
+  for (const p of ["/v1/health", "/v1/orders"]) {
     const res = await fetch(`${baseUrl}${p}`);
     if (res.status !== 200) return false;
     try {
@@ -1475,6 +1514,237 @@ async function runBenchmarks(): Promise<void> {
             sampleDiff: summarizeFailure(report)
           });
         });
+      }
+    }
+
+    /* ---- 6d. GraphQL SDL API (09-graphql-api) ---- */
+    {
+      const workDir = path.join(rootTmp, "graphql-api");
+      fs.mkdirSync(workDir, { recursive: true });
+      task09.prepare();
+      const schemaPath = task09.ingestOptions().source;
+      let contract: ContractV02 | undefined;
+
+      await task09.withReference({}, async ({ url }) => {
+        const t0 = performance.now();
+        // Auto-ingest with ZERO --domain flag: verify GraphQL SDL auto-detection
+        const ing = await ingest({ source: schemaPath, cwd: workDir, baseUrl: url });
+        const ingestMs = performance.now() - t0;
+        if (ing.domain !== "api" || ing.sources[0]?.kind !== "graphql") {
+          throw new Error(
+            `expected GraphQL auto-ingest (domain=api, kind=graphql), got domain=${ing.domain}, kind=${ing.sources[0]?.kind}`
+          );
+        }
+        const skippedMutationWarning = ing.warnings.some((w) => w.code === "BRIDGE_FORMAT_WARNING");
+        if (!skippedMutationWarning) {
+          throw new Error("expected GraphQL auto-ingest to emit BRIDGE_FORMAT_WARNING for skipped Mutation");
+        }
+        contract = makeContractFromIngest(task09.id, schemaPath, ing);
+        const hardCount = contract.invariants.filter((i) => i.severity === "hard").length;
+        if (hardCount !== 3) {
+          throw new Error(`expected 3 hard GraphQL query invariants, got ${hardCount}`);
+        }
+
+        const t1 = performance.now();
+        const cleanReport = await verifyContract(contract, makeCtx(workDir, contract, url, false));
+        const verifyMs = performance.now() - t1;
+        if (!cleanReport.gate.passed || cleanReport.hard.parity !== 1) {
+          throw new Error(`clean 09-graphql-api failed gate: ${summarizeFailure(cleanReport)}`);
+        }
+
+        coverage.push({
+          task: task09.id,
+          domain: "api",
+          ingestMs: Number(ingestMs.toFixed(1)),
+          verifyMs: Number(verifyMs.toFixed(1)),
+          invariants: contract.invariants.length,
+          hard: hardCount,
+          soft: contract.invariants.filter((i) => i.severity === "soft").length,
+          cleanGate: cleanReport.gate.status,
+          cleanHardParity: cleanReport.hard.parity
+        });
+      });
+
+      if (!contract) throw new Error("09-graphql-api contract was not generated");
+      const graphqlContract = contract;
+
+      const graphqlMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: task09.GraphqlApiOptions;
+      }> = [
+        {
+          bugId: "graphql-partial-errors-on-200",
+          description: "returns HTTP 200 valid JSON with GraphQL errors: [{ message: \"stale cache\" }] alongside data",
+          opts: { partialErrorsOn200: true }
+        },
+        {
+          bugId: "graphql-nonnull-field-null",
+          description: "returns null for non-null HealthInfo.status: String! field (HTTP 200, valid JSON)",
+          opts: { nonNullFieldNull: true }
+        },
+        {
+          bugId: "graphql-enum-value-drift",
+          description: "returns invalid OrderStatus enum value \"ARCHIVED\" on catalog query (HTTP 200, valid JSON)",
+          opts: { enumValueDrift: true }
+        }
+      ];
+
+      for (const m of graphqlMutants) {
+        await task09.withReference({ options: m.opts }, async ({ url }) => {
+          const baselinePassed = await naiveGraphqlApiCheck(url);
+          const report = await verifyContract(graphqlContract, makeCtx(workDir, graphqlContract, url, false));
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        });
+      }
+    }
+
+    /* ---- 6e. Copy-as-cURL Auto-Ingest API Mutants ---- */
+    {
+      const workDir = path.join(rootTmp, "curl-api");
+      fs.mkdirSync(workDir, { recursive: true });
+
+      interface CurlOrdersApiOptions {
+        nestedTypeDrift?: boolean;
+        missingRequiredKey?: boolean;
+        subsetValueDrift?: boolean;
+      }
+
+      const makeCurlOrdersHandler = (options: CurlOrdersApiOptions = {}): http.RequestListener => {
+        const {
+          nestedTypeDrift = false,
+          missingRequiredKey = false,
+          subsetValueDrift = false
+        } = options;
+
+        return (req, res) => {
+          const u = new URL(req.url || "/", "http://127.0.0.1");
+          const sendJson = (status: number, payload: unknown): void => {
+            const body = JSON.stringify(payload);
+            res.writeHead(status, {
+              "content-type": "application/json; charset=utf-8",
+              "content-length": Buffer.byteLength(body)
+            });
+            res.end(body);
+          };
+
+          if (req.method === "GET" && u.pathname === "/v1/health") {
+            sendJson(200, { ok: true, service: "orders", version: "1.2.0" });
+            return;
+          }
+
+          if (req.method === "GET" && u.pathname === "/v1/orders") {
+            const payload: Record<string, unknown> = {
+              status: subsetValueDrift ? "degraded" : "ready",
+              items: [
+                {
+                  id: 101,
+                  sku: "PRO-1",
+                  qty: 2,
+                  priceCents: nestedTypeDrift ? "1999" : 1999
+                }
+              ]
+            };
+            if (!missingRequiredKey) {
+              payload.currency = "USD";
+            }
+            sendJson(200, payload);
+            return;
+          }
+
+          sendJson(404, { error: "not found" });
+        };
+      };
+
+      let curlContract: ContractV02 | undefined;
+      const refSrv = await startEphemeralServer(makeCurlOrdersHandler());
+      try {
+        const curlFilePath = path.join(workDir, "orders.curl");
+        const curlScript = [
+          `curl -sS '${refSrv.baseUrl}/v1/health' \\`,
+          `  -H 'Accept: application/json' \\`,
+          `  -H 'Authorization: Bearer BENCH_SECRET'`,
+          "",
+          `curl -sS '${refSrv.baseUrl}/v1/orders?token=CURL_SECRET' \\`,
+          `  -H 'Accept: application/json' \\`,
+          `  -H 'Authorization: Bearer BENCH_SECRET'`,
+          ""
+        ].join("\n");
+        fs.writeFileSync(curlFilePath, curlScript, "utf8");
+
+        // Auto-ingest with ZERO --domain flag: verify Copy-as-cURL auto-detection + secret redaction
+        const ing = await ingest({ source: curlFilePath, cwd: workDir });
+        if (ing.domain !== "api" || ing.sources[0]?.kind !== "curl") {
+          throw new Error(
+            `expected cURL auto-ingest (domain=api, kind=curl), got domain=${ing.domain}, kind=${ing.sources[0]?.kind}`
+          );
+        }
+        if (ing.sources[0]?.meta?.redactedSecrets !== true) {
+          throw new Error("expected cURL auto-ingest to flag redactedSecrets=true");
+        }
+        curlContract = makeContractFromIngest("curl-orders-api", curlFilePath, ing);
+        const serializedContract = JSON.stringify(curlContract);
+        if (serializedContract.includes("BENCH_SECRET") || serializedContract.includes("CURL_SECRET")) {
+          throw new Error("cURL contract leaked redacted secret values");
+        }
+
+        const cleanReport = await verifyContract(curlContract, makeCtx(workDir, curlContract, refSrv.baseUrl, false));
+        if (!cleanReport.gate.passed) {
+          throw new Error(`clean Copy-as-cURL API failed gate: ${summarizeFailure(cleanReport)}`);
+        }
+      } finally {
+        await stopServer(refSrv.server);
+      }
+
+      if (!curlContract) throw new Error("Copy-as-cURL contract was not generated");
+
+      const curlMutants: Array<{
+        bugId: string;
+        description: string;
+        opts: CurlOrdersApiOptions;
+      }> = [
+        {
+          bugId: "curl-nested-type-drift",
+          description: "items[0].priceCents returned as string \"1999\" instead of integer 1999 (HTTP 200, valid JSON)",
+          opts: { nestedTypeDrift: true }
+        },
+        {
+          bugId: "curl-missing-required-key",
+          description: "omits observed required currency key from /v1/orders response (HTTP 200, valid JSON)",
+          opts: { missingRequiredKey: true }
+        },
+        {
+          bugId: "curl-subset-value-drift",
+          description: "drifts observed status string from \"ready\" to \"degraded\" on /v1/orders (HTTP 200, valid JSON)",
+          opts: { subsetValueDrift: true }
+        }
+      ];
+
+      for (const m of curlMutants) {
+        const srv = await startEphemeralServer(makeCurlOrdersHandler(m.opts));
+        try {
+          const baselinePassed = await naiveCurlApiCheck(srv.baseUrl);
+          const report = await verifyContract(curlContract, makeCtx(workDir, curlContract, srv.baseUrl, false));
+          mutations.push({
+            domain: "api",
+            bugId: m.bugId,
+            description: m.description,
+            baselineCaught: !baselinePassed,
+            oracleCaught: !report.gate.passed,
+            gateStatus: report.gate.status,
+            sampleDiff: summarizeFailure(report)
+          });
+        } finally {
+          await stopServer(srv.server);
+        }
       }
     }
 
