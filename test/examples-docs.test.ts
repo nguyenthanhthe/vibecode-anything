@@ -138,6 +138,24 @@ test("examples/03-gron-cli-rebuild/run.ts executes end-to-end without leaving .v
   assert.deepEqual(listFilesSorted(exDir), beforeFiles);
 });
 
+test("examples/04-autonomous-run-loop/run.ts executes closed-loop run and generates report.html cleanly", () => {
+  const exDir = path.join(ROOT, "examples", "04-autonomous-run-loop");
+  const beforeFiles = listFilesSorted(exDir);
+
+  const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+    cwd: ROOT,
+    encoding: "utf8",
+    timeout: 60000
+  });
+  assert.equal(res.status, 0, `04-autonomous-run-loop failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /1\. ingest -> ok \(\d+ visible \+ \d+ vault holdouts\)/);
+  assert.match(res.stdout, /2\. run closed-loop -> iter 1 fail \(\d+\/\d+\) -> patched -> iter \d+ pass \(\d+\/\d+, parity=1\)/);
+  assert.match(res.stdout, /3\. report\.html -> generated \(self-contained, convergence SVG, holdouts redacted\)/);
+
+  assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+  assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+});
+
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -151,7 +169,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "README.md"),
     path.join(ROOT, "examples", "01-cli-rebuild", "README.md"),
     path.join(ROOT, "examples", "02-web-image-rebuild", "README.md"),
-    path.join(ROOT, "examples", "03-gron-cli-rebuild", "README.md")
+    path.join(ROOT, "examples", "03-gron-cli-rebuild", "README.md"),
+    path.join(ROOT, "examples", "04-autonomous-run-loop", "README.md")
   ];
 
   for (const file of docPaths) {
