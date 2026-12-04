@@ -60,6 +60,12 @@ export type ImpactAnalysisReport = {
 export type GitChangedFilesOptions = { baseRef?: string; includeUntracked?: boolean };
 
 const CONTRACT_PATH = ".vibecode/contract.json";
+const VIBECODE_EPHEMERAL_FILES: ReadonlySet<string> = new Set([
+  ".vibecode/last-report.json",
+  ".vibecode/report.html",
+  ".vibecode/history.json",
+  ".vibecode/cache.json"
+]);
 const BASE_REF_RE = /^[A-Za-z0-9._/~^-]{1,128}$/;
 const SKIP_DIRS: ReadonlySet<string> = new Set([
   ".git",
@@ -1159,6 +1165,13 @@ function isContractFile(p: string): boolean {
   );
 }
 
+function isVibecodeEphemeralOutput(p: string): boolean {
+  const lower = p.toLowerCase();
+  const base = lower.endsWith(".tmp") ? lower.slice(0, -4) : lower;
+  if (VIBECODE_EPHEMERAL_FILES.has(base)) return true;
+  return lower.startsWith(".vibecode/cache/") || lower.startsWith(".vibecode/artifacts/");
+}
+
 /**
  * Maps changed files to impacted invariants/slices with fail-closed fallbacks to a full run.
  */
@@ -1221,7 +1234,7 @@ export function analyzeImpact(
       tooMany = true; // Fail closed if changedFiles array throws during iteration.
     }
   }
-  const changed = normalizeList(rawList, cwd);
+  const changed = normalizeList(rawList, cwd).filter((p) => !isVibecodeEphemeralOutput(p));
   const changedSet = new Set(changed);
 
   const records = new Map<number, { kinds: Set<string>; files: Set<string> }>();
