@@ -570,6 +570,49 @@ console.log({ schemas: schemas.schemaCount, loadScenarios: bench.scenarioCount }
 
 ---
 
+### Diff-Driven Impact Analysis, Smart Watch & Oracle Strength Audit (`analyzeImpact`, `startWatch`, `auditContractStrength`)
+
+Map changed files (from git or live file edits) to the minimal affected invariant subset with fail-closed fallbacks, run `startWatch` in `smart: true` mode with native multi-domain `targets`/`vars`/`mode`/`concurrency`, and score contract resistance to stub-bypass mutants:
+
+```ts
+import {
+  analyzeImpact,
+  auditContractStrength,
+  formatPrettyImpact,
+  formatPrettyMutationAudit,
+  getGitChangedFiles,
+  readContract,
+  readHoldouts,
+  startWatch
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+
+// 1. Diff-driven impact selection (fail-closed on config, contract, or shared-hub edits)
+const changedFiles = getGitChangedFiles(process.cwd());
+const impact = analyzeImpact(contract, changedFiles, { cwd: process.cwd(), selectAllOnEmpty: false });
+console.log(formatPrettyImpact(impact));
+
+// 2. Smart selective watch with native multi-target map + concurrency
+const watcher = await startWatch({
+  targets: { api: "http://127.0.0.1:3000", cli: "node ./dist/cli.js" },
+  concurrency: 4,
+  smart: true,
+  cwd: process.cwd(),
+  onRun: (event) => console.log(event.impact?.summary, event.report.gate.status)
+});
+await watcher.close();
+
+// 3. Static oracle strength & stub-bypass mutation self-audit
+const strength = auditContractStrength(contract, {
+  strict: true,
+  holdoutCount: readHoldouts(process.cwd()).length
+});
+console.log(formatPrettyMutationAudit(strength));
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -585,5 +628,6 @@ console.log({ schemas: schemas.schemaCount, loadScenarios: bench.scenarioCount }
 | **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
 | **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `VALID_INVARIANT_TYPES`, `VALID_UI_STATE_CHECK_KINDS`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |
 | **Incremental Slices** | `deriveDefaultSlices`, `getContractSlices`, `addOrUpdateSlice`, `resolveSliceInvariants`, `summarizeSlices`, `updateSliceProgress` | `ContractSlice`, `SliceStatus`, `SliceSummary` |
-| **Watch, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `runDoctor`, `formatPrettyDoctor`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
+| **Watch, Impact, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `MAX_IMPACT_GRAPH_FILES`, `MAX_IMPACT_FILE_BYTES`, `MAX_IMPACT_FILES_INPUT`, `getGitChangedFiles`, `extractLocalImportSpecifiers`, `isImportGraphTruncated`, `buildLocalImportGraph`, `collectTransitiveImporters`, `analyzeImpact`, `formatPrettyImpact`, `runDoctor`, `formatPrettyDoctor`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `ImpactFallbackReason`, `InvariantImpactMatch`, `ImpactAnalysisOptions`, `ImpactAnalysisReport`, `GitChangedFilesOptions`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
+| **Diagnostics & Strength Audit** | `computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`, `computeBBoxShiftVectors`, `classifyFailure`, `buildRepairBrief`, `diagnoseReport`, `formatPrettyDiagnosis`, `detectNondeterminismKinds`, `synthesizeNormalizeRules`, `analyzeFlakes`, `formatPrettyFlake`, `DEFAULT_MAX_HARDENING_BRIEF_CHARS`, `DEFAULT_MIN_STRENGTH_SCORE`, `scoreToGrade`, `auditContractStrength`, `formatPrettyMutationAudit` | `SpatialCell`, `SpatialHeatmapOptions`, `SpatialHeatmapResult`, `SpatialQuadrantId`, `BBoxShiftVector`, `DiagnoseReportOptions`, `DiagnosisConfidence`, `DiagnosisItem`, `DiagnosisReport`, `FailureCategory`, `FailureClassification`, `FormatPrettyDiagnosisOptions`, `AnalyzeFlakesOptions`, `FlakeAnalysisReport`, `FlakeClassification`, `FormatPrettyFlakeOptions`, `InvariantFlakeReport`, `NondeterminismKind`, `SuggestedNormalizeRule`, `StrengthGrade`, `MutationRiskSeverity`, `MutationRisk`, `InvariantStrengthScore`, `MutationAuditOptions`, `MutationAuditReport` |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |

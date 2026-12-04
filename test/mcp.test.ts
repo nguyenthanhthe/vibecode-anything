@@ -1767,3 +1767,242 @@ test("Cycle 7 MCP: vibecode_verify accepts targets without target, validates tar
     cleanupDir(dir);
   }
 });
+
+test("Cycle 8 MCP: vibecode_verify affected, vibecode_diagnose includeStrength, secret scrubbing & holdout/plugin security", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-mcp-c8-");
+  const repoDir = path.join(tmpDir, "repo");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const secret = ["vc", "mcp", "c8", "tok", String(process.pid), String(Date.now())].join("_");
+  const holdoutSentinel = ["vc", "holdout", "c8", "sentinel"].join("_");
+
+  const git = (args: string[]): void => {
+    const res = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], {
+      cwd: repoDir,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+      encoding: "utf8"
+    });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stdout}\n${res.stderr}`);
+  };
+
+  try {
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# MCP C8\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "mcp-c8", type: "module" }, null, 2) + "\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), 'process.stdout.write("users-ok\\n");\n', "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "orders.mjs"), 'process.stdout.write("orders-ok\\n");\n', "utf8");
+    fs.writeFileSync(
+      path.join(repoDir, "src", "dispatch.mjs"),
+      [
+        'import { spawnSync } from "node:child_process";',
+        'const script = process.argv[2];',
+        'const res = spawnSync(process.execPath, [script], { encoding: "utf8" });',
+        'process.stdout.write(res.stdout ?? "");',
+        'process.exit(res.status ?? 1);'
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "mcp-c8-repo", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-users",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "users command",
+            tags: [],
+            input: { args: ["src/users.mjs"] },
+            expected: { exitCode: 0, stdoutExact: "users-ok\n" },
+            tolerance: {}
+          },
+          {
+            id: "inv-orders",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "orders command",
+            tags: [],
+            input: { args: ["src/orders.mjs"] },
+            expected: { exitCode: 0 },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout-secret",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Hidden holdout check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["src/users.mjs"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      },
+      repoDir,
+      { force: true, replaceHoldouts: true }
+    );
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), ".vibecode/last-report.json\n.vibecode/report.html\n", "utf8");
+
+    git(["init"]);
+    git(["add", "."]);
+    git(["commit", "-m", "init"]);
+
+    const mcp = createMcpServer({ cwd: repoDir });
+    let id = 0;
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    // 1. tools/list schema checks: affected on vibecode_verify, includeStrength on vibecode_diagnose, NO plugin/revealHoldouts
+    const list = (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, { type?: string }> } }> };
+    };
+    const verifyTool = list.result.tools.find((t) => t.name === "vibecode_verify")!;
+    const diagnoseTool = list.result.tools.find((t) => t.name === "vibecode_diagnose")!;
+    assert.equal(verifyTool.inputSchema.properties.affected?.type, "boolean");
+    assert.equal("plugin" in verifyTool.inputSchema.properties, false);
+    assert.equal("plugins" in verifyTool.inputSchema.properties, false);
+    assert.equal("revealHoldouts" in verifyTool.inputSchema.properties, false);
+    assert.equal(diagnoseTool.inputSchema.properties.includeStrength?.type, "boolean");
+    assert.equal("revealHoldouts" in diagnoseTool.inputSchema.properties, false);
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(repoDir, "src", "dispatch.mjs"))}`;
+
+    // 2. Clean git tree -> vibecode_verify affected=true returns pass with zero results and scrubs vars
+    const cleanRes = await call("vibecode_verify", {
+      target: targetCmd,
+      affected: true,
+      vars: { API_TOKEN: secret },
+      noReport: true
+    });
+    assert.notEqual(cleanRes.result.isError, true, cleanRes.result.content[0].text);
+    const cleanPayload = cleanRes.result.structuredContent as {
+      gate: { passed: boolean; status: string };
+      note?: string;
+      results: unknown[];
+      impact?: { selectedInvariantIds: string[]; fallbackToFull: boolean };
+    };
+    assert.equal(cleanPayload.gate.passed, true);
+    assert.equal(cleanPayload.gate.status, "pass");
+    assert.equal(cleanPayload.note, "No impacted invariants to re-run");
+    assert.deepEqual(cleanPayload.results, []);
+    assert.deepEqual(cleanPayload.impact?.selectedInvariantIds, []);
+    assert.equal(cleanRes.result.content[0].text.includes(secret), false);
+
+    // 3. Edit src/users.mjs -> vibecode_verify affected=true runs ONLY inv-users, never leaks holdout or vars
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), '/* mcp-c8 */\nprocess.stdout.write("users-ok\\n");\n', "utf8");
+    const targetedRes = await call("vibecode_verify", {
+      target: targetCmd,
+      affected: true,
+      vars: { API_TOKEN: secret },
+      noReport: true
+    });
+    assert.notEqual(targetedRes.result.isError, true, targetedRes.result.content[0].text);
+    const targetedPayload = targetedRes.result.structuredContent as {
+      gate: { passed: boolean };
+      results: Array<{ id: string; status: string }>;
+      impact?: { selectedInvariantIds: string[]; skippedInvariantIds: string[]; fallbackToFull: boolean };
+    };
+    assert.equal(targetedPayload.gate.passed, true);
+    assert.deepEqual(targetedPayload.results.map((r) => r.id), ["inv-users"]);
+    assert.equal(targetedPayload.impact?.fallbackToFull, false);
+    assert.deepEqual(targetedPayload.impact?.selectedInvariantIds, ["inv-users"]);
+    assert.equal(targetedRes.result.content[0].text.includes(secret), false);
+    assert.equal(targetedRes.result.content[0].text.includes(holdoutSentinel), false);
+    assert.equal(targetedRes.result.content[0].text.includes("inv-holdout-secret"), false);
+
+    // 4. Edit package.json -> affected=true falls back to full (runs holdout, redacted)
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "mcp-c8", version: "2.0.0", type: "module" }, null, 2) + "\n", "utf8");
+    const fallbackRes = await call("vibecode_verify", {
+      target: targetCmd,
+      affected: true,
+      noReport: true
+    });
+    assert.notEqual(fallbackRes.result.isError, true, fallbackRes.result.content[0].text);
+    const fallbackPayload = fallbackRes.result.structuredContent as {
+      gate: { passed: boolean };
+      results: Array<{ id: string; status: string }>;
+      impact?: { fallbackToFull: boolean; fallbackReason: string };
+    };
+    assert.equal(fallbackPayload.impact?.fallbackToFull, true);
+    assert.equal(fallbackPayload.impact?.fallbackReason, "global_config");
+    assert.equal(fallbackPayload.gate.passed, false, "failing vault holdout must still gate full fallback run");
+    assert.equal(fallbackRes.result.content[0].text.includes(holdoutSentinel), false, "holdout detail must stay redacted");
+
+    // 5. Invalid affected or blocked plugin on vibecode_verify
+    const badAffected = await call("vibecode_verify", { target: targetCmd, affected: "yes", noReport: true });
+    assert.equal(badAffected.result.isError, true);
+    assert.match(badAffected.result.content[0].text, /CONTRACT_INVALID/);
+
+    const blockedPlugin = await call("vibecode_verify", { target: targetCmd, affected: true, plugin: "plugins/x.mjs", noReport: true });
+    assert.equal(blockedPlugin.result.isError, true);
+    assert.match(blockedPlugin.result.content[0].text, /CONFIG_INVALID/);
+
+    // 6. vibecode_diagnose with includeStrength=true attaches oracle strength audit (and omits when false)
+    const diagNoStrength = await call("vibecode_diagnose", { includeVisualHeatmap: false });
+    assert.notEqual(diagNoStrength.result.isError, true);
+    assert.equal("strength" in diagNoStrength.result.structuredContent, false);
+
+    const diagWithStrength = await call("vibecode_diagnose", { includeVisualHeatmap: false, includeStrength: true });
+    assert.notEqual(diagWithStrength.result.isError, true, diagWithStrength.result.content[0].text);
+    const strength = diagWithStrength.result.structuredContent.strength as {
+      score: number;
+      grade: string;
+      summary: { holdouts: number; invariants: number };
+      topRisks: Array<{ code: string }>;
+      hardeningBrief: string;
+    };
+    assert.ok(strength);
+    assert.equal(strength.summary.invariants, 2);
+    assert.equal(strength.summary.holdouts, 1);
+    assert.ok(strength.topRisks.some((r) => r.code === "CLI_EXIT_ONLY"));
+    assert.ok(strength.hardeningBrief.length > 0);
+    assert.equal(diagWithStrength.result.content[0].text.includes(holdoutSentinel), false);
+    assert.equal(diagWithStrength.result.content[0].text.includes(vaultDir), false);
+
+    const diagBriefStrength = await call("vibecode_diagnose", { briefOnly: true, includeStrength: true, maxBriefChars: 500 });
+    assert.notEqual(diagBriefStrength.result.isError, true);
+    assert.ok("strength" in diagBriefStrength.result.structuredContent);
+    assert.equal("items" in diagBriefStrength.result.structuredContent, false);
+
+    const badIncludeStrength = await call("vibecode_diagnose", { includeStrength: "yes" });
+    assert.equal(badIncludeStrength.result.isError, true);
+    assert.match(badIncludeStrength.result.content[0].text, /CONTRACT_INVALID/);
+
+    const blockedReveal = await call("vibecode_diagnose", { includeStrength: true, revealHoldouts: true });
+    assert.equal(blockedReveal.result.isError, true);
+    assert.match(blockedReveal.result.content[0].text, /CONTRACT_INVALID/);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(tmpDir);
+  }
+});

@@ -21,10 +21,12 @@ import { checkLockStatus, lockProject } from "../discovery/lock.js";
 import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js";
 import { diagnoseReport } from "../diagnostics/diagnose.js";
 import { analyzeFlakes } from "../diagnostics/flake.js";
+import { auditContractStrength, type MutationAuditReport } from "../diagnostics/mutation-audit.js";
+import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import { normalizeConcurrency } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
-import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
+import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
 import type {
   ApiEndpointOption,
   CliProbeSpec,
@@ -237,6 +239,10 @@ const TOOLS = [
           description: "Bounded parallel invariant worker count (1..8, default 1; deterministic result ordering)."
         },
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
+        affected: {
+          type: "boolean",
+          description: "Analyze git-changed files and verify only impacted invariants (fail-closed fallback to full run on config/contract/shared-hub changes)."
+        },
         invariantIds: { type: "array", items: { type: "string" } },
         sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." },
         useCache: { type: "boolean", description: "Reuse cached passing non-holdout invariant results when local target inputs match." },
@@ -306,6 +312,10 @@ const TOOLS = [
         briefOnly: {
           type: "boolean",
           description: "Return only summary counts and repairBrief without full per-item arrays (default false)."
+        },
+        includeStrength: {
+          type: "boolean",
+          description: "Also run static oracle strength & stub-bypass mutation audit on .vibecode/contract.json (default false)."
         }
       },
       additionalProperties: false
@@ -1065,6 +1075,54 @@ function sanitizeContractResource(raw: unknown): unknown {
   };
 }
 
+function sanitizeImpactForMcp(impact: ImpactAnalysisReport): ImpactAnalysisReport {
+  return {
+    ...impact,
+    changedFiles: impact.changedFiles.map((f) => redactMcpText(f)),
+    transitiveFiles: impact.transitiveFiles.map((f) => redactMcpText(f)),
+    selectedInvariantIds: impact.selectedInvariantIds.map((id) => redactMcpText(id)),
+    skippedInvariantIds: impact.skippedInvariantIds.map((id) => redactMcpText(id)),
+    affectedSliceIds: impact.affectedSliceIds.map((id) => redactMcpText(id)),
+    matches: impact.matches.map((m) => ({
+      ...m,
+      id: redactMcpText(m.id),
+      files: m.files.map((f) => redactMcpText(f))
+    }))
+  };
+}
+
+function sanitizeMutationAuditForMcp(report: MutationAuditReport): MutationAuditReport {
+  return {
+    ...report,
+    hardeningBrief: redactMcpText(report.hardeningBrief),
+    invariants: report.invariants.map((inv) => ({
+      ...inv,
+      id: redactMcpText(inv.id),
+      type: redactMcpText(inv.type),
+      risks: inv.risks.map((r) => ({
+        ...r,
+        ...(r.invariantId !== undefined ? { invariantId: redactMcpText(r.invariantId) } : {}),
+        message: redactMcpText(r.message),
+        mutantScenario: redactMcpText(r.mutantScenario),
+        recommendation: redactMcpText(r.recommendation)
+      }))
+    })),
+    contractRisks: report.contractRisks.map((r) => ({
+      ...r,
+      message: redactMcpText(r.message),
+      mutantScenario: redactMcpText(r.mutantScenario),
+      recommendation: redactMcpText(r.recommendation)
+    })),
+    topRisks: report.topRisks.map((r) => ({
+      ...r,
+      ...(r.invariantId !== undefined ? { invariantId: redactMcpText(r.invariantId) } : {}),
+      message: redactMcpText(r.message),
+      mutantScenario: redactMcpText(r.mutantScenario),
+      recommendation: redactMcpText(r.recommendation)
+    }))
+  };
+}
+
 function compactReport(report: ParityReport) {
   return {
     schemaVersion: report.schemaVersion,
@@ -1291,6 +1349,7 @@ export function createMcpServer({
       concurrency = normalizeConcurrency(args.concurrency);
     }
     const strict = Boolean(args.strict);
+    const affected = parseMcpBoolean(args.affected, "affected") === true;
     const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
     const contract = readContract(rootDir);
@@ -1317,6 +1376,64 @@ export function createMcpServer({
       }
     }
 
+    const holdouts = readHoldouts(rootDir);
+    const holdoutIds = new Set(
+      [...holdouts, ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
+    );
+
+    let impact: ImpactAnalysisReport | undefined;
+    let effectiveInvariantIds = invariantIds;
+    if (affected) {
+      const safeContractForImpact: ContractV02 = {
+        ...contract,
+        invariants: contract.invariants.filter((inv) => inv.holdout !== true)
+      };
+      const changedFiles = getGitChangedFiles(rootDir);
+      const lastReport = readLastReport(rootDir);
+      const failedIdsFromLastReport = (lastReport?.results ?? [])
+        .filter((r) => r.status !== "pass" && r.status !== "skipped" && !holdoutIds.has(r.id))
+        .map((r) => r.id);
+      const rawImpact = analyzeImpact(safeContractForImpact, changedFiles, {
+        cwd: rootDir,
+        previousFailedIds: failedIdsFromLastReport,
+        selectAllOnEmpty: false
+      });
+      impact = sanitizeImpactForMcp(rawImpact);
+      if (!rawImpact.fallbackToFull) {
+        if (invariantIds.length > 0) {
+          const impactedSet = new Set(rawImpact.selectedInvariantIds);
+          effectiveInvariantIds = invariantIds.filter((id) => impactedSet.has(id));
+        } else {
+          effectiveInvariantIds = [...rawImpact.selectedInvariantIds];
+        }
+        if (effectiveInvariantIds.length === 0) {
+          const noImpactReport: ParityReport = {
+            schemaVersion: contract.schemaVersion || SCHEMA_VERSION,
+            timestamp: new Date().toISOString(),
+            passed: 0,
+            total: 0,
+            parity: 1.0,
+            compositeScore: 1.0,
+            hard: { passed: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, parity: 1.0 },
+            soft: { passed: 0, warned: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, meanScore: 1.0, parity: 1.0 },
+            gate: {
+              passed: true,
+              status: "pass",
+              exitCode: 0,
+              reasons: ["No impacted invariants to re-run"]
+            },
+            nextAction: "none",
+            results: []
+          };
+          return {
+            ...compactReport(noImpactReport),
+            note: "No impacted invariants to re-run",
+            impact
+          };
+        }
+      }
+    }
+
     const report = await verifyContract(
       contract,
       {
@@ -1332,15 +1449,12 @@ export function createMcpServer({
         ...(concurrency !== undefined ? { concurrency } : {}),
         revealHoldouts: false,
         ...(useCache ? { useCache: true } : {}),
-        invariantIds,
+        invariantIds: effectiveInvariantIds,
         ...(headers !== undefined ? { headers } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
         runtimeCache: {}
       },
       deps.verifyDeps || {}
-    );
-    const holdoutIds = new Set(
-      [...readHoldouts(rootDir), ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
     );
     const quote = (v: string): string => `"${v.replace(/"/g, '\\"')}"`;
     const reproPrefix = [
@@ -1370,7 +1484,6 @@ export function createMcpServer({
       contractForReport = updated;
       sliceSummary = summarizeSlices(updated);
     }
-    const holdouts = readHoldouts(rootDir);
     const mergedForHtml: ContractV02 =
       holdouts.length > 0
         ? {
@@ -1391,6 +1504,7 @@ export function createMcpServer({
         });
     return {
       ...compactReport(report),
+      ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
       ...(reportHtmlPath ? { reportHtmlPath } : {})
     };
@@ -1783,7 +1897,7 @@ export function createMcpServer({
     if (!args || typeof args !== "object" || Array.isArray(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_diagnose arguments must be an object.");
     }
-    const allowedKeys = new Set(["includeVisualHeatmap", "maxBriefChars", "briefOnly"]);
+    const allowedKeys = new Set(["includeVisualHeatmap", "maxBriefChars", "briefOnly", "includeStrength"]);
     for (const key of Object.keys(args)) {
       if (!allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diagnose argument: ${key}`);
@@ -1791,6 +1905,7 @@ export function createMcpServer({
     }
     const includeVisualHeatmap = parseMcpBoolean(args.includeVisualHeatmap, "includeVisualHeatmap");
     const briefOnly = parseMcpBoolean(args.briefOnly, "briefOnly") === true;
+    const includeStrength = parseMcpBoolean(args.includeStrength, "includeStrength") === true;
     let maxBriefChars: number | undefined;
     if (args.maxBriefChars !== undefined) {
       if (
@@ -1839,6 +1954,14 @@ export function createMcpServer({
         : redactedBrief;
     const safeContractName = redactMcpText(diagnosis.contractName);
     const safeGate = redactMcpText(diagnosis.gate);
+    const strength = includeStrength
+      ? sanitizeMutationAuditForMcp(
+          auditContractStrength((safeContract ?? { invariants: [] }) as ContractV02, {
+            holdoutCount: holdoutById.size,
+            ...(maxBriefChars !== undefined ? { maxBriefChars } : {})
+          })
+        )
+      : undefined;
 
     if (briefOnly) {
       return {
@@ -1849,6 +1972,7 @@ export function createMcpServer({
         totalDiagnosed: diagnosis.totalDiagnosed,
         categoryCounts: diagnosis.categoryCounts,
         repairBrief: safeBrief,
+        ...(strength ? { strength } : {}),
         generatedAt: diagnosis.generatedAt
       };
     }
@@ -1894,6 +2018,7 @@ export function createMcpServer({
       categoryCounts: diagnosis.categoryCounts,
       items: safeItems,
       repairBrief: safeBrief,
+      ...(strength ? { strength } : {}),
       generatedAt: diagnosis.generatedAt
     };
   }
