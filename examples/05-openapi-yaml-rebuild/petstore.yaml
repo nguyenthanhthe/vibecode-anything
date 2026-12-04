@@ -1,0 +1,130 @@
+openapi: 3.0.3
+info:
+  title: Petstore Showcase API
+  version: "1.0.0"
+  description: >-
+    Compact OpenAPI 3.0.3 YAML contract used by examples/05-openapi-yaml-rebuild
+    to demonstrate zero-flag domain auto-detection, $ref + allOf schema resolution,
+    query-parameter verification, and structured 404 error contracts.
+servers:
+  - url: http://127.0.0.1:1
+    description: Offline spec-only loopback placeholder
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [ok, service, version]
+      properties:
+        ok:
+          type: boolean
+        service:
+          type: string
+          enum: [petstore]
+        version:
+          type: string
+          minLength: 1
+    Pet:
+      type: object
+      required: [id, name, species, status]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        species:
+          type: string
+          enum: [cat, dog, parrot]
+        status:
+          type: string
+          enum: [available, pending, sold]
+    AvailablePet:
+      allOf:
+        - $ref: "#/components/schemas/Pet"
+        - type: object
+          properties:
+            status:
+              type: string
+              enum: [available]
+    PetListResponse:
+      type: object
+      required: [statusFilter, count, items]
+      properties:
+        statusFilter:
+          type: string
+          enum: [available]
+        count:
+          type: integer
+          minimum: 1
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/AvailablePet"
+    ErrorResponse:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [not_found]
+        message:
+          type: string
+          minLength: 1
+paths:
+  /health:
+    get:
+      summary: Service liveness check
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /pets:
+    get:
+      summary: List pets filtered by availability status
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [available]
+            example: available
+      responses:
+        "200":
+          description: Filtered pet catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PetListResponse"
+  "/pets/{id}":
+    get:
+      summary: Fetch a single pet by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            example: 1
+      responses:
+        "200":
+          description: Pet found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pet"
+  /pets/999:
+    get:
+      summary: Missing pet returns structured 404 error
+      responses:
+        "404":
+          description: Pet not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"

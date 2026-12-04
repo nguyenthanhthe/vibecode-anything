@@ -156,6 +156,29 @@ test("examples/04-autonomous-run-loop/run.ts executes closed-loop run and genera
   assert.deepEqual(listFilesSorted(exDir), beforeFiles);
 });
 
+test(
+  "examples/05-openapi-yaml-rebuild/run.ts executes OpenAPI YAML auto-ingest, pretty verify, and badge/markdown cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "05-openapi-yaml-rebuild");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(res.status, 0, `05-openapi-yaml-rebuild failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. ingest petstore\.yaml -> ok \(domain=api, \d+ invariants\)/);
+    assert.match(res.stdout, /2\. verify broken-api -> exit 1 \(gate=fail, hard=\d+\/\d+, failed=.+\)/);
+    assert.match(res.stdout, /3\. verify fixed-api --pretty -> exit 0 \(gate=pass, hard=\d+\/\d+, parity=100%\)/);
+    assert.match(res.stdout, /4\. report --badge --markdown -> ok \(report\.html, parity\.svg, pr-summary\.md\)/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -170,7 +193,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "01-cli-rebuild", "README.md"),
     path.join(ROOT, "examples", "02-web-image-rebuild", "README.md"),
     path.join(ROOT, "examples", "03-gron-cli-rebuild", "README.md"),
-    path.join(ROOT, "examples", "04-autonomous-run-loop", "README.md")
+    path.join(ROOT, "examples", "04-autonomous-run-loop", "README.md"),
+    path.join(ROOT, "examples", "05-openapi-yaml-rebuild", "README.md")
   ];
 
   for (const file of docPaths) {
