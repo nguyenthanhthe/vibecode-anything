@@ -1,0 +1,22 @@
+[
+  {
+    "name": "nested-object-array",
+    "args": [],
+    "stdin": "{\"user\":{\"name\":\"Ada\",\"roles\":[\"admin\",\"dev\"]}}"
+  },
+  {
+    "name": "escaped-keys",
+    "args": [],
+    "stdin": "{\"bad key\":1,\"a.b\":\"dot\"}"
+  },
+  {
+    "name": "custom-root",
+    "args": ["--root", "data"],
+    "stdin": "{\"ok\":true,\"count\":2}"
+  },
+  {
+    "name": "ungron-roundtrip",
+    "args": ["--ungron"],
+    "stdin": "json = {};\njson.a = {};\njson.a.b = [1, 2];\n"
+  }
+]
