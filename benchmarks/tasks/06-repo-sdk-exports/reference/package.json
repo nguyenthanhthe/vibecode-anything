@@ -1,0 +1,10 @@
+{
+  "name": "@vibecode-bench/sdk-mini",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./helpers": "./src/helpers.mjs"
+  }
+}
