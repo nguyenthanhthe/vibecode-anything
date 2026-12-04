@@ -87,7 +87,16 @@ const DIGEST_AUTH_RE =
 const AUTH_SCHEME_TOKEN_RE =
   /(\b(?:Bearer|Basic|Token|ApiKey)[ \t]+)(?:[^:\s"'`<>]{1,128}:[^\s"'`<>]{1,256}|[A-Za-z0-9._~+/=-]{3,})/gi;
 const STANDALONE_API_KEY_RE =
-  /(?<![A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9-])/g;
+  /(?<![A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9])/g;
+const ENCODED_URL_USERINFO_RE =
+  /(\b[a-z][a-z0-9+.-]{0,24}%3[aA]%2[fF]%2[fF])([^\s"'`<>/?#@]{1,512})(%40)/gi;
+const ENCODED_QUERY_PARAM_RE =
+  /((?:%3[fF]|%26|[?&])(?:access(?:[_-]|%5[fF])?token|id(?:[_-]|%5[fF])?token|refresh(?:[_-]|%5[fF])?token|auth(?:[_-]|%5[fF])?token|token|api(?:[_-]|%5[fF])?key|apikey|key|x(?:[-_]|%5[fF])api(?:[-_]|%5[fF])key|x(?:[-_]|%5[fF])auth(?:[-_]|%5[fF])token|secret|client(?:[_-]|%5[fF])?secret|password|passwd|auth|jwt|session(?:[_-]|%5[fF])?id|sig|signature|private(?:[_-]|%5[fF])?key)%3[dD])([^\s"'`<>&#]+)/gi;
+const ENCODED_AUTH_SCHEME_RE = /(\b(?:Bearer|Basic|Token|ApiKey)%20)([^\s"'`<>&#]+)/gi;
+const ENCODED_DELIM_RE = /%(?:26|23|20|0[ad]|22|27|3b|2c)/i;
+const ENCODED_QUERY_DELIM_RE = /%(?:26|23|20|0[ad]|22|27)/i;
+const ENCODED_SEGMENT_RE = /[^\s"'`<>()[\]{}=&#?]+/g;
+const MAX_PERCENT_DECODE_BUDGET = 262_144;
 
 const ENV_EXAMPLE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template"]);
 const SECRET_EXACT_NAMES: ReadonlySet<string> = new Set([
@@ -177,6 +186,168 @@ function redactSpacedVaultPrefixes(text: string, spacedPrefixes: readonly string
   return current;
 }
 
+function hexVal(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+/** O(N) exception-free percent decoder that tolerates malformed `%` sequences. */
+function safePercentDecode(raw: string): string {
+  const first = raw.indexOf("%");
+  if (first === -1) return raw;
+  const len = raw.length;
+  const parts: string[] = [];
+  let cursor = 0;
+  let i = first;
+  while (i !== -1) {
+    if (i + 2 < len) {
+      const hi = hexVal(raw.charCodeAt(i + 1));
+      const lo = hexVal(raw.charCodeAt(i + 2));
+      if (hi !== -1 && lo !== -1) {
+        if (i > cursor) parts.push(raw.slice(cursor, i));
+        const byte = (hi << 4) | lo;
+        if (byte < 0x80) {
+          parts.push(String.fromCharCode(byte));
+          i += 3;
+        } else {
+          const bytes = [byte];
+          i += 3;
+          while (i + 2 < len && raw.charCodeAt(i) === 37) {
+            const h2 = hexVal(raw.charCodeAt(i + 1));
+            const l2 = hexVal(raw.charCodeAt(i + 2));
+            if (h2 === -1 || l2 === -1) break;
+            const b2 = (h2 << 4) | l2;
+            if (b2 < 0x80) break;
+            bytes.push(b2);
+            i += 3;
+          }
+          parts.push(Buffer.from(bytes).toString("utf8"));
+        }
+        cursor = i;
+        i = raw.indexOf("%", cursor);
+        continue;
+      }
+    }
+    i = raw.indexOf("%", i + 1);
+  }
+  if (cursor === 0) return raw;
+  if (cursor < len) parts.push(raw.slice(cursor));
+  return parts.join("");
+}
+
+function redactEncodedVaultPrefixes(text: string, vaultPrefixes: readonly string[]): string {
+  if (vaultPrefixes.length === 0 || !text.includes("%")) return text;
+  const needles = new Set<string>();
+  const addEnc = (candidate: string): void => {
+    try {
+      const enc = asciiLower(encodeURIComponent(candidate));
+      if (enc.length >= 4 && enc.includes("%")) {
+        needles.add(enc);
+        if (enc.includes("%20")) needles.add(enc.replaceAll("%20", "+"));
+      }
+      const encUri = asciiLower(encodeURI(candidate));
+      if (encUri.length >= 4 && encUri.includes("%")) needles.add(encUri);
+    } catch {
+      // ignore lone surrogates
+    }
+  };
+  for (const p of vaultPrefixes) {
+    addEnc(p);
+    if (p.includes("/")) addEnc(p.replaceAll("/", "\\"));
+  }
+  if (needles.size === 0) return text;
+
+  let current = text;
+  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
+    const lower = asciiLower(current);
+    let idx = lower.indexOf(needle);
+    if (idx === -1) continue;
+    let out = "";
+    let cursor = 0;
+    while (idx !== -1) {
+      out += current.slice(cursor, idx) + "[REDACTED_VAULT]";
+      let end = idx + needle.length;
+      while (end < current.length && !/[\s"'`<>()[\]{}=&#]/.test(current[end])) {
+        if (
+          current.charCodeAt(end) === 37 &&
+          end + 2 < current.length &&
+          ENCODED_QUERY_DELIM_RE.test(current.slice(end, end + 3))
+        ) {
+          break;
+        }
+        end++;
+      }
+      cursor = end;
+      idx = lower.indexOf(needle, cursor);
+    }
+    out += current.slice(cursor);
+    current = out;
+  }
+  return current;
+}
+
+function testGlobalRe(re: RegExp, input: string): boolean {
+  re.lastIndex = 0;
+  return re.test(input);
+}
+
+function redactPercentEncoded(text: string, vaultPrefixes: readonly string[]): string {
+  let out = redactEncodedVaultPrefixes(text, vaultPrefixes);
+  const lower = asciiLower(out);
+
+  if (lower.includes("%40") && lower.includes("%3a")) {
+    out = out.replace(ENCODED_URL_USERINFO_RE, "$1[REDACTED]$3");
+  }
+  if (lower.includes("%3d")) {
+    out = out.replace(ENCODED_QUERY_PARAM_RE, (_m, prefix: string, val: string) => {
+      const cut = val.search(ENCODED_QUERY_DELIM_RE);
+      return cut >= 0 ? `${prefix}[REDACTED]${val.slice(cut)}` : `${prefix}[REDACTED]`;
+    });
+  }
+  if (
+    lower.includes("%20") &&
+    (lower.includes("bearer") || lower.includes("basic") || lower.includes("token") || lower.includes("apikey"))
+  ) {
+    out = out.replace(ENCODED_AUTH_SCHEME_RE, (_m, prefix: string, val: string) => {
+      const cut = val.search(ENCODED_DELIM_RE);
+      return cut >= 0 ? `${prefix}[REDACTED]${val.slice(cut)}` : `${prefix}[REDACTED]`;
+    });
+  }
+
+  let budget = MAX_PERCENT_DECODE_BUDGET;
+  out = out.replace(ENCODED_SEGMENT_RE, (seg) => {
+    if (budget <= 0 || seg.length < 10 || seg.length > 4096 || !seg.includes("%")) return seg;
+    budget -= seg.length;
+    const decoded = stripTerminalEscapes(safePercentDecode(seg));
+    if (decoded === seg) return seg;
+    const normDec = asciiLowerSlashExact(decoded);
+    if (
+      normDec.includes(".vibecode-vault") ||
+      (normDec.includes("holdout") && (hasVaultOrHoldoutSegment(decoded) || HOLDOUT_TOKEN_RE.test(decoded)))
+    ) {
+      return "[REDACTED_VAULT]";
+    }
+    for (const prefix of vaultPrefixes) {
+      if (normDec.includes(prefix)) return "[REDACTED_VAULT]";
+    }
+    if (
+      (decoded.length >= 15 && testGlobalRe(STANDALONE_API_KEY_RE, decoded)) ||
+      (decoded.includes("@") && decoded.includes("://") && testGlobalRe(URL_USERINFO_RE, decoded)) ||
+      ((decoded.includes("=") || decoded.includes(":")) &&
+        (testGlobalRe(SENSITIVE_QUERY_PARAM_RE, decoded) ||
+          testGlobalRe(SENSITIVE_HEADER_VALUE_RE, decoded) ||
+          (SENSITIVE_ENV_KEYWORD_RE.test(decoded) && testGlobalRe(SENSITIVE_ENV_ASSIGN_RE, decoded)))) ||
+      ((decoded.includes(" ") || decoded.includes("\t")) && testGlobalRe(AUTH_SCHEME_TOKEN_RE, decoded))
+    ) {
+      return "[REDACTED]";
+    }
+    return seg;
+  });
+  return out;
+}
+
 /**
  * Redacts secrets, credentials, auth headers/tokens, sensitive query/env/JSON fields,
  * `.vibecode-vault` paths, holdout filenames, and active `VIBECODE_VAULT_DIR` paths
@@ -188,10 +359,28 @@ export function redactSensitiveText(text: string): string {
 
   let norm = fastLowerSlash(out);
   const rawEnvVault = process.env.VIBECODE_VAULT_DIR?.trim() ?? "";
+  if (!rawEnvVault) cachedVault = null;
+  const hasPercent = out.includes("%");
   const needsVaultCheck =
-    rawEnvVault.length > 0 && (norm.includes("/") || (!rawEnvVault.includes("/") && !rawEnvVault.includes("\\")));
+    rawEnvVault.length > 0 &&
+    (norm.includes("/") || hasPercent || (!rawEnvVault.includes("/") && !rawEnvVault.includes("\\")));
   const vaultPrefixes = needsVaultCheck ? getActiveVaultPrefixes(rawEnvVault) : [];
-  const matchedPrefixes = vaultPrefixes.length > 0 ? vaultPrefixes.filter((p) => norm.includes(p)) : [];
+  let candidateVaultPrefixes = vaultPrefixes;
+  if (vaultPrefixes.length > 0 && norm.includes("//")) {
+    const expanded = new Set<string>(vaultPrefixes);
+    const hasQuad = norm.includes("////");
+    for (const p of vaultPrefixes) {
+      if (p.includes("/")) {
+        expanded.add(p.replaceAll("/", "//"));
+        if (hasQuad) expanded.add(p.replaceAll("/", "////"));
+      }
+    }
+    candidateVaultPrefixes = [...expanded].sort((a, b) => b.length - a.length);
+  }
+  const matchedPrefixes =
+    candidateVaultPrefixes.length > 0
+      ? candidateVaultPrefixes.filter((p) => norm.includes(fastLowerSlash(p)))
+      : [];
   if (matchedPrefixes.length > 0) {
     const spaced = matchedPrefixes.filter((p) => p.includes(" "));
     if (spaced.length > 0) {
@@ -205,7 +394,7 @@ export function redactSensitiveText(text: string): string {
     norm = fastLowerSlash(out);
   }
 
-  const tokenPrefixes = matchedPrefixes.filter((p) => !p.includes(" "));
+  const tokenPrefixes = matchedPrefixes.filter((p) => !p.includes(" ")).map(fastLowerSlash);
   if (norm.includes(".vibecode-vault") || norm.includes("holdout") || tokenPrefixes.length > 0) {
     out = out.replace(TOKEN_RE, (tok) => {
       const normTok = fastLowerSlash(tok);
@@ -269,6 +458,9 @@ export function redactSensitiveText(text: string): string {
   ) {
     out = out.replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]");
   }
+  if (out.includes("%")) {
+    out = redactPercentEncoded(out, vaultPrefixes);
+  }
   return out.length >= 15 ? out.replace(STANDALONE_API_KEY_RE, "[REDACTED]") : out;
 }
 
@@ -278,8 +470,20 @@ export function sanitizeSingleLine(text: string, maxChars?: number): string {
   if (!stripped) return "";
   const hasMax = typeof maxChars === "number" && Number.isFinite(maxChars) && maxChars > 0;
   const limit = hasMax ? Math.floor(maxChars) : 0;
-  const bufLimit = hasMax ? Math.max(limit + 256, 65_536) : 0;
-  const bounded = hasMax && stripped.length > bufLimit ? stripped.slice(0, bufLimit) : stripped;
+  let bounded = stripped;
+  if (hasMax) {
+    const bufLimit = Math.max(limit + 256, 65_536);
+    if (bounded.length > bufLimit) {
+      // Collapse whitespace runs (keeping single newlines so line-scoped redactors stay intact)
+      // before bounding so huge space padding can never slice a secret in half at bufLimit.
+      bounded = bounded.replace(/[ \t]{2,}/g, " ").replace(/\r?\n[ \t\r\n]*/g, "\n").trim();
+      if (bounded.length > bufLimit) {
+        let cut = bufLimit;
+        while (cut > limit + 16 && !/\s/.test(bounded[cut - 1])) cut--;
+        bounded = cut > limit + 16 ? bounded.slice(0, cut).trimEnd() : bounded.slice(0, bufLimit);
+      }
+    }
+  }
   const clean = redactSensitiveText(bounded).replace(/\s+/g, " ").trim();
   if (hasMax && clean.length > limit) {
     return limit <= 3 ? clean.slice(0, limit) : `${clean.slice(0, limit - 3)}...`;

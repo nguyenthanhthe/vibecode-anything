@@ -1326,7 +1326,7 @@ export function formatPrettyDiagnosis(
     for (const ev of evList.slice(0, 2)) lines.push(`  ${style("evidence:", ANSI.dim, useColor)} ${sanitizeSingleLine(String(ev))}`);
     if (!item.redacted && item.spatialHeatmap) {
       lines.push(`  ${style("spatial:", ANSI.cyan, useColor)} ${sanitizeSingleLine(String(item.spatialHeatmap.summary))}`);
-      for (const gridLine of String(item.spatialHeatmap.asciiGrid).split("\n")) lines.push(`    ${gridLine}`);
+      for (const gridLine of String(item.spatialHeatmap.asciiGrid).split("\n")) lines.push(`    ${redactSensitiveText(gridLine)}`);
     }
     if (!item.redacted && Array.isArray(item.bboxShifts) && item.bboxShifts.length > 0) {
       for (const s of item.bboxShifts.slice(0, 3)) {

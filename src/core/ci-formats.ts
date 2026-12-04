@@ -270,6 +270,8 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
     const holdout = isHoldoutResult(item);
     const cleanId = normalizeSingleLine(redactSensitiveText(item.id)) || "unknown";
     const cleanType = normalizeSingleLine(redactSensitiveText(String(item.type))) || "unknown";
+    const cleanSeverity = normalizeSingleLine(redactSensitiveText(String(item.severity))) || "hard";
+    const cleanStatus = normalizeSingleLine(redactSensitiveText(String(item.status))) || "fail";
     const ruleId = `vibecode/${sanitizeId(item.id)}`;
     const typeTag = `vibecode/${sanitizeId(String(item.type))}`;
     const level: "error" | "warning" =
@@ -280,15 +282,15 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
         id: ruleId,
         shortDescription: {
           text: holdout
-            ? `Holdout ${item.severity} parity invariant (${cleanType})`
-            : `Parity invariant ${cleanId} (${item.severity}, ${cleanType})`
+            ? `Holdout ${cleanSeverity} parity invariant (${cleanType})`
+            : `Parity invariant ${cleanId} (${cleanSeverity}, ${cleanType})`
         },
         defaultConfiguration: { level },
         properties: {
           category: typeTag,
           invariantType: cleanType,
-          severity: item.severity,
-          tags: [typeTag, item.severity, ...(holdout ? ["holdout"] : [])]
+          severity: cleanSeverity,
+          tags: [typeTag, cleanSeverity, ...(holdout ? ["holdout"] : [])]
         }
       });
     }
@@ -309,8 +311,8 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
       properties: {
         invariantId: cleanId,
         invariantType: cleanType,
-        severity: item.severity,
-        status: item.status,
+        severity: cleanSeverity,
+        status: cleanStatus,
         score: finiteNumber(item.score, 0),
         redacted: holdout
       }
@@ -372,7 +374,7 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
     results: sarifResults,
     properties: {
       ...(cleanContractName ? { contractName: cleanContractName } : {}),
-      gateStatus: report.gate?.status ?? "fail",
+      gateStatus: normalizeSingleLine(redactSensitiveText(String(report.gate?.status ?? "fail"))) || "fail",
       compositeScore: finiteNumber(report.compositeScore, 0),
       hardParity: finiteNumber(report.hard?.parity, 0),
       softMeanScore: finiteNumber(report.soft?.meanScore, 0)
@@ -457,7 +459,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
       errorsCount += 1;
       const errMsg = holdout ? getSafeHoldoutHint(item) : summarizeVisibleIssue(item);
       const errBody = holdout ? getSafeHoldoutHint(item) : collectVisibleDetails(item);
-      const errType = `${item.severity}:${cleanType}`;
+      const errType = `${normalizeSingleLine(redactSensitiveText(String(item.severity))) || "hard"}:${cleanType}`;
       testcaseLines.push(`    <testcase ${openAttrs}>`);
       testcaseLines.push(
         `      <error message="${escapeXml(errMsg)}" type="${escapeXml(errType)}">${escapeXml(errBody)}</error>`
@@ -467,7 +469,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
       failuresCount += 1;
       const failMsg = holdout ? getSafeHoldoutHint(item) : summarizeVisibleIssue(item);
       const failBody = holdout ? getSafeHoldoutHint(item) : collectVisibleDetails(item);
-      const failType = `${item.severity}:${cleanType}`;
+      const failType = `${normalizeSingleLine(redactSensitiveText(String(item.severity))) || "hard"}:${cleanType}`;
       testcaseLines.push(`    <testcase ${openAttrs}>`);
       testcaseLines.push(
         `      <failure message="${escapeXml(failMsg)}" type="${escapeXml(failType)}">${escapeXml(failBody)}</failure>`
@@ -498,7 +500,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
   if (cleanTarget) {
     lines.push(`    <properties>`);
     lines.push(`      <property name="target" value="${escapeXml(cleanTarget)}"/>`);
-    lines.push(`      <property name="gateStatus" value="${escapeXml(String(report.gate?.status ?? "fail"))}"/>`);
+    lines.push(`      <property name="gateStatus" value="${escapeXml(normalizeSingleLine(redactSensitiveText(String(report.gate?.status ?? "fail"))) || "fail")}"/>`);
     lines.push(`    </properties>`);
   }
 

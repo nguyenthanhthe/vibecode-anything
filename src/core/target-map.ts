@@ -4,7 +4,7 @@
 
 import { VibecodeError, errorMessage } from "./errors.js";
 import { VALID_DOMAINS } from "./schema.js";
-import { isForbiddenObjectKey, redactSensitiveText } from "./security.js";
+import { isForbiddenObjectKey, redactSensitiveText, stripTerminalEscapes } from "./security.js";
 import type { Domain, Invariant } from "./types.js";
 
 export type TargetMap = Partial<Record<Domain, string>>;
@@ -307,7 +307,8 @@ function secretVariants(val: string, hasPercent: boolean, hasPlus: boolean, hasB
  * overlapping/prefix-colliding secrets (e.g. "supersecret" + "supersecret_admin") never leave fragments.
  */
 export function redactRuntimeVars(text: string, vars?: Record<string, string>): string {
-  const out = String(text ?? "");
+  // Strip terminal/bidi escapes BEFORE matching needles so ANSI-split runtime secrets cannot bypass redaction.
+  const out = stripTerminalEscapes(String(text ?? ""));
   if (!out) return "";
 
   const baseValues = collectRuntimeSecretValues(vars);

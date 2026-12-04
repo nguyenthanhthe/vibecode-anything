@@ -655,7 +655,12 @@ function resolveSafePluginFile(resolvedCwd: string, realCwd: string, rawPath: st
 
   if (!fs.existsSync(resolved)) throw new VibecodeError("NOT_FOUND", `Plugin file not found: ${display}`);
 
-  const realPath = fs.realpathSync(resolved);
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync(resolved);
+  } catch (err: unknown) {
+    throw new VibecodeError("CONFIG_INVALID", `Failed to resolve plugin path ${display}: ${redactSensitiveText(safeToDiagnostic(err).message)}`);
+  }
   const relPost = assertConfinedPluginPath(realPath, realCwd, display);
   if (!fs.statSync(realPath).isFile()) throw new VibecodeError("CONFIG_INVALID", `Plugin path must be a regular file: ${display}`);
 
