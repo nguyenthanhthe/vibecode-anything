@@ -93,3 +93,24 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **140 / 141 passing, 0 failed, 1 auto-skipped** (pre-existing live Playwright Chromium E2E skip due to missing Playwright package in test environment).
 - **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
 - **Roadmap Queue Status:** `5 / 6` items completed (`[x]`), `1 / 6` remaining (`[ ]` — remaining `v0.4-M3` CLI/MCP flags & offline trophy proof).
+
+---
+
+## Cycle 4 — v0.4-M3 Wiring, `gron` Trophy Proof, Testbench Fixes & GitHub CI (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| Testbench Fixes | `20a4078` .. `03f78b0` | Preserved non-root API path+query on single-URL ingest (`src/ingestors/api-repo.ts`), routed URL image capture through `launchBrowser()` (`src/oracles/image.ts`), and verified demo targets #3, #5 (`ffmpeg`), and #6 (`image`) in `docs/demo-testbench.md` | Pre-swarm `master` sync |
+| `m3-wiring` | `880dfc2` | Wired `--no-spec`, `--crawl-depth` (`1..3`), `--holdout-route`, `--reveal-holdouts`, `vibecode://spec`, `preserveHoldouts` in `watch.ts`, `README.md` / `SKILL.md` parity (`52` lines), and M3 CLI/MCP tests | Swarm `m3-wiring` (`gemini-4-neon-high`) — succeeded cleanly |
+| `trophy-gron` | `3ceee2d` | Added `examples/03-gron-cli-rebuild` (aligned with external `~/.vibecode-vault/` / `VIBECODE_VAULT_DIR`), deterministic `.vibecode/SPEC.md` verification, and automated CI test in `test/examples-docs.test.ts` | Swarm `trophy-gron` (`gemini-4-neon-high`) — succeeded cleanly |
+| `ci-exec` | `f2f1fa2` | Added `.github/workflows/ci.yml` (`ubuntu-latest` Node 20/22 + `windows-latest` Node 22) and replaced Windows `.cmd`/`.bat` `shell: true` with `cmd.exe /d /s /c` + `windowsVerbatimArguments: true` (`src/core/exec.ts`, `src/core/adapters.ts`, `src/ingestors/video.ts`) eliminating Node 24 `DEP0190` | Swarm `ci-exec` (`gemini-4-neon-medium`) — succeeded cleanly |
+
+### Verification Metrics (`master`)
+
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **146 / 147 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment), covering `examples/01-cli-rebuild`, `examples/02-web-image-rebuild`, `examples/03-gron-cli-rebuild`, and Windows `.cmd`/`.bat` shim tests.
+- **Differential Benchmark (`npm run bench`):** **23 / 23 subtle bugs caught (100.0%)** vs. **0 / 23 (0.0%)** baseline.
+- **Zero `DEP0190` warnings** across Windows `.cmd`/`.bat` shim tests and live `ffmpeg` E2E tests.

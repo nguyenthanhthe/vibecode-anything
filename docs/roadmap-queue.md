@@ -26,5 +26,17 @@
 - [x] **Daily-Driver Visual, Video-to-Web & Reliability Upgrade**
   - **Scope:** Workspace-aware `playwright-core` + system Chrome/Edge discovery and shared `launchBrowser()` (`src/core/adapters.ts`, `src/core/doctor.ts`); hybrid scene + periodic dense video backfill, `--crop` filter wiring, deterministic `LayoutRegion.kind` classification, and live `http://` URL scroll verification in `src/oracles/video.ts`; OS-external holdout vault (`~/.vibecode-vault/<sha256-16>/holdouts.json`) + `src/core/anti-cheat.ts` (`STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`); deterministic CLI sandbox (`TZ=UTC`, `LC_ALL=C`, child tree timeout kill, `--fs-diff` snapshot verification via `src/core/fs-snapshot.ts`); SPA `networkidle` fallback, interactive landmarks, `pageerror`/`>=500` checks, auth `--header`/`--storage-state` forwarding, and `--from-commands`/`--from-har` trace ingestion (`src/ingestors/trace.ts`) with secret header redaction; CLI/MCP strict wiring, visible-only `repro`, docs parity (`README.md`, `SKILL.md` 52 lines), and `test/reliability-e2e.test.ts`.
 
-- [ ] **[v0.4-M3] Deterministic .vibecode/SPEC.md Generator, CLI/MCP Wiring & Real-World Trophy Proof (#3)**
-  - **Scope:** `src/core/spec-writer.ts` (`buildSpecMarkdown`, `writeSpecFile`) and automatic `.vibecode/SPEC.md` generation on `ingest` are shipped; remaining CLI/MCP items are `--no-spec`, `--crawl-depth`, `--holdout-route`, and `--reveal-holdouts` in `src/cli.ts`, `noSpec`/`crawlDepth`/`holdoutRoutes` + `vibecode://spec` in `src/mcp/server.ts`, plus an offline trophy proof example.
+- [x] **[v0.4-M3] Deterministic .vibecode/SPEC.md Generator, CLI/MCP Wiring & Real-World Trophy Proof (#3)**
+  - **Scope:** Wired `--no-spec`, `--crawl-depth`, `--holdout-route`, and `--reveal-holdouts` in `src/cli.ts`, `noSpec`/`crawlDepth`/`holdoutRoutes` + `vibecode://spec` in `src/mcp/server.ts`, and added `examples/03-gron-cli-rebuild` (external holdout vault, deterministic `SPEC.md`, strict parity proof) + CI coverage in `test/examples-docs.test.ts`.
+
+- [x] **GitHub Actions CI Matrix & Zero-Warning Windows `.cmd` Execution**
+  - **Scope:** `.github/workflows/ci.yml` (`ubuntu-latest` Node 20/22 + `windows-latest` Node 22) and eliminating Node 24 `DEP0190` in `src/core/exec.ts` / `src/core/adapters.ts` / `src/ingestors/video.ts`.
+
+- [ ] **[v0.4.0] Self-Contained `.vibecode/report.html`, Closed-Loop `vibecode-anything run` & Smart Replay Cache**
+  - **Scope:** Interactive Before/After image slider + pixel-diff toggle + SVG convergence chart + XSS/redaction-safe `.vibecode/report.html` (`src/core/html-report.ts`), Goldfish fresh-context `claude`/`codex`/`agy`/`opencode`/`mock:` agent runner (`src/core/agent-adapter.ts`, `src/core/run.ts`), deterministic replay cache (`src/core/cache.ts`), `run` + `report` CLI subcommands, and `vibecode://report` MCP resource.
+
+- [ ] **35+ Mutant Benchmarks, `04-autonomous-run-loop` Showcase & Repository Viral Polish**
+  - **Scope:** Expand `benchmarks/run.ts` to 35+ mutants across all 6 domains + anti-cheat/holdout evasion, add `examples/04-autonomous-run-loop`, and ship `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, issue templates, and polished `README.md`.
+
+- [ ] **Multi-Client Ecosystem (`codex`/`opencode`/`windsurf`/`cline`) & Adversarial Hardening**
+  - **Scope:** Expand `src/setup/index.ts` and `src/core/doctor.ts`, run adversarial fuzz tests (`test/adversarial-hardening.test.ts`), and polish `detectDomain` & CLI summary ergonomics.

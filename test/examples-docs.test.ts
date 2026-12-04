@@ -192,6 +192,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
   assert.match(readme, /node benchmarks\/runner\.ts/);
   assert.match(readme, /node examples\/01-cli-rebuild\/run\.ts/);
   assert.match(readme, /node examples\/02-web-image-rebuild\/run\.ts/);
+  assert.match(readme, /node examples\/03-gron-cli-rebuild\/run\.ts/);
 
   // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.3 flags, MCP tools/resources, and setup
   const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");
@@ -214,6 +215,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     "vibecode_diff",
     "vibecode_doctor",
     "vibecode://contract",
+    "vibecode://spec",
     "vibecode://last-report"
   ]) {
     assert.ok(skill.includes(mcpItem), `SKILL.md missing MCP surface "${mcpItem}"`);

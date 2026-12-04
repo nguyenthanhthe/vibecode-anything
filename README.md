@@ -134,12 +134,14 @@ Self-contained, offline, zero-dependency walkthroughs live in [`examples/`](exam
 ```bash
 node examples/01-cli-rebuild/run.ts        # CLI ingest -> broken build fails (exit 1) -> diff -> fixed passes (exit 0)
 node examples/02-web-image-rebuild/run.ts  # Web HTTP fallback + pure-Node PNG soft-warn vs --strict + diff PNG
+node examples/03-gron-cli-rebuild/run.ts   # Real-world gron CLI rebuild -> external holdout redaction -> deterministic SPEC.md
 ```
 
 | Walkthrough | Domains | What It Proves |
 | :--- | :--- | :--- |
 | [Example 01 — CLI Rebuild (`invoice-cli`)](examples/01-cli-rebuild/README.md) | `cli` | Catches a dropped `qty` multiplier that still exits `0` with valid JSON keys, inspects the exact diff, and verifies the fixed rebuild (`100%` hard parity). |
 | [Example 02 — Web & Image Rebuild (`StatusPulse`)](examples/02-web-image-rebuild/README.md) | `web`, `image` | Catches missing `<nav>` / `<table>` / `<title>` on HTTP `200` routes via `fetch` fallback, then compares default soft-warn (`exit 0`) vs `--strict` (`exit 1`) + pixel-diff PNG. |
+| [Example 03 — Real-World `gron` CLI Rebuild (`gron-cli`)](examples/03-gron-cli-rebuild/README.md) | `cli` | Rebuilds `gron` + `--ungron` against isolated external holdout probes, verifies byte-for-byte deterministic `.vibecode/SPEC.md`, redacts failing holdouts, and proves `100%` strict parity. |
 
 ## Benchmarks
 
