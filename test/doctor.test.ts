@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { probeAdapters } from "../dist/core/adapters.js";
-import { runDoctor } from "../dist/core/doctor.js";
+import { formatPrettyDoctor, runDoctor } from "../dist/core/doctor.js";
 import type { BinaryProbeResult, DoctorCheck, DoctorDeps } from "../dist/core/doctor.js";
 import type { AdapterProbeResults } from "../dist/core/types.js";
 import { runSetup } from "../dist/setup/index.js";
@@ -470,5 +470,173 @@ test("runDoctor resolves workspace playwright-core and VIBECODE_CHROME_PATH offl
     assert.ok((pwCheck?.message ?? "").includes(fakeBrowser));
   } finally {
     cleanup(cwd, homeDir);
+  }
+});
+
+test("runDoctor reports coding agent CLIs (0, subset, all 4) without altering summary or exitCode", async () => {
+  const cwd = tempDir("vibecode-doctor-agents-cwd-");
+  const homeDir = tempDir("vibecode-doctor-agents-home-");
+  try {
+    await runSetup({ cwd, homeDir, clients: ["auto"], scope: "project" });
+
+    // Case 1: 0 agents detected (even in strict mode, exitCode stays 0 and summary.total === 7)
+    const noneReport = await runDoctor(
+      { cwd, homeDir, strict: true },
+      healthyDeps({ findExecutable: () => null })
+    );
+    assert.equal(noneReport.exitCode, 0);
+    assert.equal(noneReport.ok, true);
+    assert.deepEqual(noneReport.summary, { total: 7, ok: 7, warn: 0, fail: 0, requiredFailed: 0 });
+    assert.deepEqual(noneReport.agents.detected, []);
+    assert.deepEqual(
+      noneReport.agents.entries.map((entry) => entry.agent),
+      ["claude", "codex", "agy", "opencode"]
+    );
+    for (const entry of noneReport.agents.entries) {
+      assert.equal(entry.available, false);
+      assert.equal(entry.path, undefined);
+      assert.ok(entry.installHint && entry.installHint.length > 0, `${entry.agent} should include installHint`);
+    }
+    assert.equal(
+      noneReport.agents.entries.find((e) => e.agent === "claude")?.installHint,
+      "npm install -g @anthropic-ai/claude-code"
+    );
+    assert.equal(
+      noneReport.agents.entries.find((e) => e.agent === "codex")?.installHint,
+      "npm install -g @openai/codex"
+    );
+    assert.equal(
+      noneReport.agents.entries.find((e) => e.agent === "agy")?.installHint,
+      "Install Antigravity CLI (agy)"
+    );
+    assert.equal(
+      noneReport.agents.entries.find((e) => e.agent === "opencode")?.installHint,
+      "npm install -g opencode-ai"
+    );
+
+    // Case 2: subset (claude, agy) detected
+    const subsetPaths: Record<string, string> = {
+      claude: "/usr/local/bin/claude",
+      agy: "C:\\Tools\\agy.cmd"
+    };
+    const subsetReport = await runDoctor(
+      { cwd, homeDir },
+      healthyDeps({ findExecutable: (name) => subsetPaths[name] ?? null })
+    );
+    assert.equal(subsetReport.exitCode, 0);
+    assert.deepEqual(subsetReport.summary, { total: 7, ok: 7, warn: 0, fail: 0, requiredFailed: 0 });
+    assert.deepEqual(subsetReport.agents.detected, ["claude", "agy"]);
+    assert.deepEqual(subsetReport.agents.entries.find((e) => e.agent === "claude"), {
+      agent: "claude",
+      available: true,
+      path: "/usr/local/bin/claude"
+    });
+    assert.deepEqual(subsetReport.agents.entries.find((e) => e.agent === "agy"), {
+      agent: "agy",
+      available: true,
+      path: "C:\\Tools\\agy.cmd"
+    });
+    assert.equal(subsetReport.agents.entries.find((e) => e.agent === "codex")?.available, false);
+    assert.equal(subsetReport.agents.entries.find((e) => e.agent === "opencode")?.available, false);
+
+    // Case 3: all 4 agents detected
+    const allReport = await runDoctor(
+      { cwd, homeDir },
+      healthyDeps({ findExecutable: (name) => `/opt/bin/${name}` })
+    );
+    assert.equal(allReport.exitCode, 0);
+    assert.deepEqual(allReport.summary, { total: 7, ok: 7, warn: 0, fail: 0, requiredFailed: 0 });
+    assert.deepEqual(allReport.agents.detected, ["claude", "codex", "agy", "opencode"]);
+    for (const entry of allReport.agents.entries) {
+      assert.equal(entry.available, true);
+      assert.equal(entry.path, `/opt/bin/${entry.agent}`);
+      assert.equal(entry.installHint, undefined);
+    }
+  } finally {
+    cleanup(cwd, homeDir);
+  }
+});
+
+test("formatPrettyDoctor renders healthy, warning, and failing dashboards cleanly with and without ANSI color", async () => {
+  const cwd = tempDir("vibecode-doctor-pretty-cwd-");
+  const homeDir = tempDir("vibecode-doctor-pretty-home-");
+  const warnCwd = tempDir("vibecode-doctor-pretty-warn-cwd-");
+  const warnHome = tempDir("vibecode-doctor-pretty-warn-home-");
+  try {
+    await runSetup({ cwd, homeDir, clients: ["auto"], scope: "project" });
+
+    // Healthy report (subset of coding agents detected)
+    const healthy = await runDoctor(
+      { cwd, homeDir, scope: "project" },
+      healthyDeps({
+        findExecutable: (name) => (name === "claude" || name === "agy" ? `/bin/${name}` : null)
+      })
+    );
+    const healthyPlainDefault = formatPrettyDoctor(healthy);
+    const healthyPlain = formatPrettyDoctor(healthy, { color: false });
+    assert.equal(healthyPlainDefault, healthyPlain);
+    assert.equal(healthyPlain.includes("\x1b["), false, "color: false must emit zero ANSI escapes");
+    assert.match(healthyPlain, /vibecode-anything doctor \[HEALTHY\]/);
+    assert.match(healthyPlain, /Scope: project \| Strict: off/);
+    assert.match(healthyPlain, /\[OK\]\s+Node\.js/);
+    assert.match(healthyPlain, /\[OK\]\s+MCP registration/);
+    assert.match(healthyPlain, /3\/7 registered \(claude-code, cursor, antigravity\)/);
+    assert.match(healthyPlain, /Autonomous Coding Agents \(vibecode-anything run\): 2\/4 detected/);
+    assert.match(healthyPlain, /\[OK\]\s+claude\s+\/bin\/claude/);
+    assert.match(healthyPlain, /\[OK\]\s+agy\s+\/bin\/agy/);
+    assert.match(healthyPlain, /codex\s+not found \(npm install -g @openai\/codex\)/);
+    assert.match(healthyPlain, /opencode\s+not found \(npm install -g opencode-ai\)/);
+    assert.match(healthyPlain, /Summary: 7 ok, 0 warn, 0 fail/);
+
+    const healthyColored = formatPrettyDoctor(healthy, { color: true });
+    assert.equal(healthyColored.includes("\x1b["), true, "color: true must emit ANSI escapes");
+    assert.match(healthyColored, /vibecode-anything doctor/);
+    assert.match(healthyColored, /HEALTHY/);
+    assert.match(healthyColored, /Autonomous Coding Agents \(vibecode-anything run\)/);
+    for (const agent of ["claude", "codex", "agy", "opencode"]) {
+      assert.ok(healthyColored.includes(agent), `colored output should include ${agent}`);
+    }
+
+    // Warning report (optional adapters missing, MCP unregistered)
+    const warning = await runDoctor(
+      { cwd: warnCwd, homeDir: warnHome, scope: "project" },
+      healthyDeps({
+        probeAdapters: async () => probeResults(false),
+        probeBinary: async () => ({ available: false, error: "spawn ENOENT" }),
+        findExecutable: () => null
+      })
+    );
+    const warnPlain = formatPrettyDoctor(warning, { color: false });
+    assert.equal(warnPlain.includes("\x1b["), false);
+    assert.match(warnPlain, /vibecode-anything doctor \[WARNINGS\]/);
+    assert.match(warnPlain, /\[WARN\]\s+Playwright/);
+    assert.match(warnPlain, /\[WARN\]\s+MCP registration/);
+    assert.match(warnPlain, /0\/7 registered/);
+    assert.match(warnPlain, /hint: vibecode-anything setup --clients auto --scope project/);
+    assert.match(warnPlain, /Autonomous Coding Agents \(vibecode-anything run\): 0\/4 detected/);
+    assert.match(warnPlain, /Summary: 1 ok, 6 warn, 0 fail/);
+
+    // Failing report (outdated Node.js)
+    const failing = await runDoctor(
+      { cwd, homeDir, scope: "project", strict: true },
+      healthyDeps({
+        nodeVersion: "18.19.0",
+        findExecutable: (name) => `/bin/${name}`
+      })
+    );
+    const failPlain = formatPrettyDoctor(failing, { color: false });
+    assert.equal(failPlain.includes("\x1b["), false);
+    assert.match(failPlain, /vibecode-anything doctor \[FAIL\]/);
+    assert.match(failPlain, /Scope: project \| Strict: on/);
+    assert.match(failPlain, /\[FAIL\]\s+Node\.js/);
+    assert.match(failPlain, /hint: Install Node\.js >= 20\.0\.0/);
+    assert.match(failPlain, /Autonomous Coding Agents \(vibecode-anything run\): 4\/4 detected/);
+    assert.match(failPlain, /Summary: 6 ok, 0 warn, 1 fail/);
+
+    const failColored = formatPrettyDoctor(failing, { color: true });
+    assert.equal(failColored.includes("\x1b["), true);
+    assert.match(failColored, /FAIL/);
+  } finally {
+    cleanup(cwd, homeDir, warnCwd, warnHome);
   }
 });
