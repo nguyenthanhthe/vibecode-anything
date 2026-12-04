@@ -210,10 +210,12 @@ export {
 
 // Watch mode
 export {
+  formatPrettyWatchEvent,
   formatWatchEvent,
   startWatch
 } from "./core/watch.js";
 export type {
+  FormatPrettyWatchOptions,
   WatchDeps,
   WatchFsWatcher,
   WatchHandle,

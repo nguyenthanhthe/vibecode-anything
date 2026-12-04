@@ -332,3 +332,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **262 / 263 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **50 / 50 subtle bugs caught (100.0%)** across all 8 benchmark tasks & 9 categories vs. **0 / 50 (0.0%)** baseline; warm `--cache` replay achieved **2.82x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **92 files**, `239.0 kB` tarball (`1.1 MB` unpacked), includes `dist/ingestors/graphql.js` + `.d.ts`, zero test/temp leaks.
+
+---
+
+## Cycle 15 — `56 / 56` Subtle-Bug Benchmarks, GraphQL Showcase & Watch `--cache` / `--pretty` (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `watch-cache-pretty` | `d2a0139` | Added `useCache`, `headers`, and `storageState` forwarding into `OracleContext` plus colorized/plain holdout-safe `formatPrettyWatchEvent` (`src/core/watch.ts`, `test/slices-watch.test.ts`, `12/12` pass) | Swarm `watch-cache-pretty` (`gemini-4-neon-high`) — succeeded cleanly |
+| `bench-graphql-curl` | `1517b05` | Added `benchmarks/tasks/09-graphql-api` + 6 GraphQL/Copy-as-cURL subtle mutants (`graphql-partial-errors-on-200`, `graphql-nonnull-field-null`, `graphql-enum-value-drift`, `curl-nested-type-drift`, `curl-missing-required-key`, `curl-subset-value-drift`) reaching **56 / 56 (`100.0%`)** vs `0 / 56` baseline | Swarm `bench-graphql-curl` (`gemini-4-neon-high`) — succeeded cleanly |
+| `graphql-showcase` | `dd25c7c` | Created offline `examples/08-graphql-api-rebuild/` demonstrating zero-flag GraphQL SDL auto-ingest, secret stripping, HTTP 200 error/non-null drift detection, `verify --pretty`, and `doctor --pretty` (`test/examples-docs.test.ts`, `10/10` pass) | Swarm `graphql-showcase` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 15 Wiring & Docs | Coordinator | Wired `watch --cache`, `--header`, `--storage-state`, `--pretty` (`src/cli.ts`, `src/index.ts`), synced **56 / 56** badges/tables/flags across `README.md`, `SKILL.md`, `docs/index.html`, `test/pages-site.test.ts`, `test/sdk-exports.test.ts`, `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 15`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **265 / 266 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **56 / 56 subtle bugs caught (100.0%)** across all 9 benchmark tasks & 9 categories vs. **0 / 56 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **92 files**, `240.7 kB` tarball (`1.1 MB` unpacked), zero test/temp leaks.

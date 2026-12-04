@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-100%25-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
-[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(50%2F50)-16a34a?style=flat-square)](#benchmarks)
+[![Oracle Accuracy](https://img.shields.io/badge/oracle%20accuracy-100%25%20(56%2F56)-16a34a?style=flat-square)](#benchmarks)
 
 [Why It Exists](#why-vibecode-anything) · [Interactive Demo](docs/index.html) · [3-Step Showcase](#3-step-showcase) · [Visual Proof Report](#visual-proof-report-vibecodereporthtml) · [Quick Start](#quick-start) · [What You Can Verify](#what-you-can-verify) · [Examples](#examples) · [Benchmarks](#benchmarks) · [CLI Reference](#cli-reference) · [FAQ](#faq)
 
@@ -208,6 +208,7 @@ node examples/03-gron-cli-rebuild/run.ts     # Real-world gron CLI rebuild -> ex
 node examples/04-autonomous-run-loop/run.ts  # Closed-loop Goldfish run (mock agent): Iter 1 fail -> Iter 2 fix -> 100% + report.html
 node examples/05-openapi-yaml-rebuild/run.ts # OpenAPI 3.0.3 YAML auto-ingest -> HTTP verify --pretty -> badge SVG + PR Markdown
 node examples/07-curl-postman-rebuild/run.ts # Copy-as-cURL & Postman v2.1 auto-ingest -> pretty DX -> SARIF/JUnit/badge/MD
+node examples/08-graphql-api-rebuild/run.ts  # GraphQL SDL auto-ingest -> HTTP 200 errors/non-null drift -> doctor --pretty
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -218,6 +219,7 @@ node examples/07-curl-postman-rebuild/run.ts # Copy-as-cURL & Postman v2.1 auto-
 | [Example 04 — Autonomous Goldfish `run` Loop](examples/04-autonomous-run-loop/README.md) | `cli` | Drives `vibecode-anything run` end-to-end with a deterministic fresh-context mock agent from failing build to `100%` parity and writes `.vibecode/report.html`. |
 | [Example 05 — OpenAPI 3.0.3 YAML API Rebuild (`petstore`)](examples/05-openapi-yaml-rebuild/README.md) | `api` | Auto-ingests OpenAPI 3.0.3 YAML (`$ref` + `allOf`) without `--domain`, catches schema/filter/404 bugs on HTTP `200`, passes `--pretty`, and emits `.vibecode/report.html`, parity SVG badge, and PR Markdown summary. |
 | [Example 07 — Copy-as-cURL & Postman v2.1 Rebuild](examples/07-curl-postman-rebuild/README.md) | `api` | Zero-flag Copy-as-cURL & Postman v2.1 auto-ingest with secret stripping, `--pretty` (`verify`, `status`, `diff`), and HTML/SVG/Markdown/SARIF 2.1.0/JUnit XML exports. |
+| [Example 08 — GraphQL SDL API Rebuild](examples/08-graphql-api-rebuild/README.md) | `api` | Zero-flag GraphQL SDL auto-ingest with secret stripping & mutation skipping, HTTP 200 `errors`/non-null drift detection, `verify --pretty`, and `doctor --pretty`. |
 
 ## Benchmarks
 
@@ -229,12 +231,12 @@ Run the self-contained differential mutation, anti-cheat, holdout, and replay-ca
 | `web` | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `image` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `video` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
-| `api` | 11 | 0 / 11 (0.0%) | **11 / 11 (100.0%)** |
+| `api` | 17 | 0 / 17 (0.0%) | **17 / 17 (100.0%)** |
 | `repo` | 5 | 0 / 5 (0.0%) | **5 / 5 (100.0%)** |
 | `anticheat` (`STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
 | `holdout` (External `~/.vibecode-vault` edge/boundary checks) | 6 | 0 / 6 (0.0%) | **6 / 6 (100.0%)** |
 | `sandbox` (`--fs-diff` silent mutations & env drift) | 3 | 0 / 3 (0.0%) | **3 / 3 (100.0%)** |
-| **Total** | **50** | **0 / 50 (0.0%)** | **50 / 50 (100.0%)** |
+| **Total** | **56** | **0 / 56 (0.0%)** | **56 / 56 (100.0%)** |
 
 Warm `--cache` replay verification on `01-cli-csv-tool` caches `13 / 17` visible invariants (`4` holdouts always stay live) for a **~2.6x–3.7x** local speedup.
 
@@ -260,7 +262,7 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `verify` | Run the differential oracle and write `.vibecode/last-report.json` + `.vibecode/report.html` | `--target <cmd-or-url>`, `--strict`, `--invariant <id>` (repeatable), `--slice <id>` (repeatable), `--reveal-holdouts`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `run` | Autonomous fresh-context slice loop until parity passes or safe stop | `--target <cmd-or-url>`, `--source <ref>`, `--domain <domain>`, `--agent <auto\|claude\|codex\|agy\|opencode\|mock:script>`, `--max-iterations <n>`, `--max-minutes <m>`, `--slice <id>` (repeatable), `--strict`, `--dry-run`, `--force`, `--no-report`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `report` | Generate self-contained HTML report, parity SVG badge, PR Markdown summary, SARIF 2.1.0, or JUnit XML | `--out <file>`, `--badge <file.svg>`, `--markdown <file.md>`, `--sarif <file.sarif>`, `--junit <file.xml>`, `--no-report` |
-| `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable) |
+| `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable), `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `status` | Show contract metadata, adapter availability, slice summary, and last report summary | `--pretty` |
 | `diff` | Print the full last result (or one invariant result) from `.vibecode/last-report.json` | `--invariant <id>`, `--id <id>`, `--pretty` |
 | `doctor` | Report environment health: Node, optional adapters, optional CLIs, coding agents, and MCP registration | `--scope <project\|global>`, `--strict`, `--antigravity-dir <dir>`, `--pretty` |

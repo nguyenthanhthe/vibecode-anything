@@ -61,3 +61,6 @@
 
 - [x] **Zero-Dep GraphQL SDL/Introspection Ingestor, `doctor --pretty` + Agent Detection & cURL/Postman Walkthrough**
   - **Scope:** Zero-dep `ingestGraphql` / `parseGraphqlSchema` (`src/ingestors/graphql.ts`, `test/graphql-ingest.test.ts`) auto-detected for `.graphql`/`.gql`/introspection JSON, coding agent PATH probing + `formatPrettyDoctor` wired into `doctor --pretty` (`src/core/doctor.ts`, `src/cli.ts`), offline `examples/07-curl-postman-rebuild`, and GitHub repository discovery topics.
+
+- [x] **56/56 Subtle-Bug Benchmark Suite, GraphQL Showcase & Watch `--cache` + `--pretty` Upgrades**
+  - **Scope:** Added `benchmarks/tasks/09-graphql-api` + 6 GraphQL/Copy-as-cURL subtle-bug mutants reaching `56 / 56` (`100.0%`) vs `0 / 56` baseline (`benchmarks/run.ts`), offline `examples/08-graphql-api-rebuild`, and `watch --cache`, `--header`, `--storage-state`, `--pretty` (`src/core/watch.ts`, `src/cli.ts`, `test/slices-watch.test.ts`).

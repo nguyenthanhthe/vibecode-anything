@@ -26,7 +26,7 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - Visible failures include copy-pasteable `repro` commands and `antiCheat` diagnostics.
 
 4. **Watch & Diagnose**
-   - `vibecode-anything watch --target "<cmd-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]` re-verifies on edits while preserving holdouts.
+   - `vibecode-anything watch --target "<cmd-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]` re-verifies on edits while preserving holdouts.
    - `vibecode-anything doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]` checks Node, adapters, agent CLIs, and MCP registration.
 
 5. **Inspect Status & Diffs**

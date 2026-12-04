@@ -12,7 +12,7 @@ import { detectDomain, ingest } from "./ingestors/index.js";
 import { verifyContract } from "./oracles/index.js";
 import { probeAdapters } from "./core/adapters.js";
 import { resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "./core/slices.js";
-import { startWatch, formatWatchEvent } from "./core/watch.js";
+import { startWatch, formatWatchEvent, formatPrettyWatchEvent } from "./core/watch.js";
 import { formatPrettyDoctor, runDoctor } from "./core/doctor.js";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import { makeDefaultContract, VALID_DOMAINS } from "./core/schema.js";
@@ -683,6 +683,9 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
   const sliceIds = splitCsvFlags(flagList(flags, "slice"));
   const invariantIds = flagList(flags, "invariant").filter((x): x is string => typeof x === "string");
   const watchPaths = flagList(flags, "watch-path").filter((x): x is string => typeof x === "string");
+  const headers = parseHeaderFlags(flags);
+  const storageState = parseFileFlag(flags, "storage-state");
+  const usePretty = flags.pretty === true;
 
   const controller = new AbortController();
   const stop = (): void => controller.abort();
@@ -696,11 +699,17 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
       ...(watchPaths.length > 0 ? { watchPaths } : {}),
       ...(debounceMs !== undefined ? { debounceMs } : {}),
       strict: flags.strict === true,
+      ...(flags.cache === true ? { useCache: true } : {}),
+      ...(headers !== undefined ? { headers } : {}),
+      ...(storageState !== undefined ? { storageState } : {}),
       ...(sliceIds.length > 0 ? { sliceIds } : {}),
       ...(invariantIds.length > 0 ? { invariantIds } : {}),
       signal: controller.signal,
       onRun: (event) => {
-        process.stdout.write(formatWatchEvent(event) + "\n");
+        const line = usePretty
+          ? formatPrettyWatchEvent(event, { color: Boolean(process.stdout.isTTY) })
+          : formatWatchEvent(event);
+        process.stdout.write(line + "\n");
         process.exitCode = event.report.gate.exitCode;
       },
       onError: (err) => {
@@ -839,6 +848,7 @@ Commands:
   report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]
                                                Generate visual HTML proof, SVG parity badge, PR Markdown, SARIF 2.1.0, or JUnit XML
   watch --target "<command-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict]
+        [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
   diff [--invariant <id>] [--pretty]           Show the last result/diff for one invariant or full report

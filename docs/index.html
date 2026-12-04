@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>vibecode-anything v0.4.0 — Differential Verification Oracle for Coding Agents</title>
-  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 50 / 50 (100%) accuracy, 0 runtime dependencies.">
+  <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 56 / 56 (100%) accuracy, 0 runtime dependencies.">
   <meta name="theme-color" content="#0f172a">
   <style>
     :root {
@@ -906,8 +906,8 @@
         <div class="kpi-grid" aria-label="Key metrics">
           <div class="kpi-card" style="--kpi-accent: #16a34a;">
             <div class="kpi-label">Oracle Accuracy</div>
-            <div class="kpi-value">50 / 50</div>
-            <div class="kpi-sub">100.0% caught vs 0 / 50 naive baseline</div>
+            <div class="kpi-value">56 / 56</div>
+            <div class="kpi-sub">100.0% caught vs 0 / 56 naive baseline</div>
           </div>
           <div class="kpi-card" style="--kpi-accent: #38bdf8;">
             <div class="kpi-label">Runtime Dependencies</div>
@@ -1457,15 +1457,15 @@ writeJunitXml(report, <span class="tok-str">".vibecode/junit.xml"</span>);</pre>
             <div class="bench-row" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">api</span>
-                <span class="bench-cat-note">11 mutants · OpenAPI, GraphQL, Postman, cURL &amp; 404s</span>
+                <span class="bench-cat-note">17 mutants · OpenAPI, GraphQL, Postman, cURL &amp; 404s</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">11 / 11 (100.0%)</div>
-                <div class="score-base">0 / 11 (0.0%)</div>
+                <div class="score-oracle">17 / 17 (100.0%)</div>
+                <div class="score-base">0 / 17 (0.0%)</div>
               </div>
             </div>
 
@@ -1532,15 +1532,15 @@ writeJunitXml(report, <span class="tok-str">".vibecode/junit.xml"</span>);</pre>
             <div class="bench-row bench-row-total" role="listitem">
               <div class="bench-cat">
                 <span class="bench-cat-name">Total Across All 9 Categories</span>
-                <span class="bench-cat-note">50 reproducible tasks · offline zero-dep suite</span>
+                <span class="bench-cat-note">56 reproducible subtle bugs · offline zero-dep suite</span>
               </div>
               <div class="bar-stack" aria-hidden="true">
                 <div class="bar-track"><div class="bar-fill-oracle"></div></div>
                 <div class="bar-track"><div class="bar-fill-base"></div></div>
               </div>
               <div class="bench-scores">
-                <div class="score-oracle">50 / 50 (100.0%)</div>
-                <div class="score-base">0 / 50 (0.0%)</div>
+                <div class="score-oracle">56 / 56 (100.0%)</div>
+                <div class="score-base">0 / 56 (0.0%)</div>
               </div>
             </div>
           </div>
