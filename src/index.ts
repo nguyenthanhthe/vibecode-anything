@@ -303,6 +303,26 @@ export type {
   ExportHarResult
 } from "./core/har-export.js";
 export {
+  exportGraphqlSchema,
+  writeGraphqlSchema,
+  formatPrettyGraphqlExport
+} from "./core/graphql-export.js";
+export type {
+  ExportGraphqlOptions,
+  ExportGraphqlResult,
+  GraphqlExportFormat
+} from "./core/graphql-export.js";
+export {
+  exportMcpServer,
+  writeMcpServer,
+  formatPrettyMcpExport
+} from "./core/mcp-export.js";
+export type {
+  ExportMcpOptions,
+  ExportMcpResult,
+  McpExportFormat
+} from "./core/mcp-export.js";
+export {
   compileMockRoutes,
   createContractMockServer,
   formatPrettyMockServer,

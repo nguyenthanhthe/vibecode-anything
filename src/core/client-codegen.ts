@@ -61,12 +61,12 @@ const SECRET_FIELD_NAME_RE =
 const AUTH_SCHEME_VALUE_RE = /^\s*(?:bearer|basic|token|digest|apikey)\s+\S+/i;
 const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
-const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
+const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
 const INLINE_BASIC_TOKEN_RE = /\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
 const INLINE_SCHEME_TOKEN_RE = /\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{4,}/gi;
 const INLINE_DIGEST_TOKEN_RE =
-  /\b(Digest)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*)/gi;
+  /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{6,}={0,2})/gi;
 
 const TS_RESERVED_WORDS = new Set<string>([
   "abstract", "any", "as", "asserts", "async", "await", "bigint", "boolean",
@@ -81,7 +81,8 @@ const TS_RESERVED_WORDS = new Set<string>([
   "unknown", "var", "void", "while", "with", "yield",
   "__proto__", "prototype", "toString", "valueOf", "hasOwnProperty",
   "request", "baseUrl", "defaultHeaders", "fetchImpl", "ClientOptions",
-  "RequestOptions", "ApiClientError", "createClient", "Object", "Error", "Function"
+  "RequestOptions", "ApiClientError", "createClient", "Object", "Error", "Function",
+  "Promise", "Record", "Omit", "URL", "Map", "Set", "Array", "RequestInit", "Response", "Headers", "ReadableStream"
 ]);
 
 const PYTHON_RESERVED_WORDS = new Set<string>([
@@ -199,7 +200,20 @@ function sanitizeUrlInText(rawUrl: string): string {
     return parsed.toString();
   } catch {
     const hashIdx = withoutAuth.indexOf("#");
-    return hashIdx >= 0 ? withoutAuth.slice(0, hashIdx) : withoutAuth;
+    const noHash = hashIdx >= 0 ? withoutAuth.slice(0, hashIdx) : withoutAuth;
+    const qIdx = noHash.indexOf("?");
+    if (qIdx < 0) return noHash;
+    const basePart = noHash.slice(0, qIdx);
+    const params = new URLSearchParams(noHash.slice(qIdx + 1));
+    const safeParams = new URLSearchParams();
+    for (const [k, v] of params.entries()) {
+      const trimmedKey = k.trim();
+      if (!trimmedKey || isForbiddenKey(trimmedKey) || isSensitiveQueryName(trimmedKey)) continue;
+      if (isAuthSchemeValue(v) || /\.vibecode-vault/i.test(v)) continue;
+      safeParams.append(k, redactVaultPaths(v));
+    }
+    const serialized = safeParams.toString();
+    return serialized ? `${basePart}?${serialized}` : basePart;
   }
 }
 
@@ -375,9 +389,9 @@ function sanitizeHeaders(rawHeaders: unknown): Array<[string, string]> {
   const byLower = new Map<string, [string, string]>();
 
   for (const rawKey of Object.keys(rawHeaders)) {
-    if (isForbiddenKey(rawKey)) continue;
-    const cleanKey = rawKey.replace(/[\r\n\0\x00-\x1f\x7f]+/g, "").trim();
-    if (!cleanKey || !HEADER_NAME_TOKEN_RE.test(cleanKey)) continue;
+    const cleanKey = rawKey.replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, "").trim();
+    if (!cleanKey || isForbiddenKey(cleanKey) || isForbiddenKey(cleanKey.toLowerCase())) continue;
+    if (!HEADER_NAME_TOKEN_RE.test(cleanKey)) continue;
     if (isSensitiveHeaderName(cleanKey) || /\.vibecode-vault/i.test(cleanKey)) continue;
 
     const rawVal = rawHeaders[rawKey];
@@ -435,7 +449,24 @@ function sanitizeJsonValue(
   if (value === null || value === undefined) return value;
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string") return sanitizeText(value);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (
+      depth < MAX_BODY_DEPTH &&
+      ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]")))
+    ) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed !== null && typeof parsed === "object") {
+          return JSON.stringify(sanitizeJsonValue(parsed, depth + 1, seen));
+        }
+      } catch {
+        // Fall through to plain text sanitization
+      }
+    }
+    return sanitizeText(value);
+  }
   if (depth >= MAX_BODY_DEPTH) return null;
   if (typeof value !== "object") return undefined;
   if (seen.has(value)) return null;
@@ -448,16 +479,18 @@ function sanitizeJsonValue(
     const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(value as Record<string, unknown>)) {
       if (isForbiddenKey(key)) continue;
+      const cleanKey = sanitizeText(key).replace(/\0/g, "");
+      if (!cleanKey || isForbiddenKey(cleanKey)) continue;
       const rawVal = (value as Record<string, unknown>)[key];
       if (rawVal === undefined || typeof rawVal === "function" || typeof rawVal === "symbol") {
         continue;
       }
-      if (isSecretFieldName(key)) {
-        out[key] = typeof rawVal === "object" && rawVal !== null
+      if (isSecretFieldName(key) || isSecretFieldName(cleanKey)) {
+        out[cleanKey] = typeof rawVal === "object" && rawVal !== null
           ? sanitizeJsonValue(rawVal, depth + 1, seen)
           : "[REDACTED]";
       } else {
-        out[key] = sanitizeJsonValue(rawVal, depth + 1, seen);
+        out[cleanKey] = sanitizeJsonValue(rawVal, depth + 1, seen);
       }
     }
     return out;
@@ -485,7 +518,7 @@ function sanitizeSchemaNode(
       if (isForbiddenKey(key)) continue;
       // Never retain example/examples/default values in generated client schemas.
       if (key === "example" || key === "examples" || key === "default") continue;
-      if (inSecretField && (key === "const" || key === "enum")) continue;
+      if (inSecretField && (key === "const" || key === "enum" || key === "$ref")) continue;
 
       const val = schema[key];
       if (val === undefined) continue;
@@ -513,7 +546,7 @@ function sanitizeSchemaNode(
         for (const propKey of Object.keys(val)) {
           if (isForbiddenKey(propKey)) continue;
           if (propCount >= MAX_SCHEMA_PROPERTIES) break;
-          const cleanPropKey = redactVaultPaths(propKey).replace(/\0/g, "");
+          const cleanPropKey = sanitizeText(propKey).replace(/\0/g, "");
           if (!cleanPropKey || isForbiddenKey(cleanPropKey)) continue;
           propCount += 1;
           const sanitizedProp = sanitizeSchemaNode(
@@ -559,8 +592,15 @@ function sanitizeSchemaNode(
         const defs: Record<string, JsonSchema> = Object.create(null) as Record<string, JsonSchema>;
         for (const defKey of Object.keys(val)) {
           if (isForbiddenKey(defKey)) continue;
-          const defSchema = sanitizeSchemaNode(val[defKey], false, depth + 1, seen);
-          if (defSchema) defs[defKey] = defSchema;
+          const cleanDefKey = sanitizeText(defKey).replace(/\0/g, "");
+          if (!cleanDefKey || isForbiddenKey(cleanDefKey)) continue;
+          const defSchema = sanitizeSchemaNode(
+            val[defKey],
+            inSecretField || isSecretFieldName(defKey) || isSecretFieldName(cleanDefKey),
+            depth + 1,
+            seen
+          );
+          if (defSchema) defs[cleanDefKey] = defSchema;
         }
         out[key] = defs;
       }
@@ -599,13 +639,15 @@ function inferSchemaFromValue(
     const required: string[] = [];
     for (const key of Object.keys(obj)) {
       if (isForbiddenKey(key)) continue;
+      const cleanKey = sanitizeText(key).replace(/\0/g, "");
+      if (!cleanKey || isForbiddenKey(cleanKey)) continue;
       const val = obj[key];
       if (val === undefined) continue;
-      required.push(key);
-      if (isSecretFieldName(key) && typeof val === "string") {
-        properties[key] = { type: "string" };
+      required.push(cleanKey);
+      if ((isSecretFieldName(key) || isSecretFieldName(cleanKey)) && typeof val === "string") {
+        properties[cleanKey] = { type: "string" };
       } else {
-        properties[key] = inferSchemaFromValue(val, depth + 1, seen);
+        properties[cleanKey] = inferSchemaFromValue(val, depth + 1, seen);
       }
     }
     return {
@@ -1002,7 +1044,14 @@ function normalizeHttpInvariant(
   const tsMethodName = safeTsIdentifier(toCamelCase(baseNameTokens, "requestEndpoint"), "call", usedTsMethods);
   const pyMethodName = safePyIdentifier(toSnakeCase(baseNameTokens, "request_endpoint"), "call", usedPyMethods);
   const goMethodName = safeGoExportedIdentifier(toPascalCase(baseNameTokens, "RequestEndpoint"), "Call", usedGoMethods);
-  const pascalBaseName = safeGoExportedIdentifier(toPascalCase(baseNameTokens, "Endpoint"), "Op", usedPascalBases);
+  let pascalBaseName = safeGoExportedIdentifier(toPascalCase(baseNameTokens, "Endpoint"), "Op", usedPascalBases);
+  while (
+    usedPascalBases.has(`${pascalBaseName}Query`) ||
+    usedPascalBases.has(`${pascalBaseName}Request`) ||
+    usedPascalBases.has(`${pascalBaseName}Response`)
+  ) {
+    pascalBaseName = safeGoExportedIdentifier(`${pascalBaseName}Op`, "Op", usedPascalBases);
+  }
 
   return {
     id,

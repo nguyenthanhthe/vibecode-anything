@@ -995,17 +995,9 @@ test("client-codegen: writeClientCode rejects NUL/empty/directory/invalid paths 
 // PART A [BUG-PROBE] TESTS — Real vulnerabilities/bugs in src/core/client-codegen.ts
 // ----------------------------------------------------------------------------
 
-test("client-codegen [BUG-PROBE C1]: sanitizeJsonValue does not parse stringified JSON in jsonSchema const/enum, leaking secrets into TS & Python", () => {
-  // BUG-PROBE C1 (HIGH — Secret Leakage):
-  // File: src/core/client-codegen.ts, sanitizeJsonValue() line 438
-  // Root cause: Unlike har-export.ts (lines 318-334), client-codegen.ts's sanitizeJsonValue()
-  //   only runs sanitizeText(value) on string values and never parses stringified JSON objects/arrays.
-  //   When a non-secret jsonSchema property has `const` or `enum` containing stringified JSON with
-  //   secret fields (`password`, `access_token`, `jwt`, `apiKey`), the raw secrets are emitted
-  //   verbatim into generated TypeScript literal types and Python Literal[...] types.
-  // Minimal fix: In sanitizeJsonValue(), when `typeof value === "string"` and `depth < MAX_BODY_DEPTH`,
-  //   if trimmed value is `{...}` or `[...]`, JSON.parse -> sanitizeJsonValue(parsed, depth + 1, seen)
-  //   -> JSON.stringify before falling back to sanitizeText(value).
+test("client-codegen [HARDENED C1]: sanitizeJsonValue parses stringified JSON in jsonSchema const/enum and redacts secrets", () => {
+  // Hardened C1 (formerly [BUG-PROBE C1]):
+  // client-codegen sanitizeJsonValue() parses stringified JSON objects/arrays and redacts secret keys before emitting TS/Python literals.
   const contract = makeContract([
     makeHttpInvariant({
       id: "stringified-json-const-enum",
@@ -1032,27 +1024,17 @@ test("client-codegen [BUG-PROBE C1]: sanitizeJsonValue does not parse stringifie
   const tsRes = exportClientCode(contract, { format: "ts-fetch" });
   const pyRes = exportClientCode(contract, { format: "python" });
 
-  // Current buggy behavior: all 4 stringified JSON secrets leak verbatim in TS and Python
-  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_PASS_C1"), true);
-  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_TOK_C1"), true);
-  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_JWT_C1"), true);
-  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_KEY_C1"), true);
-  assert.equal(pyRes.content.includes("LEAKED_STR_JSON_PASS_C1"), true);
-  assert.equal(pyRes.content.includes("LEAKED_STR_JSON_JWT_C1"), true);
+  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_PASS_C1"), false);
+  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_TOK_C1"), false);
+  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_JWT_C1"), false);
+  assert.equal(tsRes.content.includes("LEAKED_STR_JSON_KEY_C1"), false);
+  assert.equal(pyRes.content.includes("LEAKED_STR_JSON_PASS_C1"), false);
+  assert.equal(pyRes.content.includes("LEAKED_STR_JSON_JWT_C1"), false);
 });
 
-test("client-codegen [BUG-PROBE C2]: $ref to $defs/definitions bypasses inSecretField redaction of const/enum in TS & Python", () => {
-  // BUG-PROBE C2 (HIGH — Secret Leakage via $ref):
-  // File: src/core/client-codegen.ts, sanitizeSchemaNode() lines 558-566 (specifically line 562)
-  //   and schemaToTsType() lines 1104-1110 / schemaToPyType() lines 1620-1626.
-  // Root cause: sanitizeSchemaNode() always sanitizes `$defs`/`definitions` entries with
-  //   `inSecretField = false` (never checking isSecretFieldName(defKey) and never suppressing
-  //   `$ref` resolution when a secret property references a definition). During codegen,
-  //   `properties.apiKey: { $ref: "#/$defs/ApiKey" }` and `properties.token: { $ref: "#/$defs/Opaque" }`
-  //   resolve the unsanitized `const`/`enum` and emit raw secret literals into TS and Python!
-  // Minimal fix: In sanitizeSchemaNode(), pass `isSecretFieldName(defKey)` for `$defs`/`definitions`
-  //   entries AND when `inSecretField` is true, drop `$ref` (or propagate `inSecretField` through
-  //   resolveLocalRef so `const`/`enum` are suppressed on secret target properties).
+test("client-codegen [HARDENED C2]: $ref to $defs/definitions cannot bypass inSecretField redaction of const/enum", () => {
+  // Hardened C2 (formerly [BUG-PROBE C2]):
+  // sanitizeSchemaNode() drops $ref inside secret fields and propagates isSecretFieldName(defKey) into $defs/definitions.
   const contract = makeContract([
     makeHttpInvariant({
       id: "ref-secret-bypass",
@@ -1077,22 +1059,15 @@ test("client-codegen [BUG-PROBE C2]: $ref to $defs/definitions bypasses inSecret
   const tsRes = exportClientCode(contract, { format: "ts-fetch" });
   const pyRes = exportClientCode(contract, { format: "python" });
 
-  // Current buggy behavior: both $defs secrets leak verbatim as literal types in TS and Python
-  assert.equal(tsRes.content.includes("LEAKED_DEF_APIKEY_C2"), true);
-  assert.equal(tsRes.content.includes("LEAKED_DEF_ENUM_TOK_C2"), true);
-  assert.equal(pyRes.content.includes("LEAKED_DEF_APIKEY_C2"), true);
-  assert.equal(pyRes.content.includes("LEAKED_DEF_ENUM_TOK_C2"), true);
+  assert.equal(tsRes.content.includes("LEAKED_DEF_APIKEY_C2"), false);
+  assert.equal(tsRes.content.includes("LEAKED_DEF_ENUM_TOK_C2"), false);
+  assert.equal(pyRes.content.includes("LEAKED_DEF_APIKEY_C2"), false);
+  assert.equal(pyRes.content.includes("LEAKED_DEF_ENUM_TOK_C2"), false);
 });
 
-test("client-codegen [BUG-PROBE C3]: sanitizeHeaders checks isForbiddenKey before stripping whitespace/control chars, emitting __proto__/constructor/prototype", () => {
-  // BUG-PROBE C3 (MEDIUM — Prototype-Pollution Header Key Bypass):
-  // File: src/core/client-codegen.ts, sanitizeHeaders() lines 377-381.
-  // Root cause: `isForbiddenKey(rawKey)` runs BEFORE `rawKey.replace(/[\r\n\0\x00-\x1f\x7f]+/g, "").trim()`.
-  //   Whitespace- or control-char-padded keys (`" __proto__ "`, `"\0constructor\n"`, `" prototype\r"`)
-  //   bypass the forbidden-key check, normalize to `"__proto__"`, `"constructor"`, `"prototype"`,
-  //   pass `HEADER_NAME_TOKEN_RE`, and are emitted verbatim into `defaultHeaders` across TS, Python, and Go.
-  // Minimal fix: Re-check `if (isForbiddenKey(cleanKey) || isForbiddenKey(cleanKey.toLowerCase())) continue;`
-  //   after stripping control characters and trimming.
+test("client-codegen [HARDENED C3]: sanitizeHeaders rejects __proto__/constructor/prototype even with padded whitespace or control chars", () => {
+  // Hardened C3 (formerly [BUG-PROBE C3]):
+  // sanitizeHeaders() checks isForbiddenKey after stripping control chars and trimming.
   const contract = makeContract([
     makeHttpInvariant({
       id: "padded-proto-headers",
@@ -1111,25 +1086,15 @@ test("client-codegen [BUG-PROBE C3]: sanitizeHeaders checks isForbiddenKey befor
 
   for (const format of ["ts-fetch", "python", "go"] as const) {
     const res = exportClientCode(contract, { format });
-    // Current buggy behavior: normalized forbidden keys are emitted into default headers
-    assert.equal(res.content.includes("\"__proto__\": \"pwn-proto\""), true, `Expected C3 probe in ${format}`);
-    assert.equal(res.content.includes("\"constructor\": \"pwn-ctor\""), true, `Expected C3 probe in ${format}`);
-    assert.equal(res.content.includes("\"prototype\": \"pwn-prototype\""), true, `Expected C3 probe in ${format}`);
+    assert.equal(res.content.includes("pwn-proto"), false, `Unexpected __proto__ header leak in ${format}`);
+    assert.equal(res.content.includes("pwn-ctor"), false, `Unexpected constructor header leak in ${format}`);
+    assert.equal(res.content.includes("pwn-prototype"), false, `Unexpected prototype header leak in ${format}`);
   }
 });
 
-test("client-codegen [BUG-PROBE C4]: unsanitized object/schema property keys leak credentials, Bearer tokens, vault paths, and NUL bytes", () => {
-  // BUG-PROBE C4 (MEDIUM — Secret & Vault-Path Leakage via Property Keys):
-  // File: src/core/client-codegen.ts, sanitizeSchemaNode() line 516, sanitizeJsonValue() lines 449-462,
-  //   and inferSchemaFromValue() lines 600-610.
-  // Root cause:
-  //   1. sanitizeSchemaNode() only calls redactVaultPaths(propKey).replace(/\0/g, ""), NOT sanitizeText(propKey),
-  //      leaving URL credentials and Bearer tokens inside jsonSchema.properties keys unredacted.
-  //   2. sanitizeJsonValue() and inferSchemaFromValue() do not sanitize object keys at all, leaking
-  //      vault paths (~/.vibecode-vault/...), URL creds, Bearer tokens, and even NUL escapes from
-  //      input.body / expected.jsonSubset / expected.bodyExact keys into TS and Python outputs.
-  // Minimal fix: Sanitize keys with `sanitizeText(key).replace(/\0/g, "")` (and re-check isForbiddenKey)
-  //   in sanitizeSchemaNode(), sanitizeJsonValue(), and inferSchemaFromValue().
+test("client-codegen [HARDENED C4]: object/schema property keys sanitize credentials, Bearer tokens, vault paths, and NUL bytes", () => {
+  // Hardened C4 (formerly [BUG-PROBE C4]):
+  // sanitizeJsonValue(), sanitizeSchemaNode(), and inferSchemaFromValue() sanitize keys via sanitizeText(key).replace(/\0/g, "").
   const contract = makeContract([
     makeHttpInvariant({
       id: "secret-prop-keys",
@@ -1158,28 +1123,18 @@ test("client-codegen [BUG-PROBE C4]: unsanitized object/schema property keys lea
   const tsRes = exportClientCode(contract, { format: "ts-fetch" });
   const pyRes = exportClientCode(contract, { format: "python" });
 
-  // Current buggy behavior: secrets and vault paths inside keys leak verbatim in TS and Python
-  assert.equal(tsRes.content.includes(".vibecode-vault/body_key.json"), true);
-  assert.equal(tsRes.content.includes("BODY_KEY_PASS_C4"), true);
-  assert.equal(tsRes.content.includes("BODY_KEY_BEARER_C4"), true);
-  assert.equal(tsRes.content.includes("SCHEMA_KEY_PASS_C4"), true);
-  assert.equal(tsRes.content.includes("SCHEMA_KEY_BEARER_C4"), true);
-  assert.equal(pyRes.content.includes(".vibecode-vault/body_key.json"), true);
-  assert.equal(pyRes.content.includes("SCHEMA_KEY_PASS_C4"), true);
+  assert.equal(tsRes.content.includes(".vibecode-vault/body_key.json"), false);
+  assert.equal(tsRes.content.includes("BODY_KEY_PASS_C4"), false);
+  assert.equal(tsRes.content.includes("BODY_KEY_BEARER_C4"), false);
+  assert.equal(tsRes.content.includes("SCHEMA_KEY_PASS_C4"), false);
+  assert.equal(tsRes.content.includes("SCHEMA_KEY_BEARER_C4"), false);
+  assert.equal(pyRes.content.includes(".vibecode-vault/body_key.json"), false);
+  assert.equal(pyRes.content.includes("SCHEMA_KEY_PASS_C4"), false);
 });
 
-test("client-codegen [BUG-PROBE C5]: sanitizeUrlInText leaks sensitive query params and multi-@ password credentials on malformed URLs", () => {
-  // BUG-PROBE C5 (MEDIUM — Secret Leakage on Malformed URLs):
-  // File: src/core/client-codegen.ts, URL_BASIC_AUTH_RE line 64 and sanitizeUrlInText() lines 182-204.
-  // Root cause:
-  //   1. When `new URL(withoutAuth)` throws (e.g. invalid bracketed host), the `catch` fallback only
-  //      strips `#hash`, leaving sensitive query params (`api_key=...`, `token=...`) verbatim.
-  //   2. `URL_BASIC_AUTH_RE` uses `([^/\s@"'`<>]+)@`, which stops at the first `@`; even though
-  //      sanitizeText runs URL_BASIC_AUTH_RE twice (inside sanitizeUrlInText and again at line 210),
-  //      a malformed URL with 2+ `@` inside the password (`https://u:a@b@PASS_AT2_C5@[bad-host/api`)
-  //      only strips `u:a@` and `b@`, leaking `PASS_AT2_C5@`.
-  // Minimal fix: Strip authority creds greedily up to the last `@` before `/` (`([^/\s"'`<>]+)@`),
-  //   and in the `catch` fallback split at `?` and filter query params via URLSearchParams + isSensitiveQueryName().
+test("client-codegen [HARDENED C5]: sanitizeUrlInText strips sensitive query params and multi-@ password credentials on malformed URLs", () => {
+  // Hardened C5 (formerly [BUG-PROBE C5]):
+  // URL_BASIC_AUTH_RE strips greedily to the last @ before / and catch fallback filters sensitive query params via URLSearchParams.
   const contract = makeContract([
     makeHttpInvariant({
       id: "malformed-url-secrets",
@@ -1203,28 +1158,14 @@ test("client-codegen [BUG-PROBE C5]: sanitizeUrlInText leaks sensitive query par
 
   const tsRes = exportClientCode(contract, { format: "ts-fetch" });
 
-  // Current buggy behavior: malformed URL query secrets and multi-@ password suffix leak verbatim
-  assert.equal(tsRes.content.includes("MALFORMED_Q_KEY_C5"), true);
-  assert.equal(tsRes.content.includes("MALFORMED_Q_TOK_C5"), true);
-  assert.equal(tsRes.content.includes("PASS_AT2_C5"), true);
+  assert.equal(tsRes.content.includes("MALFORMED_Q_KEY_C5"), false);
+  assert.equal(tsRes.content.includes("MALFORMED_Q_TOK_C5"), false);
+  assert.equal(tsRes.content.includes("PASS_AT2_C5"), false);
 });
 
-test("client-codegen [BUG-PROBE C6]: ts-fetch fails strict tsc --noEmit when className shadows TS globals (Promise/Record/URL) or collides with endpoint type alias", async () => {
-  // BUG-PROBE C6 (MEDIUM — Generated TypeScript Compilation Breakage):
-  // File: src/core/client-codegen.ts, TS_RESERVED_WORDS lines 71-85, sanitizeClassName() lines 697-712,
-  //   and usedPascalBases line 2581.
-  // Root cause:
-  //   1. TS_RESERVED_WORDS omits global types used by the generated client (`Promise`, `Record`,
-  //      `Omit`, `URL`, `Map`, `RequestInit`, `Response`, `Array`). Setting `className: "Promise"`
-  //      or `"Record"` emits `export class Promise` / `export class Record`, shadowing the generic
-  //      globals and failing strict `tsc --noEmit` (TS2315).
-  //   2. `usedPascalBases` only blocks `className` itself, not `${pascalBaseName}Response` /
-  //      `${pascalBaseName}Request` / `${pascalBaseName}Query`. Setting `className: "GetUsersResponse"`
-  //      on an endpoint that emits `export type GetUsersResponse = void` (or array/string/unknown)
-  //      fails strict `tsc --noEmit` with `TS2300: Duplicate identifier 'GetUsersResponse'`.
-  // Minimal fix: Add TS/DOM globals (`Promise`, `Record`, `Omit`, `URL`, `Map`, `Set`, `Array`,
-  //   `RequestInit`, `Response`, `Headers`) to TS_RESERVED_WORDS, and ensure `${pascalBaseName}Query`,
-  //   `${pascalBaseName}Request`, `${pascalBaseName}Response` do not collide with `className`.
+test("client-codegen [HARDENED C6]: ts-fetch avoids TS global shadowing and endpoint type alias collisions under strict tsc --noEmit", async () => {
+  // Hardened C6 (formerly [BUG-PROBE C6]):
+  // TS_RESERVED_WORDS includes Promise/Record/URL/etc. and normalizeHttpInvariant deduplicates derived Query/Request/Response type names.
   const contract = makeContract([
     makeHttpInvariant({
       id: "get-users",
@@ -1235,38 +1176,25 @@ test("client-codegen [BUG-PROBE C6]: ts-fetch fails strict tsc --noEmit when cla
 
   await withTempDir("vibecode-adv25-c6-", (dir) => {
     const promiseRes = exportClientCode(contract, { format: "ts-fetch", className: "Promise" });
-    assert.equal(promiseRes.className, "Promise");
+    assert.equal(promiseRes.className, "PromiseClient");
     const tscPromise = runStrictTsc(dir, promiseRes.content, "shadow-promise.ts");
-    // Current buggy behavior: strict tsc fails because `export class Promise` shadows generic Promise<T>
-    assert.notEqual(tscPromise.status, 0);
-    assert.match(tscPromise.stdout + tscPromise.stderr, /TS2315|not generic|Promise/i);
+    assert.equal(tscPromise.status, 0, tscPromise.stdout + tscPromise.stderr);
 
     const recordRes = exportClientCode(contract, { format: "ts-fetch", className: "Record" });
-    assert.equal(recordRes.className, "Record");
+    assert.equal(recordRes.className, "RecordClient");
     const tscRecord = runStrictTsc(dir, recordRes.content, "shadow-record.ts");
-    assert.notEqual(tscRecord.status, 0);
-    assert.match(tscRecord.stdout + tscRecord.stderr, /TS2315|not generic|Record/i);
+    assert.equal(tscRecord.status, 0, tscRecord.stdout + tscRecord.stderr);
 
     const collideRes = exportClientCode(contract, { format: "ts-fetch", className: "GetUsersResponse" });
     assert.equal(collideRes.className, "GetUsersResponse");
     const tscCollide = runStrictTsc(dir, collideRes.content, "collide-response.ts");
-    // Current buggy behavior: strict tsc fails with duplicate identifier GetUsersResponse
-    assert.notEqual(tscCollide.status, 0);
-    assert.match(tscCollide.stdout + tscCollide.stderr, /TS2300|Duplicate identifier|GetUsersResponse/i);
+    assert.equal(tscCollide.status, 0, tscCollide.stdout + tscCollide.stderr);
   });
 });
 
-test("client-codegen [BUG-PROBE C7]: INLINE_DIGEST_TOKEN_RE alternation order leaks RFC 7616 Digest response/username/nonce parameters", () => {
-  // BUG-PROBE C7 (HIGH — HTTP Digest Credential Leakage):
-  // File: src/core/client-codegen.ts, INLINE_DIGEST_TOKEN_RE lines 68-69.
-  // Root cause: In `/\b(Digest)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")...)/gi`,
-  //   JS regex alternation is ordered left-to-right. Because `=` is included in the first opaque-token
-  //   character class `[A-Za-z0-9._~+/=:-]{6,}`, any 6+ char parameter prefix like `realm=` or `username=`
-  //   matches the FIRST branch and stops before the quoted value and all subsequent parameters!
-  //   Thus `Digest realm="api", response="SECRET_DIGEST_C7"` becomes `Digest [REDACTED]"api", response="SECRET_DIGEST_C7"`,
-  //   leaking the Digest response hash verbatim across all 3 generated SDK formats!
-  // Minimal fix: Put the key=value parameter-list branch FIRST before the opaque-token branch in
-  //   INLINE_DIGEST_TOKEN_RE (and disallow `=` inside opaque tokens or match key=value pairs first).
+test("client-codegen [HARDENED C7]: INLINE_DIGEST_TOKEN_RE redacts RFC 7616 Digest response/username/nonce parameters", () => {
+  // Hardened C7 (formerly [BUG-PROBE C7]):
+  // Key=value parameter-list branch precedes opaque token branch in INLINE_DIGEST_TOKEN_RE.
   const contract = makeContract([
     makeHttpInvariant({
       id: "digest-auth-leak",
@@ -1284,10 +1212,9 @@ test("client-codegen [BUG-PROBE C7]: INLINE_DIGEST_TOKEN_RE alternation order le
 
   for (const format of ["ts-fetch", "python", "go"] as const) {
     const res = exportClientCode(contract, { format });
-    // Current buggy behavior: RFC 7616 Digest response hash & nonce leak verbatim
-    assert.equal(res.content.includes("LEAKED_DIGEST_RESP_C7"), true, `Expected C7 probe in ${format}`);
-    assert.equal(res.content.includes("NONCE_C7"), true, `Expected C7 nonce probe in ${format}`);
-    assert.equal(res.content.includes("LEAKED_HDR_DIGEST_C7"), true, `Expected C7 header probe in ${format}`);
+    assert.equal(res.content.includes("LEAKED_DIGEST_RESP_C7"), false, `Digest resp leaked in ${format}`);
+    assert.equal(res.content.includes("NONCE_C7"), false, `Digest nonce leaked in ${format}`);
+    assert.equal(res.content.includes("LEAKED_HDR_DIGEST_C7"), false, `Digest hdr leaked in ${format}`);
   }
 });
 
@@ -1850,16 +1777,9 @@ test("har-export: W3C HAR 1.2 invariants & accurate multi-byte UTF-8 byte length
 // PART B [BUG-PROBE] TESTS — Real vulnerabilities/bugs in src/core/har-export.ts
 // ----------------------------------------------------------------------------
 
-test("har-export [BUG-PROBE H1]: sanitizePathname leaks inline credentials in relative paths (/proxy/https://u:p@h) and preserves U+2028/U+2029", () => {
-  // BUG-PROBE H1 (HIGH — Secret Leakage in Relative Path URLs):
-  // File: src/core/har-export.ts, sanitizePathname() lines 544-552.
-  // Root cause: parsePathAndInlineQuery() only strips URL_BASIC_AUTH_RE when `rawPath` starts with
-  //   `https?://`. Relative paths embedding URLs with credentials (`/proxy/https://u:p@h` or
-  //   `/fetch/https://tok@h`) go to sanitizePathname(), which only runs redactVaultPaths() (NOT
-  //   sanitizeText()). Raw credentials leak into HAR `request.url`, duplicate `warnings`, and
-  //   formatPrettyHarExport()! Line 547 also omits `\u2028\u2029` from control-char stripping.
-  // Minimal fix: Call `sanitizeText(noHash)` instead of `redactVaultPaths(noHash)` in sanitizePathname()
-  //   and add `\u2028\u2029` to the control-character stripping regex on line 547.
+test("har-export [HARDENED H1]: sanitizePathname strips inline credentials in relative paths and U+2028/U+2029", () => {
+  // Hardened H1 (formerly [BUG-PROBE H1]):
+  // sanitizePathname() invokes sanitizeText() and strips \u2028/\u2029 line terminators.
   const contract = makeContract([
     makeHttpInvariant({
       id: "relpath-creds-1",
@@ -1889,21 +1809,14 @@ test("har-export [BUG-PROBE H1]: sanitizePathname leaks inline credentials in re
 
   const res = exportHarArchive(contract);
 
-  // Current buggy behavior: inline credentials inside relative paths leak in HAR content, har object, and warnings
-  assert.equal(res.content.includes("LEAKED_RELPATH_PASS_H1"), true);
-  assert.equal(res.content.includes("ghp_LEAKED_USERONLY_H1"), true);
-  assert.equal(res.warnings.join("\n").includes("LEAKED_RELPATH_PASS_H1"), true);
+  assert.equal(res.content.includes("LEAKED_RELPATH_PASS_H1"), false);
+  assert.equal(res.content.includes("ghp_LEAKED_USERONLY_H1"), false);
+  assert.equal(res.warnings.join("\n").includes("LEAKED_RELPATH_PASS_H1"), false);
 });
 
-test("har-export [BUG-PROBE H2]: sanitizeHeaders checks isForbiddenKey before trimming/stripping control chars, emitting __proto__/constructor/prototype", () => {
-  // BUG-PROBE H2 (MEDIUM — Prototype-Pollution Header Key Bypass):
-  // File: src/core/har-export.ts, sanitizeHeaders() lines 518-522.
-  // Root cause: `if (isForbiddenKey(rawKey)) continue;` runs BEFORE `rawKey.replace(/[\r\n\0]+/g, "").trim()`.
-  //   Padded keys (`" __proto__ "`, `"\0constructor\r\n"`, `" prototype "`) bypass the check, normalize
-  //   to `"__proto__"`, `"constructor"`, `"prototype"`, pass HEADER_NAME_TOKEN_RE, and are emitted into
-  //   `request.headers` (and `"constructor"`/`"prototype"` into `response.headers`).
-  // Minimal fix: Check `if (isForbiddenKey(cleanName) || isForbiddenKey(cleanName.toLowerCase())) continue;`
-  //   after stripping control chars and trimming.
+test("har-export [HARDENED H2]: sanitizeHeaders drops __proto__/constructor/prototype even when padded with whitespace or control chars", () => {
+  // Hardened H2 (formerly [BUG-PROBE H2]):
+  // sanitizeHeaders() validates forbidden keys after stripping control chars and trimming.
   const contract = makeContract([
     makeHttpInvariant({
       id: "har-padded-proto-headers",
@@ -1937,22 +1850,17 @@ test("har-export [BUG-PROBE H2]: sanitizeHeaders checks isForbiddenKey before tr
   };
   const reqHeaderNames = parsed.log.entries[0].request.headers.map((h) => h.name);
 
-  // Current buggy behavior: normalized forbidden keys appear in HAR request.headers
-  assert.equal(reqHeaderNames.includes("__proto__"), true);
-  assert.equal(reqHeaderNames.includes("constructor"), true);
-  assert.equal(reqHeaderNames.includes("prototype"), true);
+  assert.equal(reqHeaderNames.includes("__proto__"), false);
+  assert.equal(reqHeaderNames.includes("constructor"), false);
+  assert.equal(reqHeaderNames.includes("prototype"), false);
+  const respHeaderNames = parsed.log.entries[0].response.headers.map((h) => h.name);
+  assert.equal(respHeaderNames.includes("constructor"), false);
+  assert.equal(respHeaderNames.includes("prototype"), false);
 });
 
-test("har-export [BUG-PROBE H3]: case-sensitive INLINE_BASIC_TOKEN_RE & INLINE_SCHEME_TOKEN_RE leak lowercase/all-alpha basic/token/apikey secrets", () => {
-  // BUG-PROBE H3 (HIGH — Secret Leakage via Case-Sensitive Auth Scheme Regexes):
-  // File: src/core/har-export.ts, INLINE_BASIC_TOKEN_RE line 140 and INLINE_SCHEME_TOKEN_RE line 141.
-  // Root cause: Both regexes use `/g` (case-sensitive) with narrow alternations (`Basic|BASIC`,
-  //   `Token|TOKEN|ApiKey|APIKEY|apiKey`) plus restrictive lookaheads and `{6,}` length bounds.
-  //   Lowercase `basic ...`, `token ...`, `apikey ...`, and all-lowercase `Basic abcdefgh` leak
-  //   verbatim into HAR `comment`, `pages[].title`, `postData.text`, `response.content.text`, and
-  //   non-sensitive headers.
-  // Minimal fix: Align lines 140-141 with client-codegen.ts lines 66-67 using `/gi`:
-  //   `/\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi` and `/\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{4,}/gi`.
+test("har-export [HARDENED H3]: case-insensitive INLINE_BASIC_TOKEN_RE & INLINE_SCHEME_TOKEN_RE redact lowercase and short auth tokens", () => {
+  // Hardened H3 (formerly [BUG-PROBE H3]):
+  // INLINE_BASIC_TOKEN_RE and INLINE_SCHEME_TOKEN_RE use /gi and {4,} matching lowercase & all-alpha secrets.
   const contract = makeContract([
     makeHttpInvariant({
       id: "lowercase-schemes",
@@ -1974,25 +1882,18 @@ test("har-export [BUG-PROBE H3]: case-sensitive INLINE_BASIC_TOKEN_RE & INLINE_S
 
   const res = exportHarArchive(contract);
 
-  // Current buggy behavior: lowercase/all-alpha Basic/Token/ApiKey credentials leak in comments/headers/request body,
-  // and short (5-char) inline Token leaks in response body too
-  assert.equal(res.content.includes("dXNlcjpwYXNz_H3"), true);
-  assert.equal(res.content.includes("secret_tok_h3"), true);
-  assert.equal(res.content.includes("secret_key_h3"), true);
-  assert.equal(res.content.includes("alllowercasebasic"), true);
-  assert.equal(res.content.includes("hdr_secret_h3"), true);
-  assert.equal(res.content.includes("body_secret_h3"), true);
-  assert.equal(res.content.includes("r5tok"), true);
+  assert.equal(res.content.includes("dXNlcjpwYXNz_H3"), false);
+  assert.equal(res.content.includes("secret_tok_h3"), false);
+  assert.equal(res.content.includes("secret_key_h3"), false);
+  assert.equal(res.content.includes("alllowercasebasic"), false);
+  assert.equal(res.content.includes("hdr_secret_h3"), false);
+  assert.equal(res.content.includes("body_secret_h3"), false);
+  assert.equal(res.content.includes("r5tok"), false);
 });
 
-test("har-export [BUG-PROBE H4]: sanitizeUrlInText leaks sensitive query params and multi-@ password credentials on malformed URLs", () => {
-  // BUG-PROBE H4 (MEDIUM — Secret Leakage on Malformed URLs):
-  // File: src/core/har-export.ts, URL_BASIC_AUTH_RE line 138 and sanitizeUrlInText() lines 199-239.
-  // Root cause: Identical to C5 — when `new URL(withoutAuth)` throws, the `catch` fallback only
-  //   strips `#hash`, leaving sensitive query params (`api_key=...`, `token=...`) verbatim; and
-  //   `URL_BASIC_AUTH_RE` stops at the first `@`, leaking multi-`@` password suffixes on malformed URLs.
-  // Minimal fix: Strip authority credentials greedily up to the last `@` before `/` (`([^/\s"'`<>]+)@`),
-  //   and filter query parameters in the `catch` fallback with URLSearchParams + isSensitiveQueryName().
+test("har-export [HARDENED H4]: sanitizeUrlInText strips sensitive query params and multi-@ password credentials on malformed URLs", () => {
+  // Hardened H4 (formerly [BUG-PROBE H4]):
+  // URL_BASIC_AUTH_RE strips greedily to the last @ before / and catch fallback filters sensitive query params.
   const contract = makeContract([
     makeHttpInvariant({
       id: "har-malformed-url",
@@ -2008,20 +1909,15 @@ test("har-export [BUG-PROBE H4]: sanitizeUrlInText leaks sensitive query params 
 
   const res = exportHarArchive(contract);
 
-  // Current buggy behavior: malformed URL query secrets and multi-@ password suffix leak verbatim
-  assert.equal(res.content.includes("HAR_MALFORMED_KEY_H4"), true);
-  assert.equal(res.content.includes("HAR_MALFORMED_TOK_H4"), true);
-  assert.equal(res.content.includes("HAR_AT2_H4"), true);
-  assert.equal(res.content.includes("HAR_RESP_MALFORMED_PASS_H4"), true);
+  assert.equal(res.content.includes("HAR_MALFORMED_KEY_H4"), false);
+  assert.equal(res.content.includes("HAR_MALFORMED_TOK_H4"), false);
+  assert.equal(res.content.includes("HAR_AT2_H4"), false);
+  assert.equal(res.content.includes("HAR_RESP_MALFORMED_PASS_H4"), false);
 });
 
-test("har-export [BUG-PROBE H5]: sanitizeQueryEntries fails to strip U+2028/U+2029 line separators from HAR queryString", () => {
-  // BUG-PROBE H5 (LOW/MEDIUM — Unicode Line-Separator Survival in HAR queryString):
-  // File: src/core/har-export.ts, sanitizeQueryEntries() lines 617 & 621.
-  // Root cause: Both control-char stripping regexes match `[\r\n\0\x00-\x1f\x7f]+` but omit
-  //   `\u2028\u2029` (unlike sanitizeSingleLine() on line 254). Raw U+2028/U+2029 survive into
-  //   `entry.request.queryString` and serialized HAR JSON (`JSON.stringify` does not escape them).
-  // Minimal fix: Include `\u2028\u2029` in the control-char regexes on lines 617 and 621.
+test("har-export [HARDENED H5]: sanitizeQueryEntries strips U+2028/U+2029 line separators from HAR queryString", () => {
+  // Hardened H5 (formerly [BUG-PROBE H5]):
+  // sanitizeQueryEntries() strips \u2028\u2029 from both keys and values.
   const contract = makeContract([
     makeHttpInvariant({
       id: "har-unicode-query",
@@ -2041,21 +1937,15 @@ test("har-export [BUG-PROBE H5]: sanitizeQueryEntries fails to strip U+2028/U+20
     log: { entries: Array<{ request: { queryString: Array<{ name: string; value: string }> } }> };
   };
 
-  // Current buggy behavior: U+2028 and U+2029 survive verbatim in HAR queryString and serialized JSON
-  assert.equal(parsed.log.entries[0].request.queryString[0].name.includes("\u2028"), true);
-  assert.equal(parsed.log.entries[0].request.queryString[0].value.includes("\u2029"), true);
-  assert.equal(res.content.includes("\u2028"), true);
-  assert.equal(res.content.includes("\u2029"), true);
+  assert.equal(parsed.log.entries[0].request.queryString[0].name.includes("\u2028"), false);
+  assert.equal(parsed.log.entries[0].request.queryString[0].value.includes("\u2029"), false);
+  assert.equal(res.content.includes("\u2028"), false);
+  assert.equal(res.content.includes("\u2029"), false);
 });
 
-test("har-export [BUG-PROBE H6]: sanitizeJsonValue does not sanitize secrets or vault paths inside JSON object keys", () => {
-  // BUG-PROBE H6 (MEDIUM — Secret & Vault-Path Leakage via JSON Object Keys):
-  // File: src/core/har-export.ts, sanitizeJsonValue() lines 351-364 (and sanitizeJsonSchema() lines 395-412).
-  // Root cause: sanitizeJsonValue() sanitizes string values and redacts values of secret-named keys,
-  //   but copies object keys verbatim without calling sanitizeText(key). Keys embedding vault paths,
-  //   URL credentials, or Bearer tokens leak verbatim into HAR `postData.text` and `response.content.text`.
-  // Minimal fix: Sanitize object keys with `sanitizeText(key)` (and re-check isForbiddenKey) in
-  //   sanitizeJsonValue() and sanitizeJsonSchema().
+test("har-export [HARDENED H6]: sanitizeJsonValue & sanitizeJsonSchema redact secrets and vault paths inside JSON object keys", () => {
+  // Hardened H6 (formerly [BUG-PROBE H6]):
+  // JSON object keys pass through sanitizeText() + forbidden key check before serialization.
   const contract = makeContract([
     makeHttpInvariant({
       id: "har-secret-obj-keys",
@@ -2080,24 +1970,16 @@ test("har-export [BUG-PROBE H6]: sanitizeJsonValue does not sanitize secrets or 
 
   const res = exportHarArchive(contract);
 
-  // Current buggy behavior: vault paths, URL creds, and Bearer tokens inside JSON keys leak verbatim
-  assert.equal(res.content.includes(".vibecode-vault/har_key.json"), true);
-  assert.equal(res.content.includes("HAR_KEY_PASS_H6"), true);
-  assert.equal(res.content.includes("HAR_KEY_BEARER_H6"), true);
-  assert.equal(res.content.includes(".vibecode-vault/resp_key.json"), true);
-  assert.equal(res.content.includes("HAR_RESP_KEY_PASS_H6"), true);
+  assert.equal(res.content.includes(".vibecode-vault/har_key.json"), false);
+  assert.equal(res.content.includes("HAR_KEY_PASS_H6"), false);
+  assert.equal(res.content.includes("HAR_KEY_BEARER_H6"), false);
+  assert.equal(res.content.includes(".vibecode-vault/resp_key.json"), false);
+  assert.equal(res.content.includes("HAR_RESP_KEY_PASS_H6"), false);
 });
 
-test("har-export [BUG-PROBE H7]: INLINE_DIGEST_TOKEN_RE alternation order leaks RFC 7616 Digest response/username/nonce parameters", () => {
-  // BUG-PROBE H7 (HIGH — HTTP Digest Credential Leakage):
-  // File: src/core/har-export.ts, INLINE_DIGEST_TOKEN_RE lines 142-143.
-  // Root cause: Identical to C7 — `[A-Za-z0-9._~+/=:-]{6,}` precedes the key=value parameter-list
-  //   branch in the alternation. Because `=` is inside the opaque-token class, `realm=` (6 chars) or
-  //   `username=` matches the FIRST branch and stops before the quoted value and remaining params,
-  //   leaving `response="..."`, `nonce="..."`, and `username="..."` verbatim across HAR `comment`,
-  //   `postData.text`, `response.content.text`, and non-sensitive headers!
-  // Minimal fix: Move the key=value parameter-list branch FIRST before the opaque-token branch in
-  //   INLINE_DIGEST_TOKEN_RE (and exclude `=` from opaque tokens unless trailing base64 padding).
+test("har-export [HARDENED H7]: INLINE_DIGEST_TOKEN_RE redacts RFC 7616 Digest response/username/nonce parameters", () => {
+  // Hardened H7 (formerly [BUG-PROBE H7]):
+  // Key=value parameter-list branch precedes opaque token branch in INLINE_DIGEST_TOKEN_RE.
   const contract = makeContract([
     makeHttpInvariant({
       id: "har-digest-leak",
@@ -2119,11 +2001,10 @@ test("har-export [BUG-PROBE H7]: INLINE_DIGEST_TOKEN_RE alternation order leaks 
 
   const res = exportHarArchive(contract);
 
-  // Current buggy behavior: RFC 7616 Digest response hash & nonce leak verbatim across HAR fields
-  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_DESC_H7"), true);
-  assert.equal(res.content.includes("HAR_NONCE_H7"), true);
-  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_HDR_H7"), true);
-  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_REQ_H7"), true);
-  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_RESP_H7"), true);
+  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_DESC_H7"), false);
+  assert.equal(res.content.includes("HAR_NONCE_H7"), false);
+  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_HDR_H7"), false);
+  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_REQ_H7"), false);
+  assert.equal(res.content.includes("LEAKED_HAR_DIGEST_RESP_H7"), false);
 });
 

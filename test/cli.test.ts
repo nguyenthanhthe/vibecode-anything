@@ -1350,6 +1350,71 @@ console.log("patched target");
     assert.equal(exportHarPrettyRes.status, 0, exportHarPrettyRes.stdout + exportHarPrettyRes.stderr);
     assert.match(exportHarPrettyRes.stdout, /\[HAR EXPORT\]/i);
 
+    // 14e. export-graphql (sdl, introspection, --out, --pretty, invalid --format) & export-mcp (node-mjs, ts, --out, --pretty, invalid --format)
+    const graphqlOutPath = path.join(tmpDir, "exported", "schema.graphql");
+    const exportGraphqlSdlRes = await runCliAsync(
+      ["export-graphql", "--format", "sdl", "--out", graphqlOutPath, "--name", "Tasks Graph"],
+      { cwd: httpDir, env }
+    );
+    assert.equal(exportGraphqlSdlRes.status, 0, exportGraphqlSdlRes.stdout + exportGraphqlSdlRes.stderr);
+    const exportGraphqlSdlJson = JSON.parse(exportGraphqlSdlRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      exportedCount: number;
+    };
+    assert.equal(exportGraphqlSdlJson.ok, true);
+    assert.equal(exportGraphqlSdlJson.command, "export-graphql");
+    assert.equal(exportGraphqlSdlJson.format, "sdl");
+    assert.ok(exportGraphqlSdlJson.exportedCount >= 1 && fs.existsSync(graphqlOutPath));
+    assert.match(fs.readFileSync(graphqlOutPath, "utf8"), /type Query/);
+
+    const exportGraphqlIntroRes = await runCliAsync(["export-graphql", "--format", "introspection"], { cwd: httpDir, env });
+    assert.equal(exportGraphqlIntroRes.status, 0, exportGraphqlIntroRes.stdout + exportGraphqlIntroRes.stderr);
+    const exportGraphqlIntroJson = JSON.parse(exportGraphqlIntroRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportGraphqlIntroJson.ok, true);
+    assert.equal(exportGraphqlIntroJson.format, "introspection");
+    assert.match(exportGraphqlIntroJson.content, /"__schema"/);
+
+    const exportGraphqlPrettyRes = await runCliAsync(["export-graphql", "--pretty"], { cwd: httpDir, env });
+    assert.equal(exportGraphqlPrettyRes.status, 0, exportGraphqlPrettyRes.stdout + exportGraphqlPrettyRes.stderr);
+    assert.match(exportGraphqlPrettyRes.stdout, /\[GRAPHQL EXPORT\]/i);
+
+    const exportGraphqlInvalid = await runCliAsync(["export-graphql", "--format", "bogus"], { cwd: httpDir, env });
+    assert.equal(exportGraphqlInvalid.status, 2);
+
+    const mcpOutPath = path.join(tmpDir, "exported", "mcp-server.mjs");
+    const exportMcpMjsRes = await runCliAsync(
+      ["export-mcp", "--format", "node-mjs", "--out", mcpOutPath, "--name", "Tasks MCP", "--base-url", "http://127.0.0.1:8080"],
+      { cwd: httpDir, env }
+    );
+    assert.equal(exportMcpMjsRes.status, 0, exportMcpMjsRes.stdout + exportMcpMjsRes.stderr);
+    const exportMcpMjsJson = JSON.parse(exportMcpMjsRes.stdout) as {
+      ok: boolean;
+      command: string;
+      format: string;
+      exportedCount: number;
+    };
+    assert.equal(exportMcpMjsJson.ok, true);
+    assert.equal(exportMcpMjsJson.command, "export-mcp");
+    assert.equal(exportMcpMjsJson.format, "node-mjs");
+    assert.ok(exportMcpMjsJson.exportedCount >= 1 && fs.existsSync(mcpOutPath));
+    assert.match(fs.readFileSync(mcpOutPath, "utf8"), /tools\/list/);
+
+    const exportMcpTsRes = await runCliAsync(["export-mcp", "--format", "ts"], { cwd: httpDir, env });
+    assert.equal(exportMcpTsRes.status, 0, exportMcpTsRes.stdout + exportMcpTsRes.stderr);
+    const exportMcpTsJson = JSON.parse(exportMcpTsRes.stdout) as { ok: boolean; format: string; content: string };
+    assert.equal(exportMcpTsJson.ok, true);
+    assert.equal(exportMcpTsJson.format, "ts");
+    assert.match(exportMcpTsJson.content, /tools\/list/);
+
+    const exportMcpPrettyRes = await runCliAsync(["export-mcp", "--pretty"], { cwd: httpDir, env });
+    assert.equal(exportMcpPrettyRes.status, 0, exportMcpPrettyRes.stdout + exportMcpPrettyRes.stderr);
+    assert.match(exportMcpPrettyRes.stdout, /\[MCP SERVER\]/i);
+
+    const exportMcpInvalid = await runCliAsync(["export-mcp", "--format", "bogus"], { cwd: httpDir, env });
+    assert.equal(exportMcpInvalid.status, 2);
+
     const mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0"], {
       cwd: httpDir,
       env,

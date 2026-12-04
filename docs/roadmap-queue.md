@@ -97,3 +97,6 @@
 
 - [x] **96/96 Subtle-Bug Benchmark Milestone, Example 13 & GitHub Pages 96/96 Refresh**
   - **Scope:** Added `benchmarks/tasks/14-client-codegen-har-replay` + 8 mutants expanding benchmarks to **96 / 96 (`100.0%`)** across **14** tasks & **9** categories vs `0 / 96` baseline (`benchmarks/run.ts`), added offline runnable `examples/13-client-codegen-har-replay/` (`test/examples-docs.test.ts`, `examples/README.md`), and synced zero-asset `docs/index.html` (`88,930` bytes, `test/pages-site.test.ts`) + `README.md` to `96 / 96`.
+
+- [x] **Reverse GraphQL Export (`export-graphql`), Standalone MCP Server Codegen (`export-mcp`) & Cycle 25 Red-Team Hardening**
+  - **Scope:** Built zero-dep `exportGraphqlSchema`/`writeGraphqlSchema`/`formatPrettyGraphqlExport` (`src/core/graphql-export.ts`, CLI `export-graphql` for `sdl`/`introspection`, `test/graphql-export.test.ts`), standalone stdio MCP server codegen `exportMcpServer`/`writeMcpServer`/`formatPrettyMcpExport` (`src/core/mcp-export.ts`, CLI `export-mcp` for `node-mjs`/`ts`, `test/mcp-export.test.ts`), SDK exports (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle25.test.ts` + 14 hardened security/DoS/TS fixes (`C1`–`C7` in `client-codegen.ts`, `H1`–`H7` in `har-export.ts`).
