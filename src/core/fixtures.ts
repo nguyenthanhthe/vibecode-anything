@@ -47,6 +47,7 @@ const MAX_JSON_BODY_DEPTH = 32;
 const MAX_HTTP_HOOK_PATH_CHARS = 4096;
 const MAX_HTTP_HOOK_HEADERS = 64;
 const MAX_HTTP_HOOK_BODY_BYTES = 1024 * 1024;
+const MAX_HTTP_ERROR_BODY_READ_BYTES = 16 * 1024;
 const MAX_HTTP_EXPECT_STATUS_LIST = 20;
 const MAX_COMMAND_LEN = 1024;
 const MAX_COMMAND_ARGS = 64;
@@ -234,7 +235,10 @@ const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const BASE64_STRICT_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const VAR_PLACEHOLDER_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
 const HAS_VAR_PLACEHOLDER_RE = /\{\{\s*vars\.[A-Za-z_][A-Za-z0-9_.-]{0,63}\s*\}\}/;
-const USERINFO_IN_FIRST_SEG_RE = /^\/[^/?#]*:[^/?#]*@/;
+const USERINFO_IN_FIRST_SEG_RE = /^\/[^/?#]*@/;
+const COMMAND_SHELL_METACHAR_RE = /[;&|`$<>]/;
+const SENSITIVE_ENV_KEY_RE =
+  /(?:secret|token|password|passwd|passphrase|api[_-]?key|apikey|private[_-]?key|auth|cookie|credential|jwt|session|csrf|xsrf|signing[_-]?key|webhook[_-]?secret)/i;
 
 // C0/DEL/C1 controls, Unicode line separators, and bidi overrides.
 // eslint-disable-next-line no-control-regex
@@ -244,7 +248,7 @@ const STRICT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2
 const HEADER_VALUE_UNSAFE_RE = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
 const SENSITIVE_HEADER_NAME_RE =
-  /(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|api[-_]?key|apikey|token|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session[-_]?id|jwt|hmac|signature|signing[-_]?key|webhook[-_]?secret|(?:^|[-_])auth(?:$|[-_]))/i;
+  /(?:authorization|proxy[-_]?authorization|www[-_]?authenticate|proxy[-_]?authenticate|cookie|set[-_]?cookie|api[-_]?key|apikey|token|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session(?:[-_]?id)?|jwt|hmac|signature|signing[-_]?key|webhook[-_]?secret|(?:^|[-_])auth(?:$|[-_]))/i;
 
 const ANSI = {
   reset: "\x1b[0m",
@@ -283,6 +287,10 @@ function compareStrings(a: string, b: string): number {
 
 function isSamePath(a: string, b: string): boolean {
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function canonicalRelKey(rel: string): string {
+  return process.platform === "win32" ? rel.toLowerCase() : rel;
 }
 
 /**
@@ -489,12 +497,20 @@ function validateFixtureRelPath(raw: unknown, label: string, errors: string[]): 
       errors.push(`${label}: path traversal ("..") is not allowed.`);
       return null;
     }
+    if (/^\s|[.\s]$/.test(seg)) {
+      errors.push(`${label}: path segments must not have leading whitespace or trailing dots/spaces.`);
+      return null;
+    }
     if (seg.includes(":")) {
       errors.push(`${label}: path segments must not contain ":".`);
       return null;
     }
-    if (WINDOWS_RESERVED_NAME_RE.test(seg)) {
+    if (WINDOWS_RESERVED_NAME_RE.test(seg.trim())) {
       errors.push(`${label}: path segment ${JSON.stringify(sanitizeSingleLine(seg, 32))} is a reserved device name.`);
+      return null;
+    }
+    if (hasVaultOrHoldoutSegment(seg)) {
+      errors.push(`${label}: touching vault or holdout paths is not allowed.`);
       return null;
     }
     const lower = seg.toLowerCase();
@@ -562,11 +578,18 @@ function validateHttpHookPath(raw: unknown, label: string, errors: string[]): st
     return null;
   }
 
-  // Verify WHATWG URL parsing stays strictly on the dummy origin without credentials.
+  // Verify WHATWG URL parsing stays strictly on the dummy origin without credentials
+  // and does not normalize `..` segments into a protocol-relative or userinfo-style path.
   const probe = raw.replace(VAR_PLACEHOLDER_RE, "placeholder");
   try {
     const parsed = new URL(probe, "http://fixture.invalid");
-    if (parsed.origin !== "http://fixture.invalid" || parsed.username !== "" || parsed.password !== "") {
+    if (
+      parsed.origin !== "http://fixture.invalid" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.pathname.startsWith("//") ||
+      USERINFO_IN_FIRST_SEG_RE.test(parsed.pathname)
+    ) {
       errors.push(`${label}: path must stay on the target origin without userinfo.`);
       return null;
     }
@@ -786,6 +809,8 @@ function validateCommandHooks(
       errors.push(`${itemLabel}.command: must be a non-empty string.`);
     } else if (STRICT_CONTROL_CHARS_RE.test(rawCmd)) {
       errors.push(`${itemLabel}.command: must not contain NUL, CRLF, or control characters.`);
+    } else if (COMMAND_SHELL_METACHAR_RE.test(rawCmd)) {
+      errors.push(`${itemLabel}.command: must not contain shell metacharacters.`);
     } else if (rawCmd.trim().length > MAX_COMMAND_LEN) {
       errors.push(`${itemLabel}.command: exceeds maximum length of ${MAX_COMMAND_LEN} characters.`);
     } else {
@@ -934,21 +959,25 @@ export function validateContractFixtures(raw: unknown): FixtureValidationResult 
         if (typeof rawContent !== "string") {
           errors.push(`${itemLabel}.content: must be a string.`);
         } else if (encoding === "base64") {
-          const compact = rawContent.replace(/\s+/g, "");
           const maxEncodedChars = Math.ceil(MAX_FIXTURE_SEED_BYTES / 3) * 4 + 4;
-          if (compact.length > maxEncodedChars) {
+          if (rawContent.length > maxEncodedChars * 2) {
             errors.push(`${itemLabel}.content: base64 payload exceeds maximum decoded size of ${MAX_FIXTURE_SEED_BYTES} bytes.`);
-          } else if (!BASE64_STRICT_RE.test(compact)) {
-            errors.push(`${itemLabel}.content: invalid base64 encoding.`);
           } else {
-            const decodedLen = Buffer.from(compact, "base64").byteLength;
-            if (decodedLen > MAX_FIXTURE_SEED_BYTES) {
-              errors.push(
-                `${itemLabel}.content: decoded size (${decodedLen} bytes) exceeds maximum of ${MAX_FIXTURE_SEED_BYTES} bytes.`
-              );
+            const compact = rawContent.replace(/\s+/g, "");
+            if (compact.length > maxEncodedChars) {
+              errors.push(`${itemLabel}.content: base64 payload exceeds maximum decoded size of ${MAX_FIXTURE_SEED_BYTES} bytes.`);
+            } else if (compact.length % 4 !== 0 || !BASE64_STRICT_RE.test(compact)) {
+              errors.push(`${itemLabel}.content: invalid base64 encoding.`);
             } else {
-              contentOk = true;
-              cleanContent = compact;
+              const decodedLen = Buffer.from(compact, "base64").byteLength;
+              if (decodedLen > MAX_FIXTURE_SEED_BYTES) {
+                errors.push(
+                  `${itemLabel}.content: decoded size (${decodedLen} bytes) exceeds maximum of ${MAX_FIXTURE_SEED_BYTES} bytes.`
+                );
+              } else {
+                contentOk = true;
+                cleanContent = compact;
+              }
             }
           }
         } else {
@@ -964,10 +993,11 @@ export function validateContractFixtures(raw: unknown): FixtureValidationResult 
         }
 
         if (relPath && contentOk) {
-          if (seenSeedPaths.has(relPath)) {
+          const dedupeKey = canonicalRelKey(relPath);
+          if (seenSeedPaths.has(dedupeKey)) {
             warnings.push(`${itemLabel}.path: duplicate seedFile path "${relPath}"; later entry will overwrite earlier content.`);
           }
-          seenSeedPaths.add(relPath);
+          seenSeedPaths.add(dedupeKey);
           const item: FixtureSeedFile = { path: relPath, content: cleanContent };
           if (rawEncoding !== undefined) item.encoding = encoding;
           seeds.push(item);
@@ -1009,10 +1039,12 @@ export function validateContractFixtures(raw: unknown): FixtureValidationResult 
   const commandTeardown = validateCommandHooks(entries.get("commandTeardown"), "fixtures.commandTeardown", errors);
   if (commandTeardown !== undefined) normalized.commandTeardown = commandTeardown;
 
-  if (errors.length > 0) {
-    return { valid: false, errors, warnings };
+  const safeErrors = errors.map((e) => sanitizeSingleLine(e, 300));
+  const safeWarnings = warnings.map((w) => sanitizeSingleLine(w, 300));
+  if (safeErrors.length > 0) {
+    return { valid: false, errors: safeErrors, warnings: safeWarnings };
   }
-  return { valid: true, errors, warnings, normalized };
+  return { valid: true, errors: safeErrors, warnings: safeWarnings, normalized };
 }
 
 type PathChainStatus =
@@ -1119,7 +1151,7 @@ function readRegularFileNoFollow(absPath: string, remainingBytes: number, relLab
 }
 
 function isDescendantOf(childRel: string, parentRel: string): boolean {
-  return childRel.startsWith(`${parentRel}/`);
+  return canonicalRelKey(childRel).startsWith(`${canonicalRelKey(parentRel)}/`);
 }
 
 function resolveCanonicalWorkspaceRoot(cwd: string): string {
@@ -1148,29 +1180,40 @@ function resolveCanonicalWorkspaceRoot(cwd: string): string {
  * Rejects any symlink, special file, vault/secret path, or escape outside `cwd`.
  */
 export function captureWorkspaceSnapshots(cwd: string, paths: readonly string[]): WorkspaceSnapshot {
+  return captureWorkspaceSnapshotsInternal(cwd, paths, MAX_FIXTURE_SNAPSHOT_PATHS);
+}
+
+function captureWorkspaceSnapshotsInternal(
+  cwd: string,
+  paths: readonly string[],
+  maxPaths: number
+): WorkspaceSnapshot {
   const rootDir = resolveCanonicalWorkspaceRoot(cwd);
 
   if (!Array.isArray(paths)) {
     throw configError("snapshotPaths must be an array of relative paths.");
   }
-  if (paths.length > MAX_FIXTURE_SNAPSHOT_PATHS) {
+  if (paths.length > maxPaths) {
     throw configError(
-      `Too many snapshot paths: maximum allowed is ${MAX_FIXTURE_SNAPSHOT_PATHS} (got ${paths.length}).`
+      `Too many snapshot paths: maximum allowed is ${maxPaths} (got ${paths.length}).`
     );
   }
 
   const validationErrors: string[] = [];
-  const normalizedSet = new Set<string>();
+  const normalizedByKey = new Map<string, string>();
   for (let i = 0; i < paths.length; i++) {
     const norm = validateFixtureRelPath(paths[i], `snapshotPaths[${i}]`, validationErrors);
-    if (norm) normalizedSet.add(norm);
+    if (norm) {
+      const key = canonicalRelKey(norm);
+      if (!normalizedByKey.has(key)) normalizedByKey.set(key, norm);
+    }
   }
   if (validationErrors.length > 0) {
-    throw configError(validationErrors[0], { errors: validationErrors });
+    throw configError(validationErrors[0], { errors: validationErrors.map((e) => sanitizeSingleLine(e, 300)) });
   }
 
   // Sort shallowest-first so ancestor directories / missing ancestors are captured before descendants.
-  const sortedPaths = [...normalizedSet].sort((a, b) => {
+  const sortedPaths = [...normalizedByKey.values()].sort((a, b) => {
     const depthDiff = a.split("/").length - b.split("/").length;
     return depthDiff !== 0 ? depthDiff : compareStrings(a, b);
   });
@@ -1313,6 +1356,26 @@ export function captureWorkspaceSnapshots(cwd: string, paths: readonly string[])
     totalFiles,
     totalBytes
   };
+}
+
+function safeUnlinkNonSymlink(absPath: string): void {
+  const st = fs.lstatSync(absPath);
+  if (st.isSymbolicLink()) {
+    throw new Error("Refused to unlink symbolic link as regular file");
+  }
+  try {
+    fs.unlinkSync(absPath);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (process.platform === "win32" && (code === "EPERM" || code === "EACCES") && st.isFile()) {
+      const recheck = fs.lstatSync(absPath);
+      if (recheck.isSymbolicLink() || !recheck.isFile()) throw err;
+      fs.chmodSync(absPath, 0o666);
+      fs.unlinkSync(absPath);
+      return;
+    }
+    throw err;
+  }
 }
 
 function removeSymlinkNodeOnly(absPath: string): void {
@@ -1504,7 +1567,7 @@ function safeRemoveTreeInsideRoot(
     return 1;
   }
   if (chain.status === "file" || chain.status === "special") {
-    fs.unlinkSync(chain.absPath);
+    safeUnlinkNonSymlink(chain.absPath);
     return 1;
   }
 
@@ -1531,6 +1594,7 @@ function pruneEmptyNewParents(rootDir: string, relPath: string, stopAtAncestorRe
   const parts = relPath.split("/").filter(Boolean);
   const stopParts = stopAtAncestorRel.split("/").filter(Boolean);
   if (stopParts.length === 0 || parts.length <= stopParts.length) return;
+  if (!isDescendantOf(relPath, stopParts.join("/"))) return;
 
   for (let len = parts.length - 1; len >= stopParts.length; len--) {
     const dirRel = parts.slice(0, len).join("/");
@@ -1623,7 +1687,7 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
           continue;
         }
         if (chain.status === "file" || chain.status === "special") {
-          fs.unlinkSync(chain.absPath);
+          safeUnlinkNonSymlink(chain.absPath);
           removedNewPaths += 1;
           pruneEmptyNewParents(rootDir, validRel, entry.firstMissingAncestor);
           continue;
@@ -1670,15 +1734,17 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
           continue;
         }
         if (chain.status === "special") {
-          fs.unlinkSync(chain.absPath);
+          safeUnlinkNonSymlink(chain.absPath);
           safeAtomicWriteFile(rootDir, validRel, expectedBytes, entry.mode);
           restoredPaths += 1;
           continue;
         }
         if (chain.status === "file") {
-          const currentBytes = fs.readFileSync(chain.absPath);
-          if (currentBytes.equals(expectedBytes)) {
-            continue;
+          if (chain.stat.size === expectedBytes.byteLength) {
+            const currentBytes = readRegularFileNoFollow(chain.absPath, expectedBytes.byteLength, validRel);
+            if (currentBytes.equals(expectedBytes)) {
+              continue;
+            }
           }
           safeAtomicWriteFile(rootDir, validRel, expectedBytes, entry.mode);
           restoredPaths += 1;
@@ -1694,8 +1760,8 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
       const origFiles = entry.files ?? [];
       const origDirs = entry.directories ?? [];
       const origFileMap = new Map<string, WorkspaceSnapshotFileEntry>();
-      for (const f of origFiles) origFileMap.set(f.relPath, f);
-      const origDirSet = new Set<string>(origDirs.map((d) => d.relPath));
+      for (const f of origFiles) origFileMap.set(canonicalRelKey(f.relPath), f);
+      const origDirSet = new Set<string>(origDirs.map((d) => canonicalRelKey(d.relPath)));
       const blockedBySymlink = new Set<string>();
 
       const dirChain = inspectPathChain(rootDir, validRel);
@@ -1724,7 +1790,7 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
         continue;
       }
       if (dirChain.status === "file" || dirChain.status === "special") {
-        fs.unlinkSync(dirChain.absPath);
+        safeUnlinkNonSymlink(dirChain.absPath);
         ensureDirNoSymlink(rootDir, validRel);
         rootDirWasMissing = true;
       } else if (dirChain.status === "missing") {
@@ -1753,14 +1819,15 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
             continue;
           }
 
+          const childSubKey = canonicalRelKey(childSubRel);
           const st = fs.lstatSync(childAbs);
           if (st.isSymbolicLink()) {
-            if (origFileMap.has(childSubRel) || origDirSet.has(childSubRel)) {
+            if (origFileMap.has(childSubKey) || origDirSet.has(childSubKey)) {
               errors.push(
                 `Refused to follow symlink at "${childFullRel}" during rollback; removed planted symlink without touching its target.`
               );
               removeSymlinkNodeOnly(childAbs);
-              blockedBySymlink.add(childSubRel);
+              blockedBySymlink.add(childSubKey);
             } else {
               removeSymlinkNodeOnly(childAbs);
               removedNewPaths += 1;
@@ -1769,9 +1836,9 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
           }
 
           if (st.isDirectory()) {
-            if (origDirSet.has(childSubRel)) {
+            if (origDirSet.has(childSubKey)) {
               cleanCurrentDir(childSubRel, depth + 1);
-            } else if (origFileMap.has(childSubRel)) {
+            } else if (origFileMap.has(childSubKey)) {
               safeRemoveTreeInsideRoot(rootDir, childFullRel, errors, depth + 1);
             } else {
               removedNewPaths += safeRemoveTreeInsideRoot(rootDir, childFullRel, errors, depth + 1);
@@ -1780,14 +1847,14 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
           }
 
           // Regular file or special entry.
-          if (origFileMap.has(childSubRel)) {
+          if (origFileMap.has(childSubKey)) {
             if (!st.isFile()) {
-              fs.unlinkSync(childAbs);
+              safeUnlinkNonSymlink(childAbs);
             }
-          } else if (origDirSet.has(childSubRel)) {
-            fs.unlinkSync(childAbs);
+          } else if (origDirSet.has(childSubKey)) {
+            safeUnlinkNonSymlink(childAbs);
           } else {
-            fs.unlinkSync(childAbs);
+            safeUnlinkNonSymlink(childAbs);
             removedNewPaths += 1;
           }
         }
@@ -1796,9 +1863,10 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
       cleanCurrentDir("", 0);
 
       const isBlocked = (subRel: string): boolean => {
-        if (blockedBySymlink.has(subRel)) return true;
+        const subKey = canonicalRelKey(subRel);
+        if (blockedBySymlink.has(subKey)) return true;
         for (const blocked of blockedBySymlink) {
-          if (isDescendantOf(subRel, blocked)) return true;
+          if (subKey.startsWith(`${blocked}/`)) return true;
         }
         return false;
       };
@@ -1838,8 +1906,10 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
           continue;
         }
         if (cur.status === "file") {
-          const currentBytes = fs.readFileSync(cur.absPath);
-          if (currentBytes.equals(f.content)) continue;
+          if (cur.stat.size === f.content.byteLength) {
+            const currentBytes = readRegularFileNoFollow(cur.absPath, f.content.byteLength, fullFileRel);
+            if (currentBytes.equals(f.content)) continue;
+          }
         }
         safeAtomicWriteFile(rootDir, fullFileRel, f.content, f.mode);
         restoredPaths += 1;
@@ -1860,28 +1930,110 @@ export function restoreWorkspaceSnapshots(snapshot: WorkspaceSnapshot): RestoreW
 
 function collectExtraSecrets(
   optionsHeaders?: Record<string, string>,
-  hooks?: readonly FixtureHttpHook[]
+  httpHooks?: readonly FixtureHttpHook[],
+  commandHooks?: readonly FixtureCommandHook[]
 ): Set<string> {
   const secrets = new Set<string>();
+  const addSecretCandidate = (rawVal: string): void => {
+    const raw = rawVal.trim();
+    if (raw.length >= 4 && !HAS_VAR_PLACEHOLDER_RE.test(raw)) {
+      secrets.add(raw);
+      const m = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i.exec(raw);
+      if (m && m[1].trim().length >= 4) secrets.add(m[1].trim());
+    }
+  };
   const recordFromHeaders = (headers?: Record<string, string>): void => {
     if (!headers || typeof headers !== "object") return;
-    for (const key of Object.keys(headers)) {
+    let keys: string[];
+    try {
+      keys = Object.keys(headers);
+    } catch {
+      return;
+    }
+    for (const key of keys) {
       if (isForbiddenObjectKey(key) || !isSensitiveHeaderName(key)) continue;
-      const desc = Object.getOwnPropertyDescriptor(headers, key);
-      if (!desc || !("value" in desc) || typeof desc.value !== "string") continue;
-      const raw = desc.value.trim();
-      if (raw.length >= 4 && !HAS_VAR_PLACEHOLDER_RE.test(raw)) {
-        secrets.add(raw);
-        const m = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i.exec(raw);
-        if (m && m[1].trim().length >= 4) secrets.add(m[1].trim());
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(headers, key);
+      } catch {
+        continue;
       }
+      if (!desc || !("value" in desc) || typeof desc.value !== "string") continue;
+      addSecretCandidate(desc.value);
+    }
+  };
+  const recordFromEnv = (env?: Record<string, string>): void => {
+    if (!env || typeof env !== "object") return;
+    let keys: string[];
+    try {
+      keys = Object.keys(env);
+    } catch {
+      return;
+    }
+    for (const key of keys) {
+      if (isForbiddenObjectKey(key) || !SENSITIVE_ENV_KEY_RE.test(key)) continue;
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(env, key);
+      } catch {
+        continue;
+      }
+      if (!desc || !("value" in desc) || typeof desc.value !== "string") continue;
+      addSecretCandidate(desc.value);
     }
   };
   recordFromHeaders(optionsHeaders);
-  if (hooks) {
-    for (const h of hooks) recordFromHeaders(h.headers);
+  if (httpHooks) {
+    for (const h of httpHooks) recordFromHeaders(h.headers);
+  }
+  if (commandHooks) {
+    for (const c of commandHooks) recordFromEnv(c.env);
   }
   return secrets;
+}
+
+function buildCombinedSecretVars(
+  vars?: Record<string, string>,
+  extraSecrets?: ReadonlySet<string>
+): Record<string, string> | undefined {
+  const hasExtra = Boolean(extraSecrets && extraSecrets.size > 0);
+  if (!hasExtra) {
+    if (!vars || typeof vars !== "object") return undefined;
+    try {
+      const out: Record<string, string> = {};
+      for (const k of Object.keys(vars)) {
+        if (isForbiddenObjectKey(k)) continue;
+        const desc = Object.getOwnPropertyDescriptor(vars, k);
+        if (desc && "value" in desc && typeof desc.value === "string") {
+          defineOwn(out, k, desc.value);
+        }
+      }
+      return out;
+    } catch {
+      return undefined;
+    }
+  }
+  const combined: Record<string, string> = {};
+  if (vars && typeof vars === "object") {
+    try {
+      for (const k of Object.keys(vars)) {
+        if (isForbiddenObjectKey(k)) continue;
+        const desc = Object.getOwnPropertyDescriptor(vars, k);
+        if (desc && "value" in desc && typeof desc.value === "string") {
+          defineOwn(combined, k, desc.value);
+        }
+      }
+    } catch {
+      // ignore hostile vars proxy during best-effort secret collection
+    }
+  }
+  let idx = 0;
+  for (const secret of extraSecrets!) {
+    if (secret.length >= 4) {
+      defineOwn(combined, `__fixture_extra_${idx++}`, secret);
+    }
+  }
+  return combined;
 }
 
 function scrubFixtureText(
@@ -1891,15 +2043,8 @@ function scrubFixtureText(
 ): string {
   const raw = stripTerminalEscapes(String(text ?? ""));
   if (!raw) return "";
-  let out = redactRuntimeVars(raw, vars);
-  if (extraSecrets && extraSecrets.size > 0) {
-    const sorted = [...extraSecrets].sort((a, b) => b.length - a.length);
-    for (const secret of sorted) {
-      if (secret.length >= 4 && out.includes(secret)) {
-        out = out.split(secret).join("[REDACTED]");
-      }
-    }
-  }
+  const combinedVars = buildCombinedSecretVars(vars, extraSecrets);
+  const out = redactRuntimeVars(raw, combinedVars);
   return redactSensitiveText(stripTerminalEscapes(out));
 }
 
@@ -1907,14 +2052,18 @@ function readRuntimeVar(vars: Record<string, string> | undefined, name: string):
   if (!vars || typeof vars !== "object" || isForbiddenObjectKey(name)) {
     return { found: false, value: "" };
   }
-  if (!Object.prototype.hasOwnProperty.call(vars, name)) {
-    return { found: false, value: "" };
+  try {
+    if (!Object.prototype.hasOwnProperty.call(vars, name)) {
+      return { found: false, value: "" };
+    }
+    const desc = Object.getOwnPropertyDescriptor(vars, name);
+    if (!desc || !("value" in desc) || typeof desc.value !== "string") {
+      return { found: false, value: "" };
+    }
+    return { found: true, value: desc.value };
+  } catch (err: unknown) {
+    throw configError(`Runtime variable "vars.${name}" could not be read safely (${errorMessage(err)}).`);
   }
-  const desc = Object.getOwnPropertyDescriptor(vars, name);
-  if (!desc || !("value" in desc) || typeof desc.value !== "string") {
-    return { found: false, value: "" };
-  }
-  return { found: true, value: desc.value };
 }
 
 function interpolateStringWithVars(input: string, vars: Record<string, string> | undefined): string {
@@ -1979,9 +2128,20 @@ function mergeHttpHeaders(
   };
 
   if (baseHeaders && typeof baseHeaders === "object") {
-    for (const key of Object.keys(baseHeaders)) {
+    let keys: string[];
+    try {
+      keys = Object.keys(baseHeaders);
+    } catch (err: unknown) {
+      throw configError(`Fixture base headers could not be read safely (${errorMessage(err)}).`);
+    }
+    for (const key of keys) {
       if (isForbiddenObjectKey(key)) continue;
-      const desc = Object.getOwnPropertyDescriptor(baseHeaders, key);
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(baseHeaders, key);
+      } catch (err: unknown) {
+        throw configError(`Fixture base header ${JSON.stringify(sanitizeSingleLine(key, 64))} could not be read safely (${errorMessage(err)}).`);
+      }
       if (!desc || !("value" in desc) || typeof desc.value !== "string") continue;
       setHeader(key, desc.value);
     }
@@ -2047,6 +2207,39 @@ interface HookExecOutcome {
   errorCode?: "CONFIG_INVALID" | "EXEC_TIMEOUT" | "EXEC_ERROR";
 }
 
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const remaining = maxBytes - total;
+        if (value.byteLength <= remaining) {
+          chunks.push(value);
+          total += value.byteLength;
+        } else {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+          break;
+        }
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore cancel error
+      }
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  }
+  const rawText = await response.text();
+  return rawText.length > maxBytes ? rawText.slice(0, maxBytes) : rawText;
+}
+
 async function executeHttpHook(
   hook: FixtureHttpHook,
   kind: "http_setup" | "http_teardown",
@@ -2067,7 +2260,13 @@ async function executeHttpHook(
     }
 
     const finalUrl = new URL(safePath, baseUrl);
-    if (finalUrl.origin !== baseUrl.origin || finalUrl.username !== "" || finalUrl.password !== "") {
+    if (
+      finalUrl.origin !== baseUrl.origin ||
+      finalUrl.username !== "" ||
+      finalUrl.password !== "" ||
+      finalUrl.pathname.startsWith("//") ||
+      USERINFO_IN_FIRST_SEG_RE.test(finalUrl.pathname)
+    ) {
       throw configError("Fixture HTTP hook resolved outside target origin or included credentials.");
     }
 
@@ -2112,13 +2311,15 @@ async function executeHttpHook(
 
     const status = response.status;
     // Always drain/cancel response body so keep-alive connections do not linger.
-    let bodySnippet = "";
+    // Scrub the full bounded error body BEFORE truncating so ANSI escapes or padding
+    // can never split a secret across the truncation boundary.
+    let scrubbedSnippet = "";
     try {
       if (isExpectedHttpStatus(status, hook.expectStatus)) {
         await response.body?.cancel?.();
       } else {
-        const rawText = await response.text();
-        bodySnippet = rawText.slice(0, 240);
+        const rawText = await readBoundedResponseText(response, MAX_HTTP_ERROR_BODY_READ_BYTES);
+        scrubbedSnippet = sanitizeSingleLine(scrub(rawText), 140);
       }
     } catch {
       // ignore body read/cancel error
@@ -2133,7 +2334,7 @@ async function executeHttpHook(
             ? hook.expectStatus.join("|")
             : String(hook.expectStatus);
       const redirectHint = status >= 300 && status < 400 ? " (redirects disabled)" : "";
-      const snippetPart = bodySnippet ? `: ${sanitizeSingleLine(scrub(bodySnippet), 140)}` : "";
+      const snippetPart = scrubbedSnippet ? `: ${scrubbedSnippet}` : "";
       const detail = scrub(`HTTP ${status}${redirectHint}; expected ${expectedDesc}${snippetPart}`);
       return {
         record: {
@@ -2371,7 +2572,11 @@ export async function runWithFixtures<T>(
 ): Promise<{ result: T; fixtureSummary: FixtureRunSummary }> {
   const overallStarted = Date.now();
 
-  if (!fixtures || options.skipFixtures) {
+  if (!options || typeof options !== "object") {
+    throw configError("Fixture execution options must be an object with a valid workspace cwd.");
+  }
+
+  if (!fixtures || options.skipFixtures === true) {
     const result = await runFn();
     return {
       result,
@@ -2400,17 +2605,18 @@ export async function runWithFixtures<T>(
     (normalized.commandSetup && normalized.commandSetup.length > 0) ||
     (normalized.commandTeardown && normalized.commandTeardown.length > 0)
   );
-  if (hasCommandHooks && !options.allowCommandHooks) {
+  if (hasCommandHooks && options.allowCommandHooks !== true) {
     throw new VibecodeError(
       "CONFIG_INVALID",
       "Fixture command hooks require explicit CLI opt-in (allowCommandHooks) and are disabled over MCP."
     );
   }
 
-  const extraSecrets = collectExtraSecrets(options.headers, [
-    ...(normalized.httpSetup ?? []),
-    ...(normalized.httpTeardown ?? [])
-  ]);
+  const extraSecrets = collectExtraSecrets(
+    options.headers,
+    [...(normalized.httpSetup ?? []), ...(normalized.httpTeardown ?? [])],
+    [...(normalized.commandSetup ?? []), ...(normalized.commandTeardown ?? [])]
+  );
   const scrub = (text: string): string => scrubFixtureText(text, options.vars, extraSecrets);
 
   const summary: FixtureRunSummary = {
@@ -2435,14 +2641,16 @@ export async function runWithFixtures<T>(
   const unionSnapshotPaths: string[] = [];
   const seenPaths = new Set<string>();
   for (const p of normalized.snapshotPaths ?? []) {
-    if (!seenPaths.has(p)) {
-      seenPaths.add(p);
+    const k = canonicalRelKey(p);
+    if (!seenPaths.has(k)) {
+      seenPaths.add(k);
       unionSnapshotPaths.push(p);
     }
   }
   for (const seed of normalized.seedFiles ?? []) {
-    if (!seenPaths.has(seed.path)) {
-      seenPaths.add(seed.path);
+    const k = canonicalRelKey(seed.path);
+    if (!seenPaths.has(k)) {
+      seenPaths.add(k);
       unionSnapshotPaths.push(seed.path);
     }
   }
@@ -2450,7 +2658,11 @@ export async function runWithFixtures<T>(
   let snapshot: WorkspaceSnapshot | null = null;
   if (unionSnapshotPaths.length > 0) {
     const snapStarted = Date.now();
-    snapshot = captureWorkspaceSnapshots(rootDir, unionSnapshotPaths);
+    snapshot = captureWorkspaceSnapshotsInternal(
+      rootDir,
+      unionSnapshotPaths,
+      MAX_FIXTURE_SNAPSHOT_PATHS + MAX_FIXTURE_SEED_FILES
+    );
     summary.records.push({
       kind: "snapshot",
       target: scrub(`${snapshot.entries.length} path(s)`),
@@ -2547,7 +2759,7 @@ export async function runWithFixtures<T>(
     }
 
     // 2. commandTeardown (best-effort, only when explicitly opted in)
-    if (options.allowCommandHooks) {
+    if (options.allowCommandHooks === true) {
       for (const hook of normalized.commandTeardown ?? []) {
         const { record: rec } = executeCommandHook(hook, "command_teardown", rootDir, options, scrub);
         summary.commandTeardownCount += 1;

@@ -92,6 +92,20 @@ const MAX_LITERAL_ENTRIES = 128;
 const MAX_SCOPE_BINDINGS = 96;
 const MAX_TEMPLATE_DEPTH = 8;
 const MAX_GENERIC_TOKENS = 48;
+const MAX_CALLS_PER_TEST = 128;
+
+const ALLOWED_IMPORT_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "cwd",
+  "name",
+  "baseUrl",
+  "target",
+  "force",
+  "noSpec",
+  "partitionHoldouts",
+  "maxFiles",
+  "maxFileBytes",
+  "maxInvariants"
+]);
 
 const SKIPPED_SCAN_DIRS: ReadonlySet<string> = new Set([
   "node_modules",
@@ -108,7 +122,17 @@ const JS_TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
 const PY_TEST_FILE_RE = /(?:^test_.*\.py$|_test\.py$)/i;
 
 const EXTRA_SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x-[a-z0-9-]*(?:key|token|secret|auth|cookie|session|credential|password|sig(?:nature)?)|www-authenticate|proxy-authenticate|authentication|auth-token|access-token|refresh-token|session-token|private-key)$/i;
+  /^(?:api[_-]?key|apikey|x-[a-z0-9-]*(?:key|token|secret|auth|cookie|session|credential|password|csrf|xsrf|sig(?:nature)?)|csrf[_-]?token|xsrf[_-]?token|www-authenticate|proxy-authenticate|authentication|auth-token|access-token|refresh-token|session-token|private-key)$/i;
+
+const EXTRA_SENSITIVE_QUERY_PARAM_RE =
+  /^(?:csrf[_-]?token|xsrf[_-]?token|session[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|passphrase|credential|x-[a-z0-9-]*(?:key|token|secret|auth|csrf|xsrf))$/i;
+
+const SENSITIVE_CLI_FLAG_RE =
+  /^--?(?:api[-_]?key|apikey|access[-_]?token|auth[-_]?token|refresh[-_]?token|id[-_]?token|csrf[-_]?token|xsrf[-_]?token|session[-_]?(?:id|token)|token|secret|client[-_]?secret|webhook[-_]?secret|password|passwd|passphrase|private[-_]?key|cookie|bearer|jwt|credential)$/i;
+
+const SIMPLE_TEMPLATE_EXPR_RE = /^[A-Za-z_$][A-Za-z0-9_$.]{0,80}$/;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
 
 const HOLDOUT_TITLE_RE =
   /(?:^|[\s_\-/])(?:invalid|error|reject|fail|unauth|forbidden|not[\s_-]?found|missing|edge|bad)/i;
@@ -290,14 +314,82 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
   return Math.max(min, Math.min(max, Math.floor(value)));
 }
 
+function defineOwn<T>(obj: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isPlainObjectSafe(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function safeReadImportOptions(raw: unknown): ImportTestsOptions {
+  if (raw === undefined) return {};
+  try {
+    if (!isPlainObjectSafe(raw)) {
+      throw new VibecodeError("CONFIG_INVALID", "Import options must be a plain object.");
+    }
+    const out: ImportTestsOptions = {};
+    for (const key of Object.getOwnPropertyNames(raw)) {
+      if (isForbiddenObjectKey(key)) {
+        throw new VibecodeError("CONFIG_INVALID", `Forbidden option key ${JSON.stringify(sanitizeSingleLine(key, 64))}.`);
+      }
+      const desc = Object.getOwnPropertyDescriptor(raw, key);
+      if (!desc) continue;
+      if (!("value" in desc)) {
+        throw new VibecodeError("CONFIG_INVALID", `Accessor property ${JSON.stringify(sanitizeSingleLine(key, 64))} is not allowed in import options.`);
+      }
+      if (!ALLOWED_IMPORT_OPTION_KEYS.has(key)) continue;
+      defineOwn(out as Record<string, unknown>, key, desc.value);
+    }
+    return out;
+  } catch (err: unknown) {
+    if (err instanceof VibecodeError) throw err;
+    throw new VibecodeError("CONFIG_INVALID", `Import options could not be read safely: ${sanitizeSingleLine(errorMessage(err), 160)}`);
+  }
+}
+
 function isSensitiveHeaderName(name: string): boolean {
-  const trimmed = String(name ?? "").trim();
+  const trimmed = stripTerminalEscapes(String(name ?? "")).trim();
   if (!trimmed) return true;
   return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
+}
+
+function isSensitiveQueryParamName(name: string): boolean {
+  const trimmed = stripTerminalEscapes(String(name ?? "")).trim();
+  if (!trimmed) return true;
+  return isSensitiveQueryParam(trimmed) || EXTRA_SENSITIVE_QUERY_PARAM_RE.test(trimmed);
+}
+
+function isDisguisedSecretTestFile(relPath: string): boolean {
+  if (isSecretRelativePath(relPath)) return true;
+  const normalized = relPath.replace(/\\/g, "/");
+  const baseName = path.posix.basename(normalized);
+  if (!baseName) return true;
+  // Strip JS/TS `.test.<ext>` / `.spec.<ext>` and Python `test_*.py` / `*_test.py` wrappers
+  // so disguised secret files (`test_.env.py`, `id_rsa.test.js`, `server.pem.spec.ts`) are rejected.
+  const jsStem = baseName.replace(JS_TEST_FILE_RE, "");
+  if (jsStem && jsStem !== baseName && (isSecretRelativePath(jsStem) || hasVaultOrHoldoutSegment(jsStem))) {
+    return true;
+  }
+  if (/\.py$/i.test(baseName)) {
+    let pyStem = baseName.replace(/\.py$/i, "");
+    pyStem = pyStem.replace(/^test_/i, "").replace(/_test$/i, "");
+    if (pyStem && pyStem !== baseName && (isSecretRelativePath(pyStem) || hasVaultOrHoldoutSegment(pyStem))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isIdentStart(code: number): boolean {
@@ -347,15 +439,17 @@ function slugify(text: string, maxLen = 48): string {
   return clipped || "case";
 }
 
-function makeUniqueId(base: string, used: Set<string>): string {
+function makeUniqueId(base: string, used: Set<string>, counters?: Map<string, number>): string {
   if (!used.has(base)) {
     used.add(base);
+    counters?.set(base, 2);
     return base;
   }
-  let suffix = 2;
+  let suffix = counters?.get(base) ?? 2;
   while (used.has(`${base}-${suffix}`)) suffix++;
   const unique = `${base}-${suffix}`;
   used.add(unique);
+  counters?.set(base, suffix + 1);
   return unique;
 }
 
@@ -364,7 +458,7 @@ function scrubString(text: string): string {
 }
 
 const SENSITIVE_BODY_KEY_RE =
-  /^(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|x-[a-z0-9-]*(?:key|token|secret|auth))$/i;
+  /^(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|api[_-]?key|apikey|client[_-]?secret|webhook[_-]?secret|signing[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|csrf[_-]?token|xsrf[_-]?token|session[_-]?(?:id|token)|password|passwd|passphrase|secret|token|jwt|credential|bearer|x-[a-z0-9-]*(?:key|token|secret|auth|cookie|session|csrf|xsrf))$/i;
 const SAFE_PLACEHOLDER_VALUE_RE = /^(?:\[REDACTED[^\]]*\]|\{\{[^{}]+\}\})$/i;
 
 function scrubValue(value: unknown, depth = 0): unknown {
@@ -387,21 +481,23 @@ function scrubValue(value: unknown, depth = 0): unknown {
     for (const [k, v] of Object.entries(value)) {
       if (count >= MAX_LITERAL_ENTRIES) break;
       if (isForbiddenObjectKey(k)) continue;
-      const safeKey = scrubString(k);
+      const strippedKey = stripTerminalEscapes(k).trim();
+      if (!strippedKey || isForbiddenObjectKey(strippedKey)) continue;
+      const safeKey = scrubString(strippedKey).trim();
       if (!safeKey || isForbiddenObjectKey(safeKey)) continue;
       if (
-        SENSITIVE_BODY_KEY_RE.test(safeKey) &&
+        (SENSITIVE_BODY_KEY_RE.test(strippedKey) || SENSITIVE_BODY_KEY_RE.test(safeKey)) &&
         typeof v === "string" &&
         v.trim().length > 0 &&
         !SAFE_PLACEHOLDER_VALUE_RE.test(v.trim())
       ) {
-        out[safeKey] = "[REDACTED]";
+        defineOwn(out, safeKey, "[REDACTED]");
         count++;
         continue;
       }
       const scrubbed = scrubValue(v, depth + 1);
       if (scrubbed !== undefined) {
-        out[safeKey] = scrubbed;
+        defineOwn(out, safeKey, scrubbed);
         count++;
       }
     }
@@ -413,11 +509,18 @@ function scrubValue(value: unknown, depth = 0): unknown {
 function sanitizeHeadersObject(raw: Record<string, unknown>): { headers: Record<string, string>; stripped: boolean } {
   const headers: Record<string, string> = {};
   let stripped = false;
+  let count = 0;
   for (const [rawKey, rawVal] of Object.entries(raw)) {
+    if (count >= MAX_LITERAL_ENTRIES) break;
     if (isForbiddenObjectKey(rawKey)) continue;
-    const key = stripTerminalEscapes(rawKey).trim();
-    if (!key || CRLF_RE.test(key)) continue;
-    if (isSensitiveHeaderName(key)) {
+    const strippedKey = stripTerminalEscapes(rawKey).trim();
+    if (!strippedKey || CRLF_RE.test(strippedKey) || isForbiddenObjectKey(strippedKey)) continue;
+    if (isSensitiveHeaderName(strippedKey)) {
+      stripped = true;
+      continue;
+    }
+    const key = scrubString(strippedKey).trim();
+    if (!key || key !== strippedKey || CRLF_RE.test(key) || isForbiddenObjectKey(key) || isSensitiveHeaderName(key)) {
       stripped = true;
       continue;
     }
@@ -425,10 +528,38 @@ function sanitizeHeadersObject(raw: Record<string, unknown>): { headers: Record<
     const strVal = String(rawVal);
     if (CRLF_RE.test(strVal)) continue;
     const cleaned = scrubString(strVal);
-    if (cleaned !== strVal) stripped = true;
-    headers[key] = cleaned;
+    if (cleaned !== strVal || key !== strippedKey) stripped = true;
+    defineOwn(headers, key, cleaned);
+    count++;
   }
   return { headers, stripped };
+}
+
+function setSanitizedExpectedHeader(
+  target: Record<string, string>,
+  rawName: string,
+  rawVal: string
+): boolean {
+  if (Object.keys(target).length >= MAX_LITERAL_ENTRIES) return false;
+  if (isForbiddenObjectKey(rawName)) return false;
+  const strippedName = stripTerminalEscapes(rawName).trim();
+  if (!strippedName || CRLF_RE.test(strippedName) || isForbiddenObjectKey(strippedName)) return false;
+  if (isSensitiveHeaderName(strippedName)) return false;
+  const cleanName = scrubString(strippedName).trim().toLowerCase();
+  if (
+    !cleanName ||
+    cleanName !== strippedName.toLowerCase() ||
+    CRLF_RE.test(cleanName) ||
+    isForbiddenObjectKey(cleanName) ||
+    isSensitiveHeaderName(cleanName)
+  ) {
+    return false;
+  }
+  if (CRLF_RE.test(rawVal)) return false;
+  const cleanVal = scrubString(rawVal);
+  if (!cleanVal) return false;
+  defineOwn(target, cleanName, cleanVal);
+  return true;
 }
 
 function sanitizeQueryRecord(
@@ -436,25 +567,64 @@ function sanitizeQueryRecord(
 ): { query: Record<string, string | number | boolean>; stripped: boolean } {
   const query: Record<string, string | number | boolean> = {};
   let stripped = false;
+  let count = 0;
   for (const [rawKey, rawVal] of Object.entries(raw)) {
+    if (count >= MAX_LITERAL_ENTRIES) break;
     if (isForbiddenObjectKey(rawKey)) continue;
-    const key = stripTerminalEscapes(rawKey).trim();
-    if (!key || CRLF_RE.test(key)) continue;
-    if (isSensitiveQueryParam(key)) {
+    const strippedKey = stripTerminalEscapes(rawKey).trim();
+    if (!strippedKey || CRLF_RE.test(strippedKey) || isForbiddenObjectKey(strippedKey)) continue;
+    if (isSensitiveQueryParamName(strippedKey)) {
       stripped = true;
       continue;
     }
+    const key = scrubString(strippedKey).trim();
+    if (!key || key !== strippedKey || CRLF_RE.test(key) || isForbiddenObjectKey(key) || isSensitiveQueryParamName(key)) {
+      stripped = true;
+      continue;
+    }
+    if (key !== strippedKey) stripped = true;
     if (typeof rawVal === "string") {
       const cleaned = scrubString(rawVal);
       if (cleaned !== rawVal) stripped = true;
-      query[key] = cleaned;
+      defineOwn(query, key, cleaned);
+      count++;
     } else if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
-      query[key] = rawVal;
+      defineOwn(query, key, rawVal);
+      count++;
     } else if (typeof rawVal === "boolean") {
-      query[key] = rawVal;
+      defineOwn(query, key, rawVal);
+      count++;
     }
   }
   return { query, stripped };
+}
+
+function extractSafeQueryEntries(
+  params: URLSearchParams,
+  out: Record<string, string>
+): boolean {
+  let stripped = false;
+  let count = 0;
+  for (const [rawK, v] of params.entries()) {
+    if (count >= MAX_LITERAL_ENTRIES) break;
+    if (!rawK || isForbiddenObjectKey(rawK)) continue;
+    const strippedK = stripTerminalEscapes(rawK).trim();
+    if (!strippedK || CRLF_RE.test(strippedK) || isForbiddenObjectKey(strippedK)) continue;
+    if (isSensitiveQueryParamName(strippedK)) {
+      stripped = true;
+      continue;
+    }
+    const safeK = scrubString(strippedK).trim();
+    if (!safeK || safeK !== strippedK || CRLF_RE.test(safeK) || isForbiddenObjectKey(safeK) || isSensitiveQueryParamName(safeK)) {
+      stripped = true;
+      continue;
+    }
+    const safeV = scrubString(v);
+    if (safeV !== v || safeK !== strippedK) stripped = true;
+    defineOwn(out, safeK, safeV);
+    count++;
+  }
+  return stripped;
 }
 
 function normalizeHttpUrlAndQuery(
@@ -506,19 +676,20 @@ function normalizeHttpUrlAndQuery(
       const parsed = new URL(candidate);
       if (parsed.username || parsed.password) strippedSecret = true;
       pathname = parsed.pathname || "/";
-      for (const [k, v] of parsed.searchParams.entries()) {
-        if (!k || isForbiddenObjectKey(k)) continue;
-        if (isSensitiveQueryParam(k)) {
-          strippedSecret = true;
-          continue;
-        }
-        const safeV = scrubString(v);
-        if (safeV !== v) strippedSecret = true;
-        query[k] = safeV;
+      if (extractSafeQueryEntries(parsed.searchParams, query)) {
+        strippedSecret = true;
       }
     } catch {
       const slashAfterScheme = candidate.indexOf("/", candidate.indexOf("://") + 3);
-      pathname = slashAfterScheme >= 0 ? candidate.slice(slashAfterScheme) : "/";
+      const rawTail = slashAfterScheme >= 0 ? candidate.slice(slashAfterScheme) : "/";
+      const hashIdx = rawTail.indexOf("#");
+      const noHash = hashIdx >= 0 ? rawTail.slice(0, hashIdx) : rawTail;
+      const qIdx = noHash.indexOf("?");
+      pathname = qIdx >= 0 ? noHash.slice(0, qIdx) || "/" : noHash || "/";
+      const rawSearch = qIdx >= 0 ? noHash.slice(qIdx + 1) : "";
+      if (rawSearch && extractSafeQueryEntries(new URLSearchParams(rawSearch), query)) {
+        strippedSecret = true;
+      }
     }
   } else {
     const hashIdx = candidate.indexOf("#");
@@ -527,18 +698,8 @@ function normalizeHttpUrlAndQuery(
     const rawPath = qIdx >= 0 ? noHash.slice(0, qIdx) : noHash;
     const rawSearch = qIdx >= 0 ? noHash.slice(qIdx + 1) : "";
     pathname = rawPath ? (rawPath.startsWith("/") ? rawPath : `/${rawPath}`) : "/";
-    if (rawSearch) {
-      const params = new URLSearchParams(rawSearch);
-      for (const [k, v] of params.entries()) {
-        if (!k || isForbiddenObjectKey(k)) continue;
-        if (isSensitiveQueryParam(k)) {
-          strippedSecret = true;
-          continue;
-        }
-        const safeV = scrubString(v);
-        if (safeV !== v) strippedSecret = true;
-        query[k] = safeV;
-      }
+    if (rawSearch && extractSafeQueryEntries(new URLSearchParams(rawSearch), query)) {
+      strippedSecret = true;
     }
   }
 
@@ -548,18 +709,39 @@ function normalizeHttpUrlAndQuery(
   return { path: finalPath, query, strippedSecret };
 }
 
-function formatJsonPath(segments: ReadonlyArray<string | number>): string {
+function formatJsonPath(segments: ReadonlyArray<string | number>): string | null {
   let out = "$";
   for (const seg of segments) {
     if (typeof seg === "number") {
       out += `[${seg}]`;
-    } else if (VALID_JSONPATH_IDENT_RE.test(seg)) {
-      out += `.${seg}`;
     } else {
-      out += `[${JSON.stringify(seg)}]`;
+      if (isForbiddenObjectKey(seg)) return null;
+      const safeSeg = scrubString(seg);
+      if (!safeSeg || isForbiddenObjectKey(safeSeg)) return null;
+      if (VALID_JSONPATH_IDENT_RE.test(safeSeg)) {
+        out += `.${safeSeg}`;
+      } else {
+        out += `[${JSON.stringify(safeSeg)}]`;
+      }
     }
   }
   return out;
+}
+
+function scrubJsonPathTargetValue(segments: ReadonlyArray<string | number>, value: unknown): unknown {
+  const scrubbed = scrubValue(value);
+  if (scrubbed === undefined) return undefined;
+  const lastSeg = segments[segments.length - 1];
+  if (
+    typeof lastSeg === "string" &&
+    SENSITIVE_BODY_KEY_RE.test(stripTerminalEscapes(lastSeg).trim()) &&
+    typeof scrubbed === "string" &&
+    scrubbed.trim().length > 0 &&
+    !SAFE_PLACEHOLDER_VALUE_RE.test(scrubbed.trim())
+  ) {
+    return "[REDACTED]";
+  }
+  return scrubbed;
 }
 
 function isHoldoutTitle(title: string): boolean {
@@ -635,6 +817,19 @@ function decodeEscapeChar(source: string, idx: number): { char: string; advance:
       return { char: "x", advance: 2 };
     }
     case "u": {
+      if (source[idx + 1] === "{") {
+        const closeBrace = source.indexOf("}", idx + 2);
+        if (closeBrace > idx + 2 && closeBrace - (idx + 2) <= 6) {
+          const hex = source.slice(idx + 2, closeBrace);
+          if (/^[0-9a-fA-F]+$/.test(hex)) {
+            const cp = Number.parseInt(hex, 16);
+            if (cp >= 0 && cp <= 0x10ffff) {
+              return { char: String.fromCodePoint(cp), advance: closeBrace - idx + 2 };
+            }
+          }
+        }
+        return { char: "u", advance: 2 };
+      }
       const hex = source.slice(idx + 1, idx + 5);
       if (/^[0-9a-fA-F]{4}$/.test(hex)) {
         return { char: String.fromCharCode(Number.parseInt(hex, 16)), advance: 6 };
@@ -1334,7 +1529,7 @@ function detectPythonFromText(text: string, lowerPath: string): boolean {
     /(?:^|\r?\n)[ \t]*(?:import[ \t]+pytest\b|from[ \t]+pytest\b)/.test(text) ||
     /(?:^|\r?\n)[ \t]*(?:async[ \t]+)?def[ \t]+test_[A-Za-z0-9_]*[ \t]*\(/.test(text) ||
     (/(?:^|\r?\n)[ \t]*(?:import[ \t]+(?:requests|httpx)\b|from[ \t]+(?:requests|httpx)\b)/.test(text) &&
-      !/(?:^|\r?\n)[ \t]*(?:import[ \t]+.*from[ \t]+["']|const[ \t]+|let[ \t]+)/.test(text))
+      !/(?:^|\r?\n)[ \t]*(?:import[ \t]+[^ \t\r\n][^\r\n]{0,200}[ \t]from[ \t]+["']|const[ \t]+|let[ \t]+)/.test(text))
   );
 }
 
@@ -1518,7 +1713,11 @@ function resolveTemplateParts(
     if (idx === 0 && nextPart && nextPart.kind === "text" && (nextPart.value.startsWith("/") || nextPart.value.startsWith("?"))) {
       continue;
     }
-    out += `\${${expr}}`;
+    if (SIMPLE_TEMPLATE_EXPR_RE.test(expr)) {
+      out += `\${${expr}}`;
+    } else {
+      out += "[expr]";
+    }
   }
   return out;
 }
@@ -1669,10 +1868,11 @@ function evalJsExpr(
 
       // Shorthand property `{ name }` or `{ name, ... }`
       if (nextIdx >= close || (ctx.tokens[nextIdx].kind === "punct" && ctx.tokens[nextIdx].value === ",")) {
-        if (key && !isForbiddenObjectKey(key)) {
+        const cleanKey = key ? stripTerminalEscapes(key).trim() : "";
+        if (key && cleanKey && !isForbiddenObjectKey(key) && !isForbiddenObjectKey(cleanKey)) {
           const bound = bindings.get(key);
           if (bound && bound.ok) {
-            obj[key] = bound.value;
+            defineOwn(obj, key, bound.value);
             entries++;
           }
         }
@@ -1687,16 +1887,45 @@ function evalJsExpr(
 
       const valStart = nextIdx + 1;
       const valEnd = advanceToNextTopLevelComma(ctx, valStart, close);
-      if (key && !isForbiddenObjectKey(key)) {
+      const cleanKey = key ? stripTerminalEscapes(key).trim() : "";
+      if (key && cleanKey && !isForbiddenObjectKey(key) && !isForbiddenObjectKey(cleanKey)) {
         const val = evalJsExpr(ctx, valStart, valEnd, bindings, depth + 1);
         if (val.ok) {
-          obj[key] = val.value;
+          defineOwn(obj, key, val.value);
           entries++;
         }
       }
       i = valEnd + 1;
     }
     return { ok: true, value: obj };
+  }
+
+  // Static array join: `["a", "b"].join("_")`
+  if (first.kind === "punct" && first.value === "[") {
+    const closeB = ctx.matchingBracket[s];
+    if (
+      closeB > s &&
+      closeB + 4 < e &&
+      ctx.tokens[closeB + 1].kind === "punct" &&
+      ctx.tokens[closeB + 1].value === "." &&
+      ctx.tokens[closeB + 2].kind === "ident" &&
+      ctx.tokens[closeB + 2].value === "join" &&
+      ctx.tokens[closeB + 3].kind === "punct" &&
+      ctx.tokens[closeB + 3].value === "(" &&
+      ctx.matchingParen[closeB + 3] === e - 1
+    ) {
+      const arrEval = evalJsExpr(ctx, s, closeB + 1, bindings, depth + 1);
+      if (arrEval.ok && Array.isArray(arrEval.value) && arrEval.value.every((v) => typeof v === "string" || typeof v === "number")) {
+        const joinArgs = splitTopLevelArgs(ctx, closeB + 4, e - 1);
+        let sep = ",";
+        if (joinArgs.length >= 1) {
+          const sepEval = evalJsExpr(ctx, joinArgs[0].start, joinArgs[0].end, bindings, depth + 1);
+          if (!sepEval.ok || typeof sepEval.value !== "string") return { ok: false };
+          sep = sepEval.value;
+        }
+        return { ok: true, value: arrEval.value.map(String).join(sep) };
+      }
+    }
   }
 
   // Array literal `[ ... ]`
@@ -1852,6 +2081,30 @@ function isProcessExecPathExpr(tokens: readonly JsToken[], startIdx: number, end
   );
 }
 
+function scrubCliArgsList(rawArgs: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const a = rawArgs[i];
+    if (a === "__SCRIPT_PATH__") continue;
+    const prev = out.length > 0 ? out[out.length - 1] : "";
+    const cleanedPrev = stripTerminalEscapes(prev).trim();
+    if (SENSITIVE_CLI_FLAG_RE.test(cleanedPrev) && !a.startsWith("-") && !SAFE_PLACEHOLDER_VALUE_RE.test(a.trim())) {
+      out.push("[REDACTED]");
+      continue;
+    }
+    if ((cleanedPrev === "-H" || cleanedPrev === "--header") && a.includes(":")) {
+      const colonIdx = a.indexOf(":");
+      const hName = a.slice(0, colonIdx);
+      if (isSensitiveHeaderName(hName)) {
+        out.push(`${stripTerminalEscapes(hName).trim()}: [REDACTED]`);
+        continue;
+      }
+    }
+    out.push(scrubString(a));
+  }
+  return out;
+}
+
 function normalizeCliArgs(cmdRaw: string | null, rawArgs: readonly string[], cmdWasInterpreter: boolean): string[] {
   const args = rawArgs.slice();
   const cmdBase = cmdRaw ? path.posix.basename(cmdRaw.replace(/\\/g, "/")).toLowerCase().replace(/\.exe$/, "") : "";
@@ -1885,7 +2138,7 @@ function normalizeCliArgs(cmdRaw: string | null, rawArgs: readonly string[], cmd
     }
   }
 
-  return args.filter((a) => a !== "__SCRIPT_PATH__").map((a) => scrubString(a));
+  return scrubCliArgsList(args);
 }
 
 function collectJsScopeBindings(
@@ -2129,9 +2382,30 @@ function mergeJsonSubset(
   if (Array.isArray(scrubbed)) return scrubbed;
   if (!isPlainRecord(scrubbed)) return existing;
   if (isPlainRecord(existing)) {
-    return { ...existing, ...scrubbed };
+    let count = Object.keys(existing).length;
+    for (const [k, v] of Object.entries(scrubbed)) {
+      if (isForbiddenObjectKey(k)) continue;
+      if (!Object.prototype.hasOwnProperty.call(existing, k)) {
+        if (count >= MAX_LITERAL_ENTRIES) break;
+        count++;
+      }
+      defineOwn(existing, k, v);
+    }
+    return existing;
   }
   return scrubbed;
+}
+
+function mergeBoundedRecord<T>(target: Record<string, T>, source: Record<string, T>): void {
+  let count = Object.keys(target).length;
+  for (const [k, v] of Object.entries(source)) {
+    if (isForbiddenObjectKey(k)) continue;
+    if (!Object.prototype.hasOwnProperty.call(target, k)) {
+      if (count >= MAX_LITERAL_ENTRIES) break;
+      count++;
+    }
+    defineOwn(target, k, v);
+  }
 }
 
 function pushUniqueJsonPath(list: JsonPathAssertion[], assertion: JsonPathAssertion): void {
@@ -2186,7 +2460,16 @@ function findAssignedVarBefore(tokens: readonly JsToken[], callStartIdx: number,
   return undefined;
 }
 
-function findMatchingCallForVar(calls: readonly MutableCall[], varName: string): MutableCall | undefined {
+function findMatchingCallForVar(
+  calls: readonly MutableCall[],
+  varName: string,
+  callByVar?: ReadonlyMap<string, MutableCall>
+): MutableCall | undefined {
+  if (callByVar) {
+    const direct = callByVar.get(varName);
+    if (direct) return direct;
+    return calls[calls.length - 1];
+  }
   for (let i = calls.length - 1; i >= 0; i--) {
     const c = calls[i];
     if (c.kind === "http") {
@@ -2224,10 +2507,10 @@ function applyEqualityAssertionToCall(
     // Header assertion: `res.headers.get("content-type")` or `res.headers["content-type"]`
     if (isResp && segments[0] === "headers") {
       const hKey = headerGetKey ?? (typeof segments[1] === "string" ? segments[1] : undefined);
-      if (hKey && !isSensitiveHeaderName(hKey)) {
+      if (hKey) {
         const expectedVal = regexPattern ?? (rhsVal.ok && typeof rhsVal.value === "string" ? rhsVal.value : undefined);
         if (expectedVal) {
-          call.expectedHeaders[hKey.toLowerCase()] = scrubString(expectedVal);
+          setSanitizedExpectedHeader(call.expectedHeaders, hKey, expectedVal);
         }
       }
       return;
@@ -2265,10 +2548,11 @@ function applyEqualityAssertionToCall(
       }
 
       const jsonPath = formatJsonPath(jsonSegs);
+      if (!jsonPath) return;
       if (matcher === "match" && regexPattern) {
         pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, matches: scrubString(regexPattern) });
       } else if ((matcher === "eq" || matcher === "deep") && rhsVal.ok) {
-        const scrubbed = scrubValue(rhsVal.value);
+        const scrubbed = scrubJsonPathTargetValue(jsonSegs, rhsVal.value);
         if (scrubbed !== undefined) {
           pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, equals: scrubbed });
         }
@@ -2277,9 +2561,13 @@ function applyEqualityAssertionToCall(
         if (jsonSegs.every((seg) => typeof seg === "string")) {
           let wrapped: Record<string, unknown> = scrubValue(rhsVal.value) as Record<string, unknown>;
           for (let k = jsonSegs.length - 1; k >= 0; k--) {
-            const key = String(jsonSegs[k]);
-            if (isForbiddenObjectKey(key)) return;
-            wrapped = { [key]: wrapped };
+            const rawSeg = String(jsonSegs[k]);
+            if (isForbiddenObjectKey(rawSeg)) return;
+            const key = scrubString(rawSeg);
+            if (!key || isForbiddenObjectKey(key)) return;
+            const nextWrap: Record<string, unknown> = {};
+            defineOwn(nextWrap, key, wrapped);
+            wrapped = nextWrap;
           }
           call.jsonSubset = mergeJsonSubset(call.jsonSubset, wrapped);
         }
@@ -2334,12 +2622,16 @@ function applyEqualityAssertionToCall(
           call.jsonSubset = mergeJsonSubset(call.jsonSubset, rhsVal.value);
         }
       }
-    } else if (matcher === "match" && regexPattern) {
-      pushUniqueJsonPath(call.jsonPaths, { path: formatJsonPath(jsonSegs), matches: scrubString(regexPattern) });
-    } else if ((matcher === "eq" || matcher === "deep") && rhsVal.ok) {
-      const scrubbed = scrubValue(rhsVal.value);
-      if (scrubbed !== undefined) {
-        pushUniqueJsonPath(call.jsonPaths, { path: formatJsonPath(jsonSegs), equals: scrubbed });
+    } else {
+      const jsonPath = formatJsonPath(jsonSegs);
+      if (!jsonPath) return;
+      if (matcher === "match" && regexPattern) {
+        pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, matches: scrubString(regexPattern) });
+      } else if ((matcher === "eq" || matcher === "deep") && rhsVal.ok) {
+        const scrubbed = scrubJsonPathTargetValue(jsonSegs, rhsVal.value);
+        if (scrubbed !== undefined) {
+          pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, equals: scrubbed });
+        }
       }
     }
     return;
@@ -2379,6 +2671,7 @@ function finalizeCallsToCases(
     framework: TestFramework;
     baseUrl?: string;
     usedIds: Set<string>;
+    idCounters?: Map<string, number>;
   }
 ): ImportedTestCase[] {
   const cases: ImportedTestCase[] = [];
@@ -2415,7 +2708,7 @@ function finalizeCallsToCases(
       // Avoid emitting empty weak assertions
       if (Object.keys(expected).length === 0) continue;
 
-      const id = makeUniqueId(idBase, meta.usedIds);
+      const id = makeUniqueId(idBase, meta.usedIds, meta.idCounters);
       const holdoutCandidate = isHoldoutCandidateCase(cleanTitle, "http", expected);
       const tags = ["imported", meta.framework, "api"];
       if (cleanSuite) tags.push(`suite:${slugify(cleanSuite, 32)}`);
@@ -2484,7 +2777,7 @@ function finalizeCallsToCases(
 
       if (Object.keys(expected).length === 0) continue;
 
-      const id = makeUniqueId(idBase, meta.usedIds);
+      const id = makeUniqueId(idBase, meta.usedIds, meta.idCounters);
       const holdoutCandidate = isHoldoutCandidateCase(cleanTitle, "command", expected);
       const tags = ["imported", meta.framework, "cli"];
       if (cleanSuite) tags.push(`suite:${slugify(cleanSuite, 32)}`);
@@ -2532,7 +2825,21 @@ function analyzeJsTestBlock(
 ): MutableCall[] {
   const bindings = collectJsScopeBindings(ctx, startIdx, endIdx, parentBindings);
   const calls: MutableCall[] = [];
+  const callByVar = new Map<string, MutableCall>();
+  let lastCliCall: MutableCliCall | undefined;
   const { tokens, matchingParen } = ctx;
+
+  const registerCall = (call: MutableCall): void => {
+    if (calls.length >= MAX_CALLS_PER_TEST) return;
+    calls.push(call);
+    if (call.kind === "http") {
+      if (call.responseVar) callByVar.set(call.responseVar, call);
+    } else {
+      lastCliCall = call;
+      if (call.resultVar) callByVar.set(call.resultVar, call);
+      for (const v of call.stdoutVars) callByVar.set(v, call);
+    }
+  };
 
   // Pass 1: Discover HTTP (`fetch`, Supertest `request(...)`, `axios`) & CLI (`execFileSync`, `spawnSync`) calls
   // plus variable bindings (`const body = await res.json()`, `const text = await res.text()`, `const parsed = JSON.parse(res.stdout)`).
@@ -2595,7 +2902,7 @@ function analyzeJsTestBlock(
 
               const callStart = prev?.kind === "punct" && prev.value === "." ? i - 2 : i;
               const responseVar = findAssignedVarBefore(tokens, callStart, startIdx);
-              calls.push({
+              registerCall({
                 kind: "http",
                 line: tok.line,
                 responseVar,
@@ -2679,15 +2986,17 @@ function analyzeJsTestBlock(
                     const k = evalJsExpr(ctx, mArgs[0].start, mArgs[0].end, bindings);
                     const v = evalJsExpr(ctx, mArgs[1].start, mArgs[1].end, bindings);
                     if (k.ok && typeof k.value === "string" && v.ok) {
-                      const sh = sanitizeHeadersObject({ [k.value]: v.value });
-                      Object.assign(call.headers, sh.headers);
+                      const rawObj: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+                      defineOwn(rawObj, k.value, v.value);
+                      const sh = sanitizeHeadersObject(rawObj);
+                      mergeBoundedRecord(call.headers, sh.headers);
                       if (sh.stripped) call.hadSecretStripped = true;
                     }
                   } else if (mArgs.length === 1) {
                     const obj = evalJsExpr(ctx, mArgs[0].start, mArgs[0].end, bindings);
                     if (obj.ok && isPlainRecord(obj.value)) {
                       const sh = sanitizeHeadersObject(obj.value);
-                      Object.assign(call.headers, sh.headers);
+                      mergeBoundedRecord(call.headers, sh.headers);
                       if (sh.stripped) call.hadSecretStripped = true;
                     }
                   }
@@ -2697,15 +3006,13 @@ function analyzeJsTestBlock(
                   const qv = evalJsExpr(ctx, mArgs[0].start, mArgs[0].end, bindings);
                   if (qv.ok && isPlainRecord(qv.value)) {
                     const sq = sanitizeQueryRecord(qv.value);
-                    Object.assign(call.query, sq.query);
+                    mergeBoundedRecord(call.query, sq.query);
                     if (sq.stripped) call.hadSecretStripped = true;
                   } else if (qv.ok && typeof qv.value === "string") {
                     const params = new URLSearchParams(qv.value);
                     const rec: Record<string, string> = {};
-                    for (const [pk, pv] of params.entries()) rec[pk] = pv;
-                    const sq = sanitizeQueryRecord(rec);
-                    Object.assign(call.query, sq.query);
-                    if (sq.stripped) call.hadSecretStripped = true;
+                    if (extractSafeQueryEntries(params, rec)) call.hadSecretStripped = true;
+                    mergeBoundedRecord(call.query, rec);
                   }
                 } else if (mName === "send" && mArgs.length >= 1) {
                   const sv = evalJsExpr(ctx, mArgs[0].start, mArgs[0].end, bindings);
@@ -2732,15 +3039,13 @@ function analyzeJsTestBlock(
                     call.jsonSubset = mergeJsonSubset(call.jsonSubset, a0.value);
                   } else if (a0.ok && typeof a0.value === "string" && mArgs.length >= 2) {
                     const hName = a0.value;
-                    if (!isSensitiveHeaderName(hName)) {
-                      const a1Tok = tokens[mArgs[1].start];
-                      if (mArgs[1].end - mArgs[1].start === 1 && a1Tok.kind === "regex") {
-                        call.expectedHeaders[hName.toLowerCase()] = scrubString(a1Tok.value);
-                      } else {
-                        const a1 = evalJsExpr(ctx, mArgs[1].start, mArgs[1].end, bindings);
-                        if (a1.ok && typeof a1.value === "string") {
-                          call.expectedHeaders[hName.toLowerCase()] = scrubString(a1.value);
-                        }
+                    const a1Tok = tokens[mArgs[1].start];
+                    if (mArgs[1].end - mArgs[1].start === 1 && a1Tok.kind === "regex") {
+                      setSanitizedExpectedHeader(call.expectedHeaders, hName, a1Tok.value);
+                    } else {
+                      const a1 = evalJsExpr(ctx, mArgs[1].start, mArgs[1].end, bindings);
+                      if (a1.ok && typeof a1.value === "string") {
+                        setSanitizedExpectedHeader(call.expectedHeaders, hName, a1.value);
                       }
                     }
                   }
@@ -2748,7 +3053,7 @@ function analyzeJsTestBlock(
                 cur = mClose + 1;
               }
 
-              calls.push(call);
+              registerCall(call);
               i = cur - 1;
               continue;
             }
@@ -2801,7 +3106,7 @@ function analyzeJsTestBlock(
                 }
               }
 
-              calls.push({
+              registerCall({
                 kind: "http",
                 line: tok.line,
                 responseVar: findAssignedVarBefore(tokens, i, startIdx),
@@ -2837,7 +3142,7 @@ function analyzeJsTestBlock(
             const queryRes = isPlainRecord(cfgVal.value.params)
               ? sanitizeQueryRecord(cfgVal.value.params)
               : { query: {}, stripped: false };
-            calls.push({
+            registerCall({
               kind: "http",
               line: tok.line,
               responseVar: findAssignedVarBefore(tokens, i, startIdx),
@@ -2911,7 +3216,7 @@ function analyzeJsTestBlock(
                 isExecSync,
                 expectsThrow: false
               };
-              calls.push(cliCall);
+              registerCall(cliCall);
               i = closeP;
               continue;
             }
@@ -2940,19 +3245,23 @@ function analyzeJsTestBlock(
           const rhsEnd = findJsStatementEnd(ctx, rhsStart, Math.min(endIdx, rhsStart + 32), 32);
           const mp = parseJsMemberPath(ctx, rhsStart, rhsEnd, bindings);
           if (mp) {
-            const owner = findMatchingCallForVar(calls, mp.rootVar);
+            const owner = findMatchingCallForVar(calls, mp.rootVar, callByVar);
             if (owner) {
               if (owner.kind === "http") {
                 if (mp.isJsonCall || (mp.segments.length === 1 && (mp.segments[0] === "body" || mp.segments[0] === "data"))) {
                   owner.bodyVars.add(varTok.value);
+                  callByVar.set(varTok.value, owner);
                 } else if (mp.isTextCall || (mp.segments.length === 1 && mp.segments[0] === "text")) {
                   owner.textVars.add(varTok.value);
+                  callByVar.set(varTok.value, owner);
                 }
               } else {
                 if (mp.isJsonCall) {
                   owner.jsonVars.add(varTok.value);
+                  callByVar.set(varTok.value, owner);
                 } else if (mp.segments.length === 1 && mp.segments[0] === "stdout") {
                   owner.stdoutVars.add(varTok.value);
+                  callByVar.set(varTok.value, owner);
                 }
               }
             }
@@ -2998,7 +3307,7 @@ function analyzeJsTestBlock(
         const lhsVal = evalJsExpr(ctx, lhsArgs[0].start, lhsArgs[0].end, bindings);
         const rhsPath = parseJsMemberPath(ctx, rhsArgs[0].start, rhsArgs[0].end, bindings);
         if (lhsVal.ok && Array.isArray(lhsVal.value) && rhsPath) {
-          const targetCall = findMatchingCallForVar(calls, rhsPath.rootVar);
+          const targetCall = findMatchingCallForVar(calls, rhsPath.rootVar, callByVar);
           if (targetCall?.kind === "http" && rhsPath.segments.length === 1 && (rhsPath.segments[0] === "status" || rhsPath.segments[0] === "statusCode")) {
             const codes = lhsVal.value.map(parseStatusNumber).filter((c): c is number => c !== null);
             if (codes.length > 0) targetCall.status = codes.length === 1 ? codes[0] : codes;
@@ -3013,7 +3322,7 @@ function analyzeJsTestBlock(
 
       // Special case: `expect(() => execFileSync(...)).toThrow(...)`
       if (!negated && matcherName === "toThrow") {
-        const lastCli = [...calls].reverse().find((c): c is MutableCliCall => c.kind === "command");
+        const lastCli = lastCliCall;
         if (lastCli) {
           lastCli.expectsThrow = true;
           if (rhsArgs.length >= 1) {
@@ -3035,7 +3344,7 @@ function analyzeJsTestBlock(
         i = mClose;
         continue;
       }
-      const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar);
+      const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar, callByVar);
       if (!targetCall) {
         i = mClose;
         continue;
@@ -3103,14 +3412,14 @@ function analyzeJsTestBlock(
         const lhsPath = parseJsMemberPath(ctx, args[0].start, args[0].end, bindings);
         const rhsVal = evalJsExpr(ctx, args[1].start, args[1].end, bindings);
         if (lhsPath && rhsVal.ok) {
-          const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar);
+          const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar, callByVar);
           if (targetCall) applyEqualityAssertionToCall(targetCall, lhsPath, rhsVal, mode);
         } else {
           // Support reversed order: `assert.strictEqual(200, res.status)`
           const rhsPath = parseJsMemberPath(ctx, args[1].start, args[1].end, bindings);
           const lhsVal = evalJsExpr(ctx, args[0].start, args[0].end, bindings);
           if (rhsPath && lhsVal.ok) {
-            const targetCall = findMatchingCallForVar(calls, rhsPath.rootVar);
+            const targetCall = findMatchingCallForVar(calls, rhsPath.rootVar, callByVar);
             if (targetCall) applyEqualityAssertionToCall(targetCall, rhsPath, lhsVal, mode);
           }
         }
@@ -3118,13 +3427,13 @@ function analyzeJsTestBlock(
         const lhsPath = parseJsMemberPath(ctx, args[0].start, args[0].end, bindings);
         const rTok = tokens[args[1].start];
         if (lhsPath && args[1].end - args[1].start === 1 && rTok.kind === "regex") {
-          const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar);
+          const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar, callByVar);
           if (targetCall) applyEqualityAssertionToCall(targetCall, lhsPath, { ok: false }, "match", rTok.value);
         }
       } else if (assertMethod === "ok" && args.length >= 1) {
-        handleJsAssertOkExpr(ctx, args[0].start, args[0].end, bindings, calls);
+        handleJsAssertOkExpr(ctx, args[0].start, args[0].end, bindings, calls, callByVar);
       } else if (assertMethod === "throws") {
-        const lastCli = [...calls].reverse().find((c): c is MutableCliCall => c.kind === "command");
+        const lastCli = lastCliCall;
         if (lastCli) {
           lastCli.expectsThrow = true;
           if (args.length >= 2) {
@@ -3148,7 +3457,8 @@ function handleJsAssertOkExpr(
   startIdx: number,
   endIdx: number,
   bindings: ReadonlyMap<string, StaticValue>,
-  calls: readonly MutableCall[]
+  calls: readonly MutableCall[],
+  callByVar?: ReadonlyMap<string, MutableCall>
 ): void {
   const { tokens, matchingParen, matchingBracket } = ctx;
   // Check for `.includes(...)` at top level: `text.includes("ok")`, `res.stdout.includes("ok")`, `[200, 201].includes(res.status)`
@@ -3190,7 +3500,7 @@ function handleJsAssertOkExpr(
         const recvVal = evalJsExpr(ctx, recvStart, includesDot, bindings);
         const argPath = parseJsMemberPath(ctx, argSlice[0].start, argSlice[0].end, bindings);
         if (!negated && recvVal.ok && Array.isArray(recvVal.value) && argPath) {
-          const targetCall = findMatchingCallForVar(calls, argPath.rootVar);
+          const targetCall = findMatchingCallForVar(calls, argPath.rootVar, callByVar);
           if (targetCall?.kind === "http" && argPath.segments.length === 1 && (argPath.segments[0] === "status" || argPath.segments[0] === "statusCode")) {
             const codes = recvVal.value.map(parseStatusNumber).filter((c): c is number => c !== null);
             if (codes.length > 0) targetCall.status = codes.length === 1 ? codes[0] : codes;
@@ -3201,7 +3511,7 @@ function handleJsAssertOkExpr(
         const recvPath = parseJsMemberPath(ctx, recvStart, includesDot, bindings);
         const argVal = evalJsExpr(ctx, argSlice[0].start, argSlice[0].end, bindings);
         if (recvPath && argVal.ok && typeof argVal.value === "string") {
-          const targetCall = findMatchingCallForVar(calls, recvPath.rootVar);
+          const targetCall = findMatchingCallForVar(calls, recvPath.rootVar, callByVar);
           if (targetCall) {
             applyEqualityAssertionToCall(targetCall, recvPath, argVal, negated ? "notContain" : "contain");
           }
@@ -3228,7 +3538,7 @@ function handleJsAssertOkExpr(
       const lhsPath = parseJsMemberPath(ctx, startIdx, i, bindings);
       const rhsVal = evalJsExpr(ctx, i + 1, endIdx, bindings);
       if (lhsPath && rhsVal.ok) {
-        const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar);
+        const targetCall = findMatchingCallForVar(calls, lhsPath.rootVar, callByVar);
         if (targetCall) applyEqualityAssertionToCall(targetCall, lhsPath, rhsVal, "eq");
       }
       return;
@@ -3238,7 +3548,7 @@ function handleJsAssertOkExpr(
   // Plain `assert.ok(res.ok)`
   const plainPath = parseJsMemberPath(ctx, startIdx, endIdx, bindings);
   if (plainPath && plainPath.segments.length === 1 && plainPath.segments[0] === "ok") {
-    const targetCall = findMatchingCallForVar(calls, plainPath.rootVar);
+    const targetCall = findMatchingCallForVar(calls, plainPath.rootVar, callByVar);
     if (targetCall?.kind === "http" && targetCall.status === undefined) {
       targetCall.status = 200;
     }
@@ -3304,6 +3614,7 @@ function parseJsTestSuite(
   const cases: ImportedTestCase[] = [];
   const warnings: string[] = [];
   const usedIds = new Set<string>();
+  const idCounters = new Map<string, number>();
   let skippedTests = 0;
   let capped = false;
 
@@ -3422,7 +3733,8 @@ function parseJsTestSuite(
             line: tok.line,
             framework,
             baseUrl: options.baseUrl,
-            usedIds
+            usedIds,
+            idCounters
           });
           if (produced.length > 0) {
             for (const c of produced) {
@@ -3708,10 +4020,11 @@ function evalPyExpr(
         const key = keyTok.value;
         const valStart = i + 2;
         const valEnd = advanceToNextPyComma(ctx, valStart, close);
-        if (!isForbiddenObjectKey(key)) {
+        const cleanKey = stripTerminalEscapes(key).trim();
+        if (cleanKey && !isForbiddenObjectKey(key) && !isForbiddenObjectKey(cleanKey)) {
           const val = evalPyExpr(ctx, valStart, valEnd, bindings, depth + 1);
           if (val.ok) {
-            obj[key] = val.value;
+            defineOwn(obj, key, val.value);
             entries++;
           }
         }
@@ -3877,7 +4190,7 @@ function normalizePySubprocessArgs(rawArgs: readonly string[]): string[] {
   const first = args[0];
   // If first element starts with `-`, keep as-is (synthetic flags-only invocation)
   if (first.startsWith("-")) {
-    return args.filter((a) => a !== "__SCRIPT_PATH__").map((a) => scrubString(a));
+    return scrubCliArgsList(args);
   }
   const firstBase = path.posix.basename(first.replace(/\\/g, "/")).toLowerCase().replace(/\.exe$/, "");
   const isInterp = CLI_INTERPRETERS.has(firstBase);
@@ -3890,7 +4203,7 @@ function normalizePySubprocessArgs(rawArgs: readonly string[]): string[] {
       args.shift();
     }
   }
-  return args.filter((a) => a !== "__SCRIPT_PATH__").map((a) => scrubString(a));
+  return scrubCliArgsList(args);
 }
 
 function analyzePyTestBody(
@@ -3901,6 +4214,18 @@ function analyzePyTestBody(
   const { tokens, matchingParen } = ctx;
   const bindings = new Map<string, StaticValue>(parentBindings);
   const calls: MutableCall[] = [];
+  const callByVar = new Map<string, MutableCall>();
+
+  const registerPyCall = (call: MutableCall): void => {
+    if (calls.length >= MAX_CALLS_PER_TEST) return;
+    calls.push(call);
+    if (call.kind === "http") {
+      if (call.responseVar) callByVar.set(call.responseVar, call);
+    } else {
+      if (call.resultVar) callByVar.set(call.resultVar, call);
+      for (const v of call.stdoutVars) callByVar.set(v, call);
+    }
+  };
 
   for (const stmt of stmts) {
     const { start, end, line } = stmt;
@@ -4003,7 +4328,7 @@ function analyzePyTestBody(
         }
 
         if (rawUrl.trim()) {
-          calls.push({
+          registerPyCall({
             kind: "http",
             line,
             responseVar: assignedVar,
@@ -4069,7 +4394,7 @@ function analyzePyTestBody(
 
         if (rawCmdList !== null) {
           const isCheckOutput = tokens[scanIdx + 2].value === "check_output";
-          calls.push({
+          registerPyCall({
             kind: "command",
             line,
             resultVar: isCheckOutput ? undefined : assignedVar,
@@ -4094,13 +4419,23 @@ function analyzePyTestBody(
     if (!callDetected && assignedVar) {
       const mp = parsePyMemberPath(ctx, rhsStart, end, bindings);
       if (mp && calls.length > 0) {
-        const owner = findMatchingCallForVar(calls, mp.rootVar);
+        const owner = findMatchingCallForVar(calls, mp.rootVar, callByVar);
         if (owner?.kind === "http") {
-          if (mp.isJsonCall) owner.bodyVars.add(assignedVar);
-          else if (mp.segments.length === 1 && mp.segments[0] === "text") owner.textVars.add(assignedVar);
+          if (mp.isJsonCall) {
+            owner.bodyVars.add(assignedVar);
+            callByVar.set(assignedVar, owner);
+          } else if (mp.segments.length === 1 && mp.segments[0] === "text") {
+            owner.textVars.add(assignedVar);
+            callByVar.set(assignedVar, owner);
+          }
         } else if (owner?.kind === "command") {
-          if (mp.isJsonCall) owner.jsonVars.add(assignedVar);
-          else if (mp.segments.length === 1 && mp.segments[0] === "stdout") owner.stdoutVars.add(assignedVar);
+          if (mp.isJsonCall) {
+            owner.jsonVars.add(assignedVar);
+            callByVar.set(assignedVar, owner);
+          } else if (mp.segments.length === 1 && mp.segments[0] === "stdout") {
+            owner.stdoutVars.add(assignedVar);
+            callByVar.set(assignedVar, owner);
+          }
         }
       }
       if (bindings.size < MAX_SCOPE_BINDINGS) {
@@ -4115,7 +4450,7 @@ function analyzePyTestBody(
       // Strip optional trailing `, "failure message"` at top level
       const exprStart = start + 1;
       const exprEnd = advanceToNextPyComma(ctx, exprStart, end);
-      handlePyAssertExpr(ctx, exprStart, exprEnd, bindings, calls);
+      handlePyAssertExpr(ctx, exprStart, exprEnd, bindings, calls, callByVar);
       continue;
     }
 
@@ -4138,12 +4473,12 @@ function analyzePyTestBody(
         if (uMethod === "assertEqual" && uArgs.length >= 2) {
           const lhsP = parsePyMemberPath(ctx, uArgs[0].start, uArgs[0].end, bindings);
           const rhsV = evalPyExpr(ctx, uArgs[1].start, uArgs[1].end, bindings);
-          if (lhsP && rhsV.ok) applyPyEqualityAssertion(calls, lhsP, rhsV);
+          if (lhsP && rhsV.ok) applyPyEqualityAssertion(calls, lhsP, rhsV, callByVar);
         } else if (uMethod === "assertIn" && uArgs.length >= 2) {
           const needleV = evalPyExpr(ctx, uArgs[0].start, uArgs[0].end, bindings);
           const hayP = parsePyMemberPath(ctx, uArgs[1].start, uArgs[1].end, bindings);
           if (needleV.ok && typeof needleV.value === "string" && hayP) {
-            applyPyContainsAssertion(calls, hayP, needleV.value, false);
+            applyPyContainsAssertion(calls, hayP, needleV.value, false, callByVar);
           }
         }
       }
@@ -4158,7 +4493,8 @@ function handlePyAssertExpr(
   startIdx: number,
   endIdx: number,
   bindings: ReadonlyMap<string, StaticValue>,
-  calls: readonly MutableCall[]
+  calls: readonly MutableCall[],
+  callByVar?: ReadonlyMap<string, MutableCall>
 ): void {
   const { tokens, matchingParen, matchingBrace, matchingBracket } = ctx;
 
@@ -4222,14 +4558,14 @@ function handlePyAssertExpr(
     const lhsPath = parsePyMemberPath(ctx, startIdx, opIdx, bindings);
     const rhsVal = evalPyExpr(ctx, rhsStart, endIdx, bindings);
     if (lhsPath && rhsVal.ok) {
-      applyPyEqualityAssertion(calls, lhsPath, rhsVal);
+      applyPyEqualityAssertion(calls, lhsPath, rhsVal, callByVar);
       return;
     }
     // Reversed order: `assert 200 == resp.status_code`
     const rhsPath = parsePyMemberPath(ctx, rhsStart, endIdx, bindings);
     const lhsVal = evalPyExpr(ctx, startIdx, opIdx, bindings);
     if (rhsPath && lhsVal.ok) {
-      applyPyEqualityAssertion(calls, rhsPath, lhsVal);
+      applyPyEqualityAssertion(calls, rhsPath, lhsVal, callByVar);
     }
     return;
   }
@@ -4240,7 +4576,7 @@ function handlePyAssertExpr(
       const lhsPath = parsePyMemberPath(ctx, startIdx, opIdx, bindings);
       const rhsVal = evalPyExpr(ctx, rhsStart, endIdx, bindings);
       if (lhsPath && rhsVal.ok && Array.isArray(rhsVal.value)) {
-        const target = findMatchingCallForVar(calls, lhsPath.rootVar);
+        const target = findMatchingCallForVar(calls, lhsPath.rootVar, callByVar);
         if (target?.kind === "http" && lhsPath.segments.length === 1 && (lhsPath.segments[0] === "status_code" || lhsPath.segments[0] === "status")) {
           const codes = rhsVal.value.map(parseStatusNumber).filter((c): c is number => c !== null);
           if (codes.length > 0) target.status = codes.length === 1 ? codes[0] : codes;
@@ -4258,7 +4594,7 @@ function handlePyAssertExpr(
     const needleVal = evalPyExpr(ctx, startIdx, opIdx, bindings);
     const hayPath = parsePyMemberPath(ctx, rhsStart, endIdx, bindings);
     if (needleVal.ok && typeof needleVal.value === "string" && hayPath) {
-      applyPyContainsAssertion(calls, hayPath, needleVal.value, opKind === "not in");
+      applyPyContainsAssertion(calls, hayPath, needleVal.value, opKind === "not in", callByVar);
     }
   }
 }
@@ -4266,10 +4602,11 @@ function handlePyAssertExpr(
 function applyPyEqualityAssertion(
   calls: readonly MutableCall[],
   lhsPath: PyMemberPath,
-  rhsVal: StaticValue
+  rhsVal: StaticValue,
+  callByVar?: ReadonlyMap<string, MutableCall>
 ): void {
   if (!rhsVal.ok) return;
-  const target = findMatchingCallForVar(calls, lhsPath.rootVar);
+  const target = findMatchingCallForVar(calls, lhsPath.rootVar, callByVar);
   if (!target) return;
 
   if (target.kind === "http") {
@@ -4299,12 +4636,15 @@ function applyPyEqualityAssertion(
           target.jsonSubset = mergeJsonSubset(target.jsonSubset, rhsVal.value);
         }
       } else {
-        const scrubbed = scrubValue(rhsVal.value);
-        if (scrubbed !== undefined) {
-          pushUniqueJsonPath(target.jsonPaths, {
-            path: formatJsonPath(lhsPath.segments),
-            equals: scrubbed
-          });
+        const jp = formatJsonPath(lhsPath.segments);
+        if (jp) {
+          const scrubbed = scrubJsonPathTargetValue(lhsPath.segments, rhsVal.value);
+          if (scrubbed !== undefined) {
+            pushUniqueJsonPath(target.jsonPaths, {
+              path: jp,
+              equals: scrubbed
+            });
+          }
         }
       }
       return;
@@ -4341,9 +4681,12 @@ function applyPyEqualityAssertion(
         target.jsonSubset = mergeJsonSubset(target.jsonSubset, rhsVal.value);
       }
     } else {
-      const scrubbed = scrubValue(rhsVal.value);
-      if (scrubbed !== undefined) {
-        pushUniqueJsonPath(target.jsonPaths, { path: formatJsonPath(jsonSegs), equals: scrubbed });
+      const jp = formatJsonPath(jsonSegs);
+      if (jp) {
+        const scrubbed = scrubJsonPathTargetValue(jsonSegs, rhsVal.value);
+        if (scrubbed !== undefined) {
+          pushUniqueJsonPath(target.jsonPaths, { path: jp, equals: scrubbed });
+        }
       }
     }
     return;
@@ -4368,9 +4711,10 @@ function applyPyContainsAssertion(
   calls: readonly MutableCall[],
   hayPath: PyMemberPath,
   needle: string,
-  negated: boolean
+  negated: boolean,
+  callByVar?: ReadonlyMap<string, MutableCall>
 ): void {
-  const target = findMatchingCallForVar(calls, hayPath.rootVar);
+  const target = findMatchingCallForVar(calls, hayPath.rootVar, callByVar);
   if (!target) return;
 
   if (target.kind === "http") {
@@ -4436,6 +4780,7 @@ function parsePythonTestSuite(
   const cases: ImportedTestCase[] = [];
   const warnings: string[] = [];
   const usedIds = new Set<string>();
+  const idCounters = new Map<string, number>();
   let skippedTests = 0;
 
   let currentSuite: { name: string; indent: number } | null = null;
@@ -4528,7 +4873,8 @@ function parsePythonTestSuite(
           line: stmt.line,
           framework: "pytest",
           baseUrl: options.baseUrl,
-          usedIds
+          usedIds,
+          idCounters
         });
         if (produced.length > 0) {
           for (const c of produced) {
@@ -4564,9 +4910,10 @@ export function parseTestSuiteText(
   filePath = "inline.test.ts",
   options: { baseUrl?: string; maxInvariants?: number } = {}
 ): ParsedTestFile {
+  const safeOpts = safeReadImportOptions(options);
   const safeFile = sanitizeSingleLine(String(filePath || "inline.test.ts").replace(/\\/g, "/"), 260) || "inline.test.ts";
   const text = typeof source === "string" ? stripLeadingBom(source) : "";
-  const maxInvariants = clampInt(options.maxInvariants, MAX_IMPORT_INVARIANTS, 1, MAX_IMPORT_INVARIANTS);
+  const maxInvariants = clampInt(safeOpts.maxInvariants, MAX_IMPORT_INVARIANTS, 1, MAX_IMPORT_INVARIANTS);
   const lowerFile = safeFile.toLowerCase();
 
   if (!text.trim()) {
@@ -4575,12 +4922,12 @@ export function parseTestSuiteText(
   }
 
   if (detectPythonFromText(text, lowerFile)) {
-    return parsePythonTestSuite(text, safeFile, { baseUrl: options.baseUrl, maxInvariants });
+    return parsePythonTestSuite(text, safeFile, { baseUrl: safeOpts.baseUrl, maxInvariants });
   }
 
   const tokens = tokenizeJsTs(text);
   const framework = detectJsFrameworkFromTokens(tokens);
-  return parseJsTestSuite(tokens, safeFile, framework, { baseUrl: options.baseUrl, maxInvariants });
+  return parseJsTestSuite(tokens, safeFile, framework, { baseUrl: safeOpts.baseUrl, maxInvariants });
 }
 
 // ============================================================================
@@ -4591,10 +4938,16 @@ function isMatchingTestFileName(baseName: string): boolean {
   return JS_TEST_FILE_RE.test(baseName) || PY_TEST_FILE_RE.test(baseName);
 }
 
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
 function safeReadBoundedUtf8(filePath: string, maxBytes: number): { ok: true; text: string } | { ok: false; reason: "oversized" | "binary" | "unreadable"; size?: number } {
+  const noFollowFlag = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
   let fd: number | null = null;
   try {
-    fd = fs.openSync(filePath, "r");
+    const lstat = fs.lstatSync(filePath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) return { ok: false, reason: "unreadable" };
+    if (lstat.size > maxBytes) return { ok: false, reason: "oversized", size: lstat.size };
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollowFlag);
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) return { ok: false, reason: "unreadable" };
     if (stat.size > maxBytes) return { ok: false, reason: "oversized", size: stat.size };
@@ -4606,7 +4959,13 @@ function safeReadBoundedUtf8(filePath: string, maxBytes: number): { ok: true; te
     const slice = buf.subarray(0, bytesRead);
     if (slice.includes(0)) return { ok: false, reason: "binary" };
 
-    return { ok: true, text: stripLeadingBom(slice.toString("utf8")) };
+    let decoded: string;
+    try {
+      decoded = STRICT_UTF8_DECODER.decode(slice);
+    } catch {
+      return { ok: false, reason: "binary" };
+    }
+    return { ok: true, text: stripLeadingBom(decoded) };
   } catch {
     return { ok: false, reason: "unreadable" };
   } finally {
@@ -4646,26 +5005,30 @@ export function scanTestSuitePath(
   targetPath: string,
   options: ImportTestsOptions = {}
 ): { files: ParsedTestFile[]; warnings: string[] } {
+  const safeOpts = safeReadImportOptions(options);
   if (typeof targetPath !== "string" || !targetPath.trim()) {
     throw new VibecodeError("CONFIG_INVALID", "Test suite path must be a non-empty string.");
+  }
+  if (UNSAFE_PATH_CONTROL_RE.test(targetPath)) {
+    throw new VibecodeError("CONFIG_INVALID", "Test suite path must not contain NUL or control characters.");
   }
   const trimmedTarget = targetPath.trim();
   if (hasVaultOrHoldoutSegment(trimmedTarget)) {
     throw new VibecodeError("CONFIG_INVALID", "Refusing to scan holdout or vault path.");
   }
 
-  const maxFiles = clampInt(options.maxFiles, MAX_IMPORT_TEST_FILES, 1, MAX_IMPORT_TEST_FILES);
-  const maxFileBytes = clampInt(options.maxFileBytes, MAX_IMPORT_TEST_FILE_BYTES, 1, MAX_IMPORT_TEST_FILE_BYTES);
-  const maxInvariants = clampInt(options.maxInvariants, MAX_IMPORT_INVARIANTS, 1, MAX_IMPORT_INVARIANTS);
+  const maxFiles = clampInt(safeOpts.maxFiles, MAX_IMPORT_TEST_FILES, 1, MAX_IMPORT_TEST_FILES);
+  const maxFileBytes = clampInt(safeOpts.maxFileBytes, MAX_IMPORT_TEST_FILE_BYTES, 1, MAX_IMPORT_TEST_FILE_BYTES);
+  const maxInvariants = clampInt(safeOpts.maxInvariants, MAX_IMPORT_INVARIANTS, 1, MAX_IMPORT_INVARIANTS);
 
   let realRoot: string;
   let candidateAbs: string;
 
-  if (options.cwd !== undefined) {
-    if (typeof options.cwd !== "string" || !options.cwd.trim()) {
-      throw new VibecodeError("CONFIG_INVALID", "Workspace cwd must be a non-empty string.");
+  if (safeOpts.cwd !== undefined) {
+    if (typeof safeOpts.cwd !== "string" || !safeOpts.cwd.trim() || UNSAFE_PATH_CONTROL_RE.test(safeOpts.cwd)) {
+      throw new VibecodeError("CONFIG_INVALID", "Workspace cwd must be a non-empty string without control characters.");
     }
-    const cwdAbs = path.resolve(options.cwd);
+    const cwdAbs = path.resolve(safeOpts.cwd);
     if (isInsideVaultDirectory(cwdAbs)) {
       throw new VibecodeError("CONFIG_INVALID", "Refusing to scan inside holdout vault directory.");
     }
@@ -4742,7 +5105,7 @@ export function scanTestSuitePath(
   // Single-file mode
   if (targetStat.isFile()) {
     const relPath = toPosixRel(realRoot, realTarget) || path.basename(realTarget);
-    if (isSecretRelativePath(relPath) || isSecretRelativePath(path.basename(candidateAbs))) {
+    if (isDisguisedSecretTestFile(relPath) || isDisguisedSecretTestFile(path.basename(candidateAbs))) {
       throw new VibecodeError("CONFIG_INVALID", "Refusing to scan secret file.");
     }
     const read = safeReadBoundedUtf8(realTarget, maxFileBytes);
@@ -4757,7 +5120,7 @@ export function scanTestSuitePath(
       return { files: [], warnings };
     }
     const parsed = parseTestSuiteText(read.text, relPath, {
-      baseUrl: options.baseUrl,
+      baseUrl: safeOpts.baseUrl,
       maxInvariants
     });
     parsedFiles.push(parsed);
@@ -4771,6 +5134,7 @@ export function scanTestSuitePath(
 
   // Directory BFS traversal with depth, file-count, symlink-escape, and dev:ino cycle protection
   const visitedDirs = new Set<string>();
+  const visitedFiles = new Set<string>();
   markVisitedDir(realTarget, visitedDirs);
   const queue: Array<{ absDir: string; depth: number }> = [{ absDir: realTarget, depth: 0 }];
   let scannedFileCount = 0;
@@ -4816,7 +5180,7 @@ export function scanTestSuitePath(
           continue;
         }
         const realRel = toPosixRel(realRoot, entryReal);
-        if (hasVaultOrHoldoutSegment(realRel) || isSecretRelativePath(realRel)) {
+        if (hasVaultOrHoldoutSegment(realRel) || isDisguisedSecretTestFile(realRel)) {
           continue;
         }
         let targetEntryStat: fs.Stats;
@@ -4826,7 +5190,7 @@ export function scanTestSuitePath(
           continue;
         }
         if (targetEntryStat.isDirectory()) {
-          if (SKIPPED_SCAN_DIRS.has(entry.name)) continue;
+          if (SKIPPED_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
           if (!markVisitedDir(entryReal, visitedDirs)) {
             warnings.push(`Skipped circular directory symlink ${sanitizeSingleLine(toPosixRel(realRoot, absEntry))}.`);
             continue;
@@ -4838,7 +5202,10 @@ export function scanTestSuitePath(
         }
         if (targetEntryStat.isFile()) {
           const displayRel = toPosixRel(realRoot, absEntry);
-          if (isSecretRelativePath(displayRel) || !isMatchingTestFileName(entry.name)) continue;
+          if (isDisguisedSecretTestFile(displayRel) || !isMatchingTestFileName(entry.name)) continue;
+          const fileKey = canonicalFsKey(entryReal);
+          if (visitedFiles.has(fileKey)) continue;
+          visitedFiles.add(fileKey);
           scannedFileCount++;
           const remaining = Math.max(1, maxInvariants - totalInvariants);
           if (totalInvariants >= maxInvariants) continue;
@@ -4848,11 +5215,13 @@ export function scanTestSuitePath(
               warnings.push(
                 `Skipped oversized test file ${sanitizeSingleLine(displayRel)} (${read.size ?? targetEntryStat.size} bytes > ${maxFileBytes} byte limit).`
               );
+            } else {
+              warnings.push(`Skipped unreadable or binary test file ${sanitizeSingleLine(displayRel)}.`);
             }
             continue;
           }
           const parsed = parseTestSuiteText(read.text, displayRel, {
-            baseUrl: options.baseUrl,
+            baseUrl: safeOpts.baseUrl,
             maxInvariants: remaining
           });
           totalInvariants += parsed.cases.length;
@@ -4863,7 +5232,7 @@ export function scanTestSuitePath(
       }
 
       if (entryLstat.isDirectory()) {
-        if (SKIPPED_SCAN_DIRS.has(entry.name)) continue;
+        if (SKIPPED_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
         let dirReal: string;
         try {
           dirReal = fs.realpathSync(absEntry);
@@ -4882,7 +5251,10 @@ export function scanTestSuitePath(
 
       if (entryLstat.isFile()) {
         const relPath = toPosixRel(realRoot, absEntry);
-        if (isSecretRelativePath(relPath) || !isMatchingTestFileName(entry.name)) continue;
+        if (isDisguisedSecretTestFile(relPath) || !isMatchingTestFileName(entry.name)) continue;
+        const fileKey = canonicalFsKey(absEntry);
+        if (visitedFiles.has(fileKey)) continue;
+        visitedFiles.add(fileKey);
         scannedFileCount++;
         if (totalInvariants >= maxInvariants) {
           warnings.push(`Reached global max invariant limit (${maxInvariants}); remaining test files skipped.`);
@@ -4901,7 +5273,7 @@ export function scanTestSuitePath(
         }
         const remaining = Math.max(1, maxInvariants - totalInvariants);
         const parsed = parseTestSuiteText(read.text, relPath, {
-          baseUrl: options.baseUrl,
+          baseUrl: safeOpts.baseUrl,
           maxInvariants: remaining
         });
         totalInvariants += parsed.cases.length;
@@ -4936,8 +5308,13 @@ export function buildContractFromTests(
   parsedFiles: ParsedTestFile[],
   options: ImportTestsOptions = {}
 ): { contract: ContractV02; holdouts: Invariant[]; frameworks: TestFramework[]; warnings: string[] } {
-  const maxInvariants = clampInt(options.maxInvariants, MAX_IMPORT_INVARIANTS, 1, MAX_IMPORT_INVARIANTS);
+  const safeOpts = safeReadImportOptions(options);
+  if (!Array.isArray(parsedFiles)) {
+    throw new VibecodeError("CONFIG_INVALID", "parsedFiles must be an array.");
+  }
+  const maxInvariants = clampInt(safeOpts.maxInvariants, MAX_IMPORT_INVARIANTS, 1, MAX_IMPORT_INVARIANTS);
   const warnings: string[] = [];
+  const seenWarnings = new Set<string>();
   const frameworkSet = new Set<TestFramework>();
 
   interface IndexedCase {
@@ -4948,23 +5325,31 @@ export function buildContractFromTests(
 
   const allCases: IndexedCase[] = [];
   const globalIds = new Set<string>();
+  const globalIdCounters = new Map<string, number>();
   let capped = false;
 
   for (const pf of parsedFiles) {
     if (pf.framework !== "unknown") frameworkSet.add(pf.framework);
     for (const w of pf.warnings) {
       const clean = sanitizeSingleLine(w, 240);
-      if (clean && !warnings.includes(clean)) warnings.push(clean);
+      if (clean && !seenWarnings.has(clean)) {
+        seenWarnings.add(clean);
+        warnings.push(clean);
+      }
     }
     for (const tc of pf.cases) {
       if (allCases.length >= maxInvariants) {
         if (!capped) {
           capped = true;
-          warnings.push(`Contract invariant cap (${maxInvariants}) reached; extra imported tests omitted.`);
+          const capWarn = `Contract invariant cap (${maxInvariants}) reached; extra imported tests omitted.`;
+          if (!seenWarnings.has(capWarn)) {
+            seenWarnings.add(capWarn);
+            warnings.push(capWarn);
+          }
         }
         break;
       }
-      const uniqueId = makeUniqueId(tc.invariant.id || `inv-test-${slugify(tc.title)}`, globalIds);
+      const uniqueId = makeUniqueId(tc.invariant.id || `inv-test-${slugify(tc.title)}`, globalIds, globalIdCounters);
       const clonedInv: Invariant = {
         ...tc.invariant,
         id: uniqueId,
@@ -5005,7 +5390,7 @@ export function buildContractFromTests(
 
   // Partition negative/boundary holdoutCandidate cases into isolated holdouts
   const total = allCases.length;
-  const shouldPartition = options.partitionHoldouts !== false && total >= 3;
+  const shouldPartition = safeOpts.partitionHoldouts !== false && total >= 3;
   const maxHoldouts = shouldPartition ? Math.min(total - 1, Math.max(1, Math.floor(total * 0.4))) : 0;
 
   const holdouts: Invariant[] = [];
@@ -5026,6 +5411,7 @@ export function buildContractFromTests(
   // Group visible invariants into slices by suite/file
   const sliceMap = new Map<string, { title: string; invariantIds: string[] }>();
   const usedSliceIds = new Set<string>();
+  const sliceIdCounters = new Map<string, number>();
   const slices: ContractSlice[] = [];
 
   for (const entry of visibleEntries) {
@@ -5041,7 +5427,7 @@ export function buildContractFromTests(
 
   for (const bucket of sliceMap.values()) {
     if (bucket.invariantIds.length === 0) continue;
-    const sliceId = makeUniqueId(`slice-${slugify(bucket.title, 40)}`, usedSliceIds);
+    const sliceId = makeUniqueId(`slice-${slugify(bucket.title, 40)}`, usedSliceIds, sliceIdCounters);
     slices.push({
       id: sliceId,
       title: bucket.title,
@@ -5052,14 +5438,14 @@ export function buildContractFromTests(
 
   const targetName =
     sanitizeSingleLine(
-      options.name ||
+      safeOpts.name ||
         (parsedFiles.length === 1 ? fileStemLabel(parsedFiles[0].file) : "imported-tests"),
       120
     ) || "imported-tests";
 
   const sourceRef = sanitizeSingleLine(
-    options.target ||
-      options.baseUrl ||
+    safeOpts.target ||
+      safeOpts.baseUrl ||
       (parsedFiles.length === 1 ? parsedFiles[0].file : `tests (${parsedFiles.length} files)`),
     200
   );
@@ -5117,9 +5503,13 @@ export async function ingestFromTests(
   sourcePath: string,
   options: ImportTestsOptions = {}
 ): Promise<ImportTestsResult> {
-  if (options.cwd !== undefined) {
-    const workspace = resolveWorkspace(options.cwd);
-    if (fs.existsSync(workspace.contractPath) && !options.force) {
+  const safeOpts = safeReadImportOptions(options);
+  if (safeOpts.cwd !== undefined) {
+    if (typeof safeOpts.cwd !== "string" || !safeOpts.cwd.trim() || UNSAFE_PATH_CONTROL_RE.test(safeOpts.cwd)) {
+      throw new VibecodeError("CONFIG_INVALID", "Workspace cwd must be a non-empty string without control characters.");
+    }
+    const workspace = resolveWorkspace(safeOpts.cwd);
+    if (fs.existsSync(workspace.contractPath) && !safeOpts.force) {
       throw new VibecodeError(
         "CONTRACT_EXISTS",
         `Contract already exists at ${CONTRACT_FILE}. Use force: true (--force) to overwrite.`
@@ -5127,29 +5517,33 @@ export async function ingestFromTests(
     }
   }
 
-  const scanned = scanTestSuitePath(sourcePath, options);
+  const scanned = scanTestSuitePath(sourcePath, safeOpts);
 
   const inferredName =
-    options.name ||
-    (options.cwd ? path.basename(path.resolve(options.cwd)) : fileStemLabel(sourcePath));
+    safeOpts.name ||
+    (safeOpts.cwd ? path.basename(path.resolve(safeOpts.cwd)) : fileStemLabel(sourcePath));
 
   const built = buildContractFromTests(scanned.files, {
-    ...options,
+    ...safeOpts,
     name: inferredName
   });
 
   const warnings: string[] = [];
+  const seenWarnings = new Set<string>();
   for (const w of [...scanned.warnings, ...built.warnings]) {
     const clean = sanitizeSingleLine(w, 240);
-    if (clean && !warnings.includes(clean)) warnings.push(clean);
+    if (clean && !seenWarnings.has(clean)) {
+      seenWarnings.add(clean);
+      warnings.push(clean);
+    }
   }
 
   let contractPath: string | undefined;
   let specPath: string | undefined;
 
-  if (options.cwd !== undefined) {
-    const workspace = resolveWorkspace(options.cwd);
-    if (fs.existsSync(workspace.contractPath) && !options.force) {
+  if (safeOpts.cwd !== undefined) {
+    const workspace = resolveWorkspace(safeOpts.cwd);
+    if (fs.existsSync(workspace.contractPath) && !safeOpts.force) {
       throw new VibecodeError(
         "CONTRACT_EXISTS",
         `Contract already exists at ${CONTRACT_FILE}. Use force: true (--force) to overwrite.`
@@ -5161,13 +5555,13 @@ export async function ingestFromTests(
       invariants: [...built.contract.invariants, ...built.holdouts]
     };
 
-    contractPath = writeContract(contractWithHoldouts, options.cwd, {
-      force: Boolean(options.force),
+    contractPath = writeContract(contractWithHoldouts, safeOpts.cwd, {
+      force: Boolean(safeOpts.force),
       replaceHoldouts: true
     });
 
-    if (!options.noSpec) {
-      specPath = writeSpecFile(options.cwd, {
+    if (!safeOpts.noSpec) {
+      specPath = writeSpecFile(safeOpts.cwd, {
         contract: built.contract,
         holdoutCount: built.holdouts.length
       });
@@ -5195,7 +5589,15 @@ export function formatPrettyTestImport(
   result: ImportTestsResult,
   options: { color?: boolean } = {}
 ): string {
-  const useColor = options.color === true;
+  let useColor = false;
+  if (options && typeof options === "object") {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(options, "color");
+      if (desc && "value" in desc && desc.value === true) useColor = true;
+    } catch {
+      useColor = false;
+    }
+  }
   const lines: string[] = [];
   const visibleCount = result.contract.invariants.length;
   const badge =
