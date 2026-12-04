@@ -354,3 +354,25 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **265 / 266 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **56 / 56 subtle bugs caught (100.0%)** across all 9 benchmark tasks & 9 categories vs. **0 / 56 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup (`13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **92 files**, `240.7 kB` tarball (`1.1 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 16 — JSON Schema / OpenAPI 3.0 Oracle Upgrade, `.http`/`.rest` Ingestor & `diff --baseline` Regression Comparator (2026-12-04)
+
+### Commits Merged onto `master`
+
+| Step | Workstream / Commit | Details | Worker Runtime |
+| :--- | :--- | :--- | :--- |
+| `json-schema-upgrade` | `03c3c55` | Upgraded `validateJsonSchema()` (`src/core/schema.ts`, `test/schema-validator.test.ts`, `14/14` pass) with `MAX_SCHEMA_DEPTH=32`, OpenAPI 3.0 `nullable`, `additionalProperties` (`false` + schema), string `format` (`email`, `uuid`, `date`, `date-time`, `uri`, `ipv4`), numeric/array/object bounds, and `allOf`/`anyOf`/`oneOf`/`not` | Swarm `json-schema-upgrade` (`gemini-4-neon-high`) — succeeded cleanly |
+| `http-file-ingest` | `4e88368` | Implemented zero-dep `.http`/`.rest` parser & API ingestor (`src/ingestors/http-file.ts`, `test/http-file-ingest.test.ts`, `6/6` pass) with `###` block parsing, `@var` & deterministic `$guid`/`$timestamp` substitution, secret `@var`/header/cookie/query stripping, `Host:`/`baseUrl` resolution, and read-only default + `includeMutating` | Swarm `http-file-ingest` (`gemini-4-neon-high`) — succeeded cleanly |
+| `report-regression-diff` | `fb0ed82` | Built zero-dep `compareReports()`, `formatPrettyRegression()`, and `renderRegressionMarkdown()` (`src/core/regression.ts`, `test/regression.test.ts`, `9/9` pass) detecting `newlyBroken`/`newlyFixed`/anti-cheat regressions with strict holdout & secret redaction | Swarm `report-regression-diff` (`gemini-4-neon-high`) — succeeded cleanly |
+| Cycle 16 Wiring & Docs | Coordinator | Wired `.http`/`.rest`/`http-file` auto-ingest (`src/ingestors/index.ts`, `src/core/types.ts`), `diff --baseline` `--strict` `--pretty` (`src/cli.ts`), SDK exports (`src/index.ts`), step 12 CLI tests & Windows `removeDirSafe` hardening (`test/cli.test.ts`), `test/sdk-exports.test.ts`, `README.md`, `SKILL.md` (55 lines), `docs/sdk.md`, `docs/index.html`, `CHANGELOG.md`, and `docs/roadmap-queue.md` | Coordinator (`rosefish`) |
+
+### Verification Metrics (`Cycle 16`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **294 / 295 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **56 / 56 subtle bugs caught (100.0%)** across all 9 benchmark tasks & 9 categories vs. **0 / 56 (0.0%)** baseline; warm `--cache` replay achieved **2.77x** speedup (`13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **96 files**, `258.0 kB` tarball (`1.1 MB` unpacked), includes `dist/core/regression.js` + `dist/ingestors/http-file.js`, zero test/temp leaks.

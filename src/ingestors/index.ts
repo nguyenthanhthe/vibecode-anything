@@ -5,6 +5,7 @@ import { ingest as ingestCli } from "./cli.js";
 import { isPostmanCollectionDoc } from "./bridges.js";
 import { isCurlCommandText } from "./curl.js";
 import { isGraphqlIntrospectionDoc, isGraphqlSchemaText } from "./graphql.js";
+import { isHttpFileText } from "./http-file.js";
 import type { Domain, IngestDeps, IngestOptions, IngestResult, IngestorFn } from "../core/types.js";
 
 const INGESTORS: Record<string, IngestorFn> = {
@@ -52,7 +53,8 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
     return (options = {}) => mod.importPostmanCollection(options.source || "", options);
   },
   curl: async () => (await import("./curl.js")).ingestCurl,
-  graphql: async () => (await import("./graphql.js")).ingestGraphql
+  graphql: async () => (await import("./graphql.js")).ingestGraphql,
+  "http-file": async () => (await import("./http-file.js")).ingestHttpFile
 };
 
 export function listDomains(): string[] {
@@ -84,11 +86,13 @@ export function detectDomain(source: unknown): Domain {
     if (VIDEO_EXTS_EXT.has(ext)) return "video";
     if (ext === ".har") return "api";
     if (ext === ".curl") return "api";
+    if (ext === ".http" || ext === ".rest") return "api";
     if (ext === ".graphql" || ext === ".gql") return "api";
     if (ext === ".sh" || ext === ".txt") {
       try {
         const head = readFileHeadUtf8(s, OPENAPI_YAML_HEAD_BYTES);
         if (isCurlCommandText(head)) return "api";
+        if (isHttpFileText(head)) return "api";
         if (isGraphqlSchemaText(head)) return "api";
       } catch {
         // fall through
@@ -117,6 +121,7 @@ export function detectDomain(source: unknown): Domain {
     }
   }
   if (isCurlCommandText(s)) return "api";
+  if (isHttpFileText(s)) return "api";
   if (isGraphqlSchemaText(s)) return "api";
   return "cli";
 }
@@ -275,9 +280,42 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           const { ingestGraphql } = await import("./graphql.js");
           result = await ingestGraphql(options, deps);
         } else {
-          domain = options.domain || detectDomain(options.source);
-          const fn = await getIngestor(domain);
-          result = await fn(options, deps);
+          let routeHttpFile = false;
+          if (
+            typeof options.source === "string" &&
+            options.source.trim().length > 0 &&
+            (!options.domain || options.domain === "api")
+          ) {
+            const trimmed = options.source.trim();
+            if (isHttpFileText(trimmed)) {
+              routeHttpFile = true;
+            } else if (!/[\r\n]/.test(trimmed)) {
+              const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+              const ext = path.extname(candidate).toLowerCase();
+              if (ext === ".http" || ext === ".rest") {
+                routeHttpFile = true;
+              } else if (ext === ".txt") {
+                try {
+                  if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                    if (isHttpFileText(readFileHeadUtf8(candidate, OPENAPI_YAML_HEAD_BYTES))) {
+                      routeHttpFile = true;
+                    }
+                  }
+                } catch {
+                  // fall through
+                }
+              }
+            }
+          }
+          if (routeHttpFile) {
+            domain = "api";
+            const { ingestHttpFile } = await import("./http-file.js");
+            result = await ingestHttpFile(options, deps);
+          } else {
+            domain = options.domain || detectDomain(options.source);
+            const fn = await getIngestor(domain);
+            result = await fn(options, deps);
+          }
         }
       }
     }

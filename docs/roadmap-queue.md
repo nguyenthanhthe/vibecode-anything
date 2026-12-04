@@ -64,3 +64,6 @@
 
 - [x] **56/56 Subtle-Bug Benchmark Suite, GraphQL Showcase & Watch `--cache` + `--pretty` Upgrades**
   - **Scope:** Added `benchmarks/tasks/09-graphql-api` + 6 GraphQL/Copy-as-cURL subtle-bug mutants reaching `56 / 56` (`100.0%`) vs `0 / 56` baseline (`benchmarks/run.ts`), offline `examples/08-graphql-api-rebuild`, and `watch --cache`, `--header`, `--storage-state`, `--pretty` (`src/core/watch.ts`, `src/cli.ts`, `test/slices-watch.test.ts`).
+
+- [x] **JSON Schema / OpenAPI 3.0 Oracle Upgrade, `.http`/`.rest` File Ingestor & `diff --baseline` Regression Gate**
+  - **Scope:** Upgraded `validateJsonSchema()` (`src/core/schema.ts`, `test/schema-validator.test.ts`), added auto-detected `ingestHttpFile()` (`src/ingestors/http-file.ts`, `test/http-file-ingest.test.ts`) with `@var` & secret stripping, and added `compareReports()` / `diff --baseline` (`src/core/regression.ts`, `src/cli.ts`, `test/regression.test.ts`).

@@ -14,6 +14,17 @@ import type { ContractV02, ParityReport } from "../dist/core/types.js";
 const CLI = path.resolve("dist/cli.js");
 const quote = (s: string) => `"${s}"`;
 
+function removeDirSafe(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== "EPERM" && code !== "EBUSY" && code !== "ENOTEMPTY" && code !== "ENOENT") {
+      throw err;
+    }
+  }
+}
+
 function runCliAsync(
   args: string[],
   { cwd, env }: { cwd: string; env?: Record<string, string | undefined> }
@@ -724,9 +735,9 @@ process.exit(0);
   } finally {
     if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
     else process.env.VIBECODE_VAULT_DIR = prevVault;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.rmSync(noSpecDir, { recursive: true, force: true });
-    fs.rmSync(webDir, { recursive: true, force: true });
+    removeDirSafe(tmpDir);
+    removeDirSafe(noSpecDir);
+    removeDirSafe(webDir);
   }
 });
 
@@ -1069,7 +1080,53 @@ console.log("patched target");
     assert.ok(gqlContractRaw.includes("/graphql"));
     assert.ok(gqlContractRaw.includes("health"));
     assert.equal(gqlContractRaw.includes("reset"), false);
+
+    // 12. .http file auto-ingest without --domain flag (redacting secret @apiToken) + diff --baseline --pretty
+    const httpDir = path.join(tmpDir, "http-file-auto");
+    fs.mkdirSync(httpDir, { recursive: true });
+    const httpFile = path.join(tmpDir, "endpoints.http");
+    fs.writeFileSync(
+      httpFile,
+      [
+        "@apiToken = HTTP_FILE_SECRET_TOKEN",
+        "",
+        "### Health check",
+        "GET http://127.0.0.1:8080/health?token={{apiToken}}",
+        "Authorization: Bearer {{apiToken}}",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+    const httpIngest = await runCliAsync(["ingest", "--source", httpFile, "--force"], { cwd: httpDir, env });
+    assert.equal(httpIngest.status, 0, httpIngest.stderr);
+    const httpJson = JSON.parse(httpIngest.stdout) as { ok: boolean; domain: string; invariants: number };
+    assert.equal(httpJson.ok, true);
+    assert.equal(httpJson.domain, "api");
+    assert.equal(httpJson.invariants, 1);
+    const httpContractRaw = fs.readFileSync(path.join(httpDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(httpContractRaw.includes("HTTP_FILE_SECRET_TOKEN"), false);
+
+    // diff --baseline: passing vs failing baseline detection
+    const passVerify = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(passVerify.status, 0, passVerify.stderr);
+    const passReportPath = path.join(tmpDir, "baseline-pass.json");
+    fs.copyFileSync(path.join(tmpDir, ".vibecode", "last-report.json"), passReportPath);
+
+    const failVerify = await runCliAsync(["verify", "--target", brokenCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(failVerify.status, 1, failVerify.stderr);
+    const failReportPath = path.join(tmpDir, "baseline-fail.json");
+    fs.copyFileSync(path.join(tmpDir, ".vibecode", "last-report.json"), failReportPath);
+
+    const diffRegression = await runCliAsync(["diff", "--baseline", passReportPath, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffRegression.status, 1, diffRegression.stderr);
+    assert.match(diffRegression.stdout, /\[REGRESSION\]/);
+
+    const restoreVerify = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: tmpDir, env });
+    assert.equal(restoreVerify.status, 0, restoreVerify.stderr);
+    const diffImproved = await runCliAsync(["diff", "--baseline", failReportPath, "--pretty"], { cwd: tmpDir, env });
+    assert.equal(diffImproved.status, 0, diffImproved.stderr);
+    assert.match(diffImproved.stdout, /\[IMPROVED\]/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeDirSafe(tmpDir);
   }
 });

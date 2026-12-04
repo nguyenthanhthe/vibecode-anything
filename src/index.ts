@@ -37,6 +37,14 @@ export type {
   GraphqlTypeRef,
   ParsedGraphqlSchema
 } from "./ingestors/graphql.js";
+export {
+  ingestHttpFile,
+  isHttpFileText,
+  parseHttpFile
+} from "./ingestors/http-file.js";
+export type {
+  ParsedHttpFileRequest
+} from "./ingestors/http-file.js";
 
 // Oracles
 export {
@@ -50,6 +58,17 @@ export {
   redactHoldoutResult,
   scoreReport
 } from "./core/parity.js";
+export {
+  compareReports,
+  formatPrettyRegression,
+  renderRegressionMarkdown
+} from "./core/regression.js";
+export type {
+  CompareReportsOptions,
+  FormatPrettyRegressionOptions,
+  RegressionInvariantChange,
+  ReportRegressionResult
+} from "./core/regression.js";
 
 // Closed-loop runner
 export {

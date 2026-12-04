@@ -7,6 +7,7 @@ import { writeHtmlReport } from "./core/html-report.js";
 import { writeParityBadgeSvg, writePrCommentMarkdown } from "./core/badge.js";
 import { writeJunitXml, writeSarifReport } from "./core/ci-formats.js";
 import { formatPrettyDiff, formatPrettyReport, formatPrettyRun, formatPrettyStatus } from "./core/format.js";
+import { compareReports, formatPrettyRegression } from "./core/regression.js";
 import { readRunHistory, runClosedLoop } from "./core/run.js";
 import { detectDomain, ingest } from "./ingestors/index.js";
 import { verifyContract } from "./oracles/index.js";
@@ -24,6 +25,7 @@ import type {
   IngestOptions,
   InvariantResult,
   OracleContext,
+  ParityReport,
   WebFlowOption,
   WebRouteOption
 } from "./core/types.js";
@@ -71,7 +73,8 @@ const VALUE_FLAGS = new Set([
   "badge",
   "markdown",
   "sarif",
-  "junit"
+  "junit",
+  "baseline"
 ]);
 const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "reveal-holdouts", "no-report", "cache", "pretty", "help", "h"]);
 
@@ -801,6 +804,40 @@ function cmdDiff(flags: FlagsMap): void {
   if (!last) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run 'vibecode-anything verify' first.");
   }
+  const baselinePath = parseFileFlag(flags, "baseline");
+  if (baselinePath) {
+    let parsedBaseline: unknown;
+    try {
+      parsedBaseline = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+    } catch (err: unknown) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Invalid --baseline report JSON (${baselinePath}): ${(err as Error)?.message ?? String(err)}`
+      );
+    }
+    if (
+      !parsedBaseline ||
+      typeof parsedBaseline !== "object" ||
+      Array.isArray(parsedBaseline) ||
+      (!Array.isArray((parsedBaseline as { results?: unknown }).results) &&
+        !(parsedBaseline as { gate?: unknown }).gate)
+    ) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `--baseline file must contain a ParityReport JSON object with "results" or "gate": ${baselinePath}`
+      );
+    }
+    const comparison = compareReports(parsedBaseline as ParityReport, last, {
+      strict: flags.strict === true
+    });
+    if (flags.pretty === true) {
+      process.stdout.write(formatPrettyRegression(comparison, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    } else {
+      emit({ command: "diff", ...comparison });
+    }
+    process.exitCode = comparison.regressed ? 1 : 0;
+    return;
+  }
   const id = flags.invariant || flags.id;
   if (!id || id === true) {
     const sanitizedReport = {
@@ -833,7 +870,7 @@ function cmdHelp(): void {
 
 Commands:
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -851,7 +888,8 @@ Commands:
         [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes
   status [--pretty]                            Show contract metadata, adapters, slices, and last report
-  diff [--invariant <id>] [--pretty]           Show the last result/diff for one invariant or full report
+  diff [--invariant <id>] [--baseline <report.json>] [--strict] [--pretty]
+                                               Compare vs baseline report or show last result/diff
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]
                                                Check Node, adapters, agent CLIs, and MCP registration
   mcp                                          Start the stdio MCP server
