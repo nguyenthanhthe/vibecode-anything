@@ -39,7 +39,7 @@ npm run typecheck:all
 # 2. Run the full test suite (includes CLI/README/SKILL parity & runnable examples)
 npm test
 
-# 3. Run the 5-domain differential benchmark suite (target: 23/23 subtle bugs caught)
+# 3. Run the 6-domain / 9-category (14-task) differential benchmark suite (target: 96/96 subtle bugs caught)
 npm run bench
 ```
 
@@ -50,9 +50,10 @@ On Windows PowerShell 5.1, separate commands with `;` rather than `&&`.
 | Directory | Purpose |
 | :--- | :--- |
 | `src/cli.ts` | CLI entry point, argument parsing, and subcommand dispatch |
-| `src/core/` | Contract schema, vault storage, spec writer, slices, watch, cache, anti-cheat, HTML report, closed-loop `run` |
-| `src/ingestors/` | Reference probes (`cli`, `web`, `api`, `repo`, `image`, `video`, `trace`, `rea`/`cli-anything`) |
+| `src/core/` | Contract schema, vault storage, spec writer, slices, watch, cache, anti-cheat, HTML report, exporters (`client-codegen`, `har-export`, `http-export`, `openapi-export`, `playwright-exporter`, `test-exporter`), `mock-server`, closed-loop `run` |
+| `src/ingestors/` | Reference probes (`cli`, `web`, `api`, `repo`, `image`, `video`, `trace`, `curl`, `graphql`, `http-file`, `api-collections`, `rea`/`cli-anything`) |
 | `src/oracles/` | Differential verifiers and parity gate evaluators |
+| `src/discovery/` | Project discovery, route extraction, and refactor safety lock (`discover`, `lock`) |
 | `src/mcp/` | Newline-delimited JSON-RPC 2.0 stdio MCP server |
 | `src/setup/` | Idempotent MCP + `SKILL.md` installer for coding agents |
 | `test/` | Offline unit, integration, E2E, and docs-parity tests (`node --test`) |
@@ -65,6 +66,6 @@ On Windows PowerShell 5.1, separate commands with `;` rather than `&&`.
 - [ ] No runtime dependencies added to `package.json` (`dependencies: {}`).
 - [ ] `npm run typecheck:all` passes with `0` errors.
 - [ ] `npm test` passes with `0` failures and leaves no `.vibecode/` artifacts in the repo.
-- [ ] `npm run bench` maintains `23/23 (100.0%)` subtle-bug detection.
+- [ ] `npm run bench` maintains `96/96 (100.0%)` subtle-bug detection.
 - [ ] New or changed CLI flags/commands are reflected in `README.md` and `skills/vibecode-anything/SKILL.md`.
 - [ ] Security-sensitive paths (holdouts, headers, tokens, HTML output) preserve redaction and XSS escaping.

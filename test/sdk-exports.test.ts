@@ -367,8 +367,12 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
       { cwd: packDir, encoding: "utf8", windowsHide: true, timeout: 30_000 }
     );
     assert.equal(packRes.status, 0, `npm pack --dry-run failed: ${packRes.stderr || packRes.stdout}`);
-    const packJson = JSON.parse(packRes.stdout) as Array<{ files?: Array<{ path: string }> }>;
-    const packedPaths = new Set((packJson[0]?.files ?? []).map((f) => f.path));
+    type PackEntry = { files?: Array<{ path: string }> };
+    const packJson = JSON.parse(packRes.stdout) as PackEntry[] | Record<string, PackEntry>;
+    const packEntry = Array.isArray(packJson)
+      ? packJson[0]
+      : packJson["vibecode-anything"] ?? Object.values(packJson)[0];
+    const packedPaths = new Set((packEntry?.files ?? []).map((f) => f.path));
     assert.ok(packedPaths.has("dist/index.js"), "npm pack should include dist/index.js");
     assert.ok(packedPaths.has("dist/index.d.ts"), "npm pack should include dist/index.d.ts");
     assert.ok(packedPaths.has("dist/cli.js"), "npm pack should include dist/cli.js");

@@ -25,7 +25,7 @@ jobs:
 
       - name: Verify differential parity
         id: parity
-        uses: nguyenthanhthe/vibecode-anything@master
+        uses: nguyenthanhthe/vibecode-anything@v0.4.0
         with:
           target: "node ./dist/my-cli.js"
           badge: ".vibecode/parity.svg"
@@ -112,7 +112,7 @@ jobs:
 
       - name: Run Parity Gate
         id: parity
-        uses: nguyenthanhthe/vibecode-anything@master
+        uses: nguyenthanhthe/vibecode-anything@v0.4.0
         with:
           target: "node ./dist/app.js"
           badge: ".vibecode/parity.svg"
@@ -182,7 +182,7 @@ jobs:
 
       - name: Verify parity & check regressions
         id: parity
-        uses: nguyenthanhthe/vibecode-anything@master
+        uses: nguyenthanhthe/vibecode-anything@v0.4.0
         with:
           target: "node ./dist/app.js"
           baseline: ".vibecode/baseline-report.json"
@@ -224,7 +224,7 @@ jobs:
 
       - name: Verify slice (${{ matrix.slice }})
         id: parity
-        uses: nguyenthanhthe/vibecode-anything@master
+        uses: nguyenthanhthe/vibecode-anything@v0.4.0
         with:
           target: "node ./dist/app.js"
           strict: "true"
@@ -272,7 +272,7 @@ strategy:
 runs-on: ${{ matrix.os }}
 steps:
   - uses: actions/checkout@v4
-  - uses: nguyenthanhthe/vibecode-anything@master
+  - uses: nguyenthanhthe/vibecode-anything@v0.4.0
     with:
       target: "node ./dist/app.js"
       node-version: ${{ matrix.node }}
