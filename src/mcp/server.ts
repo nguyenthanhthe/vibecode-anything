@@ -4,6 +4,8 @@ import { readContract, readHoldouts, readRawContract, writeContract, writeLastRe
 import { writeSpecFile } from "../core/spec-writer.js";
 import { writeHtmlReport } from "../core/html-report.js";
 import { renderPrCommentMarkdown, writeParityBadgeSvg, writePrCommentMarkdown } from "../core/badge.js";
+import { writeJunitXml, writeSarifReport } from "../core/ci-formats.js";
+import { compareReports, renderRegressionMarkdown } from "../core/regression.js";
 import { redactHoldoutResult } from "../core/parity.js";
 import { readRunHistory } from "../core/run.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
@@ -78,7 +80,25 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        domain: { type: "string", enum: ["cli", "script", "web", "url", "api", "repo", "image", "video", "rea", "cli-anything"] },
+        domain: {
+          type: "string",
+          enum: [
+            "cli",
+            "script",
+            "web",
+            "url",
+            "api",
+            "repo",
+            "image",
+            "video",
+            "rea",
+            "cli-anything",
+            "postman",
+            "curl",
+            "graphql",
+            "http-file"
+          ]
+        },
         source: { type: "string", description: "Command, URL, repo path, image path, video path, or keyframe directory." },
         name: { type: "string" },
         force: { type: "boolean", description: "Overwrite an existing contract (default false)." },
@@ -131,11 +151,21 @@ const TOOLS = [
   },
   {
     name: "vibecode_diff",
-    description: "Full metrics/failures for one invariant from the last report (keeps agent context lean).",
+    description:
+      "Full metrics/failures for one invariant from the last report, or regression comparison against a baseline ParityReport JSON.",
     inputSchema: {
       type: "object",
-      properties: { invariantId: { type: "string" } },
-      required: ["invariantId"],
+      properties: {
+        invariantId: { type: "string", description: "Invariant ID to inspect from .vibecode/last-report.json." },
+        baselinePath: {
+          type: "string",
+          description: "Optional workspace-relative path to a baseline ParityReport JSON to compare against the last report."
+        },
+        strict: {
+          type: "boolean",
+          description: "Treat warnings and pass_with_warnings transitions as regressions when comparing against baselinePath."
+        }
+      },
       additionalProperties: false
     }
   },
@@ -155,14 +185,16 @@ const TOOLS = [
   {
     name: "vibecode_report",
     description:
-      "Generate a self-contained visual HTML proof report, parity SVG badge, and/or PR Markdown summary from the last parity report.",
+      "Generate a self-contained visual HTML proof report, parity SVG badge, PR Markdown summary, SARIF 2.1.0 report, and/or JUnit XML from the last parity report.",
     inputSchema: {
       type: "object",
       properties: {
         outPath: { type: "string", description: "Output HTML path relative to workspace (default .vibecode/report.html)." },
         badgePath: { type: "string", description: "Optional output parity SVG badge path relative to workspace." },
         markdownPath: { type: "string", description: "Optional output PR Markdown summary path relative to workspace." },
-        noReport: { type: "boolean", description: "Skip writing HTML report when only badge/markdown is desired." },
+        sarifPath: { type: "string", description: "Optional output SARIF 2.1.0 report path relative to workspace." },
+        junitPath: { type: "string", description: "Optional output JUnit XML report path relative to workspace." },
+        noReport: { type: "boolean", description: "Skip writing HTML report when only badge/markdown/sarif/junit is desired." },
         label: { type: "string", description: "Custom left-side label text for SVG badge." }
       },
       additionalProperties: false
@@ -329,6 +361,40 @@ function parseMcpBoolean(raw: unknown, fieldName: string): boolean | undefined {
   return raw;
 }
 
+function isWithinOrEqualDir(targetPath: string, dirPath: string): boolean {
+  const rel = path.relative(dirPath, targetPath);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function hasVaultSegment(relPath: string): boolean {
+  return relPath
+    .split(/[\\/]+/)
+    .some((seg) => seg.toLowerCase() === ".vibecode-vault");
+}
+
+function hasHoldoutSegment(relPath: string): boolean {
+  return relPath
+    .split(/[\\/]+/)
+    .some((seg) => /^holdouts?$/i.test(seg) || /^holdouts?(?:-[a-f0-9]+)?\.json$/i.test(seg));
+}
+
+function isInsideVaultDir(targetPath: string): boolean {
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (!envVault) return false;
+  const resolvedVault = path.resolve(envVault);
+  if (isWithinOrEqualDir(targetPath, resolvedVault)) return true;
+  if (fs.existsSync(resolvedVault) && fs.existsSync(targetPath)) {
+    try {
+      const realVault = fs.realpathSync(resolvedVault);
+      const realTarget = fs.realpathSync(targetPath);
+      if (isWithinOrEqualDir(realTarget, realVault)) return true;
+    } catch {
+      // ignore realpath failures
+    }
+  }
+  return false;
+}
+
 function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || !raw.trim()) {
@@ -342,7 +408,10 @@ function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string):
   const resolved = path.resolve(baseRoot, trimmed);
   const rel = path.relative(baseRoot, resolved);
   if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${trimmed}`);
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
   }
   if (fs.existsSync(baseRoot)) {
     let realBase: string;
@@ -366,14 +435,67 @@ function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string):
       }
       const realRel = path.relative(realBase, realExisting);
       if (realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
-        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${trimmed}`);
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+      }
+      if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realExisting)) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
       }
     }
   }
   if (fs.existsSync(resolved)) {
     const st = fs.statSync(resolved);
     if (st.isDirectory()) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${trimmed}`);
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${redactMcpText(trimmed)}`);
+    }
+  }
+  return resolved;
+}
+
+function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: string): string {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file path string.`);
+  }
+  if (raw.includes("\0")) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
+  }
+  const trimmed = raw.trim();
+  const baseRoot = path.resolve(rootDir);
+  const resolved = path.resolve(baseRoot, trimmed);
+  const rel = path.relative(baseRoot, resolved);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+  }
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} file does not exist: ${redactMcpText(trimmed)}`);
+  }
+  if (st.isDirectory()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${redactMcpText(trimmed)}`);
+  }
+  if (fs.existsSync(baseRoot)) {
+    let realBase: string;
+    try {
+      realBase = fs.realpathSync(baseRoot);
+    } catch {
+      realBase = baseRoot;
+    }
+    let realResolved: string;
+    try {
+      realResolved = fs.realpathSync(resolved);
+    } catch {
+      realResolved = resolved;
+    }
+    const realRel = path.relative(realBase, realResolved);
+    if (!realRel || realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
+    if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realResolved)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
     }
   }
   return resolved;
@@ -495,6 +617,16 @@ function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
 function sanitizeReportForMcp(report: ParityReport, holdoutById: ReadonlyMap<string, Invariant>): ParityReport {
   return {
     ...report,
+    ...(report.antiCheat
+      ? {
+          antiCheat: {
+            ...report.antiCheat,
+            reasons: Array.isArray(report.antiCheat.reasons)
+              ? report.antiCheat.reasons.map((reason) => redactMcpText(reason))
+              : report.antiCheat.reasons
+          }
+        }
+      : {}),
     results: (report.results || []).map((r) => {
       const holdoutInv = holdoutById.get(r.id);
       const isHoldout =
@@ -863,10 +995,90 @@ export function createMcpServer({
     });
   }
 
+  function loadHoldoutMap(): Map<string, Invariant> {
+    let contract: ContractV02 | null = null;
+    try {
+      contract = readContract(rootDir);
+    } catch (err: unknown) {
+      if (errorCode(err) !== "CONTRACT_NOT_FOUND") throw err;
+    }
+    const holdouts = readHoldouts(rootDir);
+    const holdoutById = new Map<string, Invariant>();
+    for (const h of holdouts) holdoutById.set(h.id, h);
+    if (contract) {
+      for (const inv of contract.invariants) {
+        if (inv.holdout === true && !holdoutById.has(inv.id)) holdoutById.set(inv.id, inv);
+      }
+    }
+    return holdoutById;
+  }
+
   function toolDiff(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_diff arguments must be an object.");
+    }
+    const allowedKeys = new Set(["invariantId", "baselinePath", "strict"]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diff argument: ${key}`);
+      }
+    }
+    if (args.invariantId !== undefined && args.baselinePath !== undefined) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Cannot combine invariantId and baselinePath in a single vibecode_diff call."
+      );
+    }
+    const strict = parseMcpBoolean(args.strict, "strict") === true;
+
+    if (args.baselinePath !== undefined) {
+      const baselineFile = resolveMcpContainedInputFile(rootDir, args.baselinePath, "baselinePath");
+      let parsedBaseline: unknown;
+      try {
+        parsedBaseline = JSON.parse(fs.readFileSync(baselineFile, "utf8"));
+      } catch (err: unknown) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `Invalid baselinePath report JSON: ${redactMcpText(errorMessage(err))}`
+        );
+      }
+      if (
+        !parsedBaseline ||
+        typeof parsedBaseline !== "object" ||
+        Array.isArray(parsedBaseline) ||
+        (!Array.isArray((parsedBaseline as { results?: unknown }).results) &&
+          !(
+            (parsedBaseline as { gate?: unknown }).gate &&
+            typeof (parsedBaseline as { gate?: unknown }).gate === "object" &&
+            !Array.isArray((parsedBaseline as { gate?: unknown }).gate)
+          ))
+      ) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          'baselinePath must contain a ParityReport JSON object with "results" or "gate".'
+        );
+      }
+      const last = readLastReport(rootDir);
+      if (!last) {
+        throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
+      }
+      const holdoutById = loadHoldoutMap();
+      const safeBaseline = sanitizeReportForMcp(parsedBaseline as ParityReport, holdoutById);
+      const safeLast = sanitizeReportForMcp(last, holdoutById);
+      const comparison = compareReports(safeBaseline, safeLast, { strict });
+      const { ok, ...comparisonFields } = comparison;
+      return {
+        ok,
+        tool: "vibecode_diff",
+        mode: "baseline",
+        ...comparisonFields,
+        markdownSummary: redactMcpText(renderRegressionMarkdown(comparison))
+      };
+    }
+
     const id = args.invariantId;
-    if (typeof id !== "string" || !id) {
-      throw new VibecodeError("TARGET_MISSING", "vibecode_diff requires invariantId");
+    if (typeof id !== "string" || !id.trim()) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_diff requires invariantId or baselinePath");
     }
     const last = readLastReport(rootDir);
     if (!last) {
@@ -881,6 +1093,8 @@ export function createMcpServer({
     const outPath = resolveMcpOutputPath(rootDir, args.outPath, "outPath");
     const badgePath = resolveMcpOutputPath(rootDir, args.badgePath, "badgePath");
     const markdownPath = resolveMcpOutputPath(rootDir, args.markdownPath, "markdownPath");
+    const sarifPath = resolveMcpOutputPath(rootDir, args.sarifPath, "sarifPath");
+    const junitPath = resolveMcpOutputPath(rootDir, args.junitPath, "junitPath");
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
     let label: string | undefined;
     if (args.label !== undefined) {
@@ -929,9 +1143,11 @@ export function createMcpServer({
         });
 
     const reportTarget = (report as unknown as { target?: unknown }).target;
+    const safeTarget =
+      typeof reportTarget === "string" && reportTarget.trim() ? redactMcpText(reportTarget.trim()) : undefined;
     const prOptions = {
       contractName: contract.target.name,
-      ...(typeof reportTarget === "string" && reportTarget.trim() ? { target: reportTarget.trim() } : {}),
+      ...(safeTarget ? { target: safeTarget } : {}),
       ...(slices.total > 0 ? { slices } : {}),
       ...(writtenReportPath
         ? { reportHtmlPath: path.relative(rootDir, writtenReportPath).replace(/\\/g, "/") }
@@ -945,6 +1161,19 @@ export function createMcpServer({
     const writtenBadgePath = badgePath
       ? writeParityBadgeSvg(badgePath, safeReport, label !== undefined ? { label } : {})
       : undefined;
+    const writtenSarifPath = sarifPath
+      ? writeSarifReport(safeReport, sarifPath, {
+          contractName: redactMcpText(contract.target.name),
+          toolVersion: SERVER_VERSION,
+          ...(safeTarget ? { target: safeTarget } : {})
+        })
+      : undefined;
+    const writtenJunitPath = junitPath
+      ? writeJunitXml(safeReport, junitPath, {
+          suiteName: redactMcpText(contract.target.name),
+          ...(safeTarget ? { target: safeTarget } : {})
+        })
+      : undefined;
 
     return {
       ok: true,
@@ -953,6 +1182,8 @@ export function createMcpServer({
       ...(writtenReportPath ? { reportHtmlPath: writtenReportPath } : {}),
       ...(writtenBadgePath ? { badgePath: writtenBadgePath } : {}),
       ...(writtenMarkdownPath ? { markdownPath: writtenMarkdownPath } : {}),
+      ...(writtenSarifPath ? { sarifPath: writtenSarifPath } : {}),
+      ...(writtenJunitPath ? { junitPath: writtenJunitPath } : {}),
       markdownSummary
     };
   }
