@@ -37,27 +37,27 @@ const VALID_HTTP_METHODS = new Set([
   "ALL"
 ]);
 
-const JS_METHOD_MAP: Readonly<Record<string, string>> = {
-  get: "GET",
-  post: "POST",
-  put: "PUT",
-  patch: "PATCH",
-  delete: "DELETE",
-  del: "DELETE",
-  head: "HEAD",
-  options: "OPTIONS",
-  all: "ALL"
-};
+const JS_METHOD_MAP: ReadonlyMap<string, string> = new Map([
+  ["get", "GET"],
+  ["post", "POST"],
+  ["put", "PUT"],
+  ["patch", "PATCH"],
+  ["delete", "DELETE"],
+  ["del", "DELETE"],
+  ["head", "HEAD"],
+  ["options", "OPTIONS"],
+  ["all", "ALL"]
+]);
 
-const PY_DIRECT_METHOD_MAP: Readonly<Record<string, string>> = {
-  get: "GET",
-  post: "POST",
-  put: "PUT",
-  patch: "PATCH",
-  delete: "DELETE",
-  head: "HEAD",
-  options: "OPTIONS"
-};
+const PY_DIRECT_METHOD_MAP: ReadonlyMap<string, string> = new Map([
+  ["get", "GET"],
+  ["post", "POST"],
+  ["put", "PUT"],
+  ["patch", "PATCH"],
+  ["delete", "DELETE"],
+  ["head", "HEAD"],
+  ["options", "OPTIONS"]
+]);
 
 const PY_MULTI_ROUTE_METHODS = new Set(["route", "api_route", "add_api_route"]);
 
@@ -176,9 +176,16 @@ const NEXT_APP_PAGE_RE = /^(?:src\/)?app\/(?:(.+)\/)?page\.(?:tsx|jsx|ts|js|mts|
 const NEXT_PAGES_RE = /^(?:src\/)?pages\/(.+)\.(?:tsx|jsx|ts|js|mts|mjs)$/;
 const IGNORED_TEST_FILE_RE = /\.(?:test|spec|stories|d)\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs)$/i;
 
-const BINARY_PROBE_BYTES = 8192;
 const MAX_ROUTE_PATH_LENGTH = 512;
 const MAX_GENERIC_TOKENS = 64;
+const MAX_METHOD_LIST_TOKENS = 32;
+const MAX_UNCLOSED_EXPORT_TOKENS = 64;
+
+const ROUTE_QUERY_SECRET_RE =
+  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
+const ROUTE_URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^@\s"'`<>/?#]{1,512})(@)/gi;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
 
 type JsTokenKind = "ident" | "string" | "template" | "punct" | "other";
 
@@ -234,12 +241,48 @@ function joinRoutePrefix(prefix: string, routePath: string): string {
   return `${cleanPrefix}/${routePath}`;
 }
 
-function containsNullByte(text: string): boolean {
-  const limit = Math.min(text.length, BINARY_PROBE_BYTES);
-  for (let i = 0; i < limit; i++) {
-    if (text.charCodeAt(i) === 0) return true;
+function stripLeadingBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function sanitizeRoutePath(routePath: string): string {
+  let out = routePath;
+  if (out.includes("://")) {
+    out = out.replace(ROUTE_URL_USERINFO_RE, "$1[REDACTED]$3");
   }
-  return false;
+  if (out.includes("?") || out.includes("&")) {
+    out = out.replace(ROUTE_QUERY_SECRET_RE, "$1[REDACTED]");
+  }
+  return out;
+}
+
+function containsNullByte(text: string): boolean {
+  return text.indexOf("\0") !== -1;
+}
+
+/**
+ * Compute O(N) matching closer indices for balanced punctuation (`{`/`}`, `(`/`)`, `[`/`]`).
+ * Returns an Int32Array where `match[openIdx] = closeIdx`, or `-1` when unclosed.
+ */
+function computeMatchingClosers(
+  tokens: ReadonlyArray<{ kind: string; value: string }>,
+  openChar: string,
+  closeChar: string
+): Int32Array {
+  const match = new Int32Array(tokens.length);
+  match.fill(-1);
+  const stack: number[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind !== "punct") continue;
+    if (tok.value === openChar) {
+      stack.push(i);
+    } else if (tok.value === closeChar && stack.length > 0) {
+      const openIdx = stack.pop()!;
+      match[openIdx] = i;
+    }
+  }
+  return match;
 }
 
 /**
@@ -247,25 +290,22 @@ function containsNullByte(text: string): boolean {
  * Returns `null` for missing, non-regular, oversized, unreadable, or binary files.
  */
 export function safeReadTextFile(filePath: string, maxBytes: number = MAX_ROUTE_FILE_BYTES): string | null {
+  if (typeof filePath !== "string" || !filePath || filePath.includes("\0")) return null;
   const cap = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : MAX_ROUTE_FILE_BYTES;
   let fd: number | null = null;
   try {
-    const stat = fs.statSync(filePath);
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > cap) return null;
 
-    fd = fs.openSync(filePath, "r");
     const buf = Buffer.allocUnsafe(cap + 1);
     const bytesRead = fs.readSync(fd, buf, 0, cap + 1, 0);
     if (bytesRead > cap) return null;
 
-    const probeLen = Math.min(bytesRead, BINARY_PROBE_BYTES);
-    for (let i = 0; i < probeLen; i++) {
-      if (buf[i] === 0) return null;
-    }
+    const slice = buf.subarray(0, bytesRead);
+    if (slice.includes(0)) return null;
 
-    let text = buf.subarray(0, bytesRead).toString("utf8");
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    return text;
+    return stripLeadingBom(slice.toString("utf8"));
   } catch {
     return null;
   } finally {
@@ -325,8 +365,13 @@ function tokenizeJsTs(source: string): JsToken[] {
     const ch = source.charCodeAt(i);
 
     // Whitespace
-    if (ch === 32 || ch === 9 || ch === 13 || ch === 12 || ch === 11) {
+    if (ch === 32 || ch === 9 || ch === 12 || ch === 11) {
       i++;
+      continue;
+    }
+    if (ch === 13) {
+      line++;
+      i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
       continue;
     }
     if (ch === 10) {
@@ -341,7 +386,11 @@ function tokenizeJsTs(source: string): JsToken[] {
       if (next === 47) {
         // Line comment //
         i += 2;
-        while (i < len && source.charCodeAt(i) !== 10) i++;
+        while (i < len) {
+          const c = source.charCodeAt(i);
+          if (c === 10 || c === 13) break;
+          i++;
+        }
         continue;
       }
       if (next === 42) {
@@ -349,7 +398,16 @@ function tokenizeJsTs(source: string): JsToken[] {
         i += 2;
         while (i < len) {
           const c = source.charCodeAt(i);
-          if (c === 10) line++;
+          if (c === 13) {
+            line++;
+            i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
+            continue;
+          }
+          if (c === 10) {
+            line++;
+            i++;
+            continue;
+          }
           if (c === 42 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
             i += 2;
             break;
@@ -368,7 +426,16 @@ function tokenizeJsTs(source: string): JsToken[] {
           const c = source.charCodeAt(i);
           if (c === 10 || c === 13) break;
           if (c === 92) {
-            // Backslash escape
+            // Backslash escape (cannot escape a line terminator)
+            if (i + 1 >= len) {
+              i++;
+              break;
+            }
+            const nextChar = source.charCodeAt(i + 1);
+            if (nextChar === 10 || nextChar === 13) {
+              i++;
+              break;
+            }
             i += 2;
             continue;
           }
@@ -404,6 +471,11 @@ function tokenizeJsTs(source: string): JsToken[] {
         const c = source.charCodeAt(i);
         if (c === 92 && i + 1 < len) {
           const escaped = source.charCodeAt(i + 1);
+          if (escaped === 13) {
+            line++;
+            i += i + 2 < len && source.charCodeAt(i + 2) === 10 ? 3 : 2;
+            continue;
+          }
           if (escaped === 10) {
             line++;
           } else {
@@ -414,6 +486,11 @@ function tokenizeJsTs(source: string): JsToken[] {
         }
         if (c === quote) {
           i++;
+          break;
+        }
+        if (c === 13) {
+          line++;
+          i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
           break;
         }
         if (c === 10) {
@@ -438,6 +515,11 @@ function tokenizeJsTs(source: string): JsToken[] {
         const c = source.charCodeAt(i);
         if (c === 92 && i + 1 < len) {
           const escaped = source.charCodeAt(i + 1);
+          if (escaped === 13) {
+            line++;
+            i += i + 2 < len && source.charCodeAt(i + 2) === 10 ? 3 : 2;
+            continue;
+          }
           if (escaped === 10) line++;
           else if (!hasExpr) out += source[i + 1];
           i += 2;
@@ -450,11 +532,21 @@ function tokenizeJsTs(source: string): JsToken[] {
           let braceDepth = 1;
           while (i < len && braceDepth > 0) {
             const ic = source.charCodeAt(i);
-            if (ic === 10) line++;
-            else if (ic === 92) {
+            if (ic === 13) {
+              line++;
+              i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
+              continue;
+            }
+            if (ic === 10) {
+              line++;
+              i++;
+              continue;
+            }
+            if (ic === 92) {
               i += 2;
               continue;
-            } else if (ic === 34 || ic === 39) {
+            }
+            if (ic === 34 || ic === 39) {
               const q = ic;
               i++;
               while (i < len) {
@@ -463,7 +555,16 @@ function tokenizeJsTs(source: string): JsToken[] {
                   i += 2;
                   continue;
                 }
-                if (sc === 10) line++;
+                if (sc === 13) {
+                  line++;
+                  i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
+                  break;
+                }
+                if (sc === 10) {
+                  line++;
+                  i++;
+                  break;
+                }
                 if (sc === q) {
                   i++;
                   break;
@@ -471,7 +572,8 @@ function tokenizeJsTs(source: string): JsToken[] {
                 i++;
               }
               continue;
-            } else if (ic === 123) {
+            }
+            if (ic === 123) {
               braceDepth++;
             } else if (ic === 125) {
               braceDepth--;
@@ -483,6 +585,12 @@ function tokenizeJsTs(source: string): JsToken[] {
         if (c === 96) {
           i++;
           break;
+        }
+        if (c === 13) {
+          line++;
+          i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
+          if (!hasExpr) out += "\n";
+          continue;
         }
         if (c === 10) line++;
         if (!hasExpr) out += source[i];
@@ -573,28 +681,30 @@ function skipOptionalTypeArgs(tokens: readonly JsToken[], startIndex: number): n
 
 function parseFastifyRouteObject(
   tokens: readonly JsToken[],
-  openBraceIndex: number
+  openBraceIndex: number,
+  matchingBrace: Int32Array,
+  matchingBracket: Int32Array
 ): { methods: string[]; path: string | null } {
-  let depth = 0;
+  const closeBraceIndex = matchingBrace[openBraceIndex];
+  if (closeBraceIndex <= openBraceIndex) {
+    return { methods: [], path: null };
+  }
+
   let routePath: string | null = null;
   const methods: string[] = [];
 
-  for (let i = openBraceIndex; i < tokens.length; i++) {
+  for (let i = openBraceIndex + 1; i < closeBraceIndex; i++) {
     const tok = tokens[i];
-    if (tok.kind === "punct") {
-      if (tok.value === "{") {
-        depth++;
+    if (tok.kind === "punct" && tok.value === "{") {
+      const nestedClose = matchingBrace[i];
+      if (nestedClose > i && nestedClose < closeBraceIndex) {
+        i = nestedClose;
         continue;
       }
-      if (tok.value === "}") {
-        depth--;
-        if (depth <= 0) break;
-        continue;
-      }
+      break;
     }
-    if (depth !== 1) continue;
 
-    if ((tok.kind === "ident" || tok.kind === "string") && i + 2 < tokens.length) {
+    if ((tok.kind === "ident" || tok.kind === "string") && i + 2 < closeBraceIndex) {
       const colon = tokens[i + 1];
       if (colon.kind !== "punct" || colon.value !== ":") continue;
 
@@ -607,13 +717,21 @@ function parseFastifyRouteObject(
           const upper = val.value.trim().toUpperCase();
           if (VALID_HTTP_METHODS.has(upper)) methods.push(upper);
         } else if (val.kind === "punct" && val.value === "[") {
-          for (let j = i + 3; j < tokens.length; j++) {
+          const closeBracket = matchingBracket[i + 2];
+          const listEnd =
+            closeBracket > i + 2
+              ? Math.min(closeBracket, i + 3 + MAX_METHOD_LIST_TOKENS)
+              : Math.min(closeBraceIndex, i + 3 + MAX_METHOD_LIST_TOKENS);
+          for (let j = i + 3; j < listEnd; j++) {
             const item = tokens[j];
             if (item.kind === "punct" && item.value === "]") break;
             if (item.kind === "string") {
               const upper = item.value.trim().toUpperCase();
               if (VALID_HTTP_METHODS.has(upper)) methods.push(upper);
             }
+          }
+          if (closeBracket > i + 2 && closeBracket < closeBraceIndex) {
+            i = closeBracket;
           }
         }
       }
@@ -634,6 +752,8 @@ function isAllowedJsReceiver(prev: JsToken | undefined): boolean {
 
 function extractJsTsRoutes(content: string, relPath: string): DiscoveredRoute[] {
   const tokens = tokenizeJsTs(content);
+  const matchingBrace = computeMatchingClosers(tokens, "{", "}");
+  const matchingBracket = computeMatchingClosers(tokens, "[", "]");
   const framework = detectJsFrameworkHint(content);
   const routes: DiscoveredRoute[] = [];
 
@@ -691,17 +811,18 @@ function extractJsTsRoutes(content: string, relPath: string): DiscoveredRoute[] 
     if (methodLower === "route" && isAllowedJsReceiver(receiverTok)) {
       if (firstArg && firstArg.kind === "string" && isRoutePathLiteral(firstArg.value)) {
         routeChain = {
-          path: firstArg.value,
+          path: sanitizeRoutePath(firstArg.value),
           baseDepth: parenDepth,
           state: "before_open"
         };
       } else if (firstArg && firstArg.kind === "punct" && firstArg.value === "{") {
-        const parsed = parseFastifyRouteObject(tokens, afterGeneric + 1);
+        const parsed = parseFastifyRouteObject(tokens, afterGeneric + 1, matchingBrace, matchingBracket);
         if (parsed.path && parsed.methods.length > 0) {
+          const safePath = sanitizeRoutePath(parsed.path);
           for (const method of parsed.methods) {
             routes.push({
               method,
-              path: parsed.path,
+              path: safePath,
               source: relPath,
               line: methodTok.line,
               kind: "api",
@@ -717,7 +838,7 @@ function extractJsTsRoutes(content: string, relPath: string): DiscoveredRoute[] 
     }
 
     // Handle HTTP verb method calls: `.get(...)`, `.post(...)`, etc.
-    const httpMethod = JS_METHOD_MAP[methodLower];
+    const httpMethod = JS_METHOD_MAP.get(methodLower);
     if (!httpMethod) {
       if (routeChain && routeChain.state === "await_method") routeChain = null;
       continue;
@@ -725,7 +846,9 @@ function extractJsTsRoutes(content: string, relPath: string): DiscoveredRoute[] 
 
     if (routeChain && routeChain.state === "await_method" && parenDepth === routeChain.baseDepth) {
       const explicitPath =
-        firstArg && firstArg.kind === "string" && isRoutePathLiteral(firstArg.value) ? firstArg.value : null;
+        firstArg && firstArg.kind === "string" && isRoutePathLiteral(firstArg.value)
+          ? sanitizeRoutePath(firstArg.value)
+          : null;
       routes.push({
         method: httpMethod,
         path: explicitPath ?? routeChain.path,
@@ -743,7 +866,7 @@ function extractJsTsRoutes(content: string, relPath: string): DiscoveredRoute[] 
     if (firstArg && firstArg.kind === "string" && isRoutePathLiteral(firstArg.value)) {
       routes.push({
         method: httpMethod,
-        path: firstArg.value,
+        path: sanitizeRoutePath(firstArg.value),
         source: relPath,
         line: methodTok.line,
         kind: "api",
@@ -768,8 +891,13 @@ function tokenizePython(source: string): PyToken[] {
   while (i < len) {
     const ch = source.charCodeAt(i);
 
-    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+    if (ch === 32 || ch === 9 || ch === 12) {
       i++;
+      continue;
+    }
+    if (ch === 13) {
+      line++;
+      i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
       continue;
     }
     if (ch === 10) {
@@ -780,7 +908,11 @@ function tokenizePython(source: string): PyToken[] {
 
     // Line comment #
     if (ch === 35) {
-      while (i < len && source.charCodeAt(i) !== 10) i++;
+      while (i < len) {
+        const c = source.charCodeAt(i);
+        if (c === 10 || c === 13) break;
+        i++;
+      }
       continue;
     }
 
@@ -816,7 +948,13 @@ function tokenizePython(source: string): PyToken[] {
         while (i < len) {
           const c = source.charCodeAt(i);
           if (c === 92 && i + 1 < len) {
-            if (source.charCodeAt(i + 1) === 10) line++;
+            const esc = source.charCodeAt(i + 1);
+            if (esc === 13) {
+              line++;
+              i += i + 2 < len && source.charCodeAt(i + 2) === 10 ? 3 : 2;
+              continue;
+            }
+            if (esc === 10) line++;
             i += 2;
             continue;
           }
@@ -829,6 +967,11 @@ function tokenizePython(source: string): PyToken[] {
             i += 3;
             break;
           }
+          if (c === 13) {
+            line++;
+            i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
+            continue;
+          }
           if (c === 10) line++;
           i++;
         }
@@ -840,18 +983,39 @@ function tokenizePython(source: string): PyToken[] {
           const c = source.charCodeAt(i);
           if (c === 92 && i + 1 < len && !isRaw) {
             const esc = source.charCodeAt(i + 1);
+            if (esc === 13) {
+              line++;
+              i += i + 2 < len && source.charCodeAt(i + 2) === 10 ? 3 : 2;
+              continue;
+            }
             if (esc === 10) line++;
             else out += source[i + 1];
             i += 2;
             continue;
           }
           if (c === 92 && i + 1 < len && isRaw) {
+            const esc = source.charCodeAt(i + 1);
+            if (esc === 13) {
+              line++;
+              i += i + 2 < len && source.charCodeAt(i + 2) === 10 ? 3 : 2;
+              continue;
+            }
+            if (esc === 10) {
+              line++;
+              i += 2;
+              continue;
+            }
             out += source[i] + source[i + 1];
             i += 2;
             continue;
           }
           if (c === quoteChar) {
             i++;
+            break;
+          }
+          if (c === 13) {
+            line++;
+            i += i + 1 < len && source.charCodeAt(i + 1) === 10 ? 2 : 1;
             break;
           }
           if (c === 10) {
@@ -897,7 +1061,10 @@ function tokenizePython(source: string): PyToken[] {
   return tokens;
 }
 
-function collectPythonRouterPrefixes(tokens: readonly PyToken[]): Map<string, string> {
+function collectPythonRouterPrefixes(
+  tokens: readonly PyToken[],
+  matchingParen: Int32Array
+): Map<string, string> {
   const prefixes = new Map<string, string>();
   for (let i = 0; i + 4 < tokens.length; i++) {
     const varTok = tokens[i];
@@ -921,23 +1088,24 @@ function collectPythonRouterPrefixes(tokens: readonly PyToken[]): Map<string, st
     }
     if (ctorTok.value !== "APIRouter" && ctorTok.value !== "Blueprint") continue;
 
-    let depth = 0;
-    for (let j = ctorIdx + 1; j < tokens.length; j++) {
+    const closeIdx = matchingParen[ctorIdx + 1];
+    if (closeIdx <= ctorIdx + 1) continue;
+
+    for (let j = ctorIdx + 2; j < closeIdx; j++) {
       const t = tokens[j];
       if (t.kind === "punct" && t.value === "(") {
-        depth++;
-        continue;
+        const nestedClose = matchingParen[j];
+        if (nestedClose > j && nestedClose < closeIdx) {
+          j = nestedClose;
+          continue;
+        }
+        break;
       }
-      if (t.kind === "punct" && t.value === ")") {
-        depth--;
-        if (depth <= 0) break;
-        continue;
-      }
-      if (depth === 1 && t.kind === "ident" && (t.value === "prefix" || t.value === "url_prefix")) {
+      if (t.kind === "ident" && (t.value === "prefix" || t.value === "url_prefix") && j + 2 < closeIdx) {
         const eq = tokens[j + 1];
         const val = tokens[j + 2];
         if (eq && eq.kind === "punct" && eq.value === "=" && val && val.kind === "string" && isRoutePathLiteral(val.value)) {
-          prefixes.set(varTok.value, val.value);
+          prefixes.set(varTok.value, sanitizeRoutePath(val.value));
           break;
         }
       }
@@ -948,7 +1116,9 @@ function collectPythonRouterPrefixes(tokens: readonly PyToken[]): Map<string, st
 
 function extractPythonRoutes(content: string, relPath: string): DiscoveredRoute[] {
   const tokens = tokenizePython(content);
-  const prefixes = collectPythonRouterPrefixes(tokens);
+  const matchingParen = computeMatchingClosers(tokens, "(", ")");
+  const matchingBracket = computeMatchingClosers(tokens, "[", "]");
+  const prefixes = collectPythonRouterPrefixes(tokens, matchingParen);
   const routes: DiscoveredRoute[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
@@ -977,32 +1147,28 @@ function extractPythonRoutes(content: string, relPath: string): DiscoveredRoute[
     if (!openParen || openParen.kind !== "punct" || openParen.value !== "(") continue;
 
     const methodName = chain[chain.length - 1].toLowerCase();
-    const directMethod = PY_DIRECT_METHOD_MAP[methodName];
+    const directMethod = PY_DIRECT_METHOD_MAP.get(methodName);
     const isMultiRoute = PY_MULTI_ROUTE_METHODS.has(methodName);
     if (!directMethod && !isMultiRoute) continue;
 
-    // Scan decorator arguments at paren depth 1
-    let depth = 0;
+    const closeIdx = matchingParen[cursor];
+    if (closeIdx <= cursor) continue;
+
+    // Scan decorator arguments at paren depth 1 in strict O(N) by jumping nested `(...)` in O(1)
     let argIndex = 0;
     let routePath: string | null = null;
     const explicitMethods: string[] = [];
-    let endIdx = cursor;
 
-    for (let j = cursor; j < tokens.length; j++) {
+    for (let j = cursor + 1; j < closeIdx; j++) {
       const argTok = tokens[j];
       if (argTok.kind === "punct" && argTok.value === "(") {
-        depth++;
-        continue;
-      }
-      if (argTok.kind === "punct" && argTok.value === ")") {
-        depth--;
-        if (depth <= 0) {
-          endIdx = j;
-          break;
+        const nestedClose = matchingParen[j];
+        if (nestedClose > j && nestedClose < closeIdx) {
+          j = nestedClose;
+          continue;
         }
-        continue;
+        break;
       }
-      if (depth !== 1) continue;
 
       if (argTok.kind === "punct" && argTok.value === ",") {
         argIndex++;
@@ -1019,7 +1185,7 @@ function extractPythonRoutes(content: string, relPath: string): DiscoveredRoute[
       if (
         argTok.kind === "ident" &&
         (argTok.value === "path" || argTok.value === "rule") &&
-        j + 2 < tokens.length &&
+        j + 2 < closeIdx &&
         tokens[j + 1].kind === "punct" &&
         tokens[j + 1].value === "=" &&
         tokens[j + 2].kind === "string" &&
@@ -1035,7 +1201,7 @@ function extractPythonRoutes(content: string, relPath: string): DiscoveredRoute[
         isMultiRoute &&
         argTok.kind === "ident" &&
         argTok.value === "methods" &&
-        j + 2 < tokens.length &&
+        j + 2 < closeIdx &&
         tokens[j + 1].kind === "punct" &&
         tokens[j + 1].value === "="
       ) {
@@ -1046,17 +1212,20 @@ function extractPythonRoutes(content: string, relPath: string): DiscoveredRoute[
           j += 2;
         } else if (rhs.kind === "punct" && (rhs.value === "[" || rhs.value === "(")) {
           const closeBracket = rhs.value === "[" ? "]" : ")";
-          let k = j + 3;
-          while (k < tokens.length) {
+          const matched = rhs.value === "[" ? matchingBracket[j + 2] : matchingParen[j + 2];
+          const listEnd =
+            matched > j + 2
+              ? Math.min(matched, j + 3 + MAX_METHOD_LIST_TOKENS)
+              : Math.min(closeIdx, j + 3 + MAX_METHOD_LIST_TOKENS);
+          for (let k = j + 3; k < listEnd; k++) {
             const item = tokens[k];
             if (item.kind === "punct" && item.value === closeBracket) break;
             if (item.kind === "string") {
               const upper = item.value.trim().toUpperCase();
               if (VALID_HTTP_METHODS.has(upper)) explicitMethods.push(upper);
             }
-            k++;
           }
-          j = k;
+          j = matched > j + 2 && matched < closeIdx ? matched : listEnd - 1;
         }
       }
     }
@@ -1064,7 +1233,7 @@ function extractPythonRoutes(content: string, relPath: string): DiscoveredRoute[
     if (routePath) {
       const receiverName = chain[chain.length - 2];
       const prefix = prefixes.get(receiverName) ?? "";
-      const fullPath = joinRoutePrefix(prefix, routePath);
+      const fullPath = sanitizeRoutePath(joinRoutePrefix(prefix, routePath));
       const framework = detectPythonFrameworkHint(content, methodName);
       const methods = directMethod ? [directMethod] : explicitMethods.length > 0 ? explicitMethods : ["GET"];
       for (const method of methods) {
@@ -1077,9 +1246,8 @@ function extractPythonRoutes(content: string, relPath: string): DiscoveredRoute[
           framework
         });
       }
+      i = closeIdx;
     }
-
-    i = endIdx;
   }
 
   return routes;
@@ -1112,6 +1280,7 @@ function buildNextAppUrlPath(rawSegmentPath: string | undefined): string | null 
   const parts = rawSegmentPath.split("/").filter(Boolean);
   const urlParts: string[] = [];
   for (const part of parts) {
+    if (part === "." || part === "..") return null;
     // Next.js App Router ignores private folders prefixed with `_`.
     if (part.startsWith("_")) return null;
     const mapped = normalizeNextSegment(part);
@@ -1120,10 +1289,11 @@ function buildNextAppUrlPath(rawSegmentPath: string | undefined): string | null 
   return urlParts.length === 0 ? "/" : `/${urlParts.join("/")}`;
 }
 
-function buildNextPagesUrlPath(segments: readonly string[]): string {
+function buildNextPagesUrlPath(segments: readonly string[]): string | null {
   const mapped: string[] = [];
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
+    if (seg === "." || seg === "..") return null;
     if (i === segments.length - 1 && seg === "index") continue;
     const normalized = normalizeNextSegment(seg);
     if (normalized) mapped.push(normalized);
@@ -1139,7 +1309,8 @@ function extractNextAppExportedMethods(content: string): Array<{ method: string;
   if (Buffer.byteLength(content, "utf8") > MAX_ROUTE_FILE_BYTES || containsNullByte(content)) {
     return [];
   }
-  const tokens = tokenizeJsTs(content);
+  const tokens = tokenizeJsTs(stripLeadingBom(content));
+  const matchingBrace = computeMatchingClosers(tokens, "{", "}");
   const found: Array<{ method: string; line: number }> = [];
   const seen = new Set<string>();
 
@@ -1180,20 +1351,28 @@ function extractNextAppExportedMethods(content: string): Array<{ method: string;
 
       // `export { GET, postHandler as POST }`
       if (next.kind === "punct" && next.value === "{") {
-        for (let j = i + 2; j < tokens.length; j++) {
+        const closeBrace = matchingBrace[i + 1];
+        const end =
+          closeBrace > i + 1
+            ? closeBrace
+            : Math.min(tokens.length, i + 2 + MAX_UNCLOSED_EXPORT_TOKENS);
+        for (let j = i + 2; j < end; j++) {
           const inner = tokens[j];
-          if (inner.kind === "punct" && inner.value === "}") {
-            i = j;
-            break;
-          }
+          if (inner.kind === "punct" && inner.value === "}") break;
           if (inner.kind !== "ident") continue;
-          if (tokens[j + 1]?.kind === "ident" && tokens[j + 1].value === "as" && tokens[j + 2]?.kind === "ident") {
+          if (
+            j + 2 < end &&
+            tokens[j + 1]?.kind === "ident" &&
+            tokens[j + 1].value === "as" &&
+            tokens[j + 2]?.kind === "ident"
+          ) {
             record(tokens[j + 2].value, tokens[j + 2].line);
             j += 2;
           } else {
             record(inner.value, inner.line);
           }
         }
+        if (closeBrace > i + 1) i = closeBrace;
         continue;
       }
     }
@@ -1221,7 +1400,7 @@ function extractNextPagesApiMethods(content: string | null): string[] {
   if (!content || Buffer.byteLength(content, "utf8") > MAX_ROUTE_FILE_BYTES || containsNullByte(content)) {
     return ["ALL"];
   }
-  const tokens = tokenizeJsTs(content);
+  const tokens = tokenizeJsTs(stripLeadingBom(content));
   const methods: string[] = [];
   const seen = new Set<string>();
 
@@ -1289,14 +1468,15 @@ export function extractRoutesFromSource(content: string, relPath: string): Disco
   if (Buffer.byteLength(content, "utf8") > MAX_ROUTE_FILE_BYTES) return [];
   if (containsNullByte(content)) return [];
 
+  const cleanContent = stripLeadingBom(content);
   const normalizedRel = normalizePosixPath(relPath);
   const ext = path.posix.extname(normalizedRel).toLowerCase();
 
   let raw: DiscoveredRoute[] = [];
   if (JS_EXTS.has(ext)) {
-    raw = extractJsTsRoutes(content, normalizedRel);
+    raw = extractJsTsRoutes(cleanContent, normalizedRel);
   } else if (PY_EXTS.has(ext)) {
-    raw = extractPythonRoutes(content, normalizedRel);
+    raw = extractPythonRoutes(cleanContent, normalizedRel);
   }
 
   return dedupeAndSortRoutes(raw);
@@ -1314,7 +1494,9 @@ export function extractFileSystemRoutes(
 
   for (const rawPath of relPaths) {
     if (typeof rawPath !== "string" || !rawPath.trim()) continue;
+    if (CONTROL_CHAR_RE.test(rawPath) || WINDOWS_DRIVE_PREFIX_RE.test(rawPath.trim())) continue;
     const norm = normalizePosixPath(rawPath);
+    if (!norm || norm.split("/").includes("..")) continue;
     if (IGNORED_TEST_FILE_RE.test(norm)) continue;
 
     // 1. Next.js App Router API route handler (`app/**/route.{ts,js,mts,mjs}`)
@@ -1359,9 +1541,10 @@ export function extractFileSystemRoutes(
       const segments = pagesMatch[1].split("/").filter(Boolean);
       if (segments.length === 0) continue;
       if (NEXT_EXCLUDED_PAGES.has(segments[0])) continue;
-      if (segments.some((seg) => seg.startsWith("_"))) continue;
+      if (segments.some((seg) => seg.startsWith("_") || seg === "." || seg === "..")) continue;
 
       const urlPath = buildNextPagesUrlPath(segments);
+      if (!urlPath) continue;
       if (segments[0] === "api") {
         const text = readText(rawPath) ?? (norm !== rawPath ? readText(norm) : null);
         const methods = extractNextPagesApiMethods(text);
