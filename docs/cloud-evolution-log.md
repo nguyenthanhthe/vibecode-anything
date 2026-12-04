@@ -254,3 +254,41 @@ Close the two real multi-tier daily-driver friction points surfaced by our own d
 Build two everyday velocity & contract-confidence superpowers for developers and AI coding agents:
 1. **Diff-Driven Impact Analyzer & Smart Selective Watch/Verify (`src/core/impact.ts`)** mapping git/workspace edits through a zero-dep static import & route/domain graph to the exact impacted slices and invariants — fail-closed to full verification on shared config/core edits — wired into `verify --affected`, `watch --smart` (plus native `mode`/`concurrency`/`targets`/`vars` support in `startWatch()`), and MCP.
 2. **Contract Oracle Strength & Mutation Self-Auditor (`src/diagnostics/mutation-audit.ts`)** scoring every invariant `0..100` (`A`–`F`) on mutation resistance, synthesizing concrete stub-bypass scenarios (e.g., status-only HTTP checks, missing `finallySteps`, missing holdouts, permissive tolerances), and emitting a compact `hardeningBrief` via `lint --strength` and SDK.
+
+---
+
+## Cycle 8 — Diff-Driven Impact Analysis (`--affected` / `watch --smart`) & Contract Oracle Mutation-Strength Auditor (`lint --strength`)
+
+- **Date:** 2026-12-05
+- **Base `origin/master` synced:** `499c2cb` (v0.4.0, Cycles 31–32 + PR #9 — `export-docs`, `asyncapi` webhook ingestor, 120/120 benchmarks, Example 17 & GitHub Pages 120/120 preserved 100%)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Zero-Dep Diff-Driven Impact Analyzer (`src/core/impact.ts`)**
+   - `getGitChangedFiles` (shell-free `execFileSync("git", ...)` with `-c core.fsmonitor=false --no-ext-diff --no-renames -z --relative` and strict `baseRef` injection rejection), `buildLocalImportGraph` (single-pass O(N) JS/TS scanner handling nested `${...}` templates, regex literals, `.js`→`.ts` mapping, extensionless/index dirs, and symlink escape/cycle guards), `collectTransitiveImporters` (cycle-safe reverse-edge BFS), `analyzeImpact` (tiered file/route/domain matching, docs-only skip, `previousFailedIds` union, and strict fail-closed fallbacks on `contract_changed`, `global_config`, `shared_hub`, `unmapped_code_change`, oversized change sets, or truncated graphs), and `formatPrettyImpact`.
+2. **Zero-Dep Contract Oracle Strength & Mutation Self-Auditor (`src/diagnostics/mutation-audit.ts`)**
+   - `auditContractStrength` / `scoreToGrade` / `formatPrettyMutationAudit` scoring every visible invariant `0..100` (`A`–`F`) across all core & plugin types, synthesizing concrete stub-bypass mutation scenarios (`CLI_EXIT_ONLY`, `HTTP_STATUS_ONLY`, `WORKFLOW_NO_CLEANUP`, `STATE_WILDCARD_MASK`, `ZERO_HOLDOUTS`, `NO_HARD_GATE`, etc.), and generating a bounded, secret/vault-redacted `hardeningBrief`.
+3. **Native Watch Upgrade, CLI, MCP, SDK & Offline Walkthrough**
+   - Upgraded `src/core/watch.ts` natively with optional `target` + `targets`/`vars`/`mode`/`concurrency`/`smart`/`impactGraph`, selective re-run merging over cached results in contract order, docs-only reuse, and `smart=...` summaries.
+   - Wired ONLY 3 boolean flags (`--affected` on `verify`, `--smart` on `watch`, `--strength` on `lint`) in `src/cli.ts`, `affected` on MCP `vibecode_verify` & `includeStrength` on MCP `vibecode_diagnose`, full SDK exports in `src/index.ts`, `README.md`, `docs/sdk.md`, and `skills/vibecode-anything/SKILL.md` (**73 lines**, `< 80`).
+   - Reserved `asyncapi` in `RESERVED_CORE_DOMAINS` (`src/plugins/registry.ts`).
+   - Added offline real-git walkthrough `examples/impact-smart-watch-strength/run.ts` + CLI/MCP E2E test suite `test/impact-strength-e2e.test.ts`.
+
+### Real Red-Team, Dogfood & Hot-Path Bugs Caught and Fixed
+- **10+ Adversarial Vulnerabilities Hardened (`red-team-c8` — `test/adversarial-impact-mutation.test.ts`):**
+  - `impact.ts`: Blocked workspace symlinks targeting `.vibecode-vault`/`VIBECODE_VAULT_DIR`/`node_modules`, fixed circular directory symlink subtree duplication (`a/b -> a`), upgraded import scanner to handle nested `${...}` templates & regex literals in strict O(N), stripped OSC/DCS/C1/bidi escapes & underscore-prefixed secrets, hardened `baseRef` & revoked/hostile Proxies.
+  - `mutation-audit.ts`: Closed C1/OSC/bidi/ANSI-split & space-padded secret leaks, revoked-Proxy crashes, `__proto__`-only `expected` bypass, negative `holdoutCount`, and replaced full sort + repeated vault syscalls with O(N) `selectTopRisks` (5,000 invariants in ~50ms).
+- **Real Daily-Driver Dogfood Bug (`dogfood-c8`):** Consecutive `verify --affected` / MCP calls in fresh git repos without `.gitignore` picked up vibecode's own untracked `.vibecode/last-report.json` / `.vibecode/report.html` and falsely triggered `unmapped_code_change`; filtered ephemeral `.vibecode/` runtime outputs in `analyzeImpact` while keeping `contract.json` & `lock.json` fail-closed.
+- **Hot-Path O(N) Speedups (`07b5bd4`):** Skipped tokenizing quote-free JS/TS files in `extractJsTsRoutes` (`src/discovery/routes.ts`, cutting 250 KB `"app.get("` storm from 210ms to **<0.1ms**) and replaced `XML_ENTITY_RE` regex callbacks in `decodeXmlEntities` (`src/plugins/builtins.ts`) with a linear char-code decoder preserving optional `;` and arbitrary zero-padding.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm test`: **890 passed, 0 failed, 1 skipped** (891 total tests; 100% CLI/README/SKILL parity verified)
+- `npm run bench`: **120 / 120 (100.0%)** subtle bugs caught vs `0 / 120` baseline (`4.03x` cache speedup)
+- `skills/vibecode-anything/SKILL.md`: **73 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+
+### Top Next-Cycle Hypothesis (Cycle 9 — Mandatory 3rd-Cycle Deep Red-Team, Unified Security Consolidation & Full-Stack Mega-Gauntlet)
+Execute a ruthless 3rd-cycle consolidation, hardening, and cross-feature gauntlet pass across Cycles 1–8:
+1. **Unify & Upgrade `src/core/security.ts` + Ruthless Deduplication:** Promote `stripTerminalEscapes` (CSI/OSC/DCS/C1/bidi), `FORBIDDEN_KEYS`/`isForbiddenObjectKey`, `asciiLower`, underscore-prefixed standalone API key scrubbing, cached `getActiveVaultPrefixes()` (eliminating thousands of redundant `fs.existsSync`/`fs.realpathSync` syscalls), and trim-before-slice `sanitizeSingleLine`, then delete duplicated redaction/escape/prototype code across `watch.ts`, `impact.ts`, `mutation-audit.ts`, `responsive.ts`, `visual-semantic.ts`, `ui-states.ts`, `target-map.ts`, `plugins/registry.ts`, and `plugins/builtins.ts`.
+2. **Close All Surfaced Cycles 4–8 Dogfood Papercuts:** Unify `lint --strength --strict --pretty` combined status banner, enforce strict `allowedKeys` on MCP `toolVerify`, clean up `repro` `--target-map` quoting for paths with spaces/quotes, remove redundant `(STATE_ORDER_BROKEN)` tag duplication in `http-workflow.ts` headlines, and surface `cacheBypassedReason` when `--cache` is combined with `--var`.
+3. **Cross-Cycle Mega Red-Team & Full-Stack Gauntlet (`test/mega-gauntlet-e2e.test.ts`):** Exercise ALL Cycles 1–8 together (`discover` -> `lock --check` -> `lint --strength` -> `verify --affected --target-map --var --mode reskin --concurrency 4 --plugin` -> `diagnose --brief` -> `flake` -> `startWatch({ smart: true })` -> stdio MCP across all tools) + cross-channel ANSI-split/URL-encoded/vault secret-leak attack matrix!
