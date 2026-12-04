@@ -34,6 +34,7 @@ import type {
   IngestDeps,
   IngestDomain,
   IngestOptions,
+  Invariant,
   OracleContext,
   ParityReport,
   VerifyDeps,
@@ -131,8 +132,22 @@ export interface FormatPrettyLockOptions {
 
 const MAX_FINGERPRINT_FILES = 25;
 const MAX_FINGERPRINT_FILE_BYTES = 1024 * 1024;
+const MAX_LOCK_FILE_BYTES = 1024 * 1024;
+const MAX_LOCK_FINGERPRINTED_ENTRIES = 100;
+const MAX_LOCK_NAME_LENGTH = 256;
+const MAX_LOCK_COMMAND_LENGTH = 4096;
+const MAX_LOCK_PATH_LENGTH = 512;
+const MAX_LOCK_DATE_LENGTH = 64;
 const MAX_EXPORT_WALK_DEPTH = 6;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f]+/g;
+const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_DRIVE_ANY_RE = /^[A-Za-z]:/;
+const UNC_PREFIX_RE = /^(?:\\\\|\/\/)/;
+const SHELL_UNSAFE_BIN_PATH_RE = /[\x00-\x1f\x7f$`;&|<>()'"\\!%^*?~#{}[\]]/;
+const SAFE_BIN_NAME_RE = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/;
 
 const STANDARD_MANIFEST_FILES = [
   "package.json",
@@ -182,6 +197,7 @@ const SECRET_FILE_EXTENSIONS = new Set([
 ]);
 
 const SECRET_FILE_NAMES = new Set([
+  ".envrc",
   ".npmrc",
   ".netrc",
   ".pypirc",
@@ -236,9 +252,13 @@ const VALID_BASELINE_GATES = new Set<LockBaselineGate>([
   "unverified"
 ]);
 
-const VAULT_DIR_RE = /[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
-const VAULT_FILE_RE = /(?:[A-Za-z]:\\|\/|\.?\.?[\\/])[^\s"'`<>()[\]{}]*holdouts?(?:-[A-Za-z0-9._-]+)?\.json/gi;
-const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)([^@\s"'`<>/?#]+)(@)/gi;
+const VAULT_DIR_RE =
+  /(?:^|(?<=[\s"'`<>()[\]{}]))[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
+const VAULT_FILE_RE =
+  /(?:^|(?<=[\s"'`<>()[\]{}]))(?:[A-Za-z]:\\|\/|\.?\.?[\\/])[^\s"'`<>()[\]{}]*holdouts?(?:-[A-Za-z0-9._-]+)?\.json/gi;
+const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^@\s"'`<>/?#]{1,512})(@)/gi;
+const SENSITIVE_ENV_ASSIGN_RE =
+  /(\b[A-Z0-9_]{0,64}(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_KEY|CLIENT_SECRET|ACCESS_KEY|JWT|SESSION_KEY|CREDENTIAL)[A-Z0-9_]{0,32}\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`;|&]+)/gi;
 const SENSITIVE_QUERY_PARAM_RE =
   /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
 const SENSITIVE_COOKIE_RE =
@@ -246,11 +266,11 @@ const SENSITIVE_COOKIE_RE =
 const SENSITIVE_JSON_FIELD_RE =
   /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["']\s*[:=]\s*["'])([^"'\r\n]+)(["'])/gi;
 const SENSITIVE_HEADER_VALUE_RE =
-  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|api[_-]?key|apikey)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
+  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|api[_-]?key|apikey)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
 const BEARER_TOKEN_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{3,})/gi;
 const BASIC_TOKEN_RE = /(\bBasic\s+)([A-Za-z0-9._~+/=-]{6,}|[^:\s"'`<>]+:[^\s"'`<>]+)/gi;
 const SENSITIVE_META_KEY_RE =
-  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[-_]?key|apikey|secret|client[-_]?secret|password|passwd|token|jwt|access[-_]?token|refresh[-_]?token|id[-_]?token|private[-_]?key|session[-_]?id)$/i;
+  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[-_]?key|apikey|secret|client[-_]?secret|password|passwd|token|jwt|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|auth|sig|signature|private[-_]?key|session[-_]?id)$/i;
 
 const ANSI = {
   reset: "\x1b[0m",
@@ -292,7 +312,60 @@ function isInsideRoot(rootReal: string, candidateReal: string): boolean {
   const candCmp = process.platform === "win32" ? candidateReal.toLowerCase() : candidateReal;
   const rel = path.relative(rootCmp, candCmp);
   if (!rel) return true;
-  return !rel.startsWith("..") && !path.isAbsolute(rel);
+  if (path.isAbsolute(rel)) return false;
+  if (rel === "..") return false;
+  if (rel.startsWith(`..${path.sep}`) || rel.startsWith("../")) return false;
+  return true;
+}
+
+interface PathInspection {
+  exists: boolean;
+  isSymlink: boolean;
+  isFile: boolean;
+  isDirectory: boolean;
+  size: number;
+}
+
+function inspectPathNoFollow(filePath: string): PathInspection {
+  try {
+    const lstat = fs.lstatSync(filePath);
+    return {
+      exists: true,
+      isSymlink: lstat.isSymbolicLink(),
+      isFile: lstat.isFile(),
+      isDirectory: lstat.isDirectory(),
+      size: lstat.size
+    };
+  } catch {
+    return {
+      exists: false,
+      isSymlink: false,
+      isFile: false,
+      isDirectory: false,
+      size: 0
+    };
+  }
+}
+
+function inspectVibecodeDirSafety(rootDir: string, rootReal: string): string | null {
+  const vibecodeDir = path.join(rootDir, ".vibecode");
+  const info = inspectPathNoFollow(vibecodeDir);
+  if (!info.exists) return null;
+  if (info.isSymlink) {
+    return "Refusing to operate on symlinked .vibecode directory.";
+  }
+  if (!info.isDirectory) {
+    return "Invalid .vibecode path: expected a directory.";
+  }
+  try {
+    const dirReal = fs.realpathSync(vibecodeDir);
+    if (!isInsideRoot(rootReal, dirReal)) {
+      return "Refusing to operate on .vibecode directory resolving outside workspace root.";
+    }
+  } catch {
+    return "Failed to resolve .vibecode directory.";
+  }
+  return null;
 }
 
 function isSecretOrExcludedRelativePath(posixRel: string): boolean {
@@ -308,6 +381,8 @@ function isSecretOrExcludedRelativePath(posixRel: string): boolean {
   }
   const base = segments[segments.length - 1].toLowerCase();
   if (SECRET_FILE_NAMES.has(base)) return true;
+  if (base === "holdouts.json" || /^holdout-[a-z0-9._-]+\.json$/i.test(base)) return true;
+  if (base.includes(".secret")) return true;
   const ext = path.extname(base);
   if (SECRET_FILE_EXTENSIONS.has(ext)) return true;
   return false;
@@ -322,9 +397,18 @@ export function resolveLockPath(cwd = process.cwd()): string {
 }
 
 export function computeFileSha256(filePath: string): string {
+  if (typeof filePath !== "string" || !filePath || filePath.includes("\0")) {
+    throw new VibecodeError("CONFIG_INVALID", "Invalid file path for SHA-256 computation.");
+  }
   const resolved = path.resolve(filePath);
-  if (!fs.existsSync(resolved)) {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
     throw new VibecodeError("NOT_FOUND", `File not found for SHA-256 computation: ${filePath}`);
+  }
+  if (!stat.isFile()) {
+    throw new VibecodeError("CONFIG_INVALID", `Expected regular file for SHA-256 computation: ${filePath}`);
   }
   const buf = fs.readFileSync(resolved);
   return crypto.createHash("sha256").update(buf).digest("hex");
@@ -335,23 +419,47 @@ export function redactLockValue(value: string): string {
 
   const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
   if (envVault) {
+    const resolvedVault = path.resolve(envVault);
+    let realVault: string | undefined;
+    try {
+      realVault = fs.realpathSync(resolvedVault);
+    } catch {
+      realVault = undefined;
+    }
     const vaultVariants = new Set<string>([
       envVault,
-      path.resolve(envVault),
+      resolvedVault,
       envVault.replace(/\\/g, "/"),
-      path.resolve(envVault).replace(/\\/g, "/")
+      resolvedVault.replace(/\\/g, "/"),
+      ...(realVault ? [realVault, realVault.replace(/\\/g, "/")] : [])
     ]);
     for (const variant of vaultVariants) {
-      if (!variant) continue;
-      const re = new RegExp(`${escapeRegExp(variant)}[^\\s"'\`<>()[\\]{}]*`, process.platform === "win32" ? "gi" : "g");
+      if (!variant || variant.length < 3 || variant === "." || variant === "..") continue;
+      if (path.parse(variant).root === variant) continue;
+      const needle = process.platform === "win32" ? variant.toLowerCase() : variant;
+      const haystack = process.platform === "win32" ? out.toLowerCase() : out;
+      if (!haystack.includes(needle)) continue;
+      const re = new RegExp(
+        `${escapeRegExp(variant)}[^\\s"'\`<>()[\\]{}]{0,512}`,
+        process.platform === "win32" ? "gi" : "g"
+      );
       out = out.replace(re, "[REDACTED_VAULT]");
     }
   }
 
+  const lower = out.toLowerCase();
+  if (lower.includes(".vibecode-vault")) {
+    out = out.replace(VAULT_DIR_RE, "[REDACTED_VAULT]");
+  }
+  if (lower.includes("holdout")) {
+    out = out.replace(VAULT_FILE_RE, "[REDACTED_VAULT]");
+  }
+  if (out.includes("://")) {
+    out = out.replace(URL_USERINFO_RE, "$1[REDACTED]$3");
+  }
+
   out = out
-    .replace(VAULT_DIR_RE, "[REDACTED_VAULT]")
-    .replace(VAULT_FILE_RE, "[REDACTED_VAULT]")
-    .replace(URL_USERINFO_RE, "$1[REDACTED]$3")
+    .replace(SENSITIVE_ENV_ASSIGN_RE, "$1[REDACTED]")
     .replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]")
     .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
     .replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3")
@@ -362,11 +470,11 @@ export function redactLockValue(value: string): string {
   return out;
 }
 
-function readPackageJsonSafe(rootDir: string): Record<string, unknown> | null {
-  const pkgPath = path.join(rootDir, "package.json");
-  if (!fs.existsSync(pkgPath)) return null;
+function readPackageJsonSafe(rootDir: string, rootReal: string): Record<string, unknown> | null {
+  const safePkg = resolveSafeWorkspaceFile(rootDir, rootReal, "package.json", MAX_FINGERPRINT_FILE_BYTES);
+  if (!safePkg) return null;
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    const raw: unknown = JSON.parse(fs.readFileSync(safePkg.realPath, "utf8"));
     return isRecord(raw) ? raw : null;
   } catch {
     return null;
@@ -394,7 +502,7 @@ function extractExportTargetPaths(value: unknown, out: string[], depth = 0): voi
       }
     }
     for (const [key, entry] of Object.entries(value)) {
-      if (visited.has(key) || key === "types") continue;
+      if (visited.has(key) || key === "types" || DANGEROUS_KEYS.has(key)) continue;
       extractExportTargetPaths(entry, out, depth + 1);
     }
     if (Object.prototype.hasOwnProperty.call(value, "types")) {
@@ -411,20 +519,24 @@ function collectPackageEntryCandidates(pkg: Record<string, unknown> | null): {
   const entries: string[] = [];
   if (!pkg) return { bins, entries };
 
-  if (typeof pkg.bin === "string" && pkg.bin.trim()) {
-    bins.push(pkg.bin.trim());
-  } else if (isRecord(pkg.bin)) {
-    for (const val of Object.values(pkg.bin)) {
-      if (typeof val === "string" && val.trim()) bins.push(val.trim());
+  if (Object.prototype.hasOwnProperty.call(pkg, "bin")) {
+    if (typeof pkg.bin === "string" && pkg.bin.trim()) {
+      bins.push(pkg.bin.trim());
+    } else if (isRecord(pkg.bin)) {
+      for (const [binKey, val] of Object.entries(pkg.bin)) {
+        if (DANGEROUS_KEYS.has(binKey) || !SAFE_BIN_NAME_RE.test(binKey)) continue;
+        if (typeof val === "string" && val.trim()) bins.push(val.trim());
+      }
     }
   }
 
   for (const field of ["main", "module"] as const) {
+    if (!Object.prototype.hasOwnProperty.call(pkg, field)) continue;
     const v = pkg[field];
     if (typeof v === "string" && v.trim()) entries.push(v.trim());
   }
 
-  if (pkg.exports !== undefined) {
+  if (Object.prototype.hasOwnProperty.call(pkg, "exports") && pkg.exports !== undefined) {
     extractExportTargetPaths(pkg.exports, entries);
   }
 
@@ -437,10 +549,17 @@ function resolveSafeWorkspaceFile(
   candidatePath: string,
   maxBytes?: number
 ): { posixRel: string; realPath: string } | null {
+  if (typeof candidatePath !== "string") return null;
   const trimmed = candidatePath.trim();
-  if (!trimmed) return null;
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  if (UNC_PREFIX_RE.test(trimmed) || WINDOWS_DRIVE_RELATIVE_RE.test(trimmed)) return null;
 
-  const absCandidate = path.resolve(rootDir, trimmed);
+  // Normalize Windows separators for relative paths so `src\\index.ts` and `..\\..\\` behave consistently across OSes.
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(trimmed);
+  const normalizedInput = !isWinAbs && !path.isAbsolute(trimmed) ? trimmed.replace(/\\/g, "/") : trimmed;
+  if (isWinAbs && process.platform !== "win32") return null;
+
+  const absCandidate = path.resolve(rootDir, normalizedInput);
   let lstat: fs.Stats;
   try {
     lstat = fs.lstatSync(absCandidate);
@@ -498,7 +617,7 @@ export function computeWorkspaceFingerprint(
     if (typeof extra === "string") tryAdd(extra);
   }
 
-  const pkg = readPackageJsonSafe(rootDir);
+  const pkg = readPackageJsonSafe(rootDir, rootReal);
   const { bins, entries } = collectPackageEntryCandidates(pkg);
   for (const binFile of bins) tryAdd(binFile);
   for (const entryFile of entries) tryAdd(entryFile);
@@ -506,10 +625,19 @@ export function computeWorkspaceFingerprint(
 
   const sortedFiles = [...selected.keys()].sort(compareAscii);
   const hash = crypto.createHash("sha256");
+  const hashedFiles: string[] = [];
   for (const rel of sortedFiles) {
     const absPath = selected.get(rel);
     if (!absPath) continue;
-    const buf = fs.readFileSync(absPath);
+    let buf: Buffer;
+    try {
+      const stat = fs.statSync(absPath);
+      if (!stat.isFile() || stat.size > MAX_FINGERPRINT_FILE_BYTES) continue;
+      buf = fs.readFileSync(absPath);
+    } catch {
+      continue;
+    }
+    hashedFiles.push(rel);
     hash.update(`${rel}\0${buf.length}\0`, "utf8");
     hash.update(buf);
     hash.update("\n", "utf8");
@@ -517,7 +645,7 @@ export function computeWorkspaceFingerprint(
 
   return {
     sha256: hash.digest("hex"),
-    files: sortedFiles
+    files: hashedFiles
   };
 }
 
@@ -573,8 +701,14 @@ function inferDefaultTarget(
   return undefined;
 }
 
-function formatNodeCommandForBin(posixRel: string): string {
+function formatNodeCommandForBin(posixRel: string): string | null {
+  if (!posixRel || SHELL_UNSAFE_BIN_PATH_RE.test(posixRel)) return null;
   return /\s/.test(posixRel) ? `node "${posixRel}"` : `node ${posixRel}`;
+}
+
+function sanitizeProjectName(raw: string): string {
+  const cleaned = redactLockValue(raw.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim()).slice(0, MAX_LOCK_NAME_LENGTH);
+  return cleaned || "workspace";
 }
 
 function resolveProjectName(
@@ -582,12 +716,14 @@ function resolveProjectName(
   options: LockProjectOptions,
   pkg: Record<string, unknown> | null
 ): string {
-  if (typeof options.name === "string" && options.name.trim()) return options.name.trim();
+  if (typeof options.name === "string" && options.name.trim()) return sanitizeProjectName(options.name);
   if (typeof options.discoverHint?.name === "string" && options.discoverHint.name.trim()) {
-    return options.discoverHint.name.trim();
+    return sanitizeProjectName(options.discoverHint.name);
   }
-  if (pkg && typeof pkg.name === "string" && pkg.name.trim()) return pkg.name.trim();
-  return path.basename(rootDir) || "workspace";
+  if (pkg && Object.prototype.hasOwnProperty.call(pkg, "name") && typeof pkg.name === "string" && pkg.name.trim()) {
+    return sanitizeProjectName(pkg.name);
+  }
+  return sanitizeProjectName(path.basename(rootDir) || "workspace");
 }
 
 export function autoInferLockTarget(
@@ -596,12 +732,18 @@ export function autoInferLockTarget(
 ): { domain: IngestDomain; source: string; target?: string; name: string } {
   const rootDir = path.resolve(cwd);
   const rootReal = resolveCanonicalDir(rootDir);
-  const pkg = readPackageJsonSafe(rootDir);
+  const pkg = readPackageJsonSafe(rootDir, rootReal);
   const name = resolveProjectName(rootDir, options, pkg);
   const explicitDomain =
     typeof options.domain === "string" && options.domain.trim()
       ? (options.domain.trim() as IngestDomain)
       : undefined;
+  if (typeof options.source === "string" && options.source.includes("\0")) {
+    throw new VibecodeError("CONFIG_INVALID", "Lock source must not contain NUL bytes.");
+  }
+  if (typeof options.target === "string" && options.target.includes("\0")) {
+    throw new VibecodeError("CONFIG_INVALID", "Lock target must not contain NUL bytes.");
+  }
   const explicitTarget =
     typeof options.target === "string" && options.target.trim() ? options.target.trim() : undefined;
 
@@ -621,11 +763,13 @@ export function autoInferLockTarget(
   // 1. Discover hint provided by caller (e.g. from discoverProject())
   const hint = options.discoverHint;
   if (hint) {
-    if (typeof hint.source === "string" && hint.source.trim()) {
+    if (typeof hint.source === "string" && hint.source.trim() && !CONTROL_CHAR_RE.test(hint.source)) {
       const source = hint.source.trim();
       const domain = explicitDomain ?? hint.domain ?? detectDomainWithCwd(rootDir, source, options);
       const hintTarget =
-        typeof hint.target === "string" && hint.target.trim() ? hint.target.trim() : undefined;
+        typeof hint.target === "string" && hint.target.trim() && !CONTROL_CHAR_RE.test(hint.target)
+          ? hint.target.trim()
+          : undefined;
       const target = explicitTarget ?? hintTarget ?? inferDefaultTarget(domain, source, rootDir, options.baseUrl);
       return {
         domain,
@@ -634,7 +778,11 @@ export function autoInferLockTarget(
         name
       };
     }
-    if (typeof hint.target === "string" && /^https?:\/\//i.test(hint.target.trim())) {
+    if (
+      typeof hint.target === "string" &&
+      !CONTROL_CHAR_RE.test(hint.target) &&
+      /^https?:\/\//i.test(hint.target.trim())
+    ) {
       const urlTarget = hint.target.trim();
       const domain: IngestDomain =
         explicitDomain ??
@@ -657,6 +805,7 @@ export function autoInferLockTarget(
       const resolved = resolveSafeWorkspaceFile(rootDir, rootReal, binCandidate);
       if (resolved) {
         const command = formatNodeCommandForBin(resolved.posixRel);
+        if (!command) continue;
         return {
           domain: explicitDomain ?? "cli",
           source: command,
@@ -716,24 +865,62 @@ export function autoInferLockTarget(
   );
 }
 
+function sanitizeInvariantForLock(inv: Invariant): Invariant {
+  const next: Invariant = { ...inv };
+  if (typeof next.description === "string") {
+    next.description = redactLockValue(next.description);
+  }
+  if (isRecord(next.input)) {
+    const cleanInput: Record<string, unknown> = { ...next.input };
+    if (typeof cleanInput.url === "string") {
+      cleanInput.url = redactLockValue(cleanInput.url);
+    }
+    if (typeof cleanInput.path === "string") {
+      cleanInput.path = redactLockValue(cleanInput.path);
+    }
+    if (isRecord(cleanInput.headers)) {
+      const cleanHeaders: Record<string, unknown> = {};
+      for (const [hk, hv] of Object.entries(cleanInput.headers)) {
+        if (DANGEROUS_KEYS.has(hk) || isSensitiveHeader(hk) || SENSITIVE_META_KEY_RE.test(hk)) continue;
+        cleanHeaders[hk] = typeof hv === "string" ? redactLockValue(hv) : hv;
+      }
+      cleanInput.headers = cleanHeaders;
+    }
+    if (isRecord(cleanInput.query)) {
+      const cleanQuery: Record<string, unknown> = {};
+      for (const [qk, qv] of Object.entries(cleanInput.query)) {
+        if (DANGEROUS_KEYS.has(qk) || SENSITIVE_META_KEY_RE.test(qk)) continue;
+        cleanQuery[qk] = typeof qv === "string" ? redactLockValue(qv) : qv;
+      }
+      if (Object.keys(cleanQuery).length > 0) {
+        cleanInput.query = cleanQuery;
+      } else {
+        delete cleanInput.query;
+      }
+    }
+    next.input = cleanInput as Invariant["input"];
+  }
+  return next;
+}
+
+function sanitizeSourceMetaValue(value: unknown, depth: number): unknown {
+  if (depth > 5) return "[REDACTED]";
+  if (typeof value === "string") return redactLockValue(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeSourceMetaValue(item, depth + 1));
+  if (isRecord(value)) return sanitizeSourceMeta(value, depth + 1);
+  return value;
+}
+
 function sanitizeSourceMeta(meta: Record<string, unknown> | undefined, depth = 0): Record<string, unknown> {
   if (!isRecord(meta) || depth > 5) return {};
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(meta)) {
-    if (value === undefined) continue;
+    if (DANGEROUS_KEYS.has(key) || value === undefined) continue;
     if (SENSITIVE_META_KEY_RE.test(key)) {
       out[key] = "[REDACTED]";
       continue;
     }
-    if (typeof value === "string") {
-      out[key] = redactLockValue(value);
-    } else if (Array.isArray(value)) {
-      out[key] = value.map((item) => (typeof item === "string" ? redactLockValue(item) : item));
-    } else if (isRecord(value)) {
-      out[key] = sanitizeSourceMeta(value, depth + 1);
-    } else {
-      out[key] = value;
-    }
+    out[key] = sanitizeSourceMetaValue(value, depth);
   }
   return out;
 }
@@ -755,34 +942,130 @@ function hasSensitiveHeaders(headers: Record<string, string> | undefined): boole
   return Object.keys(headers).some((key) => isSensitiveHeader(key));
 }
 
+function hasDangerousShellMetachars(value: string): boolean {
+  if (CONTROL_CHAR_RE.test(value)) return true;
+  if (/[`$;|<>'\\!()]/.test(value)) return true;
+  if (/%[A-Za-z_][A-Za-z0-9_]*%/.test(value)) return true;
+  if (value.includes("&")) {
+    // Allow `&` strictly inside an HTTP(S) URL query string (`?k=v&k2=v2`) with no adjacent whitespace.
+    const isHttpUrl = /^https?:\/\/[^\s]+$/i.test(value);
+    const qIdx = value.indexOf("?");
+    const firstAmp = value.indexOf("&");
+    if (!isHttpUrl || qIdx < 0 || firstAmp < qIdx || value.includes("&&")) return true;
+    const queryPart = value.slice(qIdx + 1);
+    if (!/^[A-Za-z0-9_.~:+/@[\]=%&-]+$/.test(queryPart)) return true;
+    for (const pair of queryPart.split("&")) {
+      if (!pair.includes("=")) return true;
+    }
+  }
+  if (value.includes('"')) {
+    const quoteCount = (value.match(/"/g) ?? []).length;
+    if (quoteCount % 2 !== 0) return true;
+    // Allow quotes only for clean space-wrapping path tokens (e.g. `node "bin/my cli.mjs"`).
+    if (!/^[A-Za-z0-9_./:@ +-]+(?:"[A-Za-z0-9_./:@ +-]+"[A-Za-z0-9_./:@ +-]*)+$/.test(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function buildVerifyCommand(
   domain: Domain,
   rootDir: string,
   verifyTarget: string | undefined,
   strict: boolean
-): string {
+): { command: string; sanitizedUnsafeTarget: boolean } {
   let displayTarget = "<target>";
+  let sanitizedUnsafeTarget = false;
   if (verifyTarget) {
     if (domain === "repo" && path.resolve(rootDir, verifyTarget) === rootDir) {
       displayTarget = ".";
     } else {
-      displayTarget = redactLockValue(verifyTarget);
+      const redacted = redactLockValue(verifyTarget);
+      if (hasDangerousShellMetachars(redacted) || hasDangerousShellMetachars(verifyTarget)) {
+        displayTarget = "<target>";
+        sanitizedUnsafeTarget = true;
+      } else {
+        displayTarget = redacted;
+      }
     }
   }
-  const escaped = displayTarget.replace(/"/g, '\\"');
+  const escaped = displayTarget.replace(CONTROL_CHAR_GLOBAL_RE, " ").replace(/[\\"$`!]/g, "\\$&");
   const strictSuffix = strict ? " --strict" : "";
-  return redactLockValue(`vibecode-anything verify --target "${escaped}"${strictSuffix}`);
+  return {
+    command: redactLockValue(`vibecode-anything verify --target "${escaped}"${strictSuffix}`),
+    sanitizedUnsafeTarget
+  };
 }
 
-function writeLockManifestAtomic(lockPath: string, manifest: LockManifest): void {
+function writeLockManifestAtomic(
+  lockPath: string,
+  manifest: LockManifest,
+  rootDir: string,
+  rootReal: string
+): void {
+  const dirIssue = inspectVibecodeDirSafety(rootDir, rootReal);
+  if (dirIssue) {
+    throw new VibecodeError("CONFIG_INVALID", dirIssue);
+  }
+  const existingLock = inspectPathNoFollow(lockPath);
+  if (existingLock.isSymlink) {
+    throw new VibecodeError("CONFIG_INVALID", `Refusing to write symlinked ${LOCK_FILE}.`);
+  }
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const tmpPath = `${lockPath}.tmp`;
+  const postMkdirIssue = inspectVibecodeDirSafety(rootDir, rootReal);
+  if (postMkdirIssue) {
+    throw new VibecodeError("CONFIG_INVALID", postMkdirIssue);
+  }
+  const uniqueSuffix = `${process.pid}.${crypto.randomBytes(6).toString("hex")}`;
+  const tmpPath = `${lockPath}.${uniqueSuffix}.tmp`;
   try {
-    fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-    fs.renameSync(tmpPath, lockPath);
+    fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2) + "\n", {
+      encoding: "utf8",
+      flag: "wx"
+    });
+    let renamed = false;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.renameSync(tmpPath, lockPath);
+        renamed = true;
+        break;
+      } catch (err: unknown) {
+        lastErr = err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!renamed) throw lastErr;
   } catch (err: unknown) {
     fs.rmSync(tmpPath, { force: true });
     throw err;
+  }
+}
+
+const activeWorkspaceLocks = new Map<string, Promise<void>>();
+
+async function withWorkspaceLock<T>(rootReal: string, fn: () => Promise<T>): Promise<T> {
+  const key = process.platform === "win32" ? rootReal.toLowerCase() : rootReal;
+  const previous = activeWorkspaceLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  activeWorkspaceLocks.set(key, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (activeWorkspaceLocks.get(key) === chained) {
+      activeWorkspaceLocks.delete(key);
+    }
   }
 }
 
@@ -791,11 +1074,41 @@ export async function lockProject(
   deps: LockDeps = {}
 ): Promise<LockProjectResult> {
   const rootDir = path.resolve(options.cwd ?? process.cwd());
+  const rootReal = resolveCanonicalDir(rootDir);
+  return withWorkspaceLock(rootReal, () => lockProjectUnlocked(rootDir, rootReal, options, deps));
+}
+
+async function lockProjectUnlocked(
+  rootDir: string,
+  rootReal: string,
+  options: LockProjectOptions,
+  deps: LockDeps
+): Promise<LockProjectResult> {
   const workspace = resolveWorkspace(rootDir);
   const lockPath = resolveLockPath(rootDir);
 
-  if (!options.force && (fs.existsSync(lockPath) || fs.existsSync(workspace.contractPath))) {
-    const existing = fs.existsSync(lockPath) ? LOCK_FILE : CONTRACT_FILE;
+  const dirIssue = inspectVibecodeDirSafety(rootDir, rootReal);
+  if (dirIssue) {
+    throw new VibecodeError("CONFIG_INVALID", dirIssue);
+  }
+
+  const lockInfo = inspectPathNoFollow(lockPath);
+  const contractInfo = inspectPathNoFollow(workspace.contractPath);
+  if (lockInfo.isSymlink) {
+    throw new VibecodeError("CONFIG_INVALID", `Refusing to operate on symlinked ${LOCK_FILE}.`);
+  }
+  if (lockInfo.exists && !lockInfo.isFile) {
+    throw new VibecodeError("CONFIG_INVALID", `Refusing to overwrite non-file ${LOCK_FILE}.`);
+  }
+  if (contractInfo.isSymlink) {
+    throw new VibecodeError("CONFIG_INVALID", `Refusing to operate on symlinked ${CONTRACT_FILE}.`);
+  }
+  if (contractInfo.exists && !contractInfo.isFile) {
+    throw new VibecodeError("CONFIG_INVALID", `Refusing to overwrite non-file ${CONTRACT_FILE}.`);
+  }
+
+  if (!options.force && (lockInfo.exists || contractInfo.exists)) {
+    const existing = lockInfo.exists ? LOCK_FILE : CONTRACT_FILE;
     throw new VibecodeError(
       "CONFIG_INVALID",
       `Refactor lock or contract already exists at ${existing}. Use --force to overwrite.`
@@ -880,7 +1193,7 @@ export async function lockProject(
     meta: sanitizeSourceMeta(src.meta)
   }));
   contract.artifacts = ingested.artifacts;
-  contract.invariants = ingested.invariants;
+  contract.invariants = (ingested.invariants || []).map(sanitizeInvariantForLock);
 
   const contractPath = writeContract(contract, rootDir, {
     force: Boolean(options.force),
@@ -974,12 +1287,16 @@ export async function lockProject(
         ? "."
         : redactLockValue(verifyTarget)
       : undefined;
-  const verifyCommand = buildVerifyCommand(ingested.domain, rootDir, verifyTarget, options.strict === true);
+  const verifyBuilt = buildVerifyCommand(ingested.domain, rootDir, verifyTarget, options.strict === true);
+  const verifyCommand = verifyBuilt.command;
+  if (verifyBuilt.sanitizedUnsafeTarget) {
+    warnings.push("Target contains shell metacharacters; omitted from verifyCommand placeholder for safety.");
+  }
 
   const manifest: LockManifest = {
     schemaVersion: "1.0.0",
     lockedAt: new Date().toISOString(),
-    name: inferred.name,
+    name: sanitizeProjectName(inferred.name),
     domain: ingested.domain,
     source: redactedSource,
     ...(redactedTarget !== undefined ? { target: redactedTarget } : {}),
@@ -996,8 +1313,8 @@ export async function lockProject(
   };
 
   if (ok) {
-    writeLockManifestAtomic(lockPath, manifest);
-  } else if (fs.existsSync(lockPath)) {
+    writeLockManifestAtomic(lockPath, manifest, rootDir, rootReal);
+  } else if (inspectPathNoFollow(lockPath).isFile) {
     fs.rmSync(lockPath, { force: true });
   }
 
@@ -1030,90 +1347,145 @@ export async function lockProject(
   };
 }
 
+function getOwn(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function isValidFingerprintedEntry(entry: unknown): entry is string {
+  if (typeof entry !== "string" || entry.length === 0 || entry.length > MAX_LOCK_PATH_LENGTH) {
+    return false;
+  }
+  if (CONTROL_CHAR_RE.test(entry)) return false;
+  if (path.isAbsolute(entry) || entry.startsWith("/") || UNC_PREFIX_RE.test(entry) || WINDOWS_DRIVE_ANY_RE.test(entry)) {
+    return false;
+  }
+  const normalized = entry.replace(/\\/g, "/");
+  if (normalized.split("/").includes("..")) return false;
+  if (isSecretOrExcludedRelativePath(normalized)) return false;
+  return true;
+}
+
 function validateLockManifest(raw: unknown): { manifest?: LockManifest; issues: string[] } {
   const issues: string[] = [];
   if (!isRecord(raw)) {
     return { issues: [`Invalid ${LOCK_FILE}: root value must be a JSON object.`] };
   }
 
-  if (raw.schemaVersion !== "1.0.0") {
+  const schemaVersion = getOwn(raw, "schemaVersion");
+  const lockedAt = getOwn(raw, "lockedAt");
+  const name = getOwn(raw, "name");
+  const domain = getOwn(raw, "domain");
+  const source = getOwn(raw, "source");
+  const target = getOwn(raw, "target");
+  const contractSha256 = getOwn(raw, "contractSha256");
+  const visibleInvariants = getOwn(raw, "visibleInvariants");
+  const holdoutInvariants = getOwn(raw, "holdoutInvariants");
+  const baselineVerified = getOwn(raw, "baselineVerified");
+  const baselineGate = getOwn(raw, "baselineGate");
+  const baselineHardParity = getOwn(raw, "baselineHardParity");
+  const baselineSoftParity = getOwn(raw, "baselineSoftParity");
+  const sourceFingerprint = getOwn(raw, "sourceFingerprint");
+  const fingerprintedFiles = getOwn(raw, "fingerprintedFiles");
+  const verifyCommand = getOwn(raw, "verifyCommand");
+
+  if (schemaVersion !== "1.0.0") {
     issues.push(`Unsupported or missing schemaVersion in ${LOCK_FILE}: expected "1.0.0".`);
   }
-  if (typeof raw.lockedAt !== "string" || !raw.lockedAt.trim()) {
+  if (
+    typeof lockedAt !== "string" ||
+    !lockedAt.trim() ||
+    lockedAt.length > MAX_LOCK_DATE_LENGTH ||
+    CONTROL_CHAR_RE.test(lockedAt) ||
+    !Number.isFinite(Date.parse(lockedAt))
+  ) {
     issues.push(`Missing or invalid lockedAt in ${LOCK_FILE}.`);
   }
-  if (typeof raw.name !== "string" || !raw.name.trim()) {
+  if (
+    typeof name !== "string" ||
+    !name.trim() ||
+    name.length > MAX_LOCK_NAME_LENGTH ||
+    CONTROL_CHAR_RE.test(name)
+  ) {
     issues.push(`Missing or invalid name in ${LOCK_FILE}.`);
   }
-  if (typeof raw.domain !== "string" || !VALID_DOMAINS.has(raw.domain)) {
-    issues.push(`Invalid domain in ${LOCK_FILE}: ${String(raw.domain)}.`);
+  if (typeof domain !== "string" || !VALID_DOMAINS.has(domain)) {
+    issues.push(`Invalid domain in ${LOCK_FILE}: ${String(domain)}.`);
   }
-  if (typeof raw.source !== "string") {
+  if (typeof source !== "string" || source.length > MAX_LOCK_COMMAND_LENGTH || source.includes("\0")) {
     issues.push(`Missing or invalid source in ${LOCK_FILE}.`);
   }
-  if (raw.target !== undefined && typeof raw.target !== "string") {
-    issues.push(`Invalid target in ${LOCK_FILE}: must be a string when present.`);
+  if (
+    target !== undefined &&
+    (typeof target !== "string" || target.length > MAX_LOCK_COMMAND_LENGTH || target.includes("\0"))
+  ) {
+    issues.push(`Invalid target in ${LOCK_FILE}: must be a safe string when present.`);
   }
-  if (typeof raw.contractSha256 !== "string" || !SHA256_HEX_RE.test(raw.contractSha256)) {
+  if (typeof contractSha256 !== "string" || !SHA256_HEX_RE.test(contractSha256)) {
     issues.push(`Missing or invalid contractSha256 in ${LOCK_FILE}.`);
   }
   if (
-    typeof raw.visibleInvariants !== "number" ||
-    !Number.isInteger(raw.visibleInvariants) ||
-    raw.visibleInvariants < 0
+    typeof visibleInvariants !== "number" ||
+    !Number.isSafeInteger(visibleInvariants) ||
+    visibleInvariants < 0
   ) {
     issues.push(`Invalid visibleInvariants in ${LOCK_FILE}.`);
   }
   if (
-    typeof raw.holdoutInvariants !== "number" ||
-    !Number.isInteger(raw.holdoutInvariants) ||
-    raw.holdoutInvariants < 0
+    typeof holdoutInvariants !== "number" ||
+    !Number.isSafeInteger(holdoutInvariants) ||
+    holdoutInvariants < 0
   ) {
     issues.push(`Invalid holdoutInvariants in ${LOCK_FILE}.`);
   }
-  if (typeof raw.baselineVerified !== "boolean") {
+  if (typeof baselineVerified !== "boolean") {
     issues.push(`Invalid baselineVerified in ${LOCK_FILE}.`);
   }
   if (
-    typeof raw.baselineGate !== "string" ||
-    !VALID_BASELINE_GATES.has(raw.baselineGate as LockBaselineGate)
+    typeof baselineGate !== "string" ||
+    !VALID_BASELINE_GATES.has(baselineGate as LockBaselineGate)
   ) {
-    issues.push(`Invalid baselineGate in ${LOCK_FILE}: ${String(raw.baselineGate)}.`);
+    issues.push(`Invalid baselineGate in ${LOCK_FILE}: ${String(baselineGate)}.`);
+  } else if (typeof baselineVerified === "boolean") {
+    const gatePassed = baselineGate === "pass" || baselineGate === "pass_with_warnings";
+    if (baselineVerified !== gatePassed) {
+      issues.push(
+        `Inconsistent baselineVerified (${String(baselineVerified)}) and baselineGate (${baselineGate}) in ${LOCK_FILE}.`
+      );
+    }
   }
   if (
-    raw.baselineHardParity !== null &&
-    (typeof raw.baselineHardParity !== "number" ||
-      !Number.isFinite(raw.baselineHardParity) ||
-      raw.baselineHardParity < 0 ||
-      raw.baselineHardParity > 1)
+    baselineHardParity !== null &&
+    (typeof baselineHardParity !== "number" ||
+      !Number.isFinite(baselineHardParity) ||
+      baselineHardParity < 0 ||
+      baselineHardParity > 1)
   ) {
     issues.push(`Invalid baselineHardParity in ${LOCK_FILE}.`);
   }
   if (
-    raw.baselineSoftParity !== null &&
-    (typeof raw.baselineSoftParity !== "number" ||
-      !Number.isFinite(raw.baselineSoftParity) ||
-      raw.baselineSoftParity < 0 ||
-      raw.baselineSoftParity > 1)
+    baselineSoftParity !== null &&
+    (typeof baselineSoftParity !== "number" ||
+      !Number.isFinite(baselineSoftParity) ||
+      baselineSoftParity < 0 ||
+      baselineSoftParity > 1)
   ) {
     issues.push(`Invalid baselineSoftParity in ${LOCK_FILE}.`);
   }
-  if (typeof raw.sourceFingerprint !== "string" || !SHA256_HEX_RE.test(raw.sourceFingerprint)) {
+  if (typeof sourceFingerprint !== "string" || !SHA256_HEX_RE.test(sourceFingerprint)) {
     issues.push(`Missing or invalid sourceFingerprint in ${LOCK_FILE}.`);
   }
   if (
-    !Array.isArray(raw.fingerprintedFiles) ||
-    !raw.fingerprintedFiles.every(
-      (entry) =>
-        typeof entry === "string" &&
-        entry.length > 0 &&
-        !path.isAbsolute(entry) &&
-        !entry.split(/[\\/]/).includes("..")
-    )
+    !Array.isArray(fingerprintedFiles) ||
+    fingerprintedFiles.length > MAX_LOCK_FINGERPRINTED_ENTRIES ||
+    !fingerprintedFiles.every(isValidFingerprintedEntry)
   ) {
     issues.push(`Invalid fingerprintedFiles in ${LOCK_FILE}: must be an array of safe relative paths.`);
   }
-  if (typeof raw.verifyCommand !== "string") {
+  if (
+    typeof verifyCommand !== "string" ||
+    verifyCommand.length > MAX_LOCK_COMMAND_LENGTH ||
+    CONTROL_CHAR_RE.test(verifyCommand)
+  ) {
     issues.push(`Missing or invalid verifyCommand in ${LOCK_FILE}.`);
   }
 
@@ -1121,20 +1493,83 @@ function validateLockManifest(raw: unknown): { manifest?: LockManifest; issues: 
     return { issues };
   }
 
+  // Reconstruct a clean plain LockManifest object (strips any `__proto__` or unknown attacker keys).
+  const cleanManifest: LockManifest = {
+    schemaVersion: "1.0.0",
+    lockedAt: lockedAt as string,
+    name: name as string,
+    domain: domain as Domain,
+    source: source as string,
+    ...(target !== undefined ? { target: target as string } : {}),
+    contractSha256: contractSha256 as string,
+    visibleInvariants: visibleInvariants as number,
+    holdoutInvariants: holdoutInvariants as number,
+    baselineVerified: baselineVerified as boolean,
+    baselineGate: baselineGate as LockBaselineGate,
+    baselineHardParity: baselineHardParity as number | null,
+    baselineSoftParity: baselineSoftParity as number | null,
+    sourceFingerprint: sourceFingerprint as string,
+    fingerprintedFiles: (fingerprintedFiles as string[]).map((p) => p.replace(/\\/g, "/")),
+    verifyCommand: verifyCommand as string
+  };
+
   return {
-    manifest: raw as unknown as LockManifest,
+    manifest: cleanManifest,
     issues: []
   };
 }
 
-function parseLockManifestFile(lockPath: string): {
+function parseLockManifestFile(
+  lockPath: string,
+  rootDir: string,
+  rootReal: string
+): {
   exists: boolean;
   manifest?: LockManifest;
   issues: string[];
 } {
-  if (!fs.existsSync(lockPath)) {
+  const dirIssue = inspectVibecodeDirSafety(rootDir, rootReal);
+  if (dirIssue) {
+    return { exists: true, issues: [dirIssue] };
+  }
+
+  const info = inspectPathNoFollow(lockPath);
+  if (!info.exists) {
     return { exists: false, issues: [] };
   }
+  if (info.isSymlink) {
+    return {
+      exists: true,
+      issues: [`Refusing to read symlinked ${LOCK_FILE}.`]
+    };
+  }
+  if (!info.isFile) {
+    return {
+      exists: true,
+      issues: [`Invalid ${LOCK_FILE}: expected a regular file.`]
+    };
+  }
+  if (info.size > MAX_LOCK_FILE_BYTES) {
+    return {
+      exists: true,
+      issues: [`Invalid ${LOCK_FILE}: file exceeds maximum allowed size (${MAX_LOCK_FILE_BYTES} bytes).`]
+    };
+  }
+  try {
+    const realLockPath = fs.realpathSync(lockPath);
+    if (!isInsideRoot(rootReal, realLockPath)) {
+      return {
+        exists: true,
+        issues: [`Refusing to read ${LOCK_FILE} resolving outside workspace root.`]
+      };
+    }
+  } catch (err: unknown) {
+    return {
+      exists: true,
+      issues: [`Failed to resolve ${LOCK_FILE}: ${errorMessage(err)}`]
+    };
+  }
+
   let raw: unknown;
   try {
     raw = JSON.parse(fs.readFileSync(lockPath, "utf8"));
@@ -1153,15 +1588,18 @@ function parseLockManifestFile(lockPath: string): {
 }
 
 export function readLockManifest(cwd = process.cwd()): LockManifest | null {
-  const parsed = parseLockManifestFile(resolveLockPath(cwd));
+  const rootDir = path.resolve(cwd);
+  const rootReal = resolveCanonicalDir(rootDir);
+  const parsed = parseLockManifestFile(resolveLockPath(rootDir), rootDir, rootReal);
   return parsed.manifest ?? null;
 }
 
 export function checkLockStatus(cwd = process.cwd()): LockCheckResult {
   const rootDir = path.resolve(cwd);
+  const rootReal = resolveCanonicalDir(rootDir);
   const lockPath = resolveLockPath(rootDir);
   const workspace = resolveWorkspace(rootDir);
-  const parsed = parseLockManifestFile(lockPath);
+  const parsed = parseLockManifestFile(lockPath, rootDir, rootReal);
 
   if (!parsed.exists) {
     return {
@@ -1192,16 +1630,34 @@ export function checkLockStatus(cwd = process.cwd()): LockCheckResult {
     issues.push(`${LOCK_FILE} records a failed baseline gate.`);
   }
 
-  if (!fs.existsSync(workspace.contractPath)) {
+  const contractInfo = inspectPathNoFollow(workspace.contractPath);
+  if (!contractInfo.exists) {
     contractTampered = true;
     issues.push(`Locked contract ${CONTRACT_FILE} is missing — contract was deleted or moved after locking.`);
+  } else if (contractInfo.isSymlink) {
+    contractTampered = true;
+    issues.push(`Refusing to verify symlinked ${CONTRACT_FILE} — contract integrity compromised.`);
+  } else if (!contractInfo.isFile) {
+    contractTampered = true;
+    issues.push(`Invalid ${CONTRACT_FILE}: expected a regular file.`);
   } else {
-    currentContractSha256 = computeFileSha256(workspace.contractPath);
-    if (currentContractSha256.toLowerCase() !== manifest.contractSha256.toLowerCase()) {
+    try {
+      const contractReal = fs.realpathSync(workspace.contractPath);
+      if (!isInsideRoot(rootReal, contractReal)) {
+        contractTampered = true;
+        issues.push(`Refusing to verify ${CONTRACT_FILE} resolving outside workspace root.`);
+      } else {
+        currentContractSha256 = computeFileSha256(contractReal);
+        if (currentContractSha256.toLowerCase() !== manifest.contractSha256.toLowerCase()) {
+          contractTampered = true;
+          issues.push(
+            `Contract tamper detected: ${CONTRACT_FILE} SHA-256 (${currentContractSha256.slice(0, 12)}) does not match locked SHA-256 (${manifest.contractSha256.slice(0, 12)}).`
+          );
+        }
+      }
+    } catch (err: unknown) {
       contractTampered = true;
-      issues.push(
-        `Contract tamper detected: ${CONTRACT_FILE} SHA-256 (${currentContractSha256.slice(0, 12)}) does not match locked SHA-256 (${manifest.contractSha256.slice(0, 12)}).`
-      );
+      issues.push(`Failed to hash ${CONTRACT_FILE}: ${errorMessage(err)}`);
     }
   }
 
@@ -1247,7 +1703,7 @@ export function formatPrettyLock(
         : { label: "[LOCKED]", color: `${ANSI.bold}${ANSI.green}` };
 
   lines.push(
-    `${style("vibecode-anything lock", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(badge.label, badge.color, useColor)} ${style(m.name, ANSI.bold, useColor)}`
+    `${style("vibecode-anything lock", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(badge.label, badge.color, useColor)} ${style(redactLockValue(m.name), ANSI.bold, useColor)}`
   );
 
   const sourceSafe = redactLockValue(m.source);
@@ -1323,7 +1779,9 @@ export function formatPrettyLockCheck(
 
   if (result.manifest) {
     const m = result.manifest;
-    lines.push(`Project: ${style(m.name, ANSI.bold, useColor)} (${m.domain}) | Locked: ${m.lockedAt}`);
+    lines.push(
+      `Project: ${style(redactLockValue(m.name), ANSI.bold, useColor)} (${m.domain}) | Locked: ${m.lockedAt}`
+    );
 
     const integrityText = result.contractTampered
       ? style("TAMPERED", `${ANSI.bold}${ANSI.red}`, useColor)
