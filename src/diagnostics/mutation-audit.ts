@@ -7,7 +7,7 @@
  * `hardeningBrief` for agents. Pure function of its input: never throws, never does I/O.
  */
 
-import { redactSensitiveText, sanitizeSingleLine } from "../core/security.js";
+import { hasVaultOrHoldoutSegment, redactSensitiveText } from "../core/security.js";
 import { inferDomainForInvariant } from "../core/target-map.js";
 import type { ContractV02, Domain } from "../core/types.js";
 
@@ -71,7 +71,39 @@ export interface MutationAuditReport {
 const MAX_TOP_RISKS = 10;
 const MAX_CONTRACT_PENALTY = 60;
 const MAX_ID_CHARS = 120;
+const MAX_BRIEF_CHARS_CAP = 1_000_000;
 const SEVERITY_RANK: Record<MutationRiskSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const KNOWN_INVARIANT_TYPES: ReadonlySet<string> = new Set([
+  "command",
+  "http",
+  "http_workflow",
+  "http_stream",
+  "ws_protocol",
+  "web_route",
+  "web_flow",
+  "web_network",
+  "web_ui_states",
+  "image_layout",
+  "image_perceptual",
+  "video_timeline",
+  "repo_exports",
+  "plugin_svg_a11y",
+  "plugin_state_file"
+]);
+// eslint-disable-next-line no-control-regex
+const TERMINAL_STRING_SEQ_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c)?/g;
+// eslint-disable-next-line no-control-regex
+const TERMINAL_CSI_RE = /(?:\x1b\[|\x9b)[0-?]{0,64}[ -/]{0,16}[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const TERMINAL_ESC_OTHER_RE = /\x1b(?:[ -/]{1,4}[0-~]|[@-Z\\-_])/g;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CONTROLS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
+const EXTRA_SECRET_TOKEN_RE =
+  /(^|[^A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9-])/g;
+const SIMPLE_SAFE_ID_RE = /^[A-Za-z0-9._-]{1,120}$/;
+const MAYBE_SENSITIVE_SLUG_RE =
+  /holdout|vault|sk[-_]|pk_|rk_|whsec_|gh[pousr]_|github_pat_|aiza|akia|asia|xox|glpat-|eyj/i;
 
 interface RiskTemplate {
   severity: MutationRiskSeverity;
@@ -260,11 +292,19 @@ const RISKS: Record<string, RiskTemplate> = {
 
 type Obj = Record<string, unknown>;
 
-function isObj(v: unknown): v is Obj {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
+function safeIsArray(v: unknown): v is unknown[] {
+  try {
+    return Array.isArray(v);
+  } catch {
+    return false;
+  }
 }
 
-/** Own-property read; ignores inherited (possibly polluted) prototype members. */
+function isObj(v: unknown): v is Obj {
+  return typeof v === "object" && v !== null && !safeIsArray(v);
+}
+
+/** Own-property read; ignores inherited (possibly polluted) prototype members and catches hostile Proxy traps. */
 function own(o: unknown, key: string): unknown {
   if (!isObj(o)) return undefined;
   try {
@@ -274,10 +314,77 @@ function own(o: unknown, key: string): unknown {
   }
 }
 
+function safeString(v: unknown): string {
+  if (v === undefined || v === null) return "";
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
+  if (typeof v === "symbol") return v.description ? `Symbol(${v.description})` : "Symbol()";
+  try {
+    return String(v);
+  } catch {
+    return "[unprintable]";
+  }
+}
+
+function stripTerminalEscapes(text: string): string {
+  let out = text;
+  // eslint-disable-next-line no-control-regex
+  if (out.includes("\x1b") || /[\x80-\x9f]/.test(out)) {
+    out = out.replace(TERMINAL_STRING_SEQ_RE, "");
+    out = out.replace(TERMINAL_CSI_RE, "");
+    out = out.replace(TERMINAL_ESC_OTHER_RE, "");
+  }
+  return out.replace(UNSAFE_CONTROLS_RE, "");
+}
+
+function scrubText(text: string): string {
+  if (!text) return "";
+  let out = stripTerminalEscapes(text);
+  if (!out) return "";
+  out = redactSensitiveText(out);
+  out = out.replace(EXTRA_SECRET_TOKEN_RE, "$1[REDACTED]");
+  if (out.includes("/") || out.includes("\\")) {
+    const lower = out.toLowerCase();
+    if (lower.includes("holdout") || lower.includes(".vibecode-vault")) {
+      out = out.replace(/[^\s"'`<>()[\]{}=]+/g, (tok) =>
+        (tok.includes("/") || tok.includes("\\")) && hasVaultOrHoldoutSegment(tok) ? "[REDACTED_VAULT]" : tok
+      );
+    }
+  }
+  return out;
+}
+
+function scrubSingleLine(text: string, maxChars?: number): string {
+  if (!text) return "";
+  if (
+    SIMPLE_SAFE_ID_RE.test(text) &&
+    !MAYBE_SENSITIVE_SLUG_RE.test(text) &&
+    (maxChars === undefined || text.length <= maxChars)
+  ) {
+    const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+    if (!envVault || !text.toLowerCase().includes(envVault.toLowerCase())) {
+      return text;
+    }
+  }
+  const trimmed = text.trim();
+  const bounded = trimmed.length > 65_536 ? trimmed.slice(0, 65_536) : trimmed;
+  const clean = scrubText(bounded).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (typeof maxChars === "number" && maxChars > 0 && clean.length > maxChars) {
+    return maxChars <= 3 ? clean.slice(0, maxChars) : `${clean.slice(0, maxChars - 3)}...`;
+  }
+  return clean;
+}
+
 function has(o: unknown, key: string): boolean {
   const v = own(o, key);
   if (v === undefined || v === null) return false;
-  if (Array.isArray(v)) return v.length > 0;
+  if (safeIsArray(v)) {
+    try {
+      return v.length > 0;
+    } catch {
+      return false;
+    }
+  }
   if (typeof v === "string") return v.length > 0;
   return true;
 }
@@ -287,7 +394,7 @@ function hasAny(o: unknown, keys: readonly string[]): boolean {
 }
 
 function arr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
+  return safeIsArray(v) ? v : [];
 }
 
 function num(v: unknown): number | undefined {
@@ -473,15 +580,19 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     return { id: fallbackId, type: "unknown", domain: "cli", severity: "hard", score: 0, grade: "F", risks };
   }
   const rawId = own(raw, "id");
-  const id = (typeof rawId === "string" || typeof rawId === "number") && sanitizeSingleLine(String(rawId), MAX_ID_CHARS)
-    ? sanitizeSingleLine(String(rawId), MAX_ID_CHARS)
-    : fallbackId;
+  const scrubbedId = typeof rawId === "string" || typeof rawId === "number" ? scrubSingleLine(String(rawId), MAX_ID_CHARS) : "";
+  const id = scrubbedId || fallbackId;
   const rawType = own(raw, "type");
-  const type = typeof rawType === "string" && rawType.trim() ? sanitizeSingleLine(rawType.trim(), 64) : "unknown";
+  const trimmedType = typeof rawType === "string" ? rawType.trim() : "";
+  const type = trimmedType
+    ? KNOWN_INVARIANT_TYPES.has(trimmedType)
+      ? trimmedType
+      : scrubSingleLine(trimmedType, 64) || "unknown"
+    : "unknown";
   const rawDomain = own(raw, "domain");
   const domain = inferDomainForInvariant({
     ...(typeof rawDomain === "string" ? { domain: rawDomain as Domain } : {}),
-    ...(typeof rawType === "string" ? { type: rawType as ContractV02["invariants"][number]["type"] } : {})
+    ...(trimmedType ? { type: trimmedType as ContractV02["invariants"][number]["type"] } : {})
   });
   const severity: "hard" | "soft" = own(raw, "severity") === "soft" ? "soft" : "hard";
   const codes = new Set<string>();
@@ -489,7 +600,7 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     const expected = own(raw, "expected");
     const input = own(raw, "input");
     const tolerance = own(raw, "tolerance");
-    const t = typeof rawType === "string" ? rawType.trim() : "";
+    const t = trimmedType;
     if (t === "command") auditCommand(expected, input, codes);
     else if (t === "http") auditHttp(expected, codes);
     else if (t === "http_workflow") auditWorkflow(input, codes);
@@ -504,7 +615,9 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     } else if (t === "plugin_state_file") auditStateFile(expected, input, codes);
     else if (t === "plugin_svg_a11y") auditSvg(expected, input, codes);
     else if (!t) codes.add("MALFORMED_INVARIANT");
-    else if (!isObj(expected) || Object.keys(expected).length === 0) codes.add("NO_ASSERTIONS");
+    else if (!isObj(expected) || Object.keys(expected).filter((k) => !FORBIDDEN_KEYS.has(k)).length === 0) {
+      codes.add("NO_ASSERTIONS");
+    }
   } catch {
     codes.clear();
     codes.add("MALFORMED_INVARIANT");
@@ -524,8 +637,35 @@ function compareRisks(a: MutationRisk, b: MutationRisk): number {
   return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
 }
 
+/** Strict O(N) top-K selection preserving compareRisks order without sorting all N risks. */
+function selectTopRisks(all: readonly MutationRisk[], limit: number): MutationRisk[] {
+  const top: MutationRisk[] = [];
+  for (const r of all) {
+    if (top.length < limit) {
+      top.push(r);
+      let idx = top.length - 1;
+      while (idx > 0 && compareRisks(top[idx], top[idx - 1]) < 0) {
+        const tmp = top[idx - 1];
+        top[idx - 1] = top[idx];
+        top[idx] = tmp;
+        idx--;
+      }
+    } else if (compareRisks(r, top[limit - 1]) < 0) {
+      let idx = limit - 1;
+      top[idx] = r;
+      while (idx > 0 && compareRisks(top[idx], top[idx - 1]) < 0) {
+        const tmp = top[idx - 1];
+        top[idx - 1] = top[idx];
+        top[idx] = tmp;
+        idx--;
+      }
+    }
+  }
+  return top;
+}
+
 function positiveInt(v: unknown, fallback: number): number {
-  return typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : fallback;
+  return typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.min(MAX_BRIEF_CHARS_CAP, Math.floor(v)) : fallback;
 }
 
 function buildBrief(report: Omit<MutationAuditReport, "hardeningBrief">, maxChars: number): string {
@@ -544,7 +684,7 @@ function buildBrief(report: Omit<MutationAuditReport, "hardeningBrief">, maxChar
     lines.push("No mutation risks found; keep holdouts rotating.");
   }
   let out = "";
-  for (const line of lines.map((l) => sanitizeSingleLine(l))) {
+  for (const line of lines.map((l) => scrubSingleLine(l))) {
     const next = out ? `${out}\n${line}` : line;
     if (next.length > maxChars) {
       if (!out) out = line.slice(0, maxChars);
@@ -552,8 +692,8 @@ function buildBrief(report: Omit<MutationAuditReport, "hardeningBrief">, maxChar
     }
     out = next;
   }
-  // Redaction may change lengths; re-redact and hard-cap so the bound is unconditional.
-  return redactSensitiveText(out).slice(0, maxChars);
+  // Redaction may change lengths; re-scrub and hard-cap so the bound is unconditional.
+  return scrubText(out).slice(0, maxChars);
 }
 
 function failClosedReport(strict: boolean, maxChars: number): MutationAuditReport {
@@ -573,9 +713,10 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
   const minScore = minScoreRaw === undefined ? DEFAULT_MIN_STRENGTH_SCORE : clamp(minScoreRaw);
   const maxChars = positiveInt(own(opts, "maxBriefChars"), DEFAULT_MAX_HARDENING_BRIEF_CHARS);
   const holdoutOpt = num(own(opts, "holdoutCount"));
+  const hasValidHoldoutOpt = holdoutOpt !== undefined && holdoutOpt >= 0;
 
   const rawInvariants: unknown = own(contract, "invariants");
-  if (!isObj(contract) || !Array.isArray(rawInvariants)) return failClosedReport(strict, maxChars);
+  if (!isObj(contract) || !safeIsArray(rawInvariants)) return failClosedReport(strict, maxChars);
 
   try {
     const visible: unknown[] = [];
@@ -584,7 +725,9 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
       if (own(inv, "holdout") === true) flaggedHoldouts++;
       else visible.push(inv);
     }
-    const holdouts = holdoutOpt !== undefined ? Math.max(0, Math.floor(holdoutOpt)) : flaggedHoldouts;
+    const holdouts = hasValidHoldoutOpt
+      ? Math.max(flaggedHoldouts, Math.min(1_000_000, Math.floor(holdoutOpt)))
+      : flaggedHoldouts;
     const invariants = visible.map((inv, i) => auditInvariant(inv, i));
     const hard = invariants.filter((i) => i.severity === "hard").length;
     const soft = invariants.length - hard;
@@ -592,15 +735,19 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
     const contractRisks: MutationRisk[] = [];
     if (invariants.length === 0) contractRisks.push(makeRisk("EMPTY_CONTRACT"));
     else if (hard === 0) contractRisks.push(makeRisk("NO_HARD_GATE"));
-    if (holdouts === 0 && (holdoutOpt !== undefined || invariants.length >= 2)) contractRisks.push(makeRisk("ZERO_HOLDOUTS"));
+    if (holdouts === 0 && (hasValidHoldoutOpt || invariants.length >= 2)) contractRisks.push(makeRisk("ZERO_HOLDOUTS"));
     if (invariants.length === 1) contractRisks.push(makeRisk("SINGLE_PROBE_SURFACE"));
     const commands = visible.filter((inv) => own(inv, "type") === "command");
     if (commands.length >= 3) {
       const errorPath = commands.some((inv) => {
         const exp = own(inv, "expected");
         const codesRaw = own(exp, "exitCode");
-        const exits = Array.isArray(codesRaw) ? codesRaw : [codesRaw];
-        return exits.some((c) => typeof c === "number" && c !== 0) || hasAny(exp, ["stderrContains", "stderrExact"]);
+        const exits = safeIsArray(codesRaw) ? codesRaw : [codesRaw];
+        try {
+          return exits.some((c) => typeof c === "number" && c !== 0) || hasAny(exp, ["stderrContains", "stderrExact"]);
+        } catch {
+          return false;
+        }
       });
       if (!errorPath) contractRisks.push(makeRisk("CLI_NO_ERROR_PATH"));
     }
@@ -612,7 +759,11 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
       score = Math.round(clamp(avg - penalty));
     }
 
-    const allRisks = [...contractRisks, ...invariants.flatMap((i) => i.risks)];
+    const allRisks: MutationRisk[] = [];
+    for (const r of contractRisks) allRisks.push(r);
+    for (const inv of invariants) {
+      for (const r of inv.risks) allRisks.push(r);
+    }
     const counts = { critical: 0, high: 0, medium: 0, low: 0 };
     for (const r of allRisks) counts[r.severity]++;
 
@@ -636,7 +787,7 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
       ok, strict, exitCode: ok ? 0 : 1, score, grade: scoreToGrade(score),
       summary: { invariants: invariants.length, hard, soft, holdouts, ...counts },
       byDomain, invariants, contractRisks,
-      topRisks: [...allRisks].sort(compareRisks).slice(0, MAX_TOP_RISKS)
+      topRisks: selectTopRisks(allRisks, MAX_TOP_RISKS)
     };
     return { ...base, hardeningBrief: buildBrief(base, maxChars) };
   } catch {
@@ -647,36 +798,57 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
 const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m" };
 
 export function formatPrettyMutationAudit(report: MutationAuditReport, options: { color?: boolean } = {}): string {
-  const color = options?.color === true;
+  const color = own(options, "color") === true;
   const paint = (code: string, text: string): string => (color ? `${code}${text}${ANSI.reset}` : text);
-  const clean = (v: unknown, max = 240): string => sanitizeSingleLine(String(v ?? ""), max);
+  const clean = (v: unknown, max = 240): string => scrubSingleLine(safeString(v), max);
   const gradeColor = (g: string): string => (g === "A" || g === "B" ? ANSI.green : g === "C" ? ANSI.yellow : ANSI.red);
 
-  const r: Partial<MutationAuditReport> = isObj(report) ? report : {};
-  const s = isObj(r.summary) ? r.summary : { invariants: 0, hard: 0, soft: 0, holdouts: 0, critical: 0, high: 0, medium: 0, low: 0 };
-  const grade = clean(r.grade ?? "F", 1);
-  const score = num(r.score) ?? 0;
-  const status = r.ok === true ? paint(ANSI.green, "PASS") : paint(ANSI.red, "FAIL");
+  const r = isObj(report) ? report : {};
+  const rawSummary = own(r, "summary");
+  const s = isObj(rawSummary) ? rawSummary : { invariants: 0, hard: 0, soft: 0, holdouts: 0, critical: 0, high: 0, medium: 0, low: 0 };
+  const grade = clean(own(r, "grade") ?? "F", 1) || "F";
+  const score = num(own(r, "score")) ?? 0;
+  const status = own(r, "ok") === true ? paint(ANSI.green, "PASS") : paint(ANSI.red, "FAIL");
+  const isStrict = own(r, "strict") === true;
 
   const lines: string[] = [
-    `${paint(ANSI.bold, "Oracle strength audit")}: grade ${paint(gradeColor(grade), grade)} (${score}/100) ${status}${r.strict ? " [strict]" : ""}`,
-    `Invariants: ${num(s.invariants) ?? 0} (hard ${num(s.hard) ?? 0}, soft ${num(s.soft) ?? 0}), holdouts ${num(s.holdouts) ?? 0}`,
-    `Risks: critical ${num(s.critical) ?? 0}, high ${num(s.high) ?? 0}, medium ${num(s.medium) ?? 0}, low ${num(s.low) ?? 0}`
+    `${paint(ANSI.bold, "Oracle strength audit")}: grade ${paint(gradeColor(grade), grade)} (${score}/100) ${status}${isStrict ? " [strict]" : ""}`,
+    `Invariants: ${num(own(s, "invariants")) ?? 0} (hard ${num(own(s, "hard")) ?? 0}, soft ${num(own(s, "soft")) ?? 0}), holdouts ${num(own(s, "holdouts")) ?? 0}`,
+    `Risks: critical ${num(own(s, "critical")) ?? 0}, high ${num(own(s, "high")) ?? 0}, medium ${num(own(s, "medium")) ?? 0}, low ${num(own(s, "low")) ?? 0}`
   ];
 
-  const domains = isObj(r.byDomain) ? Object.keys(r.byDomain).sort() : [];
+  const rawByDomain = own(r, "byDomain");
+  let domains: string[] = [];
+  if (isObj(rawByDomain)) {
+    try {
+      domains = Object.keys(rawByDomain).filter((k) => !FORBIDDEN_KEYS.has(k)).sort();
+    } catch {
+      domains = [];
+    }
+  }
   if (domains.length > 0) {
     lines.push("", "By domain:", `  ${"domain".padEnd(8)}${"count".padStart(6)}${"avg".padStart(6)}  grade`);
     for (const d of domains) {
-      const row = own(r.byDomain, d);
-      const g = clean(own(row, "grade") ?? "F", 1);
+      const row = own(rawByDomain, d);
+      const g = clean(own(row, "grade") ?? "F", 1) || "F";
       lines.push(
         `  ${clean(d, 8).padEnd(8)}${String(num(own(row, "count")) ?? 0).padStart(6)}${String(num(own(row, "avgScore")) ?? 0).padStart(6)}  ${paint(gradeColor(g), g)}`
       );
     }
   }
 
-  const top = Array.isArray(r.topRisks) ? r.topRisks : [];
+  const rawTop = own(r, "topRisks");
+  const top: unknown[] = [];
+  if (safeIsArray(rawTop)) {
+    try {
+      for (const item of rawTop) {
+        if (top.length >= MAX_TOP_RISKS) break;
+        top.push(item);
+      }
+    } catch {
+      // Ignore hostile topRisks array traps.
+    }
+  }
   lines.push("");
   if (top.length === 0) {
     lines.push("No stub-bypass mutation risks detected.");

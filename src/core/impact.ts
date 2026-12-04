@@ -14,9 +14,9 @@ import { VibecodeError, errorMessage } from "./errors.js";
 import {
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
+  isInsideVaultDirectory,
   isPathWithinDir,
-  redactSensitiveText,
-  sanitizeSingleLine
+  redactSensitiveText
 } from "./security.js";
 import { inferDomainForInvariant } from "./target-map.js";
 import type { ContractV02, Domain, Invariant } from "./types.js";
@@ -112,7 +112,131 @@ const HTTP_TYPES: ReadonlySet<string> = new Set(["http", "http_workflow", "http_
 /** Graphs whose scan hit a size/read bound and therefore may be missing edges. */
 const TRUNCATED_GRAPHS = new WeakSet<object>();
 
+// eslint-disable-next-line no-control-regex
+const TERMINAL_STRING_SEQ_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c)?/g;
+// eslint-disable-next-line no-control-regex
+const TERMINAL_CSI_RE = /(?:\x1b\[|\x9b)[0-?]{0,64}[ -/]{0,16}[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const TERMINAL_ESC_OTHER_RE = /\x1b(?:[ -/]{1,4}[0-~]|[@-Z\\-_])/g;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CONTROLS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
+// eslint-disable-next-line no-control-regex
+const PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
+const EXTRA_SECRET_TOKEN_RE =
+  /(^|[^A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9-])/g;
+const SIMPLE_SAFE_TEXT_RE = /^[A-Za-z0-9._-]{1,120}$/;
+const MAYBE_SENSITIVE_SLUG_RE =
+  /holdout|vault|sk[-_]|pk_|rk_|whsec_|gh[pousr]_|github_pat_|aiza|akia|asia|xox|glpat-|eyj/i;
+const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "instanceof",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "yield",
+  "await",
+  "of",
+  "else",
+  "do"
+]);
+
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !safeIsArray(value);
+}
+
+/** Own-property read that ignores inherited prototype pollution and catches hostile Proxy traps. */
+function own(obj: unknown, key: string): unknown {
+  if (!isRecord(obj)) return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeString(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
+  if (typeof value === "symbol") return value.description ? `Symbol(${value.description})` : "Symbol()";
+  try {
+    return String(value);
+  } catch {
+    return "[unprintable]";
+  }
+}
+
+function stripTerminalEscapes(text: string): string {
+  let out = text;
+  // eslint-disable-next-line no-control-regex
+  if (out.includes("\x1b") || /[\x80-\x9f]/.test(out)) {
+    out = out.replace(TERMINAL_STRING_SEQ_RE, "");
+    out = out.replace(TERMINAL_CSI_RE, "");
+    out = out.replace(TERMINAL_ESC_OTHER_RE, "");
+  }
+  return out.replace(UNSAFE_CONTROLS_RE, "");
+}
+
+function scrubText(text: string): string {
+  if (!text) return "";
+  let out = stripTerminalEscapes(text);
+  if (!out) return "";
+  out = redactSensitiveText(out);
+  out = out.replace(EXTRA_SECRET_TOKEN_RE, "$1[REDACTED]");
+  if (out.includes("/") || out.includes("\\")) {
+    const lower = out.toLowerCase();
+    if (lower.includes("holdout") || lower.includes(".vibecode-vault")) {
+      out = out.replace(/[^\s"'`<>()[\]{}=]+/g, (tok) =>
+        (tok.includes("/") || tok.includes("\\")) && hasVaultOrHoldoutSegment(tok) ? "[REDACTED_VAULT]" : tok
+      );
+    }
+  }
+  return out;
+}
+
+function scrubSingleLine(text: string, maxChars?: number): string {
+  if (!text) return "";
+  if (
+    SIMPLE_SAFE_TEXT_RE.test(text) &&
+    !MAYBE_SENSITIVE_SLUG_RE.test(text) &&
+    (maxChars === undefined || text.length <= maxChars)
+  ) {
+    const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+    if (!envVault || !text.toLowerCase().includes(envVault.toLowerCase())) {
+      return text;
+    }
+  }
+  const trimmed = text.trim();
+  const bounded = trimmed.length > 65_536 ? trimmed.slice(0, 65_536) : trimmed;
+  const clean = scrubText(bounded).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (typeof maxChars === "number" && maxChars > 0 && clean.length > maxChars) {
+    return maxChars <= 3 ? clean.slice(0, maxChars) : `${clean.slice(0, maxChars - 3)}...`;
+  }
+  return clean;
+}
+
+function safeInferDomain(inv: unknown): Domain {
+  const rawDomain = own(inv, "domain");
+  const rawType = own(inv, "type");
+  return inferDomainForInvariant({
+    ...(typeof rawDomain === "string" ? { domain: rawDomain as Domain } : {}),
+    ...(typeof rawType === "string" ? { type: rawType as Invariant["type"] } : {})
+  });
+}
 
 function configError(message: string, details?: unknown): VibecodeError {
   return new VibecodeError("CONFIG_INVALID", message, details !== undefined ? { details } : {});
@@ -156,6 +280,7 @@ function normalizeRelPath(raw: unknown, cwd?: string): string | null {
   if (p.endsWith("/")) p = p.slice(0, -1);
   if (!p || p === "." || p === ".." || p.startsWith("../") || p.startsWith("/") || /^[A-Za-z]:/.test(p)) return null;
   if (hasVaultOrHoldoutSegment(p)) return null;
+  if (cwd && process.env.VIBECODE_VAULT_DIR?.trim() && isInsideVaultDirectory(path.resolve(cwd, p))) return null;
   return p;
 }
 
@@ -205,7 +330,7 @@ function runGit(cwd: string, args: string[]): string {
   } catch (err: unknown) {
     const stderr = (err as { stderr?: unknown })?.stderr;
     const detail = typeof stderr === "string" && stderr.trim() ? stderr : errorMessage(err);
-    throw new VibecodeError("EXEC_ERROR", `git ${args[0]} failed: ${sanitizeSingleLine(detail, 300)}`);
+    throw new VibecodeError("EXEC_ERROR", `git ${args[0]} failed: ${scrubSingleLine(detail, 300)}`);
   }
 }
 
@@ -218,19 +343,41 @@ function splitNul(out: string): string[] {
  * as sorted, deduplicated, forward-slash paths relative to `cwd`. Never uses a shell.
  */
 export function getGitChangedFiles(cwd: string, options: GitChangedFilesOptions = {}): string[] {
-  if (typeof cwd !== "string" || !cwd.trim()) throw configError("getGitChangedFiles requires a working directory.");
-  const baseRef = options.baseRef;
+  if (typeof cwd !== "string" || !cwd.trim() || PATH_CONTROL_RE.test(cwd)) {
+    throw configError("getGitChangedFiles requires a valid working directory.");
+  }
+  let baseRef: unknown;
+  let includeUntracked: unknown;
+  if (options !== undefined && options !== null) {
+    if (!isRecord(options)) throw configError("getGitChangedFiles options must be an object.");
+    try {
+      baseRef = Object.prototype.hasOwnProperty.call(options, "baseRef") ? options.baseRef : undefined;
+      includeUntracked = Object.prototype.hasOwnProperty.call(options, "includeUntracked")
+        ? options.includeUntracked
+        : undefined;
+    } catch {
+      throw configError("getGitChangedFiles options could not be read safely.");
+    }
+  }
   if (baseRef !== undefined) {
     if (
       typeof baseRef !== "string" ||
       !BASE_REF_RE.test(baseRef) ||
       baseRef.startsWith("-") ||
+      baseRef.startsWith("/") ||
+      baseRef.startsWith(".") ||
+      baseRef.startsWith("^") ||
+      baseRef.startsWith("~") ||
       baseRef.includes("..") ||
+      baseRef.includes("//") ||
+      baseRef.includes("/.") ||
       baseRef.endsWith("/") ||
-      baseRef.endsWith(".")
+      baseRef.endsWith(".") ||
+      baseRef.endsWith(".lock")
     ) {
+      const preview = typeof baseRef === "string" ? scrubSingleLine(baseRef, 80) : typeof baseRef;
       throw configError(
-        `Invalid git baseRef ${JSON.stringify(sanitizeSingleLine(String(baseRef), 80))}: must match /^[A-Za-z0-9._/~^-]{1,128}$/ and must not start with "-".`
+        `Invalid git baseRef ${JSON.stringify(preview)}: must match /^[A-Za-z0-9._/~^-]{1,128}$/ and must not start with "-".`
       );
     }
   }
@@ -253,10 +400,10 @@ export function getGitChangedFiles(cwd: string, options: GitChangedFilesOptions 
   if (baseRef !== undefined) {
     collected.push(...splitNul(runGit(dir, [...diffBase, `${baseRef}...HEAD`, "--"])));
   }
-  if (options.includeUntracked !== false) {
+  if (includeUntracked !== false) {
     collected.push(...splitNul(runGit(dir, ["ls-files", "--others", "--exclude-standard", "-z"])));
   }
-  return normalizeList(collected);
+  return normalizeList(collected, dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -305,19 +452,53 @@ function isLocalSpecifier(s: string): boolean {
   return s === "." || s === ".." || s.startsWith("./") || s.startsWith("../");
 }
 
+function isIdentStart(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+
 /**
  * Extracts static local relative import specifiers (`import/export ... from "./x"`,
- * `import "./x"`, `import("./x")`, `require("./x")`) with a single linear scan that skips
- * comments and template literals. Best-effort: regex literals are not tokenized.
+ * `import "./x"`, `import("./x")`, `require("./x")`) with a single strict-O(N) linear scan
+ * that skips comments, nested template literals (`${...}`), and regex literals.
  */
 export function extractLocalImportSpecifiers(source: string): string[] {
   const text = typeof source === "string" ? source : "";
   const n = text.length;
   const out: string[] = [];
   const seen = new Set<string>();
+  const templateBraceStack: number[] = [];
+  let regexAllowed = true;
+  let regexFailLineEnd = -1;
   let i = 0;
+
+  const scanTemplateText = (): void => {
+    while (i < n) {
+      const ch = text.charCodeAt(i);
+      if (ch === 92 /* \ */) {
+        i += 2;
+        continue;
+      }
+      if (ch === 96 /* ` */) {
+        i++;
+        regexAllowed = false;
+        return;
+      }
+      if (ch === 36 /* $ */ && text.charCodeAt(i + 1) === 123 /* { */) {
+        i += 2;
+        templateBraceStack.push(0);
+        regexAllowed = true;
+        return;
+      }
+      i++;
+    }
+  };
+
   while (i < n) {
     const c = text.charCodeAt(i);
+    if (isWs(c)) {
+      i++;
+      continue;
+    }
     if (c === 47 /* / */) {
       const nx = text.charCodeAt(i + 1);
       if (nx === 47) {
@@ -330,20 +511,81 @@ export function extractLocalImportSpecifiers(source: string): string[] {
         i = e < 0 ? n : e + 2;
         continue;
       }
+      if (regexAllowed && i >= regexFailLineEnd) {
+        let j = i + 1;
+        let inClass = false;
+        let closed = false;
+        while (j < n) {
+          const ch = text.charCodeAt(j);
+          if (ch === 92 /* \ */) {
+            const escaped = text.charCodeAt(j + 1);
+            if (escaped === 10 || escaped === 13 || j + 1 >= n) break;
+            j += 2;
+            continue;
+          }
+          if (ch === 10 || ch === 13) break;
+          if (ch === 91 /* [ */) {
+            inClass = true;
+            j++;
+            continue;
+          }
+          if (ch === 93 /* ] */ && inClass) {
+            inClass = false;
+            j++;
+            continue;
+          }
+          if (ch === 47 /* / */ && !inClass) {
+            closed = true;
+            j++;
+            break;
+          }
+          j++;
+        }
+        if (closed) {
+          i = j;
+          regexAllowed = false;
+          continue;
+        }
+        // Failed scan reached EOL/EOF without closing `/`; never re-scan this line (guarantees <= 2N).
+        regexFailLineEnd = j;
+      }
       i++;
+      regexAllowed = true;
+      continue;
+    }
+    if (c === 60 /* < */ && text.charCodeAt(i + 1) === 47 /* / */) {
+      // JSX closing tag `</tag>` or fragment `</>` is never a `< /regex/`.
+      i += 2;
+      regexAllowed = false;
       continue;
     }
     if (c === 96 /* ` */) {
       i++;
-      while (i < n) {
-        const ch = text.charCodeAt(i);
-        if (ch === 92) {
-          i += 2;
-          continue;
+      scanTemplateText();
+      continue;
+    }
+    if (c === 123 /* { */) {
+      if (templateBraceStack.length > 0) templateBraceStack[templateBraceStack.length - 1]++;
+      i++;
+      regexAllowed = true;
+      continue;
+    }
+    if (c === 125 /* } */) {
+      if (templateBraceStack.length > 0) {
+        const top = templateBraceStack[templateBraceStack.length - 1];
+        if (top > 0) {
+          templateBraceStack[templateBraceStack.length - 1] = top - 1;
+          i++;
+          regexAllowed = true;
+        } else {
+          templateBraceStack.pop();
+          i++;
+          scanTemplateText();
         }
-        i++;
-        if (ch === 96) break;
+        continue;
       }
+      i++;
+      regexAllowed = true;
       continue;
     }
     if (c === 39 || c === 34) {
@@ -361,7 +603,7 @@ export function extractLocalImportSpecifiers(source: string): string[] {
           closed = true;
           break;
         }
-        if (ch === 10) break;
+        if (ch === 10 || ch === 13) break;
         j++;
       }
       if (closed && !escaped) {
@@ -372,6 +614,45 @@ export function extractLocalImportSpecifiers(source: string): string[] {
         }
       }
       i = closed ? j + 1 : Math.min(n, j);
+      regexAllowed = false;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      let j = i + 1;
+      while (j < n && isIdent(text.charCodeAt(j))) j++;
+      const len = j - i;
+      regexAllowed = len <= 10 && REGEX_PRECEDING_KEYWORDS.has(text.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c >= 48 && c <= 57) {
+      let j = i + 1;
+      while (j < n) {
+        const ch = text.charCodeAt(j);
+        if (isIdent(ch) || ch === 46) j++;
+        else break;
+      }
+      i = j;
+      regexAllowed = false;
+      continue;
+    }
+    if (c === 41 /* ) */ || c === 93 /* ] */) {
+      i++;
+      regexAllowed = false;
+      continue;
+    }
+    if ((c === 43 || c === 45) && text.charCodeAt(i + 1) === c) {
+      i += 2;
+      regexAllowed = false;
+      continue;
+    }
+    if (
+      c === 40 || c === 91 || c === 59 || c === 44 || c === 58 || c === 63 || c === 61 ||
+      c === 33 || c === 38 || c === 124 || c === 94 || c === 126 || c === 42 || c === 37 ||
+      c === 43 || c === 45 || c === 60 || c === 62
+    ) {
+      i++;
+      regexAllowed = true;
       continue;
     }
     i++;
@@ -408,7 +689,9 @@ function resolveLocalImport(fromRel: string, spec: string, files: ReadonlySet<st
 function readPrefix(abs: string, maxBytes: number): { text: string; truncated: boolean } {
   const fd = fs.openSync(abs, "r");
   try {
-    const size = fs.fstatSync(fd).size;
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { text: "", truncated: true };
+    const size = st.size;
     const len = Math.min(size, maxBytes);
     const buf = Buffer.alloc(len);
     let off = 0;
@@ -430,15 +713,18 @@ export function isImportGraphTruncated(graph: ReadonlyMap<string, ReadonlySet<st
 
 /**
  * Bounded BFS scan of `cwd` building `Map<fileRelPosix, Set<importedFileRelPosix>>` from
- * static local relative imports. Skips build/vendor/vault dirs and symlinks escaping `cwd`.
+ * static local relative imports. Skips build/vendor/vault dirs and symlinks escaping `cwd`
+ * or targeting vault/holdout/skipped directories or already-visited directories (cycle-safe).
  */
 export function buildLocalImportGraph(
   cwd: string,
   options: { maxFiles?: number; maxFileBytes?: number } = {}
 ): Map<string, Set<string>> {
-  if (typeof cwd !== "string" || !cwd.trim()) throw configError("buildLocalImportGraph requires a directory.");
-  const maxFiles = clampInt(options.maxFiles, MAX_IMPACT_GRAPH_FILES, 1, 100_000);
-  const maxFileBytes = clampInt(options.maxFileBytes, MAX_IMPACT_FILE_BYTES, 1, 64 * 1024 * 1024);
+  if (typeof cwd !== "string" || !cwd.trim() || PATH_CONTROL_RE.test(cwd)) {
+    throw configError("buildLocalImportGraph requires a directory.");
+  }
+  const maxFiles = clampInt(own(options, "maxFiles"), MAX_IMPACT_GRAPH_FILES, 1, 100_000);
+  const maxFileBytes = clampInt(own(options, "maxFileBytes"), MAX_IMPACT_FILE_BYTES, 1, 64 * 1024 * 1024);
   const maxEntries = maxFiles * 50;
   const root = path.resolve(cwd);
   let rootReal: string;
@@ -449,16 +735,19 @@ export function buildLocalImportGraph(
     throw configError("Impact graph root is not a readable directory.");
   }
   const dirKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
+  const hasActiveVaultEnv = Boolean(process.env.VIBECODE_VAULT_DIR?.trim());
   const visitedRealDirs = new Set<string>([dirKey(rootReal)]);
   const codeFiles: string[] = [];
   const allFiles = new Set<string>();
-  const queue: string[] = [""];
+  const queue: Array<{ rel: string; real: string }> = [{ rel: "", real: rootReal }];
   let truncated = false;
   let entries = 0;
 
   scan: for (let qi = 0; qi < queue.length; qi++) {
-    const relDir = queue[qi] ?? "";
-    const absDir = relDir ? path.join(root, ...relDir.split("/")) : root;
+    const current = queue[qi];
+    if (!current) continue;
+    const relDir = current.rel;
+    const absDir = current.real;
     let dirents: fs.Dirent[];
     try {
       dirents = fs.readdirSync(absDir, { withFileTypes: true });
@@ -475,16 +764,24 @@ export function buildLocalImportGraph(
       const name = d.name;
       if (hasVaultOrHoldoutSegment(name)) continue;
       const rel = relDir ? `${relDir}/${name}` : name;
+      const childAbs = path.join(absDir, name);
       let isDir = d.isDirectory();
       let isFile = d.isFile();
+      let resolvedDirReal = childAbs;
       if (d.isSymbolicLink()) {
         let real: string;
         try {
-          real = fs.realpathSync(path.join(absDir, name));
+          real = fs.realpathSync(childAbs);
         } catch {
           continue;
         }
         if (!isPathWithinDir(real, rootReal)) continue; // refuse symlinks escaping cwd
+        const realRelPosix = path.relative(rootReal, real).replace(/\\/g, "/");
+        if (realRelPosix) {
+          if (hasVaultOrHoldoutSegment(realRelPosix)) continue; // refuse symlinks into .vibecode-vault / holdouts
+          if (realRelPosix.split("/").some((seg) => SKIP_DIRS.has(seg))) continue;
+        }
+        if (isInsideVaultDirectory(real)) continue;
         try {
           const st = fs.statSync(real);
           isDir = st.isDirectory();
@@ -492,13 +789,16 @@ export function buildLocalImportGraph(
         } catch {
           continue;
         }
-        if (isDir) {
-          if (visitedRealDirs.has(dirKey(real))) continue;
-          visitedRealDirs.add(dirKey(real));
-        }
+        resolvedDirReal = real;
+      } else if (hasActiveVaultEnv && isInsideVaultDirectory(childAbs)) {
+        continue;
       }
       if (isDir) {
-        if (!SKIP_DIRS.has(name)) queue.push(rel);
+        if (SKIP_DIRS.has(name)) continue;
+        const key = dirKey(resolvedDirReal);
+        if (visitedRealDirs.has(key)) continue;
+        visitedRealDirs.add(key);
+        queue.push({ rel, real: resolvedDirReal });
         continue;
       }
       if (!isFile) continue;
@@ -537,26 +837,39 @@ export function buildLocalImportGraph(
 
 function buildReverseGraph(graph: ReadonlyMap<string, ReadonlySet<string>>): Map<string, string[]> {
   const reverse = new Map<string, string[]>();
-  if (!graph || typeof graph.forEach !== "function") return reverse;
-  graph.forEach((deps, importer) => {
-    if (typeof importer !== "string" || !deps || typeof deps.forEach !== "function") return;
-    deps.forEach((dep) => {
-      if (typeof dep !== "string") return;
-      const list = reverse.get(dep);
-      if (list) list.push(importer);
-      else reverse.set(dep, [importer]);
+  try {
+    if (!graph || typeof graph.forEach !== "function") return reverse;
+    graph.forEach((deps, importer) => {
+      if (typeof importer !== "string" || hasVaultOrHoldoutSegment(importer)) return;
+      if (!deps || typeof deps.forEach !== "function") return;
+      deps.forEach((dep) => {
+        if (typeof dep !== "string" || hasVaultOrHoldoutSegment(dep)) return;
+        const list = reverse.get(dep);
+        if (list) list.push(importer);
+        else reverse.set(dep, [importer]);
+      });
     });
-  });
+  } catch {
+    // Hostile or malformed graph maps degrade safely to an empty reverse map.
+  }
   return reverse;
 }
 
 function countGraphNodes(graph: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
   const nodes = new Set<string>();
-  if (!graph || typeof graph.forEach !== "function") return nodes;
-  graph.forEach((deps, importer) => {
-    if (typeof importer === "string") nodes.add(importer);
-    if (deps && typeof deps.forEach === "function") deps.forEach((d) => typeof d === "string" && nodes.add(d));
-  });
+  try {
+    if (!graph || typeof graph.forEach !== "function") return nodes;
+    graph.forEach((deps, importer) => {
+      if (typeof importer === "string" && !hasVaultOrHoldoutSegment(importer)) nodes.add(importer);
+      if (deps && typeof deps.forEach === "function") {
+        deps.forEach((d) => {
+          if (typeof d === "string" && !hasVaultOrHoldoutSegment(d)) nodes.add(d);
+        });
+      }
+    });
+  } catch {
+    // Ignore hostile graph traps.
+  }
   return nodes;
 }
 
@@ -581,7 +894,15 @@ export function collectTransitiveImporters(
   changedFiles: readonly string[],
   graph: ReadonlyMap<string, ReadonlySet<string>>
 ): string[] {
-  const starts = normalizeList(Array.isArray(changedFiles) ? changedFiles : []);
+  let raw: unknown[] = [];
+  if (safeIsArray(changedFiles)) {
+    try {
+      raw = [...changedFiles];
+    } catch {
+      raw = [];
+    }
+  }
+  const starts = normalizeList(raw);
   return [...bfsImporters(buildReverseGraph(graph), starts)].sort(cmp);
 }
 
@@ -603,10 +924,6 @@ interface FileMatch {
   kind: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function tokenize(s: string): string[] {
   return s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 }
@@ -618,11 +935,26 @@ function looksLikeFileToken(tok: string): boolean {
 
 function fileTokensFromCommand(value: unknown, push: (tok: string) => void): void {
   const parts: string[] = [];
-  if (typeof value === "string") parts.push(...value.split(/\s+/));
-  else if (Array.isArray(value)) {
-    for (const v of value) if (typeof v === "string") parts.push(...v.split(/\s+/));
+  const pushSplit = (str: string): void => {
+    const bounded = str.length > 8192 ? str.slice(0, 8192) : str;
+    for (const piece of bounded.split(/\s+/)) {
+      if (parts.length >= MAX_REF_TOKENS) return;
+      if (piece) parts.push(piece);
+    }
+  };
+  if (typeof value === "string") {
+    pushSplit(value);
+  } else if (safeIsArray(value)) {
+    try {
+      for (const v of value) {
+        if (parts.length >= MAX_REF_TOKENS) break;
+        if (typeof v === "string") pushSplit(v);
+      }
+    } catch {
+      // Ignore hostile array traps.
+    }
   }
-  for (let raw of parts.slice(0, MAX_REF_TOKENS)) {
+  for (let raw of parts) {
     raw = raw.replace(/^['"]+|['"]+$/g, "");
     if (raw.startsWith("-")) {
       const eq = raw.indexOf("=");
@@ -633,19 +965,30 @@ function fileTokensFromCommand(value: unknown, push: (tok: string) => void): voi
   }
 }
 
-function collectRouteStrings(value: unknown, out: string[], depth: number): void {
-  if (out.length >= MAX_ROUTE_STRINGS || depth > 3) return;
-  if (Array.isArray(value)) {
-    for (const item of value.slice(0, MAX_ROUTE_STRINGS)) collectRouteStrings(item, out, depth + 1);
+function collectRouteStrings(value: unknown, out: string[], depth: number, seen: WeakSet<object>): void {
+  if (out.length >= MAX_ROUTE_STRINGS || depth > 3 || value === null || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (safeIsArray(value)) {
+    try {
+      let count = 0;
+      for (const item of value) {
+        if (count++ >= MAX_ROUTE_STRINGS || out.length >= MAX_ROUTE_STRINGS) break;
+        collectRouteStrings(item, out, depth + 1, seen);
+      }
+    } catch {
+      // Ignore hostile array traps.
+    }
     return;
   }
   if (!isRecord(value)) return;
   for (const key of ROUTE_KEYS) {
-    const v = value[key];
+    const v = own(value, key);
     if (typeof v === "string" && out.length < MAX_ROUTE_STRINGS) out.push(v.slice(0, 2048));
   }
   for (const nested of ["request", "steps", "finallySteps"]) {
-    if (nested in value) collectRouteStrings(value[nested], out, depth + 1);
+    const nv = own(value, nested);
+    if (nv !== undefined) collectRouteStrings(nv, out, depth + 1, seen);
   }
 }
 
@@ -659,47 +1002,76 @@ function jsToTsVariants(ref: string): string[] {
   return [ref];
 }
 
-function prepareInvariants(contract: ContractV02, invariants: Invariant[], cwd?: string): PreparedInvariant[] {
-  const sources = Array.isArray(contract.target?.sources) ? contract.target.sources : [];
+function prepareInvariants(
+  contract: ContractV02,
+  entries: ReadonlyArray<{ inv: Record<string, unknown>; id: string; domain: Domain }>,
+  cwd?: string
+): PreparedInvariant[] {
+  const target = own(contract, "target");
+  const rawSources = own(target, "sources");
+  const sources: unknown[] = [];
+  if (safeIsArray(rawSources)) {
+    try {
+      for (const s of rawSources) sources.push(s);
+    } catch {
+      // Ignore hostile sources array traps.
+    }
+  }
   const sourceRefs = new Map<string, { kind: string; refs: string[] }>();
   for (const src of sources) {
-    if (!isRecord(src) || typeof src.id !== "string") continue;
+    const srcId = own(src, "id");
+    if (typeof srcId !== "string") continue;
     const refs: string[] = [];
-    fileTokensFromCommand(src.ref, (tok) => {
+    fileTokensFromCommand(own(src, "ref"), (tok) => {
       const norm = normalizeRelPath(tok, cwd);
       if (norm) refs.push(...jsToTsVariants(norm));
     });
-    sourceRefs.set(src.id, { kind: typeof src.kind === "string" ? src.kind : "", refs });
+    const srcKind = own(src, "kind");
+    sourceRefs.set(srcId, { kind: typeof srcKind === "string" ? srcKind : "", refs });
   }
 
-  return invariants.map((inv, index) => {
-    const domain = inferDomainForInvariant(inv);
-    const input: Record<string, unknown> = isRecord(inv.input) ? inv.input : {};
+  return entries.map(({ inv, id, domain }, index) => {
+    const rawInput = own(inv, "input");
+    const input: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
     const refs = new Set<string>();
     const addRef = (raw: unknown): void => {
       const norm = normalizeRelPath(raw, cwd);
       if (norm) for (const v of jsToTsVariants(norm)) refs.add(v);
     };
     // URL paths like "/users" normalize to null unless they are real files inside `cwd`.
-    for (const key of FILE_REF_KEYS) addRef(input[key]);
-    for (const key of COMMAND_KEYS) fileTokensFromCommand(input[key], addRef);
+    for (const key of FILE_REF_KEYS) addRef(own(input, key));
+    for (const key of COMMAND_KEYS) fileTokensFromCommand(own(input, key), addRef);
+    const invSourceId = own(inv, "sourceId");
     for (const [srcId, src] of sourceRefs) {
-      const applies = typeof inv.sourceId === "string" ? inv.sourceId === srcId : src.kind === domain || sources.length === 1;
+      const applies = typeof invSourceId === "string" ? invSourceId === srcId : src.kind === domain || sources.length === 1;
       if (applies) for (const r of src.refs) refs.add(r);
     }
 
     const routeStrings: string[] = [];
-    collectRouteStrings(input, routeStrings, 0);
-    routeStrings.push(inv.id);
-    if (typeof inv.description === "string") routeStrings.push(inv.description.slice(0, 4096));
-    if (Array.isArray(inv.tags)) for (const t of inv.tags.slice(0, 64)) if (typeof t === "string") routeStrings.push(t);
+    collectRouteStrings(input, routeStrings, 0, new WeakSet<object>());
+    routeStrings.push(id);
+    const desc = own(inv, "description");
+    if (typeof desc === "string") routeStrings.push(desc.slice(0, 4096));
+    const tags = own(inv, "tags");
+    if (safeIsArray(tags)) {
+      try {
+        let count = 0;
+        for (const t of tags) {
+          if (count++ >= 64) break;
+          if (typeof t === "string") routeStrings.push(t.slice(0, 256));
+        }
+      } catch {
+        // Ignore hostile tags array traps.
+      }
+    }
     const routeTokens = routeStrings.map(tokenize).filter((t) => t.length > 0);
+    const rawType = own(inv, "type");
 
     return {
       index,
-      id: inv.id,
+      id,
       domain,
-      type: typeof inv.type === "string" ? inv.type : "",
+      type: typeof rawType === "string" ? rawType : "",
       refs: [...refs],
       routeTokens
     };
@@ -777,6 +1149,16 @@ function matchFile(file: string, prepared: readonly PreparedInvariant[], explici
 // analysis
 // ---------------------------------------------------------------------------
 
+function isContractFile(p: string): boolean {
+  const lower = p.toLowerCase();
+  return (
+    lower === CONTRACT_PATH ||
+    lower.endsWith(`/${CONTRACT_PATH}`) ||
+    lower === ".vibecode/contract.lock.json" ||
+    lower.endsWith("/.vibecode/contract.lock.json")
+  );
+}
+
 /**
  * Maps changed files to impacted invariants/slices with fail-closed fallbacks to a full run.
  */
@@ -785,30 +1167,61 @@ export function analyzeImpact(
   changedFiles: readonly string[],
   options: ImpactAnalysisOptions = {}
 ): ImpactAnalysisReport {
-  if (!isRecord(contract) || !Array.isArray(contract.invariants)) {
+  const rawInvariants = own(contract, "invariants");
+  if (!isRecord(contract) || !safeIsArray(rawInvariants)) {
     throw new VibecodeError("CONTRACT_INVALID", "analyzeImpact requires a contract with an invariants array.");
   }
-  const opts: ImpactAnalysisOptions = isRecord(options) ? options : {};
   const seenIds = new Set<string>();
-  const invariants: Invariant[] = [];
-  for (const inv of contract.invariants) {
-    if (isRecord(inv) && typeof inv.id === "string" && inv.id && !seenIds.has(inv.id)) {
-      seenIds.add(inv.id);
-      invariants.push(inv);
+  const entries: Array<{ inv: Record<string, unknown>; id: string; domain: Domain }> = [];
+  try {
+    for (const inv of rawInvariants) {
+      const id = own(inv, "id");
+      if (isRecord(inv) && typeof id === "string" && id && !seenIds.has(id)) {
+        seenIds.add(id);
+        entries.push({ inv, id, domain: safeInferDomain(inv) });
+      }
+    }
+  } catch {
+    throw new VibecodeError("CONTRACT_INVALID", "analyzeImpact could not read contract.invariants safely.");
+  }
+  const indexById = new Map(entries.map((entry, i) => [entry.id, i] as const));
+  const prevFailedSet = new Set<number>();
+  const rawPrevFailed = own(options, "previousFailedIds");
+  if (safeIsArray(rawPrevFailed)) {
+    try {
+      for (const id of rawPrevFailed) {
+        const idx = typeof id === "string" ? indexById.get(id) : undefined;
+        if (idx !== undefined) prevFailedSet.add(idx);
+      }
+    } catch {
+      // Ignore hostile previousFailedIds traps.
     }
   }
-  const indexById = new Map(invariants.map((inv, i) => [inv.id, i] as const));
-  const prevFailed: number[] = [];
-  if (Array.isArray(opts.previousFailedIds)) {
-    for (const id of opts.previousFailedIds) {
-      const idx = typeof id === "string" ? indexById.get(id) : undefined;
-      if (idx !== undefined && !prevFailed.includes(idx)) prevFailed.push(idx);
+  const rawCwd = own(options, "cwd");
+  const cwd = typeof rawCwd === "string" && rawCwd.trim() ? rawCwd : undefined;
+  const selectAllOnEmpty = own(options, "selectAllOnEmpty") === true;
+  const includeSlices = own(options, "includeSlices") !== false;
+  const rawGraph = own(options, "graph") as ReadonlyMap<string, ReadonlySet<string>> | undefined;
+
+  let rawList: unknown[] = [];
+  let tooMany = false;
+  if (safeIsArray(changedFiles)) {
+    try {
+      let count = 0;
+      for (const item of changedFiles) {
+        if (count >= MAX_IMPACT_FILES_INPUT) {
+          tooMany = true;
+          break;
+        }
+        rawList.push(item);
+        count++;
+      }
+    } catch {
+      rawList = [];
+      tooMany = true; // Fail closed if changedFiles array throws during iteration.
     }
   }
-  const cwd = typeof opts.cwd === "string" && opts.cwd.trim() ? opts.cwd : undefined;
-  const rawList: readonly unknown[] = Array.isArray(changedFiles) ? changedFiles : [];
-  const tooMany = rawList.length > MAX_IMPACT_FILES_INPUT;
-  const changed = normalizeList(tooMany ? rawList.slice(0, MAX_IMPACT_FILES_INPUT) : rawList, cwd);
+  const changed = normalizeList(rawList, cwd);
   const changedSet = new Set(changed);
 
   const records = new Map<number, { kinds: Set<string>; files: Set<string> }>();
@@ -821,40 +1234,61 @@ export function analyzeImpact(
     rec.kinds.add(kind);
     if (file) rec.files.add(file);
   };
-  for (const idx of prevFailed) record(idx, "previous_failure");
+  for (const idx of prevFailedSet) record(idx, "previous_failure");
 
   let transitive: string[] = [];
   const finalize = (fallbackReason: ImpactFallbackReason, docsOnly = false): ImpactAnalysisReport => {
     const fallbackToFull = fallbackReason !== "none";
-    const selectedIdx = fallbackToFull ? new Set(invariants.map((_, i) => i)) : new Set(records.keys());
+    const selectedIdx = fallbackToFull ? new Set(entries.map((_, i) => i)) : new Set(records.keys());
     const selectedInvariantIds: string[] = [];
     const skippedInvariantIds: string[] = [];
-    invariants.forEach((inv, i) => (selectedIdx.has(i) ? selectedInvariantIds : skippedInvariantIds).push(inv.id));
+    entries.forEach((entry, i) => (selectedIdx.has(i) ? selectedInvariantIds : skippedInvariantIds).push(entry.id));
     const matches: InvariantImpactMatch[] = [];
-    invariants.forEach((inv, i) => {
+    entries.forEach((entry, i) => {
       const rec = records.get(i);
       if (!rec) return;
       matches.push({
-        id: inv.id,
-        domain: inferDomainForInvariant(inv),
+        id: scrubSingleLine(entry.id, 240) || `invariant-${i + 1}`,
+        domain: entry.domain,
         matchedBy: MATCH_KIND_ORDER.filter((k) => rec.kinds.has(k)),
-        files: sortedUnique([...rec.files].map(redactSensitiveText))
+        files: sortedUnique([...rec.files].map(scrubText))
       });
     });
     const affectedSliceIds: string[] = [];
-    if (opts.includeSlices !== false && Array.isArray(contract.slices)) {
+    const seenSlices = new Set<string>();
+    const rawSlices = includeSlices ? own(contract, "slices") : undefined;
+    if (safeIsArray(rawSlices)) {
       const selectedIds = new Set(selectedInvariantIds);
-      for (const slice of contract.slices) {
-        if (!isRecord(slice) || typeof slice.id !== "string" || !Array.isArray(slice.invariantIds)) continue;
-        if (affectedSliceIds.includes(slice.id)) continue;
-        if (slice.invariantIds.some((id) => typeof id === "string" && selectedIds.has(id))) affectedSliceIds.push(slice.id);
+      try {
+        for (const slice of rawSlices) {
+          const sliceId = own(slice, "id");
+          const sliceInvIds = own(slice, "invariantIds");
+          if (typeof sliceId !== "string" || !safeIsArray(sliceInvIds) || seenSlices.has(sliceId)) continue;
+          let hit = false;
+          try {
+            for (const id of sliceInvIds) {
+              if (typeof id === "string" && selectedIds.has(id)) {
+                hit = true;
+                break;
+              }
+            }
+          } catch {
+            hit = false;
+          }
+          if (hit) {
+            seenSlices.add(sliceId);
+            affectedSliceIds.push(sliceId);
+          }
+        }
+      } catch {
+        // Ignore hostile slices traps.
       }
     }
-    const total = invariants.length;
+    const total = entries.length;
     const skipped = skippedInvariantIds.length;
     return {
-      changedFiles: changed.map(redactSensitiveText),
-      transitiveFiles: transitive.map(redactSensitiveText),
+      changedFiles: changed.map(scrubText),
+      transitiveFiles: transitive.map(scrubText),
       selectedInvariantIds,
       skippedInvariantIds,
       affectedSliceIds,
@@ -873,11 +1307,11 @@ export function analyzeImpact(
 
   // ponytail: an oversized change set is treated as a broad blast radius rather than partially analyzed.
   if (tooMany) return finalize("shared_hub");
-  if (changedSet.has(CONTRACT_PATH)) return finalize("contract_changed");
+  if (changed.some(isContractFile)) return finalize("contract_changed");
   if (changed.some(isGlobalConfigFile)) return finalize("global_config");
-  if (changed.length === 0) return finalize(opts.selectAllOnEmpty === true ? "empty_selection_full" : "none");
+  if (changed.length === 0) return finalize(selectAllOnEmpty ? "empty_selection_full" : "none");
 
-  const prepared = prepareInvariants(contract, invariants, cwd);
+  const prepared = prepareInvariants(contract, entries, cwd);
   const docFiles = changed.filter(isDocFile);
   const codeFiles = changed.filter((f) => !isDocFile(f));
 
@@ -891,7 +1325,13 @@ export function analyzeImpact(
   if (codeFiles.length === 0 && !docMatched) return finalize("none", true);
 
   let graph: ReadonlyMap<string, ReadonlySet<string>> = new Map();
-  if (opts.graph && typeof opts.graph.forEach === "function") graph = opts.graph;
+  let hasGraphForEach = false;
+  try {
+    hasGraphForEach = Boolean(rawGraph && typeof rawGraph.forEach === "function");
+  } catch {
+    hasGraphForEach = false;
+  }
+  if (hasGraphForEach && rawGraph) graph = rawGraph;
   else if (cwd && codeFiles.length > 0) graph = buildLocalImportGraph(cwd);
 
   const reverse = buildReverseGraph(graph);
@@ -932,7 +1372,7 @@ export function analyzeImpact(
 
   if (sharedHub) return finalize("shared_hub");
   if (unmapped || (codeFiles.length > 0 && isImportGraphTruncated(graph))) return finalize("unmapped_code_change");
-  if (records.size === 0 && opts.selectAllOnEmpty === true) return finalize("empty_selection_full");
+  if (records.size === 0 && selectAllOnEmpty) return finalize("empty_selection_full");
   return finalize("none");
 }
 
@@ -944,22 +1384,32 @@ const ANSI = { bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32
 
 /** Renders an impact report for terminals: no ANSI unless `color: true`, all dynamic text sanitized. */
 export function formatPrettyImpact(report: ImpactAnalysisReport, options: { color?: boolean } = {}): string {
-  const color = options?.color === true;
+  const color = own(options, "color") === true;
   const paint = (code: string, text: string): string => (color ? `${code}${text}${ANSI.reset}` : text);
-  const clean = (v: unknown, max = 240): string => sanitizeSingleLine(String(v ?? ""), max);
-  const list = (items: unknown): string[] => (Array.isArray(items) ? items.map((x) => clean(x)) : []);
-  const r = isRecord(report) ? report : ({} as Partial<ImpactAnalysisReport>);
-  const summary = isRecord(r.summary) ? r.summary : { total: 0, selected: 0, skipped: 0, reductionPct: 0 };
+  const clean = (v: unknown, max = 240): string => scrubSingleLine(safeString(v), max);
+  const list = (items: unknown): string[] => {
+    if (!safeIsArray(items)) return [];
+    const out: string[] = [];
+    try {
+      for (const x of items) out.push(clean(x));
+    } catch {
+      // Ignore hostile array traps.
+    }
+    return out;
+  };
+  const r = isRecord(report) ? report : {};
+  const rawSummary = own(r, "summary");
+  const summary = isRecord(rawSummary) ? rawSummary : { total: 0, selected: 0, skipped: 0, reductionPct: 0 };
   const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   const lines: string[] = [];
 
   lines.push(
     paint(ANSI.bold, "Impact analysis: ") +
-      `${num(summary.selected)}/${num(summary.total)} invariants selected, ${num(summary.skipped)} skipped (${num(summary.reductionPct)}% reduction)`
+      `${num(own(summary, "selected"))}/${num(own(summary, "total"))} invariants selected, ${num(own(summary, "skipped"))} skipped (${num(own(summary, "reductionPct"))}% reduction)`
   );
   let mode: string;
-  if (r.fallbackToFull) mode = paint(ANSI.yellow, `FULL RUN (fallback: ${clean(r.fallbackReason, 40)})`);
-  else if (r.docsOnly) mode = paint(ANSI.green, "docs-only (re-checking previously failed invariants only)");
+  if (own(r, "fallbackToFull") === true) mode = paint(ANSI.yellow, `FULL RUN (fallback: ${clean(own(r, "fallbackReason"), 40)})`);
+  else if (own(r, "docsOnly") === true) mode = paint(ANSI.green, "docs-only (re-checking previously failed invariants only)");
   else mode = paint(ANSI.green, "targeted");
   lines.push(`Mode: ${mode}`);
 
@@ -972,22 +1422,46 @@ export function formatPrettyImpact(report: ImpactAnalysisReport, options: { colo
     for (const item of items.slice(0, MAX_LIST_IN_PRETTY)) lines.push(`  - ${item}`);
     if (items.length > MAX_LIST_IN_PRETTY) lines.push(paint(ANSI.dim, `  ... and ${items.length - MAX_LIST_IN_PRETTY} more`));
   };
-  section("Changed files", list(r.changedFiles));
-  const transitiveFiles = list(r.transitiveFiles);
+  section("Changed files", list(own(r, "changedFiles")));
+  const transitiveFiles = list(own(r, "transitiveFiles"));
   if (transitiveFiles.length > 0) section("Transitive importers", transitiveFiles);
 
-  const matchesById = new Map<string, InvariantImpactMatch>();
-  if (Array.isArray(r.matches)) for (const m of r.matches) if (isRecord(m) && typeof m.id === "string") matchesById.set(m.id, m);
-  const selectedLines = (Array.isArray(r.selectedInvariantIds) ? r.selectedInvariantIds : []).map((id) => {
-    const m = matchesById.get(id);
-    if (!m) return clean(id);
-    const via = list(m.matchedBy).join(", ");
-    const files = list(m.files);
+  const matchesById = new Map<string, Record<string, unknown>>();
+  const rawMatches = own(r, "matches");
+  if (safeIsArray(rawMatches)) {
+    try {
+      for (const m of rawMatches) {
+        const mId = own(m, "id");
+        if (isRecord(m) && typeof mId === "string") {
+          matchesById.set(mId, m);
+          const cleanedId = clean(mId);
+          if (cleanedId && !matchesById.has(cleanedId)) matchesById.set(cleanedId, m);
+        }
+      }
+    } catch {
+      // Ignore hostile matches array traps.
+    }
+  }
+  const selectedIds: unknown[] = [];
+  const rawSelected = own(r, "selectedInvariantIds");
+  if (safeIsArray(rawSelected)) {
+    try {
+      for (const id of rawSelected) selectedIds.push(id);
+    } catch {
+      // Ignore hostile array traps.
+    }
+  }
+  const selectedLines = selectedIds.map((id) => {
+    const cleanedId = clean(id);
+    const m = (typeof id === "string" ? matchesById.get(id) : undefined) ?? matchesById.get(cleanedId);
+    if (!m) return cleanedId;
+    const via = list(own(m, "matchedBy")).join(", ");
+    const files = list(own(m, "files"));
     const fileText = files.length ? `: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ", ..." : ""}` : "";
-    return `${clean(id)} [${clean(m.domain, 20)}] via ${via}${fileText}`;
+    return `${cleanedId} [${clean(own(m, "domain"), 20)}] via ${via}${fileText}`;
   });
   section("Selected invariants", selectedLines);
-  const slices = list(r.affectedSliceIds);
+  const slices = list(own(r, "affectedSliceIds"));
   if (slices.length > 0) lines.push(`${paint(ANSI.cyan, "Affected slices:")} ${slices.slice(0, MAX_LIST_IN_PRETTY).join(", ")}`);
   return `${lines.join("\n")}\n`;
 }
