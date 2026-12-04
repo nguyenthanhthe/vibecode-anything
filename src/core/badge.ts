@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { redactSensitiveText as redactCoreSensitiveText } from "./security.js";
 import { ensureDir } from "./store.js";
 import type { GateStatus, InvariantResult, ParityReport, SliceStatus, SliceSummary } from "./types.js";
 
@@ -111,40 +112,7 @@ function formatCoord(value: number): string {
 }
 
 function redactSensitiveText(input: string): string {
-  let out = String(input);
-  // Mask vault paths (.vibecode-vault/... and holdouts.json paths)
-  out = out.replace(/[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/(?:[A-Za-z]:\\|\/)[^\s"'`<>()[\]{}]*holdouts?(?:-[a-f0-9]+)?\.json/gi, "[REDACTED_VAULT_PATH]");
-  // Mask URL basic auth credentials (scheme://user:pass@host)
-  out = out.replace(/(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi, "$1[REDACTED]$3");
-  // Mask sensitive URL query parameters
-  out = out.replace(
-    /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|client_secret)=)([^&#\s"'`<>]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask Cookie / Set-Cookie header values (may contain semicolons and spaces)
-  out = out.replace(
-    /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask quoted header strings such as -H "Authorization: Bearer ..." or -H 'X-Api-Key: ...'
-  out = out.replace(
-    /(["']\s*(?:authorization|proxy-authorization|x-api-key|x-auth-token)\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask JSON/object header pairs such as "Authorization": "Bearer ..."
-  out = out.replace(
-    /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b["']\s*[:=]\s*["'])(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask unquoted header assignments such as Authorization: Bearer ... or X-Api-Key=abc
-  out = out.replace(
-    /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^\s"'`;&,}\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask standalone Bearer tokens
-  out = out.replace(/(\bBearer\s+)([A-Za-z0-9._~+/=-]{2,})/gi, "$1[REDACTED]");
-  return out;
+  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
 }
 
 function escapeTableCell(value: string): string {
@@ -190,7 +158,10 @@ function getSafeHoldoutHint(item: InvariantResult): string {
     item.failures[0].trim().length > 0 &&
     !/\.vibecode-vault|holdouts?(?:-[a-f0-9]+)?\.json/i.test(item.failures[0])
   ) {
-    return normalizeSingleLine(redactSensitiveText(item.failures[0]));
+    const candidate = normalizeSingleLine(redactSensitiveText(item.failures[0]));
+    if (candidate && !candidate.includes("[REDACTED_VAULT_PATH]")) {
+      return candidate;
+    }
   }
   return "Holdout invariant failed (expected details redacted)";
 }
@@ -236,7 +207,7 @@ function writeFileAtomically(outPath: string, content: string): string {
 }
 
 export function renderParityBadgeSvg(report: ParityReport, options: BadgeOptions = {}): string {
-  const rawLabel = normalizeSingleLine(options.label ?? "") || DEFAULT_BADGE_LABEL;
+  const rawLabel = normalizeSingleLine(redactSensitiveText(options.label ?? "")) || DEFAULT_BADGE_LABEL;
   const status = report.gate?.status ?? "fail";
   const style = resolveGateStyle(status);
   const pct = Math.round(clamp01(report.compositeScore) * 100);

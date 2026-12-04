@@ -148,15 +148,30 @@ const MAX_LOCK_NAME_LENGTH = 256;
 const MAX_LOCK_COMMAND_LENGTH = 4096;
 const MAX_LOCK_PATH_LENGTH = 512;
 const MAX_LOCK_DATE_LENGTH = 64;
+const MAX_CANONICAL_CONTRACT_BYTES = 16 * 1024 * 1024;
+const MAX_CANONICAL_JSON_DEPTH = 64;
+const MAX_SLICE_NOTES_LENGTH = 4096;
 const MAX_EXPORT_WALK_DEPTH = 6;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const CONTROL_CHAR_NON_WS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f]+/g;
 const WINDOWS_DRIVE_ANY_RE = /^[A-Za-z]:/;
 const SHELL_UNSAFE_BIN_PATH_RE = /[\x00-\x1f\x7f$`;&|<>()'"\\!%^*?~#{}[\]]/;
 const SAFE_BIN_NAME_RE = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/;
 const MUTABLE_SLICE_FIELDS = new Set(["status", "lastVerifiedAt", "lastScore", "notes"]);
+const ALLOWED_SLICE_FIELDS = new Set([
+  "id",
+  "title",
+  "description",
+  "invariantIds",
+  "dependsOn",
+  "status",
+  "lastVerifiedAt",
+  "lastScore",
+  "notes"
+]);
 
 const STANDARD_MANIFEST_FILES = ["package.json", "tsconfig.json", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile"] as const;
 const COMMON_ENTRY_FILES = [
@@ -268,21 +283,50 @@ export function computeFileSha256(filePath: string): string {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
-function stableJsonStringify(value: unknown): string {
+function stableJsonStringify(value: unknown, depth = 0, seen = new WeakSet<object>()): string {
+  if (depth > MAX_CANONICAL_JSON_DEPTH) {
+    throw new Error("Canonical JSON depth limit exceeded.");
+  }
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => (item === undefined ? "null" : stableJsonStringify(item))).join(",")}]`;
+  if (seen.has(value)) {
+    throw new Error("Circular reference in canonical JSON.");
   }
-  const rec = value as Record<string, unknown>;
-  const keys = Object.keys(rec).sort(compareAscii);
-  const parts: string[] = [];
-  for (const key of keys) {
-    if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
-    const val = rec[key];
-    if (val === undefined) continue;
-    parts.push(`${JSON.stringify(key)}:${stableJsonStringify(val)}`);
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => (item === undefined ? "null" : stableJsonStringify(item, depth + 1, seen))).join(",")}]`;
+    }
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec).sort(compareAscii);
+    const parts: string[] = [];
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+      const val = rec[key];
+      if (val === undefined) continue;
+      parts.push(`${JSON.stringify(key)}:${stableJsonStringify(val, depth + 1, seen)}`);
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(value);
   }
-  return `{${parts.join(",")}}`;
+}
+
+function isValidSliceNotes(notes: unknown): boolean {
+  if (notes === undefined) return true;
+  if (typeof notes !== "string" || notes.length > MAX_SLICE_NOTES_LENGTH) return false;
+  if (CONTROL_CHAR_NON_WS_RE.test(notes)) return false;
+  return redactSensitiveText(notes) === notes;
+}
+
+function isValidSliceVerifiedAt(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= MAX_LOCK_DATE_LENGTH &&
+    !CONTROL_CHAR_RE.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
 }
 
 function inspectCanonicalContract(contractPath: string): { sha256: string; hasValidSlices: boolean } | null {
@@ -290,17 +334,22 @@ function inspectCanonicalContract(contractPath: string): { sha256: string; hasVa
   let parsed: unknown;
   try {
     const resolved = path.resolve(contractPath);
-    if (!fs.statSync(resolved).isFile()) return null;
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size > MAX_CANONICAL_CONTRACT_BYTES) return null;
     parsed = JSON.parse(fs.readFileSync(resolved, "utf8"));
   } catch {
     return null;
   }
   if (!isRecord(parsed)) return null;
 
-  const canonical: Record<string, unknown> = {};
+  const canonical = Object.create(null) as Record<string, unknown>;
   let hasValidSlices = false;
+  let hasDangerousTopKey = false;
   for (const key of Object.keys(parsed)) {
     if (!Object.prototype.hasOwnProperty.call(parsed, key)) continue;
+    if (DANGEROUS_KEYS.has(key)) {
+      hasDangerousTopKey = true;
+    }
     if (key === "slices" && Array.isArray(parsed.slices)) {
       let slicesValid = parsed.slices.length > 0;
       canonical.slices = parsed.slices.map((entry) => {
@@ -308,22 +357,34 @@ function inspectCanonicalContract(contractPath: string): { sha256: string; hasVa
           slicesValid = false;
           return entry;
         }
+        const id = getOwn(entry, "id");
+        const title = getOwn(entry, "title");
+        const invariantIds = getOwn(entry, "invariantIds");
         const status = getOwn(entry, "status");
         const lastVerifiedAt = getOwn(entry, "lastVerifiedAt");
         const lastScore = getOwn(entry, "lastScore");
         const notes = getOwn(entry, "notes");
         if (
+          typeof id !== "string" ||
+          !id.trim() ||
+          typeof title !== "string" ||
+          !title.trim() ||
+          !Array.isArray(invariantIds) ||
           (status !== undefined && (typeof status !== "string" || !VALID_SLICE_STATUSES.has(status))) ||
-          (lastVerifiedAt !== undefined && typeof lastVerifiedAt !== "string") ||
+          !isValidSliceVerifiedAt(lastVerifiedAt) ||
           (lastScore !== undefined &&
             (typeof lastScore !== "number" || !Number.isFinite(lastScore) || lastScore < 0 || lastScore > 1)) ||
-          (notes !== undefined && typeof notes !== "string")
+          !isValidSliceNotes(notes)
         ) {
           slicesValid = false;
         }
-        const cleaned: Record<string, unknown> = {};
+        const cleaned = Object.create(null) as Record<string, unknown>;
         for (const sk of Object.keys(entry)) {
-          if (Object.prototype.hasOwnProperty.call(entry, sk) && !MUTABLE_SLICE_FIELDS.has(sk)) {
+          if (!Object.prototype.hasOwnProperty.call(entry, sk)) continue;
+          if (DANGEROUS_KEYS.has(sk) || !ALLOWED_SLICE_FIELDS.has(sk)) {
+            slicesValid = false;
+          }
+          if (!MUTABLE_SLICE_FIELDS.has(sk)) {
             cleaned[sk] = entry[sk];
           }
         }
@@ -335,9 +396,16 @@ function inspectCanonicalContract(contractPath: string): { sha256: string; hasVa
     }
   }
 
+  let serialized: string;
+  try {
+    serialized = stableJsonStringify(canonical);
+  } catch {
+    return null;
+  }
+
   return {
-    sha256: crypto.createHash("sha256").update(stableJsonStringify(canonical), "utf8").digest("hex"),
-    hasValidSlices
+    sha256: crypto.createHash("sha256").update(serialized, "utf8").digest("hex"),
+    hasValidSlices: hasValidSlices && !hasDangerousTopKey
   };
 }
 
@@ -771,6 +839,24 @@ function sanitizeInvariantForLock(inv: Invariant): Invariant {
   return next;
 }
 
+function sanitizeSliceForLock(slice: ContractSlice): ContractSlice {
+  const cleanNotes =
+    typeof slice.notes === "string"
+      ? redactLockValue(slice.notes).slice(0, MAX_SLICE_NOTES_LENGTH)
+      : undefined;
+  return {
+    id: slice.id,
+    title: redactLockValue(slice.title),
+    invariantIds: Array.isArray(slice.invariantIds) ? [...slice.invariantIds] : [],
+    status: slice.status,
+    ...(typeof slice.description === "string" ? { description: redactLockValue(slice.description) } : {}),
+    ...(Array.isArray(slice.dependsOn) ? { dependsOn: [...slice.dependsOn] } : {}),
+    ...(typeof slice.lastVerifiedAt === "string" ? { lastVerifiedAt: slice.lastVerifiedAt } : {}),
+    ...(typeof slice.lastScore === "number" ? { lastScore: slice.lastScore } : {}),
+    ...(cleanNotes !== undefined ? { notes: cleanNotes } : {})
+  };
+}
+
 function sanitizeSourceMetaValue(value: unknown, depth: number): unknown {
   if (depth > 5) return "[REDACTED]";
   if (typeof value === "string") return redactLockValue(value);
@@ -1066,7 +1152,7 @@ async function lockProjectUnlocked(
     const derived = deriveDefaultSlices(contract);
     if (derived.length > 0) contract.slices = derived;
   } else if (Array.isArray(options.slices) && options.slices.length > 0) {
-    contract.slices = options.slices;
+    contract.slices = options.slices.map(sanitizeSliceForLock);
   }
 
   const contractPath = writeContract(contract, rootDir, {
@@ -1155,7 +1241,8 @@ async function lockProjectUnlocked(
   }
 
   const contractSha256 = computeFileSha256(contractPath);
-  const canonicalContractSha256 = computeCanonicalContractSha256(contractPath) ?? undefined;
+  const canonicalInfo = inspectCanonicalContract(contractPath);
+  const canonicalContractSha256 = canonicalInfo?.hasValidSlices ? canonicalInfo.sha256 : undefined;
   const redactedTarget =
     verifyTarget !== undefined
       ? ingested.domain === "repo" && path.resolve(rootDir, verifyTarget) === rootDir
@@ -1534,17 +1621,25 @@ export function checkLockStatus(cwd = process.cwd()): LockCheckResult {
         issues.push(`Refusing to verify ${CONTRACT_FILE} resolving outside workspace root.`);
       } else {
         currentContractSha256 = computeFileSha256(contractReal);
-        if (currentContractSha256.toLowerCase() !== manifest.contractSha256.toLowerCase()) {
-          const canonical = manifest.canonicalContractSha256 ? inspectCanonicalContract(contractReal) : null;
-          const sliceMetadataOnly =
+        const rawMatches = currentContractSha256.toLowerCase() === manifest.contractSha256.toLowerCase();
+        if (manifest.canonicalContractSha256) {
+          const canonical = inspectCanonicalContract(contractReal);
+          const canonicalMatches =
             Boolean(canonical?.hasValidSlices) &&
-            canonical!.sha256.toLowerCase() === manifest.canonicalContractSha256!.toLowerCase();
-          if (!sliceMetadataOnly) {
+            canonical!.sha256.toLowerCase() === manifest.canonicalContractSha256.toLowerCase();
+          if (!canonicalMatches) {
             contractTampered = true;
             issues.push(
-              `Contract tamper detected: ${CONTRACT_FILE} SHA-256 (${currentContractSha256.slice(0, 12)}) does not match locked SHA-256 (${manifest.contractSha256.slice(0, 12)}).`
+              rawMatches
+                ? `Contract tamper detected: ${LOCK_FILE} canonicalContractSha256 does not match ${CONTRACT_FILE} canonical slice integrity.`
+                : `Contract tamper detected: ${CONTRACT_FILE} SHA-256 (${currentContractSha256.slice(0, 12)}) does not match locked SHA-256 (${manifest.contractSha256.slice(0, 12)}).`
             );
           }
+        } else if (!rawMatches) {
+          contractTampered = true;
+          issues.push(
+            `Contract tamper detected: ${CONTRACT_FILE} SHA-256 (${currentContractSha256.slice(0, 12)}) does not match locked SHA-256 (${manifest.contractSha256.slice(0, 12)}).`
+          );
         }
       }
     } catch (err: unknown) {

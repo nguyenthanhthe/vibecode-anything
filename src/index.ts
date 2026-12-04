@@ -368,11 +368,18 @@ export type {
   SpecKind
 } from "./discovery/discover.js";
 
+// Security helpers
+export {
+  hasCrossPlatformPathEscape,
+  redactSensitiveText
+} from "./core/security.js";
+
 // Refactor safety lock
 export {
   LOCK_FILE,
   autoInferLockTarget,
   checkLockStatus,
+  computeCanonicalContractSha256,
   computeFileSha256,
   computeWorkspaceFingerprint,
   formatPrettyLock,

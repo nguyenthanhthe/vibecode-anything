@@ -7,6 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { redactSensitiveText as redactCoreSensitiveText } from "./security.js";
 import { ensureDir } from "./store.js";
 import type { InvariantResult, ParityReport } from "./types.js";
 
@@ -122,40 +123,7 @@ function escapeXml(value: string): string {
 }
 
 function redactSensitiveText(input: string): string {
-  let out = String(input);
-  // Mask vault paths (.vibecode-vault/... and holdouts[-hash].json paths)
-  out = out.replace(/[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/[^\s"'`<>()[\]{}]*\bholdouts?(?:-[a-f0-9]+)?\.json\b/gi, "[REDACTED_VAULT_PATH]");
-  // Mask URL basic auth credentials (scheme://user:pass@host)
-  out = out.replace(/(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi, "$1[REDACTED]$3");
-  // Mask sensitive URL query parameters
-  out = out.replace(
-    /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|client_secret)=)([^&#\s"'`<>]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask Cookie / Set-Cookie header values (may contain semicolons and spaces)
-  out = out.replace(
-    /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask quoted header strings such as -H "Authorization: Bearer ..." or -H 'X-Api-Key: ...'
-  out = out.replace(
-    /(["']\s*(?:authorization|proxy-authorization|x-api-key|x-auth-token)\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask JSON/object header pairs such as "Authorization": "Bearer ..."
-  out = out.replace(
-    /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b["']\s*[:=]\s*["'])(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask unquoted header assignments such as Authorization: Bearer ... or X-Api-Key=abc
-  out = out.replace(
-    /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^\s"'`;&,}\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  // Mask standalone Bearer tokens
-  out = out.replace(/(\bBearer\s+)([A-Za-z0-9._~+/=-]{2,})/gi, "$1[REDACTED]");
-  return out;
+  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
 }
 
 function isHoldoutResult(item: InvariantResult): boolean {
@@ -277,7 +245,7 @@ function writeFileAtomically(outPath: string, content: string): string {
 }
 
 export function renderSarifReport(report: ParityReport, options: SarifReportOptions = {}): string {
-  const toolVersion = normalizeSingleLine(options.toolVersion ?? "") || DEFAULT_TOOL_VERSION;
+  const toolVersion = normalizeSingleLine(redactSensitiveText(options.toolVersion ?? "")) || DEFAULT_TOOL_VERSION;
   const cleanContractName = options.contractName?.trim()
     ? normalizeSingleLine(redactSensitiveText(options.contractName))
     : "";
@@ -385,7 +353,7 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
     });
   }
 
-  const cleanTimestamp = typeof report.timestamp === "string" ? normalizeSingleLine(report.timestamp) : "";
+  const cleanTimestamp = typeof report.timestamp === "string" ? normalizeSingleLine(redactSensitiveText(report.timestamp)) : "";
   const invocation: SarifInvocation = {
     executionSuccessful: Boolean(report.gate?.passed),
     ...(cleanTimestamp ? { endTimeUtc: cleanTimestamp } : {})
@@ -437,7 +405,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
     ? normalizeSingleLine(redactSensitiveText(options.target))
     : "";
   const timestamp =
-    (typeof report.timestamp === "string" && normalizeSingleLine(report.timestamp)) ||
+    (typeof report.timestamp === "string" && normalizeSingleLine(redactSensitiveText(report.timestamp))) ||
     new Date().toISOString();
 
   const items = Array.isArray(report.results) ? report.results : [];

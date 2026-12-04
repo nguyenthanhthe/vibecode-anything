@@ -6,6 +6,16 @@ import { performance } from "node:perf_hooks";
 import test from "node:test";
 
 import {
+  renderParityBadgeSvg,
+  renderPrCommentMarkdown
+} from "../dist/core/badge.js";
+import {
+  renderJunitXml,
+  renderSarifReport
+} from "../dist/core/ci-formats.js";
+import { scoreReport } from "../dist/core/parity.js";
+import { makeDefaultContract } from "../dist/core/schema.js";
+import {
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
   isInsideVaultDirectory,
@@ -16,6 +26,11 @@ import {
 } from "../dist/core/security.js";
 import { updateSliceProgress } from "../dist/core/slices.js";
 import { readContract, writeContract } from "../dist/core/store.js";
+import {
+  computeCanonicalContractSha256 as sdkComputeCanonicalContractSha256,
+  hasCrossPlatformPathEscape as sdkHasCrossPlatformPathEscape,
+  redactSensitiveText as sdkRedactSensitiveText
+} from "../dist/index.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import {
   checkLockStatus,
@@ -370,4 +385,482 @@ test("Lock + Slices integrity: slice progress updates preserve valid lock while 
     assert.equal(legacyMismatch.contractTampered, true);
     assert.equal(legacyMismatch.valid, false);
   });
+});
+
+test("adversarial canonical contract hash: blocks __proto__/extra smuggling, all immutable slice edits, forged lock.json, deep JSON, and secret/huge notes", async () => {
+  await withTempVaultAndWs(
+    "vibecode-redteam-lock-",
+    async ({ cwd, vaultDir }) => {
+      fs.mkdirSync(path.join(cwd, "bin"), { recursive: true });
+      fs.writeFileSync(
+        path.join(cwd, "package.json"),
+        JSON.stringify({ name: "rt-cli", version: "1.0.0", type: "module", bin: { rt: "./bin/cli.mjs" } }, null, 2) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(cwd, "bin", "cli.mjs"),
+        [
+          "const args = process.argv.slice(2);",
+          'if (args.includes("--help")) { console.log("Usage: rt alpha | beta"); process.exit(0); }',
+          'if (args[0] === "alpha") { console.log("alpha-ok"); process.exit(0); }',
+          'if (args[0] === "beta") { console.log("beta-ok"); process.exit(0); }',
+          'console.log("ready");'
+        ].join("\n") + "\n",
+        "utf8"
+      );
+
+      // 1. Unsliced lock must omit canonicalContractSha256 and reject injected canonicalContractSha256 / whitespace tampering
+      const unsliced = await lockProject({ cwd, probes: ["alpha"], strict: true });
+      assert.equal(unsliced.ok, true);
+      assert.equal(unsliced.manifest.canonicalContractSha256, undefined);
+      const unslicedLockPath = resolveLockPath(cwd);
+      const unslicedLockRaw = fs.readFileSync(unslicedLockPath, "utf8");
+      const unslicedContractRaw = fs.readFileSync(unsliced.contractPath, "utf8");
+      const unslicedCanonical = computeCanonicalContractSha256(unsliced.contractPath);
+      assert.ok(unslicedCanonical);
+
+      // Inject matching canonicalContractSha256 into unsliced lock.json + append whitespace to contract.json -> MUST fail!
+      const forgedUnslicedManifest = {
+        ...(JSON.parse(unslicedLockRaw) as Record<string, unknown>),
+        canonicalContractSha256: unslicedCanonical
+      };
+      fs.writeFileSync(unslicedLockPath, JSON.stringify(forgedUnslicedManifest, null, 2) + "\n", "utf8");
+      assert.equal(checkLockStatus(cwd).valid, false, "forged canonicalContractSha256 on unsliced contract must fail even untouched");
+      assert.equal(checkLockStatus(cwd).contractTampered, true);
+
+      fs.writeFileSync(unsliced.contractPath, `${unslicedContractRaw}  \n`, "utf8");
+      const forgedWsCheck = checkLockStatus(cwd);
+      assert.equal(forgedWsCheck.contractTampered, true);
+      assert.equal(forgedWsCheck.valid, false);
+
+      // 2. Lock with two explicit slices (including description, dependsOn, and caller-supplied secret in notes to verify lock-time redaction)
+      const baseContract = readContract(cwd);
+      const invIds = baseContract.invariants.map((i) => i.id);
+      assert.ok(invIds.length >= 2, "expected at least 2 visible invariants");
+      const sliced = await lockProject({
+        cwd,
+        force: true,
+        probes: ["alpha", "beta"],
+        strict: true,
+        slices: [
+          {
+            id: "slice-a",
+            title: "Alpha commands",
+            description: "Core alpha behavior",
+            invariantIds: [invIds[0]],
+            status: "pending",
+            notes: `initial sk_live_callerSecret1234567890 ${vaultDir}/ws/holdouts.json`
+          },
+          {
+            id: "slice-b",
+            title: "Beta commands",
+            description: "Dependent beta behavior",
+            invariantIds: invIds.slice(1),
+            dependsOn: ["slice-a"],
+            status: "pending"
+          }
+        ]
+      });
+      assert.equal(sliced.ok, true);
+      assert.ok(sliced.manifest.canonicalContractSha256);
+
+      const goodContractRaw = fs.readFileSync(sliced.contractPath, "utf8");
+      const goodLockRaw = fs.readFileSync(unslicedLockPath, "utf8");
+      assert.equal(goodContractRaw.includes("sk_live_callerSecret1234567890"), false, "lockProject must redact secrets in options.slices");
+      assert.equal(goodContractRaw.includes(vaultDir), false, "lockProject must redact vault dir in options.slices");
+
+      const baseCanonical = computeCanonicalContractSha256(sliced.contractPath);
+      assert.equal(baseCanonical, sliced.manifest.canonicalContractSha256);
+      assert.equal(checkLockStatus(cwd).valid, true);
+
+      const assertTampered = (label: string, mutatedContractText: string): void => {
+        fs.writeFileSync(sliced.contractPath, mutatedContractText, "utf8");
+        const status = checkLockStatus(cwd);
+        assert.equal(status.contractTampered, true, `${label}: expected contractTampered=true`);
+        assert.equal(status.valid, false, `${label}: expected valid=false`);
+        assert.equal(({} as Record<string, unknown>).polluted, undefined, `${label}: Object.prototype must remain clean`);
+      };
+
+      // 2a. Smuggle `__proto__` into slices[0] AND top-level contract.json (raw JSON text so JSON.parse makes own `__proto__`)
+      const protoInSlice = goodContractRaw.replace(
+        '"id": "slice-a"',
+        '"__proto__": {"polluted": true}, "id": "slice-a"'
+      );
+      assert.notEqual(protoInSlice, goodContractRaw);
+      fs.writeFileSync(sliced.contractPath, protoInSlice, "utf8");
+      assert.notEqual(
+        computeCanonicalContractSha256(sliced.contractPath),
+        baseCanonical,
+        "__proto__ inside slices[0] must change canonicalContractSha256"
+      );
+      assertTampered("__proto__ inside slices[0]", protoInSlice);
+
+      const protoAtRoot = `{"__proto__":{"polluted":true},${goodContractRaw.trimStart().slice(1)}`;
+      fs.writeFileSync(sliced.contractPath, protoAtRoot, "utf8");
+      assert.notEqual(
+        computeCanonicalContractSha256(sliced.contractPath),
+        baseCanonical,
+        "__proto__ at contract root must change canonicalContractSha256"
+      );
+      assertTampered("__proto__ at root", protoAtRoot);
+
+      // 2b. Smuggle constructor / extra property into slices[0] and mutate every immutable slice field
+      const cloneParsed = (): Record<string, unknown> => JSON.parse(goodContractRaw) as Record<string, unknown>;
+      const mutateSlice = (label: string, fn: (slices: Array<Record<string, unknown>>) => void): void => {
+        const doc = cloneParsed();
+        fn(doc.slices as Array<Record<string, unknown>>);
+        assertTampered(label, JSON.stringify(doc, null, 2) + "\n");
+      };
+
+      mutateSlice("extra property in slices[0]", (s) => { s[0].extra = "evil"; });
+      mutateSlice("constructor property in slices[0]", (s) => {
+        Object.defineProperty(s[0], "constructor", { value: { evil: true }, enumerable: true, configurable: true });
+      });
+      mutateSlice("modify slices[0].invariantIds", (s) => { s[0].invariantIds = [invIds[0], invIds[1]]; });
+      mutateSlice("modify slices[1].dependsOn", (s) => { s[1].dependsOn = []; });
+      mutateSlice("modify slices[0].id", (s) => { s[0].id = "slice-a-tampered"; });
+      mutateSlice("modify slices[0].title", (s) => { s[0].title = "Tampered title"; });
+      mutateSlice("modify slices[0].description", (s) => { s[0].description = "Tampered description"; });
+      mutateSlice("add a slice", (s) => {
+        s.push({ id: "slice-c", title: "Extra", invariantIds: [invIds[0]], status: "pending" });
+      });
+      mutateSlice("remove a slice", (s) => { s.pop(); });
+
+      // 2c. Malicious mutable slice fields: huge notes, NUL/control in notes, secrets in notes, invalid lastVerifiedAt, invalid lastScore
+      mutateSlice("huge slices[0].notes", (s) => { s[0].notes = "x".repeat(10_000); });
+      mutateSlice("NUL byte in slices[0].notes", (s) => { s[0].notes = "clean\x00hidden"; });
+      mutateSlice("Stripe secret in slices[0].notes", (s) => { s[0].notes = "key sk_live_secretSmuggled12345"; });
+      mutateSlice("Bearer token in slices[0].notes", (s) => { s[0].notes = "Authorization: Bearer smuggled_tok_123"; });
+      mutateSlice("vault path in slices[0].notes", (s) => { s[0].notes = `ref ${vaultDir}/ws/holdouts.json`; });
+      mutateSlice("invalid lastVerifiedAt", (s) => { s[0].lastVerifiedAt = "not-a-valid-date"; });
+      mutateSlice("control char in lastVerifiedAt", (s) => { s[0].lastVerifiedAt = "2026-12-04T00:00:00.000Z\n"; });
+      mutateSlice("out-of-range lastScore", (s) => { s[0].lastScore = 1.5; });
+      mutateSlice("negative lastScore", (s) => { s[0].lastScore = -0.01; });
+
+      // 2d. Deeply nested JSON (depth 200) must NOT throw RangeError; canonical hash returns null and lock check flags tamper
+      const deepNested = `${'{"a":'.repeat(200)}1${"}".repeat(200)}`;
+      fs.writeFileSync(sliced.contractPath, deepNested, "utf8");
+      assert.equal(computeCanonicalContractSha256(sliced.contractPath), null);
+      const deepCheck = checkLockStatus(cwd);
+      assert.equal(deepCheck.contractTampered, true);
+      assert.equal(deepCheck.valid, false);
+
+      // Restore clean contract and test forged lock.json cases
+      fs.writeFileSync(sliced.contractPath, goodContractRaw, "utf8");
+      assert.equal(checkLockStatus(cwd).valid, true);
+
+      // 2e. Forged lock.json with invalid hex canonicalContractSha256
+      for (const badHash of ["not-hex", "abc123", "g".repeat(64), "", null, 42]) {
+        const badManifest = { ...(JSON.parse(goodLockRaw) as Record<string, unknown>), canonicalContractSha256: badHash };
+        fs.writeFileSync(unslicedLockPath, JSON.stringify(badManifest, null, 2) + "\n", "utf8");
+        assert.equal(readLockManifest(cwd), null, `invalid canonicalContractSha256 ${JSON.stringify(badHash)} must fail validation`);
+        const st = checkLockStatus(cwd);
+        assert.equal(st.valid, false);
+      }
+
+      // 2f. Forged lock.json with mismatched valid 64-char hex canonicalContractSha256 even when raw contract.json matches!
+      const mismatchedManifest = {
+        ...(JSON.parse(goodLockRaw) as Record<string, unknown>),
+        canonicalContractSha256: "0".repeat(64)
+      };
+      fs.writeFileSync(unslicedLockPath, JSON.stringify(mismatchedManifest, null, 2) + "\n", "utf8");
+      const mismatchedCheck = checkLockStatus(cwd);
+      assert.equal(mismatchedCheck.contractTampered, true, "mismatched canonicalContractSha256 must fail even when raw SHA matches");
+      assert.equal(mismatchedCheck.valid, false);
+    },
+    { vaultSubdir: "my custom vault 123" }
+  );
+});
+
+test("adversarial path, vault symlink (existing + nonexistent), case-folding, and trivial VIBECODE_VAULT_DIR hardening", async () => {
+  // Extended cross-platform path escape inputs
+  for (const bad of [
+    "..\\..\\",
+    "sub\\..\\..\\x",
+    "\\\\server\\share",
+    "\\server\\share",
+    "\\etc\\passwd",
+    "/\\server/share",
+    "\\/server/share",
+    "C:relative",
+    "a\0b",
+    "a\rb",
+    "a\nb",
+    "a\tb",
+    "a/..\\../b",
+    "a/b/..\\..\\..\\c"
+  ]) {
+    assert.equal(hasCrossPlatformPathEscape(bad), true, `expected path escape true for ${JSON.stringify(bad)}`);
+  }
+  assert.equal(hasCrossPlatformPathEscape("C:\\Windows"), process.platform !== "win32");
+
+  // isPathWithinDir rejects control chars & non-strings
+  const base = path.resolve(os.tmpdir(), "vibecode-rt-base");
+  assert.equal(isPathWithinDir(path.join(base, "sub\0evil"), base), false);
+  assert.equal(isPathWithinDir(path.join(base, "sub\nevil"), base), false);
+  assert.equal(isPathWithinDir(base, `${base}\0`), false);
+
+  // hasVaultOrHoldoutSegment case-folding and .tmp holdouts
+  assert.equal(hasVaultOrHoldoutSegment("C:\\Users\\Demo\\.VIBECODE-VAULT\\x\\HOLDOUTS.JSON"), true);
+  assert.equal(hasVaultOrHoldoutSegment("nested/holdout-deadbeef.json.tmp"), true);
+
+  // Symlink into VIBECODE_VAULT_DIR (both existing and non-existent targets), Windows case-folded vault dirs, trivial roots
+  await withTempVaultAndWs(
+    "vibecode-rt-vault-",
+    ({ cwd, vaultDir }) => {
+      const safeFile = path.join(cwd, "safe.txt");
+      fs.writeFileSync(safeFile, "ok", "utf8");
+      const linkDir = path.join(cwd, "vault-junction");
+      fs.symlinkSync(vaultDir, linkDir, process.platform === "win32" ? "junction" : "dir");
+
+      // Non-existent nested file through symlink into VIBECODE_VAULT_DIR MUST be caught!
+      assert.equal(isInsideVaultDirectory(path.join(linkDir, "future-sub", "not-created-yet.png")), true);
+      assert.equal(isInsideVaultDirectory(path.join(vaultDir, "future-sub", "not-created-yet.png")), true);
+
+      if (process.platform === "win32") {
+        assert.equal(isInsideVaultDirectory(path.join(vaultDir.toUpperCase(), "CaseFold", "secret.png")), true);
+        assert.equal(isInsideVaultDirectory(path.join(vaultDir.toLowerCase(), "casefold", "secret.png")), true);
+        assert.equal(isInsideVaultDirectory(`\\\\?\\${path.join(vaultDir, "extended.png")}`), true);
+      }
+
+      assert.equal(isInsideVaultDirectory(safeFile), false);
+
+      // Trivial VIBECODE_VAULT_DIR values must NOT trap normal workspace paths or corrupt URLs
+      const prev = process.env.VIBECODE_VAULT_DIR;
+      try {
+        for (const trivial of ["", "   ", "/", "\\", ".", "..", "C:\\"]) {
+          process.env.VIBECODE_VAULT_DIR = trivial;
+          assert.equal(
+            isInsideVaultDirectory(safeFile),
+            false,
+            `trivial VIBECODE_VAULT_DIR=${JSON.stringify(trivial)} must not falsely mark cwd file as inside vault`
+          );
+          assert.equal(
+            redactSensitiveText("https://api.example.test/v1/health"),
+            "https://api.example.test/v1/health",
+            `trivial VIBECODE_VAULT_DIR=${JSON.stringify(trivial)} must not corrupt URLs`
+          );
+        }
+      } finally {
+        process.env.VIBECODE_VAULT_DIR = prev;
+      }
+    },
+    { vaultSubdir: "My Custom Vault 123" }
+  );
+});
+
+test("adversarial secret redaction completeness (JWT, Basic user:pass, curl Cookie, AWS, GitHub, unquoted spaced vault) & ReDoS", () => {
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = "/tmp/my custom vault 123";
+  try {
+    const jwt =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwicm9sZSI6ImFkbWluIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+    const ghPat = "github_pat_11AAAAAA0000000000000_BBBBBBBBBBBBBBBBBBBB";
+    const awsKey = "AKIAIOSFODNN7EXAMPLE";
+
+    const lines = [
+      "stripe sk_live_51AbCdEf123456 sk_test_51AbCdEf123456 rk_live_51AbCdEf123456 rk_test_51AbCdEf123456 pk_live_51AbCdEf123456",
+      `openai sk-proj-OpenAiSecretKey123456 github ghp_GitHubSecret123456 ${ghPat} aws ${awsKey}`,
+      `standalone jwt ${jwt}`,
+      "Authorization: Bearer bearer_tok_987654",
+      "Basic alice:superSecretBasicPass99 and Basic dXNlcjpwYXNz",
+      'Cookie: a=1; b="cookie_secret_val_99"',
+      'curl -H "Cookie: sid=curl_dq_cookie_88" -H "X-Api-Key: multi word api secret" "https://user:urlPass77@host.example/?api_key=q_abc&access_token=q_def&page=7"',
+      `curl -H 'Cookie: a=1; b="curl_sq_cookie_66"' https://host.example/safe`,
+      "X-Api-Key: xak_inline_secret_55",
+      "JWT_SECRET=xyz_jwt_env_44",
+      "VIBECODE_VAULT_DIR=/tmp/my custom vault 123",
+      "read /tmp/my custom vault 123/ws1/secret.json failed"
+    ].join("\n");
+
+    const redacted = redactSensitiveText(lines);
+    const forbidden = [
+      "sk_live_51AbCdEf123456",
+      "sk_test_51AbCdEf123456",
+      "rk_live_51AbCdEf123456",
+      "rk_test_51AbCdEf123456",
+      "pk_live_51AbCdEf123456",
+      "sk-proj-OpenAiSecretKey123456",
+      "ghp_GitHubSecret123456",
+      ghPat,
+      awsKey,
+      jwt,
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+      "bearer_tok_987654",
+      "alice:superSecretBasicPass99",
+      "superSecretBasicPass99",
+      "dXNlcjpwYXNz",
+      "cookie_secret_val_99",
+      "curl_dq_cookie_88",
+      "multi word api secret",
+      "user:urlPass77",
+      "urlPass77",
+      "q_abc",
+      "q_def",
+      "curl_sq_cookie_66",
+      "xak_inline_secret_55",
+      "xyz_jwt_env_44",
+      "/tmp/my custom vault 123",
+      "custom vault 123",
+      "secret.json"
+    ];
+    for (const secret of forbidden) {
+      assert.equal(redacted.includes(secret), false, `redactSensitiveText leaked: ${secret}\nOutput:\n${redacted}`);
+    }
+    assert.ok(redacted.includes("host.example/?api_key=[REDACTED]&access_token=[REDACTED]&page=7"));
+    assert.ok(redacted.includes("https://host.example/safe"));
+
+    // Additional 250KB ReDoS payloads targeting JWT, quoted cookies, quoted headers, Basic auth, and env patterns
+    const extraRedosPayloads: Array<[string, string]> = [
+      ["250KB eyJ no-dot storm", "eyJ" + "a".repeat(250_000)],
+      ["250KB eyJ 2-seg storm", "eyJaaaaaaa.bbbbbbb ".repeat(13_500)],
+      ["250KB quoted Cookie =", '"Cookie: ' + '="'.repeat(125_000)],
+      ["250KB quoted Auth =", '"Authorization: ' + 'a='.repeat(125_000)],
+      ["250KB Basic storm", "Basic ".repeat(42_000)],
+      ["250KB SECRET spaces storm", ("SECRET" + " ".repeat(20) + "x ").repeat(9_000) + "="]
+    ];
+    for (const [label, payload] of extraRedosPayloads) {
+      const t0 = performance.now();
+      redactSensitiveText(payload);
+      const elapsedMs = performance.now() - t0;
+      assert.ok(elapsedMs < 50, `${label} exceeded 50ms ReDoS SLA: ${elapsedMs.toFixed(1)}ms`);
+    }
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+  }
+});
+
+test("CI exporters (SARIF 2.1.0, JUnit XML, SVG badge, PR Markdown) redact Stripe sk_/rk_, Bearer, JWT, and custom VIBECODE_VAULT_DIR", async () => {
+  await withTempVaultAndWs(
+    "vibecode-ci-redteam-",
+    ({ vaultDir }) => {
+      const customVaultFile = path.join(vaultDir, "ws99", "secret-holdout.dat");
+      const jwt =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjaV91c2VyIn0.signaturePayloadSecret12345";
+      const contract = makeDefaultContract({
+        name: "billing-service",
+        domain: "api",
+        source: "https://api.example.test"
+      });
+
+      const report = scoreReport(
+        contract,
+        [
+          {
+            id: "inv-billing-secret",
+            type: "http",
+            severity: "hard",
+            status: "fail",
+            score: 0,
+            durationMs: 42,
+            failures: [
+              `Charge failed with sk_live_stripeCiSecret12345 rk_live_restrictedCi12345 sk-proj-openaiCiSecret12345 jwt=${jwt} from ${customVaultFile}`
+            ],
+            repro: `curl -H "Authorization: Bearer bearer_ci_secret_999" -H "X-Api-Key: rk_test_restrictedTest999" "https://api.example.test/v1/charges?page=1"`
+          },
+          {
+            id: "inv-holdout-custom-vault",
+            type: "http",
+            severity: "hard",
+            status: "fail",
+            score: 0,
+            durationMs: 15,
+            failures: [`Failed loading ${customVaultFile} expected SECRET_CUSTOM_VAULT_HOLDOUT_42`],
+            metrics: { redacted: true }
+          }
+        ],
+        {
+          antiCheat: {
+            status: "suspected",
+            reasons: [`Read ${customVaultFile} with sk_live_antiCheatSecret12345 and Bearer anti_cheat_bearer_77`]
+          }
+        }
+      );
+
+      const sarifRaw = renderSarifReport(report, {
+        contractName: `billing sk_live_nameSecret12345`,
+        target: customVaultFile
+      });
+      const sarif = JSON.parse(sarifRaw) as {
+        runs: Array<{
+          results: Array<{
+            ruleId: string;
+            message: { text: string };
+            locations: Array<{ physicalLocation: { artifactLocation: { uri: string } } }>;
+          }>;
+        }>;
+      };
+      // Custom VIBECODE_VAULT_DIR target must fall back to default contract URI in SARIF
+      assert.equal(
+        sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
+        ".vibecode/contract.json"
+      );
+      const holdoutSarif = sarif.runs[0].results.find((r) => r.ruleId === "vibecode/inv-holdout-custom-vault");
+      assert.equal(holdoutSarif?.message.text, "Holdout invariant failed (expected details redacted)");
+
+      const junitRaw = renderJunitXml(report, {
+        suiteName: `suite rk_live_suiteSecret12345`,
+        target: `${customVaultFile} Authorization: Bearer junit_target_bearer_88`
+      });
+      assert.ok(junitRaw.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n'));
+      assert.ok(junitRaw.endsWith("</testsuites>\n"));
+
+      const badgeSvg = renderParityBadgeSvg(report, {
+        label: `parity sk_live_badgeSecret12345 rk_live_badgeRestr12345 Authorization: Bearer badge_bearer_55 ${customVaultFile}`
+      });
+      assert.match(badgeSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+      assert.match(badgeSvg, /<\/svg>\s*$/);
+
+      const prMd = renderPrCommentMarkdown(report, {
+        contractName: `billing sk_live_mdSecret12345`,
+        target: `${customVaultFile} rk_live_mdTarget12345`,
+        reportHtmlPath: ".vibecode/report.html"
+      });
+      assert.ok(prMd.includes("Holdout invariant failed (expected details redacted)"));
+      assert.ok(prMd.includes("https://api.example.test/v1/charges?page=1"));
+
+      const forbidden = [
+        "sk_live_stripeCiSecret12345",
+        "rk_live_restrictedCi12345",
+        "sk-proj-openaiCiSecret12345",
+        jwt,
+        "bearer_ci_secret_999",
+        "rk_test_restrictedTest999",
+        "SECRET_CUSTOM_VAULT_HOLDOUT_42",
+        "sk_live_antiCheatSecret12345",
+        "anti_cheat_bearer_77",
+        "sk_live_nameSecret12345",
+        "rk_live_suiteSecret12345",
+        "junit_target_bearer_88",
+        "sk_live_badgeSecret12345",
+        "rk_live_badgeRestr12345",
+        "badge_bearer_55",
+        "sk_live_mdSecret12345",
+        "rk_live_mdTarget12345",
+        vaultDir,
+        "secret-holdout.dat"
+      ];
+
+      for (const [formatName, output] of [
+        ["SARIF", sarifRaw],
+        ["JUnit XML", junitRaw],
+        ["SVG Badge", badgeSvg],
+        ["PR Markdown", prMd]
+      ] as const) {
+        for (const secret of forbidden) {
+          assert.equal(output.includes(secret), false, `${formatName} leaked forbidden secret/vault: ${secret}`);
+        }
+      }
+    },
+    { vaultSubdir: "my custom vault 123" }
+  );
+});
+
+test("SDK entry point exports redactSensitiveText, hasCrossPlatformPathEscape, and computeCanonicalContractSha256", () => {
+  assert.equal(sdkRedactSensitiveText, redactSensitiveText);
+  assert.equal(sdkHasCrossPlatformPathEscape, hasCrossPlatformPathEscape);
+  assert.equal(sdkComputeCanonicalContractSha256, computeCanonicalContractSha256);
+  assert.equal(sdkRedactSensitiveText("key sk_live_sdkExportCheck12345"), "key [REDACTED]");
+  assert.equal(sdkHasCrossPlatformPathEscape("sub\\..\\..\\evil"), true);
 });

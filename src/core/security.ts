@@ -15,15 +15,16 @@ const CONTROL_CHARS_NON_WS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g;
 // eslint-disable-next-line no-control-regex
 const UNSAFE_PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
 
-const UNC_OR_DEVICE_PATH_RE = /^(?:\\\\|\/\/)/;
+const UNC_OR_DEVICE_PATH_RE = /^[\\/]{2}/;
 const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
 const WINDOWS_DRIVE_ANY_RE = /^[A-Za-z]:/;
 const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+const TRIVIAL_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]*$/;
 
 const TOKEN_RE = /[^\s"'`<>()[\]{}=]+/g;
-const HOLDOUT_FILENAME_RE = /^holdouts?(?:-[a-z0-9._-]+)?\.json$/i;
+const HOLDOUT_FILENAME_RE = /^holdouts?(?:-[a-z0-9._-]+)?\.json(?:\.tmp)?$/i;
 const HOLDOUT_TOKEN_RE =
-  /(?:^|[\\/_])holdouts?(?:-[a-z0-9._-]{1,64})?\.json(?:$|[?#:,;.])|\bholdouts?(?:-[a-z0-9._-]{1,64})?\.json\b/i;
+  /(?:^|[\\/_])holdouts?(?:-[a-z0-9._-]{1,64})?\.json(?:\.tmp)?(?:$|[?#:,;.])|\bholdouts?(?:-[a-z0-9._-]{1,64})?\.json(?:\.tmp)?\b/i;
 
 const VAULT_ENV_ASSIGN_RE =
   /(\bVIBECODE_VAULT_DIR\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
@@ -34,7 +35,10 @@ const SENSITIVE_QUERY_PARAM_RE =
   /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
 const SENSITIVE_JSON_FIELD_RE =
   /(["']\b(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["'][ \t]*[:=][ \t]*["'])((?:\\[^\r\n]|[^"'\\\r\n])+)(["'])/gi;
-const SENSITIVE_COOKIE_RE = /(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)([^\r\n}]+)/gi;
+const SENSITIVE_COOKIE_RE =
+  /("[ \t]{0,8}\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(?:\\[^\r\n]|="[^"\r\n]*"?|=(?!")|[^"=\\\r\n])+|('[ \t]{0,8}\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)(?:\\[^\r\n]|='[^'\r\n]*'?|=(?!')|[^'=\\\r\n])+|(\b(?:set-cookie|cookie)\b[ \t]*[:=][ \t]*)[^\r\n}]+/gi;
+const QUOTED_SENSITIVE_HEADER_RE =
+  /("[ \t]{0,8}\b(?:authorization|proxy-authorization|x-[a-z0-9-]{0,24}(?:key|token|secret|auth))\b[ \t]*[:=][ \t]*)(?:\\[^\r\n]|="[^"\r\n]*"?|=(?!")|[^"=\\\r\n])+|('[ \t]{0,8}\b(?:authorization|proxy-authorization|x-[a-z0-9-]{0,24}(?:key|token|secret|auth))\b[ \t]*[:=][ \t]*)(?:\\[^\r\n]|='[^'\r\n]*'?|=(?!')|[^'=\\\r\n])+/gi;
 const SENSITIVE_HEADER_VALUE_RE =
   /(\b(?:authorization|proxy-authorization|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|password|passwd|secret)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)[ \t]+)?[^\s'",;})&#]+)/gi;
 const SENSITIVE_ENV_KEYWORD_RE =
@@ -44,9 +48,9 @@ const SENSITIVE_ENV_ASSIGN_RE =
 const DIGEST_AUTH_RE =
   /(\bDigest[ \t]+)(?:[A-Za-z0-9_]{1,32}=(?:"[^"\r\n]*"|[^\s,;]+)(?:[ \t]*,[ \t]*[A-Za-z0-9_]{1,32}=(?:"[^"\r\n]*"|[^\s,;]+))*|[A-Za-z0-9._~+/=-]{3,})/gi;
 const AUTH_SCHEME_TOKEN_RE =
-  /(\b(?:Bearer|Basic|Token|ApiKey)[ \t]+)(?:[A-Za-z0-9._~+/=-]{3,}|[^:\s"'`<>]{1,128}:[^\s"'`<>]{1,256})/gi;
+  /(\b(?:Bearer|Basic|Token|ApiKey)[ \t]+)(?:[^:\s"'`<>]{1,128}:[^\s"'`<>]{1,256}|[A-Za-z0-9._~+/=-]{3,})/gi;
 const STANDALONE_API_KEY_RE =
-  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,})\b/g;
+  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|whsec_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})(?![A-Za-z0-9_-])/g;
 
 const ENV_EXAMPLE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template"]);
 const SECRET_EXACT_NAMES: ReadonlySet<string> = new Set([
@@ -62,16 +66,25 @@ function asciiLowerSlash(value: string): string {
   return value.replace(/[A-Z\\]/g, (ch) => (ch === "\\" ? "/" : ch.toLowerCase()));
 }
 
+function isTrivialVaultPath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || UNSAFE_PATH_CONTROL_RE.test(trimmed)) return true;
+  if (/^[\\/]+$/.test(trimmed) || TRIVIAL_DRIVE_ROOT_RE.test(trimmed)) return true;
+  const noTrailing = trimmed.replace(/[\\/]+$/, "");
+  if (noTrailing.length < 3 || noTrailing === "." || noTrailing === "..") return true;
+  if (path.parse(noTrailing).root === noTrailing) return true;
+  const abs = path.resolve(noTrailing);
+  if (abs === path.parse(abs).root) return true;
+  return false;
+}
+
 function getActiveVaultPrefixes(): string[] {
   const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (!envVault) return [];
+  if (!envVault || isTrivialVaultPath(envVault)) return [];
   const out = new Set<string>();
   const addVariant = (candidate: string): void => {
+    if (isTrivialVaultPath(candidate)) return;
     const trimmed = candidate.trim().replace(/[\\/]+$/, "");
-    if (trimmed.length < 3 || trimmed === "." || trimmed === "..") return;
-    if (path.parse(trimmed).root === trimmed) return;
-    const abs = path.resolve(trimmed);
-    if (abs === path.parse(abs).root) return;
     out.add(asciiLowerSlash(trimmed));
   };
   addVariant(envVault);
@@ -119,11 +132,6 @@ export function redactSensitiveText(text: string): string {
   out = out.replace(CONTROL_CHARS_NON_WS_RE, "");
 
   let norm = asciiLowerSlash(out);
-  if (norm.includes("vibecode_vault_dir")) {
-    out = out.replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
-    norm = asciiLowerSlash(out);
-  }
-
   const vaultPrefixes = getActiveVaultPrefixes();
   const matchedPrefixes = vaultPrefixes.filter((p) => norm.includes(p));
   if (matchedPrefixes.length > 0) {
@@ -132,6 +140,11 @@ export function redactSensitiveText(text: string): string {
       out = redactSpacedVaultPrefixes(out, spaced);
       norm = asciiLowerSlash(out);
     }
+  }
+
+  if (norm.includes("vibecode_vault_dir")) {
+    out = out.replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
+    norm = asciiLowerSlash(out);
   }
 
   const tokenPrefixes = matchedPrefixes.filter((p) => !p.includes(" "));
@@ -157,11 +170,22 @@ export function redactSensitiveText(text: string): string {
     if (out.includes("=") && (out.includes("?") || out.includes("&"))) {
       out = out.replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]");
     }
-    if (out.includes('"') || out.includes("'")) {
+    const hasQuotes = out.includes('"') || out.includes("'");
+    if (hasQuotes) {
       out = out.replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3");
     }
+    out = out.replace(
+      SENSITIVE_COOKIE_RE,
+      (_match, dq: string | undefined, sq: string | undefined, bare: string | undefined) =>
+        `${dq ?? sq ?? bare ?? ""}[REDACTED]`
+    );
+    if (hasQuotes) {
+      out = out.replace(
+        QUOTED_SENSITIVE_HEADER_RE,
+        (_match, dq: string | undefined, sq: string | undefined) => `${dq ?? sq ?? ""}[REDACTED]`
+      );
+    }
     out = out
-      .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
       .replace(DIGEST_AUTH_RE, "$1[REDACTED]")
       .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]");
     if (SENSITIVE_ENV_KEYWORD_RE.test(out)) {
@@ -225,7 +249,8 @@ export function isPathWithinDir(
   baseDir: string,
   options: { allowEqual?: boolean } = {}
 ): boolean {
-  if (!targetPath || !baseDir) return false;
+  if (typeof targetPath !== "string" || typeof baseDir !== "string" || !targetPath || !baseDir) return false;
+  if (UNSAFE_PATH_CONTROL_RE.test(targetPath) || UNSAFE_PATH_CONTROL_RE.test(baseDir)) return false;
   const allowEqual = options.allowEqual !== false;
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(targetPath);
@@ -260,6 +285,7 @@ export function hasVaultOrHoldoutSegment(relPath: string): boolean {
 function collectVaultRoots(): string[] {
   const roots: string[] = [];
   const addRoot = (raw: string): void => {
+    if (isTrivialVaultPath(raw)) return;
     const abs = path.resolve(raw);
     if (abs === path.parse(abs).root) return;
     roots.push(abs);
@@ -274,30 +300,68 @@ function collectVaultRoots(): string[] {
   };
   addRoot(path.join(os.homedir(), ".vibecode-vault"));
   const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (envVault) addRoot(envVault);
+  if (envVault && !isTrivialVaultPath(envVault)) addRoot(envVault);
   return roots;
 }
 
+function resolvePathViaExistingAncestor(absPath: string): string | null {
+  let probe = absPath;
+  const trailing: string[] = [];
+  for (let steps = 0; steps < 64; steps++) {
+    try {
+      if (fs.existsSync(probe)) {
+        const realAncestor = fs.realpathSync(probe);
+        return trailing.length > 0 ? path.join(realAncestor, ...trailing.reverse()) : realAncestor;
+      }
+    } catch {
+      return null;
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    trailing.push(path.basename(probe));
+    probe = parent;
+  }
+  return null;
+}
+
 /**
- * Returns true if `targetPath` (or its `realpathSync` target when existing) refers
+ * Returns true if `targetPath` (or its `realpathSync` / ancestor / symlink target) refers
  * to a vault/holdout path or lies inside `VIBECODE_VAULT_DIR` or `~/.vibecode-vault`.
  */
 export function isInsideVaultDirectory(targetPath: string): boolean {
   if (typeof targetPath !== "string" || !targetPath.trim()) return false;
   const trimmed = targetPath.trim();
+  if (UNSAFE_PATH_CONTROL_RE.test(trimmed)) return false;
   if (hasVaultOrHoldoutSegment(trimmed)) return true;
 
-  const candidates = [path.resolve(trimmed)];
+  const normalizedTarget =
+    process.platform === "win32" && trimmed.startsWith("\\\\?\\")
+      ? trimmed.slice(4)
+      : trimmed;
+  const resolved = path.resolve(normalizedTarget);
+  const candidates = new Set<string>([resolved]);
+
+  const viaAncestor = resolvePathViaExistingAncestor(resolved);
+  if (viaAncestor) {
+    if (hasVaultOrHoldoutSegment(viaAncestor)) return true;
+    candidates.add(viaAncestor);
+  }
+
   try {
-    if (fs.existsSync(candidates[0])) {
-      const real = fs.realpathSync(candidates[0]);
-      if (real !== candidates[0]) {
-        if (hasVaultOrHoldoutSegment(real)) return true;
-        candidates.push(real);
+    const lstat = fs.lstatSync(resolved);
+    if (lstat.isSymbolicLink()) {
+      const linkTarget = fs.readlinkSync(resolved);
+      const resolvedLink = path.resolve(path.dirname(resolved), linkTarget);
+      if (hasVaultOrHoldoutSegment(resolvedLink)) return true;
+      candidates.add(resolvedLink);
+      const linkViaAncestor = resolvePathViaExistingAncestor(resolvedLink);
+      if (linkViaAncestor) {
+        if (hasVaultOrHoldoutSegment(linkViaAncestor)) return true;
+        candidates.add(linkViaAncestor);
       }
     }
   } catch {
-    // ignore inaccessible target path
+    // ignore missing or inaccessible target path
   }
 
   for (const vaultRoot of collectVaultRoots()) {
