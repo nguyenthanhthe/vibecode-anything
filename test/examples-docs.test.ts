@@ -255,6 +255,33 @@ test(
   }
 );
 
+test(
+  "examples/10-export-tests-bruno-merge/run.ts executes Bruno/Insomnia ingest, merge, lint, and standalone export-tests cleanly",
+  { timeout: 90000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "10-export-tests-bruno-merge");
+    const beforeFiles = listFilesSorted(exDir);
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 90000
+    });
+    assert.equal(res.status, 0, `10-export-tests-bruno-merge failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+    assert.match(res.stdout, /1\. bruno ingest -> ok \(/);
+    assert.match(res.stdout, /2\. insomnia yaml ingest -> ok \(/);
+    assert.match(res.stdout, /3\. merge --with -> exit 0 \(/);
+    assert.match(res.stdout, /4\. lint --pretty -> exit 0 \(\[PASS\], /);
+    assert.match(
+      res.stdout,
+      /5\. export-tests \+ standalone node --test pass\/fail -> ok \(exported 3 tests, pass=exit 0, mutated=exit 1\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -273,7 +300,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "05-openapi-yaml-rebuild", "README.md"),
     path.join(ROOT, "examples", "07-curl-postman-rebuild", "README.md"),
     path.join(ROOT, "examples", "08-graphql-api-rebuild", "README.md"),
-    path.join(ROOT, "examples", "09-http-file-regression", "README.md")
+    path.join(ROOT, "examples", "09-http-file-regression", "README.md"),
+    path.join(ROOT, "examples", "10-export-tests-bruno-merge", "README.md")
   ];
 
   for (const file of docPaths) {
