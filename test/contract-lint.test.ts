@@ -1,0 +1,609 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { lintContract, formatPrettyLint } from "../dist/core/lint.js";
+import type { ContractLintReport } from "../dist/core/lint.js";
+import { makeDefaultContract } from "../dist/core/schema.js";
+import type { ContractV02 } from "../dist/core/types.js";
+
+const ANSI_RE = /\x1b\[[0-9;]*m/;
+
+function makeCleanContract(): ContractV02 {
+  const base = makeDefaultContract({
+    name: "sample-api",
+    domain: "api",
+    source: "https://api.example.com"
+  });
+  return {
+    ...base,
+    target: {
+      name: "sample-api",
+      domains: ["api", "cli"],
+      sources: [
+        { id: "src-1", kind: "api", ref: "https://api.example.com/v1?api_key=[REDACTED]&token={{API_TOKEN}}", meta: {} }
+      ]
+    },
+    invariants: [
+      {
+        id: "inv-health",
+        domain: "api",
+        type: "http",
+        severity: "hard",
+        description: "Health endpoint returns 200 with redacted auth placeholders",
+        tags: ["api"],
+        sourceId: "src-1",
+        input: {
+          method: "GET",
+          path: "/health",
+          headers: {
+            Authorization: "Bearer [REDACTED]",
+            "X-API-Key": "{{API_KEY}}",
+            "X-CSRF-Token": "[REDACTED_CSRF]",
+            "X-XSRF-Token": "",
+            Cookie: "[REDACTED]"
+          },
+          query: {
+            token: "[REDACTED]",
+            api_key: "{{API_KEY}}",
+            page: 1
+          }
+        },
+        expected: {
+          status: 200,
+          jsonSubset: { ok: true }
+        },
+        tolerance: {}
+      },
+      {
+        id: "inv-help",
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        description: "CLI help flag succeeds cleanly (Cookie: [REDACTED])",
+        tags: ["cli"],
+        sourceId: "src-1",
+        input: { args: ["--help"] },
+        expected: { exitCode: 0, stdoutContains: ["Usage"] },
+        tolerance: {}
+      }
+    ],
+    slices: [
+      {
+        id: "slice-api",
+        title: "API health",
+        invariantIds: ["inv-health"],
+        status: "pending"
+      },
+      {
+        id: "slice-cli",
+        title: "CLI help",
+        invariantIds: ["inv-help"],
+        dependsOn: ["slice-api"],
+        status: "pending"
+      }
+    ]
+  };
+}
+
+test("lintContract passes a clean contract with redacted placeholders and valid slices", () => {
+  const contract = makeCleanContract();
+  const report = lintContract(contract);
+
+  assert.equal(report.ok, true);
+  assert.equal(report.strict, false);
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.summary, {
+    invariants: 2,
+    hard: 2,
+    soft: 0,
+    errors: 0,
+    warnings: 0
+  });
+  assert.deepEqual(report.issues, []);
+});
+
+test("lintContract handles non-object and schema-invalid contracts without throwing", () => {
+  for (const invalid of [null, undefined, "not-an-object", 42, []]) {
+    const report = lintContract(invalid);
+    assert.equal(report.ok, false);
+    assert.equal(report.exitCode, 1);
+    assert.equal(report.summary.invariants, 0);
+    assert.ok(report.summary.errors >= 1);
+    assert.ok(report.issues.some((i) => i.code === "SCHEMA_INVALID" && i.severity === "error"));
+  }
+
+  const badSchema = {
+    schemaVersion: 123,
+    target: { name: 99, domains: ["bogus-domain"], sources: [] },
+    thresholds: { hardBehavioralParity: 2.5, softPerceptualParity: -1 },
+    invariants: [
+      {
+        id: "inv-bad",
+        domain: "unknown",
+        type: "invalid_type",
+        severity: "critical",
+        description: "bad",
+        tags: [],
+        input: {},
+        expected: { exitCode: 0 },
+        tolerance: {}
+      }
+    ]
+  };
+  const report = lintContract(badSchema);
+  assert.equal(report.ok, false);
+  assert.equal(report.exitCode, 1);
+  const schemaIssues = report.issues.filter((i) => i.code === "SCHEMA_INVALID");
+  assert.ok(schemaIssues.length >= 6);
+  assert.ok(schemaIssues.every((i) => i.severity === "error"));
+});
+
+test("lintContract catches every secret and vault leak vector without echoing raw secret literals", () => {
+  const secrets = {
+    authBearer: "eyJhbGciOiJIUzI1NiJ9.SuperSecretPayloadToken999.SigXYZ",
+    apiKeyHeader: "sk_live_header_secret_442211",
+    proxyAuth: "Basic cHJveHlVc2VyOnByb3h5UGFzczk5",
+    authTokenHeader: "xauth_secret_token_7788",
+    csrfHeader: "csrf_secret_val_5566",
+    xsrfHeader: "xsrf_secret_val_3344",
+    cookieHeader: "session_id=cookie_header_secret_1122",
+    setCookieHeader: "sid=set_cookie_resp_secret_9988; HttpOnly",
+    basicAuthPass: "Hunter2BasicAuthPass77",
+    urlQueryApiKey: "sk_url_query_secret_6655",
+    structQueryToken: "tok_structured_query_secret_2233",
+    descBearer: "rawDescBearerToken_ABC123456789",
+    sliceBearer: "sliceNotesBearerTok_XYZ987654",
+    rawCookieText: "raw_cookie_desc_secret_8899",
+    vaultDirPath: "/home/dev/.vibecode-vault/a1b2c3d4e5f6/secret-store",
+    holdoutsFilePath: ".vibecode/holdouts.json",
+    holdoutShardPath: "/tmp/holdout-deadbeef99.json"
+  };
+
+  const contract = makeCleanContract();
+  contract.target.sources = [
+    {
+      id: "src-1",
+      kind: "api",
+      ref: `https://alice:${secrets.basicAuthPass}@api.example.com/v1?api_key=${secrets.urlQueryApiKey}`,
+      meta: { vault: secrets.vaultDirPath }
+    }
+  ];
+  contract.invariants = [
+    {
+      id: "inv-leaks-1",
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description: `Uses Bearer ${secrets.descBearer} and Cookie: ${secrets.rawCookieText}`,
+      tags: ["api"],
+      sourceId: "src-1",
+      input: {
+        method: "POST",
+        path: `/items?access_token=${secrets.structQueryToken}`,
+        headers: {
+          Authorization: `Bearer ${secrets.authBearer}`,
+          "X-API-Key": secrets.apiKeyHeader,
+          "Proxy-Authorization": secrets.proxyAuth,
+          "X-Auth-Token": secrets.authTokenHeader,
+          "X-CSRF-Token": secrets.csrfHeader,
+          "X-XSRF-Token": secrets.xsrfHeader,
+          Cookie: secrets.cookieHeader
+        },
+        query: {
+          refresh_token: secrets.structQueryToken
+        }
+      },
+      expected: {
+        status: 200,
+        headers: {
+          "Set-Cookie": secrets.setCookieHeader
+        },
+        bodyContains: `see ${secrets.holdoutsFilePath}`
+      },
+      tolerance: {}
+    }
+  ];
+  contract.slices = [
+    {
+      id: "slice-1",
+      title: "Leaked slice",
+      invariantIds: ["inv-leaks-1"],
+      notes: `Bearer ${secrets.sliceBearer} loaded from ${secrets.holdoutShardPath}`,
+      status: "pending"
+    }
+  ];
+
+  const report = lintContract(contract);
+  assert.equal(report.ok, false);
+  assert.equal(report.exitCode, 1);
+
+  const secretIssues = report.issues.filter((i) => i.code === "SECRET_EXPOSED");
+  assert.ok(secretIssues.length >= 14, `Expected >= 14 SECRET_EXPOSED issues, got ${secretIssues.length}`);
+  assert.ok(secretIssues.every((i) => i.severity === "error"));
+
+  // Check specific paths were caught
+  const paths = new Set(secretIssues.map((i) => i.path));
+  assert.ok(paths.has("$.target.sources[0].ref"));
+  assert.ok(paths.has("$.target.sources[0].meta.vault"));
+  assert.ok(paths.has("$.invariants[0].description"));
+  assert.ok(paths.has("$.invariants[0].input.headers.Authorization"));
+  assert.ok(paths.has("$.invariants[0].input.headers.X-API-Key"));
+  assert.ok(paths.has("$.invariants[0].input.headers.Proxy-Authorization"));
+  assert.ok(paths.has("$.invariants[0].input.headers.X-Auth-Token"));
+  assert.ok(paths.has("$.invariants[0].input.headers.X-CSRF-Token"));
+  assert.ok(paths.has("$.invariants[0].input.headers.X-XSRF-Token"));
+  assert.ok(paths.has("$.invariants[0].input.headers.Cookie"));
+  assert.ok(paths.has("$.invariants[0].input.query.refresh_token"));
+  assert.ok(paths.has("$.invariants[0].expected.headers.Set-Cookie"));
+  assert.ok(paths.has("$.invariants[0].expected.bodyContains"));
+  assert.ok(paths.has("$.slices[0].notes"));
+
+  // CRITICAL: ZERO secret token strings may appear in serialized report or pretty output
+  const serialized = JSON.stringify(report);
+  const prettyPlain = formatPrettyLint(report, { color: false });
+  const prettyColor = formatPrettyLint(report, { color: true });
+  for (const [label, secretVal] of Object.entries(secrets)) {
+    assert.equal(serialized.includes(secretVal), false, `Secret "${label}" leaked into JSON.stringify(report)`);
+    assert.equal(prettyPlain.includes(secretVal), false, `Secret "${label}" leaked into plain formatPrettyLint`);
+    assert.equal(prettyColor.includes(secretVal), false, `Secret "${label}" leaked into colored formatPrettyLint`);
+  }
+});
+
+test("lintContract flags INLINE_HOLDOUT warnings", () => {
+  const contract = makeCleanContract();
+  contract.invariants.push({
+    id: "inv-hidden",
+    domain: "cli",
+    type: "command",
+    severity: "hard",
+    description: "Holdout check left inline",
+    tags: ["holdout"],
+    holdout: true,
+    input: { args: ["--version"] },
+    expected: { exitCode: 0 },
+    tolerance: {}
+  });
+
+  const report = lintContract(contract);
+  assert.equal(report.ok, true);
+  assert.equal(report.exitCode, 0);
+  const holdoutIssues = report.issues.filter((i) => i.code === "INLINE_HOLDOUT");
+  assert.equal(holdoutIssues.length, 1);
+  assert.equal(holdoutIssues[0].severity, "warn");
+  assert.equal(holdoutIssues[0].path, "$.invariants[2].holdout");
+  // Holdouts are not required to be covered by slices
+  assert.equal(report.issues.some((i) => i.code === "SLICE_ORPHAN_INVARIANT"), false);
+});
+
+test("lintContract flags DUPLICATE_ID errors without duplicating SCHEMA_INVALID", () => {
+  const contract = makeCleanContract();
+  contract.invariants[1].id = "inv-health";
+  contract.slices = undefined;
+
+  const report = lintContract(contract);
+  assert.equal(report.ok, false);
+  assert.equal(report.exitCode, 1);
+  const dupIdIssues = report.issues.filter((i) => i.code === "DUPLICATE_ID");
+  assert.equal(dupIdIssues.length, 1);
+  assert.equal(dupIdIssues[0].severity, "error");
+  assert.equal(dupIdIssues[0].path, "$.invariants[1].id");
+  assert.equal(report.issues.some((i) => i.code === "SCHEMA_INVALID"), false);
+});
+
+test("lintContract flags DUPLICATE_PROBE warnings using canonical stableInput", () => {
+  const contract = makeCleanContract();
+  contract.slices = undefined;
+  contract.invariants = [
+    {
+      id: "inv-1",
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description: "First probe",
+      tags: [],
+      input: { method: "GET", path: "/users", query: { b: 2, a: 1 } },
+      expected: { status: 200 },
+      tolerance: {}
+    },
+    {
+      id: "inv-2",
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description: "Duplicate probe with reordered input keys",
+      tags: [],
+      input: { query: { a: 1, b: 2 }, path: "/users", method: "GET" },
+      expected: { status: 200, bodyContains: "users" },
+      tolerance: {}
+    },
+    {
+      id: "inv-3",
+      domain: "web",
+      type: "web_route",
+      severity: "hard",
+      description: "Different domain/type should not be treated as duplicate",
+      tags: [],
+      input: { query: { a: 1, b: 2 }, path: "/users", method: "GET" },
+      expected: { status: 200 },
+      tolerance: {}
+    }
+  ];
+
+  const report = lintContract(contract);
+  assert.equal(report.ok, true);
+  assert.equal(report.exitCode, 0);
+  const dupProbes = report.issues.filter((i) => i.code === "DUPLICATE_PROBE");
+  assert.equal(dupProbes.length, 1);
+  assert.equal(dupProbes[0].severity, "warn");
+  assert.equal(dupProbes[0].path, "$.invariants[1].input");
+});
+
+test("lintContract flags WEAK_INVARIANT across command, http, web_route, and repo_exports", () => {
+  const contract = makeCleanContract();
+  contract.slices = undefined;
+  contract.target.domains = ["cli", "api", "web", "repo"];
+  contract.invariants = [
+    {
+      id: "inv-weak-cli",
+      domain: "cli",
+      type: "command",
+      severity: "hard",
+      description: "Weak CLI invariant",
+      tags: [],
+      input: { args: ["--noop"] },
+      expected: { stdoutContains: [] },
+      tolerance: {}
+    },
+    {
+      id: "inv-weak-http",
+      domain: "api",
+      type: "http",
+      severity: "hard",
+      description: "Weak HTTP invariant",
+      tags: [],
+      input: { method: "GET", path: "/ping" },
+      expected: {},
+      tolerance: {}
+    },
+    {
+      id: "inv-weak-web",
+      domain: "web",
+      type: "web_route",
+      severity: "hard",
+      description: "Weak web_route invariant",
+      tags: [],
+      input: { path: "/" },
+      expected: { landmarks: [] },
+      tolerance: {}
+    },
+    {
+      id: "inv-weak-repo",
+      domain: "repo",
+      type: "repo_exports",
+      severity: "hard",
+      description: "Weak repo_exports invariant",
+      tags: [],
+      input: { modulePath: "src/index.ts" },
+      expected: { exports: [] },
+      tolerance: {}
+    },
+    {
+      id: "inv-strong-repo",
+      domain: "repo",
+      type: "repo_exports",
+      severity: "hard",
+      description: "Strong repo_exports with exportCount",
+      tags: [],
+      input: { modulePath: "src/other.ts" },
+      expected: { exportCount: 3 },
+      tolerance: {}
+    },
+    {
+      id: "inv-strong-web",
+      domain: "web",
+      type: "web_route",
+      severity: "hard",
+      description: "Strong web_route with maxConsoleErrors",
+      tags: [],
+      input: { path: "/app" },
+      expected: { maxConsoleErrors: 0 },
+      tolerance: {}
+    }
+  ];
+
+  const report = lintContract(contract);
+  const weakIssues = report.issues.filter((i) => i.code === "WEAK_INVARIANT");
+  assert.equal(weakIssues.length, 4);
+  assert.deepEqual(
+    weakIssues.map((i) => i.path),
+    [
+      "$.invariants[0].expected",
+      "$.invariants[1].expected",
+      "$.invariants[2].expected",
+      "$.invariants[3].expected"
+    ]
+  );
+  assert.ok(weakIssues.every((i) => i.severity === "warn"));
+});
+
+test("lintContract flags NO_HARD_INVARIANTS for soft-only and empty contracts", () => {
+  const softOnly = makeCleanContract();
+  softOnly.slices = undefined;
+  softOnly.invariants = [
+    {
+      id: "inv-soft",
+      domain: "image",
+      type: "image_perceptual",
+      severity: "soft",
+      description: "Soft visual check",
+      tags: [],
+      input: { referenceArtifact: "ref.png" },
+      expected: { referenceHash: "abcd1234" },
+      tolerance: { minSSIM: 0.9 }
+    }
+  ];
+  softOnly.target.domains = ["image"];
+
+  const softReport = lintContract(softOnly);
+  assert.equal(softReport.summary.hard, 0);
+  assert.equal(softReport.summary.soft, 1);
+  assert.equal(softReport.issues.filter((i) => i.code === "NO_HARD_INVARIANTS").length, 1);
+  assert.equal(softReport.exitCode, 0);
+
+  const emptyContract = makeCleanContract();
+  emptyContract.slices = undefined;
+  emptyContract.invariants = [];
+  const emptyReport = lintContract(emptyContract);
+  assert.equal(emptyReport.summary.invariants, 0);
+  assert.equal(emptyReport.summary.hard, 0);
+  assert.equal(emptyReport.issues.filter((i) => i.code === "NO_HARD_INVARIANTS").length, 1);
+});
+
+test("lintContract validates SLICE_UNKNOWN_INVARIANT, SLICE_CYCLE, and SLICE_ORPHAN_INVARIANT", () => {
+  const contract = makeCleanContract();
+  contract.invariants.push({
+    id: "inv-orphan",
+    domain: "cli",
+    type: "command",
+    severity: "hard",
+    description: "Not listed in any slice",
+    tags: [],
+    input: { args: ["--status"] },
+    expected: { exitCode: 0 },
+    tolerance: {}
+  });
+  contract.slices = [
+    {
+      id: "slice-a",
+      title: "Slice A",
+      invariantIds: ["inv-health", "inv-does-not-exist"],
+      dependsOn: ["slice-b"],
+      status: "pending"
+    },
+    {
+      id: "slice-b",
+      title: "Slice B",
+      invariantIds: ["inv-help"],
+      dependsOn: ["slice-a"],
+      status: "pending"
+    }
+  ];
+
+  const report = lintContract(contract);
+  assert.equal(report.ok, false);
+  assert.equal(report.exitCode, 1);
+
+  const unknownInv = report.issues.filter((i) => i.code === "SLICE_UNKNOWN_INVARIANT");
+  assert.equal(unknownInv.length, 1);
+  assert.equal(unknownInv[0].severity, "error");
+  assert.equal(unknownInv[0].path, "$.slices[0].invariantIds[1]");
+
+  const cycles = report.issues.filter((i) => i.code === "SLICE_CYCLE");
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].severity, "error");
+  assert.match(cycles[0].message, /slice-a -> slice-b -> slice-a/);
+
+  const orphans = report.issues.filter((i) => i.code === "SLICE_ORPHAN_INVARIANT");
+  assert.equal(orphans.length, 1);
+  assert.equal(orphans[0].severity, "warn");
+  assert.equal(orphans[0].path, "$.invariants[2]");
+
+  // Ensure dedicated slice rules are not duplicated as SCHEMA_INVALID
+  assert.equal(report.issues.some((i) => i.code === "SCHEMA_INVALID"), false);
+});
+
+test("lintContract promotes warnings to exitCode 1 when strict: true", () => {
+  const contract = makeCleanContract();
+  contract.slices = undefined;
+  contract.invariants = [
+    {
+      id: "inv-weak",
+      domain: "cli",
+      type: "command",
+      severity: "hard",
+      description: "Weak command invariant",
+      tags: [],
+      input: { args: ["--ping"] },
+      expected: {},
+      tolerance: {}
+    }
+  ];
+
+  const defaultReport = lintContract(contract);
+  assert.equal(defaultReport.ok, true);
+  assert.equal(defaultReport.strict, false);
+  assert.equal(defaultReport.exitCode, 0);
+  assert.equal(defaultReport.summary.errors, 0);
+  assert.equal(defaultReport.summary.warnings, 1);
+
+  const strictReport = lintContract(contract, { strict: true });
+  assert.equal(strictReport.ok, false);
+  assert.equal(strictReport.strict, true);
+  assert.equal(strictReport.exitCode, 1);
+  assert.equal(strictReport.summary.errors, 0);
+  assert.equal(strictReport.summary.warnings, 1);
+});
+
+test("formatPrettyLint renders PASS, WARN, and FAIL with zero ANSI when color is false/omitted and ANSI when color is true", () => {
+  // PASS
+  const passReport = lintContract(makeCleanContract());
+  const passDefault = formatPrettyLint(passReport);
+  const passNoColor = formatPrettyLint(passReport, { color: false });
+  const passColor = formatPrettyLint(passReport, { color: true });
+
+  assert.equal(ANSI_RE.test(passDefault), false);
+  assert.equal(ANSI_RE.test(passNoColor), false);
+  assert.equal(ANSI_RE.test(passColor), true);
+  assert.match(passNoColor, /vibecode-anything lint \[PASS\]/);
+  assert.match(passNoColor, /Invariants: 2 total \(2 hard, 0 soft\)/);
+  assert.match(passNoColor, /0 errors, 0 warnings \(exit 0\)/);
+
+  // WARN
+  const warnContract = makeCleanContract();
+  warnContract.slices = undefined;
+  warnContract.invariants[0].expected = {};
+  const warnReport = lintContract(warnContract);
+  const warnPlain = formatPrettyLint(warnReport, { color: false });
+  const warnColored = formatPrettyLint(warnReport, { color: true });
+
+  assert.equal(ANSI_RE.test(warnPlain), false);
+  assert.equal(ANSI_RE.test(warnColored), true);
+  assert.match(warnPlain, /vibecode-anything lint \[WARN\]/);
+  assert.match(warnPlain, /Warnings \(1\):/);
+  assert.match(warnPlain, /\[WARN\]\s+WEAK_INVARIANT\s+\$\.invariants\[0\]\.expected/);
+  assert.match(warnPlain, /suggestion:/);
+
+  // FAIL (with both error and warning grouped separately)
+  const failReport: ContractLintReport = {
+    ok: false,
+    strict: false,
+    exitCode: 1,
+    summary: { invariants: 2, hard: 1, soft: 1, errors: 1, warnings: 1 },
+    issues: [
+      {
+        code: "WEAK_INVARIANT",
+        severity: "warn",
+        path: "$.invariants[1].expected",
+        message: "No assertions",
+        suggestion: "Add exitCode"
+      },
+      {
+        code: "DUPLICATE_ID",
+        severity: "error",
+        path: "$.invariants[1].id",
+        message: 'Duplicate invariant id "inv-1"',
+        suggestion: "Use unique IDs"
+      }
+    ]
+  };
+  const failPlain = formatPrettyLint(failReport, { color: false });
+  const failColored = formatPrettyLint(failReport, { color: true });
+
+  assert.equal(ANSI_RE.test(failPlain), false);
+  assert.equal(ANSI_RE.test(failColored), true);
+  assert.match(failPlain, /vibecode-anything lint \[FAIL\]/);
+  assert.match(failPlain, /Errors \(1\):/);
+  assert.match(failPlain, /Warnings \(1\):/);
+  assert.match(failPlain, /\[ERROR\] DUPLICATE_ID \$\.invariants\[1\]\.id/);
+  assert.match(failPlain, /\[WARN\]\s+WEAK_INVARIANT \$\.invariants\[1\]\.expected/);
+  assert.ok(failPlain.indexOf("Errors (1):") < failPlain.indexOf("Warnings (1):"));
+});
