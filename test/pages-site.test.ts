@@ -48,12 +48,15 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
 
   // Required links, commands, and benchmark metrics
   assert.ok(html.includes("demo/index.html"), "docs/index.html must link to demo/index.html");
-  assert.ok(html.includes("96 / 96"), "docs/index.html must include 96 / 96 benchmark accuracy");
+  assert.ok(html.includes("104 / 104"), "docs/index.html must include 104 / 104 benchmark accuracy");
   assert.ok(html.includes("100%"), "docs/index.html must include 100% accuracy");
-  assert.ok(html.includes("0 / 96"), "docs/index.html must include 0 / 96 baseline comparison");
-  assert.ok(html.includes("14 tasks"), "docs/index.html must reference 14 benchmark tasks");
+  assert.ok(html.includes("0 / 104"), "docs/index.html must include 0 / 104 baseline comparison");
+  assert.ok(html.includes("15 tasks"), "docs/index.html must reference 15 benchmark tasks");
+  assert.equal(html.includes("14 tasks"), false, "docs/index.html must not contain stale 14 tasks copy");
   assert.equal(html.includes("13 tasks"), false, "docs/index.html must not contain stale 13 tasks copy");
   assert.equal(html.includes("12 tasks"), false, "docs/index.html must not contain stale 12 tasks copy");
+  assert.equal(html.includes("96 / 96"), false, "docs/index.html must not contain stale 96 / 96 benchmark counts");
+  assert.equal(html.includes("0 / 96"), false, "docs/index.html must not contain stale 0 / 96 benchmark counts");
   assert.equal(html.includes("88 / 88"), false, "docs/index.html must not contain stale 88 / 88 benchmark counts");
   assert.equal(html.includes("0 / 88"), false, "docs/index.html must not contain stale 0 / 88 benchmark counts");
   assert.equal(html.includes("80 / 80"), false, "docs/index.html must not contain stale 80 / 80 benchmark counts");
@@ -67,6 +70,13 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
   assert.ok(html.includes("v0.4.0"), "docs/index.html must display v0.4.0");
   assert.ok(html.includes("export-tests"), "docs/index.html must showcase export-tests workflow");
   assert.ok(html.includes("export-openapi"), "docs/index.html must showcase export-openapi workflow");
+  assert.ok(html.includes("export-graphql"), "docs/index.html must showcase export-graphql workflow");
+  assert.ok(html.includes("sdl"), "docs/index.html must showcase export-graphql sdl format");
+  assert.ok(html.includes("introspection"), "docs/index.html must showcase export-graphql introspection format");
+  assert.ok(html.includes("export-mcp"), "docs/index.html must showcase export-mcp workflow");
+  assert.ok(html.includes("node-mjs"), "docs/index.html must showcase export-mcp node-mjs format");
+  assert.ok(html.includes("export-mcp (node-mjs, ts)"), "docs/index.html must showcase export-mcp ts format");
+  assert.ok(html.includes("examples/15-graphql-mcp-export/"), "docs/index.html must showcase Example 15 walkthrough");
   assert.ok(html.includes("export-http"), "docs/index.html must showcase export-http workflow");
   assert.ok(html.includes("http-file"), "docs/index.html must showcase export-http http-file format");
   assert.ok(html.includes("export-client"), "docs/index.html must showcase export-client workflow");
@@ -93,15 +103,15 @@ test("docs/index.html is self-contained, compact, links demo/index.html, and inc
     assert.ok(html.includes(label), `docs/index.html must include domain tab "${label}"`);
   }
 
-  // All 9 benchmark categories and exact 96-mutant distribution
+  // All 9 benchmark categories and exact 104-mutant distribution
   const expectedCategoryCounts: Array<[string, number]> = [
-    ["cli", 7],
+    ["cli", 9],
     ["web", 12],
     ["image", 5],
     ["video", 5],
-    ["api", 42],
+    ["api", 46],
     ["repo", 5],
-    ["anticheat", 11],
+    ["anticheat", 13],
     ["holdout", 6],
     ["sandbox", 3]
   ];

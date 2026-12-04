@@ -686,3 +686,27 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **519 / 520 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **96 / 96 subtle bugs caught (100.0%)** across all **14** benchmark tasks & **9** categories vs. **0 / 96 (0.0%)** baseline; warm `--cache` replay achieved **2.49x** speedup (`6991.4 ms` cold vs. `2807.8 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **126 files**, `482.3 kB` tarball (`2.3 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 28 — `104/104` Century Benchmark Milestone, Example 15 & GitHub Pages `104/104` Sync (`feat/cycle-28`)
+
+### Shipped Changes (3-Worker Disjoint Neon Swarm + Coordinator Wiring)
+
+1. **`bench-104-century` (`benchmarks/tasks/15-graphql-mcp-export/TASK.md`, `benchmarks/tasks/15-graphql-mcp-export/task.ts`, `benchmarks/run.ts`):**
+   - Added benchmark Task 15 validating `exportGraphqlSchema` (`sdl` + `introspection`) lossless `parseGraphqlSchema()`/`ingestGraphql()` roundtrip, live spawned `exportMcpServer` (`node-mjs` + `ts`) stdio JSON-RPC 2.0 `initialize`/`tools/list`/HTTP+CLI `tools/call` parity in isolated `os.tmpdir()` + `VIBECODE_VAULT_DIR`, and Cycle 25/27 security regressions (`__proto__`/`constructor` key poisoning, redacted secrets/vault invisibility, schema tamper detection).
+   - Added **8** new subtle-bug mutants (`+2 cli`, `+4 api`, `+2 anticheat`), scaling the benchmark suite from `96 / 96` past the century mark to **104 / 104 (`100.0%`)** caught across **15** tasks and **9** categories (`cli: 9, web: 12, image: 5, video: 5, api: 46, repo: 5, anticheat: 13, holdout: 6, sandbox: 3`) vs. `0 / 104 (0.0%)` baseline.
+2. **`example-15-showcase` (`examples/15-graphql-mcp-export/`):**
+   - Created self-contained offline walkthrough (`openapi.yaml`, `cli-tool.mjs`, `run.ts`, `README.md`) executing cleanly in `os.tmpdir()` + isolated `VIBECODE_VAULT_DIR`, proving `ingest` + `merge` -> lossless `export-graphql` (`sdl`/`introspection`) roundtrip (`4/4` invariants) -> live spawned `export-mcp` (`node-mjs`/`ts`) stdio JSON-RPC 2.0 calls (`13` tools: `4` HTTP + `9` CLI).
+3. **`viral-pages-104-sync` (`docs/index.html`, `test/pages-site.test.ts`):**
+   - Synced zero-asset static GitHub Pages showcase to **104 / 104** vs **0 / 104** across **15 tasks** & **9 categories**, showcased `export-graphql` (`sdl`, `introspection`), `export-mcp` (`node-mjs`, `ts`), and `examples/15-graphql-mcp-export/`, kept `docs/index.html` at **89,216 bytes** (`< 90 KB`), and updated `test/pages-site.test.ts` stale-count/flag/asset guards (`2/2` pass).
+- **Coordinator Wiring:** Added Example 15 E2E & CLI-parity checks to `test/examples-docs.test.ts`, updated `examples/README.md`, synced `README.md` (`104/104` badge, Examples 14 & 15, `104 / 104` benchmark table), `CHANGELOG.md`, and `docs/roadmap-queue.md`.
+
+### Verification Metrics (`Cycle 28`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **520 / 521 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **104 / 104 subtle bugs caught (100.0%)** across all **15** benchmark tasks & **9** categories vs. **0 / 104 (0.0%)** baseline; warm `--cache` replay achieved **2.62x** speedup (`4241 ms` cold vs. `1618 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **126 files**, `482.7 kB` tarball (`2.3 MB` unpacked), zero test/temp leaks.

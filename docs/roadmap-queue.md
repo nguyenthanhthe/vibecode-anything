@@ -100,3 +100,6 @@
 
 - [x] **Reverse GraphQL Export (`export-graphql`), Standalone MCP Server Codegen (`export-mcp`) & Cycle 25 Red-Team Hardening**
   - **Scope:** Built zero-dep `exportGraphqlSchema`/`writeGraphqlSchema`/`formatPrettyGraphqlExport` (`src/core/graphql-export.ts`, CLI `export-graphql` for `sdl`/`introspection`, `test/graphql-export.test.ts`), standalone stdio MCP server codegen `exportMcpServer`/`writeMcpServer`/`formatPrettyMcpExport` (`src/core/mcp-export.ts`, CLI `export-mcp` for `node-mjs`/`ts`, `test/mcp-export.test.ts`), SDK exports (`src/index.ts`, `docs/sdk.md`, `README.md`, `SKILL.md`), and `test/adversarial-cycle25.test.ts` + 14 hardened security/DoS/TS fixes (`C1`–`C7` in `client-codegen.ts`, `H1`–`H7` in `har-export.ts`).
+
+- [x] **104/104 Century Benchmark Milestone, Example 15 Showcase & GitHub Pages 104/104 Refresh**
+  - **Scope:** Added `benchmarks/tasks/15-graphql-mcp-export/` (`+2 cli`, `+4 api`, `+2 anticheat`, total **104 / 104** caught vs `0 / 104` across `15` tasks & `9` categories), offline runnable `examples/15-graphql-mcp-export/` (`ingest` + `merge` -> lossless `export-graphql` roundtrip -> live spawned `export-mcp` stdio JSON-RPC 2.0), updated `test/examples-docs.test.ts` + `examples/README.md` + `README.md` + `CHANGELOG.md`, and synced `docs/index.html` (`< 90 KB`, zero external assets) + `test/pages-site.test.ts`.
