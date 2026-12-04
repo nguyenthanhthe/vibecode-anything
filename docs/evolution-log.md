@@ -660,3 +660,29 @@ This log records each autonomous evolution cycle on branch `master` in `D:\Proje
 - **Test Suite (`npm test`):** **475 / 476 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
 - **Differential Benchmark (`npm run bench`):** **96 / 96 subtle bugs caught (100.0%)** across all **14** benchmark tasks & **9** categories vs. **0 / 96 (0.0%)** baseline; warm `--cache` replay achieved **2.56x** speedup (`3763.2 ms` cold vs. `1468 ms` warm, `13 / 17` cached, `4` holdouts live).
 - **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **122 files**, `446.7 kB` tarball (`2.1 MB` unpacked), zero test/temp leaks.
+
+---
+
+## Cycle 27 — Reverse GraphQL SDL/Introspection Exporter (`export-graphql`), Standalone MCP Server Codegen (`export-mcp`), Cycle 25 Red-Team Hardening & PR #8 Sync (`feat/cycle-27`)
+
+### Shipped Changes (3-Worker Disjoint Neon Swarm + Coordinator Security Hardening + PR #8 Merge)
+
+1. **`graphql-sdl-export` (`src/core/graphql-export.ts`, `test/graphql-export.test.ts`):**
+   - Implemented `exportGraphqlSchema`, `writeGraphqlSchema` (atomic tmp+rename, empty/NUL `outPath` rejection), and `formatPrettyGraphqlExport` (`sdl` and `introspection` JSON formats), detecting native GraphQL HTTP operations plus projecting REST `GET`/`POST`/`PUT`/`PATCH`/`DELETE` routes (`includeRestFallback`), mapping Draft 2020-12 JSON Schemas with depth `<= 12` & cycle guards, enforcing complete holdout invisibility, stripping secrets/headers/URLs/`#hash`/vault paths & SDL injection (`"""`/newlines/`\0`), and proving 2-hop lossless roundtrip parity through `parseGraphqlSchema()` and `ingestGraphql()` (`9/9` tests).
+2. **`mcp-server-codegen` (`src/core/mcp-export.ts`, `test/mcp-export.test.ts`):**
+   - Implemented `exportMcpServer`, `writeMcpServer`, and `formatPrettyMcpExport` compiling visible `http` + `cli` invariants into standalone zero-dependency runnable stdio JSON-RPC 2.0 MCP servers (`node-mjs` & `ts` using `MCP_TARGET_URL`, `MCP_AUTH_HEADER`, and `spawnSync(..., { shell: false })`) with complete holdout invisibility, secret/prototype-pollution/injection hardening, `node --check`, strict `tsc --noEmit`, and live child-process JSON-RPC 2.0 `initialize`/`tools/list`/`tools/call` verification (`6/6` tests).
+3. **`adversarial-cycle25-sec` & Coordinator Hardening (`test/adversarial-cycle25.test.ts`, `src/core/client-codegen.ts`, `src/core/har-export.ts`):**
+   - Audited `client-codegen.ts` & `har-export.ts` across `27` adversarial tests, uncovered `14` real findings (`C1`–`C7`, `H1`–`H7`), patched all `14` cleanly in `src/core/`, and tightened all probes into strict `[HARDENED]` invariants (`27/27` pass, `0` fail):
+     - `C1`–`C7`: parsed stringified JSON inside schema `const`/`enum`, dropped `$ref` in secret properties & propagated `isSecretFieldName(defKey)` across `$defs`/`definitions`, validated header forbidden keys after stripping whitespace/control chars, sanitized JSON & schema object keys, stripped greedy multi-`@` URL auth & malformed URL query secrets, added `Promise`/`Record`/`URL`/DOM globals to `TS_RESERVED_WORDS` + deduplicated derived `Query`/`Request`/`Response` type aliases, and fixed `INLINE_DIGEST_TOKEN_RE` key=value alternation order.
+     - `H1`–`H7`: sanitized inline credentials in relative path URLs & stripped `\u2028`/`\u2029` across `sanitizePathname()`, `sanitizeHeaders()`, and `sanitizeQueryEntries()`, rejected post-trim forbidden header keys, added case-insensitive `Basic`/`Token`/`ApiKey` scrubbing preserving normal lowercase prose, widened `URL_IN_TEXT_RE` & catch query scrubbing on malformed URLs, sanitized JSON & schema object keys, and fixed `INLINE_DIGEST_TOKEN_RE` parameter-list matching.
+4. **CLI, SDK, Docs & Upstream Merge (`origin/master` PR #8 `9cf3a75`):**
+   - Wired `export-graphql` & `export-mcp` into `src/cli.ts`, exported new APIs & types in `src/index.ts`, added CLI & SDK checks (`test/cli.test.ts`, `test/sdk-exports.test.ts`), synced `README.md`, `skills/vibecode-anything/SKILL.md` (`67` lines), `docs/sdk.md`, `CHANGELOG.md`, and `docs/roadmap-queue.md`, and cleanly merged `origin/master` PR #8 (`examples/14-caught-ai-cheating/`, `glama.json`, `package.json` `mcpName`, `test/sdk-exports.test.ts` npm 12 pack fix).
+
+### Verification Metrics (`Cycle 27`)
+
+- **Runtime Dependencies (`package.json`):** `{}` (zero runtime dependencies).
+- **Typecheck (`npm run typecheck` & `npm run typecheck:all`):** **PASS (0 errors)**
+- **Build (`npm run build`):** **PASS (exit 0)**
+- **Test Suite (`npm test`):** **519 / 520 passing, 0 failed, 1 auto-skipped** (live Playwright Chromium unavailable in environment)
+- **Differential Benchmark (`npm run bench`):** **96 / 96 subtle bugs caught (100.0%)** across all **14** benchmark tasks & **9** categories vs. **0 / 96 (0.0%)** baseline; warm `--cache` replay achieved **2.49x** speedup (`6991.4 ms` cold vs. `2807.8 ms` warm, `13 / 17` cached, `4` holdouts live).
+- **Package Dry-Run (`npm pack --dry-run --ignore-scripts`):** **126 files**, `482.3 kB` tarball (`2.3 MB` unpacked), zero test/temp leaks.

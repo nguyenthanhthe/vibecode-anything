@@ -518,6 +518,33 @@ console.log({ harEntries: har.exportedCount });
 
 ---
 
+### Reverse GraphQL SDL & Standalone MCP Server Codegen (`exportGraphqlSchema`, `exportMcpServer`)
+
+Export visible HTTP & REST routes into lossless GraphQL SDL/Introspection or compile visible HTTP & CLI invariants into a standalone runnable zero-dependency stdio MCP server:
+
+```ts
+import {
+  exportGraphqlSchema,
+  exportMcpServer,
+  formatPrettyMcpExport,
+  readContract,
+  writeGraphqlSchema,
+  writeMcpServer
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+
+const sdl = exportGraphqlSchema(contract, { format: "sdl", includeRestFallback: true });
+writeGraphqlSchema(contract, "./generated/schema.graphql", { format: "sdl" });
+
+const mcp = exportMcpServer(contract, { format: "node-mjs", baseUrl: "http://127.0.0.1:8080" });
+writeMcpServer(contract, "./generated/mcp-server.mjs", { format: "node-mjs" });
+console.log(formatPrettyMcpExport(mcp));
+console.log({ graphqlOps: sdl.exportedCount, mcpTools: mcp.toolNames });
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -527,7 +554,7 @@ console.log({ harEntries: har.exportedCount });
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
 | **Reports, Badges & Formatters** | `buildHtmlReport`, `writeHtmlReport`, `escapeHtml`, `renderParityBadgeSvg`, `writeParityBadgeSvg`, `renderPrCommentMarkdown`, `writePrCommentMarkdown`, `formatPrettyReport`, `formatPrettyRun`, `formatPrettyStatus`, `formatPrettyDiff` | `BuildHtmlReportOptions`, `WriteHtmlReportOptions`, `BadgeOptions`, `PrSummaryOptions`, `FormatPrettyReportOptions`, `FormatPrettyRunOptions`, `FormatPrettyStatusOptions`, `PrettyStatusInput`, `FormatPrettyDiffOptions` |
-| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec`, `exportHttpCollection`, `writeHttpCollection`, `exportClientCode`, `writeClientCode`, `formatPrettyClientExport`, `exportHarArchive`, `writeHarArchive`, `formatPrettyHarExport`, `compileMockRoutes`, `createContractMockServer`, `startContractMockServer`, `formatPrettyMockServer` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult`, `HttpExportFormat`, `ExportHttpOptions`, `ExportHttpResult`, `WriteHttpExportOptions`, `WriteHttpExportResult`, `ClientExportFormat`, `ExportClientOptions`, `ExportClientResult`, `ExportHarOptions`, `ExportHarResult`, `MockServerOptions`, `MockRouteSpec`, `MockServerHandle`, `CompiledMockRoutes`, `CreatedMockServer`, `FormatPrettyMockServerOptions` |
+| **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec`, `exportHttpCollection`, `writeHttpCollection`, `exportClientCode`, `writeClientCode`, `formatPrettyClientExport`, `exportHarArchive`, `writeHarArchive`, `formatPrettyHarExport`, `exportGraphqlSchema`, `writeGraphqlSchema`, `formatPrettyGraphqlExport`, `exportMcpServer`, `writeMcpServer`, `formatPrettyMcpExport`, `compileMockRoutes`, `createContractMockServer`, `startContractMockServer`, `formatPrettyMockServer` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult`, `HttpExportFormat`, `ExportHttpOptions`, `ExportHttpResult`, `WriteHttpExportOptions`, `WriteHttpExportResult`, `ClientExportFormat`, `ExportClientOptions`, `ExportClientResult`, `ExportHarOptions`, `ExportHarResult`, `GraphqlExportFormat`, `ExportGraphqlOptions`, `ExportGraphqlResult`, `McpExportFormat`, `ExportMcpOptions`, `ExportMcpResult`, `MockServerOptions`, `MockRouteSpec`, `MockServerHandle`, `CompiledMockRoutes`, `CreatedMockServer`, `FormatPrettyMockServerOptions` |
 | **YAML & Spec Writer** | `parseYaml`, `serializeYaml`, `MAX_GOLDEN_CHARS`, `buildSpecMarkdown`, `writeSpecFile` | `SerializeYamlOptions`, `WriteSpecOptions` |
 | **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
 | **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |

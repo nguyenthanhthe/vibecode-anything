@@ -134,13 +134,14 @@ const SECRET_FIELD_NAME_RE =
 
 const AUTH_SCHEME_VALUE_RE = /^(?:\s*(?:bearer|basic|token|digest|apikey)\s+\S+)|\bbearer\s+\S+/i;
 const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
-const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/g;
-const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
+const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
+const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
-const INLINE_BASIC_TOKEN_RE = /\b(Basic|BASIC)\s+(?=[A-Za-z0-9._~+/=-]*[0-9A-Z+/=])[A-Za-z0-9._~+/=-]{6,}/g;
-const INLINE_SCHEME_TOKEN_RE = /\b(Token|TOKEN|ApiKey|APIKEY|apiKey)\s+(?=[A-Za-z0-9._~+/=:-]*[0-9A-Z._~+/=:-])[A-Za-z0-9._~+/=:-]{6,}/g;
+const INLINE_BASIC_TOKEN_RE = /\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
+const INLINE_SCHEME_TOKEN_RE =
+  /\b(Token|ApiKey|TOKEN|APIKEY|apiKey)\s+[A-Za-z0-9._~+/=:-]{4,}|\b(token)\s+(?=[A-Za-z0-9._~+/=:-]*[0-9A-Z._~+/=:-])[A-Za-z0-9._~+/=:-]{4,}|\b(apikey)\s+[A-Za-z0-9._~+/=:-]{4,}/g;
 const INLINE_DIGEST_TOKEN_RE =
-  /\b(Digest)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*)/gi;
+  /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{6,}={0,2})/gi;
 
 const ANSI = {
   reset: "\x1b[0m",
@@ -234,7 +235,27 @@ function sanitizeUrlInText(rawUrl: string): string {
     parsed.search = serialized ? `?${serialized}` : "";
     return parsed.toString();
   } catch {
-    return withoutAuth.split("#")[0] || withoutAuth;
+    const noHash = withoutAuth.split("#")[0] || withoutAuth;
+    const qIdx = noHash.indexOf("?");
+    if (qIdx < 0) return noHash;
+    const basePart = noHash.slice(0, qIdx);
+    const params = new URLSearchParams(noHash.slice(qIdx + 1));
+    const safeParams = new URLSearchParams();
+    for (const [k, v] of params.entries()) {
+      const trimmedKey = k.trim();
+      if (
+        !trimmedKey ||
+        isForbiddenKey(trimmedKey) ||
+        isSensitiveQueryName(trimmedKey) ||
+        /\.vibecode-vault/i.test(trimmedKey) ||
+        hasAuthSchemeValue(v)
+      ) {
+        continue;
+      }
+      safeParams.append(k, redactVaultPaths(v));
+    }
+    const serialized = safeParams.toString();
+    return serialized ? `${basePart}?${serialized}` : basePart;
   }
 }
 
@@ -245,7 +266,10 @@ function sanitizeText(raw: string): string {
   const noBasicAuth = noUrls.replace(URL_BASIC_AUTH_RE, "$1");
   const noBearer = noBasicAuth.replace(INLINE_BEARER_TOKEN_RE, "$1 [REDACTED]");
   const noBasic = noBearer.replace(INLINE_BASIC_TOKEN_RE, "$1 [REDACTED]");
-  const noScheme = noBasic.replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]");
+  const noScheme = noBasic.replace(
+    INLINE_SCHEME_TOKEN_RE,
+    (_m, s1: string, s2: string, s3: string) => `${s1 || s2 || s3} [REDACTED]`
+  );
   return noScheme.replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
 }
 
@@ -351,14 +375,16 @@ function sanitizeJsonValue(
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(value as Record<string, unknown>)) {
       if (isForbiddenKey(key)) continue;
+      const cleanKey = sanitizeText(key).replace(/\0/g, "");
+      if (!cleanKey || isForbiddenKey(cleanKey)) continue;
       const rawVal = (value as Record<string, unknown>)[key];
       if (rawVal === undefined || typeof rawVal === "function" || typeof rawVal === "symbol") {
         continue;
       }
-      if (isSecretFieldName(key)) {
-        out[key] = "[REDACTED]";
+      if (isSecretFieldName(key) || isSecretFieldName(cleanKey)) {
+        out[cleanKey] = "[REDACTED]";
       } else {
-        out[key] = sanitizeJsonValue(rawVal, diag, depth + 1, seen);
+        out[cleanKey] = sanitizeJsonValue(rawVal, diag, depth + 1, seen);
       }
     }
     return out;
@@ -396,14 +422,16 @@ function sanitizeJsonSchema(
         const props: Record<string, JsonSchema> = {};
         for (const propKey of Object.keys(val)) {
           if (isForbiddenKey(propKey)) continue;
+          const cleanPropKey = sanitizeText(propKey).replace(/\0/g, "");
+          if (!cleanPropKey || isForbiddenKey(cleanPropKey)) continue;
           const propSchema = val[propKey];
           if (isRecord(propSchema)) {
-            props[propKey] = sanitizeJsonSchema(
+            props[cleanPropKey] = sanitizeJsonSchema(
               propSchema,
               diag,
               depth + 1,
               seen,
-              insideSecret || isSecretFieldName(propKey)
+              insideSecret || isSecretFieldName(propKey) || isSecretFieldName(cleanPropKey)
             );
           }
         }
@@ -516,9 +544,9 @@ function sanitizeHeaders(
   const byLower = new Map<string, HarNameValue>();
 
   for (const rawKey of Object.keys(rawHeaders)) {
-    if (isForbiddenKey(rawKey)) continue;
-    const cleanName = rawKey.replace(/[\r\n\0]+/g, "").trim();
-    if (!cleanName || cleanName.startsWith(":") || !HEADER_NAME_TOKEN_RE.test(cleanName)) continue;
+    const cleanName = rawKey.replace(/[\r\n\u2028\u2029\0\x00-\x1f\x7f]+/g, "").trim();
+    if (!cleanName || isForbiddenKey(cleanName) || isForbiddenKey(cleanName.toLowerCase())) continue;
+    if (cleanName.startsWith(":") || !HEADER_NAME_TOKEN_RE.test(cleanName)) continue;
 
     const lower = cleanName.toLowerCase();
     if (skipTransportHeaders && TRANSPORT_SKIP_HEADERS.has(lower)) continue;
@@ -528,7 +556,7 @@ function sanitizeHeaders(
     if (rawVal === undefined || rawVal === null) continue;
     const singleLine = String(rawVal)
       .replace(/\0/g, "")
-      .replace(/[\r\n\x00-\x1f\x7f]+/g, " ")
+      .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, " ")
       .trim();
     if (!singleLine || hasAuthSchemeValue(singleLine)) continue;
 
@@ -543,8 +571,8 @@ function sanitizeHeaders(
 
 function sanitizePathname(rawPathname: string): string {
   const noHash = rawPathname.split("#")[0] || "";
-  const noControl = redactVaultPaths(noHash)
-    .replace(/[\r\n\0\x00-\x1f\x7f]+/g, "")
+  const noControl = sanitizeText(noHash)
+    .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, "")
     .trim();
   if (!noControl) return "/";
   const encodedSpaces = noControl.replace(/\s+/g, "%20");
@@ -614,11 +642,11 @@ function sanitizeQueryEntries(
   const merged = new Map<string, string>();
 
   const consider = (rawKey: string, rawVal: string): void => {
-    const cleanKey = rawKey.replace(/[\r\n\0\x00-\x1f\x7f]+/g, "").trim();
+    const cleanKey = rawKey.replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, "").trim();
     if (!cleanKey || isForbiddenKey(cleanKey)) return;
     if (isSensitiveQueryName(cleanKey) || /\.vibecode-vault/i.test(cleanKey)) return;
     if (hasAuthSchemeValue(rawVal)) return;
-    const cleanVal = sanitizeText(rawVal).replace(/[\r\n\0\x00-\x1f\x7f]+/g, "");
+    const cleanVal = sanitizeText(rawVal).replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, "");
     if (hasAuthSchemeValue(cleanVal)) return;
     merged.set(cleanKey, cleanVal);
   };

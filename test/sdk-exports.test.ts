@@ -63,8 +63,10 @@ import {
   errorMessage,
   exportClientCode,
   exportContractTests,
+  exportGraphqlSchema,
   exportHarArchive,
   exportHttpCollection,
+  exportMcpServer,
   exportOpenApiSpec,
   exportPlaywrightTests,
   extractDesignTokens,
@@ -77,10 +79,12 @@ import {
   formatPrettyDiscovery,
   formatPrettyDoctor,
   formatPrettyFlake,
+  formatPrettyGraphqlExport,
   formatPrettyHarExport,
   formatPrettyLint,
   formatPrettyLock,
   formatPrettyLockCheck,
+  formatPrettyMcpExport,
   formatPrettyMockServer,
   formatPrettyReport,
   formatPrettyRegression,
@@ -162,8 +166,10 @@ import {
   writeHtmlReport,
   writeHttpCollection,
   writeClientCode,
+  writeGraphqlSchema,
   writeHarArchive,
   writeLastReport,
+  writeMcpServer,
   writeOpenApiSpec,
   writeParityBadgeSvg,
   writePlaywrightTests,
@@ -319,6 +325,12 @@ test("SDK exposes all expected runtime functions, classes, and constants", () =>
     ["exportHarArchive", exportHarArchive],
     ["writeHarArchive", writeHarArchive],
     ["formatPrettyHarExport", formatPrettyHarExport],
+    ["exportGraphqlSchema", exportGraphqlSchema],
+    ["writeGraphqlSchema", writeGraphqlSchema],
+    ["formatPrettyGraphqlExport", formatPrettyGraphqlExport],
+    ["exportMcpServer", exportMcpServer],
+    ["writeMcpServer", writeMcpServer],
+    ["formatPrettyMcpExport", formatPrettyMcpExport],
     ["compileMockRoutes", compileMockRoutes],
     ["createContractMockServer", createContractMockServer],
     ["startContractMockServer", startContractMockServer],
@@ -448,6 +460,8 @@ test("package.json exports map, declarations, and tarball manifest stay valid an
   assert.match(dtsContent, /\bexportHttpCollection\b/);
   assert.match(dtsContent, /\bexportClientCode\b/);
   assert.match(dtsContent, /\bexportHarArchive\b/);
+  assert.match(dtsContent, /\bexportGraphqlSchema\b/);
+  assert.match(dtsContent, /\bexportMcpServer\b/);
   assert.match(dtsContent, /\bstartContractMockServer\b/);
   assert.match(dtsContent, /\bverifyHttpWorkflow\b/);
   assert.match(dtsContent, /\bCookieJar\b/);

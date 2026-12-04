@@ -30,6 +30,18 @@ import {
   type ClientExportFormat
 } from "./core/client-codegen.js";
 import { exportHarArchive, writeHarArchive, formatPrettyHarExport } from "./core/har-export.js";
+import {
+  exportGraphqlSchema,
+  writeGraphqlSchema,
+  formatPrettyGraphqlExport,
+  type GraphqlExportFormat
+} from "./core/graphql-export.js";
+import {
+  exportMcpServer,
+  writeMcpServer,
+  formatPrettyMcpExport,
+  type McpExportFormat
+} from "./core/mcp-export.js";
 import { compileMockRoutes, formatPrettyMockServer, startContractMockServer } from "./core/mock-server.js";
 import { diffContracts, formatPrettyContractDiff, mergeContracts } from "./core/compose.js";
 import { diagnoseReport, formatPrettyDiagnosis } from "./diagnostics/diagnose.js";
@@ -1365,6 +1377,66 @@ function cmdExportHar(flags: FlagsMap): void {
   emit({ ok: true, command: "export-har", ...(outPath ? { outPath } : {}), ...result });
 }
 
+const VALID_GRAPHQL_EXPORT_FORMATS = new Set(["sdl", "introspection"]);
+const VALID_MCP_EXPORT_FORMATS = new Set(["node-mjs", "ts"]);
+
+function resolveOptionalOutFlag(flags: FlagsMap): string | undefined {
+  if (flags.out === undefined) return undefined;
+  if (typeof flags.out !== "string" || !flags.out.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
+  }
+  return path.resolve(process.cwd(), flags.out.trim());
+}
+
+function cmdExportGraphql(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: GraphqlExportFormat = "sdl";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_GRAPHQL_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected sdl or introspection"
+      );
+    }
+    format = flags.format.trim() as GraphqlExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeGraphqlSchema(contract, outPath, { format, title })
+    : exportGraphqlSchema(contract, { format, title });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyGraphqlExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-graphql", ...(outPath ? { outPath } : {}), ...result });
+}
+
+function cmdExportMcp(flags: FlagsMap): void {
+  const contract = readContract(process.cwd());
+  let format: McpExportFormat = "node-mjs";
+  if (flags.format !== undefined) {
+    if (typeof flags.format !== "string" || !VALID_MCP_EXPORT_FORMATS.has(flags.format.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        "Invalid --format value; expected node-mjs or ts"
+      );
+    }
+    format = flags.format.trim() as McpExportFormat;
+  }
+  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeMcpServer(contract, outPath, { format, title, baseUrl })
+    : exportMcpServer(contract, { format, title, baseUrl });
+  if (flags.pretty === true) {
+    process.stdout.write(formatPrettyMcpExport(result, outPath, process.stdout.isTTY) + "\n");
+    return;
+  }
+  emit({ ok: true, command: "export-mcp", ...(outPath ? { outPath } : {}), ...result });
+}
+
 async function cmdMock(flags: FlagsMap): Promise<void> {
   const contract = readContract(process.cwd());
   let port = 0;
@@ -1630,6 +1702,10 @@ Commands:
                                                Compile visible HTTP invariants into typed TypeScript, Python, or Go clients
   export-har [--out <file>] [--name <title>] [--base-url <url>] [--pretty]
                                                Export visible HTTP and web invariants into a W3C HAR 1.2 archive
+  export-graphql [--format <sdl|introspection>] [--out <file>] [--name <title>] [--pretty]
+                                               Compile visible GraphQL & REST HTTP invariants into GraphQL SDL or Introspection JSON
+  export-mcp [--format <node-mjs|ts>] [--out <file>] [--name <title>] [--base-url <url>] [--pretty]
+                                               Compile visible HTTP and CLI invariants into a standalone zero-dep stdio MCP server
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
@@ -1673,6 +1749,8 @@ async function main(): Promise<void> {
     else if (command === "export-http") cmdExportHttp(flags);
     else if (command === "export-client") cmdExportClient(flags);
     else if (command === "export-har") cmdExportHar(flags);
+    else if (command === "export-graphql") cmdExportGraphql(flags);
+    else if (command === "export-mcp") cmdExportMcp(flags);
     else if (command === "mock") await cmdMock(flags);
     else if (command === "merge") cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);
