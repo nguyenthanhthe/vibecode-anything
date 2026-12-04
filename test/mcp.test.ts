@@ -200,7 +200,8 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
           inputSchema: {
             type: string;
             additionalProperties?: boolean;
-            properties?: Record<string, { type?: string }>;
+            required?: string[];
+            properties?: Record<string, { type?: string; enum?: string[] }>;
           };
         }>;
       };
@@ -218,6 +219,24 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
       ]
     );
 
+    const ingestTool = toolsRes.result.tools.find((t) => t.name === "vibecode_ingest");
+    assert.ok(ingestTool, "Expected vibecode_ingest in tools/list");
+    assert.equal(ingestTool.inputSchema.additionalProperties, false);
+    const domainEnum = ingestTool.inputSchema.properties?.domain?.enum ?? [];
+    for (const domain of ["postman", "curl", "graphql", "http-file"]) {
+      assert.ok(domainEnum.includes(domain), `vibecode_ingest domain.enum missing "${domain}"`);
+    }
+
+    const diffTool = toolsRes.result.tools.find((t) => t.name === "vibecode_diff");
+    assert.ok(diffTool, "Expected vibecode_diff in tools/list");
+    assert.equal(diffTool.inputSchema.type, "object");
+    assert.equal(diffTool.inputSchema.additionalProperties, false);
+    assert.equal(diffTool.inputSchema.required, undefined);
+    const diffProps = diffTool.inputSchema.properties ?? {};
+    assert.equal(diffProps.invariantId?.type, "string");
+    assert.equal(diffProps.baselinePath?.type, "string");
+    assert.equal(diffProps.strict?.type, "boolean");
+
     const reportTool = toolsRes.result.tools.find((t) => t.name === "vibecode_report");
     assert.ok(reportTool, "Expected vibecode_report in tools/list");
     assert.equal(reportTool.inputSchema.type, "object");
@@ -226,6 +245,8 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
     assert.equal(props.outPath?.type, "string");
     assert.equal(props.badgePath?.type, "string");
     assert.equal(props.markdownPath?.type, "string");
+    assert.equal(props.sarifPath?.type, "string");
+    assert.equal(props.junitPath?.type, "string");
     assert.equal(props.noReport?.type, "boolean");
     assert.equal(props.label?.type, "string");
 
@@ -336,13 +357,19 @@ test("MCP vibecode_report generates HTML report, SVG badge, and PR Markdown with
     ];
     fs.writeFileSync(lastReportPath, JSON.stringify(mutatedReport, null, 2), "utf8");
 
-    // 5. Reject path traversal & outside absolute paths & NUL bytes & directory paths
+    // 5. Reject path traversal & outside absolute paths & vault/holdout paths & NUL bytes & directory paths
     const outsideHtml = path.join(tmpDir, "escaped.html");
+    const outsideSarif = path.join(tmpDir, "escape.sarif");
     for (const badArgs of [
       { outPath: "../escaped.html" },
       { badgePath: "../escaped.svg" },
       { markdownPath: "../escaped.md" },
+      { sarifPath: "../escape.sarif" },
+      { junitPath: "../escape.xml" },
+      { sarifPath: ".vibecode-vault/out.sarif" },
+      { junitPath: ".vibecode/holdouts.json" },
       { outPath: outsideHtml },
+      { sarifPath: outsideSarif },
       { outPath: ".vibecode/bad\0name.html" },
       { outPath: ".vibecode" },
       { outPath: "." }
@@ -355,14 +382,17 @@ test("MCP vibecode_report generates HTML report, SVG badge, and PR Markdown with
       assert.equal(badRes.result.structuredContent.error.code, "CONTRACT_INVALID");
     }
     assert.equal(fs.existsSync(outsideHtml), false, "Path traversal must never create files outside workspace");
+    assert.equal(fs.existsSync(outsideSarif), false, "SARIF path traversal must never create files outside workspace");
 
-    // 6. Generate HTML report + custom SVG badge + PR Markdown summary
+    // 6. Generate HTML report + custom SVG badge + PR Markdown summary + SARIF 2.1.0 + JUnit XML
     const reportRes = (await mcp.request("tools/call", {
       name: "vibecode_report",
       arguments: {
         outPath: ".vibecode/custom-report.html",
         badgePath: ".vibecode/badges/parity.svg",
         markdownPath: ".vibecode/pr-summary.md",
+        sarifPath: ".vibecode/ci/parity.sarif",
+        junitPath: ".vibecode/ci/junit.xml",
         label: "calc parity"
       }
     })) as {
@@ -375,6 +405,8 @@ test("MCP vibecode_report generates HTML report, SVG badge, and PR Markdown with
           reportHtmlPath?: string;
           badgePath?: string;
           markdownPath?: string;
+          sarifPath?: string;
+          junitPath?: string;
           markdownSummary: string;
         };
       };
@@ -388,10 +420,14 @@ test("MCP vibecode_report generates HTML report, SVG badge, and PR Markdown with
     assert.ok(payload.reportHtmlPath && fs.existsSync(payload.reportHtmlPath));
     assert.ok(payload.badgePath && fs.existsSync(payload.badgePath));
     assert.ok(payload.markdownPath && fs.existsSync(payload.markdownPath));
+    assert.ok(payload.sarifPath && fs.existsSync(payload.sarifPath));
+    assert.ok(payload.junitPath && fs.existsSync(payload.junitPath));
 
     const htmlContent = fs.readFileSync(payload.reportHtmlPath, "utf8");
     const svgContent = fs.readFileSync(payload.badgePath, "utf8");
     const mdContent = fs.readFileSync(payload.markdownPath, "utf8");
+    const sarifContent = fs.readFileSync(payload.sarifPath, "utf8");
+    const junitContent = fs.readFileSync(payload.junitPath, "utf8");
 
     assert.match(htmlContent, /<!DOCTYPE html>/i);
     assert.match(svgContent, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
@@ -402,11 +438,33 @@ test("MCP vibecode_report generates HTML report, SVG badge, and PR Markdown with
     assert.match(payload.markdownSummary, /### Holdout Failures/);
     assert.match(mdContent, /## ❌ Vibecode Parity: FAIL — `calc-cli-mcp`/);
 
+    const sarifDoc = JSON.parse(sarifContent) as {
+      version: string;
+      $schema: string;
+      runs: Array<{
+        tool: { driver: { name: string } };
+        invocations: Array<{ executionSuccessful: boolean }>;
+        results: Array<{ ruleId: string; level: string; properties?: { redacted?: boolean } }>;
+      }>;
+    };
+    assert.equal(sarifDoc.version, "2.1.0");
+    assert.match(sarifDoc.$schema, /sarif-2\.1\.0/);
+    assert.equal(sarifDoc.runs[0].tool.driver.name, "vibecode-anything");
+    assert.equal(sarifDoc.runs[0].invocations[0].executionSuccessful, false);
+    assert.ok(sarifDoc.runs[0].results.length >= 2);
+    assert.ok(sarifDoc.runs[0].results.some((r) => r.properties?.redacted === true));
+
+    assert.match(junitContent, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+    assert.match(junitContent, /<testsuites name="calc-cli-mcp"/);
+    assert.match(junitContent, /<failure /);
+
     // Zero vault, holdout sentinel, or bearer secret leaks across all outputs
     for (const [name, text] of [
       ["reportHtml", htmlContent],
       ["badgeSvg", svgContent],
       ["markdownFile", mdContent],
+      ["sarifFile", sarifContent],
+      ["junitFile", junitContent],
       ["markdownSummary", payload.markdownSummary],
       ["toolPayload", JSON.stringify(payload)]
     ] as const) {
@@ -441,6 +499,8 @@ test("MCP vibecode_report generates HTML report, SVG badge, and PR Markdown with
           reportHtmlPath?: string;
           badgePath?: string;
           markdownPath?: string;
+          sarifPath?: string;
+          junitPath?: string;
           markdownSummary: string;
         };
       };
@@ -450,6 +510,8 @@ test("MCP vibecode_report generates HTML report, SVG badge, and PR Markdown with
     assert.equal(noReportRes.result.structuredContent.gate.passed, true);
     assert.equal(noReportRes.result.structuredContent.reportHtmlPath, undefined);
     assert.equal(noReportRes.result.structuredContent.markdownPath, undefined);
+    assert.equal(noReportRes.result.structuredContent.sarifPath, undefined);
+    assert.equal(noReportRes.result.structuredContent.junitPath, undefined);
     assert.equal(fs.existsSync(defaultReportHtml), false, "noReport: true must skip writing .vibecode/report.html");
     assert.ok(noReportRes.result.structuredContent.badgePath && fs.existsSync(noReportRes.result.structuredContent.badgePath));
     assert.match(fs.readFileSync(noReportRes.result.structuredContent.badgePath, "utf8"), /100% PASS/);
@@ -657,5 +719,247 @@ test("MCP in-process createMcpServer handles prompts/list and prompts/get cleanl
     assert.equal(err.error.code, -32602);
   } finally {
     cleanupDir(dir);
+  }
+});
+
+test("MCP vibecode_diff baselinePath detects regressions and improvements, honors strict, redacts holdouts/secrets, and rejects unsafe paths", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-diff-baseline-");
+  const workDir = path.join(tmpDir, "workspace");
+  const vaultDir = path.join(workDir, "local-vault-77");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const holdoutSentinel = "SECRET_DIFF_HOLDOUT_EXPECTATION_9914";
+  const secretToken = "SECRET_DIFF_BEARER_TOKEN_4421";
+  const { refCmd, brokenCmd, fixedCmd } = writeCliFixtures(tmpDir, holdoutSentinel);
+
+  const mcp = startMcp({ cwd: workDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-diff-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    // 1. Ingest reference CLI + verify passing baseline
+    const ingestRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        source: refCmd,
+        name: "diff-calc",
+        force: true,
+        probes: [{ args: ["add", "2", "3"] }, { args: ["info"] }]
+      }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean } } };
+    assert.equal(ingestRes.result.isError, undefined);
+    assert.equal(ingestRes.result.structuredContent.ok, true);
+
+    const passVerify = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: fixedCmd, noReport: true }
+    })) as { result: { structuredContent: { gate: { passed: boolean } } } };
+    assert.equal(passVerify.result.structuredContent.gate.passed, true);
+
+    const lastReportPath = path.join(workDir, ".vibecode", "last-report.json");
+    const passBaselinePath = path.join(workDir, ".vibecode", "baseline-pass.json");
+    fs.copyFileSync(lastReportPath, passBaselinePath);
+
+    // 2. Verify broken target & tamper last-report.json with secret + holdout sentinel to verify redaction
+    const failVerify = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: brokenCmd, noReport: true }
+    })) as { result: { structuredContent: { gate: { passed: boolean } } } };
+    assert.equal(failVerify.result.structuredContent.gate.passed, false);
+
+    const brokenReport = JSON.parse(fs.readFileSync(lastReportPath, "utf8")) as {
+      results: Array<{
+        id: string;
+        status: string;
+        failures?: string[];
+        metrics?: Record<string, unknown>;
+      }>;
+    };
+    const visBroken = brokenReport.results.find((r) => !r.id.startsWith("inv-cli-holdout-") && r.status === "fail");
+    const holdoutBroken = brokenReport.results.find((r) => r.id.startsWith("inv-cli-holdout-"));
+    assert.ok(visBroken, "Expected visible failing invariant");
+    assert.ok(holdoutBroken, "Expected holdout invariant in broken report");
+    visBroken.failures = [
+      ...(visBroken.failures ?? []),
+      `Header leak Authorization: Bearer ${secretToken} path ${vaultDir}`
+    ];
+    holdoutBroken.failures = [`LEAKED ${holdoutSentinel} via ${vaultDir}`];
+    holdoutBroken.metrics = {};
+    fs.writeFileSync(lastReportPath, JSON.stringify(brokenReport, null, 2), "utf8");
+
+    const failBaselinePath = path.join(workDir, ".vibecode", "baseline-fail.json");
+    fs.copyFileSync(lastReportPath, failBaselinePath);
+
+    // 3. Diff broken current vs passing baseline -> regression detected, zero leaks
+    const regRes = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { baselinePath: ".vibecode/baseline-pass.json" }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          ok: boolean;
+          tool: string;
+          mode: string;
+          regressed: boolean;
+          improved: boolean;
+          newlyBroken: Array<{ id: string; redacted?: boolean; failures?: string[] }>;
+          markdownSummary: string;
+        };
+      };
+    };
+    assert.equal(regRes.result.isError, undefined);
+    const regPayload = regRes.result.structuredContent;
+    assert.equal(regPayload.ok, false);
+    assert.equal(regPayload.tool, "vibecode_diff");
+    assert.equal(regPayload.mode, "baseline");
+    assert.equal(regPayload.regressed, true);
+    assert.equal(regPayload.improved, false);
+    assert.ok(regPayload.newlyBroken.some((c) => c.id === visBroken.id));
+    const holdoutChange = regPayload.newlyBroken.find((c) => c.id === holdoutBroken.id);
+    assert.ok(holdoutChange, "Expected holdout regression entry");
+    assert.equal(holdoutChange.redacted, true);
+    assert.deepEqual(holdoutChange.failures, ["[REDACTED_HOLDOUT]"]);
+    assert.match(regPayload.markdownSummary, /REGRESSION/);
+
+    const serializedReg = JSON.stringify(regPayload);
+    assert.equal(serializedReg.includes(holdoutSentinel), false, "baseline diff leaked holdout sentinel");
+    assert.equal(serializedReg.includes(secretToken), false, "baseline diff leaked secret bearer token");
+    assert.equal(serializedReg.includes(vaultDir), false, "baseline diff leaked vault dir");
+    assert.equal(regPayload.markdownSummary.includes(holdoutSentinel), false);
+    assert.equal(regPayload.markdownSummary.includes(secretToken), false);
+    assert.equal(regPayload.markdownSummary.includes(vaultDir), false);
+
+    // 4. Verify fixed target & diff against failing baseline -> improved: true, newlyFixed populated
+    await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: fixedCmd, noReport: true }
+    });
+    const impRes = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { baselinePath: ".vibecode/baseline-fail.json" }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          ok: boolean;
+          tool: string;
+          mode: string;
+          regressed: boolean;
+          improved: boolean;
+          newlyBroken: unknown[];
+          newlyFixed: Array<{ id: string; redacted?: boolean }>;
+          markdownSummary: string;
+        };
+      };
+    };
+    assert.equal(impRes.result.isError, undefined);
+    const impPayload = impRes.result.structuredContent;
+    assert.equal(impPayload.ok, true);
+    assert.equal(impPayload.tool, "vibecode_diff");
+    assert.equal(impPayload.mode, "baseline");
+    assert.equal(impPayload.regressed, false);
+    assert.equal(impPayload.improved, true);
+    assert.equal(impPayload.newlyBroken.length, 0);
+    assert.ok(impPayload.newlyFixed.some((c) => c.id === visBroken.id));
+    assert.ok(impPayload.newlyFixed.some((c) => c.id === holdoutBroken.id && c.redacted === true));
+    assert.match(impPayload.markdownSummary, /IMPROVED/);
+    assert.equal(JSON.stringify(impPayload).includes(holdoutSentinel), false);
+    assert.equal(JSON.stringify(impPayload).includes(secretToken), false);
+
+    // 5. Strict mode: pass -> pass_with_warnings (soft warn) is ok when strict=false, regressed when strict=true
+    const softBaseline = {
+      schemaVersion: "0.2.0",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      passed: 1,
+      total: 1,
+      parity: 1,
+      compositeScore: 1,
+      hard: { passed: 0, failed: 0, total: 0, parity: 1 },
+      soft: { passed: 1, warned: 0, failed: 0, total: 1, meanScore: 1 },
+      gate: { status: "pass", passed: true, exitCode: 0, reasons: [] },
+      nextAction: "none",
+      results: [{ id: "inv-soft-layout", type: "visual_diff", severity: "soft", status: "pass", score: 1 }]
+    };
+    const softWarnCurrent = {
+      ...softBaseline,
+      compositeScore: 0.9,
+      soft: { passed: 0, warned: 1, failed: 0, total: 1, meanScore: 0.9 },
+      gate: { status: "pass_with_warnings", passed: true, exitCode: 0, reasons: ["soft warning"] },
+      results: [
+        {
+          id: "inv-soft-layout",
+          type: "visual_diff",
+          severity: "soft",
+          status: "warn",
+          score: 0.9,
+          failures: ["SSIM dropped slightly"]
+        }
+      ]
+    };
+    fs.writeFileSync(path.join(workDir, ".vibecode", "soft-baseline.json"), JSON.stringify(softBaseline), "utf8");
+    fs.writeFileSync(lastReportPath, JSON.stringify(softWarnCurrent), "utf8");
+
+    const nonStrictRes = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { baselinePath: ".vibecode/soft-baseline.json", strict: false }
+    })) as { result: { structuredContent: { ok: boolean; regressed: boolean; newlyBroken: unknown[] } } };
+    assert.equal(nonStrictRes.result.structuredContent.ok, true);
+    assert.equal(nonStrictRes.result.structuredContent.regressed, false);
+    assert.equal(nonStrictRes.result.structuredContent.newlyBroken.length, 0);
+
+    const strictRes = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: { baselinePath: ".vibecode/soft-baseline.json", strict: true }
+    })) as { result: { structuredContent: { ok: boolean; regressed: boolean; newlyBroken: Array<{ id: string }> } } };
+    assert.equal(strictRes.result.structuredContent.ok, false);
+    assert.equal(strictRes.result.structuredContent.regressed, true);
+    assert.ok(strictRes.result.structuredContent.newlyBroken.some((c) => c.id === "inv-soft-layout"));
+
+    // 6. Argument validation & strict workspace/vault/holdout path containment
+    const outsideReport = path.join(tmpDir, "outside.json");
+    fs.writeFileSync(outsideReport, JSON.stringify(softBaseline), "utf8");
+    fs.writeFileSync(path.join(workDir, ".vibecode", "not-a-report.json"), JSON.stringify({ hello: "world" }), "utf8");
+    fs.writeFileSync(path.join(workDir, ".vibecode", "bad.json"), "{not-json", "utf8");
+
+    const missingArgsRes = (await mcp.request("tools/call", {
+      name: "vibecode_diff",
+      arguments: {}
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string; message: string } } } };
+    assert.equal(missingArgsRes.result.isError, true);
+    assert.equal(missingArgsRes.result.structuredContent.error.code, "TARGET_MISSING");
+    assert.match(missingArgsRes.result.structuredContent.error.message, /invariantId or baselinePath/);
+
+    for (const badArgs of [
+      { baselinePath: "../outside.json" },
+      { baselinePath: outsideReport },
+      { baselinePath: ".vibecode-vault/abc/holdouts.json" },
+      { baselinePath: ".vibecode/holdouts.json" },
+      { baselinePath: "holdouts-deadbeef.json" },
+      { baselinePath: "holdouts/baseline.json" },
+      { baselinePath: "local-vault-77/any.json" },
+      { baselinePath: ".vibecode" },
+      { baselinePath: ".vibecode/does-not-exist.json" },
+      { baselinePath: ".vibecode/not-a-report.json" },
+      { baselinePath: ".vibecode/bad.json" },
+      { invariantId: "inv-soft-layout", baselinePath: ".vibecode/soft-baseline.json" },
+      { baselinePath: ".vibecode/soft-baseline.json", strict: "yes" },
+      { baselinePath: ".vibecode/soft-baseline.json", unknownFlag: true }
+    ]) {
+      const badRes = (await mcp.request("tools/call", {
+        name: "vibecode_diff",
+        arguments: badArgs
+      })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+      assert.equal(badRes.result.isError, true, `Expected error for ${JSON.stringify(badArgs)}`);
+      assert.equal(badRes.result.structuredContent.error.code, "CONTRACT_INVALID");
+    }
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
   }
 });
