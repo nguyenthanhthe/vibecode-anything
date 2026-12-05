@@ -9,3 +9,4 @@ benchmarks/golden/
 benchmarks/tasks/*/reference.png
 benchmarks/tasks/*/frames/
 benchmarks/summary.json
+.worktrees/
