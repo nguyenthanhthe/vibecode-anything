@@ -2041,6 +2041,8 @@ async function executeHttpHook(
 
     const timeoutMs = clampHookTimeout(hook.timeoutMs, options.timeoutMs);
     const controller = new AbortController();
+    // Keep the abort timer ref'd: it may be the only handle keeping a hung fetchImpl alive (Node 22
+    // otherwise exits the event loop early). The finally block below always clears it on settlement.
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     const fetchFn = options.fetchImpl ?? globalThis.fetch;
