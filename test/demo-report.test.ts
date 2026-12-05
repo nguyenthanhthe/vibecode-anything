@@ -107,6 +107,11 @@ test("docs/demo/index.html embeds real 480x300 visual comparison PNGs, interacti
   assert.match(html, /<input\b[^>]*\btype="range"/i, "must contain interactive range slider");
   assert.match(html, /data-diff-toggle[^>]*>Diff Heatmap</, "must contain Diff Heatmap toggle button");
   assert.match(html, /class="compare-img compare-diff-layer"/, "must include diff heatmap image layer");
+  assert.match(
+    html,
+    /\.compare-diff-layer\[hidden\]\s*\{\s*display\s*:\s*none\s*;?\s*\}/,
+    "must hide .compare-diff-layer when [hidden] attribute is set (overrides .compare-img display: block)"
+  );
 
   // 4. Goldfish 4-iteration convergence SVG chart (38% -> 69% -> 89% -> 100%)
   assert.match(html, /<svg\b[^>]*class="convergence-svg"/i, "must contain SVG iteration convergence chart");

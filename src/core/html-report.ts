@@ -1269,6 +1269,7 @@ h2 {
   background: var(--bg);
   z-index: 4;
 }
+.compare-diff-layer[hidden] { display: none; }
 .compare-divider {
   position: absolute;
   top: 0;

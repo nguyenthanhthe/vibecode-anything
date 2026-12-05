@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
+import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveHoldoutVaultPath, resolveWorkspace } from "../core/store.js";
+import { splitCommand } from "../core/exec.js";
 import { writeSpecFile } from "../core/spec-writer.js";
 import { writeHtmlReport } from "../core/html-report.js";
 import { renderPrCommentMarkdown, writeParityBadgeSvg, writePrCommentMarkdown } from "../core/badge.js";
@@ -18,7 +20,7 @@ import { getContractSlices, resolveSliceInvariants, summarizeSlices, updateSlice
 import { runDoctor } from "../core/doctor.js";
 import { discoverProject } from "../discovery/discover.js";
 import type { ProjectDiscoveryReport } from "../discovery/discover.js";
-import { checkLockStatus, lockProject } from "../discovery/lock.js";
+import { autoInferLockTarget, checkLockStatus, lockProject } from "../discovery/lock.js";
 import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js";
 import { ingestFromTests } from "../discovery/test-importer.js";
 import { diagnoseReport } from "../diagnostics/diagnose.js";
@@ -550,32 +552,24 @@ function parseMcpStringRecord(raw: unknown, fieldName: string): Record<string, s
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be an object mapping strings to strings.`);
   }
   const out: Record<string, string> = {};
-  for (const [rawKey, rawVal] of Object.entries(raw)) {
+  for (const rawKey of Object.getOwnPropertyNames(raw)) {
+    const desc = Object.getOwnPropertyDescriptor(raw, rawKey);
+    if (!desc || !desc.enumerable) continue;
     const key = rawKey.trim();
-    if (!key || typeof rawVal !== "string") {
+    if (isForbiddenObjectKey(key) || isForbiddenObjectKey(rawKey)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} contains forbidden key: ${redactMcpText(key)}`);
+    }
+    if (!("value" in desc) || !key || typeof desc.value !== "string") {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} entries must have non-empty string keys and string values.`);
     }
-    out[key] = rawVal;
+    Object.defineProperty(out, key, {
+      value: desc.value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
   }
   return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function parseMcpFilePath(rootDir: string, raw: unknown, fieldName: string): string | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "string" || !raw.trim()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file path string.`);
-  }
-  const resolved = path.resolve(rootDir, raw.trim());
-  let st: fs.Stats;
-  try {
-    st = fs.statSync(resolved);
-  } catch {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} file does not exist: ${raw.trim()}`);
-  }
-  if (st.isDirectory()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${raw.trim()}`);
-  }
-  return resolved;
 }
 
 function parseMcpBoolean(raw: unknown, fieldName: string): boolean | undefined {
@@ -603,19 +597,138 @@ function hasHoldoutSegment(relPath: string): boolean {
     .some((seg) => /^holdouts?$/i.test(seg) || /^holdouts?(?:-[a-f0-9]+)?\.json$/i.test(seg));
 }
 
-function isInsideVaultDir(targetPath: string): boolean {
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (!envVault) return false;
-  const resolvedVault = path.resolve(envVault);
-  if (isWithinOrEqualDir(targetPath, resolvedVault)) return true;
-  if (fs.existsSync(resolvedVault) && fs.existsSync(targetPath)) {
-    try {
-      const realVault = fs.realpathSync(resolvedVault);
-      const realTarget = fs.realpathSync(targetPath);
-      if (isWithinOrEqualDir(realTarget, realVault)) return true;
-    } catch {
-      // ignore realpath failures
+function expandLeadingTilde(rawPath: string): string {
+  if (rawPath === "~") return os.homedir();
+  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
+    return path.join(os.homedir(), rawPath.slice(2));
+  }
+  return rawPath;
+}
+
+function safeRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+function lstatExists(targetPath: string): boolean {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeRealpathOrNearestAncestor(targetPath: string, maxHops = 12): string {
+  let current = path.resolve(targetPath);
+  for (let hop = 0; hop < maxHops; hop++) {
+    if (fs.existsSync(current)) {
+      return safeRealpath(current);
     }
+    try {
+      const lst = fs.lstatSync(current);
+      if (lst.isSymbolicLink()) {
+        const linkTarget = fs.readlinkSync(current);
+        current = path.resolve(path.dirname(current), linkTarget);
+        continue;
+      }
+    } catch {
+      // Fall through to ancestor walk.
+    }
+    const tailSegments: string[] = [];
+    let probe = current;
+    let followedSymlink = false;
+    while (!fs.existsSync(probe)) {
+      try {
+        const lst = fs.lstatSync(probe);
+        if (lst.isSymbolicLink()) {
+          const linkTarget = fs.readlinkSync(probe);
+          const resolvedLink = path.resolve(path.dirname(probe), linkTarget);
+          current = tailSegments.length > 0 ? path.join(resolvedLink, ...tailSegments.reverse()) : resolvedLink;
+          followedSymlink = true;
+          break;
+        }
+      } catch {
+        // Continue walking up.
+      }
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      tailSegments.push(path.basename(probe));
+      probe = parent;
+    }
+    if (followedSymlink) continue;
+    const realAncestor = fs.existsSync(probe) ? safeRealpath(probe) : probe;
+    return tailSegments.length > 0 ? path.join(realAncestor, ...tailSegments.reverse()) : realAncestor;
+  }
+  return current;
+}
+
+function getVaultBaseDirs(rootDir?: string): string[] {
+  const dirs = new Set<string>();
+  const addDir = (candidate: string | undefined): void => {
+    if (!candidate || !candidate.trim()) return;
+    const resolved = path.resolve(expandLeadingTilde(candidate.trim()));
+    dirs.add(resolved);
+    dirs.add(safeRealpathOrNearestAncestor(resolved));
+  };
+  addDir(process.env.VIBECODE_VAULT_DIR);
+  addDir(path.join(os.homedir(), ".vibecode-vault"));
+  if (rootDir) {
+    try {
+      const vaultFile = resolveHoldoutVaultPath(rootDir);
+      addDir(path.dirname(vaultFile));
+      addDir(path.dirname(path.dirname(vaultFile)));
+    } catch {
+      // Ignore vault path derivation failures.
+    }
+  }
+  return [...dirs];
+}
+
+function isInsideVaultDir(targetPath: string, rootDir?: string): boolean {
+  const resolvedTarget = path.resolve(expandLeadingTilde(targetPath));
+  const realTarget = safeRealpathOrNearestAncestor(resolvedTarget);
+  for (const vaultDir of getVaultBaseDirs(rootDir)) {
+    if (isWithinOrEqualDir(resolvedTarget, vaultDir) || isWithinOrEqualDir(realTarget, vaultDir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function redactVaultOrText(rawText: string, isVaultTarget: boolean): string {
+  const redacted = redactMcpText(rawText);
+  if (isVaultTarget && !redacted.includes("[REDACTED_VAULT_PATH]")) {
+    return "[REDACTED_VAULT_PATH]";
+  }
+  return redacted;
+}
+
+function isPathTargetingVaultOrHoldout(candidatePath: string, rootDir: string): boolean {
+  const baseRoot = path.resolve(rootDir);
+  const realBase = safeRealpath(baseRoot);
+  const resolved = path.resolve(candidatePath);
+  const realTarget = safeRealpathOrNearestAncestor(resolved);
+  if (
+    hasVaultSegment(resolved) ||
+    hasVaultSegment(realTarget) ||
+    hasHoldoutSegment(path.basename(resolved)) ||
+    hasHoldoutSegment(path.basename(realTarget)) ||
+    isInsideVaultDir(resolved, baseRoot) ||
+    isInsideVaultDir(realTarget, baseRoot)
+  ) {
+    return true;
+  }
+  if (isWithinOrEqualDir(resolved, baseRoot)) {
+    const rel = path.relative(baseRoot, resolved);
+    if (rel && (hasVaultSegment(rel) || hasHoldoutSegment(rel))) return true;
+  }
+  if (isWithinOrEqualDir(realTarget, realBase)) {
+    const realRel = path.relative(realBase, realTarget);
+    if (realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) return true;
   }
   return false;
 }
@@ -639,45 +752,45 @@ function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string):
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
+  const baseRoot = path.resolve(rootDir);
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
   if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
-  const baseRoot = path.resolve(rootDir);
-  const resolved = path.resolve(baseRoot, trimmed);
   const rel = path.relative(baseRoot, resolved);
   if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
-  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
   }
   if (fs.existsSync(baseRoot)) {
-    let realBase: string;
-    try {
-      realBase = fs.realpathSync(baseRoot);
-    } catch {
-      realBase = baseRoot;
+    const realBase = safeRealpath(baseRoot);
+    const realTarget = safeRealpathOrNearestAncestor(resolved);
+    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
-    let existing = resolved;
-    while (!fs.existsSync(existing)) {
-      const parent = path.dirname(existing);
-      if (parent === existing) break;
-      existing = parent;
+    const realRel = path.relative(realBase, realTarget);
+    if (!realRel || realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
     }
-    if (fs.existsSync(existing)) {
-      let realExisting: string;
-      try {
-        realExisting = fs.realpathSync(existing);
-      } catch {
-        realExisting = existing;
-      }
-      const realRel = path.relative(realBase, realExisting);
-      if (realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
-        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-      }
-      if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realExisting)) {
-        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
-      }
+    if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realTarget, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
   }
   if (fs.existsSync(resolved)) {
@@ -697,17 +810,40 @@ function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: 
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
+  const baseRoot = path.resolve(rootDir);
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
   if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
-  const baseRoot = path.resolve(rootDir);
-  const resolved = path.resolve(baseRoot, trimmed);
   const rel = path.relative(baseRoot, resolved);
   if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
-  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
+  if (fs.existsSync(baseRoot)) {
+    const realBase = safeRealpath(baseRoot);
+    const realTarget = safeRealpathOrNearestAncestor(resolved);
+    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
+    }
+    const realRel = path.relative(realBase, realTarget);
+    if (!realRel || realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
   }
   let st: fs.Stats;
   try {
@@ -719,24 +855,23 @@ function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: 
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${redactMcpText(trimmed)}`);
   }
   if (fs.existsSync(baseRoot)) {
-    let realBase: string;
-    try {
-      realBase = fs.realpathSync(baseRoot);
-    } catch {
-      realBase = baseRoot;
-    }
-    let realResolved: string;
-    try {
-      realResolved = fs.realpathSync(resolved);
-    } catch {
-      realResolved = resolved;
+    const realBase = safeRealpath(baseRoot);
+    const realResolved = safeRealpath(resolved);
+    if (isPathTargetingVaultOrHoldout(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
     const realRel = path.relative(realBase, realResolved);
     if (!realRel || realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
     }
-    if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realResolved)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+    if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
   }
   return resolved;
@@ -752,19 +887,38 @@ function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
   if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  const resolved = path.resolve(baseRoot, trimmed);
-  if (isInsideVaultDir(resolved)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths.`);
   }
   if (!isWithinOrEqualDir(resolved, baseRoot)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
   const rel = path.relative(baseRoot, resolved);
   if (rel && (hasVaultSegment(rel) || hasHoldoutSegment(rel))) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
+  if (fs.existsSync(baseRoot)) {
+    const realBase = safeRealpath(baseRoot);
+    const realTarget = safeRealpathOrNearestAncestor(resolved);
+    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
+    }
+    if (!isWithinOrEqualDir(realTarget, realBase)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
   }
   let st: fs.Stats;
   try {
@@ -776,24 +930,23 @@ function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a directory: ${redactMcpText(trimmed)}`);
   }
   if (fs.existsSync(baseRoot)) {
-    let realBase: string;
-    try {
-      realBase = fs.realpathSync(baseRoot);
-    } catch {
-      realBase = baseRoot;
-    }
-    let realResolved: string;
-    try {
-      realResolved = fs.realpathSync(resolved);
-    } catch {
-      realResolved = resolved;
+    const realBase = safeRealpath(baseRoot);
+    const realResolved = safeRealpath(resolved);
+    if (isPathTargetingVaultOrHoldout(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
     if (!isWithinOrEqualDir(realResolved, realBase)) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
     }
     const realRel = path.relative(realBase, realResolved);
-    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
   }
   return resolved;
@@ -807,24 +960,55 @@ function resolveMcpContainedInputPath(rootDir: string, raw: unknown, fieldName: 
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
+  const baseRoot = path.resolve(rootDir);
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
   if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  const baseRoot = path.resolve(rootDir);
-  const resolved = path.resolve(baseRoot, trimmed);
-  if (isInsideVaultDir(resolved)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
   }
   if (!isWithinOrEqualDir(resolved, baseRoot)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
   const rel = path.relative(baseRoot, resolved);
   if (rel) {
-    if (hasVaultSegment(rel) || hasHoldoutSegment(rel)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+    if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
     if (isSecretRelativePath(rel)) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
+    }
+  }
+  if (fs.existsSync(baseRoot)) {
+    const realBase = safeRealpath(baseRoot);
+    const realTarget = safeRealpathOrNearestAncestor(resolved);
+    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
+    }
+    if (!isWithinOrEqualDir(realTarget, realBase)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
+    const realTargetRel = path.relative(realBase, realTarget);
+    if (realTargetRel) {
+      if (hasVaultSegment(realTargetRel) || hasHoldoutSegment(realTargetRel) || isInsideVaultDir(realTarget, baseRoot)) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+        );
+      }
+      if (isSecretRelativePath(realTargetRel)) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
+      }
     }
   }
   let st: fs.Stats;
@@ -837,30 +1021,688 @@ function resolveMcpContainedInputPath(rootDir: string, raw: unknown, fieldName: 
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a regular file or directory: ${redactMcpText(trimmed)}`);
   }
   if (fs.existsSync(baseRoot)) {
-    let realBase: string;
-    try {
-      realBase = fs.realpathSync(baseRoot);
-    } catch {
-      realBase = baseRoot;
-    }
-    let realResolved: string;
-    try {
-      realResolved = fs.realpathSync(resolved);
-    } catch {
-      realResolved = resolved;
+    const realBase = safeRealpath(baseRoot);
+    const realResolved = safeRealpath(resolved);
+    if (isPathTargetingVaultOrHoldout(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
     if (!isWithinOrEqualDir(realResolved, realBase)) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
     }
     const realRel = path.relative(realBase, realResolved);
-    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access vault or holdout paths: ${redactMcpText(trimmed)}`);
+    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
     }
     if (realRel && isSecretRelativePath(realRel)) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
     }
   }
   return resolved;
+}
+
+const STRICT_PATH_DOMAINS = new Set(["repo", "image", "video", "rea", "cli-anything"]);
+const STRICT_SOURCE_FILE_DOMAINS = new Set(["image", "video", "rea", "cli-anything", "postman"]);
+const HYBRID_PATH_OR_INLINE_DOMAINS = new Set([
+  "api",
+  "postman",
+  "curl",
+  "graphql",
+  "http-file",
+  "insomnia",
+  "bruno",
+  "asyncapi",
+  "openrpc",
+  "proto"
+]);
+const NON_EXEC_DATA_EXTS = new Set([
+  ".json",
+  ".yaml",
+  ".yml",
+  ".har",
+  ".http",
+  ".rest",
+  ".graphql",
+  ".gql",
+  ".bru",
+  ".proto",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".mp4",
+  ".mov",
+  ".webm",
+  ".mkv",
+  ".avi",
+  ".m4v",
+  ".curl",
+  ".txt",
+  ".xml",
+  ".toml",
+  ".env",
+  ".ini",
+  ".conf",
+  ".log",
+  ".md",
+  ".csv"
+]);
+const HOLDOUT_FILENAME_IN_TEXT_RE = /\bholdouts?(?:-[a-f0-9]+)?\.json\b/i;
+const LEGACY_HOLDOUT_IN_TEXT_RE = /\.vibecode[\\/]holdouts?\b/i;
+const VAULT_ENV_VAR_IN_TEXT_RE = /\bVIBECODE_VAULT_DIR\b/i;
+const INLINE_SPEC_PREFIX_RE =
+  /^\s*(?:\{|(?:openapi|swagger|asyncapi|openrpc|_type)\s*:|(?:syntax\s*=|package\s+[A-Za-z_][A-Za-z0-9_.]*\s*;|message\s+[A-Za-z_]\w*\s*\{|service\s+[A-Za-z_]\w*\s*\{)|(?:type|schema|input|interface|enum|union|scalar|query|mutation|subscription)\s+[A-Za-z_{]|meta\s*\{|(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+|curl(?:\.exe)?\s+)/i;
+const CURL_INLINE_RE = /^\s*(?:[^\s"'`]*[\\/])?curl(?:\.exe)?\s+/i;
+const PATH_TRAVERSAL_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+const MAX_COMMAND_TOKEN_DEPTH = 6;
+const MAX_COMMAND_TOKEN_NODES = 512;
+const SHELL_OPERATOR_SPLIT_RE = /[;|&<>()`\r\n,]+/;
+const CURL_LONG_AT_FLAGS = new Set([
+  "--data",
+  "--data-binary",
+  "--data-raw",
+  "--data-ascii",
+  "--data-urlencode",
+  "--json",
+  "--header"
+]);
+const CURL_LONG_FORM_FLAGS = new Set(["--form", "--form-string"]);
+const CURL_LONG_FILE_FLAGS = new Set([
+  "--config",
+  "--cookie-jar",
+  "--upload-file",
+  "--output",
+  "--cacert",
+  "--cert",
+  "--key",
+  "--netrc-file",
+  "--proxy-cacert",
+  "--proxy-cert",
+  "--proxy-key",
+  "--trace",
+  "--trace-ascii",
+  "--dump-header"
+]);
+const CURL_SHORT_AT_FLAGS = new Set(["d", "H"]);
+const CURL_SHORT_FILE_FLAGS = new Set(["K", "c", "T", "o", "E", "D"]);
+const CURL_SHORT_BOOL_FLAGS = new Set(["s", "S", "L", "i", "I", "k", "v", "f", "G", "g", "N", "O", "4", "6", "0"]);
+const CURL_SHORT_NON_FILE_VALUE_FLAGS = new Set(["X", "u", "U", "A", "e", "w", "m", "x"]);
+
+function detectDomainInWorkspace(rootDir: string, source: string): Domain {
+  const trimmed = source.trim();
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return detectDomain(trimmed);
+  if (!/[\r\n]/.test(trimmed)) {
+    const absCandidate = path.resolve(rootDir, trimmed);
+    if (fs.existsSync(absCandidate)) {
+      return detectDomain(absCandidate);
+    }
+  }
+  return detectDomain(trimmed);
+}
+
+function textMentionsVaultOrHoldout(rawText: string, rootDir: string): boolean {
+  const lower = rawText.toLowerCase();
+  if (lower.includes(".vibecode-vault")) return true;
+  if (
+    HOLDOUT_FILENAME_IN_TEXT_RE.test(rawText) ||
+    LEGACY_HOLDOUT_IN_TEXT_RE.test(rawText) ||
+    VAULT_ENV_VAR_IN_TEXT_RE.test(rawText)
+  ) {
+    return true;
+  }
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (envVault) {
+    const resolvedVault = path.resolve(expandLeadingTilde(envVault));
+    const realVault = safeRealpathOrNearestAncestor(resolvedVault);
+    for (const variant of [envVault, resolvedVault, realVault, resolvedVault.replace(/\\/g, "/"), realVault.replace(/\\/g, "/")]) {
+      if (variant && lower.includes(variant.toLowerCase())) return true;
+    }
+  }
+  if (!/[\r\n]/.test(rawText)) {
+    const candidate = path.resolve(rootDir, expandLeadingTilde(rawText));
+    if (isInsideVaultDir(candidate, rootDir) || hasVaultSegment(candidate) || hasVaultSegment(safeRealpathOrNearestAncestor(candidate))) {
+      return true;
+    }
+    if ((rawText.includes("/") || rawText.includes("\\") || fs.existsSync(candidate) || lstatExists(candidate)) &&
+      isPathTargetingVaultOrHoldout(candidate, rootDir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeCommandCandidatePath(rawCand: string): string {
+  let cand = rawCand.trim();
+  while (
+    cand.length >= 2 &&
+    ((cand.startsWith('"') && cand.endsWith('"')) || (cand.startsWith("'") && cand.endsWith("'")))
+  ) {
+    cand = cand.slice(1, -1).trim();
+  }
+  cand = cand.replace(/^(?:\$\(|\$\{|\$|[0-9]+(?=[<>])|[<>]+)+/, "");
+  cand = cand.replace(/[)}]+$/, "");
+  if (cand.startsWith("@")) {
+    cand = cand.slice(1);
+  }
+  cand = cand.replace(/^\$\{?PWD\}?(?=[\\/]|$)/, ".");
+  cand = cand.replace(/^\$\{?HOME\}?(?=[\\/]|$)/, "~");
+  return cand.trim();
+}
+
+function collectRecursiveCommandCandidates(rawText: string): string[] {
+  const candidates: string[] = [];
+  const seenCandidates = new Set<string>();
+  const visited = new Set<string>();
+  const queue: Array<{ text: string; depth: number }> = [];
+
+  const enqueue = (text: string, depth: number): void => {
+    const trimmed = text.trim();
+    if (!trimmed || depth > MAX_COMMAND_TOKEN_DEPTH) return;
+    if (visited.has(trimmed) || visited.size >= MAX_COMMAND_TOKEN_NODES) return;
+    visited.add(trimmed);
+    queue.push({ text: trimmed, depth });
+  };
+
+  const addCandidate = (rawCand: string): void => {
+    const trimmed = rawCand.trim();
+    if (!trimmed || /^https?:\/\//i.test(trimmed)) return;
+    if (!seenCandidates.has(trimmed)) {
+      seenCandidates.add(trimmed);
+      candidates.push(trimmed);
+    }
+    const normalized = normalizeCommandCandidatePath(trimmed);
+    if (normalized && !/^https?:\/\//i.test(normalized) && !seenCandidates.has(normalized)) {
+      seenCandidates.add(normalized);
+      candidates.push(normalized);
+    }
+    if (process.platform !== "win32" && normalized.includes("\\")) {
+      const unescaped = normalized.replace(/\\(.)/g, "$1").trim();
+      if (unescaped && !/^https?:\/\//i.test(unescaped) && !seenCandidates.has(unescaped)) {
+        seenCandidates.add(unescaped);
+        candidates.push(unescaped);
+      }
+    }
+  };
+
+  enqueue(rawText, 0);
+
+  while (queue.length > 0) {
+    const { text, depth } = queue.shift()!;
+    if (/^https?:\/\//i.test(text)) continue;
+
+    const splitToks = splitCommand(text);
+    const opToks = text.split(SHELL_OPERATOR_SPLIT_RE);
+    const combined = [...splitToks, ...opToks];
+
+    for (const rawTok of combined) {
+      const tok = rawTok.trim();
+      if (!tok || /^https?:\/\//i.test(tok)) continue;
+
+      addCandidate(tok);
+
+      const eqIdx = tok.indexOf("=");
+      if (eqIdx > 0 && eqIdx < tok.length - 1) {
+        const rhs = tok.slice(eqIdx + 1).trim();
+        addCandidate(rhs);
+        if (depth < MAX_COMMAND_TOKEN_DEPTH) {
+          enqueue(rhs, depth + 1);
+        }
+      }
+
+      if (tok.startsWith("@") && tok.length > 1) {
+        const atPath = tok.slice(1).trim();
+        addCandidate(atPath);
+        if (depth < MAX_COMMAND_TOKEN_DEPTH) {
+          enqueue(atPath, depth + 1);
+        }
+      }
+
+      if (/^file:\/\//i.test(tok)) {
+        try {
+          const u = new URL(tok);
+          if (u.pathname) addCandidate(decodeURIComponent(u.pathname));
+        } catch {
+          // Ignore malformed file URL.
+        }
+      }
+
+      const stripped = tok
+        .replace(/^(?:\$\(|\$\{|[0-9]+[<>]+|[<>]+)/, "")
+        .replace(/[)}]+$/, "")
+        .trim();
+      if (stripped && stripped !== tok) {
+        addCandidate(stripped);
+        if (depth < MAX_COMMAND_TOKEN_DEPTH) {
+          enqueue(stripped, depth + 1);
+        }
+      }
+
+      if (depth < MAX_COMMAND_TOKEN_DEPTH && tok !== text) {
+        enqueue(tok, depth + 1);
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function commandTokensTargetVaultOrHoldout(rawText: string, rootDir: string): boolean {
+  const candidates = collectRecursiveCommandCandidates(rawText);
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  const envVaultVariants: string[] = [];
+  if (envVault) {
+    const resolvedVault = path.resolve(expandLeadingTilde(envVault));
+    const realVault = safeRealpathOrNearestAncestor(resolvedVault);
+    for (const variant of [envVault, resolvedVault, realVault, resolvedVault.replace(/\\/g, "/"), realVault.replace(/\\/g, "/")]) {
+      if (variant) envVaultVariants.push(variant.toLowerCase());
+    }
+  }
+  for (const cand of candidates) {
+    if (!cand || /^https?:\/\//i.test(cand)) continue;
+    const lowerCand = cand.toLowerCase();
+    if (
+      hasVaultSegment(cand) ||
+      HOLDOUT_FILENAME_IN_TEXT_RE.test(cand) ||
+      LEGACY_HOLDOUT_IN_TEXT_RE.test(cand) ||
+      VAULT_ENV_VAR_IN_TEXT_RE.test(cand) ||
+      envVaultVariants.some((v) => lowerCand.includes(v))
+    ) {
+      return true;
+    }
+    const resolved = path.resolve(rootDir, expandLeadingTilde(cand));
+    const realTarget = safeRealpathOrNearestAncestor(resolved);
+    if (isInsideVaultDir(resolved, rootDir) || isInsideVaultDir(realTarget, rootDir) || hasVaultSegment(resolved) || hasVaultSegment(realTarget)) {
+      return true;
+    }
+    if ((cand.includes("/") || cand.includes("\\") || fs.existsSync(resolved) || lstatExists(resolved)) &&
+      isPathTargetingVaultOrHoldout(resolved, rootDir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertNoVaultAccessInText(rootDir: string, rawText: string, fieldName: string): void {
+  if (rawText.includes("\0")) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
+  }
+  if (/^https?:\/\//i.test(rawText)) return;
+  if (textMentionsVaultOrHoldout(rawText, rootDir) || commandTokensTargetVaultOrHoldout(rawText, rootDir)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(rawText, true)}`
+    );
+  }
+}
+
+function assertMcpPathContainedInWorkspace(rootDir: string, rawPath: string, fieldName: string): void {
+  const trimmed = rawPath.trim();
+  const baseRoot = path.resolve(rootDir);
+  const realBase = safeRealpath(baseRoot);
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  const realTarget = safeRealpathOrNearestAncestor(resolved);
+  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot) || isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
+  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+  if (!isWithinOrEqualDir(resolved, baseRoot) || !isWithinOrEqualDir(realTarget, realBase)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+}
+
+function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: string): void {
+  const unfolded = rawText.replace(/\\\r?\n/g, " ");
+  const lines = unfolded.split(/\r?\n/);
+
+  const checkFileCandidate = (rawFilePath: string | undefined): void => {
+    if (!rawFilePath) return;
+    const cleaned = rawFilePath.trim();
+    if (!cleaned || cleaned === "-") return;
+    assertMcpPathContainedInWorkspace(rootDir, cleaned, fieldName);
+    if (/[;|&]/.test(cleaned)) {
+      const beforeOp = cleaned.split(/[;|&]/)[0]?.trim();
+      if (beforeOp && beforeOp !== "-") {
+        assertMcpPathContainedInWorkspace(rootDir, beforeOp, fieldName);
+      }
+    }
+  };
+
+  const checkAtValue = (rawVal: string | undefined, allowNamedUrlencode = false): void => {
+    if (!rawVal) return;
+    const val = rawVal.trim();
+    if (val.startsWith("@")) {
+      checkFileCandidate(val.slice(1));
+      return;
+    }
+    if (allowNamedUrlencode && !val.startsWith("=")) {
+      const atIdx = val.indexOf("@");
+      const eqIdx = val.indexOf("=");
+      if (atIdx >= 0 && (eqIdx < 0 || atIdx < eqIdx)) {
+        checkFileCandidate(val.slice(atIdx + 1));
+      }
+    }
+  };
+
+  const checkFormValue = (rawVal: string | undefined): void => {
+    if (!rawVal) return;
+    const val = rawVal.trim();
+    const eqIdx = val.indexOf("=");
+    const rhs = eqIdx >= 0 ? val.slice(eqIdx + 1).trim() : val;
+    if (rhs.startsWith("@") || rhs.startsWith("<")) {
+      const filePart = rhs.slice(1).split(";")[0];
+      checkFileCandidate(filePart);
+    }
+  };
+
+  const checkCookieValue = (rawVal: string | undefined): void => {
+    if (!rawVal) return;
+    const val = rawVal.trim();
+    if (!val || val === "-") return;
+    const candidate = path.resolve(rootDir, expandLeadingTilde(val.replace(/^@/, "")));
+    const looksLikeFile =
+      !val.includes("=") ||
+      val.includes("/") ||
+      val.includes("\\") ||
+      val.startsWith("~") ||
+      val.startsWith("@") ||
+      PATH_TRAVERSAL_SEGMENT_RE.test(val) ||
+      lstatExists(candidate) ||
+      fs.existsSync(candidate);
+    if (looksLikeFile) {
+      checkFileCandidate(val.replace(/^@/, ""));
+    }
+  };
+
+  for (const line of lines) {
+    const trimmedLine = line.trim();
+    if (!trimmedLine || trimmedLine.startsWith("#")) continue;
+    const tokens = splitCommand(trimmedLine);
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (!tok) continue;
+      if (/^file:\/\//i.test(tok)) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(tok)}`);
+      }
+      if (tok === "--") break;
+
+      if (tok.startsWith("--")) {
+        const eqIdx = tok.indexOf("=");
+        const flag = eqIdx > 0 ? tok.slice(0, eqIdx) : tok;
+        const inlineVal = eqIdx > 0 ? tok.slice(eqIdx + 1) : undefined;
+        const consumeVal = (): string | undefined => (inlineVal !== undefined ? inlineVal : tokens[++i]);
+
+        if (CURL_LONG_AT_FLAGS.has(flag)) {
+          checkAtValue(consumeVal(), flag === "--data-urlencode");
+        } else if (CURL_LONG_FORM_FLAGS.has(flag)) {
+          checkFormValue(consumeVal());
+        } else if (CURL_LONG_FILE_FLAGS.has(flag)) {
+          checkFileCandidate(consumeVal());
+        } else if (flag === "--cookie") {
+          checkCookieValue(consumeVal());
+        }
+        continue;
+      }
+
+      if (tok.startsWith("-") && tok.length > 1) {
+        for (let j = 1; j < tok.length; j++) {
+          const ch = tok[j];
+          if (CURL_SHORT_BOOL_FLAGS.has(ch)) continue;
+          const rest = j + 1 < tok.length ? tok.slice(j + 1) : undefined;
+          const consumeShortVal = (): string | undefined => (rest !== undefined ? rest : tokens[++i]);
+
+          if (CURL_SHORT_AT_FLAGS.has(ch)) {
+            checkAtValue(consumeShortVal());
+          } else if (ch === "F") {
+            checkFormValue(consumeShortVal());
+          } else if (CURL_SHORT_FILE_FLAGS.has(ch)) {
+            checkFileCandidate(consumeShortVal());
+          } else if (ch === "b") {
+            checkCookieValue(consumeShortVal());
+          } else if (CURL_SHORT_NON_FILE_VALUE_FLAGS.has(ch)) {
+            consumeShortVal();
+          }
+          break;
+        }
+      }
+    }
+  }
+}
+
+function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: string | undefined, fieldName: string): void {
+  const trimmed = rawSource.trim();
+  if (!trimmed) return;
+  assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  if (/^https?:\/\//i.test(trimmed)) return;
+  if (/^file:\/\//i.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+  }
+
+  const domain = explicitDomain?.toLowerCase();
+  if (domain === "repo") {
+    resolveMcpContainedDir(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (domain && STRICT_SOURCE_FILE_DOMAINS.has(domain)) {
+    assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+    return;
+  }
+
+  const hasNewline = /[\r\n]/.test(trimmed);
+  const looksStrictlyInline = INLINE_SPEC_PREFIX_RE.test(trimmed);
+  const looksInlineCurl = CURL_INLINE_RE.test(trimmed);
+  const candidate = !hasNewline ? path.resolve(rootDir, expandLeadingTilde(trimmed)) : "";
+  const existsOrSymlinkOnDisk = !hasNewline && (lstatExists(candidate) || fs.existsSync(candidate));
+  const containsTraversal =
+    !hasNewline &&
+    (PATH_TRAVERSAL_SEGMENT_RE.test(trimmed) ||
+      hasCrossPlatformTraversalOrDriveEscape(trimmed) ||
+      /^~(?:[\\/]|$)/.test(trimmed));
+
+  if (domain && HYBRID_PATH_OR_INLINE_DOMAINS.has(domain)) {
+    if (!hasNewline && (containsTraversal || existsOrSymlinkOnDisk || !looksStrictlyInline)) {
+      assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+      if (existsOrSymlinkOnDisk) {
+        const brunoJson = path.join(candidate, "bruno.json");
+        if (lstatExists(brunoJson)) {
+          assertMcpPathContainedInWorkspace(rootDir, brunoJson, fieldName);
+        }
+      }
+      return;
+    }
+    if (domain === "curl" || looksInlineCurl) {
+      validateMcpInlineCurlArgs(rootDir, trimmed, fieldName);
+    }
+    return;
+  }
+
+  if (!domain) {
+    if (looksInlineCurl) {
+      validateMcpInlineCurlArgs(rootDir, trimmed, fieldName);
+    }
+    if (!hasNewline) {
+      const tokens = splitCommand(trimmed);
+      const baseRoot = path.resolve(rootDir);
+      const realBase = safeRealpath(baseRoot);
+      const realCandidate = safeRealpathOrNearestAncestor(candidate);
+      if (existsOrSymlinkOnDisk) {
+        if (isWithinOrEqualDir(candidate, baseRoot) && !isWithinOrEqualDir(realCandidate, realBase)) {
+          throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+        }
+        if (!isWithinOrEqualDir(candidate, baseRoot)) {
+          let isDir = false;
+          let isExecutableFile = false;
+          try {
+            const st = fs.statSync(candidate);
+            isDir = st.isDirectory();
+            isExecutableFile =
+              st.isFile() &&
+              (process.platform === "win32" ? /\.(exe|cmd|bat|com)$/i.test(candidate) : (st.mode & 0o111) !== 0);
+          } catch {
+            // Broken symlink outside workspace.
+          }
+          const ext = path.extname(candidate).toLowerCase();
+          if (isDir || NON_EXEC_DATA_EXTS.has(ext) || !isExecutableFile) {
+            throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+          }
+        }
+        const brunoJson = path.join(candidate, "bruno.json");
+        if (lstatExists(brunoJson)) {
+          assertMcpPathContainedInWorkspace(rootDir, brunoJson, fieldName);
+        }
+        return;
+      }
+      if (tokens.length === 1 && (containsTraversal || !looksStrictlyInline)) {
+        if (containsTraversal) {
+          throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+        }
+        if (!isWithinOrEqualDir(candidate, baseRoot) || !isWithinOrEqualDir(realCandidate, realBase)) {
+          throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+        }
+      }
+    }
+  }
+}
+
+function validateMcpEnv(rootDir: string, env: Record<string, string> | undefined): void {
+  if (!env) return;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === "VIBECODE_VAULT_DIR") {
+      throw new VibecodeError("CONTRACT_INVALID", "env cannot override VIBECODE_VAULT_DIR.");
+    }
+    assertNoVaultAccessInText(rootDir, value, `env.${key}`);
+  }
+}
+
+function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
+  if (!Array.isArray(rawProbes)) return;
+  for (let i = 0; i < rawProbes.length; i++) {
+    const item = rawProbes[i];
+    if (typeof item === "string") {
+      assertNoVaultAccessInText(rootDir, item, `probes[${i}]`);
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>;
+      if (Array.isArray(rec.args)) {
+        for (let j = 0; j < rec.args.length; j++) {
+          if (typeof rec.args[j] === "string") {
+            assertNoVaultAccessInText(rootDir, rec.args[j] as string, `probes[${i}].args[${j}]`);
+          }
+        }
+      }
+      if (typeof rec.stdin === "string") {
+        assertNoVaultAccessInText(rootDir, rec.stdin, `probes[${i}].stdin`);
+      }
+      if (rec.env && typeof rec.env === "object" && !Array.isArray(rec.env)) {
+        for (const [k, v] of Object.entries(rec.env as Record<string, unknown>)) {
+          if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
+            throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env cannot override VIBECODE_VAULT_DIR.`);
+          }
+          if (typeof v === "string") {
+            assertNoVaultAccessInText(rootDir, v, `probes[${i}].env.${k}`);
+          }
+        }
+      }
+    }
+  }
+}
+
+function validateMcpCommandsFileContent(rootDir: string, commandsFilePath: string): void {
+  let content: string;
+  try {
+    content = fs.readFileSync(commandsFilePath, "utf8");
+  } catch {
+    return;
+  }
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    assertNoVaultAccessInText(rootDir, trimmed, "fromCommands");
+  }
+}
+
+function collectContractDomains(rootDir: string, contract: ContractV02): Set<string> {
+  const contractDomains = new Set<string>(
+    (contract.target?.domains || []).map((d) => String(d).toLowerCase())
+  );
+  const allContractInvs = [...(contract.invariants || []), ...readHoldouts(rootDir)];
+  for (const inv of allContractInvs) {
+    if (inv.domain) contractDomains.add(String(inv.domain).toLowerCase());
+    if (inv.type === "repo_exports") contractDomains.add("repo");
+    if (inv.type === "image_layout" || inv.type === "image_perceptual") contractDomains.add("image");
+    if (inv.type === "video_timeline") contractDomains.add("video");
+  }
+  return contractDomains;
+}
+
+function validateMcpTargetForDomain(
+  rootDir: string,
+  domain: string,
+  rawTarget: string,
+  fieldName: string
+): void {
+  const trimmed = rawTarget.trim();
+  if (!trimmed) return;
+  assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  const lowerDomain = domain.toLowerCase();
+  if (lowerDomain === "repo") {
+    if (/^file:\/\//i.test(trimmed)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+    }
+    resolveMcpContainedDir(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (STRICT_PATH_DOMAINS.has(lowerDomain) && !/^https?:\/\//i.test(trimmed)) {
+    if (/^file:\/\//i.test(trimmed)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+    }
+    assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+    return;
+  }
+  if ((lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api") && /^file:\/\//i.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+  }
+}
+
+function validateMcpFallbackTargetForContract(
+  rootDir: string,
+  rawTarget: string,
+  contractDomains: ReadonlySet<string>,
+  fieldName: string,
+  overriddenTargets?: TargetMap
+): void {
+  const trimmed = rawTarget.trim();
+  if (!trimmed) return;
+  assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  const isOverridden = (d: string): boolean =>
+    Boolean(overriddenTargets && Object.prototype.hasOwnProperty.call(overriddenTargets, d));
+  if (contractDomains.has("repo") && !isOverridden("repo")) {
+    if (/^file:\/\//i.test(trimmed)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+    }
+    resolveMcpContainedDir(rootDir, trimmed, fieldName);
+  } else if (
+    ((contractDomains.has("image") && !isOverridden("image")) ||
+      (contractDomains.has("video") && !isOverridden("video")) ||
+      (contractDomains.has("rea") && !isOverridden("rea")) ||
+      (contractDomains.has("cli-anything") && !isOverridden("cli-anything"))) &&
+    !/^https?:\/\//i.test(trimmed)
+  ) {
+    if (/^file:\/\//i.test(trimmed)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+    }
+    assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+  }
 }
 
 const MCP_EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?|benchmarks?)\//i;
@@ -977,13 +1819,69 @@ function buildMcpLockDiscoverHint(
   return baseHint;
 }
 
+function asciiLowerSlash(value: string): string {
+  const lowered = value.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+  return lowered.includes("\\") ? lowered.replaceAll("\\", "/") : lowered;
+}
+
+function redactExtraEnvVaultPaths(text: string): string {
+  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
+  if (!envVault) return text;
+  const expanded = expandLeadingTilde(envVault);
+  const resolvedVault = path.resolve(expanded);
+  const realVault = safeRealpathOrNearestAncestor(resolvedVault);
+  const variants = [
+    ...new Set(
+      [
+        envVault,
+        expanded,
+        resolvedVault,
+        realVault,
+        resolvedVault.replace(/\\/g, "/"),
+        realVault.replace(/\\/g, "/")
+      ]
+        .map((v) => v.trim().replace(/[\\/]+$/, ""))
+        .filter((v) => v.length >= 3 && path.parse(v).root !== v && !/^[\\/]+$/.test(v))
+    )
+  ].sort((a, b) => b.length - a.length);
+  if (variants.length === 0) return text;
+
+  let current = text;
+  for (const v of variants) {
+    const needle = asciiLowerSlash(v);
+    if (!needle) continue;
+    const norm = asciiLowerSlash(current);
+    let idx = norm.indexOf(needle);
+    if (idx === -1) continue;
+    const hasSpaces = needle.includes(" ");
+    let out = "";
+    let cursor = 0;
+    while (idx !== -1) {
+      let start = idx;
+      if (!hasSpaces) {
+        while (start > cursor && !/[\s"'`<>()[\]{}=]/.test(current[start - 1])) start--;
+      }
+      let end = idx + needle.length;
+      while (end < current.length && !/[\s"'`<>()[\]{}=]/.test(current[end])) end++;
+      out += current.slice(cursor, start) + "[REDACTED_VAULT_PATH]";
+      cursor = end;
+      idx = norm.indexOf(needle, cursor);
+    }
+    out += current.slice(cursor);
+    current = out;
+  }
+  return current;
+}
+
 function redactMcpText(input: string): string {
-  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
+  const base = redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
+  return redactExtraEnvVaultPaths(base);
 }
 
 function redactMcpValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
   if (typeof value === "string") return redactMcpText(value);
   if (value === null || typeof value !== "object") return value;
+  if (value instanceof Error) return redactMcpText(value.message);
   if (depth >= 12) return "[Truncated]";
   if (seen.has(value)) return "[Circular]";
   seen.add(value);
@@ -1013,7 +1911,8 @@ function redactMcpDiagnostic(diag: Diagnostic): Diagnostic {
     message: redactMcpText(diag.message),
     ...(diag.adapter !== undefined ? { adapter: redactMcpText(diag.adapter) } : {}),
     ...(diag.installHint !== undefined ? { installHint: redactMcpText(diag.installHint) } : {}),
-    ...(diag.fallbackHint !== undefined ? { fallbackHint: redactMcpText(diag.fallbackHint) } : {})
+    ...(diag.fallbackHint !== undefined ? { fallbackHint: redactMcpText(diag.fallbackHint) } : {}),
+    ...(diag.details !== undefined ? { details: redactMcpValue(diag.details) } : {})
   };
 }
 
@@ -1194,15 +2093,39 @@ function sanitizeHeadersRecord(headers: unknown): unknown {
   return redactHeaders(headers as Record<string, string>, "mask");
 }
 
+const SENSITIVE_FIXTURE_ENV_RE =
+  /secret|token|password|passwd|passphrase|api_?key|private_?key|auth|cookie|credential|jwt|session|csrf|xsrf|signing_?key/i;
+
 function sanitizeFixturesResource(rawFixtures: unknown): unknown {
   if (!rawFixtures || typeof rawFixtures !== "object" || Array.isArray(rawFixtures)) return rawFixtures;
-  const copy: Record<string, unknown> = { ...(rawFixtures as Record<string, unknown>) };
+  const copy = redactMcpValue(rawFixtures) as Record<string, unknown>;
   for (const key of ["httpSetup", "httpTeardown"] as const) {
     if (Array.isArray(copy[key])) {
       copy[key] = (copy[key] as unknown[]).map((hook) => {
         if (!hook || typeof hook !== "object" || Array.isArray(hook)) return hook;
         const h = { ...(hook as Record<string, unknown>) };
         if (h.headers) h.headers = sanitizeHeadersRecord(h.headers);
+        return h;
+      });
+    }
+  }
+  for (const key of ["commandSetup", "commandTeardown"] as const) {
+    if (Array.isArray(copy[key])) {
+      copy[key] = (copy[key] as unknown[]).map((hook) => {
+        if (!hook || typeof hook !== "object" || Array.isArray(hook)) return hook;
+        const h = { ...(hook as Record<string, unknown>) };
+        if (h.env && typeof h.env === "object" && !Array.isArray(h.env)) {
+          const maskedEnv: Record<string, unknown> = {};
+          for (const [envKey, envVal] of Object.entries(h.env as Record<string, unknown>)) {
+            Object.defineProperty(maskedEnv, envKey, {
+              value: SENSITIVE_FIXTURE_ENV_RE.test(envKey) ? "[REDACTED]" : envVal,
+              enumerable: true,
+              writable: true,
+              configurable: true
+            });
+          }
+          h.env = maskedEnv;
+        }
         return h;
       });
     }
@@ -1407,7 +2330,7 @@ export function createMcpServer({
     try {
       contract = readContract(rootDir);
     } catch (err: unknown) {
-      if (errorCode(err) !== "CONTRACT_NOT_FOUND") contractError = toDiagnostic(err);
+      if (errorCode(err) !== "CONTRACT_NOT_FOUND") contractError = redactMcpDiagnostic(toDiagnostic(err));
     }
     const adapters = await (deps.probeAdapters || probeAdapters)();
     const last = readLastReport(rootDir);
@@ -1489,11 +2412,12 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest source must be a string.");
     }
     const rawSource = typeof args.source === "string" ? args.source.trim() : "";
-    const fromCommands = parseMcpFilePath(rootDir, args.fromCommands, "fromCommands");
-    const fromHar = parseMcpFilePath(rootDir, args.fromHar, "fromHar");
-    const fromTests = args.fromTests !== undefined
-      ? resolveMcpContainedInputPath(rootDir, args.fromTests, "fromTests")
-      : undefined;
+    const fromCommands =
+      args.fromCommands === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.fromCommands, "fromCommands");
+    const fromHar =
+      args.fromHar === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.fromHar, "fromHar");
+    const fromTests =
+      args.fromTests === undefined ? undefined : resolveMcpContainedInputPath(rootDir, args.fromTests, "fromTests");
     const multiImportCount = [fromCommands, fromHar, fromTests].filter(Boolean).length;
     if (multiImportCount > 1) {
       throw new VibecodeError("CONTRACT_INVALID", "Cannot combine fromCommands, fromHar, and fromTests in a single vibecode_ingest call.");
@@ -1504,12 +2428,23 @@ export function createMcpServer({
 
     const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
     const force = parseMcpBoolean(args.force, "force") === true;
+    const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+    const baseUrl = typeof args.baseUrl === "string" && args.baseUrl.trim() ? args.baseUrl.trim() : undefined;
+    if (baseUrl) {
+      if (/^file:\/\//i.test(baseUrl)) {
+        throw new VibecodeError("CONTRACT_INVALID", `baseUrl cannot use file:// URLs: ${redactMcpText(baseUrl)}`);
+      }
+      assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
+    }
+    if (rawSource) {
+      validateMcpSource(rootDir, rawSource, explicitDomain, "source");
+    }
 
     if (fromTests) {
       const imported = await ingestFromTests(fromTests, {
         cwd: rootDir,
         ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
-        ...(typeof args.baseUrl === "string" && args.baseUrl.trim() ? { baseUrl: args.baseUrl.trim() } : {}),
+        ...(baseUrl ? { baseUrl } : {}),
         force,
         noSpec
       });
@@ -1531,9 +2466,11 @@ export function createMcpServer({
 
     const crop = parseMcpCrop(args.crop);
     const env = parseMcpStringRecord(args.env, "env");
+    validateMcpEnv(rootDir, env);
     const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff");
     const headers = parseMcpStringRecord(args.headers, "headers");
-    const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+    const storageState =
+      args.storageState === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
     let crawlDepth: number | undefined;
     if (args.crawlDepth !== undefined) {
       if (
@@ -1550,12 +2487,15 @@ export function createMcpServer({
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
 
-    const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+    if (fromCommands) {
+      validateMcpCommandsFileContent(rootDir, fromCommands);
+    }
+    validateMcpProbes(rootDir, args.probes);
     const effectiveSource = rawSource || fromCommands || fromHar || "";
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : path.basename(rootDir);
     const result = await ingest(
       {
-        ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomain(rawSource) } : {})),
+        ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomainInWorkspace(rootDir, rawSource) } : {})),
         ...(rawSource ? { source: rawSource } : {}),
         name,
         probes: Array.isArray(args.probes) ? (args.probes as Array<string | CliProbeSpec>) : [],
@@ -1594,11 +2534,11 @@ export function createMcpServer({
       ok: true,
       command: "ingest",
       domain: result.domain,
-      contractPath,
-      ...(specPath ? { specPath } : {}),
+      contractPath: redactMcpText(contractPath),
+      ...(specPath ? { specPath: redactMcpText(specPath) } : {}),
       invariants: result.invariants.length,
       holdouts: holdoutCount,
-      warnings: result.warnings
+      warnings: (result.warnings || []).map((w) => (typeof w === "string" ? redactMcpText(w) : redactMcpDiagnostic(w)))
     };
   }
 
@@ -1632,13 +2572,28 @@ export function createMcpServer({
     }
     const rawTargets = args.targets !== undefined ? validateTargetMapObject(args.targets) : undefined;
     const targets = rawTargets && Object.keys(rawTargets).length > 0 ? rawTargets : undefined;
+    if (targets) {
+      for (const [domain, mappedTarget] of Object.entries(targets)) {
+        if (typeof mappedTarget === "string") {
+          validateMcpTargetForDomain(rootDir, domain, mappedTarget, `targets.${domain}`);
+        }
+      }
+    }
     const rawVars = args.vars !== undefined ? validateRuntimeVarsObject(args.vars) : undefined;
     const vars = rawVars && Object.keys(rawVars).length > 0 ? rawVars : undefined;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
+          throw new VibecodeError("CONTRACT_INVALID", "vars cannot override VIBECODE_VAULT_DIR.");
+        }
+        assertNoVaultAccessInText(rootDir, v, `vars.${k}`);
+      }
+    }
     if (!vars) return toolVerifyWithRuntime(args, targets);
     try {
       return redactRuntimeVarsDeep(await toolVerifyWithRuntime(args, targets, vars), vars);
     } catch (err: unknown) {
-      throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", redactRuntimeVars(errorMessage(err), vars));
+      throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", redactMcpText(redactRuntimeVars(errorMessage(err), vars)));
     }
   }
 
@@ -1651,8 +2606,13 @@ export function createMcpServer({
     if (!target && !targets) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL (or a targets domain map)");
     }
+    const trimmedTarget = target.trim();
+    if (trimmedTarget) {
+      assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
+    }
     const headers = parseMcpStringRecord(args.headers, "headers");
-    const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+    const storageState =
+      args.storageState === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
     let mode: VerifyMode | undefined;
     if (args.mode !== undefined) {
       if (typeof args.mode !== "string" || !VALID_VERIFY_MODES.has(args.mode.trim())) {
@@ -1677,6 +2637,10 @@ export function createMcpServer({
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
     const skipFixtures = parseMcpBoolean(args.skipFixtures, "skipFixtures") === true;
     const contract = readContract(rootDir);
+    const contractDomains = collectContractDomains(rootDir, contract);
+    if (trimmedTarget) {
+      validateMcpFallbackTargetForContract(rootDir, trimmedTarget, contractDomains, "target", targets);
+    }
     const { artifactsDir, cacheDir } = resolveWorkspace(rootDir);
     const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map(String).filter(Boolean) : [];
     const explicitIds = Array.isArray(args.invariantIds) ? args.invariantIds.map(String).filter(Boolean) : [];
@@ -1856,15 +2820,23 @@ export function createMcpServer({
       ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
       ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
-      ...(reportHtmlPath ? { reportHtmlPath } : {})
+      ...(reportHtmlPath ? { reportHtmlPath: redactMcpText(reportHtmlPath) } : {})
     };
   }
 
   async function toolDoctor(args: Record<string, unknown> = {}) {
+    let antigravityDir: string | undefined;
+    if (typeof args.antigravityDir === "string") {
+      const trimmed = args.antigravityDir.trim();
+      if (trimmed) {
+        assertNoVaultAccessInText(rootDir, trimmed, "antigravityDir");
+        antigravityDir = trimmed;
+      }
+    }
     return runDoctor({
       cwd: rootDir,
       scope: typeof args.scope === "string" ? args.scope : "project",
-      ...(typeof args.antigravityDir === "string" ? { antigravityDir: args.antigravityDir } : {}),
+      ...(antigravityDir ? { antigravityDir } : {}),
       strict: Boolean(args.strict)
     });
   }
@@ -1874,9 +2846,9 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_discover arguments must be an object.");
     }
     const allowedKeys = new Set(["dir", "maxDepth", "maxFiles"]);
-    for (const key of Object.keys(args)) {
+    for (const key of Object.getOwnPropertyNames(args)) {
       if (!allowedKeys.has(key)) {
-        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_discover argument: ${key}`);
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_discover argument: ${redactMcpText(key)}`);
       }
     }
     const targetDir = resolveMcpContainedDir(rootDir, args.dir, "dir");
@@ -1929,9 +2901,9 @@ export function createMcpServer({
       "crawlDepth",
       "holdoutRoutes"
     ]);
-    for (const key of Object.keys(args)) {
+    for (const key of Object.getOwnPropertyNames(args)) {
       if (!allowedKeys.has(key)) {
-        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_lock argument: ${key}`);
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_lock argument: ${redactMcpText(key)}`);
       }
     }
     const check = parseMcpBoolean(args.check, "check") === true;
@@ -1960,13 +2932,20 @@ export function createMcpServer({
     const target = parseOptStr("target");
     const name = parseOptStr("name");
     const baseUrl = parseOptStr("baseUrl");
+    if (baseUrl) {
+      if (/^file:\/\//i.test(baseUrl)) {
+        throw new VibecodeError("CONTRACT_INVALID", `baseUrl cannot use file:// URLs: ${redactMcpText(baseUrl)}`);
+      }
+      assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
+    }
     const force = parseMcpBoolean(args.force, "force") === true;
     const strict = parseMcpBoolean(args.strict, "strict") === true;
     const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
     const noVerify = parseMcpBoolean(args.noVerify, "noVerify") === true;
     const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
     const headers = parseMcpStringRecord(args.headers, "headers");
-    const storageState = parseMcpFilePath(rootDir, args.storageState, "storageState");
+    const storageState =
+      args.storageState === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
 
     let crawlDepth: number | undefined;
     if (args.crawlDepth !== undefined) {
@@ -1994,6 +2973,14 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "holdoutRoutes must be an array of strings.");
     }
 
+    if (source) {
+      validateMcpSource(rootDir, source, domain, "source");
+    }
+    if (target) {
+      assertNoVaultAccessInText(rootDir, target, "target");
+    }
+    validateMcpProbes(rootDir, args.probes);
+
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
@@ -2002,6 +2989,38 @@ export function createMcpServer({
     if (!source) {
       const discovered = discoverProject(rootDir);
       discoverHint = buildMcpLockDiscoverHint(rootDir, discovered, domain, target);
+    }
+
+    const effectiveDomain = (
+      domain ??
+      (source
+        ? detectDomainInWorkspace(rootDir, source)
+        : discoverHint?.domain ??
+          (() => {
+            try {
+              return autoInferLockTarget(rootDir, {
+                ...(domain ? { domain } : {}),
+                ...(target ? { target } : {}),
+                ...(discoverHint ? { discoverHint } : {})
+              }).domain;
+            } catch {
+              return undefined;
+            }
+          })())
+    )?.toLowerCase();
+
+    if (target) {
+      if (effectiveDomain === "repo") {
+        if (/^file:\/\//i.test(target)) {
+          throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
+        }
+        resolveMcpContainedDir(rootDir, target, "target");
+      } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !/^https?:\/\//i.test(target)) {
+        if (/^file:\/\//i.test(target)) {
+          throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
+        }
+        assertMcpPathContainedInWorkspace(rootDir, target, "target");
+      }
     }
 
     const lockOptions: LockProjectOptions = {
@@ -2073,9 +3092,9 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_diff arguments must be an object.");
     }
     const allowedKeys = new Set(["invariantId", "baselinePath", "strict"]);
-    for (const key of Object.keys(args)) {
+    for (const key of Object.getOwnPropertyNames(args)) {
       if (!allowedKeys.has(key)) {
-        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diff argument: ${key}`);
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diff argument: ${redactMcpText(key)}`);
       }
     }
     if (args.invariantId !== undefined && args.baselinePath !== undefined) {
@@ -2140,8 +3159,17 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
     }
     const result = (last.results || []).find((r) => r.id === id);
-    if (!result) throw new VibecodeError("NOT_FOUND", `No result for invariant ${id} in the last report.`);
-    return sanitizeResult(result);
+    if (!result) throw new VibecodeError("NOT_FOUND", `No result for invariant ${redactMcpText(id)} in the last report.`);
+    const holdoutById = loadHoldoutMap();
+    const holdoutInv = holdoutById.get(result.id);
+    const isHoldout =
+      Boolean(holdoutInv) ||
+      result.metrics?.redacted === true ||
+      result.metrics?.holdout === true ||
+      (result as unknown as Record<string, unknown>).holdout === true;
+    return sanitizeResult(
+      isHoldout ? sanitizeHoldoutResultForMcp(result, holdoutInv) : sanitizeVisibleResultForMcp(result)
+    );
   }
 
   function toolReport(args: Record<string, unknown> = {}) {
@@ -2248,9 +3276,9 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_diagnose arguments must be an object.");
     }
     const allowedKeys = new Set(["includeVisualHeatmap", "maxBriefChars", "briefOnly", "includeStrength"]);
-    for (const key of Object.keys(args)) {
+    for (const key of Object.getOwnPropertyNames(args)) {
       if (!allowedKeys.has(key)) {
-        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diagnose argument: ${key}`);
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diagnose argument: ${redactMcpText(key)}`);
       }
     }
     const includeVisualHeatmap = parseMcpBoolean(args.includeVisualHeatmap, "includeVisualHeatmap");
@@ -2379,9 +3407,9 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_flake arguments must be an object.");
     }
     const allowedKeys = new Set(["target", "runs", "invariantIds", "sliceIds", "strict", "headers", "storageState"]);
-    for (const key of Object.keys(args)) {
+    for (const key of Object.getOwnPropertyNames(args)) {
       if (!allowedKeys.has(key)) {
-        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_flake argument: ${key}`);
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_flake argument: ${redactMcpText(key)}`);
       }
     }
 
@@ -2389,6 +3417,8 @@ export function createMcpServer({
     if (typeof target !== "string" || !target.trim()) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_flake requires a target command or URL.");
     }
+    const trimmedTarget = target.trim();
+    assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
 
     let runs: number | undefined;
     if (args.runs !== undefined) {
@@ -2419,6 +3449,8 @@ export function createMcpServer({
         : undefined;
 
     const contract = readContract(rootDir);
+    const contractDomains = collectContractDomains(rootDir, contract);
+    validateMcpFallbackTargetForContract(rootDir, trimmedTarget, contractDomains, "target");
     const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map((s) => String(s).trim()).filter(Boolean) : [];
     const explicitIds = Array.isArray(args.invariantIds)
       ? args.invariantIds.map((s) => String(s).trim()).filter(Boolean)
@@ -2564,7 +3596,7 @@ export function createMcpServer({
         const validIds = allSlices.map((s) => s.id);
         return {
           ok: false,
-          message: `Unknown sliceId "${requestedSliceId}". Valid slice IDs: ${validIds.length > 0 ? validIds.join(", ") : "(none)"}`
+          message: `Unknown sliceId "${redactMcpText(requestedSliceId)}". Valid slice IDs: ${validIds.length > 0 ? validIds.join(", ") : "(none)"}`
         };
       }
 
@@ -2901,7 +3933,7 @@ export function createMcpServer({
         try {
           return reply({ contents: [readResource(uri)] });
         } catch (err: unknown) {
-          const diag = toDiagnostic(err);
+          const diag = redactMcpDiagnostic(toDiagnostic(err));
           return fail(RESOURCE_UNAVAILABLE, diag.message, diag);
         }
       }
@@ -2923,13 +3955,13 @@ export function createMcpServer({
         }
         const promptDef = PROMPTS.find((p) => p.name === name);
         if (!promptDef) {
-          return fail(INVALID_PARAMS, `Unknown prompt: ${name}`);
+          return fail(INVALID_PARAMS, `Unknown prompt: ${redactMcpText(name)}`);
         }
         const promptArgs = (rawArgs as Record<string, unknown> | undefined) || {};
         try {
           const rendered = buildPromptText(promptDef.name, promptArgs);
           if (!rendered.ok) {
-            return fail(INVALID_PARAMS, rendered.message);
+            return fail(INVALID_PARAMS, redactMcpText(rendered.message));
           }
           return reply({
             description: promptDef.description,
@@ -2944,7 +3976,7 @@ export function createMcpServer({
             ]
           });
         } catch (err: unknown) {
-          const diag = toDiagnostic(err);
+          const diag = redactMcpDiagnostic(toDiagnostic(err));
           log(`prompt ${name} failed: ${diag.code} ${diag.message}`);
           return fail(INTERNAL_ERROR, diag.message, diag);
         }
@@ -2974,7 +4006,7 @@ export function createMcpServer({
     try {
       msg = JSON.parse(line);
     } catch (err: unknown) {
-      write({ jsonrpc: "2.0", id: null, error: { code: PARSE_ERROR, message: `Parse error: ${errorMessage(err)}` } });
+      write({ jsonrpc: "2.0", id: null, error: { code: PARSE_ERROR, message: `Parse error: ${redactMcpText(errorMessage(err))}` } });
       return;
     }
     try {
@@ -2986,7 +4018,7 @@ export function createMcpServer({
         (typeof (msg as Record<string, unknown>).id === "string" || typeof (msg as Record<string, unknown>).id === "number")
           ? (msg as Record<string, unknown>).id
           : null;
-      write({ jsonrpc: "2.0", id, error: { code: INTERNAL_ERROR, message: `Internal error: ${errorMessage(err)}` } });
+      write({ jsonrpc: "2.0", id, error: { code: INTERNAL_ERROR, message: `Internal error: ${redactMcpText(errorMessage(err))}` } });
     }
   }
 

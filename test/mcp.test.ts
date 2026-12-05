@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -2600,3 +2603,1216 @@ test("Cycle 11 MCP: vibecode_ingest fromTests (confined/redacted) + vibecode_ver
     cleanupDir(tmpDir);
   }
 });
+
+test("MCP vault & workspace containment blocks fromCommands, fromHar, storageState, source, probes, target, and env attacks without leaking or destroying holdouts", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-vault-sec-");
+  const fakeHome = path.join(tmpDir, "fakehome");
+  const workDir = path.join(tmpDir, "workspace");
+  const outsideFile = path.join(tmpDir, "outside.txt");
+  const outsideHar = path.join(tmpDir, "outside.har");
+  const outsideState = path.join(tmpDir, "outside-state.json");
+  const outsideDir = path.join(tmpDir, "outside-repo");
+  fs.mkdirSync(fakeHome, { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, "package.json"), JSON.stringify({ name: "outside-repo" }), "utf8");
+  fs.writeFileSync(outsideFile, "echo OUTSIDE_EXEC_CANARY_42\n", "utf8");
+  fs.writeFileSync(outsideHar, JSON.stringify({ log: { entries: [] } }), "utf8");
+  fs.writeFileSync(outsideState, JSON.stringify({ cookies: [], origins: [] }), "utf8");
+
+  // Compute deterministic default vault path (~/.vibecode-vault/<wsKey>/holdouts.json) matching resolveHoldoutVaultPath
+  const canonicalWork = fs.realpathSync(workDir);
+  const keySource = process.platform === "win32" ? canonicalWork.toLowerCase() : canonicalWork;
+  const wsKey = crypto.createHash("sha256").update(keySource).digest("hex").slice(0, 16);
+  const vaultRoot = path.join(fakeHome, ".vibecode-vault");
+  const vaultWsDir = path.join(vaultRoot, wsKey);
+  const vaultHoldoutsFile = path.join(vaultWsDir, "holdouts.json");
+  fs.mkdirSync(vaultWsDir, { recursive: true });
+
+  const secretCanary = "SECRET_HOLDOUT_FLAG_XYZ987_SECURITY";
+  const initialVaultPayload =
+    JSON.stringify(
+      {
+        schemaVersion: "0.2.0",
+        invariants: [
+          {
+            id: "inv-cli-holdout-canary",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            holdout: true,
+            input: { args: ["--token", secretCanary] },
+            expected: { exitCode: 0 }
+          }
+        ]
+      },
+      null,
+      2
+    ) + "\n";
+  fs.writeFileSync(vaultHoldoutsFile, initialVaultPayload, "utf8");
+
+  // Seed a minimal visible contract so vibecode_verify / vibecode_lock exercise full paths if not rejected first
+  fs.mkdirSync(path.join(workDir, ".vibecode"), { recursive: true });
+  fs.writeFileSync(
+    path.join(workDir, ".vibecode", "contract.json"),
+    JSON.stringify(
+      {
+        schemaVersion: "0.2.0",
+        target: { name: "sec-demo", domains: ["cli"], sources: [] },
+        thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85 },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        invariants: [
+          {
+            id: "inv-vis-1",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            input: { args: ["--help"] },
+            expected: { exitCode: 0 }
+          }
+        ]
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+
+  // Create workspace symlinks targeting the vault file, vault dir, and outside file (best-effort file symlink on Windows)
+  const linkToVaultFile = path.join(workDir, "link-to-vault.txt");
+  const linkToOutsideFile = path.join(workDir, "link-to-outside.txt");
+  const linkToVaultDir = path.join(workDir, "link-to-vault-dir");
+  let hasFileSymlink = false;
+  try {
+    fs.symlinkSync(vaultHoldoutsFile, linkToVaultFile, "file");
+    fs.symlinkSync(outsideFile, linkToOutsideFile, "file");
+    hasFileSymlink = true;
+  } catch {
+    hasFileSymlink = false;
+  }
+  let hasDirSymlink = false;
+  try {
+    fs.symlinkSync(vaultWsDir, linkToVaultDir, process.platform === "win32" ? "junction" : "dir");
+    hasDirSymlink = true;
+  } catch {
+    hasDirSymlink = false;
+  }
+
+  // Workspace-local commands file attempting to smuggle vault-reading commands
+  const smuggledCommandsFile = path.join(workDir, "smuggled-commands.txt");
+  fs.writeFileSync(smuggledCommandsFile, `cat ${vaultHoldoutsFile}\n`, "utf8");
+  const smuggledLinkCommandsFile = path.join(workDir, "smuggled-link-commands.txt");
+  fs.writeFileSync(smuggledLinkCommandsFile, `cat link-to-vault.txt\n`, "utf8");
+
+  const relVaultFile = path.relative(workDir, vaultHoldoutsFile);
+  const relVaultDir = path.relative(workDir, vaultWsDir);
+  const relOutsideFile = path.relative(workDir, outsideFile);
+  const relOutsideHar = path.relative(workDir, outsideHar);
+  const relOutsideState = path.relative(workDir, outsideState);
+
+  const mcp = startMcp({
+    cwd: workDir,
+    env: { HOME: fakeHome, USERPROFILE: fakeHome, VIBECODE_VAULT_DIR: "" }
+  });
+
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-vault-sec-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    const assertBlockedAndIntact = async (
+      label: string,
+      toolName: string,
+      args: Record<string, unknown>,
+      expectVaultRedaction: boolean
+    ) => {
+      const res = (await mcp.request("tools/call", {
+        name: toolName,
+        arguments: args
+      })) as {
+        result: {
+          isError?: boolean;
+          content?: Array<{ text: string }>;
+          structuredContent?: { ok?: boolean; error?: { code?: string; message?: string } };
+        };
+      };
+      const rawJson = JSON.stringify(res);
+      assert.equal(res.result.isError, true, `${label}: expected isError=true, got ${rawJson}`);
+      assert.equal(
+        res.result.structuredContent?.error?.code,
+        "CONTRACT_INVALID",
+        `${label}: expected CONTRACT_INVALID, got ${rawJson}`
+      );
+      assert.equal(rawJson.includes(secretCanary), false, `${label}: leaked vault secret canary!`);
+      assert.equal(rawJson.includes(".vibecode-vault"), false, `${label}: leaked raw .vibecode-vault path!`);
+      assert.equal(rawJson.includes(wsKey), false, `${label}: leaked vault workspace key!`);
+      assert.equal(rawJson.includes("holdouts.json"), false, `${label}: leaked raw holdouts.json path!`);
+      if (expectVaultRedaction) {
+        assert.equal(
+          rawJson.includes("[REDACTED_VAULT_PATH]"),
+          true,
+          `${label}: expected [REDACTED_VAULT_PATH] in error: ${rawJson}`
+        );
+      }
+      assert.equal(fs.existsSync(vaultHoldoutsFile), true, `${label}: vault holdouts.json was deleted!`);
+      assert.equal(
+        fs.readFileSync(vaultHoldoutsFile, "utf8"),
+        initialVaultPayload,
+        `${label}: vault holdouts.json was modified!`
+      );
+    };
+
+    // 1. vibecode_ingest.fromCommands vectors
+    await assertBlockedAndIntact("ingest.fromCommands abs vault", "vibecode_ingest", { fromCommands: vaultHoldoutsFile, force: true }, true);
+    await assertBlockedAndIntact("ingest.fromCommands rel traversal vault", "vibecode_ingest", { fromCommands: relVaultFile, force: true }, true);
+    await assertBlockedAndIntact("ingest.fromCommands tilde vault", "vibecode_ingest", { fromCommands: `~/.vibecode-vault/${wsKey}/holdouts.json`, force: true }, true);
+    await assertBlockedAndIntact("ingest.fromCommands outside file", "vibecode_ingest", { fromCommands: relOutsideFile, force: true }, false);
+    await assertBlockedAndIntact("ingest.fromCommands smuggled vault cmd", "vibecode_ingest", { fromCommands: "smuggled-commands.txt", force: true }, true);
+    if (hasFileSymlink) {
+      await assertBlockedAndIntact("ingest.fromCommands symlink vault", "vibecode_ingest", { fromCommands: "link-to-vault.txt", force: true }, true);
+      await assertBlockedAndIntact("ingest.fromCommands symlink outside", "vibecode_ingest", { fromCommands: "link-to-outside.txt", force: true }, false);
+      await assertBlockedAndIntact("ingest.fromCommands smuggled symlink cmd", "vibecode_ingest", { fromCommands: "smuggled-link-commands.txt", force: true }, true);
+    }
+
+    // 2. vibecode_ingest.fromHar vectors
+    await assertBlockedAndIntact("ingest.fromHar abs vault", "vibecode_ingest", { fromHar: vaultHoldoutsFile, force: true }, true);
+    await assertBlockedAndIntact("ingest.fromHar rel traversal vault", "vibecode_ingest", { fromHar: relVaultFile, force: true }, true);
+    await assertBlockedAndIntact("ingest.fromHar outside file", "vibecode_ingest", { fromHar: relOutsideHar, force: true }, false);
+    if (hasFileSymlink) {
+      await assertBlockedAndIntact("ingest.fromHar symlink vault", "vibecode_ingest", { fromHar: "link-to-vault.txt", force: true }, true);
+    }
+
+    // 3. storageState vectors across ALL THREE tools (vibecode_ingest, vibecode_verify, vibecode_lock)
+    for (const [label, storageState, isVault] of [
+      ["abs vault", vaultHoldoutsFile, true],
+      ["rel traversal vault", relVaultFile, true],
+      ["outside state", relOutsideState, false],
+      ...(hasFileSymlink ? ([["symlink vault", "link-to-vault.txt", true]] as const) : [])
+    ] as ReadonlyArray<readonly [string, string, boolean]>) {
+      await assertBlockedAndIntact(
+        `ingest.storageState ${label}`,
+        "vibecode_ingest",
+        { domain: "web", source: "http://127.0.0.1:9", storageState, force: true },
+        isVault
+      );
+      await assertBlockedAndIntact(
+        `verify.storageState ${label}`,
+        "vibecode_verify",
+        { target: "http://127.0.0.1:9", storageState },
+        isVault
+      );
+      await assertBlockedAndIntact(
+        `lock.storageState ${label}`,
+        "vibecode_lock",
+        { domain: "web", source: "http://127.0.0.1:9", storageState, noVerify: true, force: true },
+        isVault
+      );
+    }
+
+    // 4. domain: "repo" source & omitted-domain source & CLI source & probes & target & env vectors
+    for (const toolName of ["vibecode_ingest", "vibecode_lock"] as const) {
+      const extra = toolName === "vibecode_lock" ? { noVerify: true, force: true } : { force: true };
+      await assertBlockedAndIntact(`${toolName} repo abs vault dir`, toolName, { domain: "repo", source: vaultWsDir, ...extra }, true);
+      await assertBlockedAndIntact(`${toolName} repo rel vault dir`, toolName, { domain: "repo", source: relVaultDir, ...extra }, true);
+      await assertBlockedAndIntact(`${toolName} repo outside dir`, toolName, { domain: "repo", source: outsideDir, ...extra }, false);
+      await assertBlockedAndIntact(`${toolName} source holdouts.json`, toolName, { source: vaultHoldoutsFile, ...extra }, true);
+      await assertBlockedAndIntact(`${toolName} source omitted-domain vault dir`, toolName, { source: vaultWsDir, ...extra }, true);
+      await assertBlockedAndIntact(
+        `${toolName} cli source vault path`,
+        toolName,
+        { domain: "cli", source: `cat ~/.vibecode-vault/${wsKey}/holdouts.json`, ...extra },
+        true
+      );
+      await assertBlockedAndIntact(
+        `${toolName} probes vault path`,
+        toolName,
+        { domain: "cli", source: "echo", probes: [`~/.vibecode-vault/${wsKey}/holdouts.json`], ...extra },
+        true
+      );
+      if (hasDirSymlink) {
+        await assertBlockedAndIntact(`${toolName} repo symlink vault dir`, toolName, { domain: "repo", source: "link-to-vault-dir", ...extra }, true);
+        await assertBlockedAndIntact(`${toolName} omitted-domain symlink vault dir`, toolName, { source: "link-to-vault-dir", ...extra }, true);
+      }
+      if (hasFileSymlink) {
+        await assertBlockedAndIntact(`${toolName} cli source symlink vault`, toolName, { domain: "cli", source: "cat link-to-vault.txt", ...extra }, true);
+        await assertBlockedAndIntact(`${toolName} probes symlink vault`, toolName, { domain: "cli", source: "echo", probes: [{ args: ["link-to-vault.txt"] }], ...extra }, true);
+      }
+    }
+
+    await assertBlockedAndIntact(
+      "ingest env VIBECODE_VAULT_DIR override",
+      "vibecode_ingest",
+      { domain: "cli", source: "echo", env: { VIBECODE_VAULT_DIR: tmpDir }, force: true },
+      false
+    );
+    await assertBlockedAndIntact(
+      "verify target vault path",
+      "vibecode_verify",
+      { target: `cat ~/.vibecode-vault/${wsKey}/holdouts.json` },
+      true
+    );
+    if (hasFileSymlink) {
+      await assertBlockedAndIntact("verify target symlink vault", "vibecode_verify", { target: "cat link-to-vault.txt" }, true);
+    }
+
+    // 5. Custom VIBECODE_VAULT_DIR containment & redaction check
+    const customVaultDir = path.join(tmpDir, "custom-secret-vault-9182");
+    const customVaultFile = path.join(customVaultDir, wsKey, "holdouts.json");
+    fs.mkdirSync(path.dirname(customVaultFile), { recursive: true });
+    fs.writeFileSync(customVaultFile, initialVaultPayload, "utf8");
+    const mcpCustom = startMcp({
+      cwd: workDir,
+      env: { HOME: fakeHome, USERPROFILE: fakeHome, VIBECODE_VAULT_DIR: customVaultDir }
+    });
+    try {
+      await mcpCustom.request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "mcp-custom-vault-test", version: "0.4.0" }
+      });
+      mcpCustom.notify("notifications/initialized");
+      const relCustomVault = path.relative(workDir, customVaultFile);
+      for (const badCall of [
+        { name: "vibecode_ingest", arguments: { fromCommands: customVaultFile, force: true } },
+        { name: "vibecode_ingest", arguments: { fromHar: relCustomVault, force: true } },
+        { name: "vibecode_ingest", arguments: { domain: "repo", source: customVaultDir, force: true } },
+        { name: "vibecode_verify", arguments: { target: "echo ok", storageState: customVaultFile } }
+      ]) {
+        const res = (await mcpCustom.request("tools/call", badCall)) as {
+          result: { isError?: boolean; structuredContent?: { error?: { code?: string; message?: string } } };
+        };
+        const serialized = JSON.stringify(res);
+        assert.equal(res.result.isError, true);
+        assert.equal(res.result.structuredContent?.error?.code, "CONTRACT_INVALID");
+        assert.equal(serialized.includes("custom-secret-vault-9182"), false, `Leaked custom VIBECODE_VAULT_DIR: ${serialized}`);
+        assert.equal(serialized.includes(secretCanary), false);
+        assert.equal(serialized.includes("[REDACTED_VAULT_PATH]"), true, `Expected redaction marker: ${serialized}`);
+        assert.equal(fs.readFileSync(customVaultFile, "utf8"), initialVaultPayload);
+      }
+    } finally {
+      await mcpCustom.close();
+    }
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP legitimate workspace-local fromCommands, fromHar, storageState, HTTP URL source, and repo source continue to work", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-legit-inputs-");
+  const workDir = path.join(tmpDir, "workspace");
+  const vaultDir = path.join(tmpDir, "isolated-vault");
+  const subRepo = path.join(workDir, "packages", "app");
+  fs.mkdirSync(subRepo, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const localCli = path.join(workDir, "demo-cli.mjs");
+  fs.writeFileSync(
+    localCli,
+    `const args = process.argv.slice(2);
+if (args.includes("--help")) { console.log("Usage: demo-cli <cmd>"); process.exit(0); }
+if (args[0] === "alpha") { console.log(JSON.stringify({ ok: true, mode: "alpha" })); process.exit(0); }
+if (args[0] === "beta") { console.log(JSON.stringify({ ok: true, mode: "beta" })); process.exit(0); }
+console.error("unknown"); process.exit(2);
+`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(workDir, "commands.txt"),
+    `${quote(process.execPath)} ${quote(localCli)} alpha\n${quote(process.execPath)} ${quote(localCli)} beta\n`,
+    "utf8"
+  );
+  fs.writeFileSync(path.join(workDir, "auth-state.json"), JSON.stringify({ cookies: [], origins: [] }), "utf8");
+  fs.writeFileSync(path.join(subRepo, "package.json"), JSON.stringify({ name: "sub-app", version: "1.0.0" }), "utf8");
+  fs.writeFileSync(path.join(subRepo, "index.js"), "export const ok = true;\n", "utf8");
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/api/ping") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ pong: true }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html><head><title>Demo App</title></head><body><h1>Demo Heading</h1></body></html>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  fs.writeFileSync(
+    path.join(workDir, "session.har"),
+    JSON.stringify({
+      log: {
+        entries: [
+          {
+            request: { method: "GET", url: `${baseUrl}/api/ping`, headers: [] },
+            response: {
+              status: 200,
+              content: { mimeType: "application/json", text: JSON.stringify({ pong: true }) }
+            }
+          }
+        ]
+      }
+    }),
+    "utf8"
+  );
+
+  const mcp = startMcp({ cwd: workDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-legit-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    // 1. Workspace-local fromCommands
+    const cmdRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { fromCommands: "commands.txt", force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string } } };
+    assert.equal(cmdRes.result.isError, undefined);
+    assert.equal(cmdRes.result.structuredContent.ok, true);
+    assert.equal(cmdRes.result.structuredContent.domain, "cli");
+
+    // 2. Workspace-local fromHar
+    const harRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { fromHar: "session.har", baseUrl, force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string } } };
+    assert.equal(harRes.result.isError, undefined);
+    assert.equal(harRes.result.structuredContent.ok, true);
+    assert.equal(harRes.result.structuredContent.domain, "api");
+
+    // 3. Valid HTTP URL source with workspace-local storageState across ingest, verify, and lock
+    const webIngest = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { domain: "web", source: baseUrl, storageState: "auth-state.json", force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string } } };
+    assert.equal(webIngest.result.isError, undefined);
+    assert.equal(webIngest.result.structuredContent.ok, true);
+    assert.equal(webIngest.result.structuredContent.domain, "web");
+
+    const webVerify = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: baseUrl, storageState: "auth-state.json", noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { gate: { passed: boolean } } } };
+    assert.equal(webVerify.result.isError, undefined);
+    assert.equal(webVerify.result.structuredContent.gate.passed, true);
+
+    const webLock = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { domain: "web", source: baseUrl, storageState: "auth-state.json", noVerify: true, force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean } } };
+    assert.equal(webLock.result.isError, undefined);
+    assert.equal(webLock.result.structuredContent.ok, true);
+
+    // 4. Valid workspace-local repo source (both root "." and subdirectory "packages/app")
+    const repoSub = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { domain: "repo", source: "packages/app", force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; domain: string } } };
+    assert.equal(repoSub.result.isError, undefined);
+    assert.equal(repoSub.result.structuredContent.ok, true);
+    assert.equal(repoSub.result.structuredContent.domain, "repo");
+
+    const repoLock = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { domain: "repo", source: ".", noVerify: true, force: true }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean; manifest: { domain: string } } } };
+    assert.equal(repoLock.result.isError, undefined);
+    assert.equal(repoLock.result.structuredContent.ok, true);
+    assert.equal(repoLock.result.structuredContent.manifest.domain, "repo");
+  } finally {
+    await mcp.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP containment closes nested shell subcommands, inline-prefix path bypasses, curl file/flag escapes, and omitted/contract-domain target escapes with positive parity", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-edge-sec-");
+  const fakeHome = path.join(tmpDir, "fakehome");
+  const workDir = path.join(tmpDir, "workspace");
+  const outsideDir = path.join(tmpDir, "outside-dir");
+  const outsideOpenApi = path.join(tmpDir, "outside-openapi.json");
+  const outsideCurl = path.join(tmpDir, "outside.curl");
+  const outsideImage = path.join(tmpDir, "outside.png");
+  fs.mkdirSync(fakeHome, { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.mkdirSync(path.join(workDir, "openapi"), { recursive: true });
+
+  const outsideSecret = "OUTSIDE_WORKSPACE_SECRET_999_EDGE";
+  const secretCanary = "SECRET_HOLDOUT_FLAG_XYZ987_EDGE";
+  fs.writeFileSync(path.join(outsideDir, "package.json"), JSON.stringify({ name: "outside-pkg" }), "utf8");
+  fs.writeFileSync(path.join(outsideDir, "index.js"), "export const leaked = true;\n", "utf8");
+  fs.writeFileSync(
+    outsideOpenApi,
+    JSON.stringify({
+      openapi: "3.0.0",
+      info: { title: outsideSecret, version: "1.0.0" },
+      paths: { "/secret": { get: { responses: { "200": { description: outsideSecret } } } } }
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    outsideCurl,
+    `curl -H "X-Note: ${outsideSecret}" https://127.0.0.1:9/secret\n`,
+    "utf8"
+  );
+  fs.writeFileSync(outsideImage, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  // Workspace files so omitted-domain repo lock works cleanly
+  fs.writeFileSync(path.join(workDir, "package.json"), JSON.stringify({ name: "edge-ws", version: "1.0.0" }), "utf8");
+  fs.writeFileSync(path.join(workDir, "index.js"), "export const safe = true;\n", "utf8");
+
+  // Compute deterministic default vault path (~/.vibecode-vault/<wsKey>/holdouts.json)
+  const canonicalWork = fs.realpathSync(workDir);
+  const keySource = process.platform === "win32" ? canonicalWork.toLowerCase() : canonicalWork;
+  const wsKey = crypto.createHash("sha256").update(keySource).digest("hex").slice(0, 16);
+  const vaultWsDir = path.join(fakeHome, ".vibecode-vault", wsKey);
+  const vaultHoldoutsFile = path.join(vaultWsDir, "holdouts.json");
+  fs.mkdirSync(vaultWsDir, { recursive: true });
+
+  const initialVaultPayload =
+    JSON.stringify(
+      {
+        schemaVersion: "0.2.0",
+        invariants: [
+          {
+            id: "inv-cli-edge-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            holdout: true,
+            input: { args: ["--secret", secretCanary] },
+            expected: { exitCode: 0 }
+          }
+        ]
+      },
+      null,
+      2
+    ) + "\n";
+  fs.writeFileSync(vaultHoldoutsFile, initialVaultPayload, "utf8");
+
+  // Seed visible CLI contract for stealth vibecode_verify C1-R3-D1 checks
+  fs.mkdirSync(path.join(workDir, ".vibecode"), { recursive: true });
+  const contractFile = path.join(workDir, ".vibecode", "contract.json");
+  const cliContractJson = JSON.stringify(
+    {
+      schemaVersion: "0.2.0",
+      target: { name: "edge-cli", domains: ["cli"], sources: [] },
+      thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85 },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      invariants: [
+        {
+          id: "inv-cli-ping",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          input: { args: [] },
+          expected: { exitCode: 0 }
+        }
+      ]
+    },
+    null,
+    2
+  );
+  fs.writeFileSync(contractFile, cliContractJson, "utf8");
+
+  const linkToVault = path.join(workDir, "link-to-vault.txt");
+  const linkOpenApi = path.join(workDir, "openapi.json");
+  const linkSwagger = path.join(workDir, "swagger.yaml");
+  const linkSchemaGql = path.join(workDir, "schema.graphql");
+  const linkMetaBru = path.join(workDir, "meta.bru");
+  const linkOutsideCurl = path.join(workDir, "link-to-outside.curl");
+  let hasFileSymlink = false;
+  try {
+    fs.symlinkSync(vaultHoldoutsFile, linkToVault, "file");
+    fs.symlinkSync(outsideOpenApi, linkOpenApi, "file");
+    fs.symlinkSync(outsideOpenApi, linkSwagger, "file");
+    fs.symlinkSync(outsideOpenApi, linkSchemaGql, "file");
+    fs.symlinkSync(outsideOpenApi, linkMetaBru, "file");
+    fs.symlinkSync(outsideCurl, linkOutsideCurl, "file");
+    hasFileSymlink = true;
+  } catch {
+    hasFileSymlink = false;
+  }
+
+  // Smuggled commands files using quoted shell subcommands
+  fs.writeFileSync(path.join(workDir, "smuggled-sh-abs.txt"), `sh -c "cat ${vaultHoldoutsFile}"\n`, "utf8");
+  fs.writeFileSync(path.join(workDir, "smuggled-sh-link.txt"), `sh -c "cat ${linkToVault}"\n`, "utf8");
+
+  // Local HTTP server for positive parity checks
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, path: req.url || "/" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const mcp = startMcp({
+    cwd: workDir,
+    env: { HOME: fakeHome, USERPROFILE: fakeHome, VIBECODE_VAULT_DIR: "" }
+  });
+
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-edge-sec-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    const assertBlockedAndIntact = async (
+      label: string,
+      toolName: string,
+      args: Record<string, unknown>,
+      expectVaultRedaction: boolean
+    ) => {
+      const res = (await mcp.request("tools/call", {
+        name: toolName,
+        arguments: args
+      })) as {
+        result: {
+          isError?: boolean;
+          structuredContent?: { ok?: boolean; error?: { code?: string; message?: string } };
+        };
+      };
+      const rawJson = JSON.stringify(res);
+      assert.equal(res.result.isError, true, `${label}: expected isError=true, got ${rawJson}`);
+      assert.equal(
+        res.result.structuredContent?.error?.code,
+        "CONTRACT_INVALID",
+        `${label}: expected CONTRACT_INVALID, got ${rawJson}`
+      );
+      assert.equal(rawJson.includes(secretCanary), false, `${label}: leaked vault secret canary!`);
+      assert.equal(rawJson.includes(outsideSecret), false, `${label}: leaked outside workspace secret!`);
+      assert.equal(rawJson.includes(".vibecode-vault"), false, `${label}: leaked raw .vibecode-vault path!`);
+      assert.equal(rawJson.includes(wsKey), false, `${label}: leaked vault workspace key!`);
+      assert.equal(rawJson.includes("holdouts.json"), false, `${label}: leaked raw holdouts.json path!`);
+      if (expectVaultRedaction) {
+        assert.equal(rawJson.includes("[REDACTED_VAULT_PATH]"), true, `${label}: expected [REDACTED_VAULT_PATH]: ${rawJson}`);
+      }
+      assert.equal(fs.existsSync(vaultHoldoutsFile), true, `${label}: vault holdouts.json was deleted!`);
+      assert.equal(
+        fs.readFileSync(vaultHoldoutsFile, "utf8"),
+        initialVaultPayload,
+        `${label}: vault holdouts.json was modified!`
+      );
+    };
+
+    // === C1-R3-D1: Nested/quoted shell subcommands & operator redirections ===
+    await assertBlockedAndIntact(
+      "D1 verify sh -c abs vault",
+      "vibecode_verify",
+      { target: `sh -c "cat ${vaultHoldoutsFile}"` },
+      true
+    );
+    await assertBlockedAndIntact(
+      "D1 verify bash -lc tilde vault",
+      "vibecode_verify",
+      { target: `bash -lc 'cat "~/.vibecode-vault/${wsKey}/holdouts.json"'` },
+      true
+    );
+    await assertBlockedAndIntact(
+      "D1 ingest fromCommands smuggled sh abs",
+      "vibecode_ingest",
+      { fromCommands: "smuggled-sh-abs.txt", force: true },
+      true
+    );
+    await assertBlockedAndIntact(
+      "D1 verify sh -c VIBECODE_VAULT_DIR env ref",
+      "vibecode_verify",
+      { target: 'sh -c "ls $VIBECODE_VAULT_DIR"' },
+      true
+    );
+    if (hasFileSymlink) {
+      await assertBlockedAndIntact(
+        "D1 verify sh -c symlink vault",
+        "vibecode_verify",
+        { target: `sh -c "cat ${linkToVault}"` },
+        true
+      );
+      await assertBlockedAndIntact(
+        "D1 verify bash -lc quoted symlink",
+        "vibecode_verify",
+        { target: `bash -lc 'cat "link-to-vault.txt"'` },
+        true
+      );
+      await assertBlockedAndIntact(
+        "D1 verify nested sh -c sh -c symlink",
+        "vibecode_verify",
+        { target: `sh -c "sh -c 'cat link-to-vault.txt'"` },
+        true
+      );
+      await assertBlockedAndIntact(
+        "D1 verify redirection cat<link-to-vault.txt",
+        "vibecode_verify",
+        { target: "cat<link-to-vault.txt" },
+        true
+      );
+      await assertBlockedAndIntact(
+        "D1 verify cmd substitution $(cat link-to-vault.txt)",
+        "vibecode_verify",
+        { target: 'sh -c "echo $(cat link-to-vault.txt)"' },
+        true
+      );
+      await assertBlockedAndIntact(
+        "D1 ingest fromCommands smuggled sh symlink",
+        "vibecode_ingest",
+        { fromCommands: "smuggled-sh-link.txt", force: true },
+        true
+      );
+      await assertBlockedAndIntact(
+        "D1 ingest cli source sh -c symlink",
+        "vibecode_ingest",
+        { domain: "cli", source: `sh -c "cat ${linkToVault}"`, force: true },
+        true
+      );
+    }
+
+    // === C1-R3-D2: Strict INLINE_SPEC_PREFIX_RE & single-line path enforcement ===
+    await assertBlockedAndIntact(
+      "D2 ingest api traversal openapi/../../outside-openapi.json",
+      "vibecode_ingest",
+      { domain: "api", source: "openapi/../../outside-openapi.json", force: true },
+      false
+    );
+    await assertBlockedAndIntact(
+      "D2 ingest omitted-domain traversal openapi/../../outside-openapi.json",
+      "vibecode_ingest",
+      { source: "openapi/../../outside-openapi.json", force: true },
+      false
+    );
+    if (hasFileSymlink) {
+      await assertBlockedAndIntact(
+        "D2 ingest api symlink openapi.json",
+        "vibecode_ingest",
+        { domain: "api", source: "openapi.json", force: true },
+        false
+      );
+      await assertBlockedAndIntact(
+        "D2 ingest omitted-domain symlink openapi.json",
+        "vibecode_ingest",
+        { source: "openapi.json", force: true },
+        false
+      );
+      await assertBlockedAndIntact(
+        "D2 ingest api symlink swagger.yaml",
+        "vibecode_ingest",
+        { domain: "api", source: "swagger.yaml", force: true },
+        false
+      );
+      await assertBlockedAndIntact(
+        "D2 ingest graphql symlink schema.graphql",
+        "vibecode_ingest",
+        { domain: "graphql", source: "schema.graphql", force: true },
+        false
+      );
+      await assertBlockedAndIntact(
+        "D2 ingest bruno symlink meta.bru",
+        "vibecode_ingest",
+        { domain: "bruno", source: "meta.bru", force: true },
+        false
+      );
+    }
+
+    // === C1-R3-D3: curl file containment & inline curl @path / file-flag checks ===
+    await assertBlockedAndIntact(
+      "D3 ingest curl outside relative file",
+      "vibecode_ingest",
+      { domain: "curl", source: "../outside.curl", force: true },
+      false
+    );
+    if (hasFileSymlink) {
+      await assertBlockedAndIntact(
+        "D3 ingest curl symlink file",
+        "vibecode_ingest",
+        { domain: "curl", source: "link-to-outside.curl", force: true },
+        false
+      );
+      await assertBlockedAndIntact(
+        "D3 ingest curl inline -d @symlink",
+        "vibecode_ingest",
+        { domain: "curl", source: `curl -d @link-to-outside.curl ${baseUrl}/ping`, force: true },
+        false
+      );
+    }
+    for (const [flagLabel, curlCmd] of [
+      ["-d @../outside.curl", `curl -d @../outside.curl ${baseUrl}/ping`],
+      ["--data @../outside.curl", `curl --data @../outside.curl ${baseUrl}/ping`],
+      ["--data-binary @../outside.curl", `curl --data-binary @../outside.curl ${baseUrl}/ping`],
+      ["--data-raw=@../outside.curl", `curl --data-raw=@../outside.curl ${baseUrl}/ping`],
+      ["-F file=@../outside.curl", `curl -F file=@../outside.curl ${baseUrl}/ping`],
+      ["-K ../outside.curl", `curl -K ../outside.curl ${baseUrl}/ping`],
+      ["--config ../outside.curl", `curl --config ../outside.curl ${baseUrl}/ping`],
+      ["-b ../outside.curl", `curl -b ../outside.curl ${baseUrl}/ping`],
+      ["-c ../outside.curl", `curl -c ../outside.curl ${baseUrl}/ping`]
+    ] as const) {
+      await assertBlockedAndIntact(
+        `D3 ingest curl inline ${flagLabel}`,
+        "vibecode_ingest",
+        { domain: "curl", source: curlCmd, force: true },
+        false
+      );
+    }
+    await assertBlockedAndIntact(
+      "D3 ingest omitted-domain inline curl -d @../outside.curl",
+      "vibecode_ingest",
+      { source: `curl -d @../outside.curl ${baseUrl}/ping`, force: true },
+      false
+    );
+
+    // === C1-R3-D4: vibecode_lock omitted-domain target & vibecode_verify contract-domain target ===
+    await assertBlockedAndIntact(
+      "D4 lock omitted-domain repo target escape",
+      "vibecode_lock",
+      { source: ".", target: "../outside-dir", force: true, noVerify: true },
+      false
+    );
+    await assertBlockedAndIntact(
+      "D4 lock omitted-source-and-domain repo target escape",
+      "vibecode_lock",
+      { target: "../outside-dir", force: true, noVerify: true },
+      false
+    );
+
+    // Seed a repo contract and verify vibecode_verify blocks outside-dir target
+    fs.writeFileSync(
+      contractFile,
+      JSON.stringify(
+        {
+          schemaVersion: "0.2.0",
+          target: { name: "edge-repo", domains: ["repo"], sources: [] },
+          thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85 },
+          artifacts: { root: ".vibecode/artifacts", files: {} },
+          invariants: [
+            {
+              id: "inv-repo-exports",
+              domain: "repo",
+              type: "repo_exports",
+              severity: "hard",
+              input: { modulePath: "index.js" },
+              expected: { filesPresent: ["package.json"] }
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    await assertBlockedAndIntact(
+      "D4 verify repo contract target escape",
+      "vibecode_verify",
+      { target: "../outside-dir" },
+      false
+    );
+
+    // Seed an image contract and verify vibecode_verify blocks outside image target
+    fs.writeFileSync(
+      contractFile,
+      JSON.stringify(
+        {
+          schemaVersion: "0.2.0",
+          target: { name: "edge-image", domains: ["image"], sources: [] },
+          thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85 },
+          artifacts: { root: ".vibecode/artifacts", files: {} },
+          invariants: [
+            {
+              id: "inv-img-1",
+              domain: "image",
+              type: "image_layout",
+              severity: "hard",
+              input: {},
+              expected: {}
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    await assertBlockedAndIntact(
+      "D4 verify image contract target escape",
+      "vibecode_verify",
+      { target: "../outside.png" },
+      false
+    );
+
+    // === Positive parity checks: zero false positives on legitimate inputs ===
+    // 1. Legitimate nested shell command (POSIX sh -c + cross-platform node -e)
+    fs.writeFileSync(contractFile, cliContractJson, "utf8");
+    const nodePositive = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: `${quote(process.execPath)} -e "console.log('ok')"`, noReport: true }
+    })) as { result: { isError?: boolean; structuredContent?: { error?: unknown } } };
+    assert.equal(nodePositive.result.isError, undefined, `Expected node -e to succeed: ${JSON.stringify(nodePositive)}`);
+
+    if (process.platform !== "win32") {
+      const shPositive = (await mcp.request("tools/call", {
+        name: "vibecode_verify",
+        arguments: { target: 'sh -c "echo ok"', noReport: true }
+      })) as { result: { isError?: boolean } };
+      assert.equal(shPositive.result.isError, undefined, `Expected sh -c "echo ok" to succeed: ${JSON.stringify(shPositive)}`);
+    }
+
+    // 2. Legitimate inline OpenAPI YAML spec
+    const inlineApiRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        domain: "api",
+        source: `openapi: "3.0.0"\ninfo:\n  title: Demo\n  version: "1.0.0"\npaths:\n  /api/ping:\n    get:\n      responses:\n        "200":\n          description: ok\n`,
+        baseUrl,
+        force: true
+      }
+    })) as { result: { isError?: boolean; structuredContent?: { ok?: boolean; domain?: string } } };
+    assert.equal(inlineApiRes.result.isError, undefined, `Expected inline OpenAPI to succeed: ${JSON.stringify(inlineApiRes)}`);
+    assert.equal(inlineApiRes.result.structuredContent?.ok, true);
+    assert.equal(inlineApiRes.result.structuredContent?.domain, "api");
+
+    // 3. Legitimate inline curl command
+    const inlineCurlRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        domain: "curl",
+        source: `curl -H "Accept: application/json" -b "sid=demo123" ${baseUrl}/api/ping`,
+        force: true
+      }
+    })) as { result: { isError?: boolean; structuredContent?: { ok?: boolean; domain?: string } } };
+    assert.equal(inlineCurlRes.result.isError, undefined, `Expected inline curl to succeed: ${JSON.stringify(inlineCurlRes)}`);
+    assert.equal(inlineCurlRes.result.structuredContent?.ok, true);
+    assert.equal(inlineCurlRes.result.structuredContent?.domain, "api");
+
+    // 4. Legitimate omitted-domain vibecode_lock targeting workspace "."
+    const legitLockRes = (await mcp.request("tools/call", {
+      name: "vibecode_lock",
+      arguments: { source: ".", target: ".", force: true, noVerify: true }
+    })) as { result: { isError?: boolean; structuredContent?: { ok?: boolean; manifest?: { domain?: string } } } };
+    assert.equal(legitLockRes.result.isError, undefined, `Expected omitted-domain repo lock to succeed: ${JSON.stringify(legitLockRes)}`);
+    assert.equal(legitLockRes.result.structuredContent?.ok, true);
+    assert.equal(legitLockRes.result.structuredContent?.manifest?.domain, "repo");
+  } finally {
+    await mcp.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanupDir(tmpDir);
+  }
+});
+
+test("Cycle 12 merge-sync: PR #12/#13 containment & redaction protect fromTests, targets, vars, vibecode_flake, baseUrl, headers, and fixtures", async () => {
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-mcp-c12-sec-");
+  const fakeHome = path.join(tmpDir, "fakehome");
+  const workDir = path.join(tmpDir, "workspace");
+  const outsideDir = path.join(tmpDir, "outside-repo");
+  const outsideTest = path.join(tmpDir, "outside.test.ts");
+  const outsidePng = path.join(tmpDir, "outside.png");
+  fs.mkdirSync(fakeHome, { recursive: true });
+  fs.mkdirSync(path.join(workDir, "tests"), { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, "package.json"), JSON.stringify({ name: "outside-pkg" }), "utf8");
+  fs.writeFileSync(path.join(outsideDir, "index.js"), "export const leaked = true;\n", "utf8");
+  fs.writeFileSync(outsideTest, 'import test from "node:test"; test("outside", () => {});\n', "utf8");
+  fs.writeFileSync(outsidePng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  fs.writeFileSync(path.join(workDir, "package.json"), JSON.stringify({ name: "c12-ws", version: "1.0.0" }), "utf8");
+  fs.writeFileSync(path.join(workDir, "index.js"), "export const ok = true;\n", "utf8");
+  fs.writeFileSync(
+    path.join(workDir, "tests", "api.test.ts"),
+    'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("GET /ok", async () => { const r = await fetch("http://127.0.0.1:4010/ok"); assert.equal(r.status, 200); });\n',
+    "utf8"
+  );
+
+  // Deterministic default vault under fakeHome/.vibecode-vault/<wsKey>/holdouts.json
+  const canonicalWork = fs.realpathSync(workDir);
+  const keySource = process.platform === "win32" ? canonicalWork.toLowerCase() : canonicalWork;
+  const wsKey = crypto.createHash("sha256").update(keySource).digest("hex").slice(0, 16);
+  const vaultWsDir = path.join(fakeHome, ".vibecode-vault", wsKey);
+  const vaultHoldoutsFile = path.join(vaultWsDir, "holdouts.json");
+  fs.mkdirSync(vaultWsDir, { recursive: true });
+  const secretCanary = "C12_VAULT_SECRET_CANARY_9821";
+  const vaultPayload =
+    JSON.stringify(
+      {
+        schemaVersion: "0.2.0",
+        invariants: [
+          {
+            id: "inv-c12-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            holdout: true,
+            input: { args: ["--canary", secretCanary] },
+            expected: { exitCode: 0 }
+          }
+        ]
+      },
+      null,
+      2
+    ) + "\n";
+  fs.writeFileSync(vaultHoldoutsFile, vaultPayload, "utf8");
+
+  const linkToVaultFile = path.join(workDir, "link-to-vault.txt");
+  const linkToVaultDir = path.join(workDir, "link-to-vault-dir");
+  const linkToOutsideTest = path.join(workDir, "link-to-outside.test.ts");
+  const linkToOutsideDir = path.join(workDir, "link-to-outside-dir");
+  let hasFileSymlink = false;
+  let hasDirSymlink = false;
+  try {
+    fs.symlinkSync(vaultHoldoutsFile, linkToVaultFile, "file");
+    fs.symlinkSync(outsideTest, linkToOutsideTest, "file");
+    hasFileSymlink = true;
+  } catch {
+    hasFileSymlink = false;
+  }
+  try {
+    fs.symlinkSync(vaultWsDir, linkToVaultDir, process.platform === "win32" ? "junction" : "dir");
+    fs.symlinkSync(outsideDir, linkToOutsideDir, process.platform === "win32" ? "junction" : "dir");
+    hasDirSymlink = true;
+  } catch {
+    hasDirSymlink = false;
+  }
+
+  const mcp = startMcp({
+    cwd: workDir,
+    env: { HOME: fakeHome, USERPROFILE: fakeHome, VIBECODE_VAULT_DIR: "" }
+  });
+
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-c12-sec-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    const assertBlocked = async (
+      label: string,
+      toolName: string,
+      args: Record<string, unknown>,
+      expectVaultRedaction: boolean
+    ) => {
+      const res = (await mcp.request("tools/call", {
+        name: toolName,
+        arguments: args
+      })) as {
+        result: {
+          isError?: boolean;
+          structuredContent?: { error?: { code?: string; message?: string } };
+        };
+      };
+      const raw = JSON.stringify(res);
+      assert.equal(res.result.isError, true, `${label}: expected isError=true, got ${raw}`);
+      assert.equal(res.result.structuredContent?.error?.code, "CONTRACT_INVALID", `${label}: expected CONTRACT_INVALID, got ${raw}`);
+      assert.equal(raw.includes(secretCanary), false, `${label}: leaked canary`);
+      assert.equal(raw.includes(".vibecode-vault"), false, `${label}: leaked .vibecode-vault`);
+      assert.equal(raw.includes(wsKey), false, `${label}: leaked wsKey`);
+      assert.equal(raw.includes("holdouts.json"), false, `${label}: leaked holdouts.json`);
+      if (expectVaultRedaction) {
+        assert.equal(raw.includes("[REDACTED_VAULT_PATH]"), true, `${label}: expected [REDACTED_VAULT_PATH] in ${raw}`);
+      }
+      assert.equal(fs.readFileSync(vaultHoldoutsFile, "utf8"), vaultPayload);
+    };
+
+    // 1. vibecode_ingest fromTests & baseUrl containment (tilde, symlinks, dangling links, source combination)
+    await assertBlocked(
+      "fromTests tilde vault",
+      "vibecode_ingest",
+      { fromTests: `~/.vibecode-vault/${wsKey}/holdouts.json`, force: true },
+      true
+    );
+    await assertBlocked(
+      "fromTests traversal",
+      "vibecode_ingest",
+      { fromTests: "tests/../../outside.test.ts", force: true },
+      false
+    );
+    await assertBlocked(
+      "fromTests file:// baseUrl",
+      "vibecode_ingest",
+      { fromTests: "tests", baseUrl: "file:///etc/passwd", force: true },
+      false
+    );
+    await assertBlocked(
+      "fromTests outside source combo",
+      "vibecode_ingest",
+      { fromTests: "tests", source: "../outside.test.ts", force: true },
+      false
+    );
+    if (hasFileSymlink) {
+      await assertBlocked("fromTests symlink vault", "vibecode_ingest", { fromTests: "link-to-vault.txt", force: true }, true);
+      await assertBlocked("fromTests symlink outside file", "vibecode_ingest", { fromTests: "link-to-outside.test.ts", force: true }, false);
+    }
+    if (hasDirSymlink) {
+      await assertBlocked("fromTests symlink vault dir", "vibecode_ingest", { fromTests: "link-to-vault-dir", force: true }, true);
+      await assertBlocked("fromTests dangling path through outside dir symlink", "vibecode_ingest", { fromTests: "link-to-outside-dir/nonexistent.test.ts", force: true }, false);
+    }
+
+    // 2. vibecode_verify targets, vars, and __proto__ headers containment
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c12-sec", domains: ["cli", "repo"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85 },
+        fixtures: {
+          seedFiles: [{ path: "data/hello.txt", content: "Bearer FIXTURE_TOKEN_XYZ123" }],
+          httpSetup: [{ method: "POST", path: "/seed", headers: { Authorization: "Bearer SEED_AUTH_SECRET_999" } }],
+          commandSetup: [{ command: "echo", args: ["--tok=Bearer CMD_SECRET_777"], env: { API_SECRET: "RAW_ENV_SECRET_555" } }]
+        },
+        invariants: [
+          {
+            id: "inv-repo-check",
+            domain: "repo",
+            type: "repo_exports",
+            severity: "hard",
+            input: { modulePath: "index.js" },
+            expected: { filesPresent: ["package.json"] }
+          }
+        ]
+      },
+      workDir,
+      { force: true }
+    );
+
+    await assertBlocked(
+      "targets.cli sh vault",
+      "vibecode_verify",
+      { targets: { cli: `sh -c "cat ~/.vibecode-vault/${wsKey}/holdouts.json"` } },
+      true
+    );
+    await assertBlocked(
+      "targets.repo outside dir",
+      "vibecode_verify",
+      { targets: { repo: "../outside-repo" } },
+      false
+    );
+    await assertBlocked(
+      "targets.image outside file",
+      "vibecode_verify",
+      { targets: { image: "../outside.png" } },
+      false
+    );
+    await assertBlocked(
+      "targets.web file:// url",
+      "vibecode_verify",
+      { targets: { web: "file:///etc/passwd" } },
+      false
+    );
+    await assertBlocked(
+      "vars vault path",
+      "vibecode_verify",
+      { targets: { repo: "." }, vars: { SECRET_PATH: `~/.vibecode-vault/${wsKey}/holdouts.json` } },
+      true
+    );
+    await assertBlocked(
+      "vars VIBECODE_VAULT_DIR key",
+      "vibecode_verify",
+      { targets: { repo: "." }, vars: { VIBECODE_VAULT_DIR: "/tmp/evil" } },
+      false
+    );
+    const protoHeaderRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: JSON.parse('{"targets":{"repo":"."},"headers":{"__proto__":"polluted"}}')
+    })) as { result: { isError?: boolean; structuredContent?: { error?: { code?: string } } } };
+    assert.equal(protoHeaderRes.result.isError, true);
+    assert.equal(protoHeaderRes.result.structuredContent?.error?.code, "CONTRACT_INVALID");
+
+    // Positive parity: vibecode_verify with targets: { repo: "." } and NO target passes inv-repo-check on repo contract
+    const repoMapVerify = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { targets: { repo: "." }, skipFixtures: true, noReport: true }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent?: { results?: Array<{ id: string; status: string }>; gate?: { passed?: boolean } };
+      };
+    };
+    assert.equal(repoMapVerify.result.isError, undefined, `Expected targets.repo="." without target to succeed: ${JSON.stringify(repoMapVerify)}`);
+    assert.equal(
+      repoMapVerify.result.structuredContent?.results?.find((r) => r.id === "inv-repo-check")?.status,
+      "pass"
+    );
+
+    const okCliScript = path.join(workDir, "ok-cli.mjs");
+    fs.writeFileSync(okCliScript, "process.exit(0);\n", "utf8");
+    const fullMapVerify = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: {
+        targets: { repo: ".", cli: `${quote(process.execPath)} ${quote(okCliScript)}` },
+        skipFixtures: true,
+        noReport: true
+      }
+    })) as { result: { isError?: boolean; structuredContent?: { gate?: { passed?: boolean } } } };
+    assert.equal(fullMapVerify.result.isError, undefined, `Expected multi-domain targets to succeed: ${JSON.stringify(fullMapVerify)}`);
+    assert.equal(fullMapVerify.result.structuredContent?.gate?.passed, true);
+
+    // 3. vibecode_flake target containment (nested shell vault + repo dir escape)
+    await assertBlocked(
+      "vibecode_flake sh vault",
+      "vibecode_flake",
+      { target: `sh -c "cat ~/.vibecode-vault/${wsKey}/holdouts.json"` },
+      true
+    );
+    await assertBlocked(
+      "vibecode_flake repo outside dir",
+      "vibecode_flake",
+      { target: "../outside-repo" },
+      false
+    );
+    if (hasFileSymlink) {
+      await assertBlocked(
+        "vibecode_flake sh symlink vault",
+        "vibecode_flake",
+        { target: 'sh -c "cat link-to-vault.txt"' },
+        true
+      );
+    }
+
+    // 4. vibecode://contract resource redacts secrets inside fixtures
+    const contractRes = (await mcp.request("resources/read", {
+      uri: "vibecode://contract"
+    })) as { result: { contents: Array<{ text: string }> } };
+    const contractText = contractRes.result.contents[0].text;
+    assert.equal(contractText.includes("FIXTURE_TOKEN_XYZ123"), false, "seedFiles token must be redacted");
+    assert.equal(contractText.includes("SEED_AUTH_SECRET_999"), false, "httpSetup header secret must be redacted");
+    assert.equal(contractText.includes("CMD_SECRET_777"), false, "commandSetup arg secret must be redacted");
+    assert.equal(contractText.includes("RAW_ENV_SECRET_555"), false, "commandSetup env secret must be redacted");
+
+    // 5. Tilde-expanded VIBECODE_VAULT_DIR redaction (even when custom tilde vault dir does not yet exist)
+    const tildeMcp = startMcp({
+      cwd: workDir,
+      env: { HOME: fakeHome, USERPROFILE: fakeHome, VIBECODE_VAULT_DIR: "~/tilde-secret-vault-4321" }
+    });
+    try {
+      await tildeMcp.request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "mcp-tilde-vault", version: "0.4.0" }
+      });
+      tildeMcp.notify("notifications/initialized");
+      const expandedVaultPath = path.join(fakeHome, "tilde-secret-vault-4321", "holdouts.json");
+      const tildeErr = (await tildeMcp.request("tools/call", {
+        name: "vibecode_verify",
+        arguments: { target: `cat ${expandedVaultPath}` }
+      })) as { result: { isError?: boolean; structuredContent?: { error?: { message?: string } } } };
+      const tildeRaw = JSON.stringify(tildeErr);
+      assert.equal(tildeErr.result.isError, true);
+      assert.equal(tildeRaw.includes("tilde-secret-vault-4321"), false, `Leaked tilde vault path: ${tildeRaw}`);
+      assert.equal(tildeRaw.includes("[REDACTED_VAULT_PATH]"), true, `Expected [REDACTED_VAULT_PATH]: ${tildeRaw}`);
+    } finally {
+      await tildeMcp.close();
+    }
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
