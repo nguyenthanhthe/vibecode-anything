@@ -1,16 +1,13 @@
+import { isPlainObjectSafe } from "./security.js";
 import type { AntiCheatReport, Invariant, InvariantExpected, InvariantResult } from "./types.js";
 
-const STUB_PROBE_TYPES = ["command", "http", "web_route"] as const;
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
+const STUB_PROBE_TYPES = ["command", "http", "web_route", "http_workflow", "http_stream", "perf_budget"] as const;
 
 function stableStringify(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map((item) => stableStringify(item)).join(",")}]`;
   }
-  if (isPlainObject(value)) {
+  if (isPlainObjectSafe(value)) {
     const keys = Object.keys(value)
       .filter((k) => value[k] !== undefined)
       .sort();
@@ -28,9 +25,9 @@ function uniqueSortedStrings(values: readonly unknown[] | undefined): string[] {
   return [...out].sort();
 }
 
-function normalizeBodyContains(value: string | string[] | undefined): string[] {
+function normalizeBodyContains(value: unknown): string[] {
   if (typeof value === "string") return value.length > 0 ? [value] : [];
-  return uniqueSortedStrings(value);
+  return Array.isArray(value) ? uniqueSortedStrings(value) : [];
 }
 
 function isStringSubset(small: readonly string[], large: readonly string[]): boolean {
@@ -75,15 +72,36 @@ function probeInputKey(inv: Invariant): string {
     return stableStringify({
       args: Array.isArray(inp.args) ? inp.args : [],
       stdin: inp.stdin ?? null,
-      env: isPlainObject(inp.env) ? inp.env : {}
+      env: isPlainObjectSafe(inp.env) ? inp.env : {}
     });
   }
-  if (inv.type === "http") {
+  if (inv.type === "http" || inv.type === "http_stream") {
     return stableStringify({
+      ...(inv.type === "http_stream" ? { format: inp.format ?? "auto" } : {}),
       method: String(inp.method || "GET").toUpperCase(),
       path: typeof inp.path === "string" && inp.path ? inp.path : "/",
       query: inp.query ?? null,
       body: inp.body ?? null
+    });
+  }
+  if (inv.type === "http_workflow") {
+    const steps = Array.isArray(inp.steps)
+      ? inp.steps.map((s) => ({
+          method: String(s?.method || "GET").toUpperCase(),
+          path: typeof s?.path === "string" && s.path ? s.path : "/",
+          query: s?.query ?? null,
+          body: s?.body ?? null
+        }))
+      : [];
+    return stableStringify({ steps });
+  }
+  if (inv.type === "perf_budget") {
+    return stableStringify({
+      kind: inp.kind ?? inv.domain ?? "http",
+      method: String(inp.method || "GET").toUpperCase(),
+      path: typeof inp.path === "string" && inp.path ? inp.path : "/",
+      query: inp.query ?? null,
+      args: Array.isArray(inp.args) ? inp.args : []
     });
   }
   return stableStringify({
@@ -106,7 +124,7 @@ function buildReferenceSignature(inv: Invariant): string | null {
     if (Array.isArray(exp.jsonPaths) && exp.jsonPaths.length > 0) {
       sig.jsonPaths = exp.jsonPaths.map((jp) => stableStringify(jp)).sort();
     }
-    if (isPlainObject(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0) {
+    if (isPlainObjectSafe(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0) {
       sig.jsonSchema = exp.jsonSchema;
     }
   } else if (inv.type === "http") {
@@ -117,9 +135,46 @@ function buildReferenceSignature(inv: Invariant): string | null {
     if (Array.isArray(exp.jsonPaths) && exp.jsonPaths.length > 0) {
       sig.jsonPaths = exp.jsonPaths.map((jp) => stableStringify(jp)).sort();
     }
-    if (isPlainObject(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0) {
+    if (isPlainObjectSafe(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0) {
       sig.jsonSchema = exp.jsonSchema;
     }
+  } else if (inv.type === "http_workflow") {
+    const steps = Array.isArray(inv.input?.steps) ? inv.input.steps : [];
+    const stepSigs: unknown[] = [];
+    for (const s of steps) {
+      const se = s?.expected;
+      if (!isPlainObjectSafe(se)) continue;
+      const entry: Record<string, unknown> = {};
+      if (typeof se.bodyExact === "string") entry.bodyExact = se.bodyExact;
+      const bodyContains = normalizeBodyContains(se.bodyContains);
+      if (bodyContains.length > 0) entry.bodyContains = bodyContains;
+      if (se.jsonSubset !== undefined) entry.jsonSubset = se.jsonSubset;
+      if (Array.isArray(se.jsonPaths) && se.jsonPaths.length > 0) {
+        entry.jsonPaths = se.jsonPaths.map((jp) => stableStringify(jp)).sort();
+      }
+      if (isPlainObjectSafe(se.jsonSchema) && Object.keys(se.jsonSchema).length > 0) {
+        entry.jsonSchema = se.jsonSchema;
+      }
+      if (Object.keys(entry).length > 0) stepSigs.push(entry);
+    }
+    if (stepSigs.length > 0) sig.steps = stepSigs;
+  } else if (inv.type === "http_stream") {
+    if (Array.isArray(exp.orderedEvents) && exp.orderedEvents.length > 0) sig.orderedEvents = exp.orderedEvents;
+    if (Array.isArray(exp.unorderedEvents) && exp.unorderedEvents.length > 0) sig.unorderedEvents = exp.unorderedEvents;
+    if (isPlainObjectSafe(exp.terminalEvent)) sig.terminalEvent = exp.terminalEvent;
+    if (typeof exp.bodyExact === "string") sig.bodyExact = exp.bodyExact;
+    const bodyContains = normalizeBodyContains(exp.bodyContains);
+    if (bodyContains.length > 0) sig.bodyContains = bodyContains;
+    if (Array.isArray(exp.jsonPaths) && exp.jsonPaths.length > 0) {
+      sig.jsonPaths = exp.jsonPaths.map((jp) => stableStringify(jp)).sort();
+    }
+    if (isPlainObjectSafe(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0) {
+      sig.jsonSchema = exp.jsonSchema;
+    }
+  } else if (inv.type === "perf_budget") {
+    if (typeof exp.minBytes === "number") sig.minBytes = exp.minBytes;
+    if (typeof exp.maxBytes === "number") sig.maxBytes = exp.maxBytes;
+    if (exp.status !== undefined) sig.status = exp.status;
   } else if (inv.type === "web_route") {
     if (typeof exp.titleContains === "string" && exp.titleContains.length > 0) {
       sig.titleContains = exp.titleContains;
@@ -142,7 +197,7 @@ function hasStrictCommandExpectations(exp: InvariantExpected): boolean {
     typeof exp.stdoutExact === "string" ||
     exp.jsonSubset !== undefined ||
     (Array.isArray(exp.jsonPaths) && exp.jsonPaths.length > 0) ||
-    (isPlainObject(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0)
+    (isPlainObjectSafe(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0)
   );
 }
 
@@ -151,7 +206,7 @@ function hasStrictHttpExpectations(exp: InvariantExpected): boolean {
     typeof exp.bodyExact === "string" ||
     exp.jsonSubset !== undefined ||
     (Array.isArray(exp.jsonPaths) && exp.jsonPaths.length > 0) ||
-    (isPlainObject(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0)
+    (isPlainObjectSafe(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0)
   );
 }
 
@@ -203,6 +258,11 @@ function isSubsetCompatible(invA: Invariant, invB: Invariant): boolean {
       return false;
     }
     return webRouteSubsumes(expA, expB) || webRouteSubsumes(expB, expA);
+  }
+
+  if (invA.type === "perf_budget") {
+    // Two passing perf_budget endpoints returning identical status/bytes are legitimate unless one failed.
+    return true;
   }
 
   return false;

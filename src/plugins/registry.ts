@@ -10,13 +10,17 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { VibecodeError, toDiagnostic } from "../core/errors.js";
 import {
+  STRICT_CONTROL_CHARS_RE,
   hasCrossPlatformPathEscape,
+  hasUnsafeRelativeSegment,
   hasVaultOrHoldoutSegment,
-  isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe,
   isSecretRelativePath,
-  redactSensitiveText
+  redactDeepValue,
+  redactSensitiveText,
+  safeString
 } from "../core/security.js";
 import type {
   ContractV02,
@@ -121,11 +125,6 @@ const FORBIDDEN_IDS: ReadonlySet<string> = new Set([
   "propertyisenumerable",
   "tolocalestring"
 ]);
-const SENSITIVE_OBJECT_KEY_RE =
-  /^(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|(?:[a-z0-9_-]*[_-])?(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|credential|auth[_-]?token))$/i;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CONTROL_RE = /[\x00-\x1f\x7f]/;
-const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const VALID_STATUSES: ReadonlySet<InvariantStatus> = new Set(["pass", "fail", "skipped", "warn", "error"]);
 
 interface RegisteredEntry {
@@ -137,21 +136,7 @@ interface RegisteredEntry {
   targets: readonly string[];
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
-function safeString(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === null || value === undefined) return "";
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
-  if (typeof value === "symbol") return value.toString();
-  try {
-    return String(value);
-  } catch {
-    try { return JSON.stringify(value) ?? "[Object]"; } catch { return "[Unserializable]"; }
-  }
-}
+const isPlainObject = isRecordSafe;
 
 function clampTimeout(timeoutMs: number | undefined): number {
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) return DEFAULT_PLUGIN_TIMEOUT_MS;
@@ -178,63 +163,14 @@ function validateTargetList(label: string, raw: unknown): string[] {
   return [...new Set(raw.map((entry) => validateId(label, entry)))];
 }
 
-function redactValue(
-  value: unknown,
-  depth: number,
-  seen: WeakSet<object>,
-  budget: { remaining: number },
-  cache: Map<string, string>,
-  forceRedactString = false
-): unknown {
-  if (budget.remaining <= 0) return "[Truncated]";
-  budget.remaining--;
-  if (typeof value === "string") {
-    if (forceRedactString && value.length > 0) return "[REDACTED]";
-    const cached = cache.get(value);
-    if (cached !== undefined) return cached;
-    const redacted = redactSensitiveText(value);
-    if (cache.size < MAX_REDACT_NODES) cache.set(value, redacted);
-    return redacted;
-  }
-  if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "object") return redactSensitiveText(safeString(value));
-  if (depth >= MAX_REDACT_DEPTH) return "[Truncated]";
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      const outArr: unknown[] = [];
-      for (let i = 0; i < value.length; i++) {
-        if (budget.remaining <= 0) {
-          outArr.push("[Truncated]");
-          break;
-        }
-        outArr.push(redactValue(value[i], depth + 1, seen, budget, cache, forceRedactString));
-      }
-      return outArr;
-    }
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      if (budget.remaining <= 0) {
-        Object.defineProperty(out, "_truncated", { value: true, enumerable: true, writable: true, configurable: true });
-        break;
-      }
-      if (isForbiddenObjectKey(key)) continue;
-      let safeKey = cache.get(key);
-      if (safeKey === undefined) {
-        safeKey = redactSensitiveText(key);
-        if (cache.size < MAX_REDACT_NODES) cache.set(key, safeKey);
-      }
-      if (isForbiddenObjectKey(safeKey)) continue;
-      const sensitiveField = forceRedactString || SENSITIVE_OBJECT_KEY_RE.test(key);
-      const child = redactValue((value as Record<string, unknown>)[key], depth + 1, seen, budget, cache, sensitiveField);
-      Object.defineProperty(out, safeKey, { value: child, enumerable: true, writable: true, configurable: true });
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
+function redactPluginMap(value: unknown): Record<string, unknown> {
+  return redactDeepValue(value, {
+    maxDepth: MAX_REDACT_DEPTH,
+    maxNodes: MAX_REDACT_NODES,
+    sensitiveKeyMode: "strings",
+    sanitizeNonFiniteNumbers: true,
+    stringifyNonJsonPrimitives: true
+  }) as Record<string, unknown>;
 }
 
 function safeToDiagnostic(err: unknown): Diagnostic {
@@ -300,23 +236,11 @@ function normalizeOutcome(raw: unknown, pluginName: string): OracleInvariantOutc
   }
   if (typeof raw.reason === "string" && raw.reason.length > 0) outcome.reason = redactSensitiveText(raw.reason);
   if (isPlainObject(raw.diff)) {
-    outcome.diff = redactValue(
-      raw.diff,
-      0,
-      new WeakSet<object>(),
-      { remaining: MAX_REDACT_NODES },
-      new Map<string, string>()
-    ) as Record<string, unknown>;
+    outcome.diff = redactPluginMap(raw.diff);
   }
   outcome.metrics = isPlainObject(raw.metrics)
     ? {
-        ...(redactValue(
-          raw.metrics,
-          0,
-          new WeakSet<object>(),
-          { remaining: MAX_REDACT_NODES },
-          new Map<string, string>()
-        ) as Record<string, unknown>),
+        ...redactPluginMap(raw.metrics),
         plugin: pluginName
       }
     : { plugin: pluginName };
@@ -426,7 +350,7 @@ export class PluginRegistry {
 
     if (
       rawVersion !== undefined &&
-      (typeof rawVersion !== "string" || !rawVersion.trim() || rawVersion.length > 64 || UNSAFE_CONTROL_RE.test(rawVersion))
+      (typeof rawVersion !== "string" || !rawVersion.trim() || rawVersion.length > 64 || STRICT_CONTROL_CHARS_RE.test(rawVersion))
     ) {
       throw new VibecodeError("CONFIG_INVALID", `Plugin "${name}" has invalid version`);
     }
@@ -599,16 +523,6 @@ export class PluginRegistry {
   }
 }
 
-function hasUnsafeRelativeSegment(relPath: string): boolean {
-  for (const seg of relPath.split(/[/\\]+/)) {
-    if (!seg || seg === "." || seg === "..") continue;
-    if (seg.includes(":")) return true;
-    if (seg.endsWith(".") || seg.endsWith(" ")) return true;
-    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) return true;
-  }
-  return false;
-}
-
 function assertConfinedPluginPath(candidate: string, baseDir: string, display: string): string {
   if (!isPathWithinDir(candidate, baseDir, { allowEqual: false })) {
     throw new VibecodeError("CONFIG_INVALID", `Plugin path escapes workspace: ${display}`);
@@ -711,7 +625,7 @@ export async function loadLocalPlugins(
   pluginPaths: readonly string[],
   options: LoadLocalPluginsOptions = {}
 ): Promise<LoadLocalPluginsResult> {
-  if (typeof cwd !== "string" || !cwd.trim() || UNSAFE_CONTROL_RE.test(cwd)) {
+  if (typeof cwd !== "string" || !cwd.trim() || STRICT_CONTROL_CHARS_RE.test(cwd)) {
     throw new VibecodeError("CONFIG_INVALID", "Workspace cwd must be a non-empty directory path");
   }
   if (!Array.isArray(pluginPaths)) throw new VibecodeError("CONFIG_INVALID", "pluginPaths must be an array");

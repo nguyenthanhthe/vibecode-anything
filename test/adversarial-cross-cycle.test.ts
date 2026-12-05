@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,24 +10,43 @@ import test from "node:test";
 
 import { renderParityBadgeSvg, renderPrCommentMarkdown } from "../dist/core/badge.js";
 import { renderJunitXml, renderSarifReport } from "../dist/core/ci-formats.js";
+import { runWithFixtures } from "../dist/core/fixtures.js";
 import { buildHtmlReport } from "../dist/core/html-report.js";
 import { analyzeImpact, buildLocalImportGraph, formatPrettyImpact } from "../dist/core/impact.js";
-import { makeDefaultContract } from "../dist/core/schema.js";
+import { encodePng } from "../dist/core/png.js";
+import { makeDefaultContract, validateContract } from "../dist/core/schema.js";
+import { runClosedLoop } from "../dist/core/run.js";
 import {
+  expandLeadingTilde,
+  isInsideVaultDirectory,
   redactSensitiveText,
+  resolvePathViaExistingAncestor,
+  safeReadPlainObject,
   sanitizeSingleLine,
   stripTerminalEscapes
 } from "../dist/core/security.js";
+import { buildSpecMarkdown } from "../dist/core/spec-writer.js";
 import { writeContract, writeLastReport } from "../dist/core/store.js";
 import { redactRuntimeVars } from "../dist/core/target-map.js";
-import type { ContractV02, Invariant, OracleContext, ParityReport } from "../dist/core/types.js";
+import type { ContractV02, Invariant, OracleContext, ParityReport, PlaywrightLike } from "../dist/core/types.js";
 import { formatPrettyWatchEvent, formatWatchEvent, type WatchRunEvent } from "../dist/core/watch.js";
 import { diagnoseReport, formatPrettyDiagnosis } from "../dist/diagnostics/diagnose.js";
 import { auditContractStrength, formatPrettyMutationAudit } from "../dist/diagnostics/mutation-audit.js";
+import { analyzeTrends, appendTrendEntry, readTrendEntries, renderSparkline } from "../dist/diagnostics/trends.js";
 import { discoverProject } from "../dist/discovery/discover.js";
 import { checkLockStatus, computeWorkspaceFingerprint, lockProject } from "../dist/discovery/lock.js";
+import { ingestFromTests } from "../dist/discovery/test-importer.js";
 import { createMcpServer } from "../dist/mcp/server.js";
+import { verifyInvariant as verifyApiRepo } from "../dist/oracles/api-repo.js";
+import { verifyInvariant as verifyCli } from "../dist/oracles/cli.js";
+import { verifyHttpWorkflow } from "../dist/oracles/http-workflow.js";
+import { verifyInvariant as verifyImage } from "../dist/oracles/image.js";
 import { verifyContract } from "../dist/oracles/index.js";
+import { verifyPerfBudget } from "../dist/oracles/perf-budget.js";
+import { verifyHttpStream, verifyWsProtocol } from "../dist/oracles/stream.js";
+import { verifyUiStates } from "../dist/oracles/ui-states.js";
+import { verifyInvariant as verifyVideo } from "../dist/oracles/video.js";
+import { verifyInvariant as verifyWeb } from "../dist/oracles/web.js";
 import {
   ndjsonSummaryReporterPlugin,
   stateFileDiffOraclePlugin,
@@ -1406,3 +1426,1841 @@ test("[MATRIX-4] Single hostile workspace (external symlink + vault symlink + .e
     cleanupDir(root);
   }
 });
+
+// ============================================================================
+// 5. CYCLE 12 CROSS-CHANNEL SECRET, TILDE-VAULT & POST-REVEAL HOLDOUT MATRIX
+// ============================================================================
+
+test("[MATRIX-5] Cycle 12 cross-channel secret, tilde-vault, --var, and post-reveal-holdouts redaction matrix", async () => {
+  const root = makeTempDir("vibecode-c12-matrix5-");
+  const wsDir = path.join(root, "ws");
+  const vaultDir = path.join(root, "vault-store");
+  fs.mkdirSync(path.join(wsDir, "src"), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, "test"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+
+  const rtVar = ["vc", "c12", "rtsecret", "9911"].join("_");
+  const stripeTok = ["sk", "live", "C12Matrix5Stripe0123456"].join("_");
+  const bearerTok = ["C12Matrix5Bearer", "Secret", "778899"].join("_");
+  const urlPass = ["C12UrlPass", "665544"].join("_");
+  const queryTok = ["C12QueryTok", "554433"].join("_");
+  const holdoutSentinel = ["vc", "c12", "holdout", "canary", "443322"].join("_");
+  const tildeVaultRel = `~/vibecode-c12-tilde-probe-${process.pid}`;
+  const tildeVaultExpanded = expandLeadingTilde(tildeVaultRel);
+
+  const forbidden: string[] = [
+    rtVar,
+    encodeURIComponent(rtVar),
+    stripeTok,
+    bearerTok,
+    urlPass,
+    queryTok,
+    holdoutSentinel,
+    vaultDir,
+    tildeVaultRel,
+    tildeVaultExpanded
+  ];
+
+  // Loopback HTTP server reflecting secrets + ANSI-split vars
+  const server = http.createServer((req, res) => {
+    const splitVar = `${rtVar.slice(0, 6)}\x1b[31m${rtVar.slice(6)}`;
+    if (req.url?.startsWith("/fixture-500")) {
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end(`boom ${splitVar} ${stripeTok} ${path.join(vaultDir, "hook-leak.json")}`);
+      return;
+    }
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        echo: `${splitVar} Bearer ${bearerTok} https://u:${urlPass}@api.internal/?token=${queryTok}`,
+        vault: path.join(vaultDir, "perf-leak.json")
+      })
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // 5a. Tilde VIBECODE_VAULT_DIR=~/... containment & redaction (without trapping normal $HOME paths)
+    process.env.VIBECODE_VAULT_DIR = tildeVaultRel;
+    assert.equal(isInsideVaultDirectory(`${tildeVaultRel}/ws/holdouts.json`), true);
+    assert.equal(isInsideVaultDirectory(path.join(tildeVaultExpanded, "ws", "holdouts.json")), true);
+    assert.equal(isInsideVaultDirectory(path.join(os.homedir(), "normal-user-project", "src", "app.ts")), false);
+    const tildeRedacted = redactSensitiveText(
+      `a=${tildeVaultRel}/ws/h.json b=${path.join(tildeVaultExpanded, "ws", "h2.json")}`
+    );
+    assertZeroExfiltration("tilde VIBECODE_VAULT_DIR redactSensitiveText", tildeRedacted, [
+      tildeVaultRel,
+      tildeVaultExpanded
+    ]);
+
+    process.env.VIBECODE_VAULT_DIR = vaultDir;
+
+    // 5b. test-importer (fromTests) + MCP vibecode_ingest.fromTests.target secret redaction
+    const importWs = path.join(root, "import-ws");
+    fs.mkdirSync(path.join(importWs, "test"), { recursive: true });
+    fs.writeFileSync(
+      path.join(importWs, "test", "api.test.mjs"),
+      [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'test("fetches secure endpoint", async () => {',
+        `  const res = await fetch("http://127.0.0.1:4000/v1/items?token=${queryTok}", {`,
+        `    headers: { Authorization: "Bearer ${bearerTok}", "X-Api-Key": "${stripeTok}" }`,
+        "  });",
+        "  assert.equal(res.status, 200);",
+        "});"
+      ].join("\n"),
+      "utf8"
+    );
+    const directImported = await ingestFromTests("test/api.test.mjs", {
+      cwd: importWs,
+      target: `https://admin:${urlPass}@api.example.test/v1?api_key=${stripeTok}`
+    });
+    assertZeroExfiltration("ingestFromTests result", JSON.stringify(directImported), forbidden);
+    assertZeroExfiltration(
+      "ingestFromTests contract.json",
+      fs.readFileSync(directImported.contractPath!, "utf8"),
+      forbidden
+    );
+    assertZeroExfiltration("ingestFromTests SPEC.md", fs.readFileSync(directImported.specPath!, "utf8"), forbidden);
+
+    const mcpImportWs = path.join(root, "mcp-import-ws");
+    fs.mkdirSync(path.join(mcpImportWs, "test"), { recursive: true });
+    fs.copyFileSync(path.join(importWs, "test", "api.test.mjs"), path.join(mcpImportWs, "test", "api.test.mjs"));
+    const mcpImportSrv = createMcpServer({ cwd: mcpImportWs });
+    const mcpIngestRes = (await mcpImportSrv.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "vibecode_ingest",
+        arguments: {
+          fromTests: "test/api.test.mjs",
+          target: `https://admin:${urlPass}@api.example.test/v1?api_key=${stripeTok}`
+        }
+      }
+    })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.notEqual(mcpIngestRes.result.isError, true, mcpIngestRes.result.content[0].text);
+    assertZeroExfiltration("MCP vibecode_ingest fromTests.target", mcpIngestRes.result.content[0].text, forbidden);
+    const mcpIngestContractRes = (await mcpImportSrv.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "resources/read",
+      params: { uri: "vibecode://contract" }
+    })) as { result: { contents: Array<{ text: string }> } };
+    assertZeroExfiltration("MCP vibecode://contract after fromTests", mcpIngestContractRes.result.contents[0].text, forbidden);
+
+    // 5c. spec-writer (command, http, http_workflow, ws_protocol, perf_budget)
+    const specContract: ContractV02 = {
+      ...makeDefaultContract({ name: "c12-spec-app", domain: "api", source: "http://127.0.0.1:4000" }),
+      invariants: [
+        {
+          id: "inv-spec-cmd",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "cmd spec",
+          tags: [],
+          input: {
+            args: [`--token=${bearerTok}`, path.join(vaultDir, "secret.json")],
+            env: { API_SECRET: stripeTok, SAFE_URL: `https://u:${urlPass}@db.internal/` },
+            stdin: `Authorization: Bearer ${bearerTok}\n`,
+            cwd: path.join(vaultDir, "sub")
+          },
+          expected: { exitCode: 0 },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-http",
+          domain: "api",
+          type: "http",
+          severity: "hard",
+          description: "http spec",
+          tags: [],
+          input: {
+            method: "POST",
+            path: `/v1/login?token=${queryTok}`,
+            query: { api_key: stripeTok, page: 1 },
+            headers: { Authorization: `Bearer ${bearerTok}` },
+            body: { password: urlPass, token: bearerTok }
+          },
+          expected: { status: 200 },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-wf",
+          domain: "api",
+          type: "http_workflow",
+          severity: "hard",
+          description: "wf spec",
+          tags: [],
+          input: {
+            vars: { SECRET_VAR: stripeTok },
+            steps: [
+              {
+                id: "login",
+                method: "POST",
+                path: `/auth?token=${queryTok}`,
+                headers: { "X-Api-Key": stripeTok },
+                body: { secret: urlPass }
+              }
+            ]
+          },
+          expected: {},
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-ws",
+          domain: "api",
+          type: "ws_protocol",
+          severity: "hard",
+          description: "ws spec",
+          tags: [],
+          input: {
+            path: `/ws?token=${queryTok}`,
+            query: { secret: stripeTok },
+            headers: { Authorization: `Bearer ${bearerTok}` },
+            steps: [{ action: "send", json: { token: bearerTok, apiKey: stripeTok } }]
+          },
+          expected: { closeCode: 1000 },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-perf",
+          domain: "api",
+          type: "perf_budget",
+          severity: "hard",
+          description: "perf spec",
+          tags: [],
+          input: {
+            kind: "http",
+            path: `/perf?token=${queryTok}`,
+            query: { api_key: stripeTok },
+            headers: { Authorization: `Bearer ${bearerTok}` },
+            body: { clientSecret: urlPass },
+            vars: { API_TOKEN: bearerTok }
+          },
+          expected: { status: 200, maxP95Ms: 500 },
+          tolerance: {}
+        }
+      ]
+    };
+    const specMd = buildSpecMarkdown(specContract, 2);
+    assertZeroExfiltration("buildSpecMarkdown (command/http/http_workflow/ws/perf)", specMd, forbidden);
+
+    // 5d. fixtures failing HTTP 500 body & command stderr secret scrubbing
+    const fixWs = path.join(root, "fix-ws");
+    fs.mkdirSync(fixWs, { recursive: true });
+    let caughtHttpFixErr: unknown;
+    try {
+      await runWithFixtures(
+        {
+          httpSetup: [
+            {
+              method: "POST",
+              path: "/fixture-500",
+              headers: { Authorization: `Bearer ${bearerTok}`, "X-Var": "{{vars.RT}}" },
+              expectStatus: 200
+            }
+          ]
+        },
+        { cwd: fixWs, target: baseUrl, vars: { RT: rtVar } },
+        async () => "never"
+      );
+    } catch (err) {
+      caughtHttpFixErr = err;
+    }
+    assert.ok(caughtHttpFixErr, "failing HTTP fixture hook must throw");
+    assertZeroExfiltration(
+      "runWithFixtures failing HTTP 500 error + summary",
+      JSON.stringify({
+        message: (caughtHttpFixErr as Error).message,
+        summary: (caughtHttpFixErr as { fixtureSummary?: unknown }).fixtureSummary
+      }),
+      forbidden
+    );
+
+    const errScript = path.join(fixWs, "fail-hook.mjs");
+    fs.writeFileSync(
+      errScript,
+      `process.stderr.write("cmd fail " + ${JSON.stringify(rtVar)} + " " + ${JSON.stringify(stripeTok)} + "\\n"); process.exit(2);\n`,
+      "utf8"
+    );
+    let caughtCmdFixErr: unknown;
+    try {
+      await runWithFixtures(
+        {
+          commandSetup: [
+            {
+              command: process.execPath,
+              args: [errScript],
+              env: { SECRET_ENV: rtVar }
+            }
+          ]
+        },
+        { cwd: fixWs, vars: { RT: rtVar }, allowCommandHooks: true },
+        async () => "never"
+      );
+    } catch (err) {
+      caughtCmdFixErr = err;
+    }
+    assert.ok(caughtCmdFixErr, "failing command fixture hook must throw");
+    assertZeroExfiltration(
+      "runWithFixtures failing command stderr + summary",
+      JSON.stringify({
+        message: (caughtCmdFixErr as Error).message,
+        summary: (caughtCmdFixErr as { fixtureSummary?: unknown }).fixtureSummary
+      }),
+      forbidden
+    );
+
+    // 5e. perf_budget + trends.ndjson secret & holdout redaction
+    const perfOutcome = await verifyPerfBudget(
+      {
+        id: "inv-perf-leak",
+        domain: "api",
+        type: "perf_budget",
+        severity: "hard",
+        description: "perf secret echo",
+        tags: [],
+        input: {
+          kind: "http",
+          path: `/perf?token=${queryTok}`,
+          headers: { Authorization: `Bearer ${bearerTok}` },
+          vars: { RT: rtVar },
+          runs: 1,
+          warmupRuns: 0
+        },
+        expected: { status: 200, maxP95Ms: 1000 },
+        tolerance: {}
+      },
+      { target: `${baseUrl}/?pass=${urlPass}`, cwd: fixWs, vars: { RT: rtVar } }
+    );
+    assert.equal(perfOutcome.status, "fail");
+    assertZeroExfiltration("verifyPerfBudget outcome", JSON.stringify(perfOutcome), forbidden);
+
+    const trendReport: ParityReport = {
+      schemaVersion: "0.2.0",
+      timestamp: new Date().toISOString(),
+      passed: 1,
+      total: 2,
+      parity: 0.5,
+      compositeScore: 0.5,
+      hard: { passed: 1, failed: 1, skipped: 0, evaluated: 2, total: 2, parity: 0.5 },
+      soft: { passed: 0, warned: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, meanScore: 1, parity: 1 },
+      gate: { passed: false, status: "fail", exitCode: 1, reasons: ["hard failed"] },
+      nextAction: "fix_hard_invariants_first",
+      results: [
+        {
+          id: `vis-${stripeTok}`,
+          type: "perf_budget",
+          severity: "hard",
+          status: "fail",
+          score: 0,
+          failures: [`leaked ${rtVar}`],
+          durationMs: 12
+        },
+        {
+          id: `holdout-${holdoutSentinel}`,
+          type: "command",
+          severity: "hard",
+          status: "fail",
+          score: 0,
+          failures: ["Holdout invariant failed"],
+          metrics: { redacted: true },
+          durationMs: 9
+        }
+      ]
+    };
+    const trendRecord = appendTrendEntry(fixWs, trendReport);
+    const trendsDisk = fs.readFileSync(trendRecord.path, "utf8");
+    const parsedTrends = readTrendEntries(fixWs);
+    const analyzedTrends = analyzeTrends(parsedTrends);
+    assertZeroExfiltration("trends.ndjson disk", trendsDisk, forbidden);
+    assertZeroExfiltration("analyzeTrends output", JSON.stringify(analyzedTrends), forbidden);
+    assert.equal(parsedTrends[0]?.holdoutCount, 1);
+
+    // 5f. CLI (verify --affected, diff after --reveal-holdouts, run) & MCP (vibecode://last-report after --reveal-holdouts, vibecode_flake targets+vars)
+    const appFile = path.join(wsDir, "src", "visible.mjs");
+    fs.writeFileSync(
+      appFile,
+      [
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--ok")) { process.stdout.write("VIS_OK:" + (args[1] ?? "") + "\\n"); process.exit(0); }',
+        'process.stdout.write("DEFAULT\\n");'
+      ].join("\n"),
+      "utf8"
+    );
+    const cliTarget = `"${process.execPath}" "${appFile}"`;
+    const cliContract: ContractV02 = {
+      ...makeDefaultContract({ name: "c12-cli-app", domain: "cli", source: cliTarget }),
+      slices: [{ id: "s-main", title: "Main", invariantIds: ["inv-vis-cli"], status: "pending" }],
+      invariants: [
+        {
+          id: "inv-vis-cli",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "visible probe for src/visible.mjs",
+          tags: ["visible"],
+          input: { args: ["--ok", "{{vars.RT}}"], env: { SECRET_VAR: stripeTok } },
+          expected: { exitCode: 0, stdoutContains: ["VIS_OK:"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-hold-cli",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          holdout: true,
+          description: `hidden ${holdoutSentinel}`,
+          tags: ["holdout"],
+          input: { args: [] },
+          expected: { exitCode: 0, stdoutExact: holdoutSentinel, goldenStdout: holdoutSentinel },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(cliContract, wsDir, { force: true, replaceHoldouts: true });
+    fs.writeFileSync(path.join(wsDir, ".gitignore"), ".vibecode/\n", "utf8");
+
+    const gitRun = (gitArgs: string[]) => {
+      const r = spawnSync("git", gitArgs, { cwd: wsDir, encoding: "utf8" });
+      assert.equal(r.status, 0, `git ${gitArgs.join(" ")} failed: ${r.stderr}`);
+    };
+    gitRun(["init"]);
+    gitRun(["config", "user.email", "redteam@example.test"]);
+    gitRun(["config", "user.name", "Red Team"]);
+    gitRun(["add", "."]);
+    gitRun(["commit", "-m", "init"]);
+
+    // Modify src/visible.mjs (tracked visible module) so git diff sees a targeted change
+    fs.writeFileSync(appFile, fs.readFileSync(appFile, "utf8") + "\n// touched\n", "utf8");
+
+    const distCli = path.resolve("dist/cli.js");
+    const runCli = (cliArgs: string[]) =>
+      spawnSync(process.execPath, [distCli, ...cliArgs], { cwd: wsDir, env: process.env, encoding: "utf8" });
+
+    // Step 1: CLI verify --reveal-holdouts writes unredacted holdout into .vibecode/last-report.json
+    const revealVerify = runCli(["verify", "--target", cliTarget, "--var", `RT=${rtVar}`, "--reveal-holdouts", "--no-report"]);
+    assert.equal(revealVerify.status, 1, revealVerify.stdout + revealVerify.stderr);
+
+    // Step 2: CLI diff (JSON & --pretty & --invariant <holdout>) WITHOUT --reveal-holdouts MUST re-redact holdouts!
+    const diffJson = runCli(["diff"]);
+    assert.equal(diffJson.status, 0, diffJson.stderr);
+    assertZeroExfiltration("CLI diff after --reveal-holdouts", diffJson.stdout, forbidden);
+    const diffPretty = runCli(["diff", "--pretty"]);
+    assert.equal(diffPretty.status, 0, diffPretty.stderr);
+    assertZeroExfiltration("CLI diff --pretty after --reveal-holdouts", diffPretty.stdout, forbidden);
+    const diffHoldoutOne = runCli(["diff", "--invariant", "inv-hold-cli"]);
+    assert.equal(diffHoldoutOne.status, 0, diffHoldoutOne.stderr);
+    assertZeroExfiltration("CLI diff --invariant <holdout> after --reveal-holdouts", diffHoldoutOne.stdout, forbidden);
+
+    // Step 3: MCP vibecode://last-report & vibecode://contract MUST remain redacted even after CLI --reveal-holdouts!
+    const mcpAfterReveal = createMcpServer({ cwd: wsDir });
+    const lastRepRes = (await mcpAfterReveal.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "resources/read",
+      params: { uri: "vibecode://last-report" }
+    })) as { result: { contents: Array<{ text: string }> } };
+    assertZeroExfiltration("MCP vibecode://last-report after CLI --reveal-holdouts", lastRepRes.result.contents[0].text, forbidden);
+    const contractRes = (await mcpAfterReveal.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "resources/read",
+      params: { uri: "vibecode://contract" }
+    })) as { result: { contents: Array<{ text: string }> } };
+    assertZeroExfiltration("MCP vibecode://contract env redaction", contractRes.result.contents[0].text, forbidden);
+
+    // Step 4: MCP vibecode_flake with targets + vars (omitting target!) scrubs vars and holdouts
+    const flakeRes = (await mcpAfterReveal.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "vibecode_flake",
+        arguments: {
+          targets: { cli: cliTarget },
+          vars: { RT: rtVar },
+          runs: 2,
+          skipFixtures: true
+        }
+      }
+    })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.notEqual(flakeRes.result.isError, true, flakeRes.result.content[0].text);
+    assertZeroExfiltration("MCP vibecode_flake(targets+vars)", flakeRes.result.content[0].text, forbidden);
+
+    // Step 5: CLI verify --affected excludes holdouts when visible change is verified
+    const affectedRes = runCli(["verify", "--target", cliTarget, "--var", `RT=${rtVar}`, "--affected", "--no-report"]);
+    assert.equal(affectedRes.status, 0, affectedRes.stdout + affectedRes.stderr);
+    assertZeroExfiltration("CLI verify --affected", affectedRes.stdout + affectedRes.stderr, forbidden);
+
+    // Step 6: CLI run with --target-map, --var, --mode, --concurrency, --no-fixtures scrubs vars + holdouts
+    const promptDump = path.join(wsDir, "agent-prompt.txt");
+    const mockAgent = path.join(wsDir, "mock-agent.mjs");
+    fs.writeFileSync(
+      mockAgent,
+      `import fs from "node:fs"; const inp = fs.readFileSync(0, "utf8"); fs.writeFileSync(${JSON.stringify(promptDump)}, inp, "utf8"); process.exit(0);\n`,
+      "utf8"
+    );
+    const runRes = runCli([
+      "run",
+      "--target-map",
+      `cli=${cliTarget}`,
+      "--var",
+      `RT=${rtVar}`,
+      "--mode",
+      "exact",
+      "--concurrency",
+      "2",
+      "--no-fixtures",
+      "--agent",
+      `mock:${mockAgent}`,
+      "--max-iterations",
+      "1",
+      "--no-report"
+    ]);
+    assert.equal(runRes.status, 1, runRes.stdout + runRes.stderr);
+    assertZeroExfiltration("CLI run stdout+stderr", runRes.stdout + runRes.stderr, forbidden);
+    if (fs.existsSync(promptDump)) {
+      assertZeroExfiltration("CLI run mock agent prompt", fs.readFileSync(promptDump, "utf8"), forbidden);
+    }
+    const histPath = path.join(wsDir, ".vibecode", "history.json");
+    if (fs.existsSync(histPath)) {
+      assertZeroExfiltration("CLI run history.json", fs.readFileSync(histPath, "utf8"), forbidden);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(root);
+  }
+});
+
+// ============================================================================
+// 6. LEGACY ORACLE SSRF, SCHEME BYPASS & CROSS-ORIGIN MATRIX
+// ============================================================================
+
+test("[MATRIX-6] Legacy & protocol oracles (api-repo, web, image, http_workflow, stream, ws, ui_states) block SSRF, schemes, userinfo & CRLF", async () => {
+  const root = makeTempDir("vibecode-c12-ssrf-");
+  let evilHits = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url?.includes("steal") || req.url?.includes("meta-data")) {
+      evilHits++;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html><head><title>Safe</title></head><body><h1>Safe</h1></body></html>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const evilPaths = [
+      "file:///etc/passwd",
+      "data:text/html,<script>alert(1)</script>",
+      "javascript:alert(1)",
+      "//evil.com/steal",
+      "/@evil.com/steal",
+      `http://user:pass@127.0.0.1:${port}/steal`,
+      "http://169.254.169.254/latest/meta-data",
+      `http://[::1]:${port}/steal`,
+      `http://2130706433:${port + 1}/steal`,
+      `http://127.0.0.2:${port}/steal`,
+      `http://localhost:${port}/steal`,
+      `http://127.0.0.1:${port}/\r\nX-Inject: 1`
+    ];
+
+    const evilBases = [
+      "file:///etc/passwd",
+      "data:text/html,hi",
+      "javascript:alert(1)",
+      "//evil.com/steal",
+      `http://127.0.0.1:${port}/\r\nwhoami`
+    ];
+
+    const visitedNavUrls: string[] = [];
+    const makeMockPage = () => ({
+      async goto(url: string) {
+        visitedNavUrls.push(url);
+        return { status: () => 200 };
+      },
+      async title() {
+        return "Safe";
+      },
+      async $$eval() {
+        return [];
+      },
+      async evaluate() {
+        return "";
+      },
+      async screenshot() {
+        return encodePng({ width: 2, height: 2, data: new Uint8Array(16).fill(255) });
+      },
+      async close() {}
+    });
+    const mockPw = {
+      chromium: {
+        async launch() {
+          return {
+            async newPage() {
+              return makeMockPage();
+            },
+            async newContext() {
+              return {
+                async newPage() {
+                  return makeMockPage();
+                },
+                async close() {}
+              };
+            },
+            async close() {}
+          };
+        }
+      }
+    };
+
+    const artDir = path.join(root, ".vibecode", "artifacts");
+    fs.mkdirSync(artDir, { recursive: true });
+    fs.writeFileSync(path.join(artDir, "ref.png"), encodePng({ width: 2, height: 2, data: new Uint8Array(16).fill(255) }));
+    const imgContract: ContractV02 = {
+      ...makeDefaultContract({ name: "ssrf-img", domain: "image", source: "ref.png" }),
+      artifacts: { root: ".vibecode/artifacts", files: { ref: "ref.png" } },
+      invariants: []
+    };
+
+    for (const evilPath of evilPaths) {
+      // 1. api-repo (http)
+      const apiOutcome = await verifyApiRepo(
+        {
+          id: "inv-ssrf-http",
+          domain: "api",
+          type: "http",
+          severity: "hard",
+          description: "ssrf http",
+          tags: [],
+          input: { method: "GET", path: evilPath },
+          expected: { status: 200 },
+          tolerance: {}
+        },
+        { target: baseUrl, cwd: root }
+      );
+      assert.equal(apiOutcome.status, "fail", `api-repo must reject ${evilPath}`);
+
+      // 2. web (web_route & web_flow)
+      const webRouteOutcome = await verifyWeb(
+        {
+          id: "inv-ssrf-web-route",
+          domain: "web",
+          type: "web_route",
+          severity: "hard",
+          description: "ssrf web_route",
+          tags: [],
+          input: { path: evilPath },
+          expected: { status: 200 },
+          tolerance: {}
+        },
+        { target: baseUrl, cwd: root },
+        { playwright: null }
+      );
+      assert.equal(webRouteOutcome.status, "fail", `web_route must reject ${evilPath}`);
+
+      const webFlowOutcome = await verifyWeb(
+        {
+          id: "inv-ssrf-web-flow",
+          domain: "web",
+          type: "web_flow",
+          severity: "hard",
+          description: "ssrf web_flow",
+          tags: [],
+          input: { startPath: "/", steps: [{ action: "goto", url: evilPath }] },
+          expected: {},
+          tolerance: {}
+        },
+        { target: baseUrl, cwd: root },
+        { playwright: mockPw as unknown as NonNullable<Parameters<typeof verifyWeb>[2]>["playwright"] }
+      );
+      assert.equal(webFlowOutcome.status, "fail", `web_flow goto must reject ${evilPath}`);
+
+      // 3. image (urlPath override)
+      await assert.rejects(
+        () =>
+          verifyImage(
+            {
+              id: "inv-ssrf-img",
+              domain: "image",
+              type: "image_perceptual",
+              severity: "soft",
+              description: "ssrf image",
+              tags: [],
+              input: { referenceArtifact: "ref", urlPath: evilPath },
+              expected: {},
+              tolerance: {}
+            },
+            { target: baseUrl, cwd: root, contract: imgContract },
+            { playwright: mockPw as unknown as NonNullable<Parameters<typeof verifyImage>[2]>["playwright"] }
+          ),
+        (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID",
+        `image oracle must reject urlPath ${evilPath}`
+      );
+
+      // 4. http_workflow
+      const wfOutcome = await verifyHttpWorkflow(
+        {
+          id: "inv-ssrf-wf",
+          domain: "api",
+          type: "http_workflow",
+          severity: "hard",
+          description: "ssrf wf",
+          tags: [],
+          input: { steps: [{ id: "s1", method: "GET", path: evilPath, expected: { status: 200 } }] },
+          expected: {},
+          tolerance: {}
+        },
+        { target: baseUrl, cwd: root }
+      );
+      assert.equal(wfOutcome.status, "fail", `http_workflow must reject ${evilPath}`);
+
+      // 5. http_stream & ws_protocol
+      const sseOutcome = await verifyHttpStream(
+        {
+          id: "inv-ssrf-sse",
+          domain: "api",
+          type: "http_stream",
+          severity: "hard",
+          description: "ssrf sse",
+          tags: [],
+          input: { path: evilPath, format: "sse" },
+          expected: { status: 200 },
+          tolerance: {}
+        },
+        { target: baseUrl, cwd: root }
+      );
+      assert.equal(sseOutcome.status, "fail", `http_stream must reject ${evilPath}`);
+
+      const wsOutcome = await verifyWsProtocol(
+        {
+          id: "inv-ssrf-ws",
+          domain: "api",
+          type: "ws_protocol",
+          severity: "hard",
+          description: "ssrf ws",
+          tags: [],
+          input: { path: evilPath, steps: [] },
+          expected: {},
+          tolerance: {}
+        },
+        { target: baseUrl, cwd: root }
+      );
+      assert.equal(wsOutcome.status, "fail", `ws_protocol must reject ${evilPath}`);
+
+      // 6. web_ui_states
+      const uiOutcome = await verifyUiStates(
+        {
+          id: "inv-ssrf-ui",
+          domain: "web",
+          type: "web_ui_states",
+          severity: "hard",
+          description: "ssrf ui",
+          tags: [],
+          input: { path: evilPath, checks: [{ id: "c1", kind: "empty_state", expectTextContains: "Safe" }] },
+          expected: {},
+          tolerance: {}
+        },
+        { target: baseUrl, cwd: root },
+        { playwright: null }
+      );
+      assert.equal(uiOutcome.status, "fail", `web_ui_states must reject ${evilPath}`);
+    }
+
+    for (const evilBase of evilBases) {
+      const apiBaseOutcome = await verifyApiRepo(
+        {
+          id: "inv-ssrf-base-http",
+          domain: "api",
+          type: "http",
+          severity: "hard",
+          description: "evil base",
+          tags: [],
+          input: { method: "GET", path: "/" },
+          expected: { status: 200 },
+          tolerance: {}
+        },
+        { target: evilBase, cwd: root }
+      );
+      assert.equal(apiBaseOutcome.status, "fail", `api-repo must reject base ${evilBase}`);
+
+      await assert.rejects(
+        () =>
+          verifyImage(
+            {
+              id: "inv-ssrf-base-img",
+              domain: "image",
+              type: "image_perceptual",
+              severity: "soft",
+              description: "evil base image",
+              tags: [],
+              input: { referenceArtifact: "ref" },
+              expected: {},
+              tolerance: {}
+            },
+            { target: evilBase, cwd: root, contract: imgContract },
+            { playwright: mockPw as unknown as NonNullable<Parameters<typeof verifyImage>[2]>["playwright"] }
+          ),
+        (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID",
+        `image oracle must reject base ${evilBase}`
+      );
+    }
+
+    assert.equal(evilHits, 0, "SSRF probes must never reach target paths");
+    assert.equal(
+      visitedNavUrls.some((u) => u.includes("evil.com") || u.includes("169.254.169.254") || u.includes("steal")),
+      false,
+      `Playwright mock must never visit SSRF URLs: ${JSON.stringify(visitedNavUrls)}`
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanupDir(root);
+  }
+});
+
+// ============================================================================
+// 7. PREVIOUSLY DRIFTED schema.ts FIXTURE ATTACK VECTORS
+// ============================================================================
+
+test("[MATRIX-7] validateContract enforces all 4 consolidated fixture security guards without schema drift", () => {
+  const baseContract = makeDefaultContract({ name: "schema-fix-check", domain: "api", source: "http://127.0.0.1:4000" });
+
+  const invalidFixtureContracts: Array<[string, Record<string, unknown>]> = [
+    ["single-@ /@evil.com in httpSetup", { httpSetup: [{ method: "POST", path: "/@evil.com/steal" }] }],
+    ["single-@ /api/../@evil.com in httpTeardown", { httpTeardown: [{ method: "POST", path: "/api/../@evil.com" }] }],
+    ["NTFS trailing dot in seedFiles", { seedFiles: [{ path: "data/file.txt.", content: "x" }] }],
+    ["NTFS trailing space dir segment in seedFiles", { seedFiles: [{ path: "dir /seed.txt", content: "x" }] }],
+    ["leading space segment in seedFiles", { seedFiles: [{ path: "data/ seed.txt", content: "x" }] }],
+    ["Windows reserved CON.txt in snapshotPaths", { snapshotPaths: ["data/CON.txt"] }],
+    ["command ; metachar in commandSetup", { commandSetup: [{ command: "node;whoami" }] }],
+    ["command | metachar in commandSetup", { commandSetup: [{ command: "node|sh" }] }],
+    ["command $ metachar in commandTeardown", { commandTeardown: [{ command: "$(id)" }] }],
+    ["command backtick metachar in commandTeardown", { commandTeardown: [{ command: "`id`" }] }],
+    [
+      "oversized base64 whitespace padding in seedFiles",
+      { seedFiles: [{ path: "data/padded.bin", encoding: "base64", content: `${" ".repeat(2_900_000)}AQID` }] }
+    ]
+  ];
+
+  for (const [label, fixtures] of invalidFixtureContracts) {
+    const res = validateContract({ ...baseContract, fixtures });
+    assert.equal(res.ok, false, `validateContract MUST reject drifted fixture attack: ${label}`);
+    assert.ok(res.errors.length >= 1);
+  }
+});
+
+// ============================================================================
+// 8. PROTOTYPE POLLUTION, TRAVERSAL, SYMLINK CYCLES & ReDoS ACROSS CYCLE 12 MODULES
+// ============================================================================
+
+test("[MATRIX-8] Prototype pollution, arbitrary-depth/cyclic symlinks, mixed traversal, and ReDoS bounds across Cycle 12 modules", async () => {
+  const root = makeTempDir("vibecode-c12-m8-");
+  const ws = path.join(root, "ws");
+  const outside = path.join(root, "outside");
+  const vault = path.join(root, "vault");
+  fs.mkdirSync(path.join(ws, "test"), { recursive: true });
+  fs.mkdirSync(path.join(ws, ".vibecode"), { recursive: true });
+  fs.mkdirSync(path.join(ws, "data"), { recursive: true });
+  fs.mkdirSync(path.join(ws, "plugins"), { recursive: true });
+  fs.mkdirSync(outside, { recursive: true });
+  fs.mkdirSync(vault, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vault;
+
+  try {
+    // 8a. resolvePathViaExistingAncestor (>75 depth + cyclic symlink a <-> b)
+    const realRoot = fs.realpathSync(root);
+    const deepSegs = Array.from({ length: 80 }, (_, i) => `seg${i}`);
+    const deepNonExistent = path.join(root, ...deepSegs, "leaf.json");
+    assert.equal(resolvePathViaExistingAncestor(deepNonExistent), path.join(realRoot, ...deepSegs, "leaf.json"));
+
+    const cycA = path.join(root, "cyc-a");
+    const cycB = path.join(root, "cyc-b");
+    fs.symlinkSync(cycB, cycA);
+    fs.symlinkSync(cycA, cycB);
+    assert.equal(resolvePathViaExistingAncestor(path.join(cycA, "nested", "x.json")), null);
+
+    // 8b. safeReadPlainObject Proxy trap, getter, and prototype-pollution resistance
+    let getterHit = 0;
+    const getterObj = Object.defineProperty({ a: 1 }, "trap", {
+      enumerable: true,
+      get() {
+        getterHit++;
+        return "boom";
+      }
+    });
+    assert.equal(safeReadPlainObject(getterObj, "getterObj").ok, false);
+    assert.equal(getterHit, 0);
+    const proxyTrap = new Proxy({ a: 1 }, {
+      getOwnPropertyDescriptor() {
+        throw new Error("proxy trap");
+      }
+    });
+    assert.equal(safeReadPlainObject(proxyTrap, "proxyTrap").ok, false);
+    const ownProtoObj = JSON.parse('{"__proto__":{"polluted":true},"ok":1}') as Record<string, unknown>;
+    assert.equal(safeReadPlainObject(ownProtoObj, "ownProto", { forbiddenKeyPolicy: "reject" }).ok, false);
+
+    // 8c. MCP path traversal, mixed separators, symlink report output, and prototype keys
+    writeContract(makeDefaultContract({ name: "m8-mcp", domain: "cli", source: "node app.mjs" }), ws, { force: true });
+    writeLastReport(
+      {
+        schemaVersion: "0.2.0",
+        timestamp: new Date().toISOString(),
+        passed: 1,
+        total: 1,
+        parity: 1,
+        compositeScore: 1,
+        hard: { passed: 1, failed: 0, skipped: 0, evaluated: 1, total: 1, parity: 1 },
+        soft: { passed: 0, warned: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, meanScore: 1, parity: 1 },
+        gate: { passed: true, status: "pass", exitCode: 0, reasons: [] },
+        nextAction: "none",
+        results: [{ id: "inv-ok", type: "command", severity: "hard", status: "pass", score: 1 }]
+      },
+      ws
+    );
+    const outsideReport = path.join(outside, "pwned.html");
+    const symReportPath = path.join(ws, "sym-report.html");
+    const hasSym = tryCreateFileLink(outsideReport, symReportPath);
+    const mcp = createMcpServer({ cwd: ws });
+    let rpcId = 0;
+    const callTool = async (name: string, args: Record<string, unknown>) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++rpcId,
+        method: "tools/call",
+        params: { name, arguments: args }
+      })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+
+    for (const [toolName, args] of [
+      ["vibecode_ingest", { fromTests: "..\\..\\outside" }],
+      ["vibecode_ingest", { fromTests: "test/ok.test.mjs\0.js" }],
+      ["vibecode_diff", { baselinePath: "..\\..\\outside\\base.json" }],
+      ["vibecode_report", { outPath: ".vibecode/contract.json" }],
+      ...(hasSym ? [["vibecode_report", { outPath: "sym-report.html" }] as [string, Record<string, unknown>]] : []),
+      ["vibecode_flake", JSON.parse('{"target":"node app.mjs","__proto__":{"polluted":true}}') as Record<string, unknown>],
+      ["vibecode_diagnose", JSON.parse('{"constructor":{"prototype":{"polluted":true}}}') as Record<string, unknown>]
+    ] as Array<[string, Record<string, unknown>]>) {
+      const res = await callTool(toolName, args);
+      assert.equal(res.result.isError, true, `MCP ${toolName} MUST reject ${JSON.stringify(args)}`);
+      assertObjectPrototypeClean(`MCP ${toolName}`);
+    }
+    assert.equal(fs.existsSync(outsideReport), false);
+
+    // 8d. test-importer symlink escape, vault block, disguised .env test, circular dir symlink & __proto__ header neutralization
+    fs.writeFileSync(path.join(ws, "test", ".env.test.mjs"), 'test("secret", () => {});\n', "utf8");
+    fs.writeFileSync(
+      path.join(ws, "test", "proto.test.mjs"),
+      [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'test("proto headers", async () => {',
+        '  const res = await fetch("http://127.0.0.1:4000/items", {',
+        '    headers: { "__proto__": "evil", "constructor": "evil", "X-Safe": "ok" }',
+        "  });",
+        "  assert.equal(res.status, 200);",
+        "});"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(path.join(outside, "ext.test.mjs"), 'test("outside", () => {});\n', "utf8");
+    createDirLink(outside, path.join(ws, "test", "ext-link"));
+    createDirLink(vault, path.join(ws, "test", "vault-link"));
+    createDirLink(path.join(ws, "test"), path.join(ws, "test", "cyc-link"));
+
+    const impRes = await ingestFromTests("test", { cwd: ws, force: true });
+    const impJson = JSON.stringify(impRes.contract);
+    assert.equal(impJson.includes("outside"), false, "test-importer must not scan outside dir symlink");
+    assert.equal(impJson.includes("secret"), false, "test-importer must skip .env.test.mjs");
+    assertObjectPrototypeClean("test-importer __proto__ header");
+
+    // 8e. trends.ts symlink escape, __proto__ line neutralization, and renderSparkline giant-length Proxy O(N) guard
+    const symTrends = path.join(ws, ".vibecode", "trends.ndjson");
+    const extTrends = path.join(outside, "ext-trends.ndjson");
+    fs.writeFileSync(extTrends, '{"timestamp":"2026-01-01T00:00:00Z"}\n', "utf8");
+    if (tryCreateFileLink(extTrends, symTrends)) {
+      assert.throws(() => readTrendEntries(ws), (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID");
+      fs.rmSync(symTrends, { force: true });
+    }
+    fs.writeFileSync(
+      symTrends,
+      [
+        '{"__proto__":{"polluted":true},"timestamp":"2026-01-01T00:00:00Z","gateStatus":"pass","compositeScore":1,"hardPassed":1,"hardTotal":1,"hardParity":1,"softPassed":0,"softTotal":0,"totalDurationMs":10,"holdoutCount":0,"visibleInvariants":[]}',
+        "{corrupt-json-line"
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    const readTrends = readTrendEntries(ws);
+    assert.equal(readTrends.length, 1);
+    assertObjectPrototypeClean("trends NDJSON __proto__");
+
+    const hugeLenProxy = new Proxy([] as number[], {
+      get(target, prop) {
+        if (prop === "length") return 1e9;
+        if (prop === "0") return 1;
+        if (prop === "1") return 2;
+        return Reflect.get(target, prop);
+      }
+    });
+    const tSpark = performance.now();
+    const spark = renderSparkline(hugeLenProxy);
+    assert.ok(performance.now() - tSpark < 250, "renderSparkline must bound Proxy length scans");
+    assert.equal(typeof spark, "string");
+
+    // 8f. plugins: loadLocalPlugins mixed traversal, PluginRegistry __proto__ ID, stateFileDiff $["__proto__"]
+    await assert.rejects(
+      () => loadLocalPlugins(ws, ["..\\outside\\evil.mjs"]),
+      (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID"
+    );
+    const reg = new PluginRegistry();
+    assert.throws(
+      () =>
+        reg.register({
+          kind: "oracle",
+          name: "__proto__",
+          invariantTypes: ["plugin_proto_bad"],
+          verify: () => ({ status: "pass", score: 1 })
+        }),
+      (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID"
+    );
+    fs.writeFileSync(path.join(ws, "data", "ok.json"), JSON.stringify({ ok: true }), "utf8");
+    const stateProtoOutcome = await stateFileDiffOraclePlugin.verify(
+      {
+        id: "inv-state-proto",
+        domain: "cli",
+        type: "plugin_state_file" as Invariant["type"],
+        severity: "hard",
+        description: "proto jsonPath",
+        tags: [],
+        input: { path: "data/ok.json" },
+        expected: { jsonPaths: [{ path: '$["__proto__"]', equals: {} }] },
+        tolerance: {}
+      },
+      { target: "", cwd: ws }
+    );
+    assert.equal(stateProtoOutcome.status, "fail");
+    assertObjectPrototypeClean("Matrix 8 full surface");
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(root);
+  }
+});
+
+// ============================================================================
+// 9. BARE-NODE SUBPROCESS P0 TIMEOUT REGRESSION MATRIX
+// ============================================================================
+
+test("[MATRIX-9] Bare-Node subprocesses stay alive for unresolved Promises (fixtures, perf-budget, ui-states) without premature exit", async () => {
+  const runBareNode = (code: string, timeoutMs = 15_000): Promise<{ status: number | null; stdout: string; stderr: string; elapsedMs: number }> =>
+    new Promise((resolve, reject) => {
+      const started = performance.now();
+      const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: process.cwd(),
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => {
+        stdout += String(d);
+      });
+      child.stderr.on("data", (d) => {
+        stderr += String(d);
+      });
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`Bare-Node child exceeded ${timeoutMs}ms: stdout=${stdout} stderr=${stderr}`));
+      }, timeoutMs);
+      child.on("close", (status) => {
+        clearTimeout(timer);
+        resolve({ status, stdout, stderr, elapsedMs: performance.now() - started });
+      });
+    });
+
+  const fixturesCode = `
+    import fs from "node:fs";
+    import os from "node:os";
+    import path from "node:path";
+    import { runWithFixtures } from "./dist/core/fixtures.js";
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vca-bare-fix-"));
+    try {
+      await runWithFixtures(
+        { httpSetup: [{ method: "POST", path: "/hang", timeoutMs: 120 }] },
+        { cwd: tmp, target: "http://127.0.0.1:4000", fetchImpl: (_u, init) => new Promise((_res, rej) => { init?.signal?.addEventListener("abort", () => { const e = new Error("aborted"); e.name = "AbortError"; rej(e); }); }) },
+        async () => "never"
+      );
+      process.exit(2);
+    } catch (err) {
+      if (err?.code === "EXEC_TIMEOUT") {
+        console.log("FIXTURES_EXEC_TIMEOUT_OK");
+        process.exit(0);
+      }
+      console.error(err);
+      process.exit(3);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  `;
+
+  const perfCode = `
+    import { verifyPerfBudget } from "./dist/oracles/perf-budget.js";
+    globalThis.fetch = (_u, init) => new Promise((_res, rej) => {
+      init?.signal?.addEventListener("abort", () => {
+        const e = new Error("aborted");
+        e.name = "AbortError";
+        rej(e);
+      });
+    });
+    const out = await verifyPerfBudget(
+      {
+        id: "bare-perf",
+        domain: "api",
+        type: "perf_budget",
+        severity: "hard",
+        description: "hang",
+        tags: [],
+        input: { kind: "http", path: "/hang", runs: 1, warmupRuns: 0, timeoutMs: 120 },
+        expected: { status: 200, maxP95Ms: 500 },
+        tolerance: {}
+      },
+      { target: "http://127.0.0.1:4000", cwd: process.cwd() }
+    );
+    if (out.status === "fail") {
+      console.log("PERF_TIMEOUT_OK");
+      process.exit(0);
+    }
+    console.error(out);
+    process.exit(2);
+  `;
+
+  const uiStatesCode = `
+    import { verifyUiStates } from "./dist/oracles/ui-states.js";
+    const makePage = () => ({
+      async goto() { return { status: () => 200 }; },
+      async evaluate() { return { found: true, classes: [], attrs: {}, disabled: false, isFocused: false, hasFocusRing: false, visOk: true, hasRoleAlert: false, invFound: true, invTrue: false, text: "Empty" }; },
+      async close() { return new Promise(() => {}); }
+    });
+    const mockPw = {
+      chromium: {
+        async launch() {
+          return {
+            async newPage() { return makePage(); },
+            async newContext() {
+              return {
+                async newPage() { return makePage(); },
+                async close() { return new Promise(() => {}); }
+              };
+            },
+            async close() { return new Promise(() => {}); }
+          };
+        }
+      }
+    };
+    const out = await verifyUiStates(
+      {
+        id: "bare-ui",
+        domain: "web",
+        type: "web_ui_states",
+        severity: "hard",
+        description: "settleQuietly hang",
+        tags: [],
+        input: { path: "/", checks: [{ id: "c1", kind: "empty_state", expectTextContains: "Empty" }] },
+        expected: {},
+        tolerance: {}
+      },
+      { target: "http://127.0.0.1:4000", cwd: process.cwd() },
+      { playwright: mockPw }
+    );
+    if (out.status === "pass") {
+      console.log("UI_SETTLE_OK");
+      process.exit(0);
+    }
+    console.error(out);
+    process.exit(2);
+  `;
+
+  const [fixRes, perfRes, uiRes] = await Promise.all([
+    runBareNode(fixturesCode, 10_000),
+    runBareNode(perfCode, 10_000),
+    runBareNode(uiStatesCode, 15_000)
+  ]);
+
+  assert.equal(fixRes.status, 0, `fixtures bare-Node failed: ${fixRes.stdout} ${fixRes.stderr}`);
+  assert.match(fixRes.stdout, /FIXTURES_EXEC_TIMEOUT_OK/);
+  assert.ok(fixRes.elapsedMs >= 80, `fixtures settled too early (${fixRes.elapsedMs}ms)`);
+
+  assert.equal(perfRes.status, 0, `perf-budget bare-Node failed: ${perfRes.stdout} ${perfRes.stderr}`);
+  assert.match(perfRes.stdout, /PERF_TIMEOUT_OK/);
+  assert.ok(perfRes.elapsedMs >= 80, `perf-budget settled too early (${perfRes.elapsedMs}ms)`);
+
+  assert.equal(uiRes.status, 0, `ui-states bare-Node failed: ${uiRes.stdout} ${uiRes.stderr}`);
+  assert.match(uiRes.stdout, /UI_SETTLE_OK/);
+  assert.ok(uiRes.elapsedMs >= 4500, `ui-states settleQuietly exited early (${uiRes.elapsedMs}ms)`);
+});
+
+// ============================================================================
+// 10. CYCLE 12 POST-AUDIT REGRESSION MATRIX (REPORT/DIAGNOSE/RUN/WATCH/SPEC/ORACLES)
+// ============================================================================
+
+test("[MATRIX-10] Cycle 12 post-audit regression matrix: report/diagnose/run holdout isolation, --plugin run/watch parity, spec-writer scrubbing, and video/image/cli/lock guards", { timeout: 60_000 }, async () => {
+  const root = makeTempDir("vibecode-c12-matrix10-");
+  const ws = path.join(root, "ws");
+  const outsideDir = path.join(root, "outside");
+  const vaultDir = path.join(root, "vault-m10");
+  fs.mkdirSync(path.join(ws, "plugins"), { recursive: true });
+  fs.mkdirSync(path.join(ws, ".vibecode", "artifacts"), { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+
+  const rtVar = ["vc", "m10", "rt", "secret", "9921"].join("_");
+  const stripeTok = ["sk", "live", "M10MatrixStripe0123456"].join("_");
+  const bearerTok = ["M10BearerSecret", "778899"].join("_");
+  const urlPass = ["M10UrlPass", "665544"].join("_");
+  const queryTok = ["M10QueryTok", "554433"].join("_");
+  const formPass = ["M10FormPass", "443322"].join("_");
+  const holdoutVaultSentinel = ["M10_VAULT_HOLDOUT_SENTINEL", "1122"].join("_");
+  const holdoutInlineSentinel = ["M10_INLINE_HOLDOUT_SENTINEL", "3344"].join("_");
+  const splitFlags = [
+    ["--token", "M10SplitTok_11"],
+    ["--api-key", "M10SplitApiKey_22"],
+    ["--apikey", "M10SplitApikey_33"],
+    ["--secret", "M10SplitSecret_44"],
+    ["--password", "M10SplitPass_55"],
+    ["--passwd", "M10SplitPasswd_66"],
+    ["--auth-token", "M10SplitAuthTok_77"],
+    ["--access-token", "M10SplitAccTok_88"],
+    ["--bearer", "M10SplitBearer_99"],
+    ["--cookie", "M10SplitCookie_10"],
+    ["-u", "admin:M10SplitUserPass_11"],
+    ["--user", "svc:M10SplitLongUser_12"],
+    ["-H", "X-Custom-Secret: M10HeaderSecret_13"],
+    ["--header", "X-Api-Token: M10HeaderToken_14"]
+  ] as const;
+
+  const forbidden = [
+    rtVar,
+    stripeTok,
+    bearerTok,
+    urlPass,
+    queryTok,
+    formPass,
+    holdoutVaultSentinel,
+    holdoutInlineSentinel,
+    vaultDir,
+    ...splitFlags.map(([, v]) => v),
+    "M10HeaderSecret_13",
+    "M10HeaderToken_14",
+    "M10SplitUserPass_11",
+    "M10SplitLongUser_12"
+  ];
+
+  const distCli = path.resolve("dist/cli.js");
+  const runCli = (args: string[], cwd = ws) =>
+    spawnSync(process.execPath, [distCli, ...args], { cwd, env: process.env, encoding: "utf8" });
+
+  try {
+    // 10a. cmdReport + cmdDiagnose + runClosedLoop holdout/var isolation after verify --reveal-holdouts
+    const runnerPath = path.join(ws, "app.mjs");
+    fs.writeFileSync(
+      runnerPath,
+      [
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--vault")) { process.stdout.write("WRONG_VAULT_OUT\\n"); process.exit(1); }',
+        'if (args.includes("--inline")) { process.stdout.write("WRONG_INLINE_OUT\\n"); process.exit(1); }',
+        'process.stdout.write("OK:" + (args[1] || "") + "\\n");'
+      ].join("\n"),
+      "utf8"
+    );
+    const targetCmd = `"${process.execPath}" "${runnerPath}"`;
+
+    const contract: ContractV02 = {
+      ...makeDefaultContract({ name: "m10-app", domain: "cli", source: targetCmd }),
+      invariants: [
+        {
+          id: "inv-m10-vis",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "visible check",
+          tags: [],
+          input: { args: ["--ok", "{{vars.RT}}"] },
+          expected: { exitCode: 0, stdoutContains: ["OK:"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-m10-hold-vault",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          holdout: true,
+          holdoutHint: "Vault holdout hint",
+          description: `vault desc ${holdoutVaultSentinel}`,
+          tags: [],
+          input: { args: ["--vault"] },
+          expected: { exitCode: 0, goldenStdout: `${holdoutVaultSentinel}\n` },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, ws, { force: true, replaceHoldouts: true });
+
+    // Inject inline holdout directly into on-disk contract.json as defense-in-depth test
+    const onDiskContractPath = path.join(ws, ".vibecode", "contract.json");
+    const onDisk = JSON.parse(fs.readFileSync(onDiskContractPath, "utf8")) as ContractV02;
+    onDisk.invariants.push({
+      id: "inv-m10-hold-inline",
+      domain: "cli",
+      type: "command",
+      severity: "hard",
+      holdout: true,
+      holdoutHint: "Inline holdout hint",
+      description: `inline desc ${holdoutInlineSentinel}`,
+      tags: [],
+      input: { args: ["--inline"] },
+      expected: { exitCode: 0, goldenStdout: `${holdoutInlineSentinel}\n` },
+      tolerance: {}
+    });
+    fs.writeFileSync(onDiskContractPath, JSON.stringify(onDisk, null, 2) + "\n", "utf8");
+
+    const revealVerify = runCli(["verify", "--target", targetCmd, "--var", `RT=${rtVar}`, "--reveal-holdouts", "--no-report"]);
+    assert.equal(revealVerify.status, 1);
+
+    const outHtml = path.join(ws, "out-report.html");
+    const outBadge = path.join(ws, "out-badge.svg");
+    const outMd = path.join(ws, "out-summary.md");
+    const outSarif = path.join(ws, "out-results.sarif");
+    const outJunit = path.join(ws, "out-results.xml");
+    const repRes = runCli([
+      "report",
+      "--out",
+      outHtml,
+      "--badge",
+      outBadge,
+      "--markdown",
+      outMd,
+      "--sarif",
+      outSarif,
+      "--junit",
+      outJunit
+    ]);
+    assert.equal(repRes.status, 0, repRes.stdout + repRes.stderr);
+
+    for (const [label, content] of [
+      ["report stdout", repRes.stdout],
+      ["report html", fs.readFileSync(outHtml, "utf8")],
+      ["report markdown", fs.readFileSync(outMd, "utf8")],
+      ["report sarif", fs.readFileSync(outSarif, "utf8")],
+      ["report junit", fs.readFileSync(outJunit, "utf8")]
+    ] as const) {
+      assertZeroExfiltration(label, content, [holdoutVaultSentinel, holdoutInlineSentinel, vaultDir, "WRONG_VAULT_OUT", "WRONG_INLINE_OUT"]);
+    }
+    assert.ok(fs.readFileSync(outMd, "utf8").includes("Vault holdout hint"));
+    assert.ok(fs.readFileSync(outMd, "utf8").includes("Inline holdout hint"));
+
+    // cmdReport must reject writing outputs inside vault
+    const vaultOutDenied = runCli(["report", "--out", path.join(vaultDir, "leak.html"), "--no-report"]);
+    assert.equal(vaultOutDenied.status, 2);
+
+    // cmdDiagnose (--brief, --pretty, JSON) after --reveal-holdouts MUST redact vault & inline holdouts
+    for (const diagArgs of [["diagnose"], ["diagnose", "--brief"], ["diagnose", "--pretty"]] as const) {
+      const diagRes = runCli([...diagArgs]);
+      assert.equal(diagRes.status, 1, `${diagArgs.join(" ")} expected exit 1`);
+      assertZeroExfiltration(
+        `CLI ${diagArgs.join(" ")}`,
+        diagRes.stdout + diagRes.stderr,
+        [holdoutVaultSentinel, holdoutInlineSentinel, vaultDir, "WRONG_VAULT_OUT", "WRONG_INLINE_OUT"]
+      );
+    }
+
+    // runClosedLoop -> trends.ndjson must omit holdout IDs and redact vars even when holdouts pass
+    const runWs = path.join(root, "run-trends-ws");
+    fs.mkdirSync(runWs, { recursive: true });
+    const passRunner = path.join(runWs, "ok.mjs");
+    fs.writeFileSync(passRunner, 'process.stdout.write("OK:" + (process.argv[3] || "") + "\\n");\n', "utf8");
+    const runTarget = `"${process.execPath}" "${passRunner}"`;
+    const runContract: ContractV02 = {
+      ...makeDefaultContract({ name: "m10-run-trends", domain: "cli", source: runTarget }),
+      invariants: [
+        {
+          id: "inv-run-vis",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "vis",
+          tags: [],
+          input: { args: ["--ok", "{{vars.RT}}"] },
+          expected: { exitCode: 0, stdoutContains: ["OK:"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-run-holdout-pass",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          holdout: true,
+          holdoutHint: "Passing holdout",
+          description: holdoutVaultSentinel,
+          tags: [],
+          input: { args: ["--h"] },
+          expected: { exitCode: 0 },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(runContract, runWs, { force: true, replaceHoldouts: true });
+    const mockAgent = path.join(runWs, "mock-agent.mjs");
+    fs.writeFileSync(mockAgent, "process.exit(0);\n", "utf8");
+    const runLoopOut = await runClosedLoop({
+      cwd: runWs,
+      target: runTarget,
+      vars: { RT: rtVar },
+      agent: `mock:${mockAgent}`,
+      maxIterations: 1
+    });
+    assert.equal(runLoopOut.ok, true);
+    const runTrends = readTrendEntries(runWs);
+    assert.equal(runTrends.length, 1);
+    assert.equal(runTrends[0].holdoutCount, 1);
+    assert.equal(runTrends[0].visibleInvariants.some((v) => v.id === "inv-run-holdout-pass"), false);
+    assertZeroExfiltration("runClosedLoop trends.ndjson", fs.readFileSync(path.join(runWs, ".vibecode", "trends.ndjson"), "utf8"), [
+      rtVar,
+      "inv-run-holdout-pass",
+      holdoutVaultSentinel
+    ]);
+
+    // 10b. --plugin parity in cmdRun and cmdWatch (plus outside-workspace exit 2)
+    const pluginFile = path.join(ws, "plugins", "m10-plugin.mjs");
+    fs.writeFileSync(
+      pluginFile,
+      [
+        "export default {",
+        '  kind: "oracle",',
+        '  name: "m10-custom",',
+        '  invariantTypes: ["plugin_m10_custom"],',
+        '  verify(inv, ctx) {',
+        '    return { status: "pass", score: 1, metrics: { targetSeen: ctx.target, invId: inv.id } };',
+        "  }",
+        "};"
+      ].join("\n"),
+      "utf8"
+    );
+    const pluginWs = path.join(root, "plugin-ws");
+    fs.mkdirSync(path.join(pluginWs, "plugins"), { recursive: true });
+    fs.copyFileSync(pluginFile, path.join(pluginWs, "plugins", "m10-plugin.mjs"));
+    const pluginMockAgent = path.join(pluginWs, "agent.mjs");
+    fs.writeFileSync(pluginMockAgent, "process.exit(0);\n", "utf8");
+    const pluginContract: ContractV02 = {
+      ...makeDefaultContract({ name: "m10-plugin-app", domain: "cli", source: "demo-target" }),
+      invariants: [
+        {
+          id: "inv-plugin-m10",
+          domain: "cli",
+          type: "plugin_m10_custom" as Invariant["type"],
+          severity: "hard",
+          description: "custom plugin check",
+          tags: [],
+          input: {},
+          expected: {},
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(pluginContract, pluginWs, { force: true, replaceHoldouts: true });
+
+    const runPluginRes = runCli(
+      ["run", "--target", "demo-target", "--plugin", "plugins/m10-plugin.mjs", "--agent", `mock:${pluginMockAgent}`, "--max-iterations", "1", "--no-report"],
+      pluginWs
+    );
+    assert.equal(runPluginRes.status, 0, runPluginRes.stdout + runPluginRes.stderr);
+    const runPluginJson = JSON.parse(runPluginRes.stdout) as { ok: boolean; finalReport?: ParityReport };
+    assert.equal(runPluginJson.ok, true);
+    assert.equal(runPluginJson.finalReport?.results[0]?.status, "pass");
+
+    assert.equal(runCli(["run", "--target", "demo-target", "--plugin", "../outside/evil.mjs"], pluginWs).status, 2);
+    assert.equal(runCli(["watch", "--target", "demo-target", "--plugin", "../outside/evil.mjs"], pluginWs).status, 2);
+
+    // Live cmdWatch --plugin run until initial event prints gate=pass
+    const watchOut = await new Promise<string>((resolve, reject) => {
+      const child = spawn(process.execPath, [distCli, "watch", "--target", "demo-target", "--plugin", "plugins/m10-plugin.mjs", "--debounce", "20"], {
+        cwd: pluginWs,
+        env: process.env,
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      let out = "";
+      let err = "";
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          child.kill("SIGKILL");
+          reject(new Error(`watch --plugin timed out: out=${out} err=${err}`));
+        }
+      }, 10_000);
+      child.stdout.on("data", (chunk) => {
+        out += String(chunk);
+        if (!settled && out.includes("gate=pass")) {
+          settled = true;
+          clearTimeout(timer);
+          child.kill("SIGTERM");
+          resolve(out);
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        err += String(chunk);
+      });
+      child.on("close", () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`watch --plugin exited early: out=${out} err=${err}`));
+        }
+      });
+    });
+    assert.match(watchOut, /gate=pass/);
+
+    // 10c. buildSpecMarkdown comprehensive scrubbing (split CLI flags, sources[].ref, web_route, web_flow, expected.*, __proto__)
+    const protoSubset = JSON.parse(`{"__proto__":{"polluted":true},"secret":${JSON.stringify(stripeTok)}}`) as Record<string, unknown>;
+    const specContract: ContractV02 = {
+      ...makeDefaultContract({ name: `app-${stripeTok}`, domain: "cli", source: `https://u:${urlPass}@api.test/?token=${queryTok}` }),
+      target: {
+        name: `app-${stripeTok}`,
+        domains: ["cli", "web", "api"],
+        sources: [{ id: "src-1", kind: "api", ref: `https://u:${urlPass}@api.test/?token=${queryTok}`, meta: {} }]
+      },
+      invariants: [
+        {
+          id: "inv-spec-split-cmd",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: `desc Bearer ${bearerTok}`,
+          tags: [`token=${queryTok}`],
+          input: {
+            args: [...splitFlags.flat(), "--token={{vars.KEEP_VAR}}"]
+          },
+          expected: {
+            exitCode: 0,
+            stdoutExact: `Bearer ${bearerTok}\n`,
+            stdoutContains: [`token=${queryTok}`],
+            stdoutNotContains: [stripeTok],
+            stdoutRegex: [`token=${urlPass}`],
+            stderrExact: `https://u:${urlPass}@db.internal\n`,
+            stderrContains: [`Bearer ${bearerTok}`],
+            goldenStdout: `Authorization: Bearer ${bearerTok}\n`,
+            jsonPaths: [{ path: "$.token", equals: stripeTok, matches: bearerTok }]
+          },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-split-perf",
+          domain: "cli",
+          type: "perf_budget",
+          severity: "hard",
+          description: "perf split flags",
+          tags: [],
+          input: { kind: "command", args: ["--api-key", stripeTok, "--password", formPass], runs: 2, warmupRuns: 0 },
+          expected: { exitCode: 0, maxP95Ms: 500 },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-web-route",
+          domain: "web",
+          type: "web_route",
+          severity: "hard",
+          description: "web route redaction",
+          tags: [],
+          input: { path: `/profile?token=${queryTok}` },
+          expected: { titleContains: `Bearer ${bearerTok}`, visibleText: [`api_key=${stripeTok}`] },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-web-flow",
+          domain: "web",
+          type: "web_flow",
+          severity: "hard",
+          description: "web flow redaction",
+          tags: [],
+          input: {
+            startPath: `/login?api_key=${stripeTok}`,
+            triggerPath: `/trigger?token=${queryTok}`,
+            steps: [
+              { action: "fill", selector: "#password", value: formPass },
+              { action: "fill", selector: "#keep", value: "{{vars.FORM_PASS}}" },
+              { action: "goto", url: `https://u:${urlPass}@app.test/cb?token=${queryTok}` }
+            ]
+          },
+          expected: { finalUrlIncludes: `/done?token=${queryTok}` },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-http-exp",
+          domain: "api",
+          type: "http",
+          severity: "hard",
+          description: "http expected redaction",
+          tags: [],
+          input: { method: "GET", path: "/items" },
+          expected: {
+            status: 200,
+            jsonSubset: protoSubset,
+            jsonPaths: [{ path: "$.accessToken", equals: bearerTok }],
+            bodyContains: [`Bearer ${bearerTok}`],
+            bodyExact: `https://u:${urlPass}@api.test/?token=${queryTok}`
+          },
+          tolerance: {}
+        },
+        {
+          id: "inv-spec-stream-exp",
+          domain: "api",
+          type: "http_stream",
+          severity: "hard",
+          description: "stream expected redaction",
+          tags: [],
+          input: { method: "GET", path: "/events" },
+          expected: {
+            orderedEvents: [{ jsonSubset: { apiKey: stripeTok } }],
+            terminalEvent: { dataContains: `Bearer ${bearerTok}`, jsonSubset: { token: bearerTok } }
+          },
+          tolerance: {}
+        }
+      ]
+    };
+    const specMd = buildSpecMarkdown(specContract, 1);
+    assertZeroExfiltration("buildSpecMarkdown Matrix 10", specMd, forbidden);
+    assert.ok(specMd.includes("{{vars.KEEP_VAR}}"));
+    assert.ok(specMd.includes("{{vars.FORM_PASS}}"));
+    assertObjectPrototypeClean("buildSpecMarkdown protoSubset");
+
+    // 10d. video.ts, image.ts, cli.ts oracle, and lock.ts hardening
+    const validPng = encodePng({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4).fill(180) });
+    const refArtPath = path.join(ws, ".vibecode", "artifacts", "ref-m10.png");
+    fs.writeFileSync(refArtPath, validPng);
+    fs.writeFileSync(path.join(outsideDir, "ext.png"), validPng);
+    fs.writeFileSync(path.join(vaultDir, "v.png"), validPng);
+    fs.writeFileSync(path.join(vaultDir, "v.mp4"), "fake-mp4", "utf8");
+
+    const videoContract: ContractV02 = {
+      ...makeDefaultContract({ name: "m10-vid", domain: "video", source: "frames" }),
+      artifacts: {
+        root: ".vibecode/artifacts",
+        files: {
+          "good-frame": "ref-m10.png",
+          "outside-frame": "../../outside/ext.png",
+          "vault-frame": path.relative(path.join(ws, ".vibecode", "artifacts"), path.join(vaultDir, "v.png"))
+        }
+      },
+      invariants: []
+    };
+
+    const goodVidInv: Invariant = {
+      id: "inv-vid-good",
+      domain: "video",
+      type: "video_timeline",
+      severity: "hard",
+      description: "good ref",
+      tags: [],
+      input: {},
+      expected: { states: [{ id: "s0", keyframeArtifact: "good-frame", timestampMs: 0 }] },
+      tolerance: {}
+    };
+
+    // video.ts rejects vault target before fs/cache probe & rejects evil URI schemes
+    await assert.rejects(
+      () => verifyVideo(goodVidInv, { target: path.join(vaultDir, "v.mp4"), cwd: ws, contract: videoContract }),
+      (err: unknown) => {
+        const e = err as { code?: string; message: string };
+        return e.code === "CONFIG_INVALID" && !e.message.includes(vaultDir);
+      }
+    );
+    for (const badUri of ["file:///etc/passwd", "//evil.com/steal.mp4", "http://127.0.0.1:4000/\r\nwhoami"]) {
+      await assert.rejects(
+        () => verifyVideo(goodVidInv, { target: badUri, cwd: ws, contract: videoContract }),
+        (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID"
+      );
+    }
+    // video.ts rejects artifact traversal / vault escape
+    for (const badArtKey of ["outside-frame", "vault-frame"]) {
+      await assert.rejects(
+        () =>
+          verifyVideo(
+            {
+              ...goodVidInv,
+              expected: { states: [{ id: "s0", keyframeArtifact: badArtKey, timestampMs: 0 }] }
+            },
+            { target: refArtPath, cwd: ws, contract: videoContract }
+          ),
+        (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID"
+      );
+    }
+
+    // image.ts rejects artifact traversal / vault escape and preserves exact http://host:port when urlPath absent
+    const imgContract: ContractV02 = {
+      ...makeDefaultContract({ name: "m10-img", domain: "image", source: "ref.png" }),
+      artifacts: {
+        root: ".vibecode/artifacts",
+        files: {
+          "good-img": "ref-m10.png",
+          "outside-img": "../../outside/ext.png",
+          "vault-img": path.relative(path.join(ws, ".vibecode", "artifacts"), path.join(vaultDir, "v.png"))
+        }
+      },
+      invariants: []
+    };
+    for (const badArtKey of ["outside-img", "vault-img"]) {
+      await assert.rejects(
+        () =>
+          verifyImage(
+            {
+              id: "inv-img-bad",
+              domain: "image",
+              type: "image_layout",
+              severity: "hard",
+              description: "bad ref",
+              tags: [],
+              input: { referenceArtifact: badArtKey },
+              expected: {},
+              tolerance: {}
+            },
+            { target: refArtPath, cwd: ws, contract: imgContract }
+          ),
+        (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID"
+      );
+    }
+    const seenGotoUrls: string[] = [];
+    const mockImgPw = {
+      chromium: {
+        async launch() {
+          return {
+            async newPage() {
+              return {
+                async goto(url: string) {
+                  seenGotoUrls.push(url);
+                  return {
+                    status: () => 200,
+                    url: () => url,
+                    request: () => ({ method: () => "GET" }),
+                    headers: () => ({})
+                  };
+                },
+                async title() { return "ok"; },
+                async $$eval() { return []; },
+                async $eval() { return null; },
+                async fill() {},
+                async click() {},
+                async press() {},
+                async selectOption() { return []; },
+                async waitForSelector() { return null; },
+                async evaluate() { return null; },
+                async screenshot(opts?: { path?: string }) {
+                  if (opts?.path) fs.writeFileSync(opts.path, validPng);
+                  return validPng;
+                },
+                async close() {}
+              };
+            },
+            async close() {}
+          };
+        }
+      }
+    } as unknown as PlaywrightLike;
+    const imgUrlOutcome = await verifyImage(
+      {
+        id: "inv-img-url-exact",
+        domain: "image",
+        type: "image_layout",
+        severity: "hard",
+        description: "exact url",
+        tags: [],
+        input: { referenceArtifact: "good-img" },
+        expected: { dimensions: { width: 4, height: 4 } },
+        tolerance: {}
+      },
+      { target: "http://127.0.0.1:4123", cwd: ws, contract: imgContract },
+      { playwright: mockImgPw }
+    );
+    assert.equal(imgUrlOutcome.status, "pass");
+    assert.deepEqual(seenGotoUrls, ["http://127.0.0.1:4123"]);
+
+    // cli.ts oracle rejects vault input.cwd and scrubs failures / diff.goldenStdout
+    await assert.rejects(
+      () =>
+        verifyCli(
+          {
+            id: "inv-cli-vault-cwd",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "vault cwd",
+            tags: [],
+            input: { cwd: vaultDir, args: [] },
+            expected: { exitCode: 0 },
+            tolerance: {}
+          },
+          { target: `${process.execPath} -e "console.log(1)"`, cwd: ws }
+        ),
+      (err: unknown) => (err as { code?: string })?.code === "CONFIG_INVALID"
+    );
+    const cliRedOutcome = await verifyCli(
+      {
+        id: "inv-cli-red",
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        description: "scrub golden",
+        tags: [],
+        input: { args: [] },
+        expected: {
+          exitCode: 0,
+          stdoutContains: [`Bearer ${bearerTok}`],
+          goldenStdout: `Bearer ${bearerTok}\n`
+        },
+        tolerance: {}
+      },
+      { target: `"${process.execPath}" -e "console.log('different')"`, cwd: ws }
+    );
+    assert.equal(cliRedOutcome.status, "fail");
+    assertZeroExfiltration("oracles/cli.ts outcome", JSON.stringify(cliRedOutcome), [bearerTok]);
+
+    // lock.ts checkLockStatus rejects target containing control characters (\r/\n/\x1b)
+    const lockWs = path.join(root, "lock-ws");
+    fs.mkdirSync(lockWs, { recursive: true });
+    fs.writeFileSync(path.join(lockWs, "cli.mjs"), 'console.log("ok");\n', "utf8");
+    const locked = await lockProject(
+      {
+        cwd: lockWs,
+        domain: "cli",
+        source: `"${process.execPath}" "${path.join(lockWs, "cli.mjs")}"`,
+        target: `"${process.execPath}" "${path.join(lockWs, "cli.mjs")}"`,
+        noSpec: true,
+        force: true
+      },
+      {}
+    );
+    assert.equal(locked.ok, true);
+    const lockJson = JSON.parse(fs.readFileSync(locked.lockPath, "utf8")) as Record<string, unknown>;
+    lockJson.target = "http://127.0.0.1:4000/\r\nwhoami";
+    fs.writeFileSync(locked.lockPath, JSON.stringify(lockJson, null, 2) + "\n", "utf8");
+    const checkBadTarget = checkLockStatus(lockWs);
+    assert.equal(checkBadTarget.valid, false);
+    assert.ok(checkBadTarget.issues.some((iss) => /Invalid target/i.test(iss)));
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(root);
+  }
+});
+
+

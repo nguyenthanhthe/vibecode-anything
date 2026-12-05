@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateJsonSchema } from "../dist/core/schema.js";
+import { makeDefaultContract, validateContract, validateJsonSchema } from "../dist/core/schema.js";
 
 test("nullable: true accepts null and validates non-null values normally", () => {
   const strSchema = { type: "string", minLength: 3, format: "email", nullable: true };
@@ -514,4 +514,54 @@ test("recursion depth guard protects against pathological deep nesting and cycli
   const cyclicErrs = validateJsonSchema("anything", cyclicAllOf);
   assert.equal(cyclicErrs.length, 1);
   assert.match(cyclicErrs[0].message, /Maximum schema depth \(32\) exceeded/);
+});
+
+test("validateContract delegates fixtures validation to validateContractFixtures and rejects all drifted bypass vectors", () => {
+  const base = () => makeDefaultContract({ name: "fix-delegation", domain: "api", source: "http://127.0.0.1:4000" });
+
+  // 1. Userinfo-style @-SSRF without password (`/@evil.com`, `/user@evil.com`, `/api/../@evil.com`)
+  for (const badPath of ["/@evil.com", "/user@evil.com", "/api/../@evil.com"]) {
+    const c = base();
+    c.fixtures = { httpSetup: [{ method: "POST", path: badPath }] };
+    const res = validateContract(c);
+    assert.equal(res.ok, false, `Expected validateContract to reject SSRF path: ${badPath}`);
+    assert.ok(res.errors.some((e) => e.path === "$.fixtures.httpSetup[0].path"), JSON.stringify(res.errors));
+  }
+
+  // 2. Windows NTFS trailing dots / spaces and inner-segment leading spaces
+  for (const badRel of ["data/file.txt.", ".vibecode /contract.json", "data/ seed.txt", "data /seed.txt"]) {
+    const c = base();
+    c.fixtures = { seedFiles: [{ path: badRel, content: "ok" }] };
+    const res = validateContract(c);
+    assert.equal(res.ok, false, `Expected validateContract to reject NTFS/space segment: ${JSON.stringify(badRel)}`);
+    assert.ok(res.errors.some((e) => e.path === "$.fixtures.seedFiles[0].path"), JSON.stringify(res.errors));
+  }
+
+  // 3. Command hook shell metacharacters
+  for (const badCmd of ["node; rm -rf /", "sh | evil", "echo `id`"]) {
+    const c = base();
+    c.fixtures = { commandSetup: [{ command: badCmd }] };
+    const res = validateContract(c);
+    assert.equal(res.ok, false, `Expected validateContract to reject shell metachars: ${badCmd}`);
+    assert.ok(res.errors.some((e) => e.path === "$.fixtures.commandSetup[0].command"), JSON.stringify(res.errors));
+  }
+
+  // 4. Oversized base64 whitespace-padded bomb
+  const cBomb = base();
+  cBomb.fixtures = {
+    seedFiles: [{ path: "bomb.bin", content: " ".repeat(Math.ceil((1024 * 1024) / 3) * 8 + 32), encoding: "base64" }]
+  };
+  const bombRes = validateContract(cBomb);
+  assert.equal(bombRes.ok, false);
+  assert.ok(bombRes.errors.some((e) => e.path === "$.fixtures.seedFiles[0].content"), JSON.stringify(bombRes.errors));
+
+  // 5. Clean valid fixtures pass cleanly
+  const clean = base();
+  clean.fixtures = {
+    seedFiles: [{ path: "data/seed.json", content: "{}" }],
+    snapshotPaths: ["data"],
+    httpSetup: [{ method: "POST", path: "/reset" }],
+    httpTeardown: [{ method: "POST", path: "/cleanup" }]
+  };
+  assert.deepEqual(validateContract(clean), { ok: true, errors: [] });
 });

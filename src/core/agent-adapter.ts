@@ -1,9 +1,10 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { VibecodeError } from "./errors.js";
-import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
+import { spawnBoundedCommand } from "./exec.js";
+import { redactSensitiveText } from "./security.js";
+import type { TargetMap } from "./target-map.js";
 import type { CommandExecResult } from "./types.js";
 
 export type AgentKind = "auto" | "claude" | "codex" | "agy" | "opencode" | "mock";
@@ -28,10 +29,12 @@ export interface AgentInvokeContext {
   workspaceDir: string;
   specPath: string;
   target: string;
+  targets?: TargetMap;
   sliceId?: string;
   iteration: number;
   maxIterations: number;
   failingSummary: AgentFailingSummaryItem[];
+  diagnosisBrief?: string;
 }
 
 export interface AgentInvokeResult {
@@ -74,8 +77,8 @@ export const CLI_AGENT_ORDER: readonly CliAgentKind[] = ["claude", "codex", "agy
 
 export const QUOTA_EXCEEDED_RE = /quota\s*exceeded|rate\s*limit|free\s*usage\s*limit|429\b|too\s*many\s*requests/i;
 
-const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const MAX_DIFF_SUMMARY_CHARS = 1500;
+const MAX_DIAGNOSIS_BRIEF_CHARS = 1500;
 const DEFAULT_TIMEOUT_MS = 120_000;
 
 const INSTALL_HINTS: Record<CliAgentKind, string> = {
@@ -88,12 +91,6 @@ const INSTALL_HINTS: Record<CliAgentKind, string> = {
 const ALL_AGENTS_INSTALL_HINT =
   "Install a supported coding-agent CLI (claude, codex, agy, or opencode) or pass --agent mock:<script> for offline testing. " +
   "Examples: npm install -g @anthropic-ai/claude-code | npm install -g @openai/codex";
-
-const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`]*\.vibecode-vault[^\s"'`]*/gi;
-const LEGACY_HOLDOUT_RE = /(?:[A-Za-z]:)?[^\s"'`]*[\\/]\.vibecode[\\/]holdouts\.json/gi;
-const SECRET_HEADER_RE =
-  /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)\s*:\s*[^\r\n]+/gi;
-const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 
 function isCliAgentKind(value: string): value is CliAgentKind {
   return value === "claude" || value === "codex" || value === "agy" || value === "opencode";
@@ -221,11 +218,7 @@ export function detectAvailableAgent(
 }
 
 function sanitizePromptText(text: string): string {
-  return text
-    .replace(VAULT_PATH_RE, "[redacted-vault]")
-    .replace(LEGACY_HOLDOUT_RE, "[redacted-holdouts]")
-    .replace(SECRET_HEADER_RE, "$1: [REDACTED]")
-    .replace(BEARER_TOKEN_RE, "Bearer [REDACTED]");
+  return redactSensitiveText(text);
 }
 
 function escapeFences(text: string): string {
@@ -250,6 +243,14 @@ export function buildGoldfishPrompt(ctx: AgentInvokeContext): string {
     `- Target: \`${safeTarget}\``
   ];
 
+  if (ctx.targets && typeof ctx.targets === "object") {
+    const entries = Object.entries(ctx.targets).filter(([, val]) => typeof val === "string" && val.trim().length > 0);
+    if (entries.length > 0) {
+      const formatted = entries.map(([dom, val]) => `${dom}=${sanitizePromptText(val!)}`).join(", ");
+      lines.push(`- Targets: \`${formatted}\``);
+    }
+  }
+
   if (ctx.sliceId) {
     lines.push(`- Active Slice: \`${sanitizePromptText(ctx.sliceId)}\``);
   }
@@ -261,10 +262,19 @@ export function buildGoldfishPrompt(ctx: AgentInvokeContext): string {
     "- Fix ONLY the target implementation so all failing invariants below pass.",
     "- Do NOT modify `.vibecode/contract.json`, `.vibecode/SPEC.md`, or `.vibecode/history.json`.",
     "- Do NOT search for or attempt to access holdout tests outside this workspace.",
-    "- Implement general specification-compliant behavior; do not hardcode specific test outputs.",
-    "",
-    "## Failing Invariants"
+    "- Implement general specification-compliant behavior; do not hardcode specific test outputs."
   );
+
+  if (typeof ctx.diagnosisBrief === "string" && ctx.diagnosisBrief.trim().length > 0) {
+    const cleanBrief = sanitizePromptText(ctx.diagnosisBrief).replace(/\r\n?/g, "\n").trim();
+    const boundedBrief =
+      cleanBrief.length > MAX_DIAGNOSIS_BRIEF_CHARS
+        ? `${cleanBrief.slice(0, MAX_DIAGNOSIS_BRIEF_CHARS)}\n... [truncated]`
+        : cleanBrief;
+    lines.push("", "## Root-Cause Triage Brief", "```text", escapeFences(boundedBrief), "```");
+  }
+
+  lines.push("", "## Failing Invariants");
 
   if (ctx.failingSummary.length === 0) {
     lines.push("No failing invariants reported.");
@@ -308,185 +318,14 @@ export function buildAgentCliArgs(agent: CliAgentKind, prompt: string): string[]
   }
 }
 
-function appendBoundedChunk(chunks: Buffer[], currentBytes: number, chunk: Buffer | string): number {
-  if (currentBytes >= MAX_BUFFER_BYTES) return currentBytes;
-  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-  const remaining = MAX_BUFFER_BYTES - currentBytes;
-  if (buf.length <= remaining) {
-    chunks.push(buf);
-    return currentBytes + buf.length;
-  }
-  chunks.push(buf.subarray(0, remaining));
-  return MAX_BUFFER_BYTES;
-}
-
-function killProcessTree(child: ChildProcess): void {
-  if (child.pid) {
-    if (process.platform === "win32") {
-      try {
-        spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-          windowsHide: true,
-          timeout: 5000,
-          stdio: "ignore"
-        });
-      } catch {
-        // Fallback to direct kill below.
-      }
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore if already exited.
-      }
-      return;
-    }
-    try {
-      process.kill(-child.pid, "SIGKILL");
-      return;
-    } catch {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore if already exited.
-      }
-      return;
-    }
-  }
-  try {
-    child.kill("SIGKILL");
-  } catch {
-    // Ignore if already exited.
-  }
-}
-
 export async function defaultAgentCommandRunner(input: AgentCommandRunInput): Promise<CommandExecResult> {
-  const started = Date.now();
-  const env = input.env ? { ...process.env, ...input.env } : process.env;
-  const winCmd = isWindowsCmdShim(input.command);
-
-  let child: ChildProcess;
-  try {
-    if (winCmd) {
-      // Flatten CR/LF in Windows .cmd/.bat args so cmd.exe /c never truncates or splits lines.
-      const safeWinArgs = input.args.map((arg) => arg.replace(/[\r\n]+/g, " "));
-      const spec = buildWindowsCmdSpawn(input.command, safeWinArgs);
-      child = spawn(spec.command, spec.args, {
-        cwd: input.cwd,
-        env,
-        shell: false,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "pipe"]
-      });
-    } else {
-      child = spawn(input.command, input.args, {
-        cwd: input.cwd,
-        env,
-        shell: false,
-        windowsHide: true,
-        detached: process.platform !== "win32",
-        stdio: ["pipe", "pipe", "pipe"]
-      });
-    }
-  } catch (err: unknown) {
-    const errObj = err instanceof Error ? err : new Error(String(err));
-    return {
-      exitCode: null,
-      signal: null,
-      stdout: "",
-      stderr: errObj.message,
-      timedOut: false,
-      durationMs: Date.now() - started,
-      error: errObj
-    };
-  }
-
-  return new Promise<CommandExecResult>((resolve) => {
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let settled = false;
-    let timedOut = false;
-    let spawnErr: Error | null = null;
-    let exitCode: number | null = null;
-    let exitSignal: NodeJS.Signals | null = null;
-    let timeoutTimer: NodeJS.Timeout | null = null;
-    let postKillTimer: NodeJS.Timeout | null = null;
-
-    const finish = (code: number | null, signal: NodeJS.Signals | null, err: Error | null): void => {
-      if (settled) return;
-      settled = true;
-      if (timeoutTimer) {
-        clearTimeout(timeoutTimer);
-        timeoutTimer = null;
-      }
-      if (postKillTimer) {
-        clearTimeout(postKillTimer);
-        postKillTimer = null;
-      }
-      if (timedOut) {
-        child.stdin?.destroy();
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-      }
-      resolve({
-        exitCode: timedOut ? null : code,
-        signal: signal || (timedOut ? "SIGKILL" : null),
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-        timedOut,
-        durationMs: Date.now() - started,
-        error: err
-      });
-    };
-
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdoutBytes = appendBoundedChunk(stdoutChunks, stdoutBytes, chunk);
-    });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderrBytes = appendBoundedChunk(stderrChunks, stderrBytes, chunk);
-    });
-
-    child.stdin?.on("error", () => {});
-    if (input.stdin !== undefined) {
-      child.stdin?.end(input.stdin);
-    } else {
-      child.stdin?.end();
-    }
-
-    if (input.timeoutMs > 0) {
-      timeoutTimer = setTimeout(() => {
-        if (settled) return;
-        timedOut = true;
-        killProcessTree(child);
-        postKillTimer = setTimeout(() => {
-          finish(null, "SIGKILL", spawnErr);
-        }, 500);
-        postKillTimer.unref?.();
-      }, input.timeoutMs);
-      timeoutTimer.unref?.();
-    }
-
-    child.on("error", (err: Error) => {
-      spawnErr = err;
-      finish(null, null, err);
-    });
-
-    child.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
-      exitCode = code;
-      exitSignal = signal;
-      if (timedOut && !settled) {
-        if (postKillTimer) clearTimeout(postKillTimer);
-        postKillTimer = setTimeout(() => {
-          finish(null, signal ?? "SIGKILL", spawnErr);
-        }, 150);
-        postKillTimer.unref?.();
-      }
-    });
-
-    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
-      finish(code ?? exitCode, signal ?? exitSignal, spawnErr);
-    });
+  return spawnBoundedCommand(input.command, input.args, {
+    cwd: input.cwd,
+    env: input.env,
+    stdin: input.stdin,
+    timeoutMs: input.timeoutMs,
+    shell: false,
+    flattenWindowsCmdNewlines: true
   });
 }
 

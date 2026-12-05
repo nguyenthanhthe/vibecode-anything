@@ -405,3 +405,32 @@ Eliminate brownfield adoption friction and stateful test pollution with zero new
 Execute our 3rd-cycle engineering hygiene, code-size reduction, and cross-cycle adversarial gauntlet pass across Cycles 10–11:
 1. **Promote Shared Security Primitives & Ruthlessly Simplify Cycles 10–11 Modules:** Promote `isSensitiveHeaderName`, `validateSafeWorkspacePath` / NTFS trailing-dot/space & protected-dir guards, and `validateOriginRelativePath` (SSRF authority guard) into `src/core/security.ts`, eliminate duplicated validation/redaction boilerplate across `src/core/fixtures.ts` (`~3,000` LOC), `src/discovery/test-importer.ts` (`~5,600` LOC), `src/oracles/perf-budget.ts` (`~2,000` LOC), `src/diagnostics/trends.ts` (`~1,400` LOC), and `src/core/schema.ts` — targeting massive net LOC reduction (`-1,000+` LOC!) with **100% test preservation and zero security regressions**.
 2. **Cross-Cycle Mega-Gauntlet & Red-Team Expansion (`test/mega-gauntlet-e2e.test.ts` + `test/adversarial-cross-cycle.test.ts`):** Extend the unified single-repo mega-gauntlet to chain Cycles 1–11 seamlessly (`ingest --from-tests` -> `lock` -> `lint --strength` -> stateful `fixtures` + `perf_budget` + `web_ui_states` + `http_workflow` + `http_stream` + `reskin` + `--plugin` + `--concurrency 4` -> `verify --affected` -> `diagnose --brief` -> `status --trends` -> `flake` -> `watch --smart` -> stdio MCP) + cross-channel adversarial exfiltration & containment matrix covering `perf_budget`, `trends.ndjson`, `test-importer`, and `fixtures`!
+
+---
+
+## Cycle 12 — Security/Exec Consolidation, 3.58× CLI Startup Speedup & Red-Team/Dogfood Hardening
+
+- **Date:** 2026-12-05
+- **Base `origin/master` synced:** `311173d` (v0.4.0, PRs #11–#13 merged cleanly into `feat/cloud-autonomous-evolution`)
+- **Branch:** `feat/cloud-autonomous-evolution`
+
+### What Shipped
+1. **Shared `src/core/security.ts` & `src/core/exec.ts` Consolidation:**
+   - Consolidated overlapping redaction, prototype-pollution guards, SSRF/URL parsing, workspace/vault path confinement, and subprocess execution helpers across `core/*`, `mcp/server.ts`, `discovery/*`, `oracles/*`, `diagnostics/*`, and `plugins/*`, removing duplicated validation logic (including drifted inline copies in `src/core/schema.ts`).
+2. **CLI Lazy Startup Speedup & Surface Parity (`src/cli.ts`, `src/core/watch.ts`, `README.md`, `skills/vibecode-anything/SKILL.md`):**
+   - Converted heavy subcommand dependencies in `src/cli.ts` to lazy/type-only imports, reducing `dist/cli.js --help` cold-start median from `294.98ms` to `82.4ms` (**3.58× speedup**).
+   - Wired `--plugin` support across `run` and `watch`, added `RunLoopOptions` flag parity, `cmdVerify --affected` / `cmdDiff` holdout hygiene, and kept `skills/vibecode-anything/SKILL.md` at **75 lines** (`< 80`).
+3. **Engine, Discovery & Compose Bug Fixes:**
+   - Fixed `src/core/fixtures.ts` timer `.unref?.()`, `src/core/compose.ts` `ContractFixtures` preservation/merging (`mergeFixtures`), `src/discovery/discover.ts` non-app port filtering (`site/package.json`), `src/core/watch.ts` docs-only handling for `skipped` invariants, and `src/discovery/lock.ts` `STRICT_CONTROL_CHARS_RE` validation on targets.
+
+### Real Red-Team & Dogfood Bugs Caught and Fixed
+- **Holdout & Secret Exfiltration Hardening (`wave3b/3c`):** Prevented passing holdout IDs and runtime vars leaking into `trends.ndjson` (`src/core/run.ts`, `src/diagnostics/trends.ts`), stripped/redacted holdouts in `cmdReport` (`HTML`, `SVG`, `PR Markdown`, `SARIF`, `JUnit`) and `cmdDiagnose` (`src/cli.ts`), scrubbed split CLI flags / `web_flow` `fill` inputs / `expected.*` / `jsonPaths` in `src/core/spec-writer.ts`, and closed vault/SSRF/redaction gaps in `src/oracles/{cli,image,video}.ts` and `src/mcp/server.ts`.
+- **Telemetry Token Redaction False Positive & Target Trailing-Slash Preservation:** Refined `SENSITIVE_HEADER_NAME_RE` / `SENSITIVE_KEY_NAME_RE` in `src/core/security.ts` so telemetry keys (`matchedTokens`, `designTokens`, `tokenCount`, etc.) are preserved in `src/core/html-report.ts` while secret tokens remain `[REDACTED]`, and preserved explicit HTTP base URLs without forcing a trailing `/` in `src/oracles/image.ts`.
+- **Permanent Gauntlet & Adversarial Coverage:** Added `test/cycle12-consolidation-gauntlet.test.ts` and `[MATRIX-5]`–`[MATRIX-10]` in `test/adversarial-cross-cycle.test.ts` plus targeted unit/E2E regression tests across security, fixtures, compose, watch, spec-writer, discovery, and MCP.
+
+### Verification Evidence
+- `npm run typecheck` & `npm run typecheck:all` (`strict: true`, `erasableSyntaxOnly: true`): **PASS**
+- `npm run build`: **PASS**
+- `npm test` (Wave 3C pre-merge gate): **1,127 passed, 0 failed, 3 skipped** (conditional binary skips for Chromium/ffmpeg; 0 `.vibecode/` residue)
+- `skills/vibecode-anything/SKILL.md`: **75 lines** (`< 80`); `package.json`: `"dependencies": {}`; zero edits to Orca-quarantined files.
+

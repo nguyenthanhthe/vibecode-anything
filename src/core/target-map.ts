@@ -2,9 +2,16 @@
  * Multi-domain target resolution and secret-safe runtime workflow variables.
  */
 
-import { VibecodeError, errorMessage } from "./errors.js";
-import { VALID_DOMAINS } from "./schema.js";
-import { isForbiddenObjectKey, redactSensitiveText, stripTerminalEscapes } from "./security.js";
+import { VibecodeError } from "./errors.js";
+import {
+  VALID_DOMAINS,
+  defineOwnProp,
+  isForbiddenObjectKey,
+  redactSecretSpans,
+  redactSensitiveText,
+  safeReadPlainObject,
+  stripTerminalEscapes
+} from "./security.js";
 import type { Domain, Invariant } from "./types.js";
 
 export type TargetMap = Partial<Record<Domain, string>>;
@@ -30,32 +37,25 @@ function configError(message: string, details?: unknown): VibecodeError {
   return new VibecodeError("CONFIG_INVALID", message, details !== undefined ? { details } : {});
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function defineOwn(obj: Record<string, unknown>, key: string, value: string): void {
-  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
-}
-
 /** Read own data properties of a plain object exactly once, rejecting getters and converting hostile Proxy trap errors. */
 function ownDataEntries(raw: unknown, notPlainMessage: string): Array<[string, unknown]> {
-  try {
-    if (!isPlainRecord(raw)) throw configError(notPlainMessage);
-    const out: Array<[string, unknown]> = [];
-    for (const key of Object.getOwnPropertyNames(raw)) {
-      const desc = Object.getOwnPropertyDescriptor(raw, key);
-      if (!desc) continue;
-      if (!("value" in desc)) throw configError(`Accessor property ${JSON.stringify(key)} is not allowed; use plain data properties.`, { key });
-      out.push([key, desc.value]);
+  const res = safeReadPlainObject(raw, "object", {
+    forbiddenKeyPolicy: "keep",
+    includeNonEnumerable: true
+  });
+  if (!res.ok) {
+    if (res.kind === "accessor") {
+      throw configError(
+        `Accessor property ${JSON.stringify(res.key ?? "")} is not allowed; use plain data properties.`,
+        { key: res.key }
+      );
     }
-    return out;
-  } catch (err: unknown) {
-    if (err instanceof VibecodeError) throw err;
-    throw configError(`${notPlainMessage} (object could not be read safely: ${errorMessage(err)})`);
+    if (res.kind === "proxy_error") {
+      throw configError(`${notPlainMessage} (${res.error})`);
+    }
+    throw configError(notPlainMessage);
   }
+  return [...res.entries.entries()];
 }
 
 /** Own enumerable string data properties (accessors skipped so merge and redaction always see the same values). */
@@ -117,7 +117,7 @@ function setRuntimeVar(out: Record<string, string>, name: string, value: string,
     }
     state.count++;
   }
-  defineOwn(out, name, value);
+  defineOwnProp(out, name, value);
 }
 
 /** Infer a valid Domain for an invariant from its explicit domain or invariant type. */
@@ -141,7 +141,7 @@ export function validateTargetMapObject(raw: unknown): TargetMap {
   const out: TargetMap = {};
   for (const [key, value] of entries) {
     const domain = validateDomainKey(key);
-    defineOwn(out as Record<string, unknown>, domain, validateTargetValue(domain, value));
+    defineOwnProp(out as Record<string, unknown>, domain, validateTargetValue(domain, value));
   }
   return out;
 }
@@ -163,7 +163,7 @@ export function parseTargetMapEntries(rawEntries: readonly string[]): TargetMap 
       }
       const validated = validateTargetMapObject(parsed);
       for (const key of Object.keys(validated)) {
-        defineOwn(out as Record<string, unknown>, key, validated[key as Domain]!);
+        defineOwnProp(out as Record<string, unknown>, key, validated[key as Domain]!);
       }
       continue;
     }
@@ -171,7 +171,7 @@ export function parseTargetMapEntries(rawEntries: readonly string[]): TargetMap 
     const eqIdx = entry.indexOf("=");
     if (eqIdx === -1) throw configError('Invalid target map entry: expected "<domain>=<target>" or a JSON object.');
     const domain = validateDomainKey(entry.slice(0, eqIdx).trim());
-    defineOwn(out as Record<string, unknown>, domain, validateTargetValue(domain, entry.slice(eqIdx + 1)));
+    defineOwnProp(out as Record<string, unknown>, domain, validateTargetValue(domain, entry.slice(eqIdx + 1)));
   }
   return out;
 }
@@ -246,7 +246,7 @@ export function mergeRuntimeVars(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const source of [contractVars, runtimeVars]) {
-    for (const [key, value] of stringDataEntries(source)) defineOwn(out, key, value);
+    for (const [key, value] of stringDataEntries(source)) defineOwnProp(out, key, value);
   }
   return out;
 }
@@ -258,85 +258,6 @@ export function collectRuntimeSecretValues(vars?: Record<string, string>): strin
     if (value.length >= 4 && value.trim().length > 0) unique.add(value);
   }
   return [...unique].sort(byLengthDesc);
-}
-
-/** Raw value plus the encodings it commonly leaks under (URL component upper/lower hex, form `+`, encodeURI, JSON-escaped). */
-function secretVariants(val: string, hasPercent: boolean, hasPlus: boolean, hasBackslash: boolean): string[] {
-  const out = [val];
-  const add = (make: () => string): void => {
-    try {
-      const v = make();
-      if (v.length >= 4 && v !== val) out.push(v);
-    } catch {
-      // Lone UTF-16 surrogates cannot be URI-encoded; the raw and JSON forms are still scrubbed.
-    }
-  };
-  if (hasPercent || hasPlus) {
-    let encoded: string | undefined;
-    try {
-      encoded = encodeURIComponent(val);
-    } catch {
-      // Lone UTF-16 surrogates cannot be URI-encoded.
-    }
-    if (encoded !== undefined && encoded !== val) {
-      if (hasPercent && encoded.length >= 4) {
-        out.push(encoded);
-        const lower = encoded.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
-        if (lower !== encoded) out.push(lower);
-      }
-      if (hasPlus) {
-        const plus = encoded.replaceAll("%20", "+");
-        if (plus.length >= 4 && (hasPercent || !plus.includes("%"))) out.push(plus);
-      }
-    }
-    add(() => {
-      const form = new URLSearchParams([["", val]]).toString().slice(1);
-      if ((!hasPercent && form.includes("%")) || (!hasPlus && form.includes("+"))) return "";
-      return form;
-    });
-    if (hasPercent) add(() => encodeURI(val));
-  }
-  if (hasBackslash) add(() => JSON.stringify(val).slice(1, -1));
-  return out;
-}
-
-function replaceVarSpans(text: string, baseValues: readonly string[]): string {
-  if (!text) return "";
-  const hasPercent = text.includes("%");
-  const hasPlus = text.includes("+");
-  const hasBackslash = text.includes("\\");
-  const needleSet = new Set<string>();
-  for (const val of baseValues) {
-    for (const v of secretVariants(val, hasPercent, hasPlus, hasBackslash)) needleSet.add(v);
-  }
-
-  const n = text.length;
-  let covered: Uint8Array | null = null;
-  for (const needle of needleSet) {
-    // ponytail: non-overlapping scan per needle (like split) keeps worst case linear for periodic needles;
-    // a self-overlapping repeat of one high-entropy secret is not a realistic leak.
-    let idx = text.indexOf(needle);
-    if (idx === -1) continue;
-    if (covered === null) covered = new Uint8Array(n);
-    const len = needle.length;
-    for (; idx !== -1; idx = text.indexOf(needle, idx + len)) {
-      covered.fill(1, idx, idx + len);
-    }
-  }
-  if (covered === null) return text;
-
-  const parts: string[] = [];
-  for (let i = 0; i < n; ) {
-    if (covered[i] === 1) {
-      parts.push(REDACTED_VAR_TOKEN);
-      while (i < n && covered[i] === 1) i++;
-    } else {
-      const start = i;
-      while (i < n && covered[i] === 0) i++;
-      parts.push(text.slice(start, i));
-    }
-  }
-  return parts.join("");
 }
 
 /**
@@ -356,8 +277,8 @@ export function redactRuntimeVars(text: string, vars?: Record<string, string>): 
   // control-char values are explicitly marked [REDACTED_VAR] before terminal-escape stripping
   // reassembles ANSI-split secrets for the main pass.
   const hasControlVar = baseValues.some((v) => stripTerminalEscapes(v) !== v);
-  const preScrubbed = hasControlVar ? replaceVarSpans(raw, baseValues) : raw;
+  const preScrubbed = hasControlVar ? redactSecretSpans(raw, baseValues, REDACTED_VAR_TOKEN) : raw;
   const cleaned = stripTerminalEscapes(preScrubbed);
   if (!cleaned) return "";
-  return redactSensitiveText(replaceVarSpans(cleaned, baseValues));
+  return redactSensitiveText(redactSecretSpans(cleaned, baseValues, REDACTED_VAR_TOKEN));
 }

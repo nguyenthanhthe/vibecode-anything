@@ -12,15 +12,25 @@ import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { assertValidContract, makeDefaultContract, normalizeContract } from "../core/schema.js";
 import {
+  ANSI,
+  clampInt,
+  defineOwnProp as defineOwn,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe as isPlainRecord,
   isSecretRelativePath,
+  isSensitiveHeaderName as isCoreSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName as isCoreSensitiveQueryParamName,
+  readBoundedFileUtf8,
   redactSensitiveText,
+  safeReadPlainObject,
   sanitizeSingleLine,
-  stripTerminalEscapes
+  stripTerminalEscapes,
+  styleAnsi
 } from "../core/security.js";
 import { writeSpecFile } from "../core/spec-writer.js";
 import { CONTRACT_FILE, resolveWorkspace, writeContract } from "../core/store.js";
@@ -120,12 +130,6 @@ const SKIPPED_SCAN_DIRS: ReadonlySet<string> = new Set([
 
 const JS_TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
 const PY_TEST_FILE_RE = /(?:^test_.*\.py$|_test\.py$)/i;
-
-const EXTRA_SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x-[a-z0-9-]*(?:key|token|secret|auth|cookie|session|credential|password|csrf|xsrf|sig(?:nature)?)|csrf[_-]?token|xsrf[_-]?token|www-authenticate|proxy-authenticate|authentication|auth-token|access-token|refresh-token|session-token|private-key)$/i;
-
-const EXTRA_SENSITIVE_QUERY_PARAM_RE =
-  /^(?:csrf[_-]?token|xsrf[_-]?token|session[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|passphrase|credential|x-[a-z0-9-]*(?:key|token|secret|auth|csrf|xsrf))$/i;
 
 const SENSITIVE_CLI_FLAG_RE =
   /^--?(?:api[-_]?key|apikey|access[-_]?token|auth[-_]?token|refresh[-_]?token|id[-_]?token|csrf[-_]?token|xsrf[-_]?token|session[-_]?(?:id|token)|token|secret|client[-_]?secret|webhook[-_]?secret|password|passwd|passphrase|private[-_]?key|cookie|bearer|jwt|credential)$/i;
@@ -228,16 +232,6 @@ const REGEX_PREV_PUNCT: ReadonlySet<string> = new Set([
   ">"
 ]);
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 type TemplatePart =
   | { kind: "text"; value: string }
   | { kind: "expr"; value: string };
@@ -259,6 +253,13 @@ interface PyToken {
   line: number;
   col: number;
   parts?: TemplatePart[];
+}
+
+interface TokenScanContext {
+  readonly tokens: ReadonlyArray<{ kind: string; value: string }>;
+  readonly matchingParen: Int32Array;
+  readonly matchingBrace: Int32Array;
+  readonly matchingBracket: Int32Array;
 }
 
 type StaticValue =
@@ -309,66 +310,45 @@ interface MutableCliCall {
 
 type MutableCall = MutableHttpCall | MutableCliCall;
 
-function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.floor(value)));
-}
-
-function defineOwn<T>(obj: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(obj, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true
-  });
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isPlainObjectSafe(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function safeReadImportOptions(raw: unknown): ImportTestsOptions {
   if (raw === undefined) return {};
-  try {
-    if (!isPlainObjectSafe(raw)) {
+  const read = safeReadPlainObject(raw, "Import options", {
+    forbiddenKeyPolicy: "reject",
+    includeNonEnumerable: true
+  });
+  if (!read.ok) {
+    if (read.kind === "forbidden_key") {
+      throw new VibecodeError("CONFIG_INVALID", `Forbidden option key ${JSON.stringify(sanitizeSingleLine(read.key ?? "", 64))}.`);
+    }
+    if (read.kind === "accessor") {
+      throw new VibecodeError("CONFIG_INVALID", `Accessor property ${JSON.stringify(sanitizeSingleLine(read.key ?? "", 64))} is not allowed in import options.`);
+    }
+    if (read.kind === "not_plain") {
       throw new VibecodeError("CONFIG_INVALID", "Import options must be a plain object.");
     }
-    const out: ImportTestsOptions = {};
-    for (const key of Object.getOwnPropertyNames(raw)) {
-      if (isForbiddenObjectKey(key)) {
-        throw new VibecodeError("CONFIG_INVALID", `Forbidden option key ${JSON.stringify(sanitizeSingleLine(key, 64))}.`);
-      }
-      const desc = Object.getOwnPropertyDescriptor(raw, key);
-      if (!desc) continue;
-      if (!("value" in desc)) {
-        throw new VibecodeError("CONFIG_INVALID", `Accessor property ${JSON.stringify(sanitizeSingleLine(key, 64))} is not allowed in import options.`);
-      }
-      if (!ALLOWED_IMPORT_OPTION_KEYS.has(key)) continue;
-      defineOwn(out as Record<string, unknown>, key, desc.value);
-    }
-    return out;
-  } catch (err: unknown) {
-    if (err instanceof VibecodeError) throw err;
-    throw new VibecodeError("CONFIG_INVALID", `Import options could not be read safely: ${sanitizeSingleLine(errorMessage(err), 160)}`);
+    throw new VibecodeError("CONFIG_INVALID", `Import options could not be read safely: ${sanitizeSingleLine(read.error, 160)}`);
   }
+  const out: ImportTestsOptions = {};
+  for (const [key, value] of read.entries) {
+    if (!ALLOWED_IMPORT_OPTION_KEYS.has(key)) continue;
+    defineOwn(out as Record<string, unknown>, key, value);
+  }
+  return out;
 }
 
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = stripTerminalEscapes(String(name ?? "")).trim();
-  if (!trimmed) return true;
-  return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
+  return !trimmed || isSensitiveHeader(trimmed) || isCoreSensitiveHeaderName(trimmed);
 }
 
 function isSensitiveQueryParamName(name: string): boolean {
   const trimmed = stripTerminalEscapes(String(name ?? "")).trim();
-  if (!trimmed) return true;
-  return isSensitiveQueryParam(trimmed) || EXTRA_SENSITIVE_QUERY_PARAM_RE.test(trimmed);
+  return !trimmed || isSensitiveQueryParam(trimmed) || isCoreSensitiveQueryParamName(trimmed);
+}
+
+function isSensitiveBodyKey(name: string): boolean {
+  const trimmed = stripTerminalEscapes(String(name ?? "")).trim();
+  return Boolean(trimmed) && (isSensitiveKeyName(trimmed) || isCoreSensitiveHeaderName(trimmed));
 }
 
 function isDisguisedSecretTestFile(relPath: string): boolean {
@@ -393,12 +373,7 @@ function isDisguisedSecretTestFile(relPath: string): boolean {
 }
 
 function isIdentStart(code: number): boolean {
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95 ||
-    code === 36
-  );
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
 }
 
 function isIdentPart(code: number): boolean {
@@ -406,11 +381,7 @@ function isIdentPart(code: number): boolean {
 }
 
 function isPyIdentStart(code: number): boolean {
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
 }
 
 function isPyIdentPart(code: number): boolean {
@@ -457,8 +428,6 @@ function scrubString(text: string): string {
   return redactSensitiveText(stripTerminalEscapes(text));
 }
 
-const SENSITIVE_BODY_KEY_RE =
-  /^(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|api[_-]?key|apikey|client[_-]?secret|webhook[_-]?secret|signing[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|csrf[_-]?token|xsrf[_-]?token|session[_-]?(?:id|token)|password|passwd|passphrase|secret|token|jwt|credential|bearer|x-[a-z0-9-]*(?:key|token|secret|auth|cookie|session|csrf|xsrf))$/i;
 const SAFE_PLACEHOLDER_VALUE_RE = /^(?:\[REDACTED[^\]]*\]|\{\{[^{}]+\}\})$/i;
 
 function scrubValue(value: unknown, depth = 0): unknown {
@@ -486,7 +455,7 @@ function scrubValue(value: unknown, depth = 0): unknown {
       const safeKey = scrubString(strippedKey).trim();
       if (!safeKey || isForbiddenObjectKey(safeKey)) continue;
       if (
-        (SENSITIVE_BODY_KEY_RE.test(strippedKey) || SENSITIVE_BODY_KEY_RE.test(safeKey)) &&
+        (isSensitiveBodyKey(strippedKey) || isSensitiveBodyKey(safeKey)) &&
         typeof v === "string" &&
         v.trim().length > 0 &&
         !SAFE_PLACEHOLDER_VALUE_RE.test(v.trim())
@@ -506,32 +475,48 @@ function scrubValue(value: unknown, depth = 0): unknown {
   return undefined;
 }
 
-function sanitizeHeadersObject(raw: Record<string, unknown>): { headers: Record<string, string>; stripped: boolean } {
-  const headers: Record<string, string> = {};
+function sanitizeKeyedEntries<T extends string | number | boolean>(
+  entries: Iterable<[string, unknown]>,
+  out: Record<string, T>,
+  isSensitiveKey: (key: string) => boolean,
+  allowPrimValues: boolean
+): boolean {
   let stripped = false;
   let count = 0;
-  for (const [rawKey, rawVal] of Object.entries(raw)) {
+  for (const [rawKey, rawVal] of entries) {
     if (count >= MAX_LITERAL_ENTRIES) break;
-    if (isForbiddenObjectKey(rawKey)) continue;
+    if (!rawKey || isForbiddenObjectKey(rawKey)) continue;
     const strippedKey = stripTerminalEscapes(rawKey).trim();
     if (!strippedKey || CRLF_RE.test(strippedKey) || isForbiddenObjectKey(strippedKey)) continue;
-    if (isSensitiveHeaderName(strippedKey)) {
+    if (isSensitiveKey(strippedKey)) {
       stripped = true;
       continue;
     }
     const key = scrubString(strippedKey).trim();
-    if (!key || key !== strippedKey || CRLF_RE.test(key) || isForbiddenObjectKey(key) || isSensitiveHeaderName(key)) {
+    if (!key || key !== strippedKey || CRLF_RE.test(key) || isForbiddenObjectKey(key) || isSensitiveKey(key)) {
       stripped = true;
       continue;
     }
-    if (typeof rawVal !== "string" && typeof rawVal !== "number" && typeof rawVal !== "boolean") continue;
-    const strVal = String(rawVal);
-    if (CRLF_RE.test(strVal)) continue;
-    const cleaned = scrubString(strVal);
-    if (cleaned !== strVal || key !== strippedKey) stripped = true;
-    defineOwn(headers, key, cleaned);
-    count++;
+    if (typeof rawVal === "string") {
+      if (!allowPrimValues && CRLF_RE.test(rawVal)) continue;
+      const cleaned = scrubString(rawVal);
+      if (cleaned !== rawVal) stripped = true;
+      defineOwn(out, key, cleaned as T);
+      count++;
+    } else if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+      defineOwn(out, key, (allowPrimValues ? rawVal : String(rawVal)) as T);
+      count++;
+    } else if (typeof rawVal === "boolean") {
+      defineOwn(out, key, (allowPrimValues ? rawVal : String(rawVal)) as T);
+      count++;
+    }
   }
+  return stripped;
+}
+
+function sanitizeHeadersObject(raw: Record<string, unknown>): { headers: Record<string, string>; stripped: boolean } {
+  const headers: Record<string, string> = {};
+  const stripped = sanitizeKeyedEntries(Object.entries(raw), headers, isSensitiveHeaderName, false);
   return { headers, stripped };
 }
 
@@ -566,65 +551,12 @@ function sanitizeQueryRecord(
   raw: Record<string, unknown>
 ): { query: Record<string, string | number | boolean>; stripped: boolean } {
   const query: Record<string, string | number | boolean> = {};
-  let stripped = false;
-  let count = 0;
-  for (const [rawKey, rawVal] of Object.entries(raw)) {
-    if (count >= MAX_LITERAL_ENTRIES) break;
-    if (isForbiddenObjectKey(rawKey)) continue;
-    const strippedKey = stripTerminalEscapes(rawKey).trim();
-    if (!strippedKey || CRLF_RE.test(strippedKey) || isForbiddenObjectKey(strippedKey)) continue;
-    if (isSensitiveQueryParamName(strippedKey)) {
-      stripped = true;
-      continue;
-    }
-    const key = scrubString(strippedKey).trim();
-    if (!key || key !== strippedKey || CRLF_RE.test(key) || isForbiddenObjectKey(key) || isSensitiveQueryParamName(key)) {
-      stripped = true;
-      continue;
-    }
-    if (key !== strippedKey) stripped = true;
-    if (typeof rawVal === "string") {
-      const cleaned = scrubString(rawVal);
-      if (cleaned !== rawVal) stripped = true;
-      defineOwn(query, key, cleaned);
-      count++;
-    } else if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
-      defineOwn(query, key, rawVal);
-      count++;
-    } else if (typeof rawVal === "boolean") {
-      defineOwn(query, key, rawVal);
-      count++;
-    }
-  }
+  const stripped = sanitizeKeyedEntries(Object.entries(raw), query, isSensitiveQueryParamName, true);
   return { query, stripped };
 }
 
-function extractSafeQueryEntries(
-  params: URLSearchParams,
-  out: Record<string, string>
-): boolean {
-  let stripped = false;
-  let count = 0;
-  for (const [rawK, v] of params.entries()) {
-    if (count >= MAX_LITERAL_ENTRIES) break;
-    if (!rawK || isForbiddenObjectKey(rawK)) continue;
-    const strippedK = stripTerminalEscapes(rawK).trim();
-    if (!strippedK || CRLF_RE.test(strippedK) || isForbiddenObjectKey(strippedK)) continue;
-    if (isSensitiveQueryParamName(strippedK)) {
-      stripped = true;
-      continue;
-    }
-    const safeK = scrubString(strippedK).trim();
-    if (!safeK || safeK !== strippedK || CRLF_RE.test(safeK) || isForbiddenObjectKey(safeK) || isSensitiveQueryParamName(safeK)) {
-      stripped = true;
-      continue;
-    }
-    const safeV = scrubString(v);
-    if (safeV !== v || safeK !== strippedK) stripped = true;
-    defineOwn(out, safeK, safeV);
-    count++;
-  }
-  return stripped;
+function extractSafeQueryEntries(params: URLSearchParams, out: Record<string, string>): boolean {
+  return sanitizeKeyedEntries(params.entries(), out, isSensitiveQueryParamName, false);
 }
 
 function normalizeHttpUrlAndQuery(
@@ -734,7 +666,7 @@ function scrubJsonPathTargetValue(segments: ReadonlyArray<string | number>, valu
   const lastSeg = segments[segments.length - 1];
   if (
     typeof lastSeg === "string" &&
-    SENSITIVE_BODY_KEY_RE.test(stripTerminalEscapes(lastSeg).trim()) &&
+    isSensitiveBodyKey(lastSeg) &&
     typeof scrubbed === "string" &&
     scrubbed.trim().length > 0 &&
     !SAFE_PLACEHOLDER_VALUE_RE.test(scrubbed.trim())
@@ -1648,7 +1580,7 @@ function skipOptionalTypeArgs(tokens: readonly JsToken[], startIndex: number): n
 }
 
 function splitTopLevelArgs(
-  ctx: JsScanContext,
+  ctx: TokenScanContext,
   startIdx: number,
   endIdx: number
 ): Array<{ start: number; end: number }> {
@@ -1689,6 +1621,76 @@ function splitTopLevelArgs(
   }
   if (endIdx > argStart) args.push({ start: argStart, end: endIdx });
   return args;
+}
+
+function advanceToNextTopLevelComma(ctx: TokenScanContext, startIdx: number, endIdx: number): number {
+  for (let i = startIdx; i < endIdx; i++) {
+    const t = ctx.tokens[i];
+    if (t.kind === "punct") {
+      if (t.value === "(" && ctx.matchingParen[i] > i && ctx.matchingParen[i] < endIdx) {
+        i = ctx.matchingParen[i];
+        continue;
+      }
+      if (t.value === "{" && ctx.matchingBrace[i] > i && ctx.matchingBrace[i] < endIdx) {
+        i = ctx.matchingBrace[i];
+        continue;
+      }
+      if (t.value === "[" && ctx.matchingBracket[i] > i && ctx.matchingBracket[i] < endIdx) {
+        i = ctx.matchingBracket[i];
+        continue;
+      }
+      if (t.value === ",") return i;
+    }
+  }
+  return endIdx;
+}
+
+function evalPlusConcatenation(
+  ctx: TokenScanContext,
+  s: number,
+  e: number,
+  evalSegment: (segStart: number, segEnd: number) => StaticValue
+): StaticValue | null {
+  const plusPositions: number[] = [];
+  for (let i = s; i < e; i++) {
+    const t = ctx.tokens[i];
+    if (t.kind === "punct") {
+      if (t.value === "(" && ctx.matchingParen[i] > i && ctx.matchingParen[i] < e) {
+        i = ctx.matchingParen[i];
+        continue;
+      }
+      if (t.value === "{" && ctx.matchingBrace[i] > i && ctx.matchingBrace[i] < e) {
+        i = ctx.matchingBrace[i];
+        continue;
+      }
+      if (t.value === "[" && ctx.matchingBracket[i] > i && ctx.matchingBracket[i] < e) {
+        i = ctx.matchingBracket[i];
+        continue;
+      }
+    } else if (t.kind === "op" && t.value === "+" && i > s) {
+      plusPositions.push(i);
+      if (plusPositions.length > 16) return { ok: false };
+    }
+  }
+  if (plusPositions.length === 0) return null;
+  let acc = "";
+  let segStart = s;
+  const cuts = [...plusPositions, e];
+  let anyString = false;
+  for (let c = 0; c < cuts.length; c++) {
+    const segEnd = cuts[c];
+    const partVal = evalSegment(segStart, segEnd);
+    if (partVal.ok && (typeof partVal.value === "string" || typeof partVal.value === "number")) {
+      if (typeof partVal.value === "string") anyString = true;
+      acc += String(partVal.value);
+    } else if (c === 0 && segEnd - segStart === 1 && ctx.tokens[segStart].kind === "ident") {
+      // Unresolved leading BASE_URL + "/path" -> keep suffix path
+    } else {
+      return { ok: false };
+    }
+    segStart = segEnd + 1;
+  }
+  return anyString ? { ok: true, value: acc } : { ok: false };
 }
 
 function resolveTemplateParts(
@@ -1766,49 +1768,10 @@ function evalJsExpr(
   }
   if (s >= e) return { ok: false };
 
-  // Check for top-level `+` string concatenation
-  const plusPositions: number[] = [];
-  for (let i = s; i < e; i++) {
-    const t = ctx.tokens[i];
-    if (t.kind === "punct") {
-      if (t.value === "(" && ctx.matchingParen[i] > i && ctx.matchingParen[i] < e) {
-        i = ctx.matchingParen[i];
-        continue;
-      }
-      if (t.value === "{" && ctx.matchingBrace[i] > i && ctx.matchingBrace[i] < e) {
-        i = ctx.matchingBrace[i];
-        continue;
-      }
-      if (t.value === "[" && ctx.matchingBracket[i] > i && ctx.matchingBracket[i] < e) {
-        i = ctx.matchingBracket[i];
-        continue;
-      }
-    } else if (t.kind === "op" && t.value === "+" && i > s) {
-      plusPositions.push(i);
-      if (plusPositions.length > 16) return { ok: false };
-    }
-  }
-  if (plusPositions.length > 0) {
-    let acc = "";
-    let segStart = s;
-    const cuts = [...plusPositions, e];
-    let anyString = false;
-    for (let c = 0; c < cuts.length; c++) {
-      const segEnd = cuts[c];
-      const partVal = evalJsExpr(ctx, segStart, segEnd, bindings, depth + 1);
-      if (partVal.ok && (typeof partVal.value === "string" || typeof partVal.value === "number")) {
-        if (typeof partVal.value === "string") anyString = true;
-        acc += String(partVal.value);
-      } else if (c === 0 && segEnd - segStart === 1 && ctx.tokens[segStart].kind === "ident") {
-        // Unresolved leading BASE_URL + "/path" -> keep suffix path
-      } else {
-        return { ok: false };
-      }
-      segStart = segEnd + 1;
-    }
-    if (anyString) return { ok: true, value: acc };
-    return { ok: false };
-  }
+  const plusVal = evalPlusConcatenation(ctx, s, e, (segStart, segEnd) =>
+    evalJsExpr(ctx, segStart, segEnd, bindings, depth + 1)
+  );
+  if (plusVal) return plusVal;
 
   const first = ctx.tokens[s];
 
@@ -2015,28 +1978,6 @@ function evalJsExpr(
   }
 
   return { ok: false };
-}
-
-function advanceToNextTopLevelComma(ctx: JsScanContext, startIdx: number, endIdx: number): number {
-  for (let i = startIdx; i < endIdx; i++) {
-    const t = ctx.tokens[i];
-    if (t.kind === "punct") {
-      if (t.value === "(" && ctx.matchingParen[i] > i && ctx.matchingParen[i] < endIdx) {
-        i = ctx.matchingParen[i];
-        continue;
-      }
-      if (t.value === "{" && ctx.matchingBrace[i] > i && ctx.matchingBrace[i] < endIdx) {
-        i = ctx.matchingBrace[i];
-        continue;
-      }
-      if (t.value === "[" && ctx.matchingBracket[i] > i && ctx.matchingBracket[i] < endIdx) {
-        i = ctx.matchingBracket[i];
-        continue;
-      }
-      if (t.value === ",") return i;
-    }
-  }
-  return endIdx;
 }
 
 function isLikelyScriptPathExpr(
@@ -2481,6 +2422,63 @@ function findMatchingCallForVar(
   return calls[calls.length - 1];
 }
 
+function registerParsedCall(
+  call: MutableCall,
+  calls: MutableCall[],
+  callByVar: Map<string, MutableCall>
+): MutableCliCall | undefined {
+  if (calls.length >= MAX_CALLS_PER_TEST) return undefined;
+  calls.push(call);
+  if (call.kind === "http") {
+    if (call.responseVar) callByVar.set(call.responseVar, call);
+    return undefined;
+  }
+  if (call.resultVar) callByVar.set(call.resultVar, call);
+  for (const v of call.stdoutVars) callByVar.set(v, call);
+  return call;
+}
+
+function applyJsonAssertionToCall(
+  call: { jsonSubset?: Record<string, unknown> | unknown[]; jsonPaths: JsonPathAssertion[] },
+  jsonSegs: ReadonlyArray<string | number>,
+  rhsVal: StaticValue,
+  matcher: "eq" | "deep" | "subset" | "contain" | "notContain" | "match",
+  regexPattern?: string
+): void {
+  if (jsonSegs.length === 0) {
+    if ((matcher === "subset" || matcher === "deep" || matcher === "eq") && rhsVal.ok) {
+      if (isPlainRecord(rhsVal.value) || Array.isArray(rhsVal.value)) {
+        call.jsonSubset = mergeJsonSubset(call.jsonSubset, rhsVal.value);
+      }
+    }
+    return;
+  }
+  const jsonPath = formatJsonPath(jsonSegs);
+  if (!jsonPath) return;
+  if (matcher === "match" && regexPattern) {
+    pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, matches: scrubString(regexPattern) });
+  } else if ((matcher === "eq" || matcher === "deep") && rhsVal.ok) {
+    const scrubbed = scrubJsonPathTargetValue(jsonSegs, rhsVal.value);
+    if (scrubbed !== undefined) {
+      pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, equals: scrubbed });
+    }
+  } else if (matcher === "subset" && rhsVal.ok && isPlainRecord(rhsVal.value)) {
+    if (jsonSegs.every((seg) => typeof seg === "string")) {
+      let wrapped: Record<string, unknown> = scrubValue(rhsVal.value) as Record<string, unknown>;
+      for (let k = jsonSegs.length - 1; k >= 0; k--) {
+        const rawSeg = String(jsonSegs[k]);
+        if (isForbiddenObjectKey(rawSeg)) return;
+        const key = scrubString(rawSeg);
+        if (!key || isForbiddenObjectKey(key)) return;
+        const nextWrap: Record<string, unknown> = {};
+        defineOwn(nextWrap, key, wrapped);
+        wrapped = nextWrap;
+      }
+      call.jsonSubset = mergeJsonSubset(call.jsonSubset, wrapped);
+    }
+  }
+}
+
 function applyEqualityAssertionToCall(
   call: MutableCall,
   pathInfo: JsMemberPath,
@@ -2537,41 +2535,7 @@ function applyEqualityAssertionToCall(
         isResp && (segments[0] === "body" || segments[0] === "data")
           ? segments.slice(1)
           : segments;
-
-      if (jsonSegs.length === 0) {
-        if ((matcher === "subset" || matcher === "deep" || matcher === "eq") && rhsVal.ok) {
-          if (isPlainRecord(rhsVal.value) || Array.isArray(rhsVal.value)) {
-            call.jsonSubset = mergeJsonSubset(call.jsonSubset, rhsVal.value);
-          }
-        }
-        return;
-      }
-
-      const jsonPath = formatJsonPath(jsonSegs);
-      if (!jsonPath) return;
-      if (matcher === "match" && regexPattern) {
-        pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, matches: scrubString(regexPattern) });
-      } else if ((matcher === "eq" || matcher === "deep") && rhsVal.ok) {
-        const scrubbed = scrubJsonPathTargetValue(jsonSegs, rhsVal.value);
-        if (scrubbed !== undefined) {
-          pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, equals: scrubbed });
-        }
-      } else if (matcher === "subset" && rhsVal.ok && isPlainRecord(rhsVal.value)) {
-        // Wrap nested subset under the property path if all segments are string keys
-        if (jsonSegs.every((seg) => typeof seg === "string")) {
-          let wrapped: Record<string, unknown> = scrubValue(rhsVal.value) as Record<string, unknown>;
-          for (let k = jsonSegs.length - 1; k >= 0; k--) {
-            const rawSeg = String(jsonSegs[k]);
-            if (isForbiddenObjectKey(rawSeg)) return;
-            const key = scrubString(rawSeg);
-            if (!key || isForbiddenObjectKey(key)) return;
-            const nextWrap: Record<string, unknown> = {};
-            defineOwn(nextWrap, key, wrapped);
-            wrapped = nextWrap;
-          }
-          call.jsonSubset = mergeJsonSubset(call.jsonSubset, wrapped);
-        }
-      }
+      applyJsonAssertionToCall(call, jsonSegs, rhsVal, matcher, regexPattern);
       return;
     }
 
@@ -2616,24 +2580,7 @@ function applyEqualityAssertionToCall(
 
   if (isJsonRoot) {
     const jsonSegs = isRes && segments[0] === "stdout" ? segments.slice(1) : segments;
-    if (jsonSegs.length === 0) {
-      if ((matcher === "subset" || matcher === "deep" || matcher === "eq") && rhsVal.ok) {
-        if (isPlainRecord(rhsVal.value) || Array.isArray(rhsVal.value)) {
-          call.jsonSubset = mergeJsonSubset(call.jsonSubset, rhsVal.value);
-        }
-      }
-    } else {
-      const jsonPath = formatJsonPath(jsonSegs);
-      if (!jsonPath) return;
-      if (matcher === "match" && regexPattern) {
-        pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, matches: scrubString(regexPattern) });
-      } else if ((matcher === "eq" || matcher === "deep") && rhsVal.ok) {
-        const scrubbed = scrubJsonPathTargetValue(jsonSegs, rhsVal.value);
-        if (scrubbed !== undefined) {
-          pushUniqueJsonPath(call.jsonPaths, { path: jsonPath, equals: scrubbed });
-        }
-      }
-    }
+    applyJsonAssertionToCall(call, jsonSegs, rhsVal, matcher, regexPattern);
     return;
   }
 
@@ -2830,15 +2777,8 @@ function analyzeJsTestBlock(
   const { tokens, matchingParen } = ctx;
 
   const registerCall = (call: MutableCall): void => {
-    if (calls.length >= MAX_CALLS_PER_TEST) return;
-    calls.push(call);
-    if (call.kind === "http") {
-      if (call.responseVar) callByVar.set(call.responseVar, call);
-    } else {
-      lastCliCall = call;
-      if (call.resultVar) callByVar.set(call.resultVar, call);
-      for (const v of call.stdoutVars) callByVar.set(v, call);
-    }
+    const cli = registerParsedCall(call, calls, callByVar);
+    if (cli) lastCliCall = cli;
   };
 
   // Pass 1: Discover HTTP (`fetch`, Supertest `request(...)`, `axios`) & CLI (`execFileSync`, `spawnSync`) calls
@@ -3857,60 +3797,6 @@ function splitPythonStatements(ctx: PyScanContext): PyStatement[] {
   return stmts;
 }
 
-function splitPyTopLevelArgs(
-  ctx: PyScanContext,
-  startIdx: number,
-  endIdx: number
-): Array<{ start: number; end: number }> {
-  const args: Array<{ start: number; end: number }> = [];
-  let argStart = startIdx;
-  for (let i = startIdx; i < endIdx; i++) {
-    const tok = ctx.tokens[i];
-    if (tok.kind === "punct") {
-      if (tok.value === "(" && ctx.matchingParen[i] > i && ctx.matchingParen[i] < endIdx) {
-        i = ctx.matchingParen[i];
-        continue;
-      }
-      if (tok.value === "{" && ctx.matchingBrace[i] > i && ctx.matchingBrace[i] < endIdx) {
-        i = ctx.matchingBrace[i];
-        continue;
-      }
-      if (tok.value === "[" && ctx.matchingBracket[i] > i && ctx.matchingBracket[i] < endIdx) {
-        i = ctx.matchingBracket[i];
-        continue;
-      }
-      if (tok.value === ",") {
-        if (i > argStart) args.push({ start: argStart, end: i });
-        argStart = i + 1;
-      }
-    }
-  }
-  if (endIdx > argStart) args.push({ start: argStart, end: endIdx });
-  return args;
-}
-
-function advanceToNextPyComma(ctx: PyScanContext, startIdx: number, endIdx: number): number {
-  for (let i = startIdx; i < endIdx; i++) {
-    const t = ctx.tokens[i];
-    if (t.kind === "punct") {
-      if (t.value === "(" && ctx.matchingParen[i] > i && ctx.matchingParen[i] < endIdx) {
-        i = ctx.matchingParen[i];
-        continue;
-      }
-      if (t.value === "{" && ctx.matchingBrace[i] > i && ctx.matchingBrace[i] < endIdx) {
-        i = ctx.matchingBrace[i];
-        continue;
-      }
-      if (t.value === "[" && ctx.matchingBracket[i] > i && ctx.matchingBracket[i] < endIdx) {
-        i = ctx.matchingBracket[i];
-        continue;
-      }
-      if (t.value === ",") return i;
-    }
-  }
-  return endIdx;
-}
-
 function evalPyExpr(
   ctx: PyScanContext,
   startIdx: number,
@@ -3926,7 +3812,7 @@ function evalPyExpr(
 
   // Tuple `(a, b)` vs single parenthesized expr `(a)`
   if (ctx.tokens[s].kind === "punct" && ctx.tokens[s].value === "(" && ctx.matchingParen[s] === e - 1) {
-    const tupleArgs = splitPyTopLevelArgs(ctx, s + 1, e - 1);
+    const tupleArgs = splitTopLevelArgs(ctx, s + 1, e - 1);
     if (tupleArgs.length === 1 && !(e - 2 >= s + 1 && ctx.tokens[e - 2].kind === "punct" && ctx.tokens[e - 2].value === ",")) {
       return evalPyExpr(ctx, tupleArgs[0].start, tupleArgs[0].end, bindings, depth + 1);
     }
@@ -3955,49 +3841,10 @@ function evalPyExpr(
     if (allStrings) return { ok: true, value: concat };
   }
 
-  // Top-level `+` string concatenation
-  const plusPositions: number[] = [];
-  for (let i = s; i < e; i++) {
-    const t = ctx.tokens[i];
-    if (t.kind === "punct") {
-      if (t.value === "(" && ctx.matchingParen[i] > i && ctx.matchingParen[i] < e) {
-        i = ctx.matchingParen[i];
-        continue;
-      }
-      if (t.value === "{" && ctx.matchingBrace[i] > i && ctx.matchingBrace[i] < e) {
-        i = ctx.matchingBrace[i];
-        continue;
-      }
-      if (t.value === "[" && ctx.matchingBracket[i] > i && ctx.matchingBracket[i] < e) {
-        i = ctx.matchingBracket[i];
-        continue;
-      }
-    } else if (t.kind === "op" && t.value === "+" && i > s) {
-      plusPositions.push(i);
-      if (plusPositions.length > 16) return { ok: false };
-    }
-  }
-  if (plusPositions.length > 0) {
-    let acc = "";
-    let segStart = s;
-    const cuts = [...plusPositions, e];
-    let anyString = false;
-    for (let c = 0; c < cuts.length; c++) {
-      const segEnd = cuts[c];
-      const partVal = evalPyExpr(ctx, segStart, segEnd, bindings, depth + 1);
-      if (partVal.ok && (typeof partVal.value === "string" || typeof partVal.value === "number")) {
-        if (typeof partVal.value === "string") anyString = true;
-        acc += String(partVal.value);
-      } else if (c === 0 && segEnd - segStart === 1 && ctx.tokens[segStart].kind === "ident") {
-        // Leading BASE_URL + "/path"
-      } else {
-        return { ok: false };
-      }
-      segStart = segEnd + 1;
-    }
-    if (anyString) return { ok: true, value: acc };
-    return { ok: false };
-  }
+  const plusVal = evalPlusConcatenation(ctx, s, e, (segStart, segEnd) =>
+    evalPyExpr(ctx, segStart, segEnd, bindings, depth + 1)
+  );
+  if (plusVal) return plusVal;
 
   const first = ctx.tokens[s];
 
@@ -4055,7 +3902,7 @@ function evalPyExpr(
       if ((keyTok.kind === "string" || keyTok.kind === "number") && i + 2 <= close && ctx.tokens[i + 1].kind === "punct" && ctx.tokens[i + 1].value === ":") {
         const key = keyTok.value;
         const valStart = i + 2;
-        const valEnd = advanceToNextPyComma(ctx, valStart, close);
+        const valEnd = advanceToNextTopLevelComma(ctx, valStart, close);
         const cleanKey = stripTerminalEscapes(key).trim();
         if (cleanKey && !isForbiddenObjectKey(key) && !isForbiddenObjectKey(cleanKey)) {
           const val = evalPyExpr(ctx, valStart, valEnd, bindings, depth + 1);
@@ -4066,7 +3913,7 @@ function evalPyExpr(
         }
         i = valEnd + 1;
       } else {
-        i = advanceToNextPyComma(ctx, i, close) + 1;
+        i = advanceToNextTopLevelComma(ctx, i, close) + 1;
       }
     }
     return { ok: true, value: obj };
@@ -4075,7 +3922,7 @@ function evalPyExpr(
   // Python list `[ ... ]`
   if (first.kind === "punct" && first.value === "[" && ctx.matchingBracket[s] === e - 1) {
     const arr: unknown[] = [];
-    const items = splitPyTopLevelArgs(ctx, s + 1, e - 1);
+    const items = splitTopLevelArgs(ctx, s + 1, e - 1);
     const limit = Math.min(items.length, MAX_LITERAL_ENTRIES);
     for (let idx = 0; idx < limit; idx++) {
       const item = items[idx];
@@ -4185,7 +4032,7 @@ function parsePyTrailingSegments(
         } else if (prop === "strip") {
           isStripped = true;
         } else if (prop === "get") {
-          const getArgs = splitPyTopLevelArgs(ctx, after + 1, closeP);
+          const getArgs = splitTopLevelArgs(ctx, after + 1, closeP);
           if (getArgs.length >= 1) {
             const k = evalPyExpr(ctx, getArgs[0].start, getArgs[0].end, bindings);
             if (k.ok && typeof k.value === "string") segments.push(k.value);
@@ -4253,14 +4100,7 @@ function analyzePyTestBody(
   const callByVar = new Map<string, MutableCall>();
 
   const registerPyCall = (call: MutableCall): void => {
-    if (calls.length >= MAX_CALLS_PER_TEST) return;
-    calls.push(call);
-    if (call.kind === "http") {
-      if (call.responseVar) callByVar.set(call.responseVar, call);
-    } else {
-      if (call.resultVar) callByVar.set(call.resultVar, call);
-      for (const v of call.stdoutVars) callByVar.set(v, call);
-    }
+    registerParsedCall(call, calls, callByVar);
   };
 
   for (const stmt of stmts) {
@@ -4310,7 +4150,7 @@ function analyzePyTestBody(
       const closeP = matchingParen[scanIdx + 3];
       const directMethod = HTTP_METHOD_NAME_MAP.get(mLower);
       if ((directMethod || mLower === "request") && closeP > scanIdx + 3 && closeP < end) {
-        const args = splitPyTopLevelArgs(ctx, scanIdx + 4, closeP);
+        const args = splitTopLevelArgs(ctx, scanIdx + 4, closeP);
         let method = directMethod ?? "GET";
         let rawUrl = "";
         let headers: Record<string, string> = {};
@@ -4401,7 +4241,7 @@ function analyzePyTestBody(
     ) {
       const closeP = matchingParen[scanIdx + 3];
       if (closeP > scanIdx + 3 && closeP < end) {
-        const args = splitPyTopLevelArgs(ctx, scanIdx + 4, closeP);
+        const args = splitTopLevelArgs(ctx, scanIdx + 4, closeP);
         let rawCmdList: string[] | null = null;
         let stdin: string | undefined;
 
@@ -4485,7 +4325,7 @@ function analyzePyTestBody(
     if (tokens[start].kind === "ident" && tokens[start].value === "assert" && calls.length > 0) {
       // Strip optional trailing `, "failure message"` at top level
       const exprStart = start + 1;
-      const exprEnd = advanceToNextPyComma(ctx, exprStart, end);
+      const exprEnd = advanceToNextTopLevelComma(ctx, exprStart, end);
       handlePyAssertExpr(ctx, exprStart, exprEnd, bindings, calls, callByVar);
       continue;
     }
@@ -4505,7 +4345,7 @@ function analyzePyTestBody(
       const uMethod = tokens[start + 2].value;
       const closeP = matchingParen[start + 3];
       if (closeP > start + 3 && closeP < end) {
-        const uArgs = splitPyTopLevelArgs(ctx, start + 4, closeP);
+        const uArgs = splitTopLevelArgs(ctx, start + 4, closeP);
         if (uMethod === "assertEqual" && uArgs.length >= 2) {
           const lhsP = parsePyMemberPath(ctx, uArgs[0].start, uArgs[0].end, bindings);
           const rhsV = evalPyExpr(ctx, uArgs[1].start, uArgs[1].end, bindings);
@@ -4667,22 +4507,7 @@ function applyPyEqualityAssertion(
       lhsPath.rootVar === "payload";
 
     if (isBodyRoot) {
-      if (lhsPath.segments.length === 0) {
-        if (isPlainRecord(rhsVal.value) || Array.isArray(rhsVal.value)) {
-          target.jsonSubset = mergeJsonSubset(target.jsonSubset, rhsVal.value);
-        }
-      } else {
-        const jp = formatJsonPath(lhsPath.segments);
-        if (jp) {
-          const scrubbed = scrubJsonPathTargetValue(lhsPath.segments, rhsVal.value);
-          if (scrubbed !== undefined) {
-            pushUniqueJsonPath(target.jsonPaths, {
-              path: jp,
-              equals: scrubbed
-            });
-          }
-        }
-      }
+      applyJsonAssertionToCall(target, lhsPath.segments, rhsVal, "eq");
       return;
     }
 
@@ -4712,19 +4537,7 @@ function applyPyEqualityAssertion(
 
   if (target.jsonVars.has(lhsPath.rootVar) || lhsPath.isJsonCall) {
     const jsonSegs = isRes && lhsPath.segments[0] === "stdout" ? lhsPath.segments.slice(1) : lhsPath.segments;
-    if (jsonSegs.length === 0) {
-      if (isPlainRecord(rhsVal.value) || Array.isArray(rhsVal.value)) {
-        target.jsonSubset = mergeJsonSubset(target.jsonSubset, rhsVal.value);
-      }
-    } else {
-      const jp = formatJsonPath(jsonSegs);
-      if (jp) {
-        const scrubbed = scrubJsonPathTargetValue(jsonSegs, rhsVal.value);
-        if (scrubbed !== undefined) {
-          pushUniqueJsonPath(target.jsonPaths, { path: jp, equals: scrubbed });
-        }
-      }
-    }
+    applyJsonAssertionToCall(target, jsonSegs, rhsVal, "eq");
     return;
   }
 
@@ -4974,45 +4787,13 @@ function isMatchingTestFileName(baseName: string): boolean {
   return JS_TEST_FILE_RE.test(baseName) || PY_TEST_FILE_RE.test(baseName);
 }
 
-const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
-
-function safeReadBoundedUtf8(filePath: string, maxBytes: number): { ok: true; text: string } | { ok: false; reason: "oversized" | "binary" | "unreadable"; size?: number } {
-  const noFollowFlag = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
-  let fd: number | null = null;
-  try {
-    const lstat = fs.lstatSync(filePath);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) return { ok: false, reason: "unreadable" };
-    if (lstat.size > maxBytes) return { ok: false, reason: "oversized", size: lstat.size };
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollowFlag);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return { ok: false, reason: "unreadable" };
-    if (stat.size > maxBytes) return { ok: false, reason: "oversized", size: stat.size };
-
-    const buf = Buffer.allocUnsafe(maxBytes + 1);
-    const bytesRead = fs.readSync(fd, buf, 0, maxBytes + 1, 0);
-    if (bytesRead > maxBytes) return { ok: false, reason: "oversized", size: bytesRead };
-
-    const slice = buf.subarray(0, bytesRead);
-    if (slice.includes(0)) return { ok: false, reason: "binary" };
-
-    let decoded: string;
-    try {
-      decoded = STRICT_UTF8_DECODER.decode(slice);
-    } catch {
-      return { ok: false, reason: "binary" };
-    }
-    return { ok: true, text: stripLeadingBom(decoded) };
-  } catch {
-    return { ok: false, reason: "unreadable" };
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore close errors
-      }
-    }
-  }
+function readCandidateTestUtf8(filePath: string, maxBytes: number) {
+  return readBoundedFileUtf8(filePath, maxBytes, {
+    noFollow: true,
+    rejectBinary: true,
+    strictUtf8: true,
+    stripBom: true
+  });
 }
 
 function markVisitedDir(realDir: string, visited: Set<string>): boolean {
@@ -5137,6 +4918,42 @@ export function scanTestSuitePath(
 
   const warnings: string[] = [];
   const parsedFiles: ParsedTestFile[] = [];
+  let scannedFileCount = 0;
+  let totalInvariants = 0;
+
+  const processCandidateFile = (
+    absReadPath: string,
+    relPath: string,
+    fallbackSize: number,
+    warnOnInvariantCap: boolean
+  ): boolean => {
+    if (totalInvariants >= maxInvariants) {
+      if (warnOnInvariantCap) {
+        warnings.push(`Reached global max invariant limit (${maxInvariants}); remaining test files skipped.`);
+        return false;
+      }
+      return true;
+    }
+    const read = readCandidateTestUtf8(absReadPath, maxFileBytes);
+    if (!read.ok) {
+      if (read.reason === "oversized") {
+        warnings.push(
+          `Skipped oversized test file ${sanitizeSingleLine(relPath)} (${read.size ?? fallbackSize} bytes > ${maxFileBytes} byte limit).`
+        );
+      } else {
+        warnings.push(`Skipped unreadable or binary test file ${sanitizeSingleLine(relPath)}.`);
+      }
+      return true;
+    }
+    const parsed = parseTestSuiteText(read.text, relPath, {
+      baseUrl: safeOpts.baseUrl,
+      maxInvariants: Math.max(1, maxInvariants - totalInvariants)
+    });
+    totalInvariants += parsed.cases.length;
+    parsedFiles.push(parsed);
+    warnings.push(...parsed.warnings);
+    return true;
+  };
 
   // Single-file mode
   if (targetStat.isFile()) {
@@ -5144,23 +4961,7 @@ export function scanTestSuitePath(
     if (isDisguisedSecretTestFile(relPath) || isDisguisedSecretTestFile(path.basename(candidateAbs))) {
       throw new VibecodeError("CONFIG_INVALID", "Refusing to scan secret file.");
     }
-    const read = safeReadBoundedUtf8(realTarget, maxFileBytes);
-    if (!read.ok) {
-      if (read.reason === "oversized") {
-        warnings.push(
-          `Skipped oversized test file ${sanitizeSingleLine(relPath)} (${read.size ?? targetStat.size} bytes > ${maxFileBytes} byte limit).`
-        );
-      } else {
-        warnings.push(`Skipped unreadable or binary test file ${sanitizeSingleLine(relPath)}.`);
-      }
-      return { files: [], warnings };
-    }
-    const parsed = parseTestSuiteText(read.text, relPath, {
-      baseUrl: safeOpts.baseUrl,
-      maxInvariants
-    });
-    parsedFiles.push(parsed);
-    warnings.push(...parsed.warnings);
+    processCandidateFile(realTarget, relPath, targetStat.size, false);
     return { files: parsedFiles, warnings };
   }
 
@@ -5173,8 +4974,6 @@ export function scanTestSuitePath(
   const visitedFiles = new Set<string>();
   markVisitedDir(realTarget, visitedDirs);
   const queue: Array<{ absDir: string; depth: number }> = [{ absDir: realTarget, depth: 0 }];
-  let scannedFileCount = 0;
-  let totalInvariants = 0;
 
   while (queue.length > 0 && scannedFileCount < maxFiles) {
     const current = queue.shift()!;
@@ -5243,26 +5042,7 @@ export function scanTestSuitePath(
           if (visitedFiles.has(fileKey)) continue;
           visitedFiles.add(fileKey);
           scannedFileCount++;
-          const remaining = Math.max(1, maxInvariants - totalInvariants);
-          if (totalInvariants >= maxInvariants) continue;
-          const read = safeReadBoundedUtf8(entryReal, maxFileBytes);
-          if (!read.ok) {
-            if (read.reason === "oversized") {
-              warnings.push(
-                `Skipped oversized test file ${sanitizeSingleLine(displayRel)} (${read.size ?? targetEntryStat.size} bytes > ${maxFileBytes} byte limit).`
-              );
-            } else {
-              warnings.push(`Skipped unreadable or binary test file ${sanitizeSingleLine(displayRel)}.`);
-            }
-            continue;
-          }
-          const parsed = parseTestSuiteText(read.text, displayRel, {
-            baseUrl: safeOpts.baseUrl,
-            maxInvariants: remaining
-          });
-          totalInvariants += parsed.cases.length;
-          parsedFiles.push(parsed);
-          warnings.push(...parsed.warnings);
+          processCandidateFile(entryReal, displayRel, targetEntryStat.size, false);
         }
         continue;
       }
@@ -5292,29 +5072,7 @@ export function scanTestSuitePath(
         if (visitedFiles.has(fileKey)) continue;
         visitedFiles.add(fileKey);
         scannedFileCount++;
-        if (totalInvariants >= maxInvariants) {
-          warnings.push(`Reached global max invariant limit (${maxInvariants}); remaining test files skipped.`);
-          break;
-        }
-        const read = safeReadBoundedUtf8(absEntry, maxFileBytes);
-        if (!read.ok) {
-          if (read.reason === "oversized") {
-            warnings.push(
-              `Skipped oversized test file ${sanitizeSingleLine(relPath)} (${read.size ?? entryLstat.size} bytes > ${maxFileBytes} byte limit).`
-            );
-          } else {
-            warnings.push(`Skipped unreadable or binary test file ${sanitizeSingleLine(relPath)}.`);
-          }
-          continue;
-        }
-        const remaining = Math.max(1, maxInvariants - totalInvariants);
-        const parsed = parseTestSuiteText(read.text, relPath, {
-          baseUrl: safeOpts.baseUrl,
-          maxInvariants: remaining
-        });
-        totalInvariants += parsed.cases.length;
-        parsedFiles.push(parsed);
-        warnings.push(...parsed.warnings);
+        if (!processCandidateFile(absEntry, relPath, entryLstat.size, true)) break;
       }
     }
   }
@@ -5616,10 +5374,6 @@ export async function ingestFromTests(
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
-
 /** Formats a human-readable terminal summary of a static test-suite import result. */
 export function formatPrettyTestImport(
   result: ImportTestsResult,
@@ -5638,10 +5392,10 @@ export function formatPrettyTestImport(
   const visibleCount = result.contract.invariants.length;
   const badge =
     result.importedCount > 0
-      ? style("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)
-      : style("[EMPTY]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+      ? styleAnsi("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)
+      : styleAnsi("[EMPTY]", `${ANSI.bold}${ANSI.yellow}`, useColor);
 
-  lines.push(`${style("vibecode-anything import-tests", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${badge}`);
+  lines.push(`${styleAnsi("vibecode-anything import-tests", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${badge}`);
   lines.push(
     `Target: ${sanitizeSingleLine(result.contract.target.name, 120)} | Domains: ${result.contract.target.domains.join(", ")}`
   );
@@ -5655,7 +5409,7 @@ export function formatPrettyTestImport(
   const slices = result.contract.slices ?? [];
   if (slices.length > 0) {
     lines.push("");
-    lines.push(style(`Slices (${slices.length}):`, ANSI.bold, useColor));
+    lines.push(styleAnsi(`Slices (${slices.length}):`, ANSI.bold, useColor));
     for (const sl of slices) {
       lines.push(`  - ${sanitizeSingleLine(sl.id, 64)}: ${sanitizeSingleLine(sl.title, 100)} (${sl.invariantIds.length} invariants)`);
     }
@@ -5669,7 +5423,7 @@ export function formatPrettyTestImport(
 
   if (result.warnings.length > 0) {
     lines.push("");
-    lines.push(style(`Warnings (${result.warnings.length}):`, `${ANSI.bold}${ANSI.yellow}`, useColor));
+    lines.push(styleAnsi(`Warnings (${result.warnings.length}):`, `${ANSI.bold}${ANSI.yellow}`, useColor));
     for (const w of result.warnings) {
       lines.push(`  - ${sanitizeSingleLine(w, 240)}`);
     }

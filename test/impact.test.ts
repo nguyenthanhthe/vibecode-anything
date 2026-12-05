@@ -686,3 +686,31 @@ test("formatPrettyImpact strips control chars and redacts vault/secret material"
   assert.match(many, /\.\.\. and 30 more/);
   assert.doesNotThrow(() => formatPrettyImpact({} as ImpactAnalysisReport));
 });
+
+test("ephemeral .vibecode/SPEC.md and CI report artifacts do not trigger contract_changed or fallbackToFull", () => {
+  const ephemeralFiles = [
+    ".vibecode/SPEC.md",
+    ".vibecode/spec.md",
+    ".vibecode/SPEC.md.tmp",
+    ".vibecode/results.sarif",
+    ".vibecode/results.sarif.tmp",
+    ".vibecode/junit.xml",
+    ".vibecode/parity-badge.svg",
+    ".vibecode/pr-comment.md",
+    ".vibecode/last-report.json",
+    ".vibecode/report.html",
+    ".vibecode/trends.ndjson"
+  ];
+  const r = analyzeImpact(fullContract(), ephemeralFiles, { graph: new Map() });
+  assert.equal(r.fallbackToFull, false);
+  assert.equal(r.fallbackReason, "none");
+  assert.deepEqual(r.selectedInvariantIds, []);
+
+  // Combined with a real targeted change, ephemeral artifacts do not widen selection.
+  const combined = analyzeImpact(fullContract(), [".vibecode/SPEC.md", ".vibecode/results.sarif", "src/routes/orders.ts"], {
+    graph: new Map()
+  });
+  assert.equal(combined.fallbackToFull, false);
+  assert.equal(combined.fallbackReason, "none");
+  assert.deepEqual(combined.selectedInvariantIds, ["api-orders-list"]);
+});

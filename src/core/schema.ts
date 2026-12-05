@@ -1,11 +1,6 @@
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
-import {
-  hasCrossPlatformPathEscape,
-  hasVaultOrHoldoutSegment,
-  isForbiddenObjectKey,
-  isSecretRelativePath
-} from "./security.js";
+import { validateContractFixtures } from "./fixtures.js";
+import { VALID_DOMAINS, isForbiddenObjectKey } from "./security.js";
 import type {
   ContractFixtures,
   ContractSlice,
@@ -29,7 +24,6 @@ import type {
 export const SCHEMA_VERSION = "0.2.0";
 export const VALID_SLICE_STATUSES: Set<string> = new Set(["pending", "in_progress", "passed", "failed", "skipped"]);
 
-const VALID_DOMAINS: Set<string> = new Set(["cli", "web", "image", "video", "api", "repo"]);
 const VALID_SEVERITIES: Set<string> = new Set(["hard", "soft"]);
 const VALID_FS_EFFECT_STATUSES: Set<string> = new Set(["created", "modified", "deleted"]);
 const VALID_STREAM_FORMATS: Set<string> = new Set(["sse", "ndjson", "auto"]);
@@ -662,325 +656,19 @@ export function validateContract(contract: unknown): ValidationResult {
   }
 
   if (contract.fixtures !== undefined) {
-    validateFixturesInSchema(contract.fixtures, errors);
-  }
-
-  return { ok: errors.length === 0, errors };
-}
-
-const FIXTURE_TOP_KEYS: ReadonlySet<string> = new Set([
-  "seedFiles",
-  "snapshotPaths",
-  "httpSetup",
-  "httpTeardown",
-  "commandSetup",
-  "commandTeardown"
-]);
-const FIXTURE_SEED_KEYS: ReadonlySet<string> = new Set(["path", "content", "encoding"]);
-const FIXTURE_HTTP_KEYS: ReadonlySet<string> = new Set([
-  "method",
-  "path",
-  "headers",
-  "body",
-  "expectStatus",
-  "timeoutMs",
-  "targetDomain"
-]);
-const FIXTURE_CMD_KEYS: ReadonlySet<string> = new Set(["command", "args", "env", "timeoutMs", "expectExitCode"]);
-const FIXTURE_HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
-const FIXTURE_FORBIDDEN_SEGS: ReadonlySet<string> = new Set([".vibecode", ".git", "node_modules", ".vibecode-vault"]);
-const FIXTURE_WIN_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const FIXTURE_WIN_DRIVE_RE = /^[A-Za-z]:/;
-const FIXTURE_HTTP_HEADER_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const FIXTURE_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const FIXTURE_VAR_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
-const FIXTURE_USERINFO_RE = /^\/[^/?#]*:[^/?#]*@/;
-// eslint-disable-next-line no-control-regex
-const FIXTURE_CTRL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-// eslint-disable-next-line no-control-regex
-const FIXTURE_HEADER_VAL_UNSAFE_RE = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-
-function readPlainFixtureMap(raw: unknown, errPath: string, errors: ValidationError[]): Map<string, unknown> | null {
-  try {
-    if (!isObject(raw)) {
-      errors.push({ path: errPath, message: "must be a plain object" });
-      return null;
-    }
-    const proto = Object.getPrototypeOf(raw);
-    if (proto !== Object.prototype && proto !== null) {
-      errors.push({ path: errPath, message: "must be a plain object" });
-      return null;
-    }
-    const out = new Map<string, unknown>();
-    for (const k of Object.getOwnPropertyNames(raw)) {
-      if (isForbiddenObjectKey(k)) {
-        errors.push({ path: errPath, message: `forbidden property key ${JSON.stringify(k)}` });
-        return null;
-      }
-      const desc = Object.getOwnPropertyDescriptor(raw, k);
-      if (!desc) continue;
-      if (!("value" in desc)) {
-        errors.push({ path: `${errPath}.${k}`, message: "accessor properties are not allowed" });
-        return null;
-      }
-      out.set(k, desc.value);
-    }
-    return out;
-  } catch {
-    errors.push({ path: errPath, message: "object could not be inspected safely" });
-    return null;
-  }
-}
-
-function validateFixtureRelPathInSchema(raw: unknown, errPath: string, errors: ValidationError[]): void {
-  if (typeof raw !== "string" || !raw.trim()) {
-    errors.push({ path: errPath, message: "path must be a non-empty string" });
-    return;
-  }
-  if (FIXTURE_CTRL_RE.test(raw)) {
-    errors.push({ path: errPath, message: "path must not contain NUL or control characters" });
-    return;
-  }
-  const trimmed = raw.trim();
-  if (
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("\\") ||
-    path.isAbsolute(trimmed) ||
-    FIXTURE_WIN_DRIVE_RE.test(trimmed) ||
-    hasCrossPlatformPathEscape(trimmed)
-  ) {
-    errors.push({ path: errPath, message: "path must be a relative path inside the workspace without traversal or drive prefixes" });
-    return;
-  }
-  const segs: string[] = [];
-  for (const seg of trimmed.replace(/\\/g, "/").split("/")) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      errors.push({ path: errPath, message: 'path traversal ("..") is not allowed' });
-      return;
-    }
-    if (seg.includes(":") || FIXTURE_WIN_RESERVED_RE.test(seg)) {
-      errors.push({ path: errPath, message: `invalid path segment ${JSON.stringify(seg)}` });
-      return;
-    }
-    if (FIXTURE_FORBIDDEN_SEGS.has(seg.toLowerCase())) {
-      errors.push({ path: errPath, message: `touching protected directory "${seg}" is not allowed` });
-      return;
-    }
-    segs.push(seg);
-  }
-  if (segs.length === 0) {
-    errors.push({ path: errPath, message: "path must refer to a file or subdirectory inside the workspace" });
-    return;
-  }
-  const norm = segs.join("/");
-  if (hasVaultOrHoldoutSegment(norm)) {
-    errors.push({ path: errPath, message: "touching vault or holdout paths is not allowed" });
-  } else if (isSecretRelativePath(norm)) {
-    errors.push({ path: errPath, message: "touching secret or credential files is not allowed" });
-  }
-}
-
-function validateFixtureHttpHooksInSchema(raw: unknown, errPath: string, errors: ValidationError[]): void {
-  if (raw === undefined) return;
-  if (!Array.isArray(raw)) {
-    errors.push({ path: errPath, message: "must be an array" });
-    return;
-  }
-  if (raw.length > 20) {
-    errors.push({ path: errPath, message: `exceeds maximum length of 20 (got ${raw.length})` });
-    return;
-  }
-  raw.forEach((item, i) => {
-    const ip = `${errPath}[${i}]`;
-    const m = readPlainFixtureMap(item, ip, errors);
-    if (!m) return;
-    for (const k of m.keys()) {
-      if (!FIXTURE_HTTP_KEYS.has(k)) errors.push({ path: ip, message: `unknown property ${JSON.stringify(k)}` });
-    }
-    const method = m.get("method");
-    if (typeof method !== "string" || !FIXTURE_HTTP_METHODS.has(method.trim().toUpperCase())) {
-      errors.push({ path: `${ip}.method`, message: "must be a valid HTTP verb" });
-    }
-    const hookPath = m.get("path");
-    if (typeof hookPath !== "string" || !hookPath || hookPath.length > 4096 || FIXTURE_CTRL_RE.test(hookPath)) {
-      errors.push({ path: `${ip}.path`, message: 'path must be a non-empty relative path starting with "/" without control characters' });
-    } else if (
-      !hookPath.startsWith("/") ||
-      hookPath.startsWith("//") ||
-      hookPath.includes("\\") ||
-      (hookPath.split(/[?#]/, 1)[0] ?? hookPath).includes("://") ||
-      FIXTURE_USERINFO_RE.test(hookPath)
-    ) {
-      errors.push({ path: `${ip}.path`, message: 'path must stay strictly on the target origin starting with "/"' });
-    } else {
-      try {
-        const parsed = new URL(hookPath.replace(FIXTURE_VAR_RE, "placeholder"), "http://fixture.invalid");
-        if (parsed.origin !== "http://fixture.invalid" || parsed.username !== "" || parsed.password !== "") {
-          errors.push({ path: `${ip}.path`, message: "path must stay on the target origin without userinfo" });
-        }
-      } catch {
-        errors.push({ path: `${ip}.path`, message: "path is not a valid relative URL path" });
-      }
-    }
-    const headers = m.get("headers");
-    if (headers !== undefined) {
-      const hm = readPlainFixtureMap(headers, `${ip}.headers`, errors);
-      if (hm) {
-        if (hm.size > 64) errors.push({ path: `${ip}.headers`, message: "exceeds maximum of 64 headers" });
-        for (const [hk, hv] of hm) {
-          if (!hk.trim() || FIXTURE_CTRL_RE.test(hk) || !FIXTURE_HTTP_HEADER_RE.test(hk.trim())) {
-            errors.push({ path: `${ip}.headers`, message: `invalid HTTP header name ${JSON.stringify(hk)}` });
-          } else if (typeof hv !== "string" || FIXTURE_HEADER_VAL_UNSAFE_RE.test(hv)) {
-            errors.push({ path: `${ip}.headers[${JSON.stringify(hk.trim())}]`, message: "header value must be a string without CRLF/control chars" });
-          }
-        }
-      }
-    }
-    const expectStatus = m.get("expectStatus");
-    if (expectStatus !== undefined) {
-      if (typeof expectStatus === "number") {
-        if (!Number.isInteger(expectStatus) || expectStatus < 100 || expectStatus > 599) {
-          errors.push({ path: `${ip}.expectStatus`, message: "HTTP status must be an integer in 100..599" });
-        }
-      } else if (Array.isArray(expectStatus)) {
-        if (expectStatus.length === 0 || expectStatus.length > 20) {
-          errors.push({ path: `${ip}.expectStatus`, message: "array must have 1..20 status codes" });
-        } else {
-          expectStatus.forEach((s, j) => {
-            if (typeof s !== "number" || !Number.isInteger(s) || s < 100 || s > 599) {
-              errors.push({ path: `${ip}.expectStatus[${j}]`, message: "HTTP status must be an integer in 100..599" });
-            }
-          });
-        }
-      } else {
-        errors.push({ path: `${ip}.expectStatus`, message: "must be an HTTP status integer or array of integers" });
-      }
-    }
-    const timeoutMs = m.get("timeoutMs");
-    if (timeoutMs !== undefined && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs < 50 || timeoutMs > 30_000)) {
-      errors.push({ path: `${ip}.timeoutMs`, message: "timeoutMs must be between 50 and 30000" });
-    }
-    const targetDomain = m.get("targetDomain");
-    if (targetDomain !== undefined && (typeof targetDomain !== "string" || isForbiddenObjectKey(targetDomain) || !VALID_DOMAINS.has(targetDomain.trim()))) {
-      errors.push({ path: `${ip}.targetDomain`, message: `invalid domain ${JSON.stringify(String(targetDomain))}` });
-    }
-  });
-}
-
-function validateFixtureCmdHooksInSchema(raw: unknown, errPath: string, errors: ValidationError[]): void {
-  if (raw === undefined) return;
-  if (!Array.isArray(raw)) {
-    errors.push({ path: errPath, message: "must be an array" });
-    return;
-  }
-  if (raw.length > 20) {
-    errors.push({ path: errPath, message: `exceeds maximum length of 20 (got ${raw.length})` });
-    return;
-  }
-  raw.forEach((item, i) => {
-    const ip = `${errPath}[${i}]`;
-    const m = readPlainFixtureMap(item, ip, errors);
-    if (!m) return;
-    for (const k of m.keys()) {
-      if (!FIXTURE_CMD_KEYS.has(k)) errors.push({ path: ip, message: `unknown property ${JSON.stringify(k)}` });
-    }
-    const cmd = m.get("command");
-    if (typeof cmd !== "string" || !cmd.trim() || FIXTURE_CTRL_RE.test(cmd) || cmd.trim().length > 1024) {
-      errors.push({ path: `${ip}.command`, message: "must be a non-empty string <= 1024 chars without control chars" });
-    }
-    const args = m.get("args");
-    if (args !== undefined) {
-      if (!Array.isArray(args) || args.length > 64) {
-        errors.push({ path: `${ip}.args`, message: "args must be an array of up to 64 strings" });
-      } else {
-        args.forEach((a, j) => {
-          if (typeof a !== "string" || a.includes("\0") || a.length > 8192) {
-            errors.push({ path: `${ip}.args[${j}]`, message: "arg must be a string <= 8192 chars without NUL" });
-          }
+    const fixValidation = validateContractFixtures(contract.fixtures);
+    if (!fixValidation.valid) {
+      for (const rawErr of fixValidation.errors) {
+        const match = rawErr.match(/^(fixtures(?:\.[A-Za-z0-9_]+|\[\d+\]|\[[^\]]+\])*):\s*(.*)$/);
+        errors.push({
+          path: match ? `$.${match[1]}` : "$.fixtures",
+          message: match && match[2] ? match[2] : rawErr
         });
       }
     }
-    const env = m.get("env");
-    if (env !== undefined) {
-      const em = readPlainFixtureMap(env, `${ip}.env`, errors);
-      if (em) {
-        if (em.size > 64) errors.push({ path: `${ip}.env`, message: "exceeds maximum of 64 env vars" });
-        for (const [ek, ev] of em) {
-          if (!ek.trim() || ek.includes("=") || FIXTURE_CTRL_RE.test(ek)) {
-            errors.push({ path: `${ip}.env`, message: `invalid env key ${JSON.stringify(ek)}` });
-          } else if (typeof ev !== "string" || ev.includes("\0") || ev.length > 16_384) {
-            errors.push({ path: `${ip}.env.${ek}`, message: "env value must be a string <= 16384 chars without NUL" });
-          }
-        }
-      }
-    }
-    const timeoutMs = m.get("timeoutMs");
-    if (timeoutMs !== undefined && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs < 50 || timeoutMs > 30_000)) {
-      errors.push({ path: `${ip}.timeoutMs`, message: "timeoutMs must be between 50 and 30000" });
-    }
-    const exitCode = m.get("expectExitCode");
-    if (exitCode !== undefined && (typeof exitCode !== "number" || !Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255)) {
-      errors.push({ path: `${ip}.expectExitCode`, message: "expectExitCode must be an integer in 0..255" });
-    }
-  });
-}
+  }
 
-function validateFixturesInSchema(rawFixtures: unknown, errors: ValidationError[]): void {
-  const m = readPlainFixtureMap(rawFixtures, "$.fixtures", errors);
-  if (!m) return;
-  for (const k of m.keys()) {
-    if (!FIXTURE_TOP_KEYS.has(k)) {
-      errors.push({ path: "$.fixtures", message: `unknown top-level property ${JSON.stringify(k)}` });
-    }
-  }
-  const seedFiles = m.get("seedFiles");
-  if (seedFiles !== undefined) {
-    if (!Array.isArray(seedFiles)) {
-      errors.push({ path: "$.fixtures.seedFiles", message: "must be an array" });
-    } else if (seedFiles.length > 50) {
-      errors.push({ path: "$.fixtures.seedFiles", message: `exceeds maximum length of 50 (got ${seedFiles.length})` });
-    } else {
-      seedFiles.forEach((entry, i) => {
-        const ip = `$.fixtures.seedFiles[${i}]`;
-        const sm = readPlainFixtureMap(entry, ip, errors);
-        if (!sm) return;
-        for (const k of sm.keys()) {
-          if (!FIXTURE_SEED_KEYS.has(k)) errors.push({ path: ip, message: `unknown property ${JSON.stringify(k)}` });
-        }
-        validateFixtureRelPathInSchema(sm.get("path"), `${ip}.path`, errors);
-        const enc = sm.get("encoding");
-        if (enc !== undefined && enc !== "utf8" && enc !== "base64") {
-          errors.push({ path: `${ip}.encoding`, message: 'encoding must be "utf8" or "base64"' });
-        }
-        const content = sm.get("content");
-        if (typeof content !== "string") {
-          errors.push({ path: `${ip}.content`, message: "content must be a string" });
-        } else if (enc === "base64") {
-          const compact = content.replace(/\s+/g, "");
-          if (!FIXTURE_BASE64_RE.test(compact) || Buffer.from(compact, "base64").byteLength > 1024 * 1024) {
-            errors.push({ path: `${ip}.content`, message: "invalid base64 or exceeds 1 MiB limit" });
-          }
-        } else if (Buffer.byteLength(content, "utf8") > 1024 * 1024) {
-          errors.push({ path: `${ip}.content`, message: "content exceeds 1 MiB limit" });
-        }
-      });
-    }
-  }
-  const snapshotPaths = m.get("snapshotPaths");
-  if (snapshotPaths !== undefined) {
-    if (!Array.isArray(snapshotPaths)) {
-      errors.push({ path: "$.fixtures.snapshotPaths", message: "must be an array" });
-    } else if (snapshotPaths.length > 50) {
-      errors.push({ path: "$.fixtures.snapshotPaths", message: `exceeds maximum length of 50 (got ${snapshotPaths.length})` });
-    } else {
-      snapshotPaths.forEach((p, i) => validateFixtureRelPathInSchema(p, `$.fixtures.snapshotPaths[${i}]`, errors));
-    }
-  }
-  validateFixtureHttpHooksInSchema(m.get("httpSetup"), "$.fixtures.httpSetup", errors);
-  validateFixtureHttpHooksInSchema(m.get("httpTeardown"), "$.fixtures.httpTeardown", errors);
-  validateFixtureCmdHooksInSchema(m.get("commandSetup"), "$.fixtures.commandSetup", errors);
-  validateFixtureCmdHooksInSchema(m.get("commandTeardown"), "$.fixtures.commandTeardown", errors);
+  return { ok: errors.length === 0, errors };
 }
 
 export function assertValidContract(contract: unknown): ContractV02 {
@@ -1312,13 +1000,16 @@ function typeMatches(v: unknown, t: string): boolean {
 }
 
 export function queryJsonPath(obj: unknown, expr: string): JsonPathQueryResult {
-  if (typeof expr !== "string" || !expr.startsWith("$")) return { found: false, value: undefined };
+  if (typeof expr !== "string" || !expr.startsWith("$") || expr.length > 2048) {
+    return { found: false, value: undefined };
+  }
   let cur: unknown = obj;
   // Tokenize: .key, ["key"], [0]
   const tokens: Array<string | number> = [];
   const re = /\.([A-Za-z_$][A-Za-z0-9_$-]*)|\[(\d+)\]|\[(?:"([^"]*)"|'([^']*)')\]/g;
   let i = 1; // skip $
   while (i < expr.length) {
+    if (tokens.length >= 64) return { found: false, value: undefined };
     re.lastIndex = i;
     const m = re.exec(expr);
     if (!m || m.index !== i) {
@@ -1337,7 +1028,10 @@ export function queryJsonPath(obj: unknown, expr: string): JsonPathQueryResult {
       if (!Array.isArray(cur) || t < 0 || t >= cur.length) return { found: false, value: undefined };
       cur = cur[t];
     } else {
-      if (typeof cur !== "object" || !(t in cur)) return { found: false, value: undefined };
+      if (isForbiddenObjectKey(t)) return { found: false, value: undefined };
+      if (typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, t)) {
+        return { found: false, value: undefined };
+      }
       cur = (cur as Record<string, unknown>)[t];
     }
   }

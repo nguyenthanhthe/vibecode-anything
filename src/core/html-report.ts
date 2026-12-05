@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { artifactPath, ensureDir } from "./store.js";
-import { isForbiddenObjectKey, redactSensitiveText as redactCoreSensitiveText } from "./security.js";
-import { isSensitiveHeader, redactHeaders } from "../ingestors/trace.js";
+import {
+  isForbiddenObjectKey,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  redactSensitiveTextWithOptions
+} from "./security.js";
+import { redactHeaders } from "../ingestors/trace.js";
 import type {
   ContractSlice,
   ContractV02,
+  FixtureRunSummary,
   GateStatus,
   Invariant,
   InvariantResult,
@@ -14,8 +20,6 @@ import type {
 
 const MAX_PNG_BYTES = 2 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const SENSITIVE_KEY_RE =
-  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[-_]?key|apikey|secret|client[-_]?secret|password|passwd|token|access[-_]?token|refresh[-_]?token|id[-_]?token|private[-_]?key|session[-_]?id)$/i;
 
 export interface RunHistoryEntry {
   iteration: number;
@@ -92,7 +96,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function redactSensitiveText(input: string): string {
-  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
+  return redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
 }
 
 function redactHeaderRecord(headers: Record<string, string> | undefined): Record<string, string> {
@@ -103,7 +107,7 @@ function redactHeaderRecord(headers: Record<string, string> | undefined): Record
     if (isForbiddenObjectKey(key)) continue;
     const safeKey = redactSensitiveText(key);
     if (isForbiddenObjectKey(safeKey)) continue;
-    if (isSensitiveHeader(key) || SENSITIVE_KEY_RE.test(key)) {
+    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key)) {
       out[safeKey] = "[REDACTED]";
     } else {
       out[safeKey] = redactSensitiveText(val);
@@ -133,7 +137,7 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
       out[safeKey] = redactHeaderRecord(strHeaders);
       continue;
     }
-    if (isSensitiveHeader(key) || SENSITIVE_KEY_RE.test(key)) {
+    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key)) {
       out[safeKey] = "[REDACTED]";
       continue;
     }
@@ -369,7 +373,7 @@ function formatMetricsEntries(metrics: Record<string, unknown> | undefined): Arr
   for (const [key, val] of Object.entries(metrics)) {
     if (val === undefined || skipKeys.has(key) || isForbiddenObjectKey(key)) continue;
     const safeKey = redactSensitiveText(key);
-    if (isSensitiveHeader(key) || SENSITIVE_KEY_RE.test(key)) {
+    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key)) {
       out.push([safeKey, "[REDACTED]"]);
       continue;
     }
@@ -701,6 +705,47 @@ function renderSlicesSection(slices: ContractSlice[] | undefined): string {
         <span class="muted-note">${slices.filter((s) => s.status === "passed").length}/${slices.length} passed</span>
       </div>
       <div class="slice-grid">${pills}</div>
+    </section>
+  `;
+}
+
+function renderFixtureSummarySection(fixtureSummary: FixtureRunSummary | undefined): string {
+  if (!fixtureSummary || fixtureSummary.applied !== true) return "";
+  const statusBadge = fixtureSummary.rolledBack
+    ? `<span class="badge badge-pass">ROLLED BACK</span>`
+    : `<span class="badge badge-warn">ROLLBACK INCOMPLETE</span>`;
+  const failedBadge =
+    fixtureSummary.failedHooks > 0
+      ? `<span class="badge badge-fail">${fixtureSummary.failedHooks} HOOK FAILED</span>`
+      : "";
+  const items: Array<[string, string]> = [
+    ["Seeded Files", String(fixtureSummary.seededFiles)],
+    ["Restored Paths", String(fixtureSummary.restoredPaths)],
+    ["Removed Paths", String(fixtureSummary.removedNewPaths)],
+    ["HTTP Hooks", `${fixtureSummary.httpSetupCount} setup / ${fixtureSummary.httpTeardownCount} teardown`],
+    ["Command Hooks", `${fixtureSummary.commandSetupCount} setup / ${fixtureSummary.commandTeardownCount} teardown`],
+    ["Duration", formatDuration(fixtureSummary.totalDurationMs)]
+  ];
+  const warnings = Array.isArray(fixtureSummary.warnings)
+    ? fixtureSummary.warnings
+        .filter((w): w is string => typeof w === "string" && w.trim().length > 0)
+        .map((w) => redactSensitiveText(w.trim()))
+    : [];
+  const warningsHtml =
+    warnings.length > 0
+      ? `<ul class="failure-list">${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>`
+      : "";
+
+  return `
+    <section class="panel" aria-label="Fixtures and rollback summary">
+      <div class="panel-head">
+        <h2>Fixtures &amp; Rollback</h2>
+        <div class="header-controls">${statusBadge}${failedBadge}</div>
+      </div>
+      <div class="kv-grid">${items
+        .map(([k, v]) => `<div class="kv-item"><span class="kv-key">${escapeHtml(k)}</span><span class="kv-val">${escapeHtml(v)}</span></div>`)
+        .join("")}</div>
+      ${warningsHtml}
     </section>
   `;
 }
@@ -1599,7 +1644,7 @@ export function buildHtmlReport(options: BuildHtmlReportOptions): string {
     </section>
 
     ${gateReasonsSection}
-    ${renderSlicesSection(contract.slices)}
+    ${renderSlicesSection(contract.slices)}${report.fixtureSummary?.applied ? `\n    ${renderFixtureSummarySection(report.fixtureSummary)}` : ""}
     ${renderConvergenceChart(history)}
 
     <section class="panel" aria-label="Invariants">

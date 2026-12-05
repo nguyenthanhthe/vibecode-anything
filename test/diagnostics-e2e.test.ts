@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import type { ParityReport } from "../dist/core/types.js";
+import type { ContractV02, ParityReport } from "../dist/core/types.js";
 import type { DiagnosisReport } from "../dist/diagnostics/diagnose.js";
 import type { FlakeAnalysisReport } from "../dist/diagnostics/flake.js";
 
@@ -571,8 +573,12 @@ test(
 
       const flakeTool = listRes.result.tools.find((t) => t.name === "vibecode_flake")!;
       assert.equal(flakeTool.inputSchema.additionalProperties, false);
-      assert.deepEqual(flakeTool.inputSchema.required, ["target"]);
+      assert.deepEqual(flakeTool.inputSchema.required, []);
       assert.ok(flakeTool.inputSchema.properties && "runs" in flakeTool.inputSchema.properties);
+      assert.ok("target" in flakeTool.inputSchema.properties);
+      assert.ok("targets" in flakeTool.inputSchema.properties);
+      assert.ok("vars" in flakeTool.inputSchema.properties);
+      assert.ok("skipFixtures" in flakeTool.inputSchema.properties);
       assert.equal(
         "revealHoldouts" in flakeTool.inputSchema.properties,
         false,
@@ -852,3 +858,87 @@ test(
     }
   }
 );
+
+test("Cycle 12: analyzeFlakes supports targets, vars redaction, and skipFixtures", async () => {
+  const { analyzeFlakes } = await import("../dist/diagnostics/flake.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-flake-c12-"));
+  const workDir = path.join(tmpDir, "work");
+  fs.mkdirSync(workDir, { recursive: true });
+  const canarySecret = "vc_flake_unit_secret_5678";
+  const server = http.createServer((req, res) => {
+    const ok = req.headers.authorization === `Bearer ${canarySecret}`;
+    res.statusCode = ok ? 200 : 401;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    fs.writeFileSync(path.join(workDir, "seed.txt"), "before\n", "utf8");
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: `c12-${canarySecret}`, domains: ["api"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      fixtures: {
+        seedFiles: [{ path: "seed.txt", content: "after\n" }],
+        snapshotPaths: ["seed.txt"]
+      },
+      invariants: [
+        {
+          id: "inv-api-var",
+          domain: "api",
+          type: "http_workflow",
+          severity: "hard",
+          description: "Authed check",
+          tags: [],
+          input: {
+            steps: [
+              {
+                id: "s1",
+                method: "GET",
+                path: "/v1",
+                headers: { Authorization: "Bearer {{vars.API_TOKEN}}" },
+                expected: { status: 200, jsonSubset: { ok: true } }
+              }
+            ]
+          },
+          expected: {},
+          tolerance: {}
+        }
+      ]
+    };
+
+    const report = await analyzeFlakes(contract, {
+      cwd: workDir,
+      targets: { api: `http://127.0.0.1:${port}` },
+      vars: { API_TOKEN: canarySecret },
+      runs: 2,
+      skipFixtures: true
+    });
+    assert.equal(report.ok, true);
+    assert.equal(report.deterministicPass, 1);
+    assert.equal(JSON.stringify(report).includes(canarySecret), false, "vars secret must be redacted from flake report");
+    assert.equal(fs.readFileSync(path.join(workDir, "seed.txt"), "utf8"), "before\n", "skipFixtures must skip seedFiles");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanupDir(tmpDir);
+  }
+});
+
+

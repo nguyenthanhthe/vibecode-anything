@@ -7,7 +7,15 @@
  * `hardeningBrief` for agents. Pure function of its input: never throws, never does I/O.
  */
 
-import { isForbiddenObjectKey, redactSensitiveText, sanitizeSingleLine } from "../core/security.js";
+import {
+  isForbiddenObjectKey,
+  isRecordSafe,
+  redactSensitiveText,
+  safeIsArray,
+  safeOwnProp,
+  safeString,
+  sanitizeSingleLine
+} from "../core/security.js";
 import { inferDomainForInvariant } from "../core/target-map.js";
 import type { ContractV02, Domain } from "../core/types.js";
 
@@ -295,41 +303,8 @@ const RISKS: Record<string, RiskTemplate> = {
   }
 };
 
-type Obj = Record<string, unknown>;
-
-function safeIsArray(v: unknown): v is unknown[] {
-  try {
-    return Array.isArray(v);
-  } catch {
-    return false;
-  }
-}
-
-function isObj(v: unknown): v is Obj {
-  return typeof v === "object" && v !== null && !safeIsArray(v);
-}
-
-/** Own-property read; ignores inherited (possibly polluted) prototype members and catches hostile Proxy traps. */
-function own(o: unknown, key: string): unknown {
-  if (!isObj(o)) return undefined;
-  try {
-    return Object.prototype.hasOwnProperty.call(o, key) ? o[key] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function safeString(v: unknown): string {
-  if (v === undefined || v === null) return "";
-  if (typeof v === "string") return v;
-  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
-  if (typeof v === "symbol") return v.description ? `Symbol(${v.description})` : "Symbol()";
-  try {
-    return String(v);
-  } catch {
-    return "[unprintable]";
-  }
-}
+const isObj = isRecordSafe;
+const own = safeOwnProp;
 
 function has(o: unknown, key: string): boolean {
   const v = own(o, key);
@@ -349,7 +324,7 @@ function hasAny(o: unknown, keys: readonly string[]): boolean {
   return keys.some((k) => has(o, k));
 }
 
-function arr(v: unknown): unknown[] {
+function arr(v: unknown): readonly unknown[] {
   return safeIsArray(v) ? v : [];
 }
 

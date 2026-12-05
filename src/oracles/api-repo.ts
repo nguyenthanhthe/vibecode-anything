@@ -4,6 +4,22 @@ import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
+import {
+  collectHeaderSecrets,
+  collectJsonSecrets,
+  collectSecretValue,
+  collectUrlSecrets,
+  hasCrossPlatformPathEscape,
+  isInsideVaultDirectory,
+  isPathWithinDir,
+  isRecordSafe,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactDeepValue,
+  redactSecretSpans,
+  redactSensitiveText,
+  resolveSafeTargetUrl
+} from "../core/security.js";
 import { scanExportsFromFile } from "../ingestors/api-repo.js";
 import { mergeHeaders } from "../ingestors/trace.js";
 import type {
@@ -14,8 +30,12 @@ import type {
   VerifyDeps
 } from "../core/types.js";
 
-function isObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
+const isObject = isRecordSafe;
+
+function redactApiText(text: string, secrets: ReadonlySet<string>): string {
+  const raw = String(text ?? "");
+  if (!raw) return "";
+  return redactSensitiveText(secrets.size > 0 ? redactSecretSpans(raw, secrets) : raw);
 }
 
 async function fetchWithTimeout(
@@ -47,35 +67,58 @@ async function fetchWithTimeout(
   }
 }
 
-function buildUrl(base: string, p: string, query?: Record<string, string | number | boolean>): string {
-  const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
-  const url = /^https?:\/\//i.test(p) ? new URL(p) : new URL(p, baseUrl);
-  if (isObject(query)) {
-    for (const [k, v] of Object.entries(query)) {
-      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-    }
-  }
-  return url.toString();
-}
-
 async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <base-url> for HTTP verification.");
   const input = invariant.input || {};
   const expected = invariant.expected || {};
-  const url = buildUrl(ctx.target, input.path || "/", input.query);
   const method = String(input.method || "GET").toUpperCase();
+  const secrets = new Set<string>();
+  collectUrlSecrets(secrets, ctx.target);
+  if (typeof input.path === "string") collectUrlSecrets(secrets, input.path);
+  if (isObject(input.query)) {
+    for (const [qk, qv] of Object.entries(input.query)) {
+      if (qv !== undefined && qv !== null && (isSensitiveQueryParamName(qk) || isSensitiveKeyName(qk))) {
+        collectSecretValue(secrets, String(qv));
+      }
+    }
+  }
+  collectHeaderSecrets(secrets, isObject(input.headers) ? input.headers : undefined);
+  collectHeaderSecrets(secrets, ctx.headers);
+
+  let url: string;
+  try {
+    url = resolveSafeTargetUrl(input.path || "/", ctx.target, { query: input.query }).toString();
+  } catch (err: unknown) {
+    const rawDisplay = typeof input.path === "string" && input.path.trim() ? input.path : ctx.target;
+    return {
+      status: "fail",
+      score: 0,
+      failures: [redactApiText(`invalid HTTP URL: ${errorMessage(err)}`, secrets)],
+      metrics: { url: redactApiText(rawDisplay, secrets), method: redactApiText(method, secrets) }
+    };
+  }
+  collectUrlSecrets(secrets, url);
+  const safeUrl = redactApiText(url, secrets);
+
   const headers = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const timeoutMs = input.timeoutMs || 10000;
   const body = input.body ?? null;
+  collectJsonSecrets(secrets, body, { maxDepth: 24 });
 
   let obs: HttpResponseObservation;
   const started = Date.now();
   try {
     obs = await (deps.fetchWithTimeout || fetchWithTimeout)(url, { method, headers, body, timeoutMs });
   } catch (err: unknown) {
-    return { status: "fail", score: 0, failures: [`request failed: ${errorMessage(err)}`], metrics: { url, method } };
+    return {
+      status: "fail",
+      score: 0,
+      failures: [redactApiText(`request failed: ${errorMessage(err)}`, secrets)],
+      metrics: { url: safeUrl, method: redactApiText(method, secrets) }
+    };
   }
   const durationMs = Date.now() - started;
+  collectJsonSecrets(secrets, obs.json, { maxDepth: 24 });
 
   const failures: string[] = [];
   const diff: Record<string, unknown> = {};
@@ -170,14 +213,23 @@ async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: Verify
     ? crypto.createHash("sha256").update(trimmedText, "utf8").digest("hex")
     : undefined;
 
+  const scrubbedDiff = Object.keys(diff).length > 0
+    ? (redactDeepValue(diff, {
+        maxDepth: 24,
+        redactText: (s) => redactApiText(s, secrets),
+        sensitiveKeyMode: "value",
+        sensitivePathAware: true
+      }) as Record<string, unknown>)
+    : undefined;
+
   return {
     status: failures.length ? "fail" : "pass",
     score: failures.length ? 0 : 1,
-    failures,
-    ...(Object.keys(diff).length ? { diff } : {}),
+    failures: failures.map((f) => redactApiText(f, secrets)),
+    ...(scrubbedDiff ? { diff: scrubbedDiff } : {}),
     metrics: {
-      url,
-      method,
+      url: safeUrl,
+      method: redactApiText(method, secrets),
       status: obs.status,
       bytes: obs.text.length,
       durationMs,
@@ -186,18 +238,38 @@ async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: Verify
   };
 }
 
+function resolveRepoSubpath(repoDir: string, rawRel: string): string | null {
+  if (!rawRel || hasCrossPlatformPathEscape(rawRel) || path.isAbsolute(rawRel)) return null;
+  const resolved = path.resolve(repoDir, rawRel);
+  if (!isPathWithinDir(resolved, repoDir, { allowEqual: false })) return null;
+  if (isInsideVaultDirectory(resolved)) return null;
+  try {
+    if (fs.existsSync(resolved)) {
+      const realRepo = fs.realpathSync(repoDir);
+      const realTarget = fs.realpathSync(resolved);
+      if (!isPathWithinDir(realTarget, realRepo, { allowEqual: false }) || isInsideVaultDirectory(realTarget)) return null;
+    }
+  } catch {
+    return null;
+  }
+  return resolved;
+}
+
 async function verifyRepoExports(invariant: Invariant, ctx: OracleContext, _deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <repo-dir> for repo verification.");
   const repoDir = path.resolve(ctx.cwd || process.cwd(), ctx.target);
+  if (isInsideVaultDirectory(repoDir)) {
+    throw new VibecodeError("CONFIG_INVALID", "Repo target must not reside inside a holdout vault directory.");
+  }
   if (!fs.existsSync(repoDir) || !fs.statSync(repoDir).isDirectory()) {
-    throw new VibecodeError("TARGET_MISSING", `Repo target not found: ${ctx.target}`);
+    throw new VibecodeError("TARGET_MISSING", `Repo target not found: ${redactSensitiveText(ctx.target)}`);
   }
   const expected = invariant.expected || {};
   const failures: string[] = [];
 
   for (const rel of expected.filesPresent || []) {
-    const abs = path.join(repoDir, rel);
-    if (!fs.existsSync(abs)) failures.push(`missing file ${rel}`);
+    const abs = resolveRepoSubpath(repoDir, rel);
+    if (!abs || !fs.existsSync(abs)) failures.push(`missing file ${redactSensitiveText(rel)}`);
   }
 
   const modulePath = invariant.input?.modulePath || (expected.filesPresent || [])[0];
@@ -205,9 +277,9 @@ async function verifyRepoExports(invariant: Invariant, ctx: OracleContext, _deps
     if (!modulePath) {
       failures.push("no modulePath provided for export verification");
     } else {
-      const abs = path.join(repoDir, modulePath);
-      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-        failures.push(`module not found: ${modulePath}`);
+      const abs = resolveRepoSubpath(repoDir, modulePath);
+      if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        failures.push(`module not found: ${redactSensitiveText(modulePath)}`);
       } else {
         const actual = scanExportsFromFile(abs);
         const actualNames = new Set(actual.map((e) => e.name));
@@ -226,7 +298,7 @@ async function verifyRepoExports(invariant: Invariant, ctx: OracleContext, _deps
     status: failures.length ? "fail" : "pass",
     score: failures.length ? 0 : 1,
     failures,
-    metrics: { repoDir }
+    metrics: { repoDir: redactSensitiveText(repoDir) }
   };
 }
 

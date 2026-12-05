@@ -7,6 +7,7 @@ import { sanitizeSingleLine } from "./security.js";
 import { readContract, writeContract, writeLastReport, resolveWorkspace } from "./store.js";
 import { redactRuntimeVars, type TargetMap } from "./target-map.js";
 import { verifyContract as defaultVerifyContract } from "../oracles/index.js";
+import type { PluginRegistry } from "../plugins/registry.js";
 import { resolveSliceInvariants, updateSliceProgress, summarizeSlices } from "./slices.js";
 import type {
   ContractV02,
@@ -47,6 +48,7 @@ export interface WatchOptions {
   vars?: Record<string, string>;
   mode?: VerifyMode;
   concurrency?: number;
+  pluginRegistry?: PluginRegistry;
   smart?: boolean;
   impactGraph?: ReadonlyMap<string, ReadonlySet<string>>;
   cwd?: string;
@@ -248,7 +250,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
         lastResultsById.size > 0
       ) {
         const previousFailedIds = [...previousStatuses.entries()]
-          .filter(([, status]) => status !== "pass")
+          .filter(([, status]) => status === "fail" || status === "error" || status === "warn")
           .map(([id]) => id);
         impact = analyzeImpact(contract, files, {
           cwd: rootDir,
@@ -311,6 +313,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
         strict: options.strict === true,
         ...(options.mode ? { mode: options.mode } : {}),
         ...(options.concurrency !== undefined ? { concurrency: options.concurrency } : {}),
+        ...(options.pluginRegistry ? { pluginRegistry: options.pluginRegistry } : {}),
         ...(effectiveInvariantIds.length > 0 ? { invariantIds: effectiveInvariantIds } : {}),
         ...(options.useCache ? { useCache: true } : {}),
         ...(options.headers ? { headers: options.headers } : {}),

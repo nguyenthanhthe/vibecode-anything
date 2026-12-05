@@ -1053,3 +1053,143 @@ test("Cycle 5: web_route responsiveViewports runs multi-viewport audits in HTTP 
     await stopServer(brokenSrv.server);
   }
 });
+
+test("security hardening: api-repo and web oracles reject file:// / cross-origin SSRF / vault escapes and scrub URL secrets", async () => {
+  // 1. api-repo http: blocks file://, protocol-relative, and cross-origin paths + scrubs credentials
+  let fetchCalls = 0;
+  const mockFetch = async () => {
+    fetchCalls++;
+    return { status: 200, headers: {}, text: '{"ok":true}', json: { ok: true } };
+  };
+  for (const hostilePath of ["file:///etc/passwd", "https://evil.test/steal", "//169.254.169.254/latest"]) {
+    const out = await verifyApiRepoInvariant(
+      {
+        id: "http-ssrf",
+        domain: "api",
+        type: "http",
+        severity: "hard",
+        description: "ssrf",
+        tags: [],
+        input: { path: hostilePath, headers: { Authorization: "Bearer API_SECRET_TOKEN_XYZ9" } },
+        expected: { status: 200 },
+        tolerance: {}
+      },
+      { target: "http://admin:SuperSecretUrlPass99@127.0.0.1:9999" },
+      { fetchWithTimeout: mockFetch }
+    );
+    assert.equal(out.status, "fail", `must reject ${hostilePath}`);
+    const serialized = JSON.stringify(out);
+    assert.equal(serialized.includes("SuperSecretUrlPass99"), false);
+    assert.equal(serialized.includes("API_SECRET_TOKEN_XYZ9"), false);
+  }
+  assert.equal(fetchCalls, 0);
+
+  // 2. api-repo repo_exports: blocks vault target and traversal filesPresent
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-repo-sec-"));
+  const outsideFile = path.join(os.tmpdir(), "outside-secret.js");
+  fs.writeFileSync(outsideFile, "export const leaked = true;\n", "utf8");
+  try {
+    await assert.rejects(
+      () =>
+        verifyApiRepoInvariant(
+          {
+            id: "repo-vault",
+            domain: "repo",
+            type: "repo_exports",
+            severity: "hard",
+            description: "vault",
+            tags: [],
+            input: {},
+            expected: { filesPresent: ["a.js"] },
+            tolerance: {}
+          },
+          { target: ".vibecode-vault", cwd: tmpRepo }
+        ),
+      (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
+    );
+    const traversalOut = await verifyApiRepoInvariant(
+      {
+        id: "repo-trav",
+        domain: "repo",
+        type: "repo_exports",
+        severity: "hard",
+        description: "trav",
+        tags: [],
+        input: { modulePath: "../outside-secret.js" },
+        expected: { filesPresent: ["../outside-secret.js"], exports: [{ name: "leaked", kind: "const" }] },
+        tolerance: {}
+      },
+      { target: tmpRepo, cwd: tmpRepo }
+    );
+    assert.equal(traversalOut.status, "fail");
+    assert.ok((traversalOut.failures ?? []).some((f) => f.includes("missing file")));
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    fs.rmSync(outsideFile, { force: true });
+  }
+
+  // 3. web_route, web_flow, web_network reject cross-origin & file:// SSRF cleanly
+  let webFetchCalls = 0;
+  const routeSsrf = await verifyWebInvariant(
+    {
+      id: "web-ssrf",
+      domain: "web",
+      type: "web_route",
+      severity: "hard",
+      description: "web ssrf",
+      tags: [],
+      input: { path: "https://evil.test/steal" },
+      expected: { status: 200 },
+      tolerance: {}
+    },
+    { target: "http://127.0.0.1:9999" },
+    {
+      playwright: null,
+      fetchRoute: async () => {
+        webFetchCalls++;
+        return { status: 200, title: "x", landmarks: [], html: "" };
+      }
+    }
+  );
+  assert.equal(routeSsrf.status, "fail");
+  assert.equal(webFetchCalls, 0);
+  assert.match((routeSsrf.failures ?? []).join("\n"), /invalid URL|different origin/i);
+
+  const mockFlowPw = createMockPlaywright();
+  const flowSsrf = await verifyWebInvariant(
+    {
+      id: "flow-ssrf",
+      domain: "web",
+      type: "web_flow",
+      severity: "hard",
+      description: "flow ssrf",
+      tags: [],
+      input: { startPath: "file:///etc/passwd", steps: [] },
+      expected: {},
+      tolerance: {}
+    },
+    { target: "http://127.0.0.1:9999" },
+    { playwright: mockFlowPw }
+  );
+  assert.equal(flowSsrf.status, "fail");
+  assert.match((flowSsrf.failures ?? []).join("\n"), /invalid startPath URL|Unsupported URL protocol/i);
+
+  const netSsrf = await verifyWebInvariant(
+    {
+      id: "net-ssrf",
+      domain: "web",
+      type: "web_network",
+      severity: "hard",
+      description: "net ssrf",
+      tags: [],
+      input: { triggerPath: "//evil.test/api" },
+      expected: {},
+      tolerance: {}
+    },
+    { target: "http://127.0.0.1:9999" },
+    { playwright: mockFlowPw }
+  );
+  assert.equal(netSsrf.status, "fail");
+  assert.match((netSsrf.failures ?? []).join("\n"), /invalid URL|protocol-relative/i);
+});
+

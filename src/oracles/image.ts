@@ -1,7 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError } from "../core/errors.js";
-import { artifactPath, ensureDir } from "../core/store.js";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import {
+  STRICT_CONTROL_CHARS_RE,
+  isForbiddenObjectKey,
+  isInsideVaultDirectory,
+  isPathWithinDir,
+  parseSafeHttpBaseUrl,
+  redactSensitiveText,
+  resolveSafeTargetUrl
+} from "../core/security.js";
+import { artifactPath, ensureDir, resolveWorkspace } from "../core/store.js";
 import { readImageDimensions } from "../core/png.js";
 import {
   decodeImage,
@@ -77,13 +86,39 @@ function assertValidPngHeaderIfPng(filePath: string): void {
 
 function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: string; rel: string; abs: string } {
   const refKey = invariant.input?.referenceArtifact;
-  if (!refKey) throw new VibecodeError("CONTRACT_INVALID", `Invariant ${invariant.id} missing input.referenceArtifact`);
+  if (!refKey || typeof refKey !== "string" || isForbiddenObjectKey(refKey)) {
+    throw new VibecodeError("CONTRACT_INVALID", `Invariant ${invariant.id} missing input.referenceArtifact`);
+  }
   const files = ctx.contract?.artifacts?.files || {};
-  const rel = files[refKey];
-  if (!rel) throw new VibecodeError("CONTRACT_INVALID", `Reference artifact ${refKey} not found in contract.artifacts.files`);
+  const rel = Object.prototype.hasOwnProperty.call(files, refKey) ? files[refKey] : undefined;
+  if (!rel || typeof rel !== "string") {
+    throw new VibecodeError("CONTRACT_INVALID", `Reference artifact ${refKey} not found in contract.artifacts.files`);
+  }
+  if (
+    STRICT_CONTROL_CHARS_RE.test(rel) ||
+    path.isAbsolute(rel) ||
+    /^[A-Za-z]:/.test(rel) ||
+    isInsideVaultDirectory(rel)
+  ) {
+    throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts and outside vault directories.");
+  }
+  const { artifactsDir } = resolveWorkspace(ctx.cwd);
   const abs = artifactPath(rel, ctx.cwd);
+  if (!isPathWithinDir(abs, artifactsDir, { allowEqual: false }) || isInsideVaultDirectory(abs)) {
+    throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts and outside vault directories.");
+  }
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-    throw new VibecodeError("CONTRACT_NOT_FOUND", `Reference artifact missing on disk: ${rel}`);
+    throw new VibecodeError("CONTRACT_NOT_FOUND", `Reference artifact missing on disk: ${redactSensitiveText(rel)}`);
+  }
+  try {
+    const realArtifacts = fs.realpathSync(artifactsDir);
+    const realAbs = fs.realpathSync(abs);
+    if (!isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) || isInsideVaultDirectory(realAbs)) {
+      throw new VibecodeError("CONFIG_INVALID", "Reference artifact symlink must remain inside .vibecode/artifacts and outside vault directories.");
+    }
+  } catch (err: unknown) {
+    if (err instanceof VibecodeError) throw err;
+    throw new VibecodeError("CONFIG_INVALID", "Reference artifact path could not be verified safely.");
   }
   return { refKey, rel, abs };
 }
@@ -128,17 +163,29 @@ function invariantSafeName(id: string): string {
 async function resolveCandidatePath(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<string> {
   const target = ctx.target;
   if (!target) throw new VibecodeError("TARGET_MISSING", "Missing --target <image-path-or-url> for image verification.");
-  if (/^https?:\/\//i.test(target)) {
-    const targetUrl =
-      typeof invariant.input?.urlPath === "string" && invariant.input.urlPath
-        ? new URL(invariant.input.urlPath, target).toString()
-        : target;
+  const trimmed = target.trim();
+  const looksLikeUriScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[a-z]:[\\/]/i.test(trimmed);
+  if (/^https?:\/\//i.test(trimmed) || looksLikeUriScheme || trimmed.startsWith("//")) {
+    let targetUrl: string;
+    try {
+      const baseUrl = parseSafeHttpBaseUrl(trimmed);
+      if (typeof invariant.input?.urlPath === "string" && invariant.input.urlPath) {
+        targetUrl = resolveSafeTargetUrl(invariant.input.urlPath, baseUrl.toString()).toString();
+      } else {
+        targetUrl = /^https?:\/\//i.test(trimmed) ? trimmed : baseUrl.toString();
+      }
+    } catch (err: unknown) {
+      throw new VibecodeError("CONFIG_INVALID", redactSensitiveText(`Invalid image target URL: ${errorMessage(err)}`));
+    }
     return captureUrlScreenshot(targetUrl, { ...ctx, currentInvariantId: invariant.id }, deps);
   }
   const abs = path.resolve(ctx.cwd || process.cwd(), target);
-  if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target image not found: ${target}`);
+  if (isInsideVaultDirectory(abs)) {
+    throw new VibecodeError("CONFIG_INVALID", "Target image path must not point inside a holdout vault directory.");
+  }
+  if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target image not found: ${redactSensitiveText(target)}`);
   if (fs.statSync(abs).isDirectory()) {
-    throw new VibecodeError("UNSUPPORTED_FORMAT", `Target image path is a directory: ${target}`);
+    throw new VibecodeError("UNSUPPORTED_FORMAT", `Target image path is a directory: ${redactSensitiveText(target)}`);
   }
   return abs;
 }

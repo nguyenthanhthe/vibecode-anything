@@ -1,7 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError } from "../core/errors.js";
+import { VibecodeError, errorMessage } from "../core/errors.js";
+import {
+  STRICT_CONTROL_CHARS_RE,
+  isForbiddenObjectKey,
+  isInsideVaultDirectory,
+  isPathWithinDir,
+  parseSafeHttpBaseUrl,
+  redactSensitiveText
+} from "../core/security.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { artifactPath, ensureDir, resolveWorkspace } from "../core/store.js";
 import { readImageDimensions } from "../core/png.js";
@@ -101,10 +109,6 @@ function listCandidateFrames(dir: string): FfmpegFrame[] {
 
 const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
 const VIDEO_URL_FALLBACK_HINT = "Pass a video file or directory of PNG keyframes with --target ./frames/";
-
-function isHttpUrl(value: string): boolean {
-  return /^https?:\/\//i.test(value.trim());
-}
 
 function resolvePlaywright(candidate: unknown): PlaywrightLike | null {
   if (!candidate || typeof candidate !== "object") return null;
@@ -252,15 +256,35 @@ export async function loadCandidateFrames(
   deps: VerifyDeps = {}
 ): Promise<FfmpegFrame[]> {
   if (!target) throw new VibecodeError("TARGET_MISSING", "Missing --target <frames-dir-or-video> for video verification.");
-  if (isHttpUrl(target)) {
-    return captureUrlCandidateFrames(target.trim(), ctx, deps);
+  const trimmed = target.trim();
+  const looksLikeUriScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[a-z]:[\\/]/i.test(trimmed);
+  if (/^https?:\/\//i.test(trimmed) || looksLikeUriScheme || trimmed.startsWith("//")) {
+    let targetUrl: string;
+    try {
+      const baseUrl = parseSafeHttpBaseUrl(trimmed);
+      targetUrl = /^https?:\/\//i.test(trimmed) ? trimmed : baseUrl.toString();
+    } catch (err: unknown) {
+      throw new VibecodeError("CONFIG_INVALID", redactSensitiveText(`Invalid video target URL: ${errorMessage(err)}`));
+    }
+    return captureUrlCandidateFrames(targetUrl, ctx, deps);
   }
-  const abs = path.resolve(ctx.cwd || process.cwd(), target);
-  if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target not found: ${target}`);
+  if (STRICT_CONTROL_CHARS_RE.test(trimmed)) {
+    throw new VibecodeError("CONFIG_INVALID", "Video target path contains control characters.");
+  }
+  const abs = path.resolve(ctx.cwd || process.cwd(), trimmed);
+  if (isInsideVaultDirectory(trimmed) || isInsideVaultDirectory(abs)) {
+    throw new VibecodeError("CONFIG_INVALID", "Target video path must not point inside a holdout vault directory.");
+  }
+  if (!fs.existsSync(abs)) throw new VibecodeError("TARGET_MISSING", `Target not found: ${redactSensitiveText(target)}`);
 
   if (fs.statSync(abs).isDirectory()) {
     const files = listFrameFiles(abs);
-    if (files.length === 0) throw new VibecodeError("UNSUPPORTED_FORMAT", `No frames found in directory: ${target}`);
+    if (files.length === 0) throw new VibecodeError("UNSUPPORTED_FORMAT", `No frames found in directory: ${redactSensitiveText(target)}`);
+    for (const f of files) {
+      if (isInsideVaultDirectory(f)) {
+        throw new VibecodeError("CONFIG_INVALID", "Target video frame path must not point inside a holdout vault directory.");
+      }
+    }
     return listCandidateFrames(abs);
   }
 
@@ -279,16 +303,23 @@ export async function loadCandidateFrames(
         },
         adapter
       );
+      for (const frame of frames) {
+        if (frame?.path && isInsideVaultDirectory(frame.path)) {
+          throw new VibecodeError("CONFIG_INVALID", "Extracted video frame path must not point inside a holdout vault directory.");
+        }
+      }
       return frames;
     } catch (err: unknown) {
       if (err instanceof VibecodeError) throw err;
       throw new VibecodeError(
         "EXEC_ERROR",
-        `Failed to extract candidate frames from ${path.basename(abs)}: ${err instanceof Error ? err.message : String(err)}`,
+        redactSensitiveText(
+          `Failed to extract candidate frames from ${path.basename(abs)}: ${err instanceof Error ? err.message : String(err)}`
+        ),
         {
           adapter: "ffmpeg",
           fallbackHint: "Pass a directory of PNG keyframes with --target ./frames/",
-          details: { source: abs }
+          details: { source: redactSensitiveText(abs) }
         }
       );
     }
@@ -308,20 +339,42 @@ function assertValidPngHeaderIfPng(filePath: string): void {
 }
 
 function resolveReferenceState(state: VideoStateExpected, ctx: OracleContext): string {
-  if (!state || !state.keyframeArtifact) {
+  if (!state || !state.keyframeArtifact || typeof state.keyframeArtifact !== "string" || isForbiddenObjectKey(state.keyframeArtifact)) {
     throw new VibecodeError("CONTRACT_INVALID", "Video state missing keyframeArtifact");
   }
   const files = ctx.contract?.artifacts?.files || {};
-  const rel = files[state.keyframeArtifact];
-  if (!rel) {
+  const rel = Object.prototype.hasOwnProperty.call(files, state.keyframeArtifact) ? files[state.keyframeArtifact] : undefined;
+  if (!rel || typeof rel !== "string") {
     throw new VibecodeError(
       "CONTRACT_INVALID",
       `Keyframe artifact ${state.keyframeArtifact} not found in contract.artifacts.files`
     );
   }
+  if (
+    STRICT_CONTROL_CHARS_RE.test(rel) ||
+    path.isAbsolute(rel) ||
+    /^[A-Za-z]:/.test(rel) ||
+    isInsideVaultDirectory(rel)
+  ) {
+    throw new VibecodeError("CONFIG_INVALID", "Keyframe artifact path must remain inside .vibecode/artifacts and outside vault directories.");
+  }
+  const { artifactsDir } = resolveWorkspace(ctx.cwd);
   const abs = artifactPath(rel, ctx.cwd);
+  if (!isPathWithinDir(abs, artifactsDir, { allowEqual: false }) || isInsideVaultDirectory(abs)) {
+    throw new VibecodeError("CONFIG_INVALID", "Keyframe artifact path must remain inside .vibecode/artifacts and outside vault directories.");
+  }
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-    throw new VibecodeError("CONTRACT_NOT_FOUND", `Keyframe artifact missing on disk: ${rel}`);
+    throw new VibecodeError("CONTRACT_NOT_FOUND", `Keyframe artifact missing on disk: ${redactSensitiveText(rel)}`);
+  }
+  try {
+    const realArtifacts = fs.realpathSync(artifactsDir);
+    const realAbs = fs.realpathSync(abs);
+    if (!isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) || isInsideVaultDirectory(realAbs)) {
+      throw new VibecodeError("CONFIG_INVALID", "Keyframe artifact symlink must remain inside .vibecode/artifacts and outside vault directories.");
+    }
+  } catch (err: unknown) {
+    if (err instanceof VibecodeError) throw err;
+    throw new VibecodeError("CONFIG_INVALID", "Keyframe artifact path could not be verified safely.");
   }
   return abs;
 }
@@ -491,12 +544,30 @@ async function verifyTimeline(invariant: Invariant, ctx: OracleContext, deps: Ve
   }
 
   let candStates: ExtractedVideoState[];
-  const targetIsUrl = Boolean(ctx.target && isHttpUrl(ctx.target));
-  const normalizedTarget = targetIsUrl
-    ? ctx.target.trim()
-    : ctx.target
-      ? path.resolve(ctx.cwd || process.cwd(), ctx.target)
-      : null;
+  const trimmedTarget = ctx.target ? ctx.target.trim() : "";
+  const looksLikeUriScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmedTarget) && !/^[a-z]:[\\/]/i.test(trimmedTarget);
+  const targetIsUri = Boolean(trimmedTarget && (/^https?:\/\//i.test(trimmedTarget) || looksLikeUriScheme || trimmedTarget.startsWith("//")));
+  let targetIsUrl = false;
+  let normalizedTarget: string | null = null;
+  if (trimmedTarget) {
+    if (targetIsUri) {
+      try {
+        const baseUrl = parseSafeHttpBaseUrl(trimmedTarget);
+        targetIsUrl = true;
+        normalizedTarget = /^https?:\/\//i.test(trimmedTarget) ? trimmedTarget : baseUrl.toString();
+      } catch (err: unknown) {
+        throw new VibecodeError("CONFIG_INVALID", redactSensitiveText(`Invalid video target URL: ${errorMessage(err)}`));
+      }
+    } else {
+      if (STRICT_CONTROL_CHARS_RE.test(trimmedTarget)) {
+        throw new VibecodeError("CONFIG_INVALID", "Video target path contains control characters.");
+      }
+      normalizedTarget = path.resolve(ctx.cwd || process.cwd(), trimmedTarget);
+      if (isInsideVaultDirectory(trimmedTarget) || isInsideVaultDirectory(normalizedTarget)) {
+        throw new VibecodeError("CONFIG_INVALID", "Target video path must not point inside a holdout vault directory.");
+      }
+    }
+  }
   const cacheToken = !normalizedTarget
     ? null
     : targetIsUrl
@@ -515,9 +586,15 @@ async function verifyTimeline(invariant: Invariant, ctx: OracleContext, deps: Ve
           {
             adapter: targetIsUrl ? "playwright" : "ffmpeg",
             fallbackHint: "Pass a directory of PNG keyframes with --target ./frames/",
-            details: { source: normalizedTarget, framePath: f?.path ?? null }
+            details: {
+              source: normalizedTarget ? redactSensitiveText(normalizedTarget) : null,
+              framePath: f?.path ? redactSensitiveText(f.path) : null
+            }
           }
         );
+      }
+      if (isInsideVaultDirectory(f.path)) {
+        throw new VibecodeError("CONFIG_INVALID", "Extracted video frame path must not point inside a holdout vault directory.");
       }
       assertValidPngHeaderIfPng(f.path);
     }

@@ -817,3 +817,23 @@ test("http_workflow: cookieJar=false, bodyExact/bodyContains/regex jsonPaths, fi
   assertZeroSecretLeakage(outcome, ["no_persist_123"]);
 });
 
+test("http_workflow blocks cross-origin and protocol-relative step.path SSRF redirects without invoking fetch", async () => {
+  let calls = 0;
+  const mockFetch = async (): Promise<HttpResponseObservation> => {
+    calls++;
+    return { status: 200, headers: {}, text: "{}", json: {} };
+  };
+
+  for (const hostilePath of ["https://evil.test/steal", "//169.254.169.254/latest/meta-data/", "\\\\evil.test\\share"]) {
+    const out = await verifyInvariant(
+      makeWorkflowInvariant({ steps: [{ id: "ssrf", path: hostilePath }] }),
+      { target: "http://127.0.0.1:9999" },
+      { fetchWithTimeout: mockFetch }
+    );
+    assert.equal(out.status, "fail", `must reject ${hostilePath}`);
+    assert.match((out.failures ?? []).join("\n"), /invalid URL/i);
+  }
+  assert.equal(calls, 0);
+});
+
+

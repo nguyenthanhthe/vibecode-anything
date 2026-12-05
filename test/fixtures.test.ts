@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { VibecodeError } from "../dist/core/errors.js";
 import {
@@ -1053,6 +1055,44 @@ test("directory snapshot rollback blocks planted symlinks inside snapshotted dir
   } finally {
     cleanupDir(workspaceDir);
     cleanupDir(outsideDir);
+  }
+});
+
+test("bare-Node HTTP hook timeout regression: unresolved fetchImpl still aborts and rejects with EXEC_TIMEOUT", () => {
+  const cwd = makeTempDir("vibecode-bare-http-timeout-");
+  try {
+    const fixturesUrl = pathToFileURL(path.resolve("dist/core/fixtures.js")).href;
+    const bareScript = [
+      `import { runWithFixtures } from ${JSON.stringify(fixturesUrl)};`,
+      "const hangingFetch = (_url, init) => new Promise((_resolve, reject) => {",
+      "  init?.signal?.addEventListener('abort', () => {",
+      "    const err = new Error('The operation was aborted');",
+      "    err.name = 'AbortError';",
+      "    reject(err);",
+      "  });",
+      "});",
+      "let code = null;",
+      "try {",
+      "  await runWithFixtures(",
+      "    { httpSetup: [{ method: 'POST', path: '/hang', timeoutMs: 60 }] },",
+      `    { cwd: ${JSON.stringify(cwd)}, target: "http://127.0.0.1:4567", fetchImpl: hangingFetch },`,
+      "    async () => 'never'",
+      "  );",
+      "} catch (err) {",
+      "  code = err && typeof err === 'object' ? err.code : null;",
+      "}",
+      "if (code !== 'EXEC_TIMEOUT') { console.error('UNEXPECTED:', code); process.exit(2); }",
+      "console.log('BARE_FIXTURE_TIMEOUT_OK');"
+    ].join("\n");
+
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", bareScript], {
+      encoding: "utf8",
+      timeout: 5_000
+    });
+    assert.equal(child.status, 0, `Bare Node fixture timeout process failed (stderr=${child.stderr}, stdout=${child.stdout})`);
+    assert.match(child.stdout, /BARE_FIXTURE_TIMEOUT_OK/);
+  } finally {
+    cleanupDir(cwd);
   }
 });
 

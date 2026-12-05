@@ -1,5 +1,18 @@
-import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
+import {
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type SpawnSyncOptionsWithStringEncoding,
+  type SpawnSyncReturns
+} from "node:child_process";
 import type { CommandExecOptions, CommandExecResult } from "./types.js";
+
+const DEFAULT_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+
+export interface SpawnBoundedCommandOptions extends CommandExecOptions {
+  maxBufferBytes?: number;
+  flattenWindowsCmdNewlines?: boolean;
+}
 
 /**
  * Cross-platform quote-aware command tokenizer.
@@ -141,4 +154,206 @@ export function runCommand(
     durationMs: Date.now() - started,
     error: res.error || null
   };
+}
+
+function appendBoundedChunk(chunks: Buffer[], currentBytes: number, chunk: Buffer | string, maxBytes: number): number {
+  if (currentBytes >= maxBytes) return currentBytes;
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+  const remaining = maxBytes - currentBytes;
+  if (buf.length <= remaining) {
+    chunks.push(buf);
+    return currentBytes + buf.length;
+  }
+  chunks.push(buf.subarray(0, remaining));
+  return maxBytes;
+}
+
+/** Terminates a spawned child and its process group/tree across POSIX and Windows. */
+export function killProcessTree(child: ChildProcess): void {
+  if (child.pid) {
+    if (process.platform === "win32") {
+      try {
+        spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          windowsHide: true,
+          timeout: 5000,
+          stdio: "ignore"
+        });
+      } catch {
+        // Fallback to direct child kill below.
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore if already exited.
+      }
+      return;
+    }
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore if already exited.
+      }
+      return;
+    }
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // Ignore if already exited.
+  }
+}
+
+/**
+ * Executes an async command with deterministic stdio handling, bounded output buffering,
+ * and full process-tree termination on timeout.
+ */
+export async function spawnBoundedCommand(
+  target: string,
+  args: readonly (string | number | boolean)[] = [],
+  options: SpawnBoundedCommandOptions = {}
+): Promise<CommandExecResult> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const maxBufferBytes =
+    typeof options.maxBufferBytes === "number" && Number.isFinite(options.maxBufferBytes) && options.maxBufferBytes >= 0
+      ? Math.floor(options.maxBufferBytes)
+      : DEFAULT_MAX_BUFFER_BYTES;
+  const strArgs = args.map(String);
+  const useShell = Boolean(options.shell);
+  const winCmd = !useShell && isWindowsCmdShim(target);
+  const env = options.env ? { ...process.env, ...options.env } : process.env;
+  const started = Date.now();
+
+  let child: ChildProcess;
+  try {
+    if (winCmd) {
+      const winArgs = options.flattenWindowsCmdNewlines
+        ? strArgs.map((arg) => arg.replace(/[\r\n]+/g, " "))
+        : strArgs;
+      const spec = buildWindowsCmdSpawn(target, winArgs);
+      child = spawn(spec.command, spec.args, {
+        cwd: options.cwd,
+        env,
+        shell: false,
+        windowsVerbatimArguments: spec.windowsVerbatimArguments,
+        windowsHide: true,
+        detached: false,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } else {
+      child = spawn(target, strArgs, {
+        cwd: options.cwd,
+        env,
+        shell: useShell,
+        windowsHide: true,
+        detached: process.platform !== "win32",
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    }
+  } catch (err: unknown) {
+    const errObj = err instanceof Error ? err : new Error(String(err));
+    return {
+      exitCode: null,
+      signal: null,
+      stdout: "",
+      stderr: errObj.message,
+      timedOut: false,
+      durationMs: Date.now() - started,
+      error: errObj
+    };
+  }
+
+  return new Promise<CommandExecResult>((resolve) => {
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let spawnErr: Error | null = null;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    let timeoutTimer: NodeJS.Timeout | null = null;
+    let postKillTimer: NodeJS.Timeout | null = null;
+
+    const finish = (code: number | null, signal: NodeJS.Signals | null, err: Error | null): void => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (postKillTimer) {
+        clearTimeout(postKillTimer);
+        postKillTimer = null;
+      }
+      if (timedOut) {
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }
+      resolve({
+        exitCode: timedOut ? null : code,
+        signal: signal || (timedOut ? "SIGKILL" : null),
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        timedOut,
+        durationMs: Date.now() - started,
+        error: err
+      });
+    };
+
+    child.stdout?.on("error", () => {});
+    child.stderr?.on("error", () => {});
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdoutBytes = appendBoundedChunk(stdoutChunks, stdoutBytes, chunk, maxBufferBytes);
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderrBytes = appendBoundedChunk(stderrChunks, stderrBytes, chunk, maxBufferBytes);
+    });
+
+    child.stdin?.on("error", () => {});
+    if (options.stdin !== undefined && options.stdin !== null) {
+      child.stdin?.end(String(options.stdin));
+    } else {
+      child.stdin?.end();
+    }
+
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        killProcessTree(child);
+        postKillTimer = setTimeout(() => {
+          finish(null, "SIGKILL", spawnErr);
+        }, 500);
+        postKillTimer.unref?.();
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+    }
+
+    child.on("error", (err: Error) => {
+      spawnErr = err;
+      finish(null, null, err);
+    });
+
+    child.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+      exitCode = code;
+      exitSignal = signal;
+      if (timedOut && !settled) {
+        if (postKillTimer) clearTimeout(postKillTimer);
+        postKillTimer = setTimeout(() => {
+          finish(null, signal ?? "SIGKILL", spawnErr);
+        }, 150);
+        postKillTimer.unref?.();
+      }
+    });
+
+    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
+      finish(code ?? exitCode, signal ?? exitSignal, spawnErr);
+    });
+  });
 }

@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import { diagnoseReport } from "../diagnostics/diagnose.js";
+import { appendTrendEntry } from "../diagnostics/trends.js";
 import { ingest } from "../ingestors/index.js";
-import { verifyContract } from "../oracles/index.js";
+import { redactRuntimeVarsDeep, verifyContract } from "../oracles/index.js";
+import type { PluginRegistry } from "../plugins/registry.js";
 import {
   detectAvailableAgent,
   invokeAgent,
@@ -13,7 +16,9 @@ import {
 } from "./agent-adapter.js";
 import { VibecodeError, toDiagnostic } from "./errors.js";
 import { sha256Text } from "./fs-snapshot.js";
+import { normalizeConcurrency } from "./scheduler.js";
 import { makeDefaultContract, VALID_DOMAINS } from "./schema.js";
+import { isHoldoutResultRecord, redactSensitiveText } from "./security.js";
 import { deriveDefaultSlices } from "./slices.js";
 import { writeSpecFile } from "./spec-writer.js";
 import {
@@ -24,6 +29,13 @@ import {
   writeContract,
   writeLastReport
 } from "./store.js";
+import {
+  redactRuntimeVars,
+  validateRuntimeVarsObject,
+  validateTargetMapObject,
+  type TargetMap
+} from "./target-map.js";
+import { VALID_VERIFY_MODES } from "./visual-semantic.js";
 import type {
   ContractSlice,
   ContractV02,
@@ -34,6 +46,7 @@ import type {
   OracleContext,
   ParityReport,
   VerifyDeps,
+  VerifyMode,
   WorkspacePaths
 } from "./types.js";
 
@@ -53,7 +66,15 @@ export interface RunHistoryEntry {
 }
 
 export interface RunLoopOptions {
-  target: string;
+  target?: string;
+  targets?: TargetMap;
+  vars?: Record<string, string>;
+  mode?: VerifyMode;
+  concurrency?: number;
+  skipFixtures?: boolean;
+  allowFixtureCommands?: boolean;
+  pluginRegistry?: PluginRegistry;
+  recordTrends?: boolean;
   cwd?: string;
   source?: string;
   domain?: string;
@@ -302,21 +323,47 @@ function isFailingResult(result: InvariantResult, strict: boolean): boolean {
   return false;
 }
 
+function scrubRunText(text: string, vars?: Record<string, string>): string {
+  return vars && Object.keys(vars).length > 0 ? redactRuntimeVars(text, vars) : redactSensitiveText(text);
+}
+
+function scrubTargetMapForDisplay(targets?: TargetMap, vars?: Record<string, string>): TargetMap | undefined {
+  if (!targets) return undefined;
+  const out: TargetMap = {};
+  for (const [k, v] of Object.entries(targets)) {
+    if (typeof v === "string" && v.trim().length > 0) {
+      out[k as Domain] = scrubRunText(v, vars);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function attachVisibleReproCommands(
   report: ParityReport,
   target: string,
+  targets: TargetMap | undefined,
   strict: boolean,
-  holdoutIds: ReadonlySet<string>
+  holdoutIds: ReadonlySet<string>,
+  vars?: Record<string, string>
 ): void {
-  const escapedTarget = target.replace(/"/g, '\\"');
+  const safeTarget = target.trim() ? scrubRunText(target, vars) : "";
+  const safeTargetMapFlag =
+    !safeTarget && targets
+      ? Object.entries(scrubTargetMapForDisplay(targets, vars) ?? {})
+          .map(([d, t]) => `--target-map "${String(d)}=${String(t).replace(/"/g, '\\"')}"`)
+          .join(" ")
+      : "";
+  const targetFlag = safeTarget
+    ? `--target "${safeTarget.replace(/"/g, '\\"')}"`
+    : safeTargetMapFlag;
   const strictSuffix = strict ? " --strict" : "";
   for (const r of report.results || []) {
     if (r.metrics?.redacted === true || holdoutIds.has(r.id)) {
       if ("repro" in r) delete r.repro;
       continue;
     }
-    if (r.status === "fail" || r.status === "error") {
-      r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}`;
+    if ((r.status === "fail" || r.status === "error") && targetFlag) {
+      r.repro = `vibecode-anything verify ${targetFlag} --invariant ${r.id}${strictSuffix}`;
     }
   }
 }
@@ -340,18 +387,20 @@ function extractDiffPngPaths(report: ParityReport, holdoutIds: ReadonlySet<strin
   return paths;
 }
 
-function formatDiffSummary(diff: Record<string, unknown> | undefined): string | undefined {
+function formatDiffSummary(diff: Record<string, unknown> | undefined, vars?: Record<string, string>): string | undefined {
   if (!diff || Object.keys(diff).length === 0) return undefined;
   const golden = diff.goldenStdout as { unified?: unknown } | undefined;
   if (golden && typeof golden.unified === "string" && golden.unified.trim().length > 0) {
-    return golden.unified.slice(0, MAX_DIFF_JSON_CHARS);
+    const clean = scrubRunText(golden.unified, vars);
+    return clean.slice(0, MAX_DIFF_JSON_CHARS);
   }
   try {
     const serialized = JSON.stringify(diff, null, 2);
     if (!serialized || serialized === "{}") return undefined;
-    return serialized.length > MAX_DIFF_JSON_CHARS
-      ? `${serialized.slice(0, MAX_DIFF_JSON_CHARS)}\n... [truncated]`
-      : serialized;
+    const clean = scrubRunText(serialized, vars);
+    return clean.length > MAX_DIFF_JSON_CHARS
+      ? `${clean.slice(0, MAX_DIFF_JSON_CHARS)}\n... [truncated]`
+      : clean;
   } catch {
     return undefined;
   }
@@ -360,7 +409,8 @@ function formatDiffSummary(diff: Record<string, unknown> | undefined): string | 
 function buildFailingSummary(
   report: ParityReport,
   holdoutIds: ReadonlySet<string>,
-  strict: boolean
+  strict: boolean,
+  vars?: Record<string, string>
 ): AgentFailingSummaryItem[] {
   const summary: AgentFailingSummaryItem[] = [];
   for (const r of report.results || []) {
@@ -373,19 +423,22 @@ function buildFailingSummary(
         status: r.status,
         failures:
           r.failures && r.failures.length > 0
-            ? [...r.failures]
+            ? r.failures.map((f) => scrubRunText(f, vars))
             : ["Holdout invariant failed (expected details redacted)"]
       });
       continue;
     }
 
-    const diffSummary = formatDiffSummary(r.diff);
+    const diffSummary = formatDiffSummary(r.diff, vars);
     summary.push({
       id: r.id,
       severity: r.severity,
       status: r.status,
-      failures: r.failures && r.failures.length > 0 ? [...r.failures] : [r.reason || "Invariant failed"],
-      ...(r.repro ? { repro: r.repro } : {}),
+      failures:
+        r.failures && r.failures.length > 0
+          ? r.failures.map((f) => scrubRunText(f, vars))
+          : [scrubRunText(r.reason || "Invariant failed", vars)],
+      ...(r.repro ? { repro: scrubRunText(r.repro, vars) } : {}),
       ...(diffSummary ? { diffSummary } : {})
     });
   }
@@ -435,14 +488,30 @@ function isStagnant(previous: RunHistoryEntry, current: RunHistoryEntry): boolea
 }
 
 function validateOptions(options: RunLoopOptions): {
+  target: string;
+  targets?: TargetMap;
+  vars?: Record<string, string>;
+  mode?: VerifyMode;
+  concurrency?: number;
   maxIterations: number;
   maxMinutes: number;
   plateauLimit: number;
   timeoutMs: number;
 } {
-  if (typeof options.target !== "string" || !options.target.trim()) {
-    throw new VibecodeError("TARGET_MISSING", "Missing target for closed-loop run.");
+  const target = typeof options.target === "string" ? options.target.trim() : "";
+  const targets = options.targets !== undefined ? validateTargetMapObject(options.targets) : undefined;
+  const hasTargets = Boolean(targets && Object.keys(targets).length > 0);
+  if (!target && !hasTargets) {
+    throw new VibecodeError("TARGET_MISSING", "Missing target (or targets map) for closed-loop run.");
   }
+  const vars = options.vars !== undefined ? validateRuntimeVarsObject(options.vars) : undefined;
+  if (options.mode !== undefined && !VALID_VERIFY_MODES.has(options.mode)) {
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Invalid verify mode: ${String(options.mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+    );
+  }
+  const concurrency = options.concurrency !== undefined ? normalizeConcurrency(options.concurrency) : undefined;
 
   const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   if (!Number.isInteger(maxIterations) || maxIterations < 1) {
@@ -476,14 +545,34 @@ function validateOptions(options: RunLoopOptions): {
     );
   }
 
-  return { maxIterations, maxMinutes, plateauLimit, timeoutMs };
+  return {
+    target,
+    ...(hasTargets ? { targets } : {}),
+    ...(vars ? { vars } : {}),
+    ...(options.mode !== undefined ? { mode: options.mode } : {}),
+    ...(concurrency !== undefined ? { concurrency } : {}),
+    maxIterations,
+    maxMinutes,
+    plateauLimit,
+    timeoutMs
+  };
 }
 
 export async function runClosedLoop(
   options: RunLoopOptions,
   deps: RunLoopDeps = {}
 ): Promise<RunLoopResult> {
-  const { maxIterations, maxMinutes, plateauLimit, timeoutMs } = validateOptions(options);
+  const {
+    target,
+    targets,
+    vars,
+    mode,
+    concurrency,
+    maxIterations,
+    maxMinutes,
+    plateauLimit,
+    timeoutMs
+  } = validateOptions(options);
   const parsedAgent = parseAgentSpec(options.agent);
   const workspace = resolveWorkspace(options.cwd ?? process.cwd());
   const historyPath = resolveHistoryPath(workspace.rootDir);
@@ -559,10 +648,24 @@ export async function runClosedLoop(
   let agentAttempts = 0;
   let lastRecordedInvariantCount = -1;
 
+  const safeTargetsForPrompt = scrubTargetMapForDisplay(targets, vars);
+  const safeDisplayTarget = target
+    ? scrubRunText(target, vars)
+    : safeTargetsForPrompt
+      ? JSON.stringify(safeTargetsForPrompt)
+      : "";
+
   const verifyScope = async (invariantIds?: string[]): Promise<{ report: ParityReport; durationMs: number }> => {
     const started = Date.now();
     const ctx: OracleContext = {
-      target: options.target,
+      target,
+      ...(targets ? { targets } : {}),
+      ...(vars ? { vars } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      ...(options.skipFixtures ? { skipFixtures: true } : {}),
+      ...(options.allowFixtureCommands ? { allowFixtureCommands: true } : {}),
+      ...(options.pluginRegistry ? { pluginRegistry: options.pluginRegistry } : {}),
       cwd: workspace.rootDir,
       contract,
       artifactsDir: workspace.artifactsDir,
@@ -576,16 +679,45 @@ export async function runClosedLoop(
       runtimeCache: {}
     };
     const report = await verifyContract(contract, ctx, deps.verifyDeps ?? {});
-    attachVisibleReproCommands(report, options.target, strict, holdoutIds);
+    attachVisibleReproCommands(report, target, targets, strict, holdoutIds, vars);
     return { report, durationMs: Date.now() - started };
   };
 
-  const persistState = (reportToSave: ParityReport | null): void => {
+  const persistState = (reportToSave: ParityReport | null, stoppedReason: RunStopReason): void => {
     if (iterations.length > 0) {
       writeRunHistory(workspace.rootDir, iterations);
     }
     if (reportToSave) {
       writeLastReport(reportToSave, workspace.rootDir);
+      if (options.recordTrends !== false && stoppedReason !== "contract_tampered") {
+        try {
+          const activeHoldoutIds = new Set<string>(holdoutIds);
+          try {
+            for (const h of readHoldouts(workspace.rootDir)) {
+              activeHoldoutIds.add(h.id);
+            }
+          } catch {
+            // Keep preloaded holdoutIds if vault cannot be re-read.
+          }
+          const reportForTrends: ParityReport =
+            activeHoldoutIds.size > 0
+              ? {
+                  ...reportToSave,
+                  results: (reportToSave.results || []).map((r) =>
+                    activeHoldoutIds.has(r.id) || isHoldoutResultRecord(r)
+                      ? { ...r, metrics: { ...(r.metrics ?? {}), holdout: true, redacted: true } }
+                      : r
+                  )
+                }
+              : reportToSave;
+          const safeReportForTrends = vars ? redactRuntimeVarsDeep(reportForTrends, vars) : reportForTrends;
+          appendTrendEntry(workspace.rootDir, safeReportForTrends, {
+            ...(mode !== undefined ? { mode } : {})
+          });
+        } catch {
+          // Non-fatal if workspace trends path is disallowed or inaccessible.
+        }
+      }
     }
   };
 
@@ -595,7 +727,7 @@ export async function runClosedLoop(
     reportToSave: ParityReport | null,
     extra: { tamperedFiles?: string[]; diagnostic?: Diagnostic } = {}
   ): RunLoopResult => {
-    persistState(reportToSave);
+    persistState(reportToSave, stoppedReason);
     return {
       ok,
       dryRun: false,
@@ -657,14 +789,30 @@ export async function runClosedLoop(
 
       agentAttempts += 1;
       const beforeHashes = snapshotProtectedFiles(workspace);
+      let diagnosisBrief: string | undefined;
+      try {
+        const diag = await diagnoseReport(currentReport, {
+          contract,
+          cwd: workspace.rootDir,
+          includeVisualHeatmap: false,
+          maxBriefChars: 1200
+        });
+        if (diag.repairBrief && diag.repairBrief.trim()) {
+          diagnosisBrief = scrubRunText(diag.repairBrief, vars);
+        }
+      } catch {
+        // Non-fatal: proceed with failingSummary only.
+      }
       const invokeCtx: AgentInvokeContext = {
         workspaceDir: workspace.rootDir,
         specPath: workspace.specPath,
-        target: options.target,
+        target: safeDisplayTarget,
+        ...(safeTargetsForPrompt ? { targets: safeTargetsForPrompt } : {}),
         ...(sliceId ? { sliceId } : {}),
         iteration: agentAttempts,
         maxIterations,
-        failingSummary: buildFailingSummary(currentReport, holdoutIds, strict)
+        failingSummary: buildFailingSummary(currentReport, holdoutIds, strict, vars),
+        ...(diagnosisBrief ? { diagnosisBrief } : {})
       };
 
       let agentResult;
@@ -712,7 +860,10 @@ export async function runClosedLoop(
             diagnostic: {
               code: "QUOTA_EXCEEDED",
               message: `Agent "${agentResult.agent}" stopped due to quota or rate limit.`,
-              details: { exitCode: agentResult.exitCode, stderr: agentResult.stderr.slice(0, 500) }
+              details: {
+                exitCode: agentResult.exitCode,
+                stderr: scrubRunText(agentResult.stderr.slice(0, 500), vars)
+              }
             }
           })
         };
@@ -728,7 +879,10 @@ export async function runClosedLoop(
               message: agentResult.timedOut
                 ? `Agent "${agentResult.agent}" timed out after ${timeoutMs}ms.`
                 : `Agent "${agentResult.agent}" exited with code ${String(agentResult.exitCode)}.`,
-              details: { exitCode: agentResult.exitCode, stderr: agentResult.stderr.slice(0, 500) }
+              details: {
+                exitCode: agentResult.exitCode,
+                stderr: scrubRunText(agentResult.stderr.slice(0, 500), vars)
+              }
             }
           })
         };

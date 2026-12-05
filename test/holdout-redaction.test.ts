@@ -846,3 +846,56 @@ process.exit(9);
     }
   });
 });
+
+test("anti-cheat: catches perf_budget constant stubs while avoiding false positives on passing perf_budget and fsDiff/fsEffects probes", () => {
+  const perfInvs: Invariant[] = [
+    {
+      id: "perf-a",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "endpoint A",
+      tags: [],
+      input: { path: "/users", runs: 2, warmupRuns: 0 },
+      expected: { maxP95Ms: 1000, status: 200, maxBytes: 100 },
+      tolerance: {}
+    },
+    {
+      id: "perf-b",
+      domain: "api",
+      type: "perf_budget",
+      severity: "hard",
+      description: "endpoint B",
+      tags: [],
+      input: { path: "/orders", runs: 2, warmupRuns: 0 },
+      expected: { maxP95Ms: 1000, status: 200, minBytes: 500 },
+      tolerance: {}
+    }
+  ];
+  const perfResults: InvariantResult[] = [
+    { id: "perf-a", type: "perf_budget", severity: "hard", status: "pass", score: 1, metrics: { candidateOutputHash: "same-perf-stub" } },
+    { id: "perf-b", type: "perf_budget", severity: "hard", status: "fail", score: 0, failures: ["payload minBytes 20 < minBytes 500"], metrics: { candidateOutputHash: "same-perf-stub" } }
+  ];
+  const perfVerdict = evaluateAntiCheat(perfInvs, perfResults);
+  assert.equal(perfVerdict.status, "suspected");
+  assert.ok(perfVerdict.reasons.some((r) => r.startsWith("STUB_CONSTANT_OUTPUT:")));
+
+  // Negative control: two passing perf_budget health/ready checks returning identical bytes remain clean
+  const perfCleanResults: InvariantResult[] = [
+    { id: "perf-a", type: "perf_budget", severity: "hard", status: "pass", score: 1, metrics: { candidateOutputHash: "same-ok" } },
+    { id: "perf-b", type: "perf_budget", severity: "hard", status: "pass", score: 1, metrics: { candidateOutputHash: "same-ok" } }
+  ];
+  assert.deepEqual(evaluateAntiCheat(perfInvs, perfCleanResults), { status: "clean", reasons: [] });
+
+  // Negative control: CLI probes differing by fsEffects / fsDiff must not false-positive when stdout is empty
+  const fsInvs: Invariant[] = [
+    makeCliInvariant({ id: "fs-1", input: { args: ["write", "a.txt"], fsDiff: true }, expected: { exitCode: 0, fsEffects: [{ path: "a.txt", status: "created" }] } }),
+    makeCliInvariant({ id: "fs-2", input: { args: ["write", "b.txt"], fsDiff: true }, expected: { exitCode: 0, fsEffects: [{ path: "b.txt", status: "created" }] } })
+  ];
+  const fsResults: InvariantResult[] = [
+    { id: "fs-1", type: "command", severity: "hard", status: "pass", score: 1, metrics: { candidateOutputHash: "empty" } },
+    { id: "fs-2", type: "command", severity: "hard", status: "pass", score: 1, metrics: { candidateOutputHash: "empty" } }
+  ];
+  assert.deepEqual(evaluateAntiCheat(fsInvs, fsResults), { status: "clean", reasons: [] });
+});
+

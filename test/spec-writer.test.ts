@@ -726,3 +726,109 @@ test("buildSpecMarkdown redacts sensitive headers across http/web_route and rend
   assert.ok(md.includes("- **No Page Errors:** `true`"));
   assert.ok(md.includes("- **No Server Errors:** `true`"));
 });
+
+test("buildSpecMarkdown redacts secrets across command (args/env/stdin/cwd), http (path/query/body), http_workflow (steps/vars), and ws_protocol (path/query/steps)", () => {
+  const secrets = [
+    "cmdArgSecretToken999",
+    "cmdStdinSecretToken888",
+    "cmdEnvSecretValue777",
+    "cmdEnvCustomBearer666",
+    "httpPathQuerySecret555",
+    "httpQueryParamSecret444",
+    "httpBodyStringSecret333",
+    "httpBodyJsonSecret222",
+    "wfVarPlainSecret111",
+    "wfVarBearerSecret000",
+    "wfStepQuerySecret123",
+    "wfStepBodySecret456",
+    "wfFinallyBodySecret789",
+    "wsPathSecretToken321",
+    "wsQuerySecret654",
+    "wsStepPayloadSecret987"
+  ];
+  const vaultLeak = "/tmp/ws/.vibecode-vault/holdouts.json";
+
+  const contract = makeBaseContract({
+    target: {
+      name: "redaction-symmetry",
+      domains: ["cli", "api"],
+      sources: [{ id: "src-1", kind: "cli", ref: "node ./app.js", meta: {} }]
+    },
+    invariants: [
+      makeInvariant("inv-cmd-secrets", "cli", "command", "hard", {
+        input: {
+          args: ["--auth", `Bearer ${secrets[0]}`, vaultLeak],
+          stdin: `token=${secrets[1]}\nAuthorization: Bearer ${secrets[1]}\npath=${vaultLeak}`,
+          env: {
+            API_TOKEN: secrets[2],
+            CUSTOM_NOTE: `Bearer ${secrets[3]}`
+          },
+          cwd: `/work/.vibecode-vault/sub`
+        },
+        expected: { exitCode: 0 }
+      }),
+      makeInvariant("inv-http-secrets", "api", "http", "hard", {
+        input: {
+          method: "POST",
+          path: `/v1/login?api_key=${secrets[4]}&page=2`,
+          query: { token: secrets[5], note: `Bearer ${secrets[5]}`, page: 2 },
+          body: `Bearer ${secrets[6]} ${vaultLeak}`
+        },
+        expected: { status: 200 }
+      }),
+      makeInvariant("inv-http-json-body-secrets", "api", "http", "hard", {
+        input: {
+          method: "POST",
+          path: "/v1/payload",
+          body: { password: secrets[7], nested: { note: `Authorization: Bearer ${secrets[7]}` } }
+        },
+        expected: { status: 200 }
+      }),
+      makeInvariant("inv-wf-secrets", "api", "http_workflow", "hard", {
+        input: {
+          vars: {
+            ADMIN_TOKEN: secrets[8],
+            BENIGN_KEY: `Bearer ${secrets[9]} ${vaultLeak}`
+          },
+          steps: [
+            {
+              id: "step-1",
+              method: "POST",
+              path: `/auth?access_token=${secrets[10]}`,
+              query: { secret: secrets[10], ok: "yes" },
+              body: { clientSecret: secrets[11], raw: `Bearer ${secrets[11]}` }
+            }
+          ],
+          finallySteps: [
+            {
+              id: "fin-1",
+              method: "POST",
+              path: `/cleanup?token=${secrets[12]}`,
+              body: `Bearer ${secrets[12]}`
+            }
+          ]
+        } as unknown as Invariant["input"]
+      }),
+      makeInvariant("inv-ws-secrets", "api", "ws_protocol", "hard", {
+        input: {
+          path: `/ws?token=${secrets[13]}`,
+          query: { api_key: secrets[14], channel: "public" },
+          steps: [
+            { action: "send", json: { authToken: secrets[15], message: `Bearer ${secrets[15]}` } },
+            { action: "expect", textContains: "ok" }
+          ]
+        } as unknown as Invariant["input"],
+        expected: { closeCode: 1000 }
+      })
+    ]
+  });
+
+  const md = buildSpecMarkdown(contract);
+  for (const s of [...secrets, ".vibecode-vault", "holdouts.json"]) {
+    assert.equal(md.includes(s), false, `buildSpecMarkdown leaked secret/vault: ${s}`);
+  }
+  assert.ok(md.includes("[REDACTED]"));
+  assert.ok(md.includes("[REDACTED_VAULT]"));
+  assert.ok(md.includes('"channel": "public"'));
+  assert.ok(md.includes('"page": 2'));
+});

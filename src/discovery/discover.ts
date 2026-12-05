@@ -11,13 +11,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import {
+  ANSI,
+  FORBIDDEN_OBJECT_KEYS,
+  clampInt,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
   isEnvExampleFileName,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe,
   isSecretRelativePath,
-  redactSensitiveText
+  redactSensitiveText,
+  safeOwnProp,
+  sanitizeSingleLine,
+  styleAnsi
 } from "../core/security.js";
 import type { Domain, IngestDomain } from "../core/types.js";
 import {
@@ -56,7 +63,17 @@ export const IGNORED_DISCOVERY_DIRS: ReadonlySet<string> = new Set([
 export type FrameworkEcosystem = "node" | "python" | "rust" | "go" | "generic";
 export type FrameworkCategory = "api" | "web" | "fullstack" | "cli";
 export type EntrypointKind = "cli" | "repo" | "server" | "script";
-export type SpecKind = "openapi" | "graphql" | "postman" | "http-file" | "har";
+export type SpecKind =
+  | "openapi"
+  | "asyncapi"
+  | "openrpc"
+  | "proto"
+  | "graphql"
+  | "postman"
+  | "insomnia"
+  | "bruno"
+  | "http-file"
+  | "har";
 export type ManifestKind =
   | "package.json"
   | "pyproject.toml"
@@ -233,7 +250,7 @@ const RUST_DEP_TO_FRAMEWORK: Readonly<Record<string, string>> = {
   clap: "clap"
 };
 
-const DANGEROUS_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const DANGEROUS_OBJECT_KEYS = FORBIDDEN_OBJECT_KEYS;
 const EXCLUDED_MANIFEST_SEGMENTS = new Set([".git", ".vibecode", ".vibecode-vault", "node_modules"]);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f]+/g;
@@ -309,11 +326,18 @@ const COMMON_REPO_ENTRY_FILES = new Set([
 
 const TEST_OR_FIXTURE_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|__mocks__|fixtures)\//i;
 const TEST_FILENAME_RE = /\.(?:test|spec|stories|d)\.[a-z0-9]+$/i;
+const IMPORTABLE_TEST_FILENAME_RE =
+  /(?:\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)|^test_.*\.py$|_test\.py$)$/i;
 const EXAMPLE_PATH_RE = /(?:^|\/)(?:examples?|demos?|samples?|benchmarks?)\//i;
+const NON_APP_PORT_PATH_RE = /(?:^|\/)(?:examples?|demos?|samples?|benchmarks?|docs?|site|website)\//i;
 const MAKEFILE_NAMES = new Set(["makefile", "gnumakefile"]);
 const REQUIREMENTS_FILE_RE = /^requirements(?:-[a-z0-9._-]+)?\.txt$/i;
 
 const OPENAPI_YAML_HEADER_RE = /^\s*(?:openapi|swagger)\s*:/m;
+const ASYNCAPI_YAML_HEADER_RE = /^\s*asyncapi\s*:/m;
+const OPENRPC_YAML_HEADER_RE = /^\s*openrpc\s*:/m;
+const INSOMNIA_YAML_TYPE_RE = /^\s*_type\s*:\s*["']?export["']?\s*$/m;
+const INSOMNIA_YAML_FORMAT_RE = /^\s*__export_format\s*:\s*\d+/m;
 const ENV_PORT_LINE_RE = /^\s*(?:export\s+)?(?:[A-Z0-9_]*_)?PORT\s*=\s*["']?(\d{1,5})["']?\s*(?:#.*)?$/;
 
 // Bounded, linear-time (ReDoS-safe) port extraction patterns.
@@ -332,31 +356,14 @@ const PORT_PY_ENV_RE = /os\.(?:getenv|environ\.get)\(\s*["']PORT["']\s*,\s*["']?
 const SERVER_LISTEN_HINT_RE =
   /(?:\.listen\(|createServer\(|uvicorn\.run\(|app\.run\(|Bun\.serve\(|Deno\.serve\(|ListenAndServe\(|axum::serve\(|HttpServer::new\()/;
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
 
 function ownLookup<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
-  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+  return safeOwnProp(map, key) as T | undefined;
 }
 
 function sanitizeDisplayName(value: string): string {
-  return redactSensitiveText(value.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim()).slice(0, MAX_DISPLAY_NAME_LENGTH);
-}
-
-function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.floor(value)));
+  return sanitizeSingleLine(value, MAX_DISPLAY_NAME_LENGTH);
 }
 
 function canonicalFsKey(absPath: string): string {
@@ -811,6 +818,56 @@ function detectSpecsFromJson(doc: unknown, relPath: string): DiscoveredSpec | nu
     };
   }
 
+  // AsyncAPI JSON
+  if (Object.prototype.hasOwnProperty.call(doc, "asyncapi") && typeof doc.asyncapi === "string") {
+    return {
+      kind: "asyncapi",
+      path: relPath,
+      ingestDomain: "asyncapi",
+      format: "json"
+    };
+  }
+
+  // OpenRPC JSON
+  if (Object.prototype.hasOwnProperty.call(doc, "openrpc") && typeof doc.openrpc === "string") {
+    return {
+      kind: "openrpc",
+      path: relPath,
+      ingestDomain: "openrpc",
+      format: "json"
+    };
+  }
+
+  // Insomnia v4 export JSON
+  const hasInsomniaFormat =
+    (Object.prototype.hasOwnProperty.call(doc, "__export_format") && typeof doc.__export_format === "number") ||
+    (Object.prototype.hasOwnProperty.call(doc, "_type") && doc._type === "export");
+  if (hasInsomniaFormat && Object.prototype.hasOwnProperty.call(doc, "resources") && Array.isArray(doc.resources)) {
+    return {
+      kind: "insomnia",
+      path: relPath,
+      ingestDomain: "insomnia",
+      format: "json"
+    };
+  }
+
+  // Bruno collection manifest (`bruno.json`)
+  if (
+    path.posix.basename(relPath).toLowerCase() === "bruno.json" &&
+    Object.prototype.hasOwnProperty.call(doc, "name") &&
+    typeof doc.name === "string" &&
+    Object.prototype.hasOwnProperty.call(doc, "type") &&
+    doc.type === "collection"
+  ) {
+    const dirRel = path.posix.dirname(relPath);
+    return {
+      kind: "bruno",
+      path: dirRel === "." ? relPath : dirRel,
+      ingestDomain: "bruno",
+      format: "bru"
+    };
+  }
+
   // Postman Collection v2.x
   if (Object.prototype.hasOwnProperty.call(doc, "info") && isRecord(doc.info)) {
     const schemaStr =
@@ -937,6 +994,13 @@ function slugifySliceSuffix(value: string): string {
   return s || "core";
 }
 
+function isRootOrNonSubpkgEvidence(evidence: string): boolean {
+  const match = /\bin\s+([^\s]+)$/.exec(evidence);
+  const fileRef = match ? match[1] : evidence;
+  if (!fileRef.includes("/")) return true;
+  return !/\/(?:package\.json|pyproject\.toml|Cargo\.toml|go\.mod)$/i.test(fileRef);
+}
+
 function buildDomainRanking(params: {
   frameworks: readonly DiscoveredFramework[];
   entrypoints: readonly DiscoveredEntrypoint[];
@@ -971,11 +1035,18 @@ function buildDomainRanking(params: {
   if (params.frameworks.some((f) => f.category === "fullstack") && nonExampleApiRoutes.length > 0) scores.api += 4;
 
   const nonExampleWebRoutes = params.routes.filter((r) => r.kind === "web" && !EXAMPLE_PATH_RE.test(r.source));
+  const webFrameworks = params.frameworks.filter((f) => f.category === "web" || f.category === "fullstack");
+  const hasRootWebFramework = webFrameworks.some((f) => f.evidence.some(isRootOrNonSubpkgEvidence));
   if (nonExampleWebRoutes.length > 0) scores.web += 11;
-  if (params.frameworks.some((f) => f.category === "web" || f.category === "fullstack")) scores.web += 9;
+  if (hasRootWebFramework) scores.web += 9;
+  else if (webFrameworks.length > 0) scores.web += 4;
 
+  const hasRootRepoEntry = params.entrypoints.some(
+    (e) => e.kind === "repo" && (e.source === "package.json" || !e.source.includes("/"))
+  );
   const hasRepoEntry = params.entrypoints.some((e) => e.kind === "repo");
-  if (hasRepoEntry) scores.repo += 8;
+  if (hasRootRepoEntry) scores.repo += 10;
+  else if (hasRepoEntry) scores.repo += 8;
   else if (params.manifests.length > 0 && scores.cli === 0 && scores.api === 0 && scores.web === 0) {
     scores.repo += 4;
   }
@@ -1103,6 +1174,8 @@ function buildCommandSuggestions(params: {
   specs: readonly DiscoveredSpec[];
   ports: readonly number[];
   frameworks: readonly DiscoveredFramework[];
+  testRootDir?: string;
+  testFileCount?: number;
 }): DiscoveryCommandSuggestion[] {
   const raw: DiscoveryCommandSuggestion[] = [];
   const seenCmds = new Set<string>();
@@ -1161,14 +1234,22 @@ function buildCommandSuggestions(params: {
     }
   }
   for (const spec of orderedSpecs) {
-    if (selectedSpecs.length >= 6) break;
+    if (selectedSpecs.length >= 8) break;
     if (!selectedSpecs.includes(spec)) selectedSpecs.push(spec);
   }
 
   for (const spec of selectedSpecs) {
     if (!isShellSafeCommandArg(spec.path)) continue;
     const baseUrlFlag = hasInferredPort ? ` --base-url ${shellQuote(baseUrl)}` : "";
-    if (spec.kind === "openapi") {
+    if (spec.kind === "har") {
+      pushCmd({
+        label: `Ingest HAR trace (${spec.path})`,
+        action: "ingest",
+        domain: "api",
+        command: `vibecode-anything ingest --domain api --from-har ${shellQuote(spec.path)}`,
+        reason: `Convert captured HAR traffic ${spec.path} into API invariants.`
+      });
+    } else if (spec.kind === "openapi") {
       pushCmd({
         label: `Lock OpenAPI contract (${spec.path})`,
         action: "lock",
@@ -1183,21 +1264,20 @@ function buildCommandSuggestions(params: {
         command: `vibecode-anything ingest --domain api --source ${shellQuote(spec.path)}${baseUrlFlag}`,
         reason: `Generate HTTP invariants directly from ${spec.path}.`
       });
-    } else if (spec.kind === "har") {
-      pushCmd({
-        label: `Ingest HAR trace (${spec.path})`,
-        action: "ingest",
-        domain: "api",
-        command: `vibecode-anything ingest --domain api --from-har ${shellQuote(spec.path)}`,
-        reason: `Convert captured HAR traffic ${spec.path} into API invariants.`
-      });
     } else {
+      pushCmd({
+        label: `Lock ${spec.kind} contract (${spec.path})`,
+        action: "lock",
+        domain: spec.ingestDomain,
+        command: `vibecode-anything lock --domain ${spec.ingestDomain} --source ${shellQuote(spec.path)}${baseUrlFlag}`,
+        reason: `Lock API contract generated from ${spec.kind} artifact ${spec.path}.`
+      });
       pushCmd({
         label: `Ingest ${spec.kind} artifact (${spec.path})`,
         action: "ingest",
         domain: spec.ingestDomain,
         command: `vibecode-anything ingest --domain ${spec.ingestDomain} --source ${shellQuote(spec.path)}${baseUrlFlag}`,
-        reason: `Generate API contract from ${spec.kind} file ${spec.path}.`
+        reason: `Generate API contract from ${spec.kind} artifact ${spec.path}.`
       });
     }
   }
@@ -1269,9 +1349,32 @@ function buildCommandSuggestions(params: {
     });
   }
 
+  // 6. Existing test suite static import suggestion
+  if (params.testRootDir && (params.testFileCount ?? 0) > 0 && isShellSafeCommandArg(params.testRootDir)) {
+    const testDom: IngestDomain =
+      params.suggestedDomains[0] === "cli" || params.suggestedDomains[0] === "api" || params.suggestedDomains[0] === "repo"
+        ? params.suggestedDomains[0]
+        : "api";
+    pushCmd({
+      label: `Import existing tests (${params.testRootDir})`,
+      action: "ingest",
+      domain: testDom,
+      command: `vibecode-anything ingest --from-tests ${shellQuote(params.testRootDir)}`,
+      reason: `Statically import ${params.testFileCount} existing test file${params.testFileCount === 1 ? "" : "s"} without executing test code.`
+    });
+  }
+
   const domainOrder = (d: IngestDomain): number => {
     const mapped: Domain =
-      d === "graphql" || d === "postman" || d === "http-file" || d === "curl"
+      d === "graphql" ||
+      d === "postman" ||
+      d === "http-file" ||
+      d === "curl" ||
+      d === "insomnia" ||
+      d === "bruno" ||
+      d === "asyncapi" ||
+      d === "proto" ||
+      d === "openrpc"
         ? "api"
         : d === "cli" || d === "api" || d === "web" || d === "repo"
           ? d
@@ -1587,7 +1690,9 @@ export function discoverProject(
           if (DANGEROUS_OBJECT_KEYS.has(scriptName) || typeof scriptVal !== "string") continue;
           const cleanCmd = redactSensitiveText(scriptVal.trim());
           sanitizedScripts[scriptName] = cleanCmd;
-          extractPortsFromText(scriptVal, portsSet, "script");
+          if (!NON_APP_PORT_PATH_RE.test(file.relPath)) {
+            extractPortsFromText(scriptVal, portsSet, "script");
+          }
           if (NOTABLE_SCRIPT_NAMES.has(scriptName.toLowerCase())) {
             addEntrypoint({
               kind: "script",
@@ -1813,7 +1918,9 @@ export function discoverProject(
       const content = readScannedText(file);
       if (!content) continue;
       const targets = parseMakefileTargets(content);
-      extractPortsFromText(content, portsSet, "script");
+      if (!NON_APP_PORT_PATH_RE.test(file.relPath)) {
+        extractPortsFromText(content, portsSet, "script");
+      }
       manifests.push({
         kind: "Makefile",
         path: file.relPath,
@@ -1845,10 +1952,33 @@ export function discoverProject(
       addSpec({ kind: "har", path: file.relPath, ingestDomain: "api", format: "har" });
       continue;
     }
+    if (file.ext === ".proto" && !isTestOrFixturePath(file.relPath)) {
+      addSpec({ kind: "proto", path: file.relPath, ingestDomain: "proto", format: "proto" });
+      continue;
+    }
+    if (file.ext === ".bru" && !isTestOrFixturePath(file.relPath)) {
+      const dirRel = path.posix.dirname(file.relPath);
+      const hasCollectionManifest = specs.some(
+        (s) => s.kind === "bruno" && (s.path === "bruno.json" || s.path === dirRel || file.relPath.startsWith(`${s.path}/`))
+      );
+      if (!hasCollectionManifest) {
+        addSpec({ kind: "bruno", path: file.relPath, ingestDomain: "bruno", format: "bru" });
+      }
+      continue;
+    }
     if (file.ext === ".yaml" || file.ext === ".yml") {
+      if (isTestOrFixturePath(file.relPath)) continue;
       const content = readScannedText(file);
-      if (content && OPENAPI_YAML_HEADER_RE.test(content)) {
-        addSpec({ kind: "openapi", path: file.relPath, ingestDomain: "api", format: "yaml" });
+      if (content) {
+        if (OPENAPI_YAML_HEADER_RE.test(content)) {
+          addSpec({ kind: "openapi", path: file.relPath, ingestDomain: "api", format: "yaml" });
+        } else if (ASYNCAPI_YAML_HEADER_RE.test(content)) {
+          addSpec({ kind: "asyncapi", path: file.relPath, ingestDomain: "asyncapi", format: "yaml" });
+        } else if (OPENRPC_YAML_HEADER_RE.test(content)) {
+          addSpec({ kind: "openrpc", path: file.relPath, ingestDomain: "openrpc", format: "yaml" });
+        } else if (INSOMNIA_YAML_TYPE_RE.test(content) && INSOMNIA_YAML_FORMAT_RE.test(content)) {
+          addSpec({ kind: "insomnia", path: file.relPath, ingestDomain: "insomnia", format: "yaml" });
+        }
       }
       continue;
     }
@@ -1857,11 +1987,16 @@ export function discoverProject(
       if (!content) continue;
       // Fast pre-filter before JSON.parse so unrelated config JSON files stay cheap.
       if (
+        lowerBase !== "bruno.json" &&
         !content.includes('"openapi"') &&
         !content.includes('"swagger"') &&
         !content.includes('"_postman_id"') &&
         !content.includes("schema.getpostman.com") &&
-        !content.includes('"__schema"')
+        !content.includes('"__schema"') &&
+        !content.includes('"asyncapi"') &&
+        !content.includes('"openrpc"') &&
+        !content.includes('"__export_format"') &&
+        !content.includes('"_type"')
       ) {
         continue;
       }
@@ -1890,7 +2025,10 @@ export function discoverProject(
     for (const r of fsRoutes) rawRoutes.push(r);
   }
 
-  // Pass 3: Source file scanning (routes, ports, imports, repo/server entrypoints)
+  // Pass 3: Source file scanning (routes, ports, imports, repo/server entrypoints, test-suite roots)
+  const testDirCounts = new Map<string, number>();
+  let totalTestFiles = 0;
+
   for (const file of scannedFiles) {
     if (isSecretFilePath(file.relPath)) continue;
 
@@ -1911,6 +2049,12 @@ export function discoverProject(
       });
     }
 
+    if (!EXAMPLE_PATH_RE.test(file.relPath) && IMPORTABLE_TEST_FILENAME_RE.test(file.baseName)) {
+      totalTestFiles++;
+      const topDir = file.relPath.includes("/") ? file.relPath.split("/")[0]! : ".";
+      testDirCounts.set(topDir, (testDirCounts.get(topDir) ?? 0) + 1);
+    }
+
     if (!SOURCE_SCAN_EXTS.has(file.ext)) continue;
     if (isTestOrFixturePath(file.relPath)) continue;
 
@@ -1918,7 +2062,9 @@ export function discoverProject(
     if (!content) continue;
 
     detectFrameworksFromSourceImports(content, file.ext, file.relPath, addFramework);
-    extractPortsFromText(content, portsSet, "source");
+    if (!NON_APP_PORT_PATH_RE.test(file.relPath)) {
+      extractPortsFromText(content, portsSet, "source");
+    }
 
     let fileHasRoutes = false;
     if (ROUTE_SOURCE_EXTS.has(file.ext)) {
@@ -1941,6 +2087,15 @@ export function discoverProject(
         path: file.relPath,
         source: file.relPath
       });
+    }
+  }
+
+  let testRootDir: string | undefined;
+  if (totalTestFiles > 0) {
+    if (testDirCounts.has("test")) testRootDir = "test";
+    else if (testDirCounts.has("tests")) testRootDir = "tests";
+    else {
+      testRootDir = [...testDirCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
     }
   }
 
@@ -1998,7 +2153,8 @@ export function discoverProject(
     routes,
     specs,
     ports,
-    frameworks
+    frameworks,
+    ...(testRootDir ? { testRootDir, testFileCount: totalTestFiles } : {})
   });
 
   const projectName = sanitizeDisplayName(detectedProjectName ?? (path.basename(realRoot) || "project")) || "project";
@@ -2022,10 +2178,6 @@ export function discoverProject(
     stats,
     warnings
   };
-}
-
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
 }
 
 function methodColor(method: string): string {
@@ -2059,11 +2211,11 @@ export function formatPrettyDiscovery(
   const lines: string[] = [];
 
   const domainBadge = report.primaryDomain
-    ? style(`[${report.primaryDomain.toUpperCase()}]`, `${ANSI.bold}${ANSI.green}`, useColor)
-    : style("[UNKNOWN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+    ? styleAnsi(`[${report.primaryDomain.toUpperCase()}]`, `${ANSI.bold}${ANSI.green}`, useColor)
+    : styleAnsi("[UNKNOWN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
 
   lines.push(
-    `${style("vibecode-anything discover", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(redactSensitiveText(report.projectName), ANSI.bold, useColor)} ${domainBadge}`
+    `${styleAnsi("vibecode-anything discover", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${styleAnsi(redactSensitiveText(report.projectName), ANSI.bold, useColor)} ${domainBadge}`
   );
   lines.push(
     `Ecosystems: ${report.ecosystems.length > 0 ? report.ecosystems.join(", ") : "none"} | Domains: ${report.suggestedDomains.length > 0 ? report.suggestedDomains.join(", ") : "none"} | Ports: ${report.ports.length > 0 ? report.ports.join(", ") : "none"}`
@@ -2083,56 +2235,56 @@ export function formatPrettyDiscovery(
 
   if (report.entrypoints.length > 0) {
     lines.push("");
-    lines.push(style(`Entrypoints (${report.entrypoints.length}):`, ANSI.bold, useColor));
+    lines.push(styleAnsi(`Entrypoints (${report.entrypoints.length}):`, ANSI.bold, useColor));
     for (const ep of report.entrypoints.slice(0, 12)) {
-      const kindTag = style(`[${ep.kind.toUpperCase()}]`.padEnd(8), ANSI.cyan, useColor);
+      const kindTag = styleAnsi(`[${ep.kind.toUpperCase()}]`.padEnd(8), ANSI.cyan, useColor);
       const detail = redactSensitiveText(
         ep.path && ep.command ? `${ep.path} -> ${ep.command}` : ep.path ?? ep.command ?? ep.name
       );
-      lines.push(`  ${kindTag} ${redactSensitiveText(ep.name)} ${style(`(${detail})`, ANSI.dim, useColor)}`);
+      lines.push(`  ${kindTag} ${redactSensitiveText(ep.name)} ${styleAnsi(`(${detail})`, ANSI.dim, useColor)}`);
     }
     if (report.entrypoints.length > 12) {
-      lines.push(style(`  ... and ${report.entrypoints.length - 12} more`, ANSI.dim, useColor));
+      lines.push(styleAnsi(`  ... and ${report.entrypoints.length - 12} more`, ANSI.dim, useColor));
     }
   }
 
   if (report.specs.length > 0) {
     lines.push("");
-    lines.push(style(`Spec Artifacts (${report.specs.length}):`, ANSI.bold, useColor));
+    lines.push(styleAnsi(`Spec Artifacts (${report.specs.length}):`, ANSI.bold, useColor));
     for (const spec of report.specs) {
-      const badge = style(`[${spec.kind.toUpperCase()}]`.padEnd(11), ANSI.green, useColor);
-      lines.push(`  ${badge} ${spec.path} ${style(`(domain: ${spec.ingestDomain})`, ANSI.dim, useColor)}`);
+      const badge = styleAnsi(`[${spec.kind.toUpperCase()}]`.padEnd(11), ANSI.green, useColor);
+      lines.push(`  ${badge} ${spec.path} ${styleAnsi(`(domain: ${spec.ingestDomain})`, ANSI.dim, useColor)}`);
     }
   }
 
   if (report.routes.length > 0) {
     lines.push("");
-    lines.push(style(`Discovered Routes (${report.routes.length}):`, ANSI.bold, useColor));
+    lines.push(styleAnsi(`Discovered Routes (${report.routes.length}):`, ANSI.bold, useColor));
     for (const route of report.routes.slice(0, maxRoutes)) {
-      const m = style(route.method.padEnd(7), `${ANSI.bold}${methodColor(route.method)}`, useColor);
+      const m = styleAnsi(route.method.padEnd(7), `${ANSI.bold}${methodColor(route.method)}`, useColor);
       const meta = route.framework ? `${route.source} [${route.framework}]` : route.source;
-      lines.push(`  ${m} ${redactSensitiveText(route.path)} ${style(`(${meta})`, ANSI.dim, useColor)}`);
+      lines.push(`  ${m} ${redactSensitiveText(route.path)} ${styleAnsi(`(${meta})`, ANSI.dim, useColor)}`);
     }
     if (report.routes.length > maxRoutes) {
-      lines.push(style(`  ... and ${report.routes.length - maxRoutes} more`, ANSI.dim, useColor));
+      lines.push(styleAnsi(`  ... and ${report.routes.length - maxRoutes} more`, ANSI.dim, useColor));
     }
   }
 
   if (report.slices.length > 0) {
     lines.push("");
-    lines.push(style(`Suggested Slices (${report.slices.length}):`, ANSI.bold, useColor));
+    lines.push(styleAnsi(`Suggested Slices (${report.slices.length}):`, ANSI.bold, useColor));
     for (const slice of report.slices) {
       lines.push(
-        `  ${slice.priority}. ${style(slice.id, ANSI.bold, useColor)} ${style(`[${slice.domain}]`, ANSI.cyan, useColor)} ${slice.title} ${style(`(${slice.items.length} items)`, ANSI.dim, useColor)}`
+        `  ${slice.priority}. ${styleAnsi(slice.id, ANSI.bold, useColor)} ${styleAnsi(`[${slice.domain}]`, ANSI.cyan, useColor)} ${slice.title} ${styleAnsi(`(${slice.items.length} items)`, ANSI.dim, useColor)}`
       );
     }
   }
 
   if (report.commands.length > 0) {
     lines.push("");
-    lines.push(style("Ready-to-Run Commands:", ANSI.bold, useColor));
+    lines.push(styleAnsi("Ready-to-Run Commands:", ANSI.bold, useColor));
     for (const cmd of report.commands.slice(0, maxCommands)) {
-      const actionTag = style(
+      const actionTag = styleAnsi(
         `[${cmd.action.toUpperCase()}]`.padEnd(8),
         cmd.action === "lock" ? `${ANSI.bold}${ANSI.green}` : `${ANSI.bold}${ANSI.cyan}`,
         useColor
@@ -2143,16 +2295,16 @@ export function formatPrettyDiscovery(
 
   if (report.warnings.length > 0) {
     lines.push("");
-    lines.push(style(`Warnings (${report.warnings.length}):`, `${ANSI.bold}${ANSI.yellow}`, useColor));
+    lines.push(styleAnsi(`Warnings (${report.warnings.length}):`, `${ANSI.bold}${ANSI.yellow}`, useColor));
     for (const warn of report.warnings) {
-      lines.push(`  ${style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor)} ${redactSensitiveText(warn)}`);
+      lines.push(`  ${styleAnsi("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor)} ${redactSensitiveText(warn)}`);
     }
   }
 
   lines.push("");
   const truncNote = report.stats.truncated ? " (truncated at maxFiles)" : "";
   lines.push(
-    style(
+    styleAnsi(
       `Scan: ${report.stats.filesScanned} files in ${report.stats.directoriesVisited} dirs${truncNote}, ${report.stats.symlinksSkipped} symlinks skipped, ${report.stats.oversizedFilesSkipped} oversized skipped.`,
       ANSI.dim,
       useColor

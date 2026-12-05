@@ -653,3 +653,64 @@ test("formatPrettyDiscovery renders cleanly both without ANSI color and with ANS
   assert.ok(colored.includes("vibecode-anything discover"));
   assert.ok(colored.includes("Ready-to-Run Commands:"));
 });
+
+test("Cycle 12 discovery: detects AsyncAPI, OpenRPC, Proto, Insomnia, Bruno specs and test-import commands", () => {
+  withTempDir("vibecode-disc-c12-specs-", (dir) => {
+    writeFixtureFiles(dir, {
+      "package.json": JSON.stringify({ name: "multi-spec-app", version: "1.0.0" }, null, 2),
+      "specs/events.asyncapi.yaml": "asyncapi: '2.6.0'\ninfo:\n  title: Events\n  version: '1.0.0'\nchannels:\n  user/signedup:\n    publish:\n      message:\n        payload:\n          type: object\n",
+      "specs/rpc.openrpc.json": JSON.stringify({
+        openrpc: "1.2.6",
+        info: { title: "RPC", version: "1.0.0" },
+        methods: [{ name: "ping", params: [], result: { name: "pong", schema: { type: "string" } } }]
+      }),
+      "specs/service.proto": 'syntax = "proto3";\nservice Health {\n  rpc Check (Ping) returns (Pong);\n}\nmessage Ping {}\nmessage Pong {}\n',
+      "specs/insomnia.json": JSON.stringify({
+        _type: "export",
+        __export_format: 4,
+        resources: [{ _id: "req_1", _type: "request", name: "Ping", method: "GET", url: "http://127.0.0.1:4000/ping" }]
+      }),
+      "specs/bruno-api/bruno.json": JSON.stringify({ version: "1", name: "BrunoAPI", type: "collection" }),
+      "specs/bruno-api/health.bru": "meta {\n  name: health\n  type: http\n}\nget {\n  url: http://127.0.0.1:4000/health\n}\n",
+      "tests/api.test.mjs": 'import test from "node:test";\ntest("health", async () => {});\n'
+    });
+
+    const report = discoverProject(dir);
+    assertAllPosixPaths(report);
+
+    const specsByKind = new Map(report.specs.map((s) => [s.kind, s]));
+    assert.equal(specsByKind.get("asyncapi")?.path, "specs/events.asyncapi.yaml");
+    assert.equal(specsByKind.get("asyncapi")?.ingestDomain, "asyncapi");
+    assert.equal(specsByKind.get("openrpc")?.path, "specs/rpc.openrpc.json");
+    assert.equal(specsByKind.get("openrpc")?.ingestDomain, "openrpc");
+    assert.equal(specsByKind.get("proto")?.path, "specs/service.proto");
+    assert.equal(specsByKind.get("proto")?.ingestDomain, "proto");
+    assert.equal(specsByKind.get("insomnia")?.path, "specs/insomnia.json");
+    assert.equal(specsByKind.get("insomnia")?.ingestDomain, "insomnia");
+    assert.equal(specsByKind.get("bruno")?.path, "specs/bruno-api");
+    assert.equal(specsByKind.get("bruno")?.ingestDomain, "bruno");
+
+    // Bruno collection dir suppresses duplicate standalone .bru spec entry
+    assert.equal(report.specs.filter((s) => s.kind === "bruno").length, 1);
+
+    // Commands include both lock/ingest for new spec domains and --from-tests suggestion
+    assert.ok(report.commands.some((c) => c.command.includes("--domain asyncapi --source specs/events.asyncapi.yaml")));
+    assert.ok(report.commands.some((c) => c.command.includes("--domain proto --source specs/service.proto")));
+    assert.ok(report.commands.some((c) => c.command.includes("--from-tests tests")));
+  });
+});
+
+test("Cycle 12 dogfood: discoverProject on vibecode-anything keeps cli/repo first, excludes example ports, and suggests --from-tests", () => {
+  const report = discoverProject(REPO_ROOT);
+  assert.equal(report.primaryDomain, "cli");
+  assert.equal(report.suggestedDomains[0], "cli");
+  assert.equal(report.suggestedDomains[1], "repo");
+  for (const examplePort of [4013, 4014, 4099, 5173]) {
+    assert.equal(report.ports.includes(examplePort), false, `dogfood report should not leak example port ${examplePort}`);
+  }
+  assert.ok(
+    report.commands.some((c) => c.action === "ingest" && c.command.includes("--from-tests test")),
+    `expected --from-tests test command in ${JSON.stringify(report.commands)}`
+  );
+});
+

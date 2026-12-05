@@ -3661,3 +3661,542 @@ test("Cycle 11 CLI: ingest --from-tests (dir/file/--pretty/mutual-exclusivity) +
     removeDirSafe(tmpDir);
   }
 });
+
+test("Cycle 12 CLI: verify --affected & diff enforce holdout hygiene even after --reveal-holdouts", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c12-holdout-"));
+  const repoDir = path.join(tmpDir, "repo");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    VIBECODE_VAULT_DIR: vaultDir,
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_TERMINAL_PROMPT: "0"
+  };
+
+  const git = (args: string[]): void => {
+    const res = spawnSync(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args],
+      { cwd: repoDir, env, encoding: "utf8" }
+    );
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stdout}\n${res.stderr}`);
+  };
+
+  const holdoutSentinel = "C12_VAULT_HOLDOUT_SECRET_4491";
+  const inlineHoldoutSentinel = "C12_INLINE_HOLDOUT_SECRET_8821";
+
+  try {
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), 'process.stdout.write("visible-ok\\n");\n', "utf8");
+    fs.writeFileSync(
+      path.join(repoDir, "src", "runner.mjs"),
+      [
+        'import { spawnSync } from "node:child_process";',
+        "const arg = process.argv[2] ?? '';",
+        "if (arg === '--vault-holdout') { process.stdout.write('WRONG_VAULT\\n'); process.exit(1); }",
+        "if (arg === '--inline-holdout') { process.stdout.write('WRONG_INLINE\\n'); process.exit(1); }",
+        "const res = spawnSync(process.execPath, [arg], { encoding: 'utf8' });",
+        "process.stdout.write(res.stdout ?? '');",
+        "process.exit(res.status ?? 1);"
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const prevVault = process.env.VIBECODE_VAULT_DIR;
+    process.env.VIBECODE_VAULT_DIR = vaultDir;
+    try {
+      const contract: ContractV02 = {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c12-holdout-hygiene", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-visible",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Runs src/users.mjs",
+            tags: ["visible"],
+            input: { args: ["src/users.mjs"] },
+            expected: { exitCode: 0, stdoutExact: "visible-ok\n" },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout-vault",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Vault holdout",
+            tags: ["holdout"],
+            holdout: true,
+            holdoutHint: "Vault probe mismatch",
+            input: { args: ["--vault-holdout"] },
+            expected: { exitCode: 0, goldenStdout: `${holdoutSentinel}\n` },
+            tolerance: {}
+          }
+        ]
+      };
+      writeContract(contract, repoDir, { force: true, replaceHoldouts: true });
+    } finally {
+      if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+      else process.env.VIBECODE_VAULT_DIR = prevVault;
+    }
+
+    // Also inject an inline holdout directly into .vibecode/contract.json to test defense-in-depth.
+    const onDiskContractPath = path.join(repoDir, ".vibecode", "contract.json");
+    const onDiskContract = JSON.parse(fs.readFileSync(onDiskContractPath, "utf8")) as ContractV02;
+    onDiskContract.invariants.push({
+      id: "inv-holdout-inline",
+      domain: "cli",
+      type: "command",
+      severity: "hard",
+      description: "Inline holdout",
+      tags: ["holdout"],
+      holdout: true,
+      holdoutHint: "Inline probe mismatch",
+      input: { args: ["--inline-holdout"] },
+      expected: { exitCode: 0, goldenStdout: `${inlineHoldoutSentinel}\n` },
+      tolerance: {}
+    });
+    fs.writeFileSync(onDiskContractPath, JSON.stringify(onDiskContract, null, 2) + "\n", "utf8");
+
+    fs.writeFileSync(
+      path.join(repoDir, ".gitignore"),
+      ".vibecode/last-report.json\n.vibecode/report.html\n.vibecode/trends.ndjson\n",
+      "utf8"
+    );
+    git(["init"]);
+    git(["add", "."]);
+    git(["commit", "-m", "init"]);
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(repoDir, "src", "runner.mjs"))}`;
+
+    // 1. Run verify --reveal-holdouts so last-report.json contains unredacted holdout failures.
+    const revealedVerify = await runCliAsync(
+      ["verify", "--target", targetCmd, "--reveal-holdouts", "--no-report"],
+      { cwd: repoDir, env }
+    );
+    assert.equal(revealedVerify.status, 1, revealedVerify.stdout + revealedVerify.stderr);
+    const lastReportRaw = fs.readFileSync(path.join(repoDir, ".vibecode", "last-report.json"), "utf8");
+    assert.equal(lastReportRaw.includes(holdoutSentinel), true, "revealed verify should write unredacted last-report.json");
+    const revealedBaselinePath = path.join(tmpDir, "revealed-baseline.json");
+    fs.writeFileSync(revealedBaselinePath, lastReportRaw, "utf8");
+
+    // 2. cmdDiff --invariant <holdoutId> (JSON & --pretty), cmdDiff (all), and cmdDiff --baseline MUST mask holdouts without --reveal-holdouts.
+    for (const holdoutId of ["inv-holdout-vault", "inv-holdout-inline"] as const) {
+      const sentinel = holdoutId === "inv-holdout-vault" ? holdoutSentinel : inlineHoldoutSentinel;
+      const diffOneJson = await runCliAsync(["diff", "--invariant", holdoutId], { cwd: repoDir, env });
+      assert.equal(diffOneJson.status, 0, diffOneJson.stderr);
+      assert.equal(diffOneJson.stdout.includes(sentinel), false, `diff --invariant ${holdoutId} leaked sentinel`);
+      const parsedOne = JSON.parse(diffOneJson.stdout) as {
+        metrics?: { redacted?: boolean };
+        diff?: unknown;
+        repro?: unknown;
+        failures?: string[];
+      };
+      assert.equal(parsedOne.metrics?.redacted, true);
+      assert.equal(parsedOne.diff, undefined);
+      assert.equal(parsedOne.repro, undefined);
+      assert.ok(parsedOne.failures && parsedOne.failures.length > 0);
+
+      const diffOnePretty = await runCliAsync(["diff", "--invariant", holdoutId, "--pretty"], { cwd: repoDir, env });
+      assert.equal(diffOnePretty.status, 0, diffOnePretty.stderr);
+      assert.equal(diffOnePretty.stdout.includes(sentinel), false, `diff --invariant ${holdoutId} --pretty leaked sentinel`);
+      assert.match(diffOnePretty.stdout, /\[holdout redacted\]/);
+    }
+
+    const diffAllJson = await runCliAsync(["diff"], { cwd: repoDir, env });
+    assert.equal(diffAllJson.status, 0, diffAllJson.stderr);
+    assert.equal(diffAllJson.stdout.includes(holdoutSentinel), false);
+    assert.equal(diffAllJson.stdout.includes(inlineHoldoutSentinel), false);
+    const parsedAll = JSON.parse(diffAllJson.stdout) as ParityReport;
+    for (const hid of ["inv-holdout-vault", "inv-holdout-inline"]) {
+      const entry = parsedAll.results.find((r) => r.id === hid);
+      assert.ok(entry);
+      assert.equal(entry.metrics?.redacted, true);
+      assert.equal(entry.diff, undefined);
+      assert.equal(entry.repro, undefined);
+    }
+
+    const diffBaseline = await runCliAsync(["diff", "--baseline", revealedBaselinePath, "--pretty"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(diffBaseline.status, 0, diffBaseline.stderr);
+    assert.equal(diffBaseline.stdout.includes(holdoutSentinel), false);
+    assert.equal(diffBaseline.stdout.includes(inlineHoldoutSentinel), false);
+
+    // Explicit --reveal-holdouts on diff reveals the holdout details on CLI when requested.
+    const diffRevealed = await runCliAsync(["diff", "--invariant", "inv-holdout-vault", "--reveal-holdouts"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(diffRevealed.status, 0, diffRevealed.stderr);
+    assert.equal(diffRevealed.stdout.includes(holdoutSentinel), true);
+
+    // 3. verify --affected MUST exclude holdout failures from previousFailedIds & safeContractForImpact.
+    // 3a. Docs-only edit with failed holdouts in last-report.json -> no impacted invariants (exit 0, results=[]).
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo updated\n", "utf8");
+    const docsAffected = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(docsAffected.status, 0, docsAffected.stdout + docsAffected.stderr);
+    const docsJson = JSON.parse(docsAffected.stdout) as ParityReport & {
+      note?: string;
+      impact?: { selectedInvariantIds: string[]; skippedInvariantIds: string[]; docsOnly: boolean; matches: Array<{ id: string }> };
+    };
+    assert.equal(docsJson.impact?.docsOnly, true);
+    assert.deepEqual(docsJson.impact?.selectedInvariantIds, []);
+    assert.deepEqual(docsJson.impact?.matches, []);
+    assert.deepEqual(docsJson.results, []);
+    assert.equal(docsAffected.stdout.includes("inv-holdout-vault"), false);
+    assert.equal(docsAffected.stdout.includes("inv-holdout-inline"), false);
+
+    // 3b. Code edit to src/users.mjs -> selects ONLY inv-visible (never failed holdouts from last-report.json).
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), '/* changed */\nprocess.stdout.write("visible-ok\\n");\n', "utf8");
+    const codeAffected = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(codeAffected.status, 0, codeAffected.stdout + codeAffected.stderr);
+    const codeJson = JSON.parse(codeAffected.stdout) as ParityReport & {
+      impact?: { selectedInvariantIds: string[]; skippedInvariantIds: string[]; fallbackToFull: boolean };
+    };
+    assert.equal(codeJson.impact?.fallbackToFull, false);
+    assert.deepEqual(codeJson.impact?.selectedInvariantIds, ["inv-visible"]);
+    assert.equal(codeJson.impact?.skippedInvariantIds.includes("inv-holdout-inline"), false);
+    assert.deepEqual(codeJson.results.map((r) => r.id), ["inv-visible"]);
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("Cycle 12 CLI: cmdRun wires --target-map, --var/VIBECODE_VAR_*, --mode, --concurrency, --no-fixtures, --allow-fixture-commands, and cmdHelp parity", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c12-run-"));
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const apiSecret = ["c12", "run", "api", "secret", String(process.pid)].join("_");
+  const cliSecret = ["c12", "run", "cli", "secret", String(process.pid)].join("_");
+
+  let hookRuns = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/secure" && req.headers.authorization === `Bearer ${apiSecret}`) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, echo: apiSecret }));
+      return;
+    }
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const apiTarget = `http://127.0.0.1:${port}`;
+
+  const env: Record<string, string | undefined> = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+
+  try {
+    // 1. cmdHelp documents lock & run & diff flags cleanly
+    const helpRes = await runCliAsync(["help"], { cwd: workDir, env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /lock[\s\S]*--probe[\s\S]*--route[\s\S]*--crawl-depth[\s\S]*--endpoints[\s\S]*--header[\s\S]*--fs-diff/);
+    assert.match(
+      helpRes.stdout,
+      /run[\s\S]*--target-map[\s\S]*--var[\s\S]*--mode[\s\S]*--concurrency[\s\S]*--no-fixtures[\s\S]*--allow-fixture-commands/
+    );
+    assert.match(helpRes.stdout, /diff[^\n]*--reveal-holdouts/);
+
+    const appFile = path.join(workDir, "app.mjs");
+    const setupFlagFile = path.join(workDir, "hook-ran.txt");
+    const hookScript = path.join(workDir, "hook.mjs");
+    fs.writeFileSync(
+      hookScript,
+      `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(setupFlagFile)}, "hook\\n", "utf8");\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      appFile,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'const arg = process.argv[2] ?? "";',
+        'const seedPath = path.join(process.cwd(), "seed", "data.json");',
+        'if (!fs.existsSync(seedPath)) { console.error("missing seed"); process.exit(1); }',
+        'const seed = JSON.parse(fs.readFileSync(seedPath, "utf8"));',
+        'console.log("WRONG:" + seed.marker + ":" + arg);'
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    const fixAgent = path.join(workDir, "fix-agent.mjs");
+    fs.writeFileSync(
+      fixAgent,
+      [
+        'import fs from "node:fs";',
+        `const p = ${JSON.stringify(appFile)};`,
+        'fs.writeFileSync(p, fs.readFileSync(p, "utf8").replace("WRONG:", "FIXED:"), "utf8");',
+        'console.log("fixed app");'
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "c12-run-flags", domains: ["cli", "api", "image"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      fixtures: {
+        seedFiles: [{ path: "seed/data.json", content: JSON.stringify({ marker: "SEED_OK" }) }],
+        snapshotPaths: ["seed"],
+        commandSetup: [{ command: process.execPath, args: [hookScript] }],
+        commandTeardown: [{ command: process.execPath, args: ["-e", "process.exit(0)"] }]
+      },
+      slices: [
+        {
+          id: "main",
+          title: "Main Slice",
+          invariantIds: ["inv-cli-seed", "inv-api-var", "inv-img-functional-skip"],
+          status: "pending"
+        }
+      ],
+      invariants: [
+        {
+          id: "inv-cli-seed",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "CLI reads seed and echoes var",
+          tags: ["cli"],
+          input: { args: ["{{vars.CLI_SECRET}}"] },
+          expected: { exitCode: 0, stdoutContains: ["FIXED:SEED_OK:"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-api-var",
+          domain: "api",
+          type: "http_workflow",
+          severity: "hard",
+          description: "API checks Bearer var",
+          tags: ["api"],
+          input: {
+            steps: [
+              {
+                id: "s1",
+                path: "/secure",
+                headers: { Authorization: "Bearer {{vars.API_TOKEN}}" },
+                expected: { status: 200, jsonSubset: { ok: true } }
+              }
+            ]
+          },
+          expected: {},
+          tolerance: {}
+        },
+        {
+          id: "inv-img-functional-skip",
+          domain: "image",
+          type: "image_perceptual",
+          severity: "soft",
+          description: "Skipped under --mode functional",
+          tags: ["image"],
+          input: { referenceArtifact: "missing-ref" },
+          expected: {},
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, workDir, { force: true, replaceHoldouts: true });
+    const { writeSpecFile } = await import("../dist/core/spec-writer.js");
+    writeSpecFile(workDir, { contract, holdoutCount: 0 });
+
+    const cliTarget = `${quote(process.execPath)} ${quote(appFile)}`;
+
+    // 2. Invalid --mode or --concurrency on run -> exit 2 CONFIG_INVALID
+    const badMode = await runCliAsync(
+      ["run", "--target-map", `cli=${cliTarget}`, "--mode", "bogus", "--dry-run"],
+      { cwd: workDir, env }
+    );
+    assert.equal(badMode.status, 2);
+    assert.match(badMode.stderr, /CONFIG_INVALID/);
+
+    const badConc = await runCliAsync(
+      ["run", "--target-map", `cli=${cliTarget}`, "--concurrency", "9", "--dry-run"],
+      { cwd: workDir, env }
+    );
+    assert.equal(badConc.status, 2);
+    assert.match(badConc.stderr, /CONFIG_INVALID/);
+
+    // 3. --target-map without --target + --dry-run succeeds and never leaks vars
+    const dryRes = await runCliAsync(
+      [
+        "run",
+        "--target-map",
+        `cli=${cliTarget}`,
+        "--target-map",
+        `api=${apiTarget}`,
+        "--var",
+        `CLI_SECRET=${cliSecret}`,
+        "--var",
+        `API_TOKEN=${apiSecret}`,
+        "--mode",
+        "functional",
+        "--concurrency",
+        "2",
+        "--no-fixtures",
+        "--agent",
+        `mock:${fixAgent}`,
+        "--dry-run"
+      ],
+      { cwd: workDir, env }
+    );
+    assert.equal(dryRes.status, 0, dryRes.stdout + dryRes.stderr);
+    const dryJson = JSON.parse(dryRes.stdout) as { ok: boolean; dryRun: boolean; stoppedReason: string };
+    assert.equal(dryJson.ok, true);
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.stoppedReason, "dry_run");
+    assert.equal(dryRes.stdout.includes(cliSecret), false);
+    assert.equal(dryRes.stdout.includes(apiSecret), false);
+
+    // 4. Command fixture hook without --allow-fixture-commands exits 2 CONFIG_INVALID
+    const deniedRun = await runCliAsync(
+      [
+        "run",
+        "--target-map",
+        `cli=${cliTarget}`,
+        "--target-map",
+        `api=${apiTarget}`,
+        "--var",
+        `CLI_SECRET=${cliSecret}`,
+        "--var",
+        `API_TOKEN=${apiSecret}`,
+        "--mode",
+        "functional",
+        "--agent",
+        `mock:${fixAgent}`
+      ],
+      { cwd: workDir, env }
+    );
+    assert.equal(deniedRun.status, 2, deniedRun.stdout + deniedRun.stderr);
+    assert.match(deniedRun.stderr, /CONFIG_INVALID/);
+    assert.equal(deniedRun.stderr.includes(cliSecret), false);
+    assert.equal(deniedRun.stderr.includes(apiSecret), false);
+    assert.equal(fs.existsSync(setupFlagFile), false);
+
+    // 5. --no-fixtures skips command hooks & seed files cleanly
+    const noFixRun = await runCliAsync(
+      [
+        "run",
+        "--target-map",
+        `cli=${cliTarget}`,
+        "--target-map",
+        `api=${apiTarget}`,
+        "--var",
+        `CLI_SECRET=${cliSecret}`,
+        "--mode",
+        "functional",
+        "--no-fixtures",
+        "--agent",
+        `mock:${fixAgent}`,
+        "--max-iterations",
+        "1",
+        "--no-report"
+      ],
+      { cwd: workDir, env: { ...env, VIBECODE_VAR_API_TOKEN: apiSecret } }
+    );
+    assert.equal(noFixRun.status, 1, noFixRun.stdout + noFixRun.stderr);
+    assert.equal(fs.existsSync(setupFlagFile), false, "--no-fixtures must skip commandSetup");
+    assert.equal((noFixRun.stdout + noFixRun.stderr).includes(cliSecret), false);
+    assert.equal((noFixRun.stdout + noFixRun.stderr).includes(apiSecret), false);
+
+    // Reset app.mjs back to WRONG: (since fixAgent patched it during step 5) before full run
+    fs.writeFileSync(appFile, fs.readFileSync(appFile, "utf8").replace("FIXED:", "WRONG:"), "utf8");
+
+    // 6. Full run with --target-map, --var + VIBECODE_VAR_*, --mode functional --strict, --concurrency 2, --allow-fixture-commands, --pretty
+    const passRun = await runCliAsync(
+      [
+        "run",
+        "--target-map",
+        `cli=${cliTarget}`,
+        "--target-map",
+        `api=${apiTarget}`,
+        "--var",
+        `CLI_SECRET=${cliSecret}`,
+        "--mode",
+        "functional",
+        "--concurrency",
+        "2",
+        "--strict",
+        "--allow-fixture-commands",
+        "--agent",
+        `mock:${fixAgent}`,
+        "--max-iterations",
+        "3",
+        "--pretty"
+      ],
+      { cwd: workDir, env: { ...env, VIBECODE_VAR_API_TOKEN: apiSecret } }
+    );
+    assert.equal(passRun.status, 0, passRun.stdout + passRun.stderr);
+    assert.match(passRun.stdout, /\[RUN PASS\]/);
+    assert.match(passRun.stdout, /\[PASS\]/);
+    assert.equal(fs.existsSync(setupFlagFile), true, "--allow-fixture-commands must execute commandSetup");
+    hookRuns = fs.readFileSync(setupFlagFile, "utf8").trim().split(/\r?\n/).length;
+    assert.ok(hookRuns >= 2, `Expected >= 2 fixture commandSetup runs across loop iterations, got ${hookRuns}`);
+    assert.equal(fs.existsSync(path.join(workDir, "seed", "data.json")), false, "seed file must be rolled back");
+    const finalReportRaw = fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8");
+    const finalReportParsed = JSON.parse(finalReportRaw) as ParityReport;
+    assert.equal(finalReportParsed.results.find((r) => r.id === "inv-img-functional-skip")?.status, "skipped");
+    assert.equal(
+      finalReportParsed.results.find((r) => r.id === "inv-img-functional-skip")?.reason,
+      "Skipped in functional verification mode"
+    );
+    for (const [label, text] of [
+      ["stdout", passRun.stdout],
+      ["stderr", passRun.stderr],
+      ["last-report.json", finalReportRaw],
+      ["history.json", fs.readFileSync(path.join(workDir, ".vibecode", "history.json"), "utf8")],
+      ["report.html", fs.readFileSync(path.join(workDir, ".vibecode", "report.html"), "utf8")]
+    ] as const) {
+      assert.equal(text.includes(cliSecret), false, `CLI secret leaked into ${label}`);
+      assert.equal(text.includes(apiSecret), false, `API secret leaked into ${label}`);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    removeDirSafe(tmpDir);
+  }
+});

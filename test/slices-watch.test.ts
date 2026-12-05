@@ -929,3 +929,52 @@ test("Cycle 8 smart watch: intersects selected invariants with active sliceIds c
   assert.deepEqual(calls[1], ["inv-users"]);
   assert.deepEqual(events[2].report.results.map((r) => r.id), ["inv-users", "inv-orders"]);
 });
+
+test("Cycle 12 smart watch: skipped invariants do not trigger docs-only re-runs and pluginRegistry is forwarded", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const contract = contractWith([inv("inv-pass", "cli", "command"), inv("inv-skip", "web", "web_route")]);
+  writeContract(contract, dir, { force: true });
+
+  const seenPluginRegistries: unknown[] = [];
+  const fake = makeFakeWatcher();
+  const events: WatchRunEvent[] = [];
+  const fakeRegistry = { marker: "custom-watch-registry" } as unknown as NonNullable<Parameters<typeof startWatch>[0]["pluginRegistry"]>;
+
+  const handle = await startWatch(
+    {
+      target: "demo",
+      cwd: dir,
+      smart: true,
+      pluginRegistry: fakeRegistry,
+      debounceMs: 10,
+      maxRuns: 2,
+      onRun: (ev) => events.push(ev)
+    },
+    {
+      verifyContract: async (_c, ctx) => {
+        seenPluginRegistries.push(ctx.pluginRegistry);
+        return reportFor([
+          ["inv-pass", "pass", 1],
+          ["inv-skip", "skipped", 0]
+        ]);
+      },
+      fsWatch: fake.fsWatch
+    }
+  );
+
+  assert.equal(events.length, 1);
+  assert.equal(seenPluginRegistries.length, 1);
+  assert.equal(seenPluginRegistries[0], fakeRegistry);
+
+  // Docs-only edit with only pass/skipped baseline must skip verifyContract completely
+  fake.emit("README.md");
+  await withTimeout(handle.done, 3000, "docs-only skip with skipped invariant");
+  assert.equal(events.length, 2);
+  assert.equal(seenPluginRegistries.length, 1, "skipped invariant must not be treated as a previous failure");
+  assert.equal(events[1].impact?.docsOnly, true);
+  assert.deepEqual(events[1].impact?.selectedInvariantIds, []);
+  assert.match(formatWatchEvent(events[1]), /smart=docs-only$/);
+});
+

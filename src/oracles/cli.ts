@@ -14,6 +14,7 @@ import {
 import { normalizeText, diffLines } from "../core/diff.js";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { isInsideVaultDirectory, redactDeepValue, redactSensitiveText } from "../core/security.js";
 import type {
   CommandExecResult,
   FsEffectEntry,
@@ -45,7 +46,11 @@ export async function verifyInvariant(
     ...(input.env || {})
   };
   const useFsDiff = input.fsDiff === true || Array.isArray(expected.fsEffects);
-  const cwd = input.cwd && input.cwd !== "." ? path.resolve(ctx.cwd || process.cwd(), input.cwd) : ctx.cwd;
+  const rawCwdInput = typeof input.cwd === "string" ? input.cwd.trim() : "";
+  const cwd = rawCwdInput && rawCwdInput !== "." ? path.resolve(ctx.cwd || process.cwd(), rawCwdInput) : ctx.cwd;
+  if ((rawCwdInput && isInsideVaultDirectory(rawCwdInput)) || (cwd && isInsideVaultDirectory(cwd))) {
+    throw new VibecodeError("CONFIG_INVALID", "CLI invariant input.cwd must not point inside a holdout vault directory.");
+  }
 
   let run: CommandExecResult;
   let actualEffects: FsEffectEntry[] | null = null;
@@ -126,7 +131,10 @@ export async function verifyInvariant(
     const golden = normalizeText(expected.goldenStdout, modes);
     const d = diffLines(golden, stdout, { context: 2, maxLines: 60 });
     if (!d.identical) {
-      diff.goldenStdout = d;
+      diff.goldenStdout = {
+        ...d,
+        unified: redactSensitiveText(d.unified)
+      };
       failures.push(`stdout differs from golden (${d.added} added, ${d.removed} removed)`);
     }
   }
@@ -146,7 +154,7 @@ export async function verifyInvariant(
       const schemaErrors = validateJsonSchema(parsed, expected.jsonSchema, "$");
       if (schemaErrors.length) {
         for (const e of schemaErrors.slice(0, 10)) failures.push(`jsonSchema ${e.path}: ${e.message}`);
-        diff.jsonSchema = schemaErrors;
+        diff.jsonSchema = redactDeepValue(schemaErrors);
       }
     }
   }
@@ -180,20 +188,22 @@ export async function verifyInvariant(
       }
     }
   }
-  if (jsonPathDiffs.length > 0) diff.jsonPaths = jsonPathDiffs;
+  if (jsonPathDiffs.length > 0) diff.jsonPaths = redactDeepValue(jsonPathDiffs);
 
   if (useFsDiff && actualEffects !== null) {
     const fsResult = verifyFsEffects(expected.fsEffects || [], actualEffects);
     failures.push(...fsResult.failures);
     if (fsResult.diffs.length > 0) {
-      diff.fsEffects = fsResult.diffs;
+      diff.fsEffects = redactDeepValue(fsResult.diffs);
     }
   }
 
+  const safeFailures = failures.map((f) => redactSensitiveText(f));
+
   return {
-    status: failures.length === 0 ? "pass" : "fail",
-    score: failures.length === 0 ? 1 : 0,
-    failures,
+    status: safeFailures.length === 0 ? "pass" : "fail",
+    score: safeFailures.length === 0 ? 1 : 0,
+    failures: safeFailures,
     ...(Object.keys(diff).length ? { diff } : {}),
     metrics: {
       exitCode: run.exitCode,
