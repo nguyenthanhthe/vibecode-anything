@@ -1681,7 +1681,24 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
   );
   fs.writeFileSync(contractFile, cliContractJson, "utf8");
 
+  const outsideEnvDir = path.join(tmpDir, "outside-env-dir");
+  fs.mkdirSync(outsideEnvDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideEnvDir, "prod.bru"), `vars {\n  apiHost: ${outsideSecret}\n}\n`, "utf8");
+  const brunoEnvEscapeDir = path.join(workDir, "bruno-env-escape");
+  fs.mkdirSync(brunoEnvEscapeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(brunoEnvEscapeDir, "bruno.json"),
+    JSON.stringify({ version: "1", name: "demo", type: "collection" }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(brunoEnvEscapeDir, "req.bru"),
+    `meta {\n  name: ping\n  type: http\n  seq: 1\n}\nget {\n  url: {{apiHost}}/ping\n}\n`,
+    "utf8"
+  );
+
   const linkToVault = path.join(workDir, "link-to-vault.txt");
+  const homeLinkToVault = path.join(fakeHome, "home-link-to-vault.txt");
   const linkOpenApi = path.join(workDir, "openapi.json");
   const linkSwagger = path.join(workDir, "swagger.yaml");
   const linkSchemaGql = path.join(workDir, "schema.graphql");
@@ -1690,6 +1707,7 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
   let hasFileSymlink = false;
   try {
     fs.symlinkSync(vaultHoldoutsFile, linkToVault, "file");
+    fs.symlinkSync(vaultHoldoutsFile, homeLinkToVault, "file");
     fs.symlinkSync(outsideOpenApi, linkOpenApi, "file");
     fs.symlinkSync(outsideOpenApi, linkSwagger, "file");
     fs.symlinkSync(outsideOpenApi, linkSchemaGql, "file");
@@ -1699,10 +1717,22 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
   } catch {
     hasFileSymlink = false;
   }
+  let hasDirSymlink = false;
+  try {
+    fs.symlinkSync(
+      outsideEnvDir,
+      path.join(brunoEnvEscapeDir, "environments"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+    hasDirSymlink = true;
+  } catch {
+    hasDirSymlink = false;
+  }
 
   // Smuggled commands files using quoted shell subcommands
   fs.writeFileSync(path.join(workDir, "smuggled-sh-abs.txt"), `sh -c "cat ${vaultHoldoutsFile}"\n`, "utf8");
   fs.writeFileSync(path.join(workDir, "smuggled-sh-link.txt"), `sh -c "cat ${linkToVault}"\n`, "utf8");
+  fs.writeFileSync(path.join(workDir, "cmds-pwd.txt"), `sh -c "cat $PWD/link-to-vault.txt"\n`, "utf8");
 
   // Local HTTP server for positive parity checks
   const server = http.createServer((req, res) => {
@@ -1831,6 +1861,51 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
         { domain: "cli", source: `sh -c "cat ${linkToVault}"`, force: true },
         true
       );
+      // === R2-R4-D1: $PWD / ${PWD} / $HOME / ${HOME} env-prefix expansion before $ stripping ===
+      await assertBlockedAndIntact(
+        "R2-R4-D1 verify sh -c $PWD symlink",
+        "vibecode_verify",
+        { target: 'sh -c "cat $PWD/link-to-vault.txt"' },
+        true
+      );
+      await assertBlockedAndIntact(
+        "R2-R4-D1 verify sh -c ${PWD} symlink",
+        "vibecode_verify",
+        { target: 'sh -c "cat ${PWD}/link-to-vault.txt"' },
+        true
+      );
+      await assertBlockedAndIntact(
+        "R2-R4-D1 verify sh -c $HOME symlink",
+        "vibecode_verify",
+        { target: 'sh -c "cat $HOME/home-link-to-vault.txt"' },
+        true
+      );
+      await assertBlockedAndIntact(
+        "R2-R4-D1 verify sh -c ${HOME} symlink",
+        "vibecode_verify",
+        { target: 'sh -c "cat ${HOME}/home-link-to-vault.txt"' },
+        true
+      );
+      await assertBlockedAndIntact(
+        "R2-R4-D1 ingest cli source sh -c $HOME symlink",
+        "vibecode_ingest",
+        { domain: "cli", source: 'sh -c "cat $HOME/home-link-to-vault.txt"', force: true },
+        true
+      );
+      await assertBlockedAndIntact(
+        "R2-R4-D1 ingest fromCommands cmds-pwd.txt",
+        "vibecode_ingest",
+        { fromCommands: "cmds-pwd.txt", force: true },
+        true
+      );
+      // === C1-R4-A2: >512 plain scalar args before nested sh -c must not starve BFS cap ===
+      const scalarArgs520 = Array.from({ length: 521 }, (_, idx) => `a${idx}`).join(" ");
+      await assertBlockedAndIntact(
+        "C1-R4-A2 verify 520 scalar args before nested sh -c symlink",
+        "vibecode_verify",
+        { target: `sh -c "true ${scalarArgs520}; sh -c 'cat ${linkToVault}'"` },
+        true
+      );
     }
 
     // === C1-R3-D2: Strict INLINE_SPEC_PREFIX_RE & single-line path enforcement ===
@@ -1875,6 +1950,21 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
         "D2 ingest bruno symlink meta.bru",
         "vibecode_ingest",
         { domain: "bruno", source: "meta.bru", force: true },
+        false
+      );
+    }
+    // === C1-R4-A1: Bruno directory with symlinked environments -> ../outside-env-dir ===
+    if (hasDirSymlink) {
+      await assertBlockedAndIntact(
+        "C1-R4-A1 ingest bruno symlinked environments dir",
+        "vibecode_ingest",
+        { domain: "bruno", source: "bruno-env-escape", force: true },
+        false
+      );
+      await assertBlockedAndIntact(
+        "C1-R4-A1 ingest omitted-domain bruno symlinked environments dir",
+        "vibecode_ingest",
+        { source: "bruno-env-escape", force: true },
         false
       );
     }
@@ -2018,6 +2108,12 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
         arguments: { target: 'sh -c "echo ok"', noReport: true }
       })) as { result: { isError?: boolean } };
       assert.equal(shPositive.result.isError, undefined, `Expected sh -c "echo ok" to succeed: ${JSON.stringify(shPositive)}`);
+
+      const shPwdPositive = (await mcp.request("tools/call", {
+        name: "vibecode_verify",
+        arguments: { target: 'sh -c "echo $PWD"', noReport: true }
+      })) as { result: { isError?: boolean } };
+      assert.equal(shPwdPositive.result.isError, undefined, `Expected sh -c "echo $PWD" to succeed: ${JSON.stringify(shPwdPositive)}`);
     }
 
     // 2. Legitimate inline OpenAPI YAML spec

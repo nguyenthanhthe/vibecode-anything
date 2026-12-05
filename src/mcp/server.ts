@@ -852,6 +852,7 @@ const PATH_TRAVERSAL_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 const MAX_COMMAND_TOKEN_DEPTH = 6;
 const MAX_COMMAND_TOKEN_NODES = 512;
 const SHELL_OPERATOR_SPLIT_RE = /[;|&<>()`\r\n,]+/;
+const COMPOUND_COMMAND_TOKEN_RE = /[\s"';|&<>()`\r\n,=@$]|file:\/\//i;
 const CURL_LONG_AT_FLAGS = new Set([
   "--data",
   "--data-binary",
@@ -926,21 +927,36 @@ function textMentionsVaultOrHoldout(rawText: string, rootDir: string): boolean {
   return false;
 }
 
-function normalizeCommandCandidatePath(rawCand: string): string {
-  let cand = rawCand.trim();
+function stripOuterMatchingQuotes(raw: string): string {
+  let cand = raw.trim();
   while (
     cand.length >= 2 &&
     ((cand.startsWith('"') && cand.endsWith('"')) || (cand.startsWith("'") && cand.endsWith("'")))
   ) {
     cand = cand.slice(1, -1).trim();
   }
-  cand = cand.replace(/^(?:\$\(|\$\{|\$|[0-9]+(?=[<>])|[<>]+)+/, "");
+  return cand;
+}
+
+function expandCommandEnvPrefixes(raw: string): string {
+  const vaultBase = process.env.VIBECODE_VAULT_DIR?.trim() || "~/.vibecode-vault";
+  return raw
+    .replace(/^\$\{PWD\}(?=[\\/]|$)/, ".")
+    .replace(/^\$PWD(?=[\\/]|$)/, ".")
+    .replace(/^\$\{HOME\}(?=[\\/]|$)/, "~")
+    .replace(/^\$HOME(?=[\\/]|$)/, "~")
+    .replace(/^\$\{VIBECODE_VAULT_DIR\}(?=[\\/]|$)/, () => vaultBase)
+    .replace(/^\$VIBECODE_VAULT_DIR(?=[\\/]|$)/, () => vaultBase);
+}
+
+function normalizeCommandCandidatePath(rawCand: string): string {
+  let cand = stripOuterMatchingQuotes(rawCand);
+  cand = cand.replace(/^(?:\$\(|[0-9]+(?=[<>])|[<>]+|@)+/, "");
+  cand = stripOuterMatchingQuotes(cand);
+  cand = cand.replace(/\)+$/, "");
+  cand = expandCommandEnvPrefixes(cand);
+  cand = cand.replace(/^(?:\$\(|\$\{|\$|[0-9]+(?=[<>])|[<>]+|@)+/, "");
   cand = cand.replace(/[)}]+$/, "");
-  if (cand.startsWith("@")) {
-    cand = cand.slice(1);
-  }
-  cand = cand.replace(/^\$\{?PWD\}?(?=[\\/]|$)/, ".");
-  cand = cand.replace(/^\$\{?HOME\}?(?=[\\/]|$)/, "~");
   return cand.trim();
 }
 
@@ -953,6 +969,7 @@ function collectRecursiveCommandCandidates(rawText: string): string[] {
   const enqueue = (text: string, depth: number): void => {
     const trimmed = text.trim();
     if (!trimmed || depth > MAX_COMMAND_TOKEN_DEPTH) return;
+    if (depth > 0 && !COMPOUND_COMMAND_TOKEN_RE.test(trimmed)) return;
     if (visited.has(trimmed) || visited.size >= MAX_COMMAND_TOKEN_NODES) return;
     visited.add(trimmed);
     queue.push({ text: trimmed, depth });
@@ -1021,7 +1038,8 @@ function collectRecursiveCommandCandidates(rawText: string): string[] {
         }
       }
 
-      const stripped = tok
+      const expandedTok = expandCommandEnvPrefixes(tok);
+      const stripped = expandedTok
         .replace(/^(?:\$\(|\$\{|[0-9]+[<>]+|[<>]+)/, "")
         .replace(/[)}]+$/, "")
         .trim();
@@ -1262,9 +1280,11 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
     if (!hasNewline && (containsTraversal || existsOrSymlinkOnDisk || !looksStrictlyInline)) {
       assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
       if (existsOrSymlinkOnDisk) {
-        const brunoJson = path.join(candidate, "bruno.json");
-        if (lstatExists(brunoJson)) {
-          assertMcpPathContainedInWorkspace(rootDir, brunoJson, fieldName);
+        for (const brunoEntry of ["bruno.json", "environments"]) {
+          const brunoPath = path.join(candidate, brunoEntry);
+          if (lstatExists(brunoPath)) {
+            assertMcpPathContainedInWorkspace(rootDir, brunoPath, fieldName);
+          }
         }
       }
       return;
@@ -1305,9 +1325,11 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
             throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
           }
         }
-        const brunoJson = path.join(candidate, "bruno.json");
-        if (lstatExists(brunoJson)) {
-          assertMcpPathContainedInWorkspace(rootDir, brunoJson, fieldName);
+        for (const brunoEntry of ["bruno.json", "environments"]) {
+          const brunoPath = path.join(candidate, brunoEntry);
+          if (lstatExists(brunoPath)) {
+            assertMcpPathContainedInWorkspace(rootDir, brunoPath, fieldName);
+          }
         }
         return;
       }
