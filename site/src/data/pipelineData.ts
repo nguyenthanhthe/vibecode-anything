@@ -65,7 +65,7 @@ export const KPI_METRICS: KpiMetric[] = [
     id: "test-suite",
     target: 74,
     suffix: " suites",
-    comparison: "709 passing strict TS tests",
+    comparison: "712 passing strict TS tests",
     label: "Automated Test Suites",
     sublabel: "Adversarial red-team hardening, fuzzing & cross-OS CI",
     accent: "emerald",
