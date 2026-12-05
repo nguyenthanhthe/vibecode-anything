@@ -14,11 +14,16 @@ import { VibecodeError, errorMessage } from "../core/errors.js";
 import { splitCommand } from "../core/exec.js";
 import { VALID_DOMAINS, VALID_SLICE_STATUSES, makeDefaultContract } from "../core/schema.js";
 import {
+  ANSI,
+  FORBIDDEN_OBJECT_KEYS,
+  STRICT_CONTROL_CHARS_RE,
   hasCrossPlatformPathEscape,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe,
   isSecretRelativePath,
-  redactSensitiveText
+  redactSensitiveText,
+  styleAnsi
 } from "../core/security.js";
 import { deriveDefaultSlices } from "../core/slices.js";
 import { writeSpecFile } from "../core/spec-writer.js";
@@ -154,7 +159,7 @@ const MAX_CANONICAL_JSON_DEPTH = 64;
 const MAX_SLICE_NOTES_LENGTH = 4096;
 const MAX_EXPORT_WALK_DEPTH = 6;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
-const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const DANGEROUS_KEYS = FORBIDDEN_OBJECT_KEYS;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const CONTROL_CHAR_NON_WS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f]+/g;
@@ -186,15 +191,23 @@ const INTERPRETER_TOKENS = new Set([
   "node", "node.exe", "python", "python3", "py", "tsx", "ts-node", "npx", "npm", "pnpm", "yarn",
   "deno", "bun", "ruby", "perl", "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "cmd.exe", "php", "java", "go", "cargo"
 ]);
+const API_SPEC_LOCK_DOMAINS = new Set([
+  "api",
+  "postman",
+  "curl",
+  "graphql",
+  "http-file",
+  "insomnia",
+  "bruno",
+  "asyncapi",
+  "proto",
+  "openrpc"
+]);
 const VALID_BASELINE_GATES = new Set<LockBaselineGate>(["pass", "pass_with_warnings", "fail", "incomplete", "unverified"]);
 const SENSITIVE_META_KEY_RE =
   /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[-_]?key|apikey|secret|client[-_]?secret|password|passwd|token|jwt|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|auth|sig|signature|private[-_]?key|session[-_]?id)$/i;
 
-const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m" } as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
 
 function compareAscii(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -258,9 +271,7 @@ function isSecretOrExcludedRelativePath(posixRel: string): boolean {
   return isSecretRelativePath(posixRel, { allowEnvExample: false, ignoredSegments: IGNORED_PATH_SEGMENTS });
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 export function resolveLockPath(cwd = process.cwd()): string {
   return path.join(path.resolve(cwd), LOCK_FILE);
@@ -627,13 +638,7 @@ function inferDefaultTarget(
     if (/^https?:\/\//i.test(trimmedSource)) return trimmedSource;
     return trimmedBaseUrl;
   }
-  if (
-    normalized === "api" ||
-    normalized === "postman" ||
-    normalized === "curl" ||
-    normalized === "graphql" ||
-    normalized === "http-file"
-  ) {
+  if (API_SPEC_LOCK_DOMAINS.has(normalized)) {
     if (/^https?:\/\//i.test(trimmedSource)) return trimmedSource;
     return trimmedBaseUrl;
   }
@@ -1079,11 +1084,7 @@ async function lockProjectUnlocked(
   const offlineSpecOnly =
     !verifyTarget &&
     !/^https?:\/\//i.test(inferred.source.trim()) &&
-    (inferred.domain === "api" ||
-      inferred.domain === "postman" ||
-      inferred.domain === "curl" ||
-      inferred.domain === "graphql" ||
-      inferred.domain === "http-file");
+    API_SPEC_LOCK_DOMAINS.has(inferred.domain);
   const warnings: string[] = [];
 
   const ingestOptions: IngestOptions = {
@@ -1385,7 +1386,7 @@ function validateLockManifest(raw: unknown): { manifest?: LockManifest; issues: 
   }
   if (
     target !== undefined &&
-    (typeof target !== "string" || target.length > MAX_LOCK_COMMAND_LENGTH || target.includes("\0"))
+    (typeof target !== "string" || target.length > MAX_LOCK_COMMAND_LENGTH || STRICT_CONTROL_CHARS_RE.test(target))
   ) {
     issues.push(`Invalid target in ${LOCK_FILE}: must be a safe string when present.`);
   }

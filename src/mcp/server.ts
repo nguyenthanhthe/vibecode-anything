@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveHoldoutVaultPath, resolveWorkspace } from "../core/store.js";
+import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveWorkspace } from "../core/store.js";
 import { splitCommand } from "../core/exec.js";
 import { writeSpecFile } from "../core/spec-writer.js";
 import { writeHtmlReport } from "../core/html-report.js";
@@ -12,6 +11,7 @@ import { compareReports, renderRegressionMarkdown } from "../core/regression.js"
 import { redactHoldoutResult } from "../core/parity.js";
 import { readRunHistory } from "../core/run.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
+import { isCurlCommandText } from "../ingestors/curl.js";
 import { redactHeaders } from "../ingestors/trace.js";
 import { redactRuntimeVarsDeep, verifyContract } from "../oracles/index.js";
 import { redactRuntimeVars, validateRuntimeVarsObject, validateTargetMapObject, type TargetMap } from "../core/target-map.js";
@@ -29,7 +29,26 @@ import { auditContractStrength, type MutationAuditReport } from "../diagnostics/
 import { analyzeTrends, appendTrendEntry, MAX_TREND_ENTRIES, readTrendEntries, type TrendReport } from "../diagnostics/trends.js";
 import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
-import { isForbiddenObjectKey, isSecretRelativePath, redactSensitiveText as redactCoreSensitiveText } from "../core/security.js";
+import {
+  defineOwnProp,
+  expandLeadingTilde,
+  hasCrossPlatformPathEscape,
+  hasVaultOrHoldoutSegment,
+  isForbiddenObjectKey,
+  isHoldoutResultRecord,
+  isInsideOrEqualDir,
+  isInsideVaultDirectory,
+  isPlainObjectSafe,
+  isSecretRelativePath,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  parseSafeHttpBaseUrl,
+  readBoundedFileUtf8,
+  redactDeepValue,
+  redactSensitiveTextWithOptions,
+  resolvePathViaExistingAncestor,
+  safeReadPlainObject
+} from "../core/security.js";
 import { normalizeConcurrency } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
 import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
@@ -107,7 +126,10 @@ const DOMAIN_ENUM = [
   "graphql",
   "http-file",
   "insomnia",
-  "bruno"
+  "bruno",
+  "asyncapi",
+  "proto",
+  "openrpc"
 ];
 
 const TOOLS = [
@@ -193,6 +215,7 @@ const TOOLS = [
         },
         source: { type: "string", description: "Command, URL, repo path, image path, video path, or keyframe directory." },
         name: { type: "string" },
+        target: { type: "string", description: "Optional runtime target command or URL recorded when importing tests with fromTests." },
         force: { type: "boolean", description: "Overwrite an existing contract (default false)." },
         probes: PROBES_SCHEMA,
         routes: { type: "array", items: { type: "string" } },
@@ -356,7 +379,17 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        target: { type: "string", description: "Command or URL of the build under test." },
+        target: { type: "string", description: "Command or URL of the build under test (optional when targets is given)." },
+        targets: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Per-domain targets, e.g. { \"web\": \"http://localhost:3000\", \"cli\": \"node ./bin/app.mjs\" }; target is the fallback."
+        },
+        vars: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Runtime workflow secrets for {{vars.NAME}} templates; redacted from all output."
+        },
         runs: {
           type: "integer",
           minimum: 2,
@@ -377,6 +410,10 @@ const TOOLS = [
           type: "boolean",
           description: "Treat soft warnings as failures during flake analysis."
         },
+        skipFixtures: {
+          type: "boolean",
+          description: "Skip contract.fixtures setup, teardown, and workspace rollback during flake analysis."
+        },
         headers: {
           type: "object",
           additionalProperties: { type: "string" },
@@ -387,7 +424,7 @@ const TOOLS = [
           description: "Optional workspace-contained Playwright storageState JSON file path."
         }
       },
-      required: ["target"],
+      required: [],
       additionalProperties: false
     }
   },
@@ -427,6 +464,54 @@ const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
   "headers",
   "storageState",
   "revealHoldouts"
+]);
+
+const ALLOWED_INGEST_KEYS: ReadonlySet<string> = new Set([
+  "domain",
+  "source",
+  "name",
+  "target",
+  "force",
+  "probes",
+  "routes",
+  "flow",
+  "endpoints",
+  "baseUrl",
+  "sceneThreshold",
+  "maxFrames",
+  "noSpec",
+  "crawlDepth",
+  "holdoutRoutes",
+  "crop",
+  "env",
+  "fsDiff",
+  "headers",
+  "storageState",
+  "fromCommands",
+  "fromHar",
+  "fromTests"
+]);
+
+const ALLOWED_DOCTOR_KEYS: ReadonlySet<string> = new Set(["scope", "antigravityDir", "strict"]);
+
+const ALLOWED_REPORT_KEYS: ReadonlySet<string> = new Set([
+  "outPath",
+  "badgePath",
+  "markdownPath",
+  "sarifPath",
+  "junitPath",
+  "noReport",
+  "label"
+]);
+
+const RESERVED_REPORT_OUTPUT_REL_PATHS: ReadonlySet<string> = new Set([
+  ".vibecode/contract.json",
+  ".vibecode/lock.json",
+  ".vibecode/spec.md",
+  ".vibecode/last-report.json",
+  ".vibecode/trends.ndjson",
+  ".vibecode/history.json",
+  ".vibecode/holdouts.json"
 ]);
 
 interface McpPromptArgument {
@@ -548,26 +633,26 @@ function parseMcpCrop(raw: unknown): string | undefined {
 
 function parseMcpStringRecord(raw: unknown, fieldName: string): Record<string, string> | undefined {
   if (raw === undefined) return undefined;
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be an object mapping strings to strings.`);
+  const read = safeReadPlainObject(raw, fieldName, {
+    forbiddenKeyPolicy: "reject",
+    includeNonEnumerable: false
+  });
+  if (!read.ok) {
+    if (read.kind === "forbidden_key") {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} contains forbidden key: ${redactMcpText(read.key ?? "")}`);
+    }
+    if (read.kind === "not_plain") {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be an object mapping strings to strings.`);
+    }
+    throw new VibecodeError("CONTRACT_INVALID", redactMcpText(read.error));
   }
   const out: Record<string, string> = {};
-  for (const rawKey of Object.getOwnPropertyNames(raw)) {
-    const desc = Object.getOwnPropertyDescriptor(raw, rawKey);
-    if (!desc || !desc.enumerable) continue;
+  for (const [rawKey, val] of read.entries) {
     const key = rawKey.trim();
-    if (isForbiddenObjectKey(key) || isForbiddenObjectKey(rawKey)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} contains forbidden key: ${redactMcpText(key)}`);
-    }
-    if (!("value" in desc) || !key || typeof desc.value !== "string") {
+    if (!key || typeof val !== "string") {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} entries must have non-empty string keys and string values.`);
     }
-    Object.defineProperty(out, key, {
-      value: desc.value,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    defineOwnProp(out, key, val);
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -578,31 +663,6 @@ function parseMcpBoolean(raw: unknown, fieldName: string): boolean | undefined {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a boolean.`);
   }
   return raw;
-}
-
-function isWithinOrEqualDir(targetPath: string, dirPath: string): boolean {
-  const rel = path.relative(dirPath, targetPath);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
-
-function hasVaultSegment(relPath: string): boolean {
-  return relPath
-    .split(/[\\/]+/)
-    .some((seg) => seg.toLowerCase() === ".vibecode-vault");
-}
-
-function hasHoldoutSegment(relPath: string): boolean {
-  return relPath
-    .split(/[\\/]+/)
-    .some((seg) => /^holdouts?$/i.test(seg) || /^holdouts?(?:-[a-f0-9]+)?\.json$/i.test(seg));
-}
-
-function expandLeadingTilde(rawPath: string): string {
-  if (rawPath === "~") return os.homedir();
-  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
-    return path.join(os.homedir(), rawPath.slice(2));
-  }
-  return rawPath;
 }
 
 function safeRealpath(targetPath: string): string {
@@ -622,81 +682,8 @@ function lstatExists(targetPath: string): boolean {
   }
 }
 
-function safeRealpathOrNearestAncestor(targetPath: string, maxHops = 12): string {
-  let current = path.resolve(targetPath);
-  for (let hop = 0; hop < maxHops; hop++) {
-    if (fs.existsSync(current)) {
-      return safeRealpath(current);
-    }
-    try {
-      const lst = fs.lstatSync(current);
-      if (lst.isSymbolicLink()) {
-        const linkTarget = fs.readlinkSync(current);
-        current = path.resolve(path.dirname(current), linkTarget);
-        continue;
-      }
-    } catch {
-      // Fall through to ancestor walk.
-    }
-    const tailSegments: string[] = [];
-    let probe = current;
-    let followedSymlink = false;
-    while (!fs.existsSync(probe)) {
-      try {
-        const lst = fs.lstatSync(probe);
-        if (lst.isSymbolicLink()) {
-          const linkTarget = fs.readlinkSync(probe);
-          const resolvedLink = path.resolve(path.dirname(probe), linkTarget);
-          current = tailSegments.length > 0 ? path.join(resolvedLink, ...tailSegments.reverse()) : resolvedLink;
-          followedSymlink = true;
-          break;
-        }
-      } catch {
-        // Continue walking up.
-      }
-      const parent = path.dirname(probe);
-      if (parent === probe) break;
-      tailSegments.push(path.basename(probe));
-      probe = parent;
-    }
-    if (followedSymlink) continue;
-    const realAncestor = fs.existsSync(probe) ? safeRealpath(probe) : probe;
-    return tailSegments.length > 0 ? path.join(realAncestor, ...tailSegments.reverse()) : realAncestor;
-  }
-  return current;
-}
-
-function getVaultBaseDirs(rootDir?: string): string[] {
-  const dirs = new Set<string>();
-  const addDir = (candidate: string | undefined): void => {
-    if (!candidate || !candidate.trim()) return;
-    const resolved = path.resolve(expandLeadingTilde(candidate.trim()));
-    dirs.add(resolved);
-    dirs.add(safeRealpathOrNearestAncestor(resolved));
-  };
-  addDir(process.env.VIBECODE_VAULT_DIR);
-  addDir(path.join(os.homedir(), ".vibecode-vault"));
-  if (rootDir) {
-    try {
-      const vaultFile = resolveHoldoutVaultPath(rootDir);
-      addDir(path.dirname(vaultFile));
-      addDir(path.dirname(path.dirname(vaultFile)));
-    } catch {
-      // Ignore vault path derivation failures.
-    }
-  }
-  return [...dirs];
-}
-
-function isInsideVaultDir(targetPath: string, rootDir?: string): boolean {
-  const resolvedTarget = path.resolve(expandLeadingTilde(targetPath));
-  const realTarget = safeRealpathOrNearestAncestor(resolvedTarget);
-  for (const vaultDir of getVaultBaseDirs(rootDir)) {
-    if (isWithinOrEqualDir(resolvedTarget, vaultDir) || isWithinOrEqualDir(realTarget, vaultDir)) {
-      return true;
-    }
-  }
-  return false;
+function safeRealpathOrNearestAncestor(targetPath: string): string {
+  return resolvePathViaExistingAncestor(targetPath) ?? path.resolve(targetPath);
 }
 
 function redactVaultOrText(rawText: string, isVaultTarget: boolean): string {
@@ -713,68 +700,94 @@ function isPathTargetingVaultOrHoldout(candidatePath: string, rootDir: string): 
   const resolved = path.resolve(candidatePath);
   const realTarget = safeRealpathOrNearestAncestor(resolved);
   if (
-    hasVaultSegment(resolved) ||
-    hasVaultSegment(realTarget) ||
-    hasHoldoutSegment(path.basename(resolved)) ||
-    hasHoldoutSegment(path.basename(realTarget)) ||
-    isInsideVaultDir(resolved, baseRoot) ||
-    isInsideVaultDir(realTarget, baseRoot)
+    hasVaultOrHoldoutSegment(resolved) ||
+    hasVaultOrHoldoutSegment(realTarget) ||
+    isInsideVaultDirectory(resolved) ||
+    isInsideVaultDirectory(realTarget)
   ) {
     return true;
   }
-  if (isWithinOrEqualDir(resolved, baseRoot)) {
+  if (isInsideOrEqualDir(resolved, baseRoot)) {
     const rel = path.relative(baseRoot, resolved);
-    if (rel && (hasVaultSegment(rel) || hasHoldoutSegment(rel))) return true;
+    if (rel && hasVaultOrHoldoutSegment(rel)) return true;
   }
-  if (isWithinOrEqualDir(realTarget, realBase)) {
+  if (isInsideOrEqualDir(realTarget, realBase)) {
     const realRel = path.relative(realBase, realTarget);
-    if (realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) return true;
+    if (realRel && hasVaultOrHoldoutSegment(realRel)) return true;
   }
   return false;
 }
 
-function hasCrossPlatformTraversalOrDriveEscape(rawPath: string): boolean {
-  if (rawPath.startsWith("\\")) return true;
-  if (process.platform !== "win32" && /^[A-Za-z]:/.test(rawPath)) return true;
-  if (rawPath.includes("\\")) {
-    const posixNorm = path.posix.normalize(rawPath.replace(/\\/g, "/"));
-    if (posixNorm === ".." || posixNorm.startsWith("../")) return true;
+type McpContainedPathKind = "output" | "input-file" | "dir" | "input-path";
+
+function assertContainedRelSecurity(
+  rel: string,
+  baseRoot: string,
+  candidatePath: string,
+  rawDisplay: string,
+  fieldName: string,
+  kind: McpContainedPathKind
+): void {
+  if (!rel) return;
+  if (hasVaultOrHoldoutSegment(rel) || isInsideVaultDirectory(candidatePath) || isPathTargetingVaultOrHoldout(candidatePath, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(rawDisplay, true)}`
+    );
   }
-  return false;
+  if (kind !== "dir") {
+    const posixRel = rel.replace(/\\/g, "/");
+    if (isSecretRelativePath(posixRel, { ignoredSegments: new Set([".git"]) })) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access secret or credential files: ${redactMcpText(rawDisplay)}`
+      );
+    }
+    if (kind === "output" && RESERVED_REPORT_OUTPUT_REL_PATHS.has(posixRel.toLowerCase())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot overwrite protected vibecode state file: ${redactMcpText(rawDisplay)}`
+      );
+    }
+  }
 }
 
-function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string): string | undefined {
-  if (raw === undefined) return undefined;
+function resolveMcpContainedPath(
+  rootDir: string,
+  raw: unknown,
+  fieldName: string,
+  kind: McpContainedPathKind
+): string {
+  const baseRoot = path.resolve(rootDir);
+  if (kind === "dir" && raw === undefined) return baseRoot;
+  const noun = kind === "dir" ? "directory" : kind === "input-path" ? "file or directory" : "file";
   if (typeof raw !== "string" || !raw.trim()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file path string.`);
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty ${noun} path string.`);
   }
   if (raw.includes("\0")) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
-  const baseRoot = path.resolve(rootDir);
+  const allowRoot = kind === "dir" || kind === "input-path";
   const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
-  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
+
+  if (hasVaultOrHoldoutSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
       `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
     );
   }
-  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
+  if (hasCrossPlatformPathEscape(trimmed) || !isInsideOrEqualDir(resolved, baseRoot)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
   const rel = path.relative(baseRoot, resolved);
-  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+  if (!allowRoot && !rel) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
-  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved, baseRoot)) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-    );
-  }
-  if (fs.existsSync(baseRoot)) {
-    const realBase = safeRealpath(baseRoot);
+  assertContainedRelSecurity(rel, baseRoot, resolved, trimmed, fieldName, kind);
+
+  const realBase = fs.existsSync(baseRoot) ? safeRealpath(baseRoot) : null;
+  if (realBase) {
     const realTarget = safeRealpathOrNearestAncestor(resolved);
     if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
       throw new VibecodeError(
@@ -782,246 +795,54 @@ function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string):
         `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
       );
     }
-    const realRel = path.relative(realBase, realTarget);
-    if (!realRel || realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-    }
-    if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realTarget, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-  }
-  if (fs.existsSync(resolved)) {
-    const st = fs.statSync(resolved);
-    if (st.isDirectory()) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${redactMcpText(trimmed)}`);
-    }
-  }
-  return resolved;
-}
-
-function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: string): string {
-  if (typeof raw !== "string" || !raw.trim()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file path string.`);
-  }
-  if (raw.includes("\0")) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
-  }
-  const trimmed = raw.trim();
-  const baseRoot = path.resolve(rootDir);
-  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
-  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-    );
-  }
-  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  const rel = path.relative(baseRoot, resolved);
-  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved, baseRoot)) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-    );
-  }
-  if (fs.existsSync(baseRoot)) {
-    const realBase = safeRealpath(baseRoot);
-    const realTarget = safeRealpathOrNearestAncestor(resolved);
-    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-    const realRel = path.relative(realBase, realTarget);
-    if (!realRel || realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-    }
-  }
-  let st: fs.Stats;
-  try {
-    st = fs.statSync(resolved);
-  } catch {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} file does not exist: ${redactMcpText(trimmed)}`);
-  }
-  if (st.isDirectory()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${redactMcpText(trimmed)}`);
-  }
-  if (fs.existsSync(baseRoot)) {
-    const realBase = safeRealpath(baseRoot);
-    const realResolved = safeRealpath(resolved);
-    if (isPathTargetingVaultOrHoldout(realResolved, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-    const realRel = path.relative(realBase, realResolved);
-    if (!realRel || realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-    }
-    if (hasVaultSegment(realRel) || hasHoldoutSegment(realRel) || isInsideVaultDir(realResolved, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-  }
-  return resolved;
-}
-
-function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string): string {
-  const baseRoot = path.resolve(rootDir);
-  if (raw === undefined) return baseRoot;
-  if (typeof raw !== "string" || !raw.trim()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty directory path string.`);
-  }
-  if (raw.includes("\0")) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
-  }
-  const trimmed = raw.trim();
-  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
-  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-    );
-  }
-  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  if (!isWithinOrEqualDir(resolved, baseRoot)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  const rel = path.relative(baseRoot, resolved);
-  if (rel && (hasVaultSegment(rel) || hasHoldoutSegment(rel))) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-    );
-  }
-  if (fs.existsSync(baseRoot)) {
-    const realBase = safeRealpath(baseRoot);
-    const realTarget = safeRealpathOrNearestAncestor(resolved);
-    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-    if (!isWithinOrEqualDir(realTarget, realBase)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-    }
-  }
-  let st: fs.Stats;
-  try {
-    st = fs.statSync(resolved);
-  } catch {
-    throw new VibecodeError("NOT_FOUND", `${fieldName} directory does not exist: ${redactMcpText(trimmed)}`);
-  }
-  if (!st.isDirectory()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a directory: ${redactMcpText(trimmed)}`);
-  }
-  if (fs.existsSync(baseRoot)) {
-    const realBase = safeRealpath(baseRoot);
-    const realResolved = safeRealpath(resolved);
-    if (isPathTargetingVaultOrHoldout(realResolved, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-    if (!isWithinOrEqualDir(realResolved, realBase)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-    }
-    const realRel = path.relative(realBase, realResolved);
-    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-  }
-  return resolved;
-}
-
-function resolveMcpContainedInputPath(rootDir: string, raw: unknown, fieldName: string): string {
-  if (typeof raw !== "string" || !raw.trim()) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file or directory path string.`);
-  }
-  if (raw.includes("\0")) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
-  }
-  const trimmed = raw.trim();
-  const baseRoot = path.resolve(rootDir);
-  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
-  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-    );
-  }
-  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  if (!isWithinOrEqualDir(resolved, baseRoot)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
-  }
-  const rel = path.relative(baseRoot, resolved);
-  if (rel) {
-    if (hasVaultSegment(rel) || hasHoldoutSegment(rel) || isInsideVaultDir(resolved, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-    if (isSecretRelativePath(rel)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
-    }
-  }
-  if (fs.existsSync(baseRoot)) {
-    const realBase = safeRealpath(baseRoot);
-    const realTarget = safeRealpathOrNearestAncestor(resolved);
-    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-    if (!isWithinOrEqualDir(realTarget, realBase)) {
+    if (!isInsideOrEqualDir(realTarget, realBase)) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
     }
     const realTargetRel = path.relative(realBase, realTarget);
-    if (realTargetRel) {
-      if (hasVaultSegment(realTargetRel) || hasHoldoutSegment(realTargetRel) || isInsideVaultDir(realTarget, baseRoot)) {
-        throw new VibecodeError(
-          "CONTRACT_INVALID",
-          `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-        );
-      }
-      if (isSecretRelativePath(realTargetRel)) {
-        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
-      }
+    if (!allowRoot && !realTargetRel) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
     }
+    assertContainedRelSecurity(realTargetRel, baseRoot, realTarget, trimmed, fieldName, kind);
   }
+
+  if (kind === "output") {
+    try {
+      const lst = fs.lstatSync(resolved);
+      if (lst.isSymbolicLink()) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot write through a symbolic link: ${redactMcpText(trimmed)}`);
+      }
+      if (lst.isDirectory()) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${redactMcpText(trimmed)}`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof VibecodeError) throw err;
+    }
+    return resolved;
+  }
+
   let st: fs.Stats;
   try {
     st = fs.statSync(resolved);
   } catch {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} path does not exist: ${redactMcpText(trimmed)}`);
+    if (kind === "dir") {
+      throw new VibecodeError("NOT_FOUND", `${fieldName} directory does not exist: ${redactMcpText(trimmed)}`);
+    }
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} ${kind === "input-file" ? "file" : "path"} does not exist: ${redactMcpText(trimmed)}`
+    );
   }
-  if (!st.isFile() && !st.isDirectory()) {
+  if (kind === "input-file" && st.isDirectory()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a file, not a directory: ${redactMcpText(trimmed)}`);
+  }
+  if (kind === "dir" && !st.isDirectory()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a directory: ${redactMcpText(trimmed)}`);
+  }
+  if (kind === "input-path" && !st.isFile() && !st.isDirectory()) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a regular file or directory: ${redactMcpText(trimmed)}`);
   }
-  if (fs.existsSync(baseRoot)) {
-    const realBase = safeRealpath(baseRoot);
+
+  if (realBase) {
     const realResolved = safeRealpath(resolved);
     if (isPathTargetingVaultOrHoldout(realResolved, baseRoot)) {
       throw new VibecodeError(
@@ -1029,21 +850,30 @@ function resolveMcpContainedInputPath(rootDir: string, raw: unknown, fieldName: 
         `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
       );
     }
-    if (!isWithinOrEqualDir(realResolved, realBase)) {
+    if (!isInsideOrEqualDir(realResolved, realBase)) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
     }
     const realRel = path.relative(realBase, realResolved);
-    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved, baseRoot)) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
-      );
-    }
-    if (realRel && isSecretRelativePath(realRel)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
-    }
+    assertContainedRelSecurity(realRel, baseRoot, realResolved, trimmed, fieldName, kind);
   }
+
   return resolved;
+}
+
+function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string): string | undefined {
+  return raw === undefined ? undefined : resolveMcpContainedPath(rootDir, raw, fieldName, "output");
+}
+
+function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: string): string {
+  return resolveMcpContainedPath(rootDir, raw, fieldName, "input-file");
+}
+
+function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string): string {
+  return resolveMcpContainedPath(rootDir, raw, fieldName, "dir");
+}
+
+function resolveMcpContainedInputPath(rootDir: string, raw: unknown, fieldName: string): string {
+  return resolveMcpContainedPath(rootDir, raw, fieldName, "input-path");
 }
 
 const STRICT_PATH_DOMAINS = new Set(["repo", "image", "video", "rea", "cli-anything"]);
@@ -1167,7 +997,11 @@ function textMentionsVaultOrHoldout(rawText: string, rootDir: string): boolean {
   }
   if (!/[\r\n]/.test(rawText)) {
     const candidate = path.resolve(rootDir, expandLeadingTilde(rawText));
-    if (isInsideVaultDir(candidate, rootDir) || hasVaultSegment(candidate) || hasVaultSegment(safeRealpathOrNearestAncestor(candidate))) {
+    if (
+      isInsideVaultDirectory(candidate) ||
+      hasVaultOrHoldoutSegment(candidate) ||
+      hasVaultOrHoldoutSegment(safeRealpathOrNearestAncestor(candidate))
+    ) {
       return true;
     }
     if ((rawText.includes("/") || rawText.includes("\\") || fs.existsSync(candidate) || lstatExists(candidate)) &&
@@ -1308,7 +1142,7 @@ function commandTokensTargetVaultOrHoldout(rawText: string, rootDir: string): bo
     if (!cand || /^https?:\/\//i.test(cand)) continue;
     const lowerCand = cand.toLowerCase();
     if (
-      hasVaultSegment(cand) ||
+      hasVaultOrHoldoutSegment(cand) ||
       HOLDOUT_FILENAME_IN_TEXT_RE.test(cand) ||
       LEGACY_HOLDOUT_IN_TEXT_RE.test(cand) ||
       VAULT_ENV_VAR_IN_TEXT_RE.test(cand) ||
@@ -1318,7 +1152,12 @@ function commandTokensTargetVaultOrHoldout(rawText: string, rootDir: string): bo
     }
     const resolved = path.resolve(rootDir, expandLeadingTilde(cand));
     const realTarget = safeRealpathOrNearestAncestor(resolved);
-    if (isInsideVaultDir(resolved, rootDir) || isInsideVaultDir(realTarget, rootDir) || hasVaultSegment(resolved) || hasVaultSegment(realTarget)) {
+    if (
+      isInsideVaultDirectory(resolved) ||
+      isInsideVaultDirectory(realTarget) ||
+      hasVaultOrHoldoutSegment(resolved) ||
+      hasVaultOrHoldoutSegment(realTarget)
+    ) {
       return true;
     }
     if ((cand.includes("/") || cand.includes("\\") || fs.existsSync(resolved) || lstatExists(resolved)) &&
@@ -1348,16 +1187,16 @@ function assertMcpPathContainedInWorkspace(rootDir: string, rawPath: string, fie
   const realBase = safeRealpath(baseRoot);
   const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
   const realTarget = safeRealpathOrNearestAncestor(resolved);
-  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot) || isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
+  if (hasVaultOrHoldoutSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot) || isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
       `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
     );
   }
-  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
+  if (hasCrossPlatformPathEscape(trimmed)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
-  if (!isWithinOrEqualDir(resolved, baseRoot) || !isWithinOrEqualDir(realTarget, realBase)) {
+  if (!isInsideOrEqualDir(resolved, baseRoot) || !isInsideOrEqualDir(realTarget, realBase)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
   }
 }
@@ -1480,16 +1319,32 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
   }
 }
 
+const DISALLOWED_MCP_URL_SCHEME_RE = /^(?:file|javascript|data|vbscript|blob|about|mailto|ftp|ftps|gopher):/i;
+
+function assertNotDisallowedUrlScheme(rawValue: string, fieldName: string): void {
+  if (/^file:\/\//i.test(rawValue)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(rawValue)}`);
+  }
+  if (DISALLOWED_MCP_URL_SCHEME_RE.test(rawValue)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} uses unsupported URL scheme: ${redactMcpText(rawValue)}`);
+  }
+}
+
 function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: string | undefined, fieldName: string): void {
   const trimmed = rawSource.trim();
   if (!trimmed) return;
   assertNoVaultAccessInText(rootDir, trimmed, fieldName);
-  if (/^https?:\/\//i.test(trimmed)) return;
-  if (/^file:\/\//i.test(trimmed)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+  assertNotDisallowedUrlScheme(trimmed, fieldName);
+  const domain = explicitDomain?.toLowerCase();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      parseSafeHttpBaseUrl(trimmed, { allowWs: domain === "api" });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
+    return;
   }
 
-  const domain = explicitDomain?.toLowerCase();
   if (domain === "repo") {
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
     return;
@@ -1501,13 +1356,13 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
 
   const hasNewline = /[\r\n]/.test(trimmed);
   const looksStrictlyInline = INLINE_SPEC_PREFIX_RE.test(trimmed);
-  const looksInlineCurl = CURL_INLINE_RE.test(trimmed);
+  const looksInlineCurl = CURL_INLINE_RE.test(trimmed) || isCurlCommandText(trimmed);
   const candidate = !hasNewline ? path.resolve(rootDir, expandLeadingTilde(trimmed)) : "";
   const existsOrSymlinkOnDisk = !hasNewline && (lstatExists(candidate) || fs.existsSync(candidate));
   const containsTraversal =
     !hasNewline &&
     (PATH_TRAVERSAL_SEGMENT_RE.test(trimmed) ||
-      hasCrossPlatformTraversalOrDriveEscape(trimmed) ||
+      hasCrossPlatformPathEscape(trimmed) ||
       /^~(?:[\\/]|$)/.test(trimmed));
 
   if (domain && HYBRID_PATH_OR_INLINE_DOMAINS.has(domain)) {
@@ -1537,10 +1392,10 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
       const realBase = safeRealpath(baseRoot);
       const realCandidate = safeRealpathOrNearestAncestor(candidate);
       if (existsOrSymlinkOnDisk) {
-        if (isWithinOrEqualDir(candidate, baseRoot) && !isWithinOrEqualDir(realCandidate, realBase)) {
+        if (isInsideOrEqualDir(candidate, baseRoot) && !isInsideOrEqualDir(realCandidate, realBase)) {
           throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
         }
-        if (!isWithinOrEqualDir(candidate, baseRoot)) {
+        if (!isInsideOrEqualDir(candidate, baseRoot)) {
           let isDir = false;
           let isExecutableFile = false;
           try {
@@ -1567,7 +1422,7 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
         if (containsTraversal) {
           throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
         }
-        if (!isWithinOrEqualDir(candidate, baseRoot) || !isWithinOrEqualDir(realCandidate, realBase)) {
+        if (!isInsideOrEqualDir(candidate, baseRoot) || !isInsideOrEqualDir(realCandidate, realBase)) {
           throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
         }
       }
@@ -1591,20 +1446,19 @@ function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
     const item = rawProbes[i];
     if (typeof item === "string") {
       assertNoVaultAccessInText(rootDir, item, `probes[${i}]`);
-    } else if (item && typeof item === "object" && !Array.isArray(item)) {
-      const rec = item as Record<string, unknown>;
-      if (Array.isArray(rec.args)) {
-        for (let j = 0; j < rec.args.length; j++) {
-          if (typeof rec.args[j] === "string") {
-            assertNoVaultAccessInText(rootDir, rec.args[j] as string, `probes[${i}].args[${j}]`);
+    } else if (isPlainObjectSafe(item)) {
+      if (Array.isArray(item.args)) {
+        for (let j = 0; j < item.args.length; j++) {
+          if (typeof item.args[j] === "string") {
+            assertNoVaultAccessInText(rootDir, item.args[j] as string, `probes[${i}].args[${j}]`);
           }
         }
       }
-      if (typeof rec.stdin === "string") {
-        assertNoVaultAccessInText(rootDir, rec.stdin, `probes[${i}].stdin`);
+      if (typeof item.stdin === "string") {
+        assertNoVaultAccessInText(rootDir, item.stdin, `probes[${i}].stdin`);
       }
-      if (rec.env && typeof rec.env === "object" && !Array.isArray(rec.env)) {
-        for (const [k, v] of Object.entries(rec.env as Record<string, unknown>)) {
+      if (isPlainObjectSafe(item.env)) {
+        for (const [k, v] of Object.entries(item.env)) {
           if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
             throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env cannot override VIBECODE_VAULT_DIR.`);
           }
@@ -1618,31 +1472,61 @@ function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
 }
 
 function validateMcpCommandsFileContent(rootDir: string, commandsFilePath: string): void {
-  let content: string;
-  try {
-    content = fs.readFileSync(commandsFilePath, "utf8");
-  } catch {
-    return;
-  }
-  for (const rawLine of content.split(/\r?\n/)) {
+  const read = readBoundedFileUtf8(commandsFilePath, 2 * 1024 * 1024, { noFollow: false, rejectBinary: false });
+  if (!read.ok) return;
+  for (const rawLine of read.text.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     assertNoVaultAccessInText(rootDir, trimmed, "fromCommands");
   }
 }
 
-function collectContractDomains(rootDir: string, contract: ContractV02): Set<string> {
-  const contractDomains = new Set<string>(
-    (contract.target?.domains || []).map((d) => String(d).toLowerCase())
-  );
+function collectTargetConsumingDomains(
+  rootDir: string,
+  contract: ContractV02,
+  options: { invariantIds?: readonly string[]; mode?: VerifyMode } = {}
+): Set<string> {
   const allContractInvs = [...(contract.invariants || []), ...readHoldouts(rootDir)];
-  for (const inv of allContractInvs) {
-    if (inv.domain) contractDomains.add(String(inv.domain).toLowerCase());
-    if (inv.type === "repo_exports") contractDomains.add("repo");
-    if (inv.type === "image_layout" || inv.type === "image_perceptual") contractDomains.add("image");
-    if (inv.type === "video_timeline") contractDomains.add("video");
+  const filterIds =
+    Array.isArray(options.invariantIds) && options.invariantIds.length > 0
+      ? new Set(options.invariantIds)
+      : null;
+  let evaluated = filterIds ? allContractInvs.filter((inv) => filterIds.has(inv.id)) : allContractInvs;
+  if (options.mode === "functional") {
+    evaluated = evaluated.filter((inv) => inv.type !== "image_layout" && inv.type !== "image_perceptual");
   }
-  return contractDomains;
+
+  const targetDomains = new Set<string>();
+  for (const inv of evaluated) {
+    const t = String(inv.type || "").toLowerCase();
+    if (t === "repo_exports") {
+      targetDomains.add("repo");
+    } else if (t === "image_layout" || t === "image_perceptual") {
+      targetDomains.add("image");
+    } else if (t === "video_timeline") {
+      targetDomains.add("video");
+    } else if (t === "command") {
+      targetDomains.add("cli");
+    } else if (t.startsWith("web_")) {
+      targetDomains.add("web");
+    } else if (t === "http" || t === "http_workflow" || t === "http_stream" || t === "ws_protocol" || t === "perf_budget") {
+      targetDomains.add("api");
+    } else if (t.startsWith("plugin_")) {
+      // Plugin invariants consume input.path/workspace rather than treating fallback target as a repo directory.
+      continue;
+    }
+    const dom = String(inv.domain || "").toLowerCase();
+    if (dom === "rea" || dom === "cli-anything") {
+      targetDomains.add(dom);
+    }
+  }
+
+  if (allContractInvs.length === 0) {
+    for (const d of contract.target?.domains || []) {
+      targetDomains.add(String(d).toLowerCase());
+    }
+  }
+  return targetDomains;
 }
 
 function validateMcpTargetForDomain(
@@ -1654,53 +1538,47 @@ function validateMcpTargetForDomain(
   const trimmed = rawTarget.trim();
   if (!trimmed) return;
   assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  assertNotDisallowedUrlScheme(trimmed, fieldName);
   const lowerDomain = domain.toLowerCase();
   if (lowerDomain === "repo") {
-    if (/^file:\/\//i.test(trimmed)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
-    }
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
     return;
   }
   if (STRICT_PATH_DOMAINS.has(lowerDomain) && !/^https?:\/\//i.test(trimmed)) {
-    if (/^file:\/\//i.test(trimmed)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
-    }
     assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
     return;
   }
-  if ((lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api") && /^file:\/\//i.test(trimmed)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
+  if (lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api") {
+    try {
+      parseSafeHttpBaseUrl(trimmed, { allowWs: lowerDomain === "api" });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONFIG_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
   }
 }
 
 function validateMcpFallbackTargetForContract(
   rootDir: string,
   rawTarget: string,
-  contractDomains: ReadonlySet<string>,
+  targetDomains: ReadonlySet<string>,
   fieldName: string,
   overriddenTargets?: TargetMap
 ): void {
   const trimmed = rawTarget.trim();
   if (!trimmed) return;
   assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  assertNotDisallowedUrlScheme(trimmed, fieldName);
   const isOverridden = (d: string): boolean =>
     Boolean(overriddenTargets && Object.prototype.hasOwnProperty.call(overriddenTargets, d));
-  if (contractDomains.has("repo") && !isOverridden("repo")) {
-    if (/^file:\/\//i.test(trimmed)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
-    }
+  if (targetDomains.has("repo") && !isOverridden("repo")) {
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
   } else if (
-    ((contractDomains.has("image") && !isOverridden("image")) ||
-      (contractDomains.has("video") && !isOverridden("video")) ||
-      (contractDomains.has("rea") && !isOverridden("rea")) ||
-      (contractDomains.has("cli-anything") && !isOverridden("cli-anything"))) &&
+    ((targetDomains.has("image") && !isOverridden("image")) ||
+      (targetDomains.has("video") && !isOverridden("video")) ||
+      (targetDomains.has("rea") && !isOverridden("rea")) ||
+      (targetDomains.has("cli-anything") && !isOverridden("cli-anything"))) &&
     !/^https?:\/\//i.test(trimmed)
   ) {
-    if (/^file:\/\//i.test(trimmed)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
-    }
     assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
   }
 }
@@ -1708,14 +1586,20 @@ function validateMcpFallbackTargetForContract(
 const MCP_EXAMPLE_SPEC_PATH_RE = /^(?:examples?|samples?|demos?|docs|tests?|__tests__|fixtures?|benchmarks?)\//i;
 const MCP_LOCK_SPEC_PRIORITY: Readonly<Record<string, number>> = {
   openapi: 0,
-  graphql: 1,
-  postman: 2,
-  "http-file": 3
+  asyncapi: 1,
+  openrpc: 2,
+  proto: 3,
+  graphql: 4,
+  postman: 5,
+  insomnia: 6,
+  bruno: 7,
+  "http-file": 8
 };
 
-function isExistingMcpWorkspaceFile(rootDir: string, relPath: string): boolean {
+function isExistingMcpWorkspaceFile(rootDir: string, relPath: string, allowDir = false): boolean {
   try {
-    return fs.statSync(path.resolve(rootDir, relPath)).isFile();
+    const st = fs.statSync(path.resolve(rootDir, relPath));
+    return st.isFile() || (allowDir && st.isDirectory());
   } catch {
     return false;
   }
@@ -1750,7 +1634,7 @@ function buildMcpLockDiscoverHint(
     (e) => e.kind === "repo" && typeof e.path === "string" && isExistingMcpWorkspaceFile(rootDir, e.path)
   );
   const lockableSpecs = report.specs
-    .filter((s) => s.kind !== "har" && isExistingMcpWorkspaceFile(rootDir, s.path))
+    .filter((s) => s.kind !== "har" && isExistingMcpWorkspaceFile(rootDir, s.path, s.kind === "bruno"))
     .sort((a, b) => {
       const aEx = MCP_EXAMPLE_SPEC_PATH_RE.test(a.path) ? 1 : 0;
       const bEx = MCP_EXAMPLE_SPEC_PATH_RE.test(b.path) ? 1 : 0;
@@ -1782,7 +1666,12 @@ function buildMcpLockDiscoverHint(
       explicitDomain === "api" ||
       explicitDomain === "graphql" ||
       explicitDomain === "postman" ||
-      explicitDomain === "http-file"
+      explicitDomain === "http-file" ||
+      explicitDomain === "insomnia" ||
+      explicitDomain === "bruno" ||
+      explicitDomain === "asyncapi" ||
+      explicitDomain === "proto" ||
+      explicitDomain === "openrpc"
     ) {
       const matchedSpec =
         explicitDomain === "api"
@@ -1819,90 +1708,18 @@ function buildMcpLockDiscoverHint(
   return baseHint;
 }
 
-function asciiLowerSlash(value: string): string {
-  const lowered = value.replace(/[A-Z]+/g, (m) => m.toLowerCase());
-  return lowered.includes("\\") ? lowered.replaceAll("\\", "/") : lowered;
-}
-
-function redactExtraEnvVaultPaths(text: string): string {
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (!envVault) return text;
-  const expanded = expandLeadingTilde(envVault);
-  const resolvedVault = path.resolve(expanded);
-  const realVault = safeRealpathOrNearestAncestor(resolvedVault);
-  const variants = [
-    ...new Set(
-      [
-        envVault,
-        expanded,
-        resolvedVault,
-        realVault,
-        resolvedVault.replace(/\\/g, "/"),
-        realVault.replace(/\\/g, "/")
-      ]
-        .map((v) => v.trim().replace(/[\\/]+$/, ""))
-        .filter((v) => v.length >= 3 && path.parse(v).root !== v && !/^[\\/]+$/.test(v))
-    )
-  ].sort((a, b) => b.length - a.length);
-  if (variants.length === 0) return text;
-
-  let current = text;
-  for (const v of variants) {
-    const needle = asciiLowerSlash(v);
-    if (!needle) continue;
-    const norm = asciiLowerSlash(current);
-    let idx = norm.indexOf(needle);
-    if (idx === -1) continue;
-    const hasSpaces = needle.includes(" ");
-    let out = "";
-    let cursor = 0;
-    while (idx !== -1) {
-      let start = idx;
-      if (!hasSpaces) {
-        while (start > cursor && !/[\s"'`<>()[\]{}=]/.test(current[start - 1])) start--;
-      }
-      let end = idx + needle.length;
-      while (end < current.length && !/[\s"'`<>()[\]{}=]/.test(current[end])) end++;
-      out += current.slice(cursor, start) + "[REDACTED_VAULT_PATH]";
-      cursor = end;
-      idx = norm.indexOf(needle, cursor);
-    }
-    out += current.slice(cursor);
-    current = out;
-  }
-  return current;
-}
-
 function redactMcpText(input: string): string {
-  const base = redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
-  return redactExtraEnvVaultPaths(base);
+  return redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
 }
 
-function redactMcpValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
-  if (typeof value === "string") return redactMcpText(value);
-  if (value === null || typeof value !== "object") return value;
-  if (value instanceof Error) return redactMcpText(value.message);
-  if (depth >= 12) return "[Truncated]";
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) return value.map((item) => redactMcpValue(item, depth + 1, seen));
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (isForbiddenObjectKey(k)) continue;
-      const safeKey = redactMcpText(k);
-      if (isForbiddenObjectKey(safeKey)) continue;
-      Object.defineProperty(out, safeKey, {
-        value: redactMcpValue(v, depth + 1, seen),
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
+function redactMcpValue(value: unknown): unknown {
+  return redactDeepValue(value, {
+    maxDepth: 12,
+    redactText: redactMcpText,
+    unwrapError: true,
+    truncatedToken: "[Truncated]",
+    circularToken: "[Circular]"
+  });
 }
 
 function redactMcpDiagnostic(diag: Diagnostic): Diagnostic {
@@ -1917,11 +1734,7 @@ function redactMcpDiagnostic(diag: Diagnostic): Diagnostic {
 }
 
 function sanitizeHoldoutResultForMcp(result: InvariantResult, holdoutInv?: Invariant): InvariantResult {
-  const isHoldout =
-    Boolean(holdoutInv) ||
-    result.metrics?.redacted === true ||
-    result.metrics?.holdout === true ||
-    (result as unknown as Record<string, unknown>).holdout === true;
+  const isHoldout = Boolean(holdoutInv) || isHoldoutResultRecord(result);
   if (!isHoldout) return result;
   if (result.status === "pass" || result.status === "skipped") {
     return {
@@ -1992,7 +1805,13 @@ function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
   if (typeof result.repro === "string") {
     copy.repro = redactMcpText(result.repro);
   }
-  if (result.diagnostic && typeof result.diagnostic.message === "string") {
+  if (result.diff !== undefined) {
+    copy.diff = redactMcpValue(result.diff) as InvariantResult["diff"];
+  }
+  if (result.metrics !== undefined) {
+    copy.metrics = redactMcpValue(result.metrics) as InvariantResult["metrics"];
+  }
+  if (result.diagnostic) {
     copy.diagnostic = redactMcpDiagnostic(result.diagnostic);
   }
   return copy;
@@ -2039,11 +1858,7 @@ function sanitizeReportForMcp(report: ParityReport, holdoutById: ReadonlyMap<str
     ...(report.fixtureSummary ? { fixtureSummary: sanitizeFixtureSummaryForMcp(report.fixtureSummary) } : {}),
     results: (report.results || []).map((r) => {
       const holdoutInv = holdoutById.get(r.id);
-      const isHoldout =
-        Boolean(holdoutInv) ||
-        r.metrics?.redacted === true ||
-        r.metrics?.holdout === true ||
-        (r as unknown as Record<string, unknown>).holdout === true;
+      const isHoldout = Boolean(holdoutInv) || isHoldoutResultRecord(r);
       return isHoldout ? sanitizeHoldoutResultForMcp(r, holdoutInv) : sanitizeVisibleResultForMcp(r);
     })
   };
@@ -2093,17 +1908,30 @@ function sanitizeHeadersRecord(headers: unknown): unknown {
   return redactHeaders(headers as Record<string, string>, "mask");
 }
 
-const SENSITIVE_FIXTURE_ENV_RE =
-  /secret|token|password|passwd|passphrase|api_?key|private_?key|auth|cookie|credential|jwt|session|csrf|xsrf|signing_?key/i;
+function sanitizeKeyedMaskRecord(
+  raw: unknown,
+  isMaskedKey: (key: string) => boolean
+): unknown {
+  if (!isPlainObjectSafe(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    const key = rawKey.trim();
+    if (!key || isForbiddenObjectKey(key) || isForbiddenObjectKey(rawKey)) continue;
+    const safeKey = redactMcpText(key);
+    if (isForbiddenObjectKey(safeKey)) continue;
+    defineOwnProp(out, safeKey, isMaskedKey(key) ? "[REDACTED]" : redactMcpValue(rawVal));
+  }
+  return out;
+}
 
 function sanitizeFixturesResource(rawFixtures: unknown): unknown {
-  if (!rawFixtures || typeof rawFixtures !== "object" || Array.isArray(rawFixtures)) return rawFixtures;
+  if (!isPlainObjectSafe(rawFixtures)) return rawFixtures;
   const copy = redactMcpValue(rawFixtures) as Record<string, unknown>;
   for (const key of ["httpSetup", "httpTeardown"] as const) {
     if (Array.isArray(copy[key])) {
       copy[key] = (copy[key] as unknown[]).map((hook) => {
-        if (!hook || typeof hook !== "object" || Array.isArray(hook)) return hook;
-        const h = { ...(hook as Record<string, unknown>) };
+        if (!isPlainObjectSafe(hook)) return hook;
+        const h = { ...hook };
         if (h.headers) h.headers = sanitizeHeadersRecord(h.headers);
         return h;
       });
@@ -2112,20 +1940,9 @@ function sanitizeFixturesResource(rawFixtures: unknown): unknown {
   for (const key of ["commandSetup", "commandTeardown"] as const) {
     if (Array.isArray(copy[key])) {
       copy[key] = (copy[key] as unknown[]).map((hook) => {
-        if (!hook || typeof hook !== "object" || Array.isArray(hook)) return hook;
-        const h = { ...(hook as Record<string, unknown>) };
-        if (h.env && typeof h.env === "object" && !Array.isArray(h.env)) {
-          const maskedEnv: Record<string, unknown> = {};
-          for (const [envKey, envVal] of Object.entries(h.env as Record<string, unknown>)) {
-            Object.defineProperty(maskedEnv, envKey, {
-              value: SENSITIVE_FIXTURE_ENV_RE.test(envKey) ? "[REDACTED]" : envVal,
-              enumerable: true,
-              writable: true,
-              configurable: true
-            });
-          }
-          h.env = maskedEnv;
-        }
+        if (!isPlainObjectSafe(hook)) return hook;
+        const h = { ...hook };
+        if (h.env) h.env = sanitizeKeyedMaskRecord(h.env, isSensitiveKeyName);
         return h;
       });
     }
@@ -2134,24 +1951,35 @@ function sanitizeFixturesResource(rawFixtures: unknown): unknown {
 }
 
 function sanitizeContractResource(raw: unknown): unknown {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
-  const rec = raw as Record<string, unknown>;
-  if (!Array.isArray(rec.invariants)) return raw;
+  if (!isPlainObjectSafe(raw)) return raw;
+  if (!Array.isArray(raw.invariants)) return redactMcpValue(raw);
   return {
-    ...rec,
-    ...(rec.fixtures !== undefined ? { fixtures: sanitizeFixturesResource(rec.fixtures) } : {}),
-    invariants: rec.invariants
-      .filter((inv) => !(inv && typeof inv === "object" && !Array.isArray(inv) && (inv as Record<string, unknown>).holdout === true))
+    ...raw,
+    ...(raw.target !== undefined ? { target: redactMcpValue(raw.target) } : {}),
+    ...(raw.artifacts !== undefined ? { artifacts: redactMcpValue(raw.artifacts) } : {}),
+    ...(raw.slices !== undefined ? { slices: redactMcpValue(raw.slices) } : {}),
+    ...(raw.fixtures !== undefined ? { fixtures: sanitizeFixturesResource(raw.fixtures) } : {}),
+    invariants: raw.invariants
+      .filter((inv) => !(isPlainObjectSafe(inv) && (inv.holdout === true || isHoldoutResultRecord(inv))))
       .map((inv) => {
-        if (!inv || typeof inv !== "object" || Array.isArray(inv)) return inv;
-        const item = { ...(inv as Record<string, unknown>) };
-        if (item.input && typeof item.input === "object" && !Array.isArray(item.input)) {
-          const inp = item.input as Record<string, unknown>;
-          if (inp.headers) item.input = { ...inp, headers: sanitizeHeadersRecord(inp.headers) };
+        if (!isPlainObjectSafe(inv)) return redactMcpValue(inv);
+        const item = redactMcpValue(inv) as Record<string, unknown>;
+        if (isPlainObjectSafe(inv.input)) {
+          const inp = { ...(item.input as Record<string, unknown>) };
+          if (inv.input.headers !== undefined) inp.headers = sanitizeHeadersRecord(inv.input.headers);
+          if (inv.input.env !== undefined) inp.env = sanitizeKeyedMaskRecord(inv.input.env, isSensitiveKeyName);
+          if (inv.input.query !== undefined) {
+            inp.query = sanitizeKeyedMaskRecord(
+              inv.input.query,
+              (k) => isSensitiveQueryParamName(k) || isSensitiveKeyName(k)
+            );
+          }
+          item.input = inp;
         }
-        if (item.expected && typeof item.expected === "object" && !Array.isArray(item.expected)) {
-          const exp = item.expected as Record<string, unknown>;
-          if (exp.headers) item.expected = { ...exp, headers: sanitizeHeadersRecord(exp.headers) };
+        if (isPlainObjectSafe(inv.expected)) {
+          const exp = { ...(item.expected as Record<string, unknown>) };
+          if (inv.expected.headers !== undefined) exp.headers = sanitizeHeadersRecord(inv.expected.headers);
+          item.expected = exp;
         }
         return item;
       })
@@ -2408,9 +2236,30 @@ export function createMcpServer({
   }
 
   async function toolIngest(args: Record<string, unknown> = {}) {
+    if (!isPlainObjectSafe(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest arguments must be an object.");
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (!ALLOWED_INGEST_KEYS.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_ingest argument: ${redactMcpText(key)}`);
+      }
+    }
     if (args.source !== undefined && typeof args.source !== "string") {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest source must be a string.");
     }
+    if (args.domain !== undefined && typeof args.domain !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest domain must be a string.");
+    }
+    if (args.name !== undefined && typeof args.name !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest name must be a string.");
+    }
+    if (args.target !== undefined && typeof args.target !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest target must be a string.");
+    }
+    if (args.baseUrl !== undefined && typeof args.baseUrl !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest baseUrl must be a string.");
+    }
+
     const rawSource = typeof args.source === "string" ? args.source.trim() : "";
     const fromCommands =
       args.fromCommands === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.fromCommands, "fromCommands");
@@ -2429,12 +2278,20 @@ export function createMcpServer({
     const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
     const force = parseMcpBoolean(args.force, "force") === true;
     const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+    const trimmedTarget = typeof args.target === "string" && args.target.trim() ? args.target.trim() : undefined;
+    if (trimmedTarget) {
+      assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
+      assertNotDisallowedUrlScheme(trimmedTarget, "target");
+    }
     const baseUrl = typeof args.baseUrl === "string" && args.baseUrl.trim() ? args.baseUrl.trim() : undefined;
     if (baseUrl) {
-      if (/^file:\/\//i.test(baseUrl)) {
-        throw new VibecodeError("CONTRACT_INVALID", `baseUrl cannot use file:// URLs: ${redactMcpText(baseUrl)}`);
-      }
       assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
+      assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
+      try {
+        parseSafeHttpBaseUrl(baseUrl, { allowWs: explicitDomain === "api" });
+      } catch (err: unknown) {
+        throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
+      }
     }
     if (rawSource) {
       validateMcpSource(rootDir, rawSource, explicitDomain, "source");
@@ -2445,6 +2302,7 @@ export function createMcpServer({
         cwd: rootDir,
         ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
         ...(baseUrl ? { baseUrl } : {}),
+        ...(trimmedTarget ? { target: trimmedTarget } : {}),
         force,
         noSpec
       });
@@ -2483,9 +2341,28 @@ export function createMcpServer({
       }
       crawlDepth = args.crawlDepth;
     }
+    if (args.probes !== undefined && !Array.isArray(args.probes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "probes must be an array.");
+    }
+    if (args.routes !== undefined && !Array.isArray(args.routes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "routes must be an array.");
+    }
+    if (args.holdoutRoutes !== undefined && !Array.isArray(args.holdoutRoutes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "holdoutRoutes must be an array.");
+    }
+    if (args.flow !== undefined && !isPlainObjectSafe(args.flow)) {
+      throw new VibecodeError("CONTRACT_INVALID", "flow must be an object.");
+    }
+    if (args.endpoints !== undefined && args.endpoints !== null && !Array.isArray(args.endpoints)) {
+      throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
+    }
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
+    for (let i = 0; i < holdoutRoutes.length; i++) {
+      assertNoVaultAccessInText(rootDir, holdoutRoutes[i], `holdoutRoutes[${i}]`);
+      assertNotDisallowedUrlScheme(holdoutRoutes[i], `holdoutRoutes[${i}]`);
+    }
 
     if (fromCommands) {
       validateMcpCommandsFileContent(rootDir, fromCommands);
@@ -2500,7 +2377,7 @@ export function createMcpServer({
         name,
         probes: Array.isArray(args.probes) ? (args.probes as Array<string | CliProbeSpec>) : [],
         routes: Array.isArray(args.routes) ? (args.routes as Array<string | WebRouteOption>) : [],
-        flow: args.flow !== null && typeof args.flow === "object" && !Array.isArray(args.flow) ? (args.flow as WebFlowOption) : undefined,
+        flow: isPlainObjectSafe(args.flow) ? (args.flow as WebFlowOption) : undefined,
         endpoints: Array.isArray(args.endpoints) && args.endpoints.length ? (args.endpoints as Array<string | ApiEndpointOption>) : null,
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
@@ -2543,7 +2420,7 @@ export function createMcpServer({
   }
 
   async function toolVerify(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONFIG_INVALID", "vibecode_verify arguments must be an object.");
     }
     if (
@@ -2609,6 +2486,7 @@ export function createMcpServer({
     const trimmedTarget = target.trim();
     if (trimmedTarget) {
       assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
+      assertNotDisallowedUrlScheme(trimmedTarget, "target");
     }
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState =
@@ -2637,10 +2515,6 @@ export function createMcpServer({
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
     const skipFixtures = parseMcpBoolean(args.skipFixtures, "skipFixtures") === true;
     const contract = readContract(rootDir);
-    const contractDomains = collectContractDomains(rootDir, contract);
-    if (trimmedTarget) {
-      validateMcpFallbackTargetForContract(rootDir, trimmedTarget, contractDomains, "target", targets);
-    }
     const { artifactsDir, cacheDir } = resolveWorkspace(rootDir);
     const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map(String).filter(Boolean) : [];
     const explicitIds = Array.isArray(args.invariantIds) ? args.invariantIds.map(String).filter(Boolean) : [];
@@ -2721,6 +2595,14 @@ export function createMcpServer({
           };
         }
       }
+    }
+
+    if (trimmedTarget) {
+      const targetDomains = collectTargetConsumingDomains(rootDir, contract, {
+        invariantIds: effectiveInvariantIds,
+        ...(mode ? { mode } : {})
+      });
+      validateMcpFallbackTargetForContract(rootDir, trimmedTarget, targetDomains, "target", targets);
     }
 
     const verifyStartedAt = Date.now();
@@ -2825,8 +2707,27 @@ export function createMcpServer({
   }
 
   async function toolDoctor(args: Record<string, unknown> = {}) {
+    if (!isPlainObjectSafe(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_doctor arguments must be an object.");
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (!ALLOWED_DOCTOR_KEYS.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_doctor argument: ${redactMcpText(key)}`);
+      }
+    }
+    let scope: "project" | "global" = "project";
+    if (args.scope !== undefined) {
+      if (args.scope !== "project" && args.scope !== "global") {
+        throw new VibecodeError("CONTRACT_INVALID", 'scope must be "project" or "global".');
+      }
+      scope = args.scope;
+    }
+    const strict = parseMcpBoolean(args.strict, "strict") === true;
     let antigravityDir: string | undefined;
-    if (typeof args.antigravityDir === "string") {
+    if (args.antigravityDir !== undefined) {
+      if (typeof args.antigravityDir !== "string") {
+        throw new VibecodeError("CONTRACT_INVALID", "antigravityDir must be a string.");
+      }
       const trimmed = args.antigravityDir.trim();
       if (trimmed) {
         assertNoVaultAccessInText(rootDir, trimmed, "antigravityDir");
@@ -2835,9 +2736,9 @@ export function createMcpServer({
     }
     return runDoctor({
       cwd: rootDir,
-      scope: typeof args.scope === "string" ? args.scope : "project",
+      scope,
       ...(antigravityDir ? { antigravityDir } : {}),
-      strict: Boolean(args.strict)
+      strict
     });
   }
 
@@ -2933,10 +2834,13 @@ export function createMcpServer({
     const name = parseOptStr("name");
     const baseUrl = parseOptStr("baseUrl");
     if (baseUrl) {
-      if (/^file:\/\//i.test(baseUrl)) {
-        throw new VibecodeError("CONTRACT_INVALID", `baseUrl cannot use file:// URLs: ${redactMcpText(baseUrl)}`);
-      }
       assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
+      assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
+      try {
+        parseSafeHttpBaseUrl(baseUrl, { allowWs: domain?.toLowerCase() === "api" });
+      } catch (err: unknown) {
+        throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
+      }
     }
     const force = parseMcpBoolean(args.force, "force") === true;
     const strict = parseMcpBoolean(args.strict, "strict") === true;
@@ -2966,7 +2870,7 @@ export function createMcpServer({
     if (args.routes !== undefined && !Array.isArray(args.routes)) {
       throw new VibecodeError("CONTRACT_INVALID", "routes must be an array.");
     }
-    if (args.endpoints !== undefined && !Array.isArray(args.endpoints)) {
+    if (args.endpoints !== undefined && args.endpoints !== null && !Array.isArray(args.endpoints)) {
       throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
     }
     if (args.holdoutRoutes !== undefined && !Array.isArray(args.holdoutRoutes)) {
@@ -2978,6 +2882,7 @@ export function createMcpServer({
     }
     if (target) {
       assertNoVaultAccessInText(rootDir, target, "target");
+      assertNotDisallowedUrlScheme(target, "target");
     }
     validateMcpProbes(rootDir, args.probes);
 
@@ -3011,14 +2916,8 @@ export function createMcpServer({
 
     if (target) {
       if (effectiveDomain === "repo") {
-        if (/^file:\/\//i.test(target)) {
-          throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
-        }
         resolveMcpContainedDir(rootDir, target, "target");
       } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !/^https?:\/\//i.test(target)) {
-        if (/^file:\/\//i.test(target)) {
-          throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
-        }
         assertMcpPathContainedInWorkspace(rootDir, target, "target");
       }
     }
@@ -3059,7 +2958,7 @@ export function createMcpServer({
       ok: result.ok,
       tool: "vibecode_lock",
       mode: "lock",
-      manifest: result.manifest,
+      manifest: redactMcpValue(result.manifest),
       contractPath: redactMcpText(result.contractPath),
       lockPath: redactMcpText(result.lockPath),
       ...(result.specPath ? { specPath: redactMcpText(result.specPath) } : {}),
@@ -3088,7 +2987,7 @@ export function createMcpServer({
   }
 
   function toolDiff(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_diff arguments must be an object.");
     }
     const allowedKeys = new Set(["invariantId", "baselinePath", "strict"]);
@@ -3117,15 +3016,8 @@ export function createMcpServer({
         );
       }
       if (
-        !parsedBaseline ||
-        typeof parsedBaseline !== "object" ||
-        Array.isArray(parsedBaseline) ||
-        (!Array.isArray((parsedBaseline as { results?: unknown }).results) &&
-          !(
-            (parsedBaseline as { gate?: unknown }).gate &&
-            typeof (parsedBaseline as { gate?: unknown }).gate === "object" &&
-            !Array.isArray((parsedBaseline as { gate?: unknown }).gate)
-          ))
+        !isPlainObjectSafe(parsedBaseline) ||
+        (!Array.isArray(parsedBaseline.results) && !isPlainObjectSafe(parsedBaseline.gate))
       ) {
         throw new VibecodeError(
           "CONTRACT_INVALID",
@@ -3137,7 +3029,7 @@ export function createMcpServer({
         throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
       }
       const holdoutById = loadHoldoutMap();
-      const safeBaseline = sanitizeReportForMcp(parsedBaseline as ParityReport, holdoutById);
+      const safeBaseline = sanitizeReportForMcp(parsedBaseline as unknown as ParityReport, holdoutById);
       const safeLast = sanitizeReportForMcp(last, holdoutById);
       const comparison = compareReports(safeBaseline, safeLast, { strict });
       const { ok, ...comparisonFields } = comparison;
@@ -3162,17 +3054,21 @@ export function createMcpServer({
     if (!result) throw new VibecodeError("NOT_FOUND", `No result for invariant ${redactMcpText(id)} in the last report.`);
     const holdoutById = loadHoldoutMap();
     const holdoutInv = holdoutById.get(result.id);
-    const isHoldout =
-      Boolean(holdoutInv) ||
-      result.metrics?.redacted === true ||
-      result.metrics?.holdout === true ||
-      (result as unknown as Record<string, unknown>).holdout === true;
+    const isHoldout = Boolean(holdoutInv) || isHoldoutResultRecord(result);
     return sanitizeResult(
       isHoldout ? sanitizeHoldoutResultForMcp(result, holdoutInv) : sanitizeVisibleResultForMcp(result)
     );
   }
 
   function toolReport(args: Record<string, unknown> = {}) {
+    if (!isPlainObjectSafe(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_report arguments must be an object.");
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (!ALLOWED_REPORT_KEYS.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_report argument: ${redactMcpText(key)}`);
+      }
+    }
     const outPath = resolveMcpOutputPath(rootDir, args.outPath, "outPath");
     const badgePath = resolveMcpOutputPath(rootDir, args.badgePath, "badgePath");
     const markdownPath = resolveMcpOutputPath(rootDir, args.markdownPath, "markdownPath");
@@ -3262,11 +3158,11 @@ export function createMcpServer({
       ok: true,
       tool: "vibecode_report",
       gate: safeReport.gate,
-      ...(writtenReportPath ? { reportHtmlPath: writtenReportPath } : {}),
-      ...(writtenBadgePath ? { badgePath: writtenBadgePath } : {}),
-      ...(writtenMarkdownPath ? { markdownPath: writtenMarkdownPath } : {}),
-      ...(writtenSarifPath ? { sarifPath: writtenSarifPath } : {}),
-      ...(writtenJunitPath ? { junitPath: writtenJunitPath } : {}),
+      ...(writtenReportPath ? { reportHtmlPath: redactMcpText(writtenReportPath) } : {}),
+      ...(writtenBadgePath ? { badgePath: redactMcpText(writtenBadgePath) } : {}),
+      ...(writtenMarkdownPath ? { markdownPath: redactMcpText(writtenMarkdownPath) } : {}),
+      ...(writtenSarifPath ? { sarifPath: redactMcpText(writtenSarifPath) } : {}),
+      ...(writtenJunitPath ? { junitPath: redactMcpText(writtenJunitPath) } : {}),
       markdownSummary
     };
   }
@@ -3403,113 +3299,191 @@ export function createMcpServer({
   }
 
   async function toolFlake(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_flake arguments must be an object.");
     }
-    const allowedKeys = new Set(["target", "runs", "invariantIds", "sliceIds", "strict", "headers", "storageState"]);
+    if (
+      Object.prototype.hasOwnProperty.call(args, "plugin") ||
+      Object.prototype.hasOwnProperty.call(args, "plugins") ||
+      Object.prototype.hasOwnProperty.call(args, "pluginRegistry")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
+      );
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "allowFixtureCommands") ||
+      Object.prototype.hasOwnProperty.call(args, "allowCommandHooks")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Fixture command hooks are CLI-only (--allow-fixture-commands) and not permitted over MCP."
+      );
+    }
+    const allowedKeys = new Set([
+      "target",
+      "targets",
+      "vars",
+      "runs",
+      "invariantIds",
+      "sliceIds",
+      "strict",
+      "skipFixtures",
+      "headers",
+      "storageState"
+    ]);
     for (const key of Object.getOwnPropertyNames(args)) {
       if (!allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_flake argument: ${redactMcpText(key)}`);
       }
     }
 
-    const target = args.target;
-    if (typeof target !== "string" || !target.trim()) {
-      throw new VibecodeError("TARGET_MISSING", "vibecode_flake requires a target command or URL.");
-    }
-    const trimmedTarget = target.trim();
-    assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
-
-    let runs: number | undefined;
-    if (args.runs !== undefined) {
-      if (typeof args.runs !== "number" || !Number.isInteger(args.runs) || args.runs < 2 || args.runs > 10) {
-        throw new VibecodeError("CONTRACT_INVALID", "runs must be an integer between 2 and 10.");
+    const rawTargets = args.targets !== undefined ? validateTargetMapObject(args.targets) : undefined;
+    const targets = rawTargets && Object.keys(rawTargets).length > 0 ? rawTargets : undefined;
+    if (targets) {
+      for (const [domain, mappedTarget] of Object.entries(targets)) {
+        if (typeof mappedTarget === "string") {
+          validateMcpTargetForDomain(rootDir, domain, mappedTarget, `targets.${domain}`);
+        }
       }
-      runs = args.runs;
+    }
+    const rawVars = args.vars !== undefined ? validateRuntimeVarsObject(args.vars) : undefined;
+    const vars = rawVars && Object.keys(rawVars).length > 0 ? rawVars : undefined;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
+          throw new VibecodeError("CONTRACT_INVALID", "vars cannot override VIBECODE_VAULT_DIR.");
+        }
+        assertNoVaultAccessInText(rootDir, v, `vars.${k}`);
+      }
     }
 
-    if (
-      args.invariantIds !== undefined &&
-      (!Array.isArray(args.invariantIds) || args.invariantIds.some((id) => typeof id !== "string" || !id.trim()))
-    ) {
-      throw new VibecodeError("CONTRACT_INVALID", "invariantIds must be an array of non-empty strings.");
-    }
-    if (
-      args.sliceIds !== undefined &&
-      (!Array.isArray(args.sliceIds) || args.sliceIds.some((id) => typeof id !== "string" || !id.trim()))
-    ) {
-      throw new VibecodeError("CONTRACT_INVALID", "sliceIds must be an array of non-empty strings.");
-    }
+    const runFlakeWithRuntime = async () => {
+      const rawTarget = args.target;
+      if (rawTarget !== undefined && typeof rawTarget !== "string") {
+        throw new VibecodeError(
+          "TARGET_MISSING",
+          "vibecode_flake requires a target command or URL (or a targets domain map)."
+        );
+      }
+      const trimmedTarget = typeof rawTarget === "string" && rawTarget.trim() ? rawTarget.trim() : "";
+      if (!trimmedTarget && !targets) {
+        throw new VibecodeError(
+          "TARGET_MISSING",
+          "vibecode_flake requires a target command or URL (or a targets domain map)."
+        );
+      }
+      if (trimmedTarget) {
+        assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
+        assertNotDisallowedUrlScheme(trimmedTarget, "target");
+      }
 
-    const strict = parseMcpBoolean(args.strict, "strict") === true;
-    const headers = parseMcpStringRecord(args.headers, "headers");
-    const storageState =
-      args.storageState !== undefined
-        ? resolveMcpContainedInputFile(rootDir, args.storageState, "storageState")
-        : undefined;
+      let runs: number | undefined;
+      if (args.runs !== undefined) {
+        if (typeof args.runs !== "number" || !Number.isInteger(args.runs) || args.runs < 2 || args.runs > 10) {
+          throw new VibecodeError("CONTRACT_INVALID", "runs must be an integer between 2 and 10.");
+        }
+        runs = args.runs;
+      }
 
-    const contract = readContract(rootDir);
-    const contractDomains = collectContractDomains(rootDir, contract);
-    validateMcpFallbackTargetForContract(rootDir, trimmedTarget, contractDomains, "target");
-    const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map((s) => String(s).trim()).filter(Boolean) : [];
-    const explicitIds = Array.isArray(args.invariantIds)
-      ? args.invariantIds.map((s) => String(s).trim()).filter(Boolean)
-      : [];
-    const invariantIds: string[] = [];
-    const seenIds = new Set<string>();
-    if (sliceArgs.length > 0) {
-      const resolved = resolveSliceInvariants(contract, sliceArgs);
-      for (const id of resolved.invariantIds) {
+      if (
+        args.invariantIds !== undefined &&
+        (!Array.isArray(args.invariantIds) || args.invariantIds.some((id) => typeof id !== "string" || !id.trim()))
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "invariantIds must be an array of non-empty strings.");
+      }
+      if (
+        args.sliceIds !== undefined &&
+        (!Array.isArray(args.sliceIds) || args.sliceIds.some((id) => typeof id !== "string" || !id.trim()))
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "sliceIds must be an array of non-empty strings.");
+      }
+
+      const strict = parseMcpBoolean(args.strict, "strict") === true;
+      const skipFixtures = parseMcpBoolean(args.skipFixtures, "skipFixtures") === true;
+      const headers = parseMcpStringRecord(args.headers, "headers");
+      const storageState =
+        args.storageState !== undefined
+          ? resolveMcpContainedInputFile(rootDir, args.storageState, "storageState")
+          : undefined;
+
+      const contract = readContract(rootDir);
+      const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map((s) => String(s).trim()).filter(Boolean) : [];
+      const explicitIds = Array.isArray(args.invariantIds)
+        ? args.invariantIds.map((s) => String(s).trim()).filter(Boolean)
+        : [];
+      const invariantIds: string[] = [];
+      const seenIds = new Set<string>();
+      if (sliceArgs.length > 0) {
+        const resolved = resolveSliceInvariants(contract, sliceArgs);
+        for (const id of resolved.invariantIds) {
+          if (!seenIds.has(id)) {
+            seenIds.add(id);
+            invariantIds.push(id);
+          }
+        }
+      }
+      for (const id of explicitIds) {
         if (!seenIds.has(id)) {
           seenIds.add(id);
           invariantIds.push(id);
         }
       }
-    }
-    for (const id of explicitIds) {
-      if (!seenIds.has(id)) {
-        seenIds.add(id);
-        invariantIds.push(id);
+
+      if (trimmedTarget) {
+        const targetDomains = collectTargetConsumingDomains(rootDir, contract, { invariantIds });
+        validateMcpFallbackTargetForContract(rootDir, trimmedTarget, targetDomains, "target", targets);
       }
-    }
 
-    const report = await analyzeFlakes(
-      contract,
-      {
-        ...(runs !== undefined ? { runs } : {}),
-        cwd: rootDir,
-        target: target.trim(),
-        strict,
-        ...(invariantIds.length > 0 ? { invariantIds } : {}),
-        ...(headers !== undefined ? { headers } : {}),
-        ...(storageState !== undefined ? { storageState } : {}),
-        revealHoldouts: false
-      },
-      deps.verifyDeps || {}
-    );
+      const report = await analyzeFlakes(
+        contract,
+        {
+          ...(runs !== undefined ? { runs } : {}),
+          cwd: rootDir,
+          target: trimmedTarget,
+          ...(targets ? { targets } : {}),
+          ...(vars ? { vars } : {}),
+          ...(skipFixtures ? { skipFixtures: true } : {}),
+          strict,
+          ...(invariantIds.length > 0 ? { invariantIds } : {}),
+          ...(headers !== undefined ? { headers } : {}),
+          ...(storageState !== undefined ? { storageState } : {}),
+          revealHoldouts: false
+        },
+        deps.verifyDeps || {}
+      );
 
-    return {
-      tool: "vibecode_flake",
-      ...report,
-      contractName: redactMcpText(report.contractName),
-      invariants: report.invariants.map((inv) => ({
-        ...inv,
-        id: redactMcpText(inv.id),
-        type: redactMcpText(inv.type),
-        severity: redactMcpText(inv.severity),
-        distinctOutputHashes: inv.redacted ? 0 : inv.distinctOutputHashes,
-        distinctFailureSignatures: inv.redacted ? 0 : inv.distinctFailureSignatures,
-        nondeterminismKinds: inv.redacted ? [] : inv.nondeterminismKinds,
-        suggestedRules: inv.redacted
-          ? []
-          : inv.suggestedRules.map((rule) => ({
-              ...rule,
-              description: redactMcpText(rule.description),
-              contractHint: redactMcpText(rule.contractHint)
-            })),
-        sampleFailures: inv.redacted ? [] : inv.sampleFailures.map((f) => redactMcpText(f))
-      }))
+      return {
+        tool: "vibecode_flake",
+        ...report,
+        contractName: redactMcpText(report.contractName),
+        invariants: report.invariants.map((inv) => ({
+          ...inv,
+          id: redactMcpText(inv.id),
+          type: redactMcpText(inv.type),
+          severity: redactMcpText(inv.severity),
+          distinctOutputHashes: inv.redacted ? 0 : inv.distinctOutputHashes,
+          distinctFailureSignatures: inv.redacted ? 0 : inv.distinctFailureSignatures,
+          nondeterminismKinds: inv.redacted ? [] : inv.nondeterminismKinds,
+          suggestedRules: inv.redacted
+            ? []
+            : inv.suggestedRules.map((rule) => ({
+                ...rule,
+                description: redactMcpText(rule.description),
+                contractHint: redactMcpText(rule.contractHint)
+              })),
+          sampleFailures: inv.redacted ? [] : inv.sampleFailures.map((f) => redactMcpText(f))
+        }))
+      };
     };
+
+    if (!vars) return runFlakeWithRuntime();
+    try {
+      return redactRuntimeVarsDeep(await runFlakeWithRuntime(), vars);
+    } catch (err: unknown) {
+      throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", redactMcpText(redactRuntimeVars(errorMessage(err), vars)));
+    }
   }
 
   function loadPromptContext() {
@@ -3819,35 +3793,57 @@ export function createMcpServer({
 
   function readResource(uri: string) {
     if (uri === "vibecode://contract") {
+      const { contractPath } = resolveWorkspace(rootDir);
+      if (!fs.existsSync(contractPath) && !lstatExists(contractPath)) {
+        throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/contract.json yet. Run vibecode_ingest first.");
+      }
+      resolveMcpContainedInputFile(rootDir, path.relative(rootDir, contractPath), "contract");
       const raw = readRawContract(rootDir);
       const safe = sanitizeContractResource(raw);
       return { uri, mimeType: "application/json", text: JSON.stringify(safe, null, 2) };
     }
     if (uri === "vibecode://spec") {
       const { specPath } = resolveWorkspace(rootDir);
-      if (!fs.existsSync(specPath)) {
+      if (!fs.existsSync(specPath) && !lstatExists(specPath)) {
         throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/SPEC.md yet. Run vibecode_ingest first.");
       }
-      return { uri, mimeType: "text/markdown", text: fs.readFileSync(specPath, "utf8") };
+      const safeSpecPath = resolveMcpContainedInputFile(rootDir, path.relative(rootDir, specPath), "spec");
+      const read = readBoundedFileUtf8(safeSpecPath, 8 * 1024 * 1024, { noFollow: true, rejectBinary: false });
+      if (!read.ok) {
+        throw new VibecodeError("CONTRACT_INVALID", redactMcpText(read.reason));
+      }
+      return { uri, mimeType: "text/markdown", text: redactMcpText(read.text) };
     }
     if (uri === "vibecode://last-report") {
+      const { reportPath } = resolveWorkspace(rootDir);
+      if (!fs.existsSync(reportPath) && !lstatExists(reportPath)) {
+        throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
+      }
+      resolveMcpContainedInputFile(rootDir, path.relative(rootDir, reportPath), "lastReport");
       const report = readLastReport(rootDir);
       if (!report) {
         throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
       }
+      const holdoutById = loadHoldoutMap();
+      const scrubbed = sanitizeReportForMcp(report, holdoutById);
       const safeReport: ParityReport = {
-        ...report,
-        results: (report.results || []).map(sanitizeResult)
+        ...scrubbed,
+        results: (scrubbed.results || []).map(sanitizeResult)
       };
       return { uri, mimeType: "application/json", text: JSON.stringify(safeReport, null, 2) };
     }
     if (uri === "vibecode://report") {
       const { reportHtmlPath } = resolveWorkspace(rootDir);
       const htmlTarget = reportHtmlPath || path.join(rootDir, ".vibecode", "report.html");
-      if (!fs.existsSync(htmlTarget)) {
+      if (!fs.existsSync(htmlTarget) && !lstatExists(htmlTarget)) {
         throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/report.html yet. Run vibecode_verify first.");
       }
-      return { uri, mimeType: "text/html", text: fs.readFileSync(htmlTarget, "utf8") };
+      const safeHtmlPath = resolveMcpContainedInputFile(rootDir, path.relative(rootDir, htmlTarget), "report");
+      const read = readBoundedFileUtf8(safeHtmlPath, 32 * 1024 * 1024, { noFollow: true, rejectBinary: false });
+      if (!read.ok) {
+        throw new VibecodeError("CONTRACT_INVALID", redactMcpText(read.reason));
+      }
+      return { uri, mimeType: "text/html", text: read.text };
     }
     throw new VibecodeError("NOT_FOUND", `Unknown resource: ${uri}`);
   }

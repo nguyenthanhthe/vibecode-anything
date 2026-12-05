@@ -9,7 +9,9 @@ import {
   hasCrossPlatformPathEscape,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe,
   redactSensitiveText,
+  safeOwnProp,
   sanitizeSingleLine
 } from "../core/security.js";
 import {
@@ -120,13 +122,8 @@ const PID_RE = /\bpid\s*[:=]\s*\d+\b/gi;
 const INT_TOKEN_RE = /-?\d+/g;
 const CLI_FLAG_TOKEN_RE = /(?:^|[\s"'`(])(--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z])\b/;
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
-function ownProp(obj: unknown, key: string): unknown {
-  return isRecord(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
+const isRecord = isRecordSafe;
+const ownProp = safeOwnProp;
 
 function style(text: string, codes: string, useColor: boolean): string {
   return useColor ? `${codes}${text}${ANSI.reset}` : text;

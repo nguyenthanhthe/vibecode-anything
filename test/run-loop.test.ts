@@ -723,3 +723,62 @@ test("Windows .cmd agent shim executes cleanly via buildWindowsCmdSpawn without 
     assert.ok(result.stdout.includes("SHIM_OK -p"));
   });
 });
+
+test("runClosedLoop scrubs runtime vars secrets from agent prompts and run summaries while passing vars to verify", async () => {
+  await withTempWorkspace(async ({ root }) => {
+    const secretVal = "RUN_LOOP_SECRET_VAL_7788";
+    const candFile = path.join(root, "cand.mjs");
+    fs.writeFileSync(
+      candFile,
+      [
+        'const arg = process.argv[2] || "";',
+        'console.log("WRONG_" + arg);',
+        "process.exit(1);"
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const capturedPromptPath = path.join(root, "captured-prompt.txt");
+    const agentFile = path.join(root, "capture-agent.mjs");
+    fs.writeFileSync(
+      agentFile,
+      [
+        'import fs from "node:fs";',
+        'const payload = JSON.parse(fs.readFileSync(0, "utf8"));',
+        `fs.writeFileSync(${JSON.stringify(capturedPromptPath)}, JSON.stringify(payload), "utf8");`,
+        `fs.writeFileSync(${JSON.stringify(candFile)}, 'console.log("OK_" + (process.argv[2] || "")); process.exit(0);\\n', "utf8");`
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const contract = makeCliContract([
+      {
+        id: "inv-secret-var",
+        domain: "cli",
+        type: "command",
+        severity: "hard",
+        description: "uses secret var",
+        tags: [],
+        input: { args: ["{{vars.apiToken}}"] },
+        expected: { exitCode: 0, stdoutContains: ["OK_"] },
+        tolerance: {}
+      }
+    ]);
+    writeContract(contract, root, { force: true });
+    writeSpecFile(root, { contract, holdoutCount: 0 });
+
+    const res = await runClosedLoop({
+      target: `"${process.execPath}" "${candFile}"`,
+      cwd: root,
+      agent: `mock:${agentFile}`,
+      maxIterations: 2,
+      vars: { apiToken: secretVal }
+    });
+
+    assert.equal(res.ok, true);
+    const agentPayloadText = fs.readFileSync(capturedPromptPath, "utf8");
+    assert.equal(agentPayloadText.includes(secretVal), false, "agent prompt must never leak runtime var secret");
+    assert.equal(JSON.stringify(res).includes(secretVal), false, "runClosedLoop result must never leak runtime var secret");
+  });
+});
+

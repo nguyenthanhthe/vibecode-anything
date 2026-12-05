@@ -587,7 +587,7 @@ test(
     fs.mkdirSync(vaultDir, { recursive: true });
 
     const { refLightPath, candDarkAccessiblePath, candDarkBadContrastPath } = writeCardFixtures(
-      path.join(tempRoot, "fixtures")
+      path.join(workDir, "fixtures")
     );
     const server = await startLocalWebServer();
     const mcp = startMcp({ cwd: workDir, env: { VIBECODE_VAULT_DIR: vaultDir } });

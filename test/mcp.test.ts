@@ -291,13 +291,16 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
     assert.ok(flakeTool, "Expected vibecode_flake in tools/list");
     assert.equal(flakeTool.inputSchema.type, "object");
     assert.equal(flakeTool.inputSchema.additionalProperties, false);
-    assert.deepEqual(flakeTool.inputSchema.required, ["target"]);
+    assert.deepEqual(flakeTool.inputSchema.required, []);
     const flakeProps = flakeTool.inputSchema.properties ?? {};
     assert.equal(flakeProps.target?.type, "string");
+    assert.equal(flakeProps.targets?.type, "object");
+    assert.equal(flakeProps.vars?.type, "object");
     assert.equal(flakeProps.runs?.type, "integer");
     assert.equal(flakeProps.invariantIds?.type, "array");
     assert.equal(flakeProps.sliceIds?.type, "array");
     assert.equal(flakeProps.strict?.type, "boolean");
+    assert.equal(flakeProps.skipFixtures?.type, "boolean");
     assert.equal(flakeProps.headers?.type, "object");
     assert.equal(flakeProps.storageState?.type, "string");
     assert.equal(
@@ -3815,4 +3818,278 @@ test("Cycle 12 merge-sync: PR #12/#13 containment & redaction protect fromTests,
     cleanupDir(tmpDir);
   }
 });
+
+test("Cycle 12 MCP: mixed plugin fallback target, flake targets/vars/skipFixtures, fromTests.target, and resource redaction", async () => {
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-mcp-c12-");
+  const workDir = path.join(tmpDir, "workspace");
+  const vaultDir = path.join(tmpDir, "vault-c12");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const flakeSecret = "vc_c12_flake_secret_9876";
+  const holdoutSentinel = "vc_c12_holdout_sentinel_4321";
+
+  const server = http.createServer((req, res) => {
+    const auth = req.headers.authorization;
+    if (auth !== `Bearer ${flakeSecret}`) {
+      res.statusCode = 401;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: false }));
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    fs.writeFileSync(
+      path.join(workDir, "cli.mjs"),
+      'if (process.argv[2] === "ok") process.stdout.write("cli-ok\\n");\nelse process.exit(1);\n',
+      "utf8"
+    );
+    fs.writeFileSync(path.join(workDir, "fixture-seed.txt"), "initial\n", "utf8");
+    fs.writeFileSync(
+      path.join(workDir, "ui.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" role="img" aria-label="Logo"><title>Logo</title><rect width="10" height="10"/></svg>\n',
+      "utf8"
+    );
+
+    // 1. Mixed domains ["cli", "repo"] with ONLY command + plugin_svg_a11y + HTTP invariants (no repo_exports)
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c12-mixed", domains: ["cli", "repo"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        fixtures: {
+          seedFiles: [{ path: "fixture-seed.txt", content: "seeded-by-fixture\n" }],
+          snapshotPaths: ["fixture-seed.txt"]
+        },
+        invariants: [
+          {
+            id: "inv-cli-ok",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "CLI ok",
+            tags: [],
+            input: { args: ["ok"] },
+            expected: { exitCode: 0, stdoutContains: ["cli-ok"] },
+            tolerance: {}
+          },
+          {
+            id: "inv-svg",
+            domain: "web",
+            type: "plugin_svg_a11y",
+            severity: "soft",
+            description: "SVG a11y",
+            tags: [],
+            input: { path: "ui.svg" },
+            expected: {},
+            tolerance: {}
+          },
+          {
+            id: "inv-api-auth",
+            domain: "api",
+            type: "http_workflow",
+            severity: "hard",
+            description: "Auth endpoint",
+            tags: [],
+            input: {
+              query: { api_key: "query_secret_abc" },
+              env: { DB_PASSWORD: "db_password_xyz" },
+              steps: [
+                {
+                  id: "s1",
+                  method: "GET",
+                  path: "/check",
+                  headers: { Authorization: "Bearer {{vars.API_TOKEN}}" },
+                  expected: { status: 200, jsonSubset: { ok: true } }
+                }
+              ]
+            },
+            expected: {},
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout-c12",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Hidden holdout",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["bad"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+
+    const mcp = createMcpServer({ cwd: workDir });
+    let reqId = 0;
+    const rpc = async (method: string, params?: unknown) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++reqId,
+        method,
+        ...(params !== undefined ? { params } : {})
+      })) as {
+        result?: Record<string, unknown>;
+        error?: { code: number; message?: string };
+      };
+
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await rpc("tools/call", { name, arguments: args })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    // tools/list domain enum includes asyncapi, proto, openrpc and vibecode_ingest exposes target
+    const listRes = await rpc("tools/list");
+    const tools = (listRes.result?.tools ?? []) as Array<{
+      name: string;
+      inputSchema: { properties: Record<string, { enum?: string[] }> };
+    }>;
+    const ingestTool = tools.find((t) => t.name === "vibecode_ingest")!;
+    assert.ok("target" in ingestTool.inputSchema.properties);
+    for (const d of ["asyncapi", "proto", "openrpc"]) {
+      assert.ok(ingestTool.inputSchema.properties.domain.enum?.includes(d), `DOMAIN_ENUM missing ${d}`);
+    }
+
+    // 1a. vibecode_verify with CLI target succeeds despite target.domains containing "repo" (no repo_exports invariant)
+    const mixedVerify = await call("vibecode_verify", {
+      targets: {
+        cli: `${quote(process.execPath)} ${quote(path.join(workDir, "cli.mjs"))}`,
+        api: `http://127.0.0.1:${port}`
+      },
+      vars: { API_TOKEN: flakeSecret },
+      noReport: true
+    });
+    assert.notEqual(mixedVerify.result.isError, true, mixedVerify.result.content[0].text);
+    const mixedResults = mixedVerify.result.structuredContent.results as Array<{ id: string; status: string }>;
+    assert.equal(mixedResults.find((r) => r.id === "inv-cli-ok")?.status, "pass");
+    assert.equal(mixedResults.find((r) => r.id === "inv-svg")?.status, "pass");
+    assert.equal(mixedResults.find((r) => r.id === "inv-api-auth")?.status, "pass");
+
+    // 2. vibecode_flake accepts targets + vars + skipFixtures without top-level target, and scrubs vars
+    const flakeNoTarget = await call("vibecode_flake", {
+      targets: {
+        cli: `${quote(process.execPath)} ${quote(path.join(workDir, "cli.mjs"))}`,
+        api: `http://127.0.0.1:${port}`
+      },
+      vars: { API_TOKEN: flakeSecret },
+      runs: 2,
+      skipFixtures: true
+    });
+    assert.notEqual(flakeNoTarget.result.isError, true, flakeNoTarget.result.content[0].text);
+    assert.equal(flakeNoTarget.result.content[0].text.includes(flakeSecret), false);
+    assert.equal(flakeNoTarget.result.content[0].text.includes(holdoutSentinel), false);
+    assert.equal(
+      fs.readFileSync(path.join(workDir, "fixture-seed.txt"), "utf8"),
+      "initial\n",
+      "skipFixtures: true in vibecode_flake must skip seedFiles"
+    );
+
+    // vibecode_flake validates vars/targets/plugin/allowFixtureCommands identically to vibecode_verify
+    for (const [badArgs, expectedCode] of [
+      [{ vars: { API_TOKEN: flakeSecret } }, "TARGET_MISSING"],
+      [{ targets: { cli: "." }, plugin: "evil.mjs" }, "CONFIG_INVALID"],
+      [{ targets: { cli: "." }, allowFixtureCommands: true }, "CONFIG_INVALID"],
+      [{ targets: { desktop: "./app" } }, "CONFIG_INVALID"],
+      [{ target: "ok", vars: { "bad key": "x" } }, "CONFIG_INVALID"]
+    ] as const) {
+      const badRes = await call("vibecode_flake", badArgs as Record<string, unknown>);
+      assert.equal(badRes.result.isError, true);
+      assert.equal((badRes.result.structuredContent.error as { code: string }).code, expectedCode);
+      assert.equal(badRes.result.content[0].text.includes(flakeSecret), false);
+    }
+
+    // 3. vibecode://contract redacts input.env, input.query sensitive keys, and holds zero holdouts
+    const contractRes = await rpc("resources/read", { uri: "vibecode://contract" });
+    const contractText = ((contractRes.result?.contents as Array<{ text: string }>) ?? [])[0]?.text ?? "";
+    assert.equal(contractText.includes("query_secret_abc"), false, "vibecode://contract must mask sensitive query params");
+    assert.equal(contractText.includes("db_password_xyz"), false, "vibecode://contract must mask sensitive input.env");
+    assert.equal(contractText.includes(holdoutSentinel), false);
+
+    // 4. vibecode://last-report sanitizes even if last-report.json on disk contains unredacted holdout/vault data
+    const reportPath = path.join(workDir, ".vibecode", "last-report.json");
+    const dirtyReport = JSON.parse(fs.readFileSync(reportPath, "utf8")) as Record<string, unknown> & {
+      results: Array<Record<string, unknown>>;
+    };
+    dirtyReport.results.push({
+      id: "inv-holdout-c12",
+      type: "command",
+      severity: "hard",
+      status: "fail",
+      score: 0,
+      failures: [`Expected stdout to contain ${holdoutSentinel} at ${vaultDir}/holdouts.json`],
+      repro: "vibecode-anything verify --invariant inv-holdout-c12 --reveal-holdouts",
+      metrics: { exitCode: 1 }
+    });
+    fs.writeFileSync(reportPath, JSON.stringify(dirtyReport, null, 2), "utf8");
+
+    const lastRes = await rpc("resources/read", { uri: "vibecode://last-report" });
+    const lastText = ((lastRes.result?.contents as Array<{ text: string }>) ?? [])[0]?.text ?? "";
+    assert.equal(lastText.includes(holdoutSentinel), false, "vibecode://last-report must redact holdout sentinel");
+    assert.equal(lastText.includes(vaultDir), false, "vibecode://last-report must redact vault dir");
+    assert.equal(lastText.includes("holdouts.json"), false, "vibecode://last-report must redact holdout filenames");
+    assert.equal(lastText.includes("--reveal-holdouts"), false, "vibecode://last-report must strip holdout repro");
+
+    // 5. vibecode_ingest fromTests forwards optional target into contract source ref
+    fs.writeFileSync(
+      path.join(workDir, "sample.test.mjs"),
+      [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { execFileSync } from "node:child_process";',
+        'test("cli ok", () => {',
+        '  const out = execFileSync("node", ["cli.mjs", "ok"], { encoding: "utf8" });',
+        '  assert.equal(out.includes("cli-ok"), true);',
+        "});"
+      ].join("\n"),
+      "utf8"
+    );
+    const ingestTestsRes = await call("vibecode_ingest", {
+      fromTests: "sample.test.mjs",
+      target: "node cli.mjs",
+      force: true,
+      noSpec: true
+    });
+    assert.notEqual(ingestTestsRes.result.isError, true, ingestTestsRes.result.content[0].text);
+    const updatedContract = JSON.parse(
+      fs.readFileSync(path.join(workDir, ".vibecode", "contract.json"), "utf8")
+    ) as { target: { sources: Array<{ ref: string }> } };
+    assert.equal(updatedContract.target.sources[0]?.ref, "node cli.mjs");
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanupDir(tmpDir);
+  }
+});
+
 

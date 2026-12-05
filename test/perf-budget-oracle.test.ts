@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { VibecodeError } from "../dist/core/errors.js";
 import type {
@@ -957,3 +959,85 @@ test("verifyPerfBudget CLI mode interpolates vars in args/env/stdin, resolves re
     fs.rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test("perf_budget P0 regression: bare Node subprocess does not exit early before HTTP timeout fires", async () => {
+  const modUrl = pathToFileURL(path.resolve(process.cwd(), "dist", "oracles", "perf-budget.js")).href;
+  const script = `
+    import { verifyPerfBudget } from ${JSON.stringify(modUrl)};
+    globalThis.fetch = (_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        const err = new Error("aborted by timeout");
+        err.name = "AbortError";
+        reject(err);
+      });
+    });
+    const startedAt = Date.now();
+    const out = await verifyPerfBudget(
+      {
+        id: "inv-timer-ref",
+        domain: "api",
+        type: "perf_budget",
+        severity: "hard",
+        description: "timeout test",
+        tags: [],
+        input: { path: "/slow", runs: 1, warmupRuns: 0, timeoutMs: 120 },
+        expected: { maxDurationMs: 5000 },
+        tolerance: {}
+      },
+      { target: "http://127.0.0.1:8080" }
+    );
+    console.log(JSON.stringify({ status: out.status, failures: out.failures, diff: out.diff, elapsedMs: Date.now() - startedAt }));
+  `;
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 10_000
+  });
+  assert.equal(res.status, 0, `stderr=${res.stderr}`);
+  const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
+  assert.ok(lines.length > 0, `subprocess exited early before timeout resolved: stdout=${JSON.stringify(res.stdout)}`);
+  const parsed = JSON.parse(lines[lines.length - 1]) as {
+    status: string;
+    failures: string[];
+    diff?: { sampleErrors?: string[] };
+    elapsedMs: number;
+  };
+  assert.equal(parsed.status, "fail");
+  assert.ok(parsed.elapsedMs >= 90, `expected timeout wait >= 90ms, got ${parsed.elapsedMs}ms`);
+  assert.ok(
+    (parsed.diff?.sampleErrors ?? []).some((f) => /timed out after 120ms/i.test(f)),
+    JSON.stringify(parsed)
+  );
+});
+
+test("perf_budget emits deterministic O(1)-memory candidateOutputHash for non-empty HTTP and CLI outputs", async () => {
+  await withHttpServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end(req.url === "/a" ? "ALPHA_PAYLOAD" : "BETA_PAYLOAD");
+  }, async (baseUrl) => {
+    const outA1 = await verifyPerfBudget(
+      makePerfInvariant({ path: "/a", runs: 2, warmupRuns: 0 }, { maxP95Ms: 5000 }),
+      { target: baseUrl }
+    );
+    const outA2 = await verifyPerfBudget(
+      makePerfInvariant({ path: "/a", runs: 2, warmupRuns: 0 }, { maxP95Ms: 5000 }),
+      { target: baseUrl }
+    );
+    const outB = await verifyPerfBudget(
+      makePerfInvariant({ path: "/b", runs: 2, warmupRuns: 0 }, { maxP95Ms: 5000 }),
+      { target: baseUrl }
+    );
+    assert.equal(outA1.status, "pass");
+    assert.equal(typeof outA1.metrics?.candidateOutputHash, "string");
+    assert.equal(outA1.metrics?.candidateOutputHash, outA2.metrics?.candidateOutputHash);
+    assert.notEqual(outA1.metrics?.candidateOutputHash, outB.metrics?.candidateOutputHash);
+  });
+
+  const cliOut = await verifyPerfBudget(
+    makePerfInvariant({ args: ["-e", "process.stdout.write('CLI_HASH_BODY')"], runs: 1, warmupRuns: 0 }, { maxP95Ms: 5000 }, { domain: "cli" }),
+    { target: process.execPath }
+  );
+  assert.equal(cliOut.status, "pass");
+  assert.equal(typeof cliOut.metrics?.candidateOutputHash, "string");
+  assert.equal((cliOut.metrics?.candidateOutputHash as string).length, 64);
+});
+

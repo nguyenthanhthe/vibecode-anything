@@ -1,12 +1,27 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
-import { validateJsonSchema } from "../core/schema.js";
+import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
-import { redactSensitiveText, stripTerminalEscapes } from "../core/security.js";
+import {
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  collectJsonSecrets,
+  collectSecretValue,
+  collectUrlSecrets,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactDeepValue,
+  redactSecretSpans,
+  redactSensitiveText,
+  resolveSafeTargetUrl,
+  safeOwnProp,
+  stripTerminalEscapes
+} from "../core/security.js";
 import { collectRuntimeSecretValues, mergeRuntimeVars } from "../core/target-map.js";
-import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders } from "../ingestors/trace.js";
+import { mergeHeaders } from "../ingestors/trace.js";
 import type {
   HttpResponseObservation,
   Invariant,
@@ -98,7 +113,6 @@ const MAX_COOKIE_PATH_BYTES = 1024;
 const MAX_COOKIE_DOMAIN_BYTES = 255;
 const MAX_SET_COOKIE_HEADER_BYTES = 64 * 1024;
 const MAX_SINGLE_COOKIE_RAW_BYTES = 8192;
-const COOKIE_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
 const COOKIE_DOMAIN_RE = /^[a-z0-9.-]+$/;
 // eslint-disable-next-line no-control-regex
@@ -106,18 +120,16 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const TEMPLATE_SINGLE_RE = /^\{\{([^{}]+)\}\}$/;
 const TEMPLATE_GLOBAL_RE = /\{\{([^{}]+)\}\}/g;
 const FORBIDDEN_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
-const SENSITIVE_NAME_RE =
-  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.\-[\]])(?:auth|sid|sig|signature)(?:$|[_.\-[\]])/i;
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const WORKFLOW_SECRET_OPTS = {} as const;
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const isObject = isRecordSafe;
 const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
 const posInt = (v: unknown, fb: number): number => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fb;
 const isIp = (host: string): boolean => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
 const domainMatches = (host: string, dom: string): boolean => host === dom || (!isIp(host) && !isIp(dom) && host.endsWith(`.${dom}`));
 const pathMatches = (p: string, cp: string): boolean => p === cp || (p.startsWith(cp) && (cp.endsWith("/") || p[cp.length] === "/"));
 const defaultCookiePath = (p: string): string => (!p || !p.startsWith("/") ? "/" : p.lastIndexOf("/") <= 0 ? "/" : p.slice(0, p.lastIndexOf("/")));
-const isSensitiveKey = (name: string): boolean => isSensitiveHeader(name) || SENSITIVE_NAME_RE.test(name);
+const isSensitiveKey = (name: string): boolean => isSensitiveHeaderName(name) || isSensitiveKeyName(name);
 const toStr = (v: unknown): string => {
   if (typeof v === "string") return v;
   if (v === null || v === undefined) return "";
@@ -187,7 +199,7 @@ export class CookieJar {
         if (eq <= 0) continue;
         const name = first.slice(0, eq).trim();
         const value = first.slice(eq + 1).trim();
-        if (!COOKIE_TOKEN_RE.test(name) || CONTROL_CHAR_RE.test(value) || value.includes(";")) continue;
+        if (!HTTP_HEADER_NAME_RE.test(name) || CONTROL_CHAR_RE.test(value) || value.includes(";")) continue;
         const nameBytes = Buffer.byteLength(name, "utf8");
         const valBytes = Buffer.byteLength(value, "utf8");
         if (nameBytes > MAX_COOKIE_NAME_BYTES || valBytes > MAX_COOKIE_BYTES) continue;
@@ -267,9 +279,9 @@ export class CookieJar {
 }
 
 function readScope<T>(src: Map<string, T> | Record<string, T> | undefined, key: string): { found: boolean; value: T | undefined } {
-  if (!src || !key || FORBIDDEN_KEYS.has(key)) return { found: false, value: undefined };
+  if (!src || !key || isForbiddenObjectKey(key)) return { found: false, value: undefined };
   if (src instanceof Map) return src.has(key) ? { found: true, value: src.get(key) } : { found: false, value: undefined };
-  return hasOwn(src, key) ? { found: true, value: src[key] } : { found: false, value: undefined };
+  return hasOwn(src, key) ? { found: true, value: safeOwnProp(src, key) as T | undefined } : { found: false, value: undefined };
 }
 
 function parseTokens(expr: string): Array<string | number> | null {
@@ -289,50 +301,20 @@ function parseTokens(expr: string): Array<string | number> | null {
 }
 
 function safeQueryJsonPath(obj: unknown, expr: string): { found: boolean; value: unknown; blocked?: boolean } {
-  if (typeof expr !== "string" || !expr.startsWith("$") || expr.length > MAX_PATH_LENGTH) {
-    return { found: false, value: undefined };
-  }
-  const tokens: Array<string | number> = [];
-  const re = /\.([A-Za-z_$][A-Za-z0-9_$-]*)|\[(\d+)\]|\[(?:"([^"]*)"|'([^']*)')\]/g;
-  let i = 1;
-  while (i < expr.length) {
-    if (tokens.length >= MAX_PATH_TOKENS) return { found: false, value: undefined };
-    re.lastIndex = i;
-    const m = re.exec(expr);
-    if (!m || m.index !== i) return { found: false, value: undefined };
-    if (m[1] !== undefined) tokens.push(m[1]);
-    else if (m[2] !== undefined) tokens.push(Number(m[2]));
-    else if (m[3] !== undefined) tokens.push(m[3]);
-    else if (m[4] !== undefined) tokens.push(m[4]);
-    i = re.lastIndex;
-  }
-  for (const tok of tokens) {
-    if (typeof tok === "string" && FORBIDDEN_KEYS.has(tok)) return { found: false, value: undefined, blocked: true };
-  }
-  let cur: unknown = obj;
-  for (const tok of tokens) {
-    if (cur === null || cur === undefined) return { found: false, value: undefined };
-    if (typeof tok === "number") {
-      if (!Array.isArray(cur) || tok < 0 || tok >= cur.length) return { found: false, value: undefined };
-      cur = cur[tok];
-    } else {
-      if (typeof cur !== "object" || !hasOwn(cur, tok)) return { found: false, value: undefined };
-      cur = (cur as Record<string, unknown>)[tok];
-    }
-  }
-  return { found: true, value: cur };
+  if (FORBIDDEN_PATH_RE.test(expr)) return { found: false, value: undefined, blocked: true };
+  return queryJsonPath(obj, expr);
 }
 
 function walkPath(root: unknown, tokens: readonly (string | number)[]): { found: boolean; value: unknown } {
   let cur: unknown = root;
   for (const tok of tokens) {
-    if ((typeof tok === "string" && FORBIDDEN_KEYS.has(tok)) || cur === null || cur === undefined) return { found: false, value: undefined };
+    if ((typeof tok === "string" && isForbiddenObjectKey(tok)) || cur === null || cur === undefined) return { found: false, value: undefined };
     if (Array.isArray(cur)) {
       const idx = typeof tok === "number" ? tok : /^\d+$/.test(tok) ? Number(tok) : -1;
       if (idx < 0 || idx >= cur.length) return { found: false, value: undefined };
       cur = cur[idx];
     } else if (typeof cur === "object" && typeof tok === "string" && hasOwn(cur, tok)) {
-      cur = (cur as Record<string, unknown>)[tok];
+      cur = safeOwnProp(cur, tok);
     } else return { found: false, value: undefined };
   }
   return { found: true, value: cur };
@@ -364,13 +346,13 @@ function resolveExpression(rawExpr: string, scope: WorkflowScope): { found: bool
     if (rest === "body") return { found: true, value: rec.body };
     if (rest.startsWith("headers.")) {
       const target = rest.slice(8).trim().toLowerCase();
-      if (!target || FORBIDDEN_KEYS.has(target)) return { found: false, value: undefined };
+      if (!target || isForbiddenObjectKey(target)) return { found: false, value: undefined };
       for (const [k, v] of Object.entries(rec.headers || {})) if (k.toLowerCase() === target) return { found: true, value: v };
       return { found: false, value: undefined };
     }
     if (rest.startsWith("extracted.")) {
       const ep = rest.slice(10);
-      if (!FORBIDDEN_KEYS.has(ep) && hasOwn(rec.extracted, ep)) return { found: true, value: rec.extracted[ep] };
+      if (!isForbiddenObjectKey(ep) && hasOwn(rec.extracted, ep)) return { found: true, value: rec.extracted[ep] };
       const tokens = parseTokens(ep);
       return tokens ? walkPath(rec.extracted, tokens) : { found: false, value: undefined };
     }
@@ -415,7 +397,7 @@ export function interpolateWorkflowValue(value: unknown, scope: WorkflowScope): 
         if (isObject(node)) {
           const out: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(node)) {
-            if (FORBIDDEN_KEYS.has(k)) continue;
+            if (isForbiddenObjectKey(k)) continue;
             Object.defineProperty(out, k, { value: visit(v, depth + 1), enumerable: true, writable: true, configurable: true });
           }
           return out;
@@ -429,182 +411,21 @@ export function interpolateWorkflowValue(value: unknown, scope: WorkflowScope): 
   return { value: visit(value, 0), unresolved };
 }
 
-const COOKIE_ATTR_NAMES: ReadonlySet<string> = new Set(["path", "domain", "expires", "max-age", "samesite", "priority"]);
-
-function addSecret(secrets: Set<string>, raw: unknown): void {
-  if (typeof raw !== "string") return;
-  const trimmed = raw.trim();
-  const record = (candidate: string): void => {
-    const c = candidate.trim();
-    if (c.length >= 4 && c !== "[REDACTED]" && c !== "[REDACTED_VAULT]") {
-      secrets.add(c);
-      try {
-        const enc = encodeURIComponent(c);
-        if (enc.length >= 4 && enc !== c) {
-          secrets.add(enc);
-          const lowerEnc = enc.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
-          if (lowerEnc !== enc) secrets.add(lowerEnc);
-        }
-      } catch { /* ignore lone surrogates */ }
-      if (c.includes("%")) {
-        try {
-          const dec = decodeURIComponent(c).trim();
-          if (dec.length >= 4 && dec !== c && dec !== "[REDACTED]") secrets.add(dec);
-        } catch { /* ignore malformed percent-encoding */ }
-      }
-    }
-  };
-  record(trimmed);
-  const m = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i.exec(trimmed);
-  if (m) record(m[1]);
-  if (trimmed.includes("=")) {
-    for (const part of trimmed.split(";")) {
-      const eq = part.indexOf("=");
-      if (eq > 0) {
-        const k = part.slice(0, eq).trim().toLowerCase();
-        const v = part.slice(eq + 1).trim();
-        if (!COOKIE_ATTR_NAMES.has(k)) record(v);
-      }
-    }
-  }
-}
-
-function addUrlSecrets(secrets: Set<string>, rawUrl: string): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `http://${rawUrl}`);
-  } catch {
-    return;
-  }
-  if (parsed.password) {
-    addSecret(secrets, parsed.password);
-    if (parsed.username) addSecret(secrets, `${parsed.username}:${parsed.password}`);
-  }
-  for (const [k, v] of parsed.searchParams.entries()) {
-    if (isSensitiveQueryParam(k) || SENSITIVE_NAME_RE.test(k)) addSecret(secrets, v);
-  }
-}
-
-function addJsonSecrets(secrets: Set<string>, node: unknown, depth = 0, ancestors = new WeakSet<object>()): void {
-  if (depth > MAX_DEPTH || node === null || typeof node !== "object") return;
-  if (ancestors.has(node)) return;
-  ancestors.add(node);
-  try {
-    if (Array.isArray(node)) { for (const item of node) addJsonSecrets(secrets, item, depth + 1, ancestors); return; }
-    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-      if (typeof v === "string") {
-        if (SENSITIVE_NAME_RE.test(k) || redactSensitiveText(v) !== v) addSecret(secrets, v);
-      } else if (v !== null && typeof v === "object") {
-        addJsonSecrets(secrets, v, depth + 1, ancestors);
-      }
-    }
-  } finally {
-    ancestors.delete(node);
-  }
-}
-
-function redactEscapedVaultPaths(text: string): string {
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (!envVault || envVault.length < 3 || !text) return text;
-  const rawVariants = new Set<string>();
-  const addVariant = (candidate: string): void => {
-    const trimmed = candidate.trim().replace(/[\\/]+$/, "");
-    if (trimmed.length < 3 || /^[\\/]+$/.test(trimmed) || /^[A-Za-z]:[\\/]*$/.test(trimmed)) return;
-    if (path.parse(trimmed).root === trimmed) return;
-    rawVariants.add(trimmed);
-  };
-  addVariant(envVault);
-  const absVault = path.resolve(envVault);
-  addVariant(absVault);
-  try {
-    if (fs.existsSync(absVault)) addVariant(fs.realpathSync(absVault));
-  } catch { /* ignore */ }
-  if (rawVariants.size === 0) return text;
-
-  const needles = new Set<string>();
-  for (const v of rawVariants) {
-    const posix = v.replace(/\\/g, "/");
-    needles.add(posix);
-    needles.add(posix.replace(/\//g, "\\"));
-    needles.add(posix.replace(/\//g, "\\\\"));
-    needles.add(posix.replace(/\//g, "\\\\\\\\"));
-  }
-
-  let out = text;
-  const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
-  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
-    const lowerNeedle = asciiLower(needle);
-    const lowerOut = asciiLower(out);
-    let idx = lowerOut.indexOf(lowerNeedle);
-    if (idx === -1) continue;
-    let rebuilt = "";
-    let cursor = 0;
-    while (idx !== -1) {
-      rebuilt += out.slice(cursor, idx) + "[REDACTED_VAULT]";
-      let end = idx + needle.length;
-      while (end < out.length && !/[\s"'`<>()[\]{}=,]/.test(out[end])) end++;
-      cursor = end;
-      idx = lowerOut.indexOf(lowerNeedle, cursor);
-    }
-    rebuilt += out.slice(cursor);
-    out = rebuilt;
-  }
-  return out;
-}
-
 function redactText(text: string, secrets: ReadonlySet<string>): string {
-  const stripped = stripTerminalEscapes(String(text ?? ""));
-  let out = redactSensitiveText(redactEscapedVaultPaths(stripped));
-  if (!out || secrets.size === 0) return out;
-  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
-    if (secret.length >= 4 && out.includes(secret)) out = out.split(secret).join("[REDACTED]");
-  }
-  return out;
+  const raw = String(text ?? "");
+  if (!raw) return "";
+  const preScrub = redactSecretSpans(raw, secrets);
+  const stripped = stripTerminalEscapes(preScrub);
+  return redactSensitiveText(redactSecretSpans(stripped, secrets));
 }
 
-function redactData(value: unknown, secrets: ReadonlySet<string>, depth = 0, ancestors = new WeakSet<object>()): unknown {
-  if (depth > MAX_DEPTH) return "[TRUNCATED]";
-  if (typeof value === "string") return redactText(value, secrets);
-  if (value !== null && typeof value === "object") {
-    if (ancestors.has(value)) return "[CIRCULAR]";
-    ancestors.add(value);
-    try {
-      if (Array.isArray(value)) return value.map((item) => redactData(item, secrets, depth + 1, ancestors));
-      if (isObject(value)) {
-        const out: Record<string, unknown> = {};
-        const sensitivePath = typeof value.path === "string" && SENSITIVE_NAME_RE.test(value.path);
-        for (const [k, v] of Object.entries(value)) {
-          if (FORBIDDEN_KEYS.has(k)) continue;
-          const safeKey = redactText(k, secrets);
-          if (FORBIDDEN_KEYS.has(safeKey)) continue;
-          Object.defineProperty(out, safeKey, {
-            value: SENSITIVE_NAME_RE.test(k) || (sensitivePath && (k === "expected" || k === "actual"))
-              ? "[REDACTED]"
-              : redactData(v, secrets, depth + 1, ancestors),
-            enumerable: true,
-            writable: true,
-            configurable: true
-          });
-        }
-        return out;
-      }
-    } finally {
-      ancestors.delete(value);
-    }
-  }
-  return value;
-}
-
-function buildUrl(base: string, p: string, query?: Record<string, string | number | boolean>): string {
-  if (CONTROL_CHAR_RE.test(base) || CONTROL_CHAR_RE.test(p)) {
-    throw new Error("URL contains control characters");
-  }
-  const url = /^https?:\/\//i.test(p) ? new URL(p) : new URL(p, /^https?:\/\//i.test(base) ? base : `http://${base}`);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error(`Unsupported URL protocol "${url.protocol}"`);
-  }
-  if (isObject(query)) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-  return url.toString();
+function redactData(value: unknown, secrets: ReadonlySet<string>): unknown {
+  return redactDeepValue(value, {
+    maxDepth: MAX_DEPTH,
+    redactText: (s) => redactText(s, secrets),
+    sensitiveKeyMode: "value",
+    sensitivePathAware: true
+  });
 }
 
 function validateHeaders(raw: Record<string, unknown> | undefined, secrets: ReadonlySet<string>): string | null {
@@ -612,11 +433,11 @@ function validateHeaders(raw: Record<string, unknown> | undefined, secrets: Read
   for (const [rawKey, rawVal] of Object.entries(raw)) {
     if (rawVal === undefined || rawVal === null) continue;
     const trimmed = rawKey.trim();
-    if (CONTROL_CHAR_RE.test(rawKey) || !trimmed || !COOKIE_TOKEN_RE.test(trimmed)) {
+    if (STRICT_CONTROL_CHARS_RE.test(rawKey) || !trimmed || !HTTP_HEADER_NAME_RE.test(trimmed)) {
       return `invalid HTTP header name ${JSON.stringify(redactText(rawKey, secrets))}`;
     }
     const strVal = String(rawVal);
-    if (CONTROL_CHAR_RE.test(strVal)) {
+    if (STRICT_CONTROL_CHARS_RE.test(strVal)) {
       return `invalid HTTP header value for ${JSON.stringify(redactText(trimmed, secrets))}: contains control characters`;
     }
   }
@@ -651,7 +472,7 @@ async function nativeFetchWithCookies(
 function parseSteps(raw: unknown): HttpWorkflowStep[] | null {
   if (!Array.isArray(raw)) return null;
   for (const item of raw) {
-    if (!isObject(item) || typeof item.id !== "string" || !item.id.trim() || FORBIDDEN_KEYS.has(item.id.trim()) || typeof item.path !== "string") {
+    if (!isObject(item) || typeof item.id !== "string" || !item.id.trim() || isForbiddenObjectKey(item.id.trim()) || typeof item.path !== "string") {
       return null;
     }
   }
@@ -669,7 +490,7 @@ function applyExtractions(
   if (!isObject(step.extract)) return extracted;
   for (const [rawVarName, rawExpr] of Object.entries(step.extract)) {
     const varName = rawVarName.trim();
-    if (!varName || FORBIDDEN_KEYS.has(varName) || FORBIDDEN_PATH_RE.test(rawVarName)) {
+    if (!varName || isForbiddenObjectKey(varName) || FORBIDDEN_PATH_RE.test(rawVarName)) {
       failures.push(`extract "${rawVarName}": forbidden variable name`);
       continue;
     }
@@ -679,7 +500,7 @@ function applyExtractions(
     if (expr.toLowerCase() === "status") { found = true; val = obs.status; }
     else if (/^header:/i.test(expr)) {
       const hKey = expr.slice(7).trim().toLowerCase();
-      if (hKey && !FORBIDDEN_KEYS.has(hKey) && hasOwn(obs.headers, hKey)) { found = true; val = obs.headers[hKey]; }
+      if (hKey && !isForbiddenObjectKey(hKey) && hasOwn(obs.headers, hKey)) { found = true; val = obs.headers[hKey]; }
     } else if (expr.startsWith("$")) {
       if (FORBIDDEN_PATH_RE.test(expr)) { failures.push(`extract "${varName}": blocked prototype key in "${expr}"`); continue; }
       if (obs.json !== null && obs.json !== undefined) {
@@ -693,10 +514,10 @@ function applyExtractions(
     extracted[varName] = val;
     scope.vars.set(varName, val);
     const valStr = toStr(val);
-    if (SENSITIVE_NAME_RE.test(varName) || SENSITIVE_NAME_RE.test(expr) || redactSensitiveText(valStr) !== valStr) {
-      addSecret(secrets, valStr);
+    if (isSensitiveKeyName(varName) || isSensitiveKeyName(expr) || redactSensitiveText(valStr) !== valStr) {
+      collectSecretValue(secrets, valStr, WORKFLOW_SECRET_OPTS);
     }
-    if (val !== null && typeof val === "object") addJsonSecrets(secrets, val);
+    if (val !== null && typeof val === "object") collectJsonSecrets(secrets, val, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
   }
   return extracted;
 }
@@ -743,7 +564,7 @@ function evaluateExpectations(
     const sub = diffJsonSubset(expected.jsonSubset, obs.json, "$");
     if (sub.length > 0) {
       for (const e of sub.slice(0, 10)) {
-        const mask = SENSITIVE_NAME_RE.test(e.path);
+        const mask = isSensitiveKeyName(e.path);
         failures.push(`jsonSubset ${e.path}: expected ${mask ? '"[REDACTED]"' : safeJson(e.expected)}, got ${mask ? '"[REDACTED]"' : safeJson(e.actual)}`);
       }
       diff.jsonSubset = sub;
@@ -773,7 +594,7 @@ function evaluateExpectations(
     }
     if (!ok) {
       const expVal = hasOwn(a, "equals") ? a.equals : a.matches;
-      const mask = SENSITIVE_NAME_RE.test(a.path);
+      const mask = isSensitiveKeyName(a.path);
       failures.push(`jsonPath ${a.path}: expected ${mask ? '"[REDACTED]"' : safeJson(expVal)}, got ${mask ? '"[REDACTED]"' : safeJson(q.value)}`);
       jpDiffs.push({ path: a.path, expected: expVal, actual: q.value });
     }
@@ -800,20 +621,20 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
   const cookieJar = new CookieJar();
   const secrets = new Set<string>();
   const scope = { steps: new Map<string, WorkflowStepRecord>(), vars: new Map<string, unknown>() };
-  addUrlSecrets(secrets, ctx.target);
+  collectUrlSecrets(secrets, ctx.target, WORKFLOW_SECRET_OPTS);
   // Runtime vars (--var / VIBECODE_VAR_* / SDK ctx.vars) override contract input.vars in-memory only.
   const contractVars: Record<string, unknown> = isObject(rawInput.vars) ? rawInput.vars : {};
   const contractStringVars: Record<string, string> = {};
-  for (const [k, v] of Object.entries(contractVars)) if (typeof v === "string" && !FORBIDDEN_KEYS.has(k)) contractStringVars[k] = v;
+  for (const [k, v] of Object.entries(contractVars)) if (typeof v === "string" && !isForbiddenObjectKey(k)) contractStringVars[k] = v;
   const effectiveVars: Record<string, unknown> = { ...contractVars, ...mergeRuntimeVars(contractStringVars, ctx.vars) };
   for (const [k, v] of Object.entries(effectiveVars)) {
-    if (FORBIDDEN_KEYS.has(k)) continue;
+    if (isForbiddenObjectKey(k)) continue;
     scope.vars.set(k, v);
-    if (typeof v === "string" && (SENSITIVE_NAME_RE.test(k) || redactSensitiveText(v) !== v)) addSecret(secrets, v);
-    else if (v !== null && typeof v === "object") addJsonSecrets(secrets, v);
+    if (typeof v === "string" && (isSensitiveKeyName(k) || redactSensitiveText(v) !== v)) collectSecretValue(secrets, v, WORKFLOW_SECRET_OPTS);
+    else if (v !== null && typeof v === "object") collectJsonSecrets(secrets, v, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
   }
-  for (const runtimeSecret of collectRuntimeSecretValues(ctx.vars)) addSecret(secrets, runtimeSecret);
-  if (isObject(ctx.headers)) for (const [k, v] of Object.entries(ctx.headers)) if (isSensitiveKey(k)) addSecret(secrets, v);
+  for (const runtimeSecret of collectRuntimeSecretValues(ctx.vars)) collectSecretValue(secrets, runtimeSecret, WORKFLOW_SECRET_OPTS);
+  if (isObject(ctx.headers)) for (const [k, v] of Object.entries(ctx.headers)) if (isSensitiveKey(k)) collectSecretValue(secrets, v, WORKFLOW_SECRET_OPTS);
 
   const startedAt = Date.now();
   const stepSummaries: WorkflowStepSummary[] = [];
@@ -828,27 +649,28 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
     const interp = <T>(val: T): T => { const r = interpolateWorkflowValue(val, scope); for (const u of r.unresolved) if (!unresolved.includes(u)) unresolved.push(u); return r.value as T; };
 
     const resolvedPath = toStr(interp(step.path));
+    collectUrlSecrets(secrets, resolvedPath, WORKFLOW_SECRET_OPTS);
     const rawQuery = isObject(step.query) ? interp(step.query) : undefined;
     const resolvedQuery = rawQuery ? Object.fromEntries(Object.entries(rawQuery).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => {
       const c = typeof v === "number" || typeof v === "boolean" ? v : String(v);
-      if (isSensitiveQueryParam(k) || SENSITIVE_NAME_RE.test(k)) addSecret(secrets, String(c));
+      if (isSensitiveQueryParamName(k) || isSensitiveKeyName(k)) collectSecretValue(secrets, String(c), WORKFLOW_SECRET_OPTS);
       return [k, c];
     })) : undefined;
     const rawHeaders = isObject(step.headers) ? interp(step.headers) : undefined;
     if (isObject(rawHeaders)) {
       for (const [k, v] of Object.entries(rawHeaders)) {
-        if (v !== undefined && v !== null && isSensitiveKey(k)) addSecret(secrets, String(v));
+        if (v !== undefined && v !== null && isSensitiveKey(k)) collectSecretValue(secrets, String(v), WORKFLOW_SECRET_OPTS);
       }
     }
     const resolvedBody = step.body !== undefined ? interp(step.body) : undefined;
-    addJsonSecrets(secrets, resolvedBody);
+    collectJsonSecrets(secrets, resolvedBody, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
     const resolvedExpected = step.expected ? interp(step.expected) : undefined;
 
     let url: string;
-    try { url = buildUrl(ctx.target, resolvedPath, resolvedQuery); } catch (err: unknown) {
+    try { url = resolveSafeTargetUrl(resolvedPath, ctx.target, { query: resolvedQuery }).toString(); } catch (err: unknown) {
       return { id: redactText(step.id, secrets), method, url: redactText(String(step.path), secrets), durationMs: Date.now() - t0, passed: false, phase, failures: [redactText(`invalid URL: ${errorMessage(err)}`, secrets)] };
     }
-    addUrlSecrets(secrets, url);
+    collectUrlSecrets(secrets, url, WORKFLOW_SECRET_OPTS);
     const safeUrl = redactText(url, secrets);
     if (!HTTP_METHOD_RE.test(method)) {
       return { id: redactText(step.id, secrets), method: redactText(method, secrets), url: safeUrl, durationMs: Date.now() - t0, passed: false, phase, failures: [redactText(`invalid HTTP method: ${JSON.stringify(method)}`, secrets)] };
@@ -893,9 +715,9 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
     }
     const durationMs = Date.now() - t0;
 
-    for (const sc of obs.setCookies) { const first = sc.split(";")[0] ?? ""; const eq = first.indexOf("="); if (eq > 0) addSecret(secrets, first.slice(eq + 1)); }
-    addJsonSecrets(secrets, obs.json);
-    for (const [hk, hv] of Object.entries(obs.headers)) if (isSensitiveKey(hk)) addSecret(secrets, hv);
+    for (const sc of obs.setCookies) { const first = sc.split(";")[0] ?? ""; const eq = first.indexOf("="); if (eq > 0) collectSecretValue(secrets, first.slice(eq + 1), WORKFLOW_SECRET_OPTS); }
+    collectJsonSecrets(secrets, obs.json, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
+    for (const [hk, hv] of Object.entries(obs.headers)) if (isSensitiveKey(hk)) collectSecretValue(secrets, hv, WORKFLOW_SECRET_OPTS);
     if (useJar && obs.setCookies.length > 0) cookieJar.storeFromHeaders(url, obs.setCookies);
 
     const stepFailures: string[] = [];
@@ -904,7 +726,7 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
     const rawDiff = evaluateExpectations(resolvedExpected, obs, durationMs, stepFailures, secrets);
     if (Object.keys(rawDiff).length > 0) {
       const diffKey = redactText(phase === "finally" ? `finally:${step.id}` : step.id, secrets);
-      if (!FORBIDDEN_KEYS.has(diffKey)) {
+      if (!isForbiddenObjectKey(diffKey)) {
         Object.defineProperty(stepDiffs, diffKey, { value: redactData(rawDiff, secrets), enumerable: true, writable: true, configurable: true });
       }
     }

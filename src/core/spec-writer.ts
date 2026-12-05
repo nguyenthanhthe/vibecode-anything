@@ -1,8 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, resolveWorkspace } from "./store.js";
-import { redactSensitiveText } from "./security.js";
-import { isSensitiveQueryParam, redactHeaders } from "../ingestors/trace.js";
+import {
+  defineOwnProp,
+  isForbiddenObjectKey,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactDeepValue,
+  redactSensitiveText
+} from "./security.js";
 import type {
   BBox,
   ContractFixtures,
@@ -66,10 +73,10 @@ function sortKeysDeep(value: unknown): unknown {
     const record = value as Record<string, unknown>;
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(record).sort()) {
-      const entry = record[key];
-      if (entry !== undefined) {
-        sorted[key] = sortKeysDeep(entry);
-      }
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(record, key);
+      if (!desc || !("value" in desc) || desc.value === undefined) continue;
+      defineOwnProp(sorted, key, sortKeysDeep(desc.value));
     }
     return sorted;
   }
@@ -106,59 +113,191 @@ function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean
   return Object.keys(record).some((key) => record[key] !== undefined);
 }
 
-const SENSITIVE_SPEC_VAR_RE =
-  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.-])(?:auth|sid|sig|signature)(?:$|[_.-])/i;
-const FORBIDDEN_SPEC_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_PLUGIN_SPEC_DEPTH = 16;
+const UI_VARS_TEMPLATE_RE = /^\{\{\s*vars\.[A-Za-z0-9_.-]+\s*\}\}$/;
+const SPLIT_SECRET_CLI_FLAGS = new Set([
+  "--token",
+  "--api-key",
+  "--apikey",
+  "--secret",
+  "--client-secret",
+  "--password",
+  "--passwd",
+  "--passphrase",
+  "--auth-token",
+  "--access-token",
+  "--refresh-token",
+  "--id-token",
+  "--session-token",
+  "--csrf-token",
+  "--xsrf-token",
+  "--private-key",
+  "--signing-key",
+  "--bearer",
+  "--cookie",
+  "--user",
+  "--auth",
+  "--jwt",
+  "--credential"
+]);
 
-function redactPluginSpecValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
-  if (typeof value === "string") return redactSensitiveText(value);
-  if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "object") return value;
-  if (depth >= MAX_PLUGIN_SPEC_DEPTH) return "[Truncated]";
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.map((item) => redactPluginSpecValue(item, depth + 1, seen));
+/** Mask literal values (typed input, storage values) unless they are `{{vars.NAME}}` templates. */
+function maskUiStateValue(value: unknown): string {
+  return typeof value === "string" && UI_VARS_TEMPLATE_RE.test(value.trim()) ? value.trim() : "[REDACTED]";
+}
+
+function redactCliHeaderArg(rawVal: string): string {
+  const colon = rawVal.indexOf(":");
+  if (colon > 0) {
+    const hdrName = rawVal.slice(0, colon).trim();
+    const hdrVal = rawVal.slice(colon + 1).trim();
+    if (isSensitiveHeaderName(hdrName) || isSensitiveKeyName(hdrName)) {
+      return `${redactSensitiveText(hdrName)}: ${UI_VARS_TEMPLATE_RE.test(hdrVal) ? hdrVal : "[REDACTED]"}`;
     }
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (FORBIDDEN_SPEC_KEYS.has(key) || entry === undefined) continue;
-      const lowerKey = key.toLowerCase();
-      if (lowerKey === "headers" && entry && typeof entry === "object" && !Array.isArray(entry)) {
-        out[key] = redactSpecHeaders(entry as Record<string, string>);
-      } else if (SENSITIVE_SPEC_VAR_RE.test(key)) {
-        out[key] = "[REDACTED]";
-      } else {
-        out[key] = redactPluginSpecValue(entry, depth + 1, seen);
+  }
+  return redactSensitiveText(rawVal);
+}
+
+function redactCommandArgsForSpec(args: unknown[]): string {
+  if (args.length === 0) return "`(none)`";
+  const rendered: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const raw = String(args[i]);
+    const trimmed = raw.trim();
+    const lower = trimmed.toLowerCase();
+
+    if ((trimmed === "-H" || lower === "--header") && i + 1 < args.length) {
+      rendered.push(inlineCode(redactSensitiveText(raw)));
+      rendered.push(inlineCode(redactCliHeaderArg(String(args[i + 1]))));
+      i++;
+      continue;
+    }
+
+    if ((SPLIT_SECRET_CLI_FLAGS.has(lower) || trimmed === "-u") && i + 1 < args.length) {
+      rendered.push(inlineCode(redactSensitiveText(raw)));
+      const nextVal = String(args[i + 1]);
+      rendered.push(inlineCode(UI_VARS_TEMPLATE_RE.test(nextVal.trim()) ? nextVal.trim() : "[REDACTED]"));
+      i++;
+      continue;
+    }
+
+    const eqMatch = /^(--?[a-z0-9-]+)=([\s\S]+)$/i.exec(trimmed);
+    if (eqMatch) {
+      const flag = eqMatch[1];
+      const flagLower = flag.toLowerCase();
+      const val = eqMatch[2];
+      if (flag === "-H" || flagLower === "--header") {
+        rendered.push(inlineCode(`${redactSensitiveText(flag)}=${redactCliHeaderArg(val)}`));
+        continue;
+      }
+      if (SPLIT_SECRET_CLI_FLAGS.has(flagLower) || flag === "-u") {
+        rendered.push(
+          inlineCode(`${redactSensitiveText(flag)}=${UI_VARS_TEMPLATE_RE.test(val.trim()) ? val.trim() : "[REDACTED]"}`)
+        );
+        continue;
       }
     }
-    return out;
-  } finally {
-    seen.delete(value);
+
+    if (trimmed.startsWith("-u") && trimmed.length > 2 && !trimmed.startsWith("-u=")) {
+      const rest = trimmed.slice(2);
+      rendered.push(inlineCode(`-u${UI_VARS_TEMPLATE_RE.test(rest) ? rest : "[REDACTED]"}`));
+      continue;
+    }
+
+    rendered.push(inlineCode(redactSensitiveText(raw)));
   }
+  return rendered.join(" ");
+}
+
+function redactPluginSpecValue(value: unknown): unknown {
+  return redactDeepValue(value, {
+    maxDepth: MAX_PLUGIN_SPEC_DEPTH,
+    sensitiveKeyMode: "value",
+    sanitizeNonFiniteNumbers: true
+  });
 }
 
 function redactSpecHeaders(headers: Record<string, string> | undefined): Record<string, string> {
-  return redactHeaders(headers, "mask");
+  if (!headers || typeof headers !== "object" || Array.isArray(headers)) return {};
+  const out: Record<string, string> = {};
+  for (const [rawKey, rawVal] of Object.entries(headers)) {
+    const key = rawKey.trim();
+    if (!key || isForbiddenObjectKey(key) || rawVal === undefined || rawVal === null) continue;
+    const safeKey = redactSensitiveText(key);
+    if (isForbiddenObjectKey(safeKey)) continue;
+    defineOwnProp(
+      out,
+      safeKey,
+      isSensitiveHeaderName(key) ? "[REDACTED]" : redactSensitiveText(String(rawVal))
+    );
+  }
+  return out;
 }
 
 function redactSpecVars(vars: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(vars)) {
-    out[k] = SENSITIVE_SPEC_VAR_RE.test(k) ? "[REDACTED]" : v;
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    const safeKey = redactSensitiveText(k);
+    if (isForbiddenObjectKey(safeKey)) continue;
+    defineOwnProp(
+      out,
+      safeKey,
+      isSensitiveKeyName(k) ? "[REDACTED]" : redactSensitiveText(String(v))
+    );
   }
   return out;
+}
+
+function redactSpecQuery(query: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(query)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    const safeKey = redactSensitiveText(k);
+    if (isForbiddenObjectKey(safeKey)) continue;
+    if (isSensitiveQueryParamName(k) || isSensitiveKeyName(k)) {
+      defineOwnProp(out, safeKey, "[REDACTED]");
+    } else {
+      defineOwnProp(out, safeKey, redactPluginSpecValue(v));
+    }
+  }
+  return out;
+}
+
+function redactWebFlowStepsForSpec(steps: unknown[]): unknown[] {
+  return steps.map((step) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) {
+      return typeof step === "string" ? redactSensitiveText(step) : step;
+    }
+    const clean = redactPluginSpecValue(step);
+    if (clean && typeof clean === "object" && !Array.isArray(clean)) {
+      const rec = clean as Record<string, unknown>;
+      if (rec.action === "fill" && Object.prototype.hasOwnProperty.call(rec, "value") && rec.value !== undefined) {
+        defineOwnProp(rec, "value", maskUiStateValue(rec.value));
+      }
+    }
+    return clean;
+  });
 }
 
 function redactWorkflowStepsForSpec(steps: unknown[]): unknown[] {
   return steps.map((step) => {
     if (!step || typeof step !== "object" || Array.isArray(step)) return step;
     const rec = { ...(step as Record<string, unknown>) };
+    if (typeof rec.path === "string") {
+      rec.path = redactSensitiveText(rec.path);
+    }
+    if (typeof rec.url === "string") {
+      rec.url = redactSensitiveText(rec.url);
+    }
+    if (rec.query && typeof rec.query === "object" && !Array.isArray(rec.query)) {
+      rec.query = redactSpecQuery(rec.query as Record<string, unknown>);
+    }
     if (rec.headers && typeof rec.headers === "object" && !Array.isArray(rec.headers)) {
       rec.headers = redactSpecHeaders(rec.headers as Record<string, string>);
+    }
+    if (rec.body !== undefined) {
+      rec.body = typeof rec.body === "string" ? redactSensitiveText(rec.body) : redactPluginSpecValue(rec.body);
     }
     if (rec.expected && typeof rec.expected === "object" && !Array.isArray(rec.expected)) {
       const exp = { ...(rec.expected as Record<string, unknown>) };
@@ -180,15 +319,40 @@ function pushTextAssertionBlock(lines: string[], label: string, value: string): 
   lines.push(renderCodeBlock(value, "text"));
 }
 
+function isSensitiveJsonPath(rawPath: string): boolean {
+  const normalized = String(rawPath ?? "").replace(/\[['"]?([^\]]*?)['"]?\]/g, ".$1");
+  const segments = normalized
+    .split(".")
+    .map((s) => s.trim())
+    .filter((s) => Boolean(s) && s !== "$" && !/^\d+$/.test(s));
+  for (const seg of segments) {
+    if (isSensitiveKeyName(seg) || isSensitiveHeaderName(seg) || isSensitiveQueryParamName(seg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function renderJsonPaths(lines: string[], jsonPaths: JsonPathAssertion[]): void {
   lines.push("- **JSON Paths:**");
   for (const jp of jsonPaths) {
-    const parts = [`  - ${inlineCode(jp.path)}`];
+    const sensitivePath = isSensitiveJsonPath(jp.path);
+    const parts = [`  - ${inlineCode(redactSensitiveText(jp.path))}`];
     if (jp.equals !== undefined) {
-      parts.push(`equals ${inlineCode(stableJson(jp.equals, 0))}`);
+      const safeEquals = sensitivePath
+        ? typeof jp.equals === "string" && UI_VARS_TEMPLATE_RE.test(jp.equals.trim())
+          ? jp.equals.trim()
+          : "[REDACTED]"
+        : redactPluginSpecValue(jp.equals);
+      parts.push(`equals ${inlineCode(stableJson(safeEquals, 0))}`);
     }
     if (typeof jp.matches === "string") {
-      parts.push(`matches ${inlineCode(jp.matches)}`);
+      const safeMatches = sensitivePath
+        ? UI_VARS_TEMPLATE_RE.test(jp.matches.trim())
+          ? jp.matches.trim()
+          : "[REDACTED]"
+        : redactSensitiveText(jp.matches);
+      parts.push(`matches ${inlineCode(safeMatches)}`);
     }
     lines.push(parts.join(" "));
   }
@@ -198,18 +362,17 @@ function renderCommandInvariant(lines: string[], inv: Invariant): void {
   const { input, expected } = inv;
 
   if (Array.isArray(input.args)) {
-    const argsText = input.args.length > 0 ? input.args.map(inlineCode).join(" ") : "`(none)`";
-    lines.push(`- **Args:** ${argsText}`);
+    lines.push(`- **Args:** ${redactCommandArgsForSpec(input.args)}`);
   }
   if (typeof input.stdin === "string") {
-    pushTextAssertionBlock(lines, "Stdin", input.stdin);
+    pushTextAssertionBlock(lines, "Stdin", redactSensitiveText(input.stdin));
   }
   if (hasNonEmptyRecord(input.env)) {
     lines.push("- **Env:**");
-    lines.push(renderJsonBlock(input.env));
+    lines.push(renderJsonBlock(redactPluginSpecValue(input.env)));
   }
   if (typeof input.cwd === "string" && input.cwd.length > 0) {
-    lines.push(`- **Working Directory:** ${inlineCode(input.cwd)}`);
+    lines.push(`- **Working Directory:** ${inlineCode(redactSensitiveText(input.cwd))}`);
   }
   if (typeof input.timeoutMs === "number") {
     lines.push(`- **Timeout (ms):** \`${input.timeoutMs}\``);
@@ -221,32 +384,34 @@ function renderCommandInvariant(lines: string[], inv: Invariant): void {
     lines.push(`- **Normalizers:** ${expected.normalize.map(inlineCode).join(", ")}`);
   }
   if (typeof expected.stdoutExact === "string") {
-    pushTextAssertionBlock(lines, "Stdout Exact", expected.stdoutExact);
+    pushTextAssertionBlock(lines, "Stdout Exact", redactSensitiveText(expected.stdoutExact));
   }
   if (Array.isArray(expected.stdoutContains) && expected.stdoutContains.length > 0) {
-    lines.push(`- **Stdout Contains:** ${expected.stdoutContains.map(inlineCode).join(", ")}`);
+    lines.push(`- **Stdout Contains:** ${expected.stdoutContains.map((s) => inlineCode(redactSensitiveText(s))).join(", ")}`);
   }
   if (Array.isArray(expected.stdoutNotContains) && expected.stdoutNotContains.length > 0) {
-    lines.push(`- **Stdout Not Contains:** ${expected.stdoutNotContains.map(inlineCode).join(", ")}`);
+    lines.push(
+      `- **Stdout Not Contains:** ${expected.stdoutNotContains.map((s) => inlineCode(redactSensitiveText(s))).join(", ")}`
+    );
   }
   if (Array.isArray(expected.stdoutRegex) && expected.stdoutRegex.length > 0) {
-    lines.push(`- **Stdout Regex:** ${expected.stdoutRegex.map(inlineCode).join(", ")}`);
+    lines.push(`- **Stdout Regex:** ${expected.stdoutRegex.map((s) => inlineCode(redactSensitiveText(s))).join(", ")}`);
   }
   if (typeof expected.stderrExact === "string") {
-    pushTextAssertionBlock(lines, "Stderr Exact", expected.stderrExact);
+    pushTextAssertionBlock(lines, "Stderr Exact", redactSensitiveText(expected.stderrExact));
   }
   if (Array.isArray(expected.stderrContains) && expected.stderrContains.length > 0) {
-    lines.push(`- **Stderr Contains:** ${expected.stderrContains.map(inlineCode).join(", ")}`);
+    lines.push(`- **Stderr Contains:** ${expected.stderrContains.map((s) => inlineCode(redactSensitiveText(s))).join(", ")}`);
   }
   if (expected.jsonSchema !== undefined) {
     lines.push("- **JSON Schema:**");
-    lines.push(renderJsonBlock(expected.jsonSchema));
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSchema)));
   }
   if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
     renderJsonPaths(lines, expected.jsonPaths);
   }
   if (typeof expected.goldenStdout === "string") {
-    pushTextAssertionBlock(lines, "Golden Stdout", expected.goldenStdout);
+    pushTextAssertionBlock(lines, "Golden Stdout", redactSensitiveText(expected.goldenStdout));
   }
   if (Array.isArray(expected.fsEffects) && expected.fsEffects.length > 0) {
     lines.push("- **Filesystem Effects:**");
@@ -256,12 +421,12 @@ function renderCommandInvariant(lines: string[], inv: Invariant): void {
         meta.push(`size=${effect.size}`);
       }
       if (typeof effect.sha256 === "string" && effect.sha256.length > 0) {
-        meta.push(`sha256=${inlineCode(effect.sha256)}`);
+        meta.push(`sha256=${inlineCode(redactSensitiveText(effect.sha256))}`);
       }
       const suffix = meta.length > 0 ? ` (${meta.join(", ")})` : "";
-      lines.push(`  - ${inlineCode(effect.status)} ${inlineCode(effect.path)}${suffix}`);
+      lines.push(`  - ${inlineCode(effect.status)} ${inlineCode(redactSensitiveText(effect.path))}${suffix}`);
       if (typeof effect.preview === "string" && effect.preview.length > 0) {
-        lines.push(renderCodeBlock(effect.preview, "text"));
+        lines.push(renderCodeBlock(redactSensitiveText(effect.preview), "text"));
       }
     }
   }
@@ -270,7 +435,7 @@ function renderCommandInvariant(lines: string[], inv: Invariant): void {
 function formatInteractiveLandmark(landmark: WebInteractiveLandmark): string {
   const namePart =
     typeof landmark.name === "string" && landmark.name.length > 0
-      ? ` (name=${inlineCode(landmark.name)})`
+      ? ` (name=${inlineCode(redactSensitiveText(landmark.name))})`
       : "";
   return `${inlineCode(landmark.role)} ${inlineCode(`<${landmark.tag}>`)}${namePart}`;
 }
@@ -281,7 +446,7 @@ function formatLandmark(landmark: WebLandmark): string {
     attrs.push(`required=${landmark.required}`);
   }
   if (typeof landmark.textContains === "string") {
-    attrs.push(`textContains=${inlineCode(landmark.textContains)}`);
+    attrs.push(`textContains=${inlineCode(redactSensitiveText(landmark.textContains))}`);
   }
   const suffix = attrs.length > 0 ? ` (${attrs.join(", ")})` : "";
   return `${inlineCode(`<${landmark.tag}>`)}${suffix}`;
@@ -289,7 +454,7 @@ function formatLandmark(landmark: WebLandmark): string {
 
 function formatBoundingBox(entry: WebBoundingBox): string {
   const label = entry.selector ?? entry.id ?? "(element)";
-  return `${inlineCode(label)} -> \`${formatBBox(entry.bbox)}\``;
+  return `${inlineCode(redactSensitiveText(label))} -> \`${formatBBox(entry.bbox)}\``;
 }
 
 function formatDomAssertion(assertion: WebDomAssertion): string {
@@ -301,7 +466,7 @@ function formatDomAssertion(assertion: WebDomAssertion): string {
     checks.push(`minCount=${assertion.minCount}`);
   }
   const suffix = checks.length > 0 ? ` (${checks.join(", ")})` : "";
-  return `${inlineCode(assertion.selector)}${suffix}`;
+  return `${inlineCode(redactSensitiveText(assertion.selector))}${suffix}`;
 }
 
 function renderWebNetworkExpectation(lines: string[], call: WebNetworkExpectation): void {
@@ -310,21 +475,21 @@ function renderWebNetworkExpectation(lines: string[], call: WebNetworkExpectatio
     details.push(`method=${inlineCode(call.method)}`);
   }
   if (typeof call.pathPattern === "string") {
-    details.push(`pathPattern=${inlineCode(call.pathPattern)}`);
+    details.push(`pathPattern=${inlineCode(redactSensitiveText(call.pathPattern))}`);
   }
   if (typeof call.path === "string") {
-    details.push(`path=${inlineCode(call.path)}`);
+    details.push(`path=${inlineCode(redactSensitiveText(call.path))}`);
   }
   if (typeof call.status === "number") {
     details.push(`status=\`${call.status}\``);
   }
   if (typeof call.contentType === "string") {
-    details.push(`contentType=${inlineCode(call.contentType)}`);
+    details.push(`contentType=${inlineCode(redactSensitiveText(call.contentType))}`);
   }
   lines.push(`  - ${details.length > 0 ? details.join(", ") : "(any request)"}`);
   if (call.jsonSchema !== undefined) {
     lines.push("  - **Network JSON Schema:**");
-    lines.push(renderJsonBlock(call.jsonSchema));
+    lines.push(renderJsonBlock(redactPluginSpecValue(call.jsonSchema)));
   }
 }
 
@@ -332,13 +497,13 @@ function renderWebInvariant(lines: string[], inv: Invariant): void {
   const { input, expected, tolerance } = inv;
 
   if (typeof input.path === "string") {
-    lines.push(`- **Path:** ${inlineCode(input.path)}`);
+    lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
   }
   if (typeof input.startPath === "string") {
-    lines.push(`- **Start Path:** ${inlineCode(input.startPath)}`);
+    lines.push(`- **Start Path:** ${inlineCode(redactSensitiveText(input.startPath))}`);
   }
   if (typeof input.triggerPath === "string") {
-    lines.push(`- **Trigger Path:** ${inlineCode(input.triggerPath)}`);
+    lines.push(`- **Trigger Path:** ${inlineCode(redactSensitiveText(input.triggerPath))}`);
   }
   if (input.viewport) {
     lines.push(`- **Viewport:** \`${input.viewport.width}x${input.viewport.height}\``);
@@ -355,7 +520,7 @@ function renderWebInvariant(lines: string[], inv: Invariant): void {
   }
   if (Array.isArray(input.steps) && input.steps.length > 0) {
     lines.push("- **Flow Steps:**");
-    lines.push(renderJsonBlock(input.steps));
+    lines.push(renderJsonBlock(redactWebFlowStepsForSpec(input.steps)));
   }
   if (expected.status !== undefined) {
     lines.push(`- **Expected Status:** ${formatNumberOrArray(expected.status)}`);
@@ -368,10 +533,10 @@ function renderWebInvariant(lines: string[], inv: Invariant): void {
     }
   }
   if (typeof expected.titleContains === "string") {
-    lines.push(`- **Title Contains:** ${inlineCode(expected.titleContains)}`);
+    lines.push(`- **Title Contains:** ${inlineCode(redactSensitiveText(expected.titleContains))}`);
   }
   if (typeof expected.finalUrlIncludes === "string") {
-    lines.push(`- **Final URL Includes:** ${inlineCode(expected.finalUrlIncludes)}`);
+    lines.push(`- **Final URL Includes:** ${inlineCode(redactSensitiveText(expected.finalUrlIncludes))}`);
   }
   if (Array.isArray(expected.landmarks) && expected.landmarks.length > 0) {
     lines.push("- **Landmarks:**");
@@ -392,10 +557,10 @@ function renderWebInvariant(lines: string[], inv: Invariant): void {
     }
   }
   if (Array.isArray(expected.visibleText) && expected.visibleText.length > 0) {
-    lines.push(`- **Visible Text:** ${expected.visibleText.map(inlineCode).join(", ")}`);
+    lines.push(`- **Visible Text:** ${expected.visibleText.map((t) => inlineCode(redactSensitiveText(t))).join(", ")}`);
   }
   if (Array.isArray(expected.hiddenText) && expected.hiddenText.length > 0) {
-    lines.push(`- **Hidden Text:** ${expected.hiddenText.map(inlineCode).join(", ")}`);
+    lines.push(`- **Hidden Text:** ${expected.hiddenText.map((t) => inlineCode(redactSensitiveText(t))).join(", ")}`);
   }
   if (Array.isArray(expected.domAssertions) && expected.domAssertions.length > 0) {
     lines.push("- **DOM Assertions:**");
@@ -433,11 +598,11 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
     lines.push(`- **Method:** ${inlineCode(input.method)}`);
   }
   if (typeof input.path === "string") {
-    lines.push(`- **Path:** ${inlineCode(input.path)}`);
+    lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
   }
   if (hasNonEmptyRecord(input.query)) {
     lines.push("- **Query:**");
-    lines.push(renderJsonBlock(input.query));
+    lines.push(renderJsonBlock(redactSpecQuery(input.query as Record<string, unknown>)));
   }
   if (hasNonEmptyRecord(input.headers)) {
     const safeHeaders = redactSpecHeaders(input.headers);
@@ -448,10 +613,10 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
   }
   if (input.body !== undefined) {
     if (typeof input.body === "string") {
-      pushTextAssertionBlock(lines, "Request Body", input.body);
+      pushTextAssertionBlock(lines, "Request Body", redactSensitiveText(input.body));
     } else {
       lines.push("- **Request Body:**");
-      lines.push(renderJsonBlock(input.body, true));
+      lines.push(renderJsonBlock(redactPluginSpecValue(input.body), true));
     }
   }
   if (expected.status !== undefined) {
@@ -469,11 +634,11 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
   }
   if (expected.jsonSubset !== undefined) {
     lines.push("- **JSON Subset:**");
-    lines.push(renderJsonBlock(expected.jsonSubset));
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSubset)));
   }
   if (expected.jsonSchema !== undefined) {
     lines.push("- **JSON Schema:**");
-    lines.push(renderJsonBlock(expected.jsonSchema));
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSchema)));
   }
   if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
     renderJsonPaths(lines, expected.jsonPaths);
@@ -486,11 +651,11 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
           ? expected.bodyContains
           : [];
     if (items.length > 0) {
-      lines.push(`- **Body Contains:** ${items.map(inlineCode).join(", ")}`);
+      lines.push(`- **Body Contains:** ${items.map((item) => inlineCode(redactSensitiveText(String(item)))).join(", ")}`);
     }
   }
   if (typeof expected.bodyExact === "string") {
-    pushTextAssertionBlock(lines, "Body Exact", expected.bodyExact);
+    pushTextAssertionBlock(lines, "Body Exact", redactSensitiveText(expected.bodyExact));
   }
 }
 
@@ -541,11 +706,11 @@ function renderHttpStreamInvariant(lines: string[], inv: Invariant): void {
   }
   if (Array.isArray(expected.orderedEvents) && expected.orderedEvents.length > 0) {
     lines.push("- **Ordered Events:**");
-    lines.push(renderJsonBlock(expected.orderedEvents, true));
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.orderedEvents), true));
   }
   if (expected.terminalEvent !== undefined) {
     lines.push("- **Terminal Event:**");
-    lines.push(renderJsonBlock(expected.terminalEvent));
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.terminalEvent)));
   }
 }
 
@@ -553,11 +718,11 @@ function renderWsProtocolInvariant(lines: string[], inv: Invariant): void {
   const { input, expected } = inv;
 
   if (typeof input.path === "string") {
-    lines.push(`- **Path:** ${inlineCode(input.path)}`);
+    lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
   }
   if (hasNonEmptyRecord(input.query)) {
     lines.push("- **Query:**");
-    lines.push(renderJsonBlock(input.query));
+    lines.push(renderJsonBlock(redactSpecQuery(input.query as Record<string, unknown>)));
   }
   if (hasNonEmptyRecord(input.headers)) {
     const safeHeaders = redactSpecHeaders(input.headers);
@@ -571,7 +736,7 @@ function renderWsProtocolInvariant(lines: string[], inv: Invariant): void {
   }
   if (Array.isArray(input.steps) && input.steps.length > 0) {
     lines.push("- **Protocol Steps:**");
-    lines.push(renderJsonBlock(input.steps, true));
+    lines.push(renderJsonBlock(redactPluginSpecValue(input.steps), true));
   }
   if (typeof expected.closeCode === "number") {
     lines.push(`- **Expected Close Code:** \`${expected.closeCode}\``);
@@ -601,10 +766,10 @@ function renderImageInvariant(lines: string[], inv: Invariant): void {
   const { input, expected, tolerance } = inv;
 
   if (typeof input.referenceArtifact === "string") {
-    lines.push(`- **Reference Artifact:** ${inlineCode(input.referenceArtifact)}`);
+    lines.push(`- **Reference Artifact:** ${inlineCode(redactSensitiveText(input.referenceArtifact))}`);
   }
   if (typeof input.urlPath === "string") {
-    lines.push(`- **URL Path:** ${inlineCode(input.urlPath)}`);
+    lines.push(`- **URL Path:** ${inlineCode(redactSensitiveText(input.urlPath))}`);
   }
   if (expected.dimensions) {
     lines.push(`- **Dimensions:** ${formatImageDimensions(expected.dimensions)}`);
@@ -776,13 +941,6 @@ function renderPluginStateFileInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
-const UI_VARS_TEMPLATE_RE = /^\{\{\s*vars\.[A-Za-z0-9_.-]+\s*\}\}$/;
-
-/** Mask literal values (typed input, storage values) unless they are `{{vars.NAME}}` templates. */
-function maskUiStateValue(value: unknown): string {
-  return typeof value === "string" && UI_VARS_TEMPLATE_RE.test(value.trim()) ? value.trim() : "[REDACTED]";
-}
-
 function describeUiStateCheck(raw: unknown, idx: number): string {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return `${inlineCode(`check-${idx + 1}`)}: invalid (not an object)`;
   const c = raw as Record<string, unknown>;
@@ -841,21 +999,6 @@ function renderWebUiStatesInvariant(lines: string[], inv: Invariant): void {
   checks.forEach((check, i) => lines.push(`  - ${describeUiStateCheck(check, i)}`));
 }
 
-function redactSpecQuery(query: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(query)) {
-    if (FORBIDDEN_SPEC_KEYS.has(k) || v === undefined) continue;
-    if (isSensitiveQueryParam(k) || SENSITIVE_SPEC_VAR_RE.test(k)) {
-      out[k] = "[REDACTED]";
-    } else if (typeof v === "string") {
-      out[k] = redactSensitiveText(v);
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
 function renderPerfBudgetInvariant(lines: string[], inv: Invariant): void {
   const { input, expected } = inv;
   const kind =
@@ -894,11 +1037,7 @@ function renderPerfBudgetInvariant(lines: string[], inv: Invariant): void {
     }
   } else {
     if (Array.isArray(input.args)) {
-      const argsText =
-        input.args.length > 0
-          ? input.args.map((a) => inlineCode(redactSensitiveText(String(a)))).join(" ")
-          : "`(none)`";
-      lines.push(`- **Args:** ${argsText}`);
+      lines.push(`- **Args:** ${redactCommandArgsForSpec(input.args)}`);
     }
     if (hasNonEmptyRecord(input.env)) {
       lines.push("- **Env:**");
@@ -969,13 +1108,13 @@ function renderGenericPluginInvariant(lines: string[], inv: Invariant): void {
 }
 
 function renderInvariantSection(inv: Invariant): string {
-  const lines: string[] = [`### ${escapeFence(normalizeNewlines(inv.id))} (${inv.type}, ${inv.severity})`];
+  const lines: string[] = [`### ${escapeFence(normalizeNewlines(redactSensitiveText(inv.id)))} (${inv.type}, ${inv.severity})`];
 
   if (typeof inv.description === "string" && inv.description.length > 0) {
-    lines.push(`- **Description:** ${escapeFence(normalizeNewlines(inv.description))}`);
+    lines.push(`- **Description:** ${escapeFence(normalizeNewlines(redactSensitiveText(inv.description)))}`);
   }
   if (Array.isArray(inv.tags) && inv.tags.length > 0) {
-    lines.push(`- **Tags:** ${inv.tags.map(inlineCode).join(", ")}`);
+    lines.push(`- **Tags:** ${inv.tags.map((t) => inlineCode(redactSensitiveText(String(t)))).join(", ")}`);
   }
 
   switch (inv.type) {
@@ -1094,11 +1233,13 @@ export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number):
     : "(none)";
   const sources =
     Array.isArray(contract.target.sources) && contract.target.sources.length > 0
-      ? escapeTableCell(contract.target.sources.map((s) => `${s.kind}: ${s.ref}`).join("; "))
+      ? escapeTableCell(
+          contract.target.sources.map((s) => `${redactSensitiveText(s.kind)}: ${redactSensitiveText(s.ref)}`).join("; ")
+        )
       : "(none)";
 
   const headerLines = [
-    `# ${escapeFence(normalizeNewlines(contract.target.name))} — Re-Implementation Specification`,
+    `# ${escapeFence(normalizeNewlines(redactSensitiveText(contract.target.name)))} — Re-Implementation Specification`,
     "",
     "| Property | Value |",
     "| :--- | :--- |",

@@ -1,6 +1,6 @@
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
-import { asciiLower, isForbiddenObjectKey, redactSensitiveText } from "../core/security.js";
+import { asciiLower, isForbiddenObjectKey, isRecordSafe, redactSensitiveText, resolveSafeTargetUrl } from "../core/security.js";
 import type { Invariant, OracleContext, OracleInvariantOutcome, PlaywrightLike, PlaywrightPageLike, VerifyDeps } from "../core/types.js";
 import { filterRuntimeHeaders, mergeHeaders } from "../ingestors/trace.js";
 import { gotoWithSpaFallback, openBrowserPage, stripTags } from "../ingestors/web.js";
@@ -53,7 +53,7 @@ interface DomCheckSnapshot {
   hasRoleAlert: boolean; invFound: boolean; invTrue: boolean; text: string;
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const isObject = isRecordSafe;
 const isSpace = (c: number): boolean => c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
 const isValidCheck = (v: unknown): v is UiStateCheck => isObject(v) && typeof v.kind === "string" && VALID_CHECK_KINDS.has(v.kind as UiStateCheckKind);
 const requiresPlaywright = (c: UiStateCheck): boolean => c.kind === "hover" || c.kind === "focus" || c.kind === "storage" || (c.kind === "error_state" && isObject(c.trigger));
@@ -83,18 +83,16 @@ const focusOrderOf = (check: UiStateCheck, failures: string[]): string[] => {
   if (raw.length > MAX_TAB_STEPS) failures.push(`expectedFocusOrder has ${raw.length} entries; maximum is ${MAX_TAB_STEPS}`);
   return raw.slice(0, MAX_TAB_STEPS).map((s) => (typeof s === "string" ? s : safeString(s)));
 };
-/** Await a teardown step without letting it throw or hang forever (crashed browsers can leave close() pending). */
+/** Await a teardown step without letting it throw or hang forever; keep timer ref'd until finally clears it. */
 async function settleQuietly(step: () => unknown): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       Promise.resolve().then(step),
-      new Promise<void>((resolve) => { timer = setTimeout(resolve, CLOSE_TIMEOUT_MS); timer.unref?.(); })
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, CLOSE_TIMEOUT_MS); })
     ]);
   } catch { /* ignore teardown errors */ } finally { clearTimeout(timer); }
 }
-const buildUrl = (base: string, routePath: string): string =>
-  /^https?:\/\//i.test(routePath) ? routePath : new URL(routePath, /^https?:\/\//i.test(base) ? base : `http://${base}`).toString();
 
 async function getPlaywright(deps: VerifyDeps, cwd?: string): Promise<PlaywrightLike | null> {
   const explicit = Object.prototype.hasOwnProperty.call(deps, "playwright") ? deps.playwright : undefined;
@@ -666,12 +664,11 @@ export async function verifyUiStates(invariant: Invariant, ctx: OracleContext, d
   const timeoutMs = typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0 ? Math.floor(input.timeoutMs) : DEFAULT_TIMEOUT_MS;
   let url: string;
   try {
-    url = buildUrl(safeString(ctx.target), typeof input.path === "string" && input.path.trim() ? input.path : "/");
-    // Block file:, data:, javascript: etc. (input.path "file:///etc/passwd" resolved to a local-file URL for Playwright).
-    const protocol = new URL(url).protocol;
-    if (protocol !== "http:" && protocol !== "https:") throw new Error(`unsupported URL scheme "${protocol}" (only http: and https: are allowed)`);
+    const rawRoute = typeof input.path === "string" && input.path.trim() ? input.path : "/";
+    url = resolveSafeTargetUrl(rawRoute, safeString(ctx.target)).toString();
   } catch (err: unknown) {
-    return { status: "fail", score: 0, failures: [redactSensitiveText(`invalid web_ui_states URL: ${errorMessage(err)}`)], metrics: { backend: "none", totalChecks: checks.length, passed: 0, failed: checks.length, skipped: 0 } };
+    const msg = errorMessage(err).replace(/^Unsupported URL protocol\b/i, "unsupported URL scheme");
+    return { status: "fail", score: 0, failures: [redactSensitiveText(`invalid web_ui_states URL: ${msg}`)], metrics: { backend: "none", totalChecks: checks.length, passed: 0, failed: checks.length, skipped: 0 } };
   }
   const safeUrl = redactSensitiveText(url);
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? (input.headers as Record<string, string>) : undefined, ctx.headers);

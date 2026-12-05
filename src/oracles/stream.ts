@@ -1,14 +1,29 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import net from "node:net";
-import path from "node:path";
 import tls from "node:tls";
 import { diffJsonSubset } from "../core/diff.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
-import { validateJsonSchema } from "../core/schema.js";
-import { redactSensitiveText, sanitizeSingleLine } from "../core/security.js";
+import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
+import {
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  collectHeaderSecrets,
+  collectJsonSecrets,
+  collectSecretValue,
+  collectUrlSecrets,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactDeepValue,
+  redactSecretSpans,
+  redactSensitiveText,
+  resolveSafeTargetUrl,
+  sanitizeSingleLine
+} from "../core/security.js";
 import { redactRuntimeVars } from "../core/target-map.js";
-import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders } from "../ingestors/trace.js";
+import { mergeHeaders } from "../ingestors/trace.js";
 import type {
   Invariant,
   JsonPathAssertion,
@@ -23,24 +38,17 @@ const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_EVENTS = 1000;
 const DEFAULT_WS_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_HANDSHAKE_BYTES = 64 * 1024;
-const MAX_PATH_LENGTH = 2048;
-const MAX_PATH_TOKENS = 64;
 const MAX_NDJSON_STORED_ERRORS = 100;
 const MAX_WS_FRAGMENTS = 4096;
 const MAX_WS_QUEUE_LEN = 1024;
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const FORBIDDEN_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
-const COOKIE_ATTR_NAMES: ReadonlySet<string> = new Set(["path", "domain", "expires", "max-age", "samesite", "priority"]);
-const SENSITIVE_FIELD_RE =
-  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|apikey|private[_-]?key|cred(?:ential)?)|(?:^|[_.\-[\]])(?:auth|sid|sig|signature)(?:$|[_.\-[\]])/i;
 const WS_OP = { CONT: 0x0, TEXT: 0x1, BIN: 0x2, CLOSE: 0x8, PING: 0x9, PONG: 0xa } as const;
 const VALID_WS_OPCODES: ReadonlySet<number> = new Set([0x0, 0x1, 0x2, 0x8, 0x9, 0xa]);
 const RESERVED_WS_HDRS = new Set(["host", "upgrade", "connection", "sec-websocket-key", "sec-websocket-version"]);
+const STREAM_SECRET_OPTS = {} as const;
+const PRESERVE_HASH_KEYS: ReadonlySet<string> = new Set(["candidateOutputHash"]);
 
 export interface SseEvent { event: string; data: string; id?: string; retry?: number; json?: unknown; truncated?: boolean; }
 export interface NdjsonParseError { line: number; message: string; }
@@ -85,214 +93,39 @@ interface WsSession {
   destroy(): void;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+const isObj = isRecordSafe;
 const posInt = (v: unknown, fb: number): number => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fb;
 const tryJson = (raw: string): { ok: boolean; value: unknown } => {
   if (!raw.trim()) return { ok: false, value: undefined };
   try { return { ok: true, value: JSON.parse(raw) }; } catch { return { ok: false, value: undefined }; }
 };
-const isSensKey = (k: string): boolean => isSensitiveHeader(k) || SENSITIVE_FIELD_RE.test(k);
-const isSensPath = (p: string): boolean => SENSITIVE_FIELD_RE.test(p.replace(/\[[^\]]*\]/g, "").split(".").pop() ?? "") || SENSITIVE_FIELD_RE.test(p);
-
-function addSecret(secrets: Set<string>, raw: unknown): void {
-  if (typeof raw !== "string") return;
-  const trimmed = raw.trim();
-  const record = (candidate: string): void => {
-    const c = candidate.trim();
-    if (c.length >= 4 && c !== "[REDACTED]" && c !== "[REDACTED_VAULT]") {
-      secrets.add(c);
-      if (c.includes("%")) {
-        try {
-          const dec = decodeURIComponent(c).trim();
-          if (dec.length >= 4 && dec !== c && dec !== "[REDACTED]") secrets.add(dec);
-        } catch { /* ignore malformed percent-encoding */ }
-      }
-    }
-  };
-  record(trimmed);
-  const m = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i.exec(trimmed);
-  if (m) record(m[1]);
-  if (trimmed.includes("=")) {
-    for (const part of trimmed.split(";")) {
-      const eq = part.indexOf("=");
-      if (eq > 0) {
-        const k = part.slice(0, eq).trim().toLowerCase();
-        const v = part.slice(eq + 1).trim();
-        if (!COOKIE_ATTR_NAMES.has(k)) record(v);
-      }
-    }
-  }
-}
-
-function addUrlSecrets(secrets: Set<string>, rawUrl: string): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(/^(?:https?|wss?):\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `http://${rawUrl.trim()}`);
-  } catch {
-    return;
-  }
-  if (parsed.password) {
-    addSecret(secrets, parsed.password);
-    if (parsed.username) addSecret(secrets, `${parsed.username}:${parsed.password}`);
-  }
-  for (const [k, v] of parsed.searchParams.entries()) {
-    if (isSensitiveQueryParam(k) || SENSITIVE_FIELD_RE.test(k)) addSecret(secrets, v);
-  }
-}
-
-function addHeaderSecrets(secrets: Set<string>, headers: Record<string, unknown> | undefined): void {
-  if (!isObj(headers)) return;
-  for (const [k, v] of Object.entries(headers)) {
-    if (v === undefined || v === null) continue;
-    const s = String(v);
-    if (isSensKey(k) || redactSensitiveText(s) !== s) addSecret(secrets, s);
-  }
-}
-
-function addJsonSecrets(secrets: Set<string>, node: unknown, depth = 0, ancestors = new WeakSet<object>()): void {
-  if (depth > 24 || node === null || typeof node !== "object") return;
-  if (ancestors.has(node)) return;
-  ancestors.add(node);
-  try {
-    if (Array.isArray(node)) { for (const item of node) addJsonSecrets(secrets, item, depth + 1, ancestors); return; }
-    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-      if (typeof v === "string") {
-        if (SENSITIVE_FIELD_RE.test(k) || redactSensitiveText(v) !== v) addSecret(secrets, v);
-      } else if (v !== null && typeof v === "object") {
-        addJsonSecrets(secrets, v, depth + 1, ancestors);
-      }
-    }
-  } finally {
-    ancestors.delete(node);
-  }
-}
-
-function redactEscapedVaultPaths(text: string): string {
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (!envVault || envVault.length < 3 || !text) return text;
-  const rawVariants = new Set<string>();
-  const addVariant = (candidate: string): void => {
-    const trimmed = candidate.trim().replace(/[\\/]+$/, "");
-    if (trimmed.length < 3 || /^[\\/]+$/.test(trimmed) || /^[A-Za-z]:[\\/]*$/.test(trimmed)) return;
-    if (path.parse(trimmed).root === trimmed) return;
-    rawVariants.add(trimmed);
-  };
-  addVariant(envVault);
-  const absVault = path.resolve(envVault);
-  addVariant(absVault);
-  try {
-    if (fs.existsSync(absVault)) addVariant(fs.realpathSync(absVault));
-  } catch { /* ignore */ }
-  if (rawVariants.size === 0) return text;
-
-  const needles = new Set<string>();
-  for (const v of rawVariants) {
-    const posix = v.replace(/\\/g, "/");
-    needles.add(posix);
-    needles.add(posix.replace(/\//g, "\\"));
-    needles.add(posix.replace(/\//g, "\\\\"));
-    needles.add(posix.replace(/\//g, "\\\\\\\\"));
-  }
-
-  let out = text;
-  const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
-  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
-    const lowerNeedle = asciiLower(needle);
-    const lowerOut = asciiLower(out);
-    let idx = lowerOut.indexOf(lowerNeedle);
-    if (idx === -1) continue;
-    let rebuilt = "";
-    let cursor = 0;
-    while (idx !== -1) {
-      rebuilt += out.slice(cursor, idx) + "[REDACTED_VAULT]";
-      let end = idx + needle.length;
-      while (end < out.length && !/[\s"'`<>()[\]{}=,]/.test(out[end])) end++;
-      cursor = end;
-      idx = lowerOut.indexOf(lowerNeedle, cursor);
-    }
-    rebuilt += out.slice(cursor);
-    out = rebuilt;
-  }
-  return out;
-}
+const isSensKey = (k: string): boolean => isSensitiveHeaderName(k) || isSensitiveKeyName(k);
+const isSensPath = (p: string): boolean => {
+  const leaf = p.replace(/\[[^\]]*\]/g, "").split(".").pop() ?? "";
+  return isSensitiveKeyName(leaf) || isSensitiveKeyName(p);
+};
 
 function redactText(text: string, secrets?: ReadonlySet<string>): string {
-  let out = redactSensitiveText(redactEscapedVaultPaths(text));
-  if (!out || !secrets || secrets.size === 0) return out;
-  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
-    if (secret.length >= 4 && out.includes(secret)) out = out.split(secret).join("[REDACTED]");
-  }
-  return out;
+  const raw = String(text ?? "");
+  if (!raw) return "";
+  return redactSensitiveText(secrets && secrets.size > 0 ? redactSecretSpans(raw, secrets) : raw);
 }
 
 const fmtSafe = (v: unknown, sens = false, secrets?: ReadonlySet<string>): string =>
   sens ? '"[REDACTED]"' : redactText(sanitizeSingleLine(JSON.stringify(redactDeep(v, secrets)) ?? "undefined", 180), secrets);
 
-function redactDeep(val: unknown, secrets?: ReadonlySet<string>, depth = 0, ancestors = new WeakSet<object>()): unknown {
-  if (depth > 24) return "[TRUNCATED]";
-  if (val === null || val === undefined) return val;
-  if (typeof val === "string") return redactText(val, secrets);
-  if (typeof val !== "object") return val;
-  if (ancestors.has(val)) return "[CIRCULAR]";
-  ancestors.add(val);
-  try {
-    if (Array.isArray(val)) return val.map((x) => redactDeep(x, secrets, depth + 1, ancestors));
-    const src = val as Record<string, unknown>;
-    const pathSens = typeof src.path === "string" && isSensPath(src.path);
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(src)) {
-      if (FORBIDDEN_KEYS.has(k)) continue;
-      const safeKey = redactText(k, secrets);
-      if (FORBIDDEN_KEYS.has(safeKey)) continue;
-      Object.defineProperty(out, safeKey, {
-        value: SENSITIVE_FIELD_RE.test(k) || (pathSens && (k === "expected" || k === "actual"))
-          ? "[REDACTED]"
-          : redactDeep(v, secrets, depth + 1, ancestors),
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
-    }
-    return out;
-  } finally {
-    ancestors.delete(val);
-  }
+function redactDeep(val: unknown, secrets?: ReadonlySet<string>): unknown {
+  return redactDeepValue(val, {
+    maxDepth: 24,
+    redactText: (s) => redactText(s, secrets),
+    sensitiveKeyMode: "value",
+    sensitivePathAware: true
+  });
 }
 
 function safeQueryJsonPath(obj: unknown, expr: string): { found: boolean; value: unknown; blocked?: boolean } {
-  if (typeof expr !== "string" || !expr.startsWith("$") || expr.length > MAX_PATH_LENGTH) {
-    return { found: false, value: undefined };
-  }
-  const tokens: Array<string | number> = [];
-  const re = /\.([A-Za-z_$][A-Za-z0-9_$-]*)|\[(\d+)\]|\[(?:"([^"]*)"|'([^']*)')\]/g;
-  let i = 1;
-  while (i < expr.length) {
-    if (tokens.length >= MAX_PATH_TOKENS) return { found: false, value: undefined };
-    re.lastIndex = i;
-    const m = re.exec(expr);
-    if (!m || m.index !== i) return { found: false, value: undefined };
-    if (m[1] !== undefined) tokens.push(m[1]);
-    else if (m[2] !== undefined) tokens.push(Number(m[2]));
-    else if (m[3] !== undefined) tokens.push(m[3]);
-    else if (m[4] !== undefined) tokens.push(m[4]);
-    i = re.lastIndex;
-  }
-  for (const tok of tokens) {
-    if (typeof tok === "string" && FORBIDDEN_KEYS.has(tok)) return { found: false, value: undefined, blocked: true };
-  }
-  let cur: unknown = obj;
-  for (const tok of tokens) {
-    if (cur === null || cur === undefined) return { found: false, value: undefined };
-    if (typeof tok === "number") {
-      if (!Array.isArray(cur) || tok < 0 || tok >= cur.length) return { found: false, value: undefined };
-      cur = cur[tok];
-    } else {
-      if (typeof cur !== "object" || !hasOwn(cur, tok)) return { found: false, value: undefined };
-      cur = (cur as Record<string, unknown>)[tok];
-    }
-  }
-  return { found: true, value: cur };
+  if (FORBIDDEN_PATH_RE.test(expr)) return { found: false, value: undefined, blocked: true };
+  return queryJsonPath(obj, expr);
 }
 
 function validateHeaderMap(
@@ -305,7 +138,7 @@ function validateHeaderMap(
     if (rawV === undefined || rawV === null) continue;
     const k = rawK.trim();
     const v = String(rawV);
-    if (CONTROL_CHAR_RE.test(rawK) || !k || !HTTP_TOKEN_RE.test(k) || CONTROL_CHAR_RE.test(v)) {
+    if (STRICT_CONTROL_CHARS_RE.test(rawK) || !k || !HTTP_HEADER_NAME_RE.test(k) || STRICT_CONTROL_CHARS_RE.test(v)) {
       return `Invalid ${kind} header: ${redactText(rawK, secrets)}`;
     }
   }
@@ -313,23 +146,16 @@ function validateHeaderMap(
 }
 
 function buildUrl(base: string, reqPath: string, query: Record<string, string | number | boolean> | undefined, ws: boolean): URL {
-  if (CONTROL_CHAR_RE.test(base) || CONTROL_CHAR_RE.test(reqPath)) {
-    throw new Error("URL contains control characters");
+  if (!ws) {
+    return resolveSafeTargetUrl(reqPath || "/", base, { query });
   }
-  const b = /^(?:https?|wss?):\/\//i.test(base.trim()) ? base.trim() : `${ws ? "ws://" : "http://"}${base.trim()}`;
-  const url = /^(?:https?|wss?):\/\//i.test(reqPath) ? new URL(reqPath) : new URL(reqPath || "/", b);
-  if (ws) {
-    if (url.protocol !== "http:" && url.protocol !== "https:" && url.protocol !== "ws:" && url.protocol !== "wss:") {
-      throw new Error(`Unsupported WebSocket URL protocol "${url.protocol}"`);
-    }
-    url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
-  } else if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error(`Unsupported HTTP URL protocol "${url.protocol}"`);
-  }
-  if (isObj(query)) {
-    for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-  }
-  return url;
+  const normBase = base.trim().replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
+  return resolveSafeTargetUrl(reqPath || "/", normBase, {
+    allowWs: true,
+    defaultProtocol: "ws",
+    normalizeWsProtocol: true,
+    query
+  });
 }
 
 function checkHeaders(
@@ -653,7 +479,7 @@ function hasRuntimeVars(ctx: OracleContext): ctx is OracleContext & { vars: Reco
 function interpolateRuntimeVars(value: unknown, vars: Record<string, string>, encode = false, depth = 0, seen = new WeakSet<object>()): unknown {
   if (typeof value === "string") {
     return value.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
-      Object.prototype.hasOwnProperty.call(vars, name) && !FORBIDDEN_KEYS.has(name) ? (encode ? encodeURIComponent(vars[name]) : vars[name]) : match);
+      Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name) ? (encode ? encodeURIComponent(vars[name]) : vars[name]) : match);
   }
   if (value === null || typeof value !== "object" || depth >= MAX_RUNTIME_DEPTH || seen.has(value)) return value;
   seen.add(value);
@@ -661,7 +487,7 @@ function interpolateRuntimeVars(value: unknown, vars: Record<string, string>, en
     if (Array.isArray(value)) return value.map((v) => interpolateRuntimeVars(v, vars, encode, depth + 1, seen));
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (FORBIDDEN_KEYS.has(k)) continue;
+      if (isForbiddenObjectKey(k)) continue;
       out[k] = interpolateRuntimeVars(v, vars, encode, depth + 1, seen);
     }
     return out;
@@ -690,24 +516,12 @@ function withRuntimeVars(invariant: Invariant, vars: Record<string, string>): In
   return { ...invariant, input: next as Invariant["input"] };
 }
 
-function scrubRuntimeDeep(value: unknown, vars: Record<string, string>, depth = 0, seen = new WeakSet<object>()): unknown {
-  if (typeof value === "string") return redactRuntimeVars(value, vars);
-  if (value === null || typeof value !== "object") return value;
-  if (depth >= MAX_RUNTIME_DEPTH) return "[Truncated]";
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) return value.map((v) => scrubRuntimeDeep(v, vars, depth + 1, seen));
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      const safeKey = redactRuntimeVars(k, vars);
-      if (FORBIDDEN_KEYS.has(safeKey)) continue;
-      out[safeKey] = k === "candidateOutputHash" ? v : scrubRuntimeDeep(v, vars, depth + 1, seen);
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
+function scrubRuntimeDeep(value: unknown, vars: Record<string, string>): unknown {
+  return redactDeepValue(value, {
+    maxDepth: MAX_RUNTIME_DEPTH,
+    redactText: (s) => redactRuntimeVars(s, vars),
+    preserveKeys: PRESERVE_HASH_KEYS
+  });
 }
 
 function scrubRuntimeOutcome(outcome: OracleInvariantOutcome, vars: Record<string, string>): OracleInvariantOutcome {
@@ -733,16 +547,16 @@ async function verifyHttpStreamImpl(
   const input = (invariant.input || {}) as HttpStreamInput;
   const expected = (invariant.expected || {}) as HttpStreamExpected;
   const secrets = new Set<string>();
-  addUrlSecrets(secrets, ctx.target);
-  if (typeof input.path === "string") addUrlSecrets(secrets, input.path);
+  collectUrlSecrets(secrets, ctx.target, STREAM_SECRET_OPTS);
+  if (typeof input.path === "string") collectUrlSecrets(secrets, input.path, STREAM_SECRET_OPTS);
   if (isObj(input.query)) {
     for (const [qk, qv] of Object.entries(input.query)) {
-      if (qv !== undefined && qv !== null && (isSensitiveQueryParam(qk) || SENSITIVE_FIELD_RE.test(qk))) addSecret(secrets, String(qv));
+      if (qv !== undefined && qv !== null && (isSensitiveQueryParamName(qk) || isSensitiveKeyName(qk))) collectSecretValue(secrets, String(qv), STREAM_SECRET_OPTS);
     }
   }
-  addHeaderSecrets(secrets, isObj(input.headers) ? input.headers : undefined);
-  addHeaderSecrets(secrets, ctx.headers);
-  addJsonSecrets(secrets, input.body);
+  collectHeaderSecrets(secrets, isObj(input.headers) ? input.headers : undefined, STREAM_SECRET_OPTS);
+  collectHeaderSecrets(secrets, ctx.headers, STREAM_SECRET_OPTS);
+  collectJsonSecrets(secrets, input.body, { maxDepth: 24, ...STREAM_SECRET_OPTS });
 
   const method = String(input.method || "GET").trim().toUpperCase();
   const started = Date.now();
@@ -757,7 +571,7 @@ async function verifyHttpStreamImpl(
     };
   }
   const url = parsedUrl.toString();
-  addUrlSecrets(secrets, url);
+  collectUrlSecrets(secrets, url, STREAM_SECRET_OPTS);
   const safeUrl = redactText(url, secrets);
 
   if (!HTTP_METHOD_RE.test(method)) {
@@ -808,7 +622,7 @@ async function verifyHttpStreamImpl(
     for (const [k, v] of res.headers.entries()) {
       const lk = k.toLowerCase();
       resHeaders[lk] = v;
-      if (isSensKey(lk) || redactSensitiveText(v) !== v) addSecret(secrets, v);
+      if (isSensKey(lk) || redactSensitiveText(v) !== v) collectSecretValue(secrets, v, STREAM_SECRET_OPTS);
     }
     const ct = resHeaders["content-type"] || "";
     if (input.format === "sse" || input.format === "ndjson") format = input.format;
@@ -874,7 +688,7 @@ async function verifyHttpStreamImpl(
   const resolvedFmt = format ?? resolveFormat(input.format, resHeaders["content-type"] || "", sniffBuf);
   const parsed = parser ? parser.finish() : { items: [], errors: [], malformedCount: 0, truncatedCount: 0 };
   const items = parsed.items;
-  for (const item of items) if (item.hasJson) addJsonSecrets(secrets, item.json);
+  for (const item of items) if (item.hasJson) collectJsonSecrets(secrets, item.json, { maxDepth: 24, ...STREAM_SECRET_OPTS });
   const failures: string[] = [];
   const diff: Record<string, unknown> = {};
 
@@ -1016,7 +830,7 @@ function validateWsHandshake(headerText: string, expectedAccept: string): string
     if (idx <= 0) continue;
     const name = lines[i].slice(0, idx).trim().toLowerCase();
     const val = lines[i].slice(idx + 1).trim();
-    if (!name || FORBIDDEN_KEYS.has(name)) continue;
+    if (!name || isForbiddenObjectKey(name)) continue;
     if (name === "sec-websocket-accept") acceptCount++;
     hdrs[name] = hdrs[name] ? `${hdrs[name]}, ${val}` : val;
   }
@@ -1042,7 +856,7 @@ function connectWsClient(
     const port = url.port ? Number(url.port) : isTls ? 443 : 80;
     const hostHeader = url.port ? `${url.hostname}:${url.port}` : url.hostname;
     const reqTarget = `${url.pathname || "/"}${url.search}`;
-    if (CONTROL_CHAR_RE.test(reqTarget) || /\s/.test(reqTarget) || CONTROL_CHAR_RE.test(hostHeader) || /\s/.test(hostHeader)) {
+    if (STRICT_CONTROL_CHARS_RE.test(reqTarget) || /\s/.test(reqTarget) || STRICT_CONTROL_CHARS_RE.test(hostHeader) || /\s/.test(hostHeader)) {
       reject(new Error("Invalid WebSocket request target or host header"));
       return;
     }
@@ -1054,7 +868,7 @@ function connectWsClient(
     ];
     for (const [rawK, rawV] of Object.entries(headers)) {
       const k = rawK.trim(), v = String(rawV);
-      if (CONTROL_CHAR_RE.test(rawK) || !k || !HTTP_TOKEN_RE.test(k) || CONTROL_CHAR_RE.test(v)) {
+      if (STRICT_CONTROL_CHARS_RE.test(rawK) || !k || !HTTP_HEADER_NAME_RE.test(k) || STRICT_CONTROL_CHARS_RE.test(v)) {
         reject(new Error(`Invalid WebSocket header: ${redactText(rawK, secrets)}`));
         return;
       }
@@ -1257,15 +1071,15 @@ async function verifyWsProtocolImpl(
   const input = (invariant.input || {}) as WsProtocolInput;
   const expected = (invariant.expected || {}) as WsProtocolExpected;
   const secrets = new Set<string>();
-  addUrlSecrets(secrets, ctx.target);
-  if (typeof input.path === "string") addUrlSecrets(secrets, input.path);
+  collectUrlSecrets(secrets, ctx.target, STREAM_SECRET_OPTS);
+  if (typeof input.path === "string") collectUrlSecrets(secrets, input.path, STREAM_SECRET_OPTS);
   if (isObj(input.query)) {
     for (const [qk, qv] of Object.entries(input.query)) {
-      if (qv !== undefined && qv !== null && (isSensitiveQueryParam(qk) || SENSITIVE_FIELD_RE.test(qk))) addSecret(secrets, String(qv));
+      if (qv !== undefined && qv !== null && (isSensitiveQueryParamName(qk) || isSensitiveKeyName(qk))) collectSecretValue(secrets, String(qv), STREAM_SECRET_OPTS);
     }
   }
-  addHeaderSecrets(secrets, isObj(input.headers) ? input.headers : undefined);
-  addHeaderSecrets(secrets, ctx.headers);
+  collectHeaderSecrets(secrets, isObj(input.headers) ? input.headers : undefined, STREAM_SECRET_OPTS);
+  collectHeaderSecrets(secrets, ctx.headers, STREAM_SECRET_OPTS);
 
   const started = Date.now();
   let url: URL;
@@ -1278,7 +1092,7 @@ async function verifyWsProtocolImpl(
       metrics: { url: redactText(String(input.path || ctx.target), secrets), durationMs: Date.now() - started, messagesSent: 0, messagesReceived: 0, pongsSent: 0 }
     };
   }
-  addUrlSecrets(secrets, url.toString());
+  collectUrlSecrets(secrets, url.toString(), STREAM_SECRET_OPTS);
   const safeUrl = redactText(url.toString(), secrets);
 
   const headerErr = validateHeaderMap(isObj(input.headers) ? input.headers : undefined, "WebSocket", secrets) ?? validateHeaderMap(ctx.headers, "WebSocket", secrets);
@@ -1309,7 +1123,7 @@ async function verifyWsProtocolImpl(
       const step = steps[i];
       if (!isObj(step)) { failures.push(`step[${i}]: invalid step object`); break; }
       if (step.action === "send") {
-        if (step.json !== undefined) addJsonSecrets(secrets, step.json);
+        if (step.json !== undefined) collectJsonSecrets(secrets, step.json, { maxDepth: 24, ...STREAM_SECRET_OPTS });
         session.sendText(step.text !== undefined ? String(step.text) : step.json !== undefined ? JSON.stringify(step.json) : "");
         messagesSent++;
       } else if (step.action === "expect") {
@@ -1322,7 +1136,7 @@ async function verifyWsProtocolImpl(
         messagesReceived++;
         receivedTexts.push(msg.text);
         const parsed = tryJson(msg.text);
-        if (parsed.ok) addJsonSecrets(secrets, parsed.value);
+        if (parsed.ok) collectJsonSecrets(secrets, parsed.value, { maxDepth: 24, ...STREAM_SECRET_OPTS });
         const sDiff: Record<string, unknown> = {};
         checkPayload(`step[${i}]`, msg.text, parsed.ok, parsed.value, {
           textExact: step.textExact, textContains: step.textContains,

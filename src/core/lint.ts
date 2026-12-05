@@ -7,9 +7,16 @@
  */
 
 import { validateContract } from "./schema.js";
-import { isSensitiveHeaderName as isFixtureSensitiveHeaderName, validateContractFixtures } from "./fixtures.js";
-import { redactSensitiveText } from "./security.js";
-import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
+import { validateContractFixtures } from "./fixtures.js";
+import {
+  ANSI,
+  isRecordSafe,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactSensitiveText,
+  styleAnsi
+} from "./security.js";
 
 export type LintSeverity = "error" | "warn";
 
@@ -43,19 +50,7 @@ export interface FormatPrettyLintOptions {
   color?: boolean;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 const MAX_WALK_DEPTH = 32;
-
-const EXTRA_SENSITIVE_HEADERS = new Set(["x-csrf-token", "x-xsrf-token"]);
 
 const SAFE_PLACEHOLDER_RE = /^\[REDACTED[^\]]*\]$/i;
 const SAFE_TEMPLATE_RE = /^\{\{[^{}]+\}\}$/;
@@ -82,8 +77,6 @@ const SANITIZE_BEARER_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
 const SANITIZE_COOKIE_RE = /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
 const SENSITIVE_ENV_KEY_RE =
   /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_HEADER|AUTHORIZATION|COOKIE)(?:$|_)/i;
-const SENSITIVE_VAR_KEY_RE =
-  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.-])(?:auth|sid|sig|signature)(?:$|[_.-])/i;
 // eslint-disable-next-line no-control-regex
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 // eslint-disable-next-line no-control-regex
@@ -92,7 +85,7 @@ const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  return isRecordSafe(value);
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -109,11 +102,6 @@ function isNonEmptyObject(value: unknown): value is Record<string, unknown> {
 
 function formatPropPath(base: string, key: string): string {
   return /^[A-Za-z0-9_$-]+$/.test(key) ? `${base}.${key}` : `${base}[${JSON.stringify(key)}]`;
-}
-
-function isSensitiveHeaderName(name: string): boolean {
-  const lower = String(name).trim().toLowerCase();
-  return isSensitiveHeader(lower) || EXTRA_SENSITIVE_HEADERS.has(lower);
 }
 
 function safeDecodeURIComponent(value: string): string {
@@ -147,7 +135,7 @@ function sanitizeText(text: string): string {
     .replace(SANITIZE_VAULT_FILE_RE, "[REDACTED_VAULT]")
     .replace(SANITIZE_URL_AUTH_RE, "$1[REDACTED]$3")
     .replace(QUERY_PARAM_RE, (match, key: string, rawVal: string) => {
-      if (!isSensitiveQueryParam(key)) return match;
+      if (!isSensitiveQueryParamName(key)) return match;
       const decoded = safeDecodeURIComponent(rawVal);
       if (isSafePlaceholder(rawVal) || isSafePlaceholder(decoded)) return match;
       return `${match[0]}${key}=[REDACTED]`;
@@ -238,7 +226,7 @@ function scanStringForSecrets(
   while ((queryMatch = QUERY_PARAM_RE.exec(value)) !== null) {
     const paramKey = queryMatch[1] ?? "";
     const rawVal = queryMatch[2] ?? "";
-    if (!paramKey || !isSensitiveQueryParam(paramKey)) continue;
+    if (!paramKey || !isSensitiveQueryParamName(paramKey)) continue;
     const decodedVal = safeDecodeURIComponent(rawVal);
     if (isSafePlaceholder(rawVal) || isSafePlaceholder(decodedVal)) continue;
     const normKey = paramKey.toLowerCase();
@@ -367,7 +355,7 @@ function scanValueForSecrets(
       }
     }
 
-    if (context.inQuery && isSensitiveQueryParam(key)) {
+    if (context.inQuery && isSensitiveQueryParamName(key)) {
       if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") {
         const strVal = String(entry);
         if (strVal.trim().length > 0 && !isSafePlaceholder(strVal)) {
@@ -383,7 +371,7 @@ function scanValueForSecrets(
       }
     }
 
-    if (context.inEnv && (SENSITIVE_ENV_KEY_RE.test(key) || isSensitiveHeaderName(key) || isSensitiveQueryParam(key))) {
+    if (context.inEnv && (SENSITIVE_ENV_KEY_RE.test(key) || isSensitiveHeaderName(key) || isSensitiveQueryParamName(key))) {
       if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") {
         const strVal = String(entry);
         if (strVal.trim().length > 0 && !isSafePlaceholder(strVal)) {
@@ -404,10 +392,10 @@ function scanValueForSecrets(
 
     if (
       context.inVars &&
-      (SENSITIVE_VAR_KEY_RE.test(key) ||
+      (isSensitiveKeyName(key) ||
         SENSITIVE_ENV_KEY_RE.test(key) ||
         isSensitiveHeaderName(key) ||
-        isSensitiveQueryParam(key))
+        isSensitiveQueryParamName(key))
     ) {
       if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") {
         const strVal = String(entry);
@@ -798,7 +786,7 @@ function auditFixtures(rawFixtures: unknown, issues: ContractLintIssue[], secret
             if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
             const childPath = formatPropPath(`${hp}.headers`, k);
             if (alreadyFlagged(childPath)) continue;
-            if (isFixtureSensitiveHeaderName(k) || redactSensitiveText(strVal) !== strVal) {
+            if (isSensitiveHeaderName(k) || redactSensitiveText(strVal) !== strVal) {
               issues.push({
                 code: "SECRET_EXPOSED",
                 severity: "error",
@@ -853,7 +841,7 @@ function auditFixtures(rawFixtures: unknown, issues: ContractLintIssue[], secret
             if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
             const childPath = formatPropPath(`${hp}.env`, k);
             if (alreadyFlagged(childPath)) continue;
-            if (isFixtureSensitiveHeaderName(k) || redactSensitiveText(strVal) !== strVal) {
+            if (isSensitiveHeaderName(k) || isSensitiveKeyName(k) || redactSensitiveText(strVal) !== strVal) {
               issues.push({
                 code: "SECRET_EXPOSED",
                 severity: "error",
@@ -1201,10 +1189,6 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
-
 /** Render a human-friendly terminal summary for `vibecode-anything lint --pretty`. */
 export function formatPrettyLint(report: ContractLintReport, options: FormatPrettyLintOptions = {}): string {
   const useColor = options.color === true;
@@ -1218,18 +1202,18 @@ export function formatPrettyLint(report: ContractLintReport, options: FormatPret
         : { label: "[PASS]", color: `${ANSI.bold}${ANSI.green}` };
 
   lines.push(
-    `${style("vibecode-anything lint", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(statusBadge.label, statusBadge.color, useColor)}`
+    `${styleAnsi("vibecode-anything lint", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${styleAnsi(statusBadge.label, statusBadge.color, useColor)}`
   );
   lines.push(
     `Invariants: ${report.summary.invariants} total (${report.summary.hard} hard, ${report.summary.soft} soft) | Strict: ${report.strict ? "on" : "off"}`
   );
 
-  const errPart = style(
+  const errPart = styleAnsi(
     `${report.summary.errors} ${report.summary.errors === 1 ? "error" : "errors"}`,
     report.summary.errors > 0 ? ANSI.red : ANSI.green,
     useColor
   );
-  const warnPart = style(
+  const warnPart = styleAnsi(
     `${report.summary.warnings} ${report.summary.warnings === 1 ? "warning" : "warnings"}`,
     report.summary.warnings > 0 ? ANSI.yellow : ANSI.dim,
     useColor
@@ -1241,34 +1225,34 @@ export function formatPrettyLint(report: ContractLintReport, options: FormatPret
 
   if (errorIssues.length === 0 && warnIssues.length === 0) {
     lines.push("");
-    lines.push(style("No contract issues detected.", ANSI.green, useColor));
+    lines.push(styleAnsi("No contract issues detected.", ANSI.green, useColor));
     return lines.join("\n");
   }
 
   if (errorIssues.length > 0) {
     lines.push("");
-    lines.push(style(`Errors (${errorIssues.length}):`, `${ANSI.bold}${ANSI.red}`, useColor));
+    lines.push(styleAnsi(`Errors (${errorIssues.length}):`, `${ANSI.bold}${ANSI.red}`, useColor));
     for (const issue of errorIssues) {
-      const badge = style("[ERROR]", `${ANSI.bold}${ANSI.red}`, useColor);
-      const code = style(issue.code, ANSI.bold, useColor);
-      const issuePath = style(sanitizeLine(issue.path), ANSI.dim, useColor);
+      const badge = styleAnsi("[ERROR]", `${ANSI.bold}${ANSI.red}`, useColor);
+      const code = styleAnsi(issue.code, ANSI.bold, useColor);
+      const issuePath = styleAnsi(sanitizeLine(issue.path), ANSI.dim, useColor);
       lines.push(`  ${badge} ${code} ${issuePath} - ${sanitizeLine(issue.message)}`);
       if (issue.suggestion) {
-        lines.push(`          ${style("suggestion:", ANSI.dim, useColor)} ${sanitizeLine(issue.suggestion)}`);
+        lines.push(`          ${styleAnsi("suggestion:", ANSI.dim, useColor)} ${sanitizeLine(issue.suggestion)}`);
       }
     }
   }
 
   if (warnIssues.length > 0) {
     lines.push("");
-    lines.push(style(`Warnings (${warnIssues.length}):`, `${ANSI.bold}${ANSI.yellow}`, useColor));
+    lines.push(styleAnsi(`Warnings (${warnIssues.length}):`, `${ANSI.bold}${ANSI.yellow}`, useColor));
     for (const issue of warnIssues) {
-      const badge = style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
-      const code = style(issue.code, ANSI.bold, useColor);
-      const issuePath = style(sanitizeLine(issue.path), ANSI.dim, useColor);
+      const badge = styleAnsi("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+      const code = styleAnsi(issue.code, ANSI.bold, useColor);
+      const issuePath = styleAnsi(sanitizeLine(issue.path), ANSI.dim, useColor);
       lines.push(`  ${badge}  ${code} ${issuePath} - ${sanitizeLine(issue.message)}`);
       if (issue.suggestion) {
-        lines.push(`          ${style("suggestion:", ANSI.dim, useColor)} ${sanitizeLine(issue.suggestion)}`);
+        lines.push(`          ${styleAnsi("suggestion:", ANSI.dim, useColor)} ${sanitizeLine(issue.suggestion)}`);
       }
     }
   }

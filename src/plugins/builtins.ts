@@ -12,14 +12,21 @@ import { diffJsonSubset } from "../core/diff.js";
 import { errorMessage } from "../core/errors.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import {
+  STRICT_CONTROL_CHARS_RE,
   asciiLower,
   hasCrossPlatformPathEscape,
+  hasUnsafeRelativeSegment,
   hasVaultOrHoldoutSegment,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe,
   isSecretRelativePath,
-  redactSensitiveText
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  redactDeepValue,
+  redactSensitiveText,
+  safeString
 } from "../core/security.js";
 import type { Invariant, InvariantResult, OracleContext, OracleInvariantOutcome, ParityReport } from "../core/types.js";
 import { PluginRegistry, type OraclePlugin, type ReporterPlugin } from "./registry.js";
@@ -61,42 +68,18 @@ const STYLE_DANGEROUS_COMPACT_RE =
   /url\(['"]?(?:javascript:|vbscript:|data:(?:text\/html|application\/xhtml|image\/svg|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|text\/xml|application\/xml))|@import['"(]?(?:url\()?['"]?(?:javascript:|vbscript:|data:)|expression\(|-moz-binding:|behavior:/;
 const CSS_HEX_ESCAPE_RE = /\\([0-9a-fA-F]{1,6})[\t\r\n\f ]?/g;
 const JSON_PATH_TOKEN_RE = /\.([A-Za-z_$][A-Za-z0-9_$-]*)|\[(\*|\d+)\]|\[(?:"([^"]*)"|'([^']*)')\]/g;
-const SENSITIVE_FIELD_KEY_RE =
-  /^(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|(?:[a-z0-9_-]*[_-])?(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|credential|auth[_-]?token))$/i;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CONTROL_RE = /[\x00-\x1f\x7f]/;
-const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const VAULT_MARKER_RE = /\.vibecode-vault\b|holdouts?(?:-[a-f0-9._-]+)?\.json/i;
 const DEFAULT_HOLDOUT_FAIL_MSG = "Holdout invariant failed (expected details redacted)";
 const DEFAULT_HOLDOUT_SKIP_MSG = "Holdout invariant skipped (details redacted)";
 
 type WorkspaceFileResult = { ok: true; content: string; relPath: string; bytes: number } | { ok: false; failure: string };
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
-function safeString(v: unknown): string {
-  if (typeof v === "string") return v;
-  if (v === null || v === undefined) return "";
-  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
-  try { return String(v); } catch { return "[Unserializable]"; }
-}
+const isPlainObject = isRecordSafe;
 
 function localTagName(rawName: string): string {
   const lower = asciiLower(rawName);
   const colon = lower.lastIndexOf(":");
   return colon >= 0 ? lower.slice(colon + 1) : lower;
-}
-
-function hasUnsafeRelativeSegment(relPath: string): boolean {
-  for (const seg of relPath.split(/[/\\]+/)) {
-    if (!seg || seg === "." || seg === "..") continue;
-    if (seg.includes(":")) return true;
-    if (seg.endsWith(".") || seg.endsWith(" ")) return true;
-    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) return true;
-  }
-  return false;
 }
 
 function checkConfinedPath(candidate: string, baseDir: string, label: string, display: string): { ok: true; rel: string } | { ok: false; failure: string } {
@@ -110,7 +93,7 @@ function checkConfinedPath(candidate: string, baseDir: string, label: string, di
 
 function readWorkspaceTextFile(rawTarget: unknown, cwdInput: string | undefined, maxBytes: number, label: string): WorkspaceFileResult {
   if (typeof rawTarget !== "string" || !rawTarget.trim()) return { ok: false, failure: `Missing ${label} path in input.path or target` };
-  if (cwdInput !== undefined && (typeof cwdInput !== "string" || !cwdInput.trim() || UNSAFE_CONTROL_RE.test(cwdInput))) {
+  if (cwdInput !== undefined && (typeof cwdInput !== "string" || !cwdInput.trim() || STRICT_CONTROL_CHARS_RE.test(cwdInput))) {
     return { ok: false, failure: `Invalid workspace directory for ${label}` };
   }
   const display = redactSensitiveText(rawTarget.trim());
@@ -656,63 +639,20 @@ function safeCloneJson(
 
 function redactJsonValue(
   value: unknown,
-  depth = 0,
-  forceRedactString = false,
-  seen: WeakSet<object> = new WeakSet<object>(),
-  budget: { remaining: number } = { remaining: MAX_REDACT_NODES },
-  cache: Map<string, string> = new Map<string, string>()
+  _depth = 0,
+  forceRedactString = false
 ): unknown {
-  if (budget.remaining <= 0) return "[Truncated]";
-  budget.remaining--;
-  if (typeof value === "string") {
-    if (forceRedactString && value.length > 0) return "[REDACTED]";
-    const cached = cache.get(value);
-    if (cached !== undefined) return cached;
-    const redacted = redactSensitiveText(value);
-    if (cache.size < MAX_REDACT_NODES) cache.set(value, redacted);
-    return redacted;
+  if (forceRedactString && typeof value === "string") {
+    return value.length > 0 ? "[REDACTED]" : "";
   }
-  if (value === null || typeof value !== "object") return value;
-  if (depth >= MAX_DEPTH) return "[Truncated]";
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      const outArr: unknown[] = [];
-      for (let i = 0; i < value.length; i++) {
-        if (budget.remaining <= 0) {
-          outArr.push("[Truncated]");
-          break;
-        }
-        outArr.push(redactJsonValue(value[i], depth + 1, forceRedactString, seen, budget, cache));
-      }
-      return outArr;
-    }
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      if (budget.remaining <= 0) {
-        Object.defineProperty(out, "_truncated", { value: true, enumerable: true, writable: true, configurable: true });
-        break;
-      }
-      if (isForbiddenObjectKey(key)) continue;
-      let safeKey = cache.get(key);
-      if (safeKey === undefined) {
-        safeKey = redactSensitiveText(key);
-        if (cache.size < MAX_REDACT_NODES) cache.set(key, safeKey);
-      }
-      if (isForbiddenObjectKey(safeKey)) continue;
-      const sensitive = forceRedactString || SENSITIVE_FIELD_KEY_RE.test(key);
-      Object.defineProperty(out, safeKey, {
-        value: redactJsonValue((value as Record<string, unknown>)[key], depth + 1, sensitive, seen, budget, cache),
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
+  return redactDeepValue(value, {
+    maxDepth: MAX_DEPTH,
+    maxNodes: MAX_REDACT_NODES,
+    sensitiveKeyMode: "strings",
+    redactText: forceRedactString ? (s) => (s.length > 0 ? "[REDACTED]" : "") : redactSensitiveText,
+    unwrapError: false,
+    stringifyNonJsonPrimitives: false
+  });
 }
 
 function canonicalJson(
@@ -770,7 +710,7 @@ function isSensitiveJsonPath(expr: string): boolean {
     if (key !== undefined) lastKey = key;
     idx = JSON_PATH_TOKEN_RE.lastIndex;
   }
-  return lastKey !== undefined && SENSITIVE_FIELD_KEY_RE.test(lastKey);
+  return lastKey !== undefined && (isSensitiveKeyName(lastKey) || isSensitiveHeaderName(lastKey));
 }
 
 function tokenizeIgnorePath(expr: string): Array<string | number> | null {

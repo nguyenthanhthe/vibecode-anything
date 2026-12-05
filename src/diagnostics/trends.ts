@@ -8,12 +8,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorCode } from "../core/errors.js";
 import {
+  STRICT_CONTROL_CHARS_RE,
+  clampInt,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe,
   redactSensitiveText,
+  safeIsArray,
+  safeLength,
+  safeString,
   sanitizeSingleLine
 } from "../core/security.js";
+import { readContract, readHoldouts } from "../core/store.js";
 import type { GateStatus, InvariantStatus, ParityReport } from "../core/types.js";
 
 export const TRENDS_FILE = ".vibecode/trends.ndjson";
@@ -124,9 +131,6 @@ const LATENCY_DRIFT_DELTA_MS_THRESHOLD = 25;
 const INVARIANT_DRIFT_MIN_RATIO = 1.2;
 const TREND_DIRECTION_DELTA_THRESHOLD = 0.02;
 
-// eslint-disable-next-line no-control-regex
-const PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
-
 const VALID_GATE_STATUSES: ReadonlySet<GateStatus> = new Set([
   "pass",
   "pass_with_warnings",
@@ -153,28 +157,7 @@ const ANSI = {
 } as const;
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function safeLength(arr: readonly unknown[], maxLen = MAX_TREND_ARRAY_SCAN): number {
-  try {
-    const len = arr.length;
-    if (typeof len !== "number" || !Number.isFinite(len) || len <= 0) return 0;
-    return Math.min(maxLen, Math.floor(len));
-  } catch {
-    return 0;
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !safeIsArray(value);
-}
+const isRecord = isRecordSafe;
 
 function own(obj: unknown, key: string): unknown {
   if (!isRecord(obj) || isForbiddenObjectKey(key)) return undefined;
@@ -240,17 +223,6 @@ function isHoldoutResult(result: unknown): boolean {
   );
 }
 
-function safeString(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return "";
-}
-
-function clampInt(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.floor(value)));
-}
-
 function formatPct(ratio: number): string {
   return `${(clamp01(ratio) * 100).toFixed(1)}%`;
 }
@@ -306,7 +278,7 @@ export function renderSparkline(
 ): string {
   if (!safeIsArray(values)) return "";
   const finite: number[] = [];
-  const len = safeLength(values);
+  const len = safeLength(values, MAX_TREND_ARRAY_SCAN);
   for (let i = 0; i < len; i++) {
     let v: unknown;
     try {
@@ -616,7 +588,7 @@ function resolveConfinedTrendsPaths(cwd: string): {
   trendsPath: string;
   fileLstat: fs.Stats | null;
 } {
-  if (typeof cwd !== "string" || !cwd.trim() || PATH_CONTROL_RE.test(cwd)) {
+  if (typeof cwd !== "string" || !cwd.trim() || STRICT_CONTROL_CHARS_RE.test(cwd)) {
     throw configInvalid("Workspace directory for trends ledger must be a valid path string.");
   }
 
@@ -881,10 +853,48 @@ export function appendTrendEntry(
   report: ParityReport,
   options?: RecordTrendOptions
 ): { path: string; entry: TrendEntry; totalEntries: number } {
-  const { realCwd, vibecodeDir, trendsPath } = resolveConfinedTrendsPaths(cwd);
+  const { resolvedCwd, realCwd, vibecodeDir, trendsPath } = resolveConfinedTrendsPaths(cwd);
   const existing = readTrendEntries(cwd);
-  const entry = buildTrendEntry(report, options);
-  const maxEntries = clampInt(own(options, "maxEntries"), 1, MAX_TREND_ENTRIES, MAX_TREND_ENTRIES);
+  let safeReport = report;
+  try {
+    const knownHoldouts = new Set<string>();
+    for (const h of readHoldouts(resolvedCwd)) {
+      knownHoldouts.add(h.id);
+    }
+    const contractFile = path.join(resolvedCwd, ".vibecode", "contract.json");
+    if (fs.existsSync(contractFile)) {
+      const c = readContract(resolvedCwd);
+      for (const inv of c.invariants) {
+        if (inv.holdout === true) knownHoldouts.add(inv.id);
+      }
+    }
+    if (knownHoldouts.size > 0 && isRecord(report) && safeIsArray(own(report, "results"))) {
+      const rawResults = own(report, "results") as unknown[];
+      safeReport = {
+        ...report,
+        results: rawResults.map((item) => {
+          if (!isRecord(item)) return item;
+          const id = own(item, "id");
+          if (typeof id === "string" && knownHoldouts.has(id) && !isHoldoutResult(item)) {
+            const metrics = own(item, "metrics");
+            return {
+              ...item,
+              metrics: {
+                ...(isRecord(metrics) ? metrics : {}),
+                holdout: true,
+                redacted: true
+              }
+            };
+          }
+          return item;
+        })
+      } as ParityReport;
+    }
+  } catch {
+    // Best-effort defense-in-depth: missing/invalid vault or contract never blocks trend persistence.
+  }
+  const entry = buildTrendEntry(safeReport, options);
+  const maxEntries = clampInt(own(options, "maxEntries"), MAX_TREND_ENTRIES, 1, MAX_TREND_ENTRIES);
 
   const combined = [...existing, entry];
   const trimmed = combined.length > maxEntries ? combined.slice(-maxEntries) : combined;
@@ -1140,7 +1150,7 @@ export function analyzeTrends(
     }
   }
 
-  const requestedWindow = clampInt(own(options, "window"), 1, MAX_TREND_ENTRIES, DEFAULT_TREND_WINDOW);
+  const requestedWindow = clampInt(own(options, "window"), DEFAULT_TREND_WINDOW, 1, MAX_TREND_ENTRIES);
   const rawMaxHotspots = own(options, "maxHotspots");
   const maxHotspots =
     typeof rawMaxHotspots === "number" && Number.isFinite(rawMaxHotspots) && rawMaxHotspots >= 0

@@ -7,6 +7,12 @@
  */
 
 import { VibecodeError } from "./errors.js";
+import type {
+  ContractFixtures,
+  FixtureCommandHook,
+  FixtureHttpHook,
+  FixtureSeedFile
+} from "./fixtures.js";
 import { VALID_DOMAINS, validateContract } from "./schema.js";
 import type {
   ContractSlice,
@@ -380,6 +386,98 @@ function assertContractInput(contract: unknown, label: string): ContractV02 {
   return contract as unknown as ContractV02;
 }
 
+function canonicalFixtureRelKey(relPath: string): string {
+  const norm = relPath.replace(/\\/g, "/");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function mergeFixtureHookArrays<T extends FixtureHttpHook | FixtureCommandHook>(
+  baseHooks: T[] | undefined,
+  incomingHooks: T[] | undefined
+): T[] | undefined {
+  if (!Array.isArray(baseHooks) && !Array.isArray(incomingHooks)) return undefined;
+  const merged: T[] = [];
+  const seen = new Set<string>();
+  for (const list of [baseHooks, incomingHooks]) {
+    if (!Array.isArray(list)) continue;
+    for (const hook of list) {
+      const sig = canonicalJson(hook);
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      merged.push(hook);
+    }
+  }
+  return merged;
+}
+
+function mergeFixtures(
+  baseFixtures: ContractFixtures | undefined,
+  incomingFixtures: ContractFixtures | undefined,
+  onConflict: "prefix" | "overwrite" | "skip"
+): ContractFixtures | undefined {
+  if (!baseFixtures && !incomingFixtures) return undefined;
+
+  const out: ContractFixtures = {};
+  const b = isPlainObject(baseFixtures) ? (baseFixtures as ContractFixtures) : {};
+  const inc = isPlainObject(incomingFixtures) ? (incomingFixtures as ContractFixtures) : {};
+
+  if (Array.isArray(b.seedFiles) || Array.isArray(inc.seedFiles)) {
+    const seeds: FixtureSeedFile[] = [];
+    const idxByPath = new Map<string, number>();
+    if (Array.isArray(b.seedFiles)) {
+      for (const seed of b.seedFiles) {
+        const key = canonicalFixtureRelKey(seed.path);
+        const existing = idxByPath.get(key);
+        if (existing === undefined) {
+          idxByPath.set(key, seeds.length);
+          seeds.push(seed);
+        } else {
+          seeds[existing] = seed;
+        }
+      }
+    }
+    if (Array.isArray(inc.seedFiles)) {
+      for (const seed of inc.seedFiles) {
+        const key = canonicalFixtureRelKey(seed.path);
+        const existing = idxByPath.get(key);
+        if (existing === undefined) {
+          idxByPath.set(key, seeds.length);
+          seeds.push(seed);
+        } else if (onConflict === "overwrite") {
+          seeds[existing] = seed;
+        }
+      }
+    }
+    out.seedFiles = seeds;
+  }
+
+  if (Array.isArray(b.snapshotPaths) || Array.isArray(inc.snapshotPaths)) {
+    const snaps: string[] = [];
+    const seen = new Set<string>();
+    for (const list of [b.snapshotPaths, inc.snapshotPaths]) {
+      if (!Array.isArray(list)) continue;
+      for (const p of list) {
+        const key = canonicalFixtureRelKey(p);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        snaps.push(p);
+      }
+    }
+    out.snapshotPaths = snaps;
+  }
+
+  const httpSetup = mergeFixtureHookArrays(b.httpSetup, inc.httpSetup);
+  if (httpSetup !== undefined) out.httpSetup = httpSetup;
+  const httpTeardown = mergeFixtureHookArrays(b.httpTeardown, inc.httpTeardown);
+  if (httpTeardown !== undefined) out.httpTeardown = httpTeardown;
+  const commandSetup = mergeFixtureHookArrays(b.commandSetup, inc.commandSetup);
+  if (commandSetup !== undefined) out.commandSetup = commandSetup;
+  const commandTeardown = mergeFixtureHookArrays(b.commandTeardown, inc.commandTeardown);
+  if (commandTeardown !== undefined) out.commandTeardown = commandTeardown;
+
+  return out;
+}
+
 /**
  * Compose two contracts (`base` + `incoming`) into a single multi-domain `ContractV02`.
  *
@@ -602,6 +700,8 @@ export function mergeContracts(
     mergedSlices = slices;
   }
 
+  const mergedFixtures = mergeFixtures(baseClone.fixtures, incomingClone.fixtures, onConflict);
+
   const mergedContract: ContractV02 = {
     schemaVersion: baseClone.schemaVersion || "0.2.0",
     createdAt: new Date().toISOString(),
@@ -619,7 +719,8 @@ export function mergeContracts(
     },
     thresholds: mergeThresholds(baseClone.thresholds, incomingClone.thresholds),
     invariants: mergedInvariants,
-    ...(mergedSlices !== undefined ? { slices: mergedSlices } : {})
+    ...(mergedSlices !== undefined ? { slices: mergedSlices } : {}),
+    ...(mergedFixtures !== undefined ? { fixtures: mergedFixtures } : {})
   };
 
   const finalCheck = validateContract(mergedContract);

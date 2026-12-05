@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
+import { isRecordSafe, redactSensitiveText, resolveSafeTargetUrl } from "../core/security.js";
 import { compareRegionsIoU } from "../core/visual.js";
 import {
   auditResponsiveViewports,
@@ -62,9 +63,7 @@ async function getPlaywright(deps: VerifyDeps, cwd?: string): Promise<Playwright
   return resolvePlaywright(loaded);
 }
 
-function isObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
+const isObject = isRecordSafe;
 
 function expectsStatusGe500(expectedStatus: number | number[] | undefined): boolean {
   if (typeof expectedStatus === "number") return expectedStatus >= 500;
@@ -108,9 +107,7 @@ function checkInteractiveLandmarks(
 }
 
 function buildUrl(base: string, routePath: string): string {
-  if (/^https?:\/\//i.test(routePath)) return routePath;
-  const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
-  return new URL(routePath, baseUrl).toString();
+  return resolveSafeTargetUrl(routePath || "/", base).toString();
 }
 
 async function fetchRoute(url: string, timeoutMs = 15000, headers?: Record<string, string>): Promise<FetchRouteObservation> {
@@ -372,7 +369,18 @@ async function capturePlaywrightResponsiveSnapshots(
 async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   const input = invariant.input || {};
   const expected = invariant.expected || {};
-  const url = buildUrl(ctx.target, input.path || "/");
+  let url: string;
+  try {
+    url = buildUrl(ctx.target, input.path || "/");
+  } catch (err: unknown) {
+    return {
+      status: "fail",
+      score: 0,
+      failures: [redactSensitiveText(`invalid URL: ${errorMessage(err)}`)],
+      metrics: { backend: "fetch", url: redactSensitiveText(String(input.path || ctx.target)) }
+    };
+  }
+  const safeUrl = redactSensitiveText(url);
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   let obs: FetchRouteObservation;
   try {
@@ -385,8 +393,8 @@ async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, de
     return {
       status: "fail",
       score: 0,
-      failures: [`request failed: ${errorMessage(err)}`],
-      metrics: { backend: "fetch", url }
+      failures: [redactSensitiveText(`request failed: ${errorMessage(err)}`)],
+      metrics: { backend: "fetch", url: safeUrl }
     };
   }
   const failures: string[] = [];
@@ -454,7 +462,17 @@ async function verifyRouteWithPlaywright(
 ): Promise<OracleInvariantOutcome> {
   const input = invariant.input || {};
   const expected = invariant.expected || {};
-  const url = buildUrl(ctx.target, input.path || "/");
+  let url: string;
+  try {
+    url = buildUrl(ctx.target, input.path || "/");
+  } catch (err: unknown) {
+    return {
+      status: "fail",
+      score: 0,
+      failures: [redactSensitiveText(`invalid URL: ${errorMessage(err)}`)],
+      metrics: { backend: "playwright" }
+    };
+  }
   const viewport = input.viewport || { width: 1280, height: 720 };
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const storageState = ctx.storageState || input.storageState;
@@ -468,7 +486,7 @@ async function verifyRouteWithPlaywright(
       try {
         response = await gotoWithSpaFallback(page, url, input.waitUntil || "networkidle", input.timeoutMs || 15000);
       } catch (err: unknown) {
-        return { status: "fail", score: 0, failures: [`navigation failed: ${errorMessage(err)}`], metrics: { backend: "playwright" } };
+        return { status: "fail", score: 0, failures: [redactSensitiveText(`navigation failed: ${errorMessage(err)}`)], metrics: { backend: "playwright" } };
       }
       const failures: string[] = [];
       const status = response?.status?.() ?? 200;
@@ -665,7 +683,17 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
   }
   const input = invariant.input || {};
   const expected = invariant.expected || {};
-  const startUrl = buildUrl(ctx.target, input.startPath || "/");
+  let startUrl: string;
+  try {
+    startUrl = buildUrl(ctx.target, input.startPath || "/");
+  } catch (err: unknown) {
+    return {
+      status: "fail",
+      score: 0,
+      failures: [redactSensitiveText(`invalid startPath URL: ${errorMessage(err)}`)],
+      metrics: { backend: "playwright" }
+    };
+  }
   const viewport = input.viewport || { width: 1280, height: 720 };
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const storageState = ctx.storageState || input.storageState;
@@ -685,7 +713,7 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
         return {
           status: "fail",
           score: 0,
-          failures: [`navigation failed: ${errorMessage(err)}`],
+          failures: [redactSensitiveText(`navigation failed: ${errorMessage(err)}`)],
           metrics: { backend: "playwright" }
         };
       }
@@ -723,12 +751,13 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
             failures.push(`unsupported flow step action: ${step.action}`);
           }
         } catch (err: unknown) {
-          failures.push(`step ${step.action} failed: ${errorMessage(err)}`);
+          failures.push(redactSensitiveText(`step ${step.action} failed: ${errorMessage(err)}`));
         }
       }
 
-      const finalUrl = typeof page.url === "function" ? page.url() : startUrl;
-      if (expected.finalUrlIncludes && !String(finalUrl).includes(expected.finalUrlIncludes)) {
+      const rawFinalUrl = typeof page.url === "function" ? page.url() : startUrl;
+      const finalUrl = redactSensitiveText(String(rawFinalUrl));
+      if (expected.finalUrlIncludes && !String(rawFinalUrl).includes(expected.finalUrlIncludes)) {
         failures.push(`finalUrl ${finalUrl} does not include ${expected.finalUrlIncludes}`);
       }
 
@@ -834,7 +863,17 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
   }
   const input = invariant.input || {};
   const expected = invariant.expected || {};
-  const url = buildUrl(ctx.target, input.triggerPath || input.path || "/");
+  let url: string;
+  try {
+    url = buildUrl(ctx.target, input.triggerPath || input.path || "/");
+  } catch (err: unknown) {
+    return {
+      status: "fail",
+      score: 0,
+      failures: [redactSensitiveText(`invalid URL: ${errorMessage(err)}`)],
+      metrics: { backend: "playwright" }
+    };
+  }
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const storageState = ctx.storageState || input.storageState;
   const browser = await launchBrowser(pw, { headless: true, featureName: "web_network verification" });
@@ -853,7 +892,7 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
         return {
           status: "fail",
           score: 0,
-          failures: [`navigation failed: ${errorMessage(err)}`],
+          failures: [redactSensitiveText(`navigation failed: ${errorMessage(err)}`)],
           metrics: { backend: "playwright" }
         };
       }

@@ -781,3 +781,74 @@ test("formatPrettyContractDiff and renderContractDiffMarkdown cap long lists and
   assert.match(md, /\.\.\. and 5 more\./);
   assert.match(md, /\(\+5 more\)/);
 });
+
+test("mergeContracts preserves, deduplicates, and resolves conflicts across ContractFixtures without mutating inputs", () => {
+  const baseWithFixtures = makeFixtureContract({
+    invariants: [makeInv({ id: "base-cmd" })],
+    fixtures: {
+      seedFiles: [
+        { path: "data/shared.json", content: '{"source":"base"}' },
+        { path: "data/base-only.txt", content: "base-text" }
+      ],
+      snapshotPaths: ["data", "state/base.json"],
+      httpSetup: [{ method: "POST", path: "/reset", expectStatus: 200 }],
+      httpTeardown: [{ method: "POST", path: "/cleanup-base", expectStatus: 204 }],
+      commandSetup: [{ command: "node", args: ["scripts/seed-base.mjs"] }],
+      commandTeardown: [{ command: "node", args: ["scripts/clean-base.mjs"] }]
+    }
+  });
+  const incomingWithFixtures = makeFixtureContract({
+    target: {
+      name: "incoming-api",
+      domains: ["api"],
+      sources: [{ id: "src-api", kind: "api", ref: "http://127.0.0.1:4010", meta: {} }]
+    },
+    invariants: [makeInv({ id: "api-1", domain: "api", type: "http", sourceId: "src-api" })],
+    fixtures: {
+      seedFiles: [
+        { path: "data/shared.json", content: '{"source":"incoming"}' },
+        { path: "data/incoming-only.txt", content: "inc-text" }
+      ],
+      snapshotPaths: ["data", "state/incoming.json"],
+      httpSetup: [
+        { method: "POST", path: "/reset", expectStatus: 200 },
+        { method: "POST", path: "/seed-api", expectStatus: 201 }
+      ],
+      httpTeardown: [{ method: "POST", path: "/cleanup-api", expectStatus: 200 }],
+      commandSetup: [{ command: "node", args: ["scripts/seed-api.mjs"] }],
+      commandTeardown: [{ command: "node", args: ["scripts/clean-api.mjs"] }]
+    }
+  });
+
+  const beforeBase = JSON.stringify(baseWithFixtures);
+  const beforeInc = JSON.stringify(incomingWithFixtures);
+
+  const mergedPrefix = mergeContracts(baseWithFixtures, incomingWithFixtures, { onConflict: "prefix" });
+  assert.equal(validateContract(mergedPrefix.contract).ok, true);
+  assert.equal(JSON.stringify(baseWithFixtures), beforeBase);
+  assert.equal(JSON.stringify(incomingWithFixtures), beforeInc);
+  assert.deepEqual(mergedPrefix.contract.fixtures?.seedFiles, [
+    { path: "data/shared.json", content: '{"source":"base"}' },
+    { path: "data/base-only.txt", content: "base-text" },
+    { path: "data/incoming-only.txt", content: "inc-text" }
+  ]);
+  assert.deepEqual(mergedPrefix.contract.fixtures?.snapshotPaths, ["data", "state/base.json", "state/incoming.json"]);
+  assert.equal(mergedPrefix.contract.fixtures?.httpSetup?.length, 2);
+  assert.equal(mergedPrefix.contract.fixtures?.httpTeardown?.length, 2);
+  assert.equal(mergedPrefix.contract.fixtures?.commandSetup?.length, 2);
+  assert.equal(mergedPrefix.contract.fixtures?.commandTeardown?.length, 2);
+
+  const mergedOverwrite = mergeContracts(baseWithFixtures, incomingWithFixtures, { onConflict: "overwrite" });
+  assert.equal(validateContract(mergedOverwrite.contract).ok, true);
+  assert.equal(
+    mergedOverwrite.contract.fixtures?.seedFiles?.find((s) => s.path === "data/shared.json")?.content,
+    '{"source":"incoming"}'
+  );
+
+  const baseNoFix = makeFixtureContract({ invariants: [makeInv({ id: "plain-1" })] });
+  const mergedFromIncomingOnly = mergeContracts(baseNoFix, incomingWithFixtures);
+  assert.equal(validateContract(mergedFromIncomingOnly.contract).ok, true);
+  assert.equal(mergedFromIncomingOnly.contract.fixtures?.seedFiles?.length, 2);
+  assert.equal(mergedFromIncomingOnly.contract.fixtures?.httpSetup?.length, 2);
+});
+

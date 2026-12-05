@@ -3,29 +3,45 @@
  * supporting both HTTP endpoints and CLI commands.
  */
 
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { VibecodeError, errorMessage } from "../core/errors.js";
-import { buildWindowsCmdSpawn, isWindowsCmdShim, splitCommand } from "../core/exec.js";
+import { buildWindowsCmdSpawn, isWindowsCmdShim, killProcessTree, splitCommand } from "../core/exec.js";
 import {
   DETERMINISTIC_CLI_ENV,
   resolveCommandForSandbox
 } from "../core/fs-snapshot.js";
 import {
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  clampInt,
+  collectHeaderSecrets,
+  collectJsonSecrets,
+  collectSecretValue,
+  collectUrlSecrets,
+  defineOwnProp,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
-  redactSensitiveText
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactDeepValue,
+  redactSecretSpans,
+  redactSensitiveText,
+  resolveSafeTargetUrl,
+  safeIsArray,
+  safeLength,
+  safePrimitiveToString,
+  safeReadOwnDataProp,
+  safeReadPlainObject,
+  safeString
 } from "../core/security.js";
 import { mergeRuntimeVars, redactRuntimeVars } from "../core/target-map.js";
-import {
-  filterRuntimeHeaders,
-  isSensitiveHeader,
-  isSensitiveQueryParam,
-  mergeHeaders
-} from "../ingestors/trace.js";
+import { filterRuntimeHeaders, mergeHeaders } from "../ingestors/trace.js";
 import type {
   Invariant,
   OracleContext,
@@ -48,24 +64,8 @@ const MAX_SAMPLE_SCAN = 1_000_000;
 const MAX_ALLOWED_CODES = 128;
 
 const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
-const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-// Reject C0/DEL/C1 controls, Unicode line separators, and bidi overrides.
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-const EXPLICIT_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
-const DISALLOWED_NO_SLASH_SCHEME_RE = /^(?:javascript|data|file|vbscript|blob|about|mailto|ftp|ftps|ws|wss|gopher):/i;
-const HOST_PORT_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\]):\d{1,5}(?:\/|$)/i;
 const VARS_TEMPLATE_RE = /\{\{\s*vars\.([^{}]+?)\s*\}\}/g;
-const SENSITIVE_KEY_RE =
-  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|apikey|private[_-]?key|cred(?:ential)?)|(?:^|[_.\-[\]])(?:auth|sid|sig|signature)(?:$|[_.\-[\]])/i;
-const COOKIE_ATTR_NAMES: ReadonlySet<string> = new Set([
-  "path",
-  "domain",
-  "expires",
-  "max-age",
-  "samesite",
-  "priority"
-]);
+const PRESERVE_HASH_KEYS: ReadonlySet<string> = new Set(["candidateOutputHash"]);
 
 export type PerfBudgetKind = "http" | "command";
 
@@ -134,78 +134,11 @@ export interface PerfBudgetInput {
   shell?: boolean;
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function safeLength(arr: readonly unknown[], maxLen: number): number {
-  try {
-    const len = arr.length;
-    if (typeof len !== "number" || !Number.isFinite(len) || len <= 0) return 0;
-    return Math.min(maxLen, Math.floor(len));
-  } catch {
-    return 0;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== "object") return false;
-  if (safeIsArray(value)) return false;
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function hasOwn(obj: object, key: string): boolean {
   try {
     return Object.prototype.hasOwnProperty.call(obj, key);
   } catch {
     return false;
-  }
-}
-
-function defineProp(obj: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(obj, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true
-  });
-}
-
-function safePrimitiveToString(value: unknown): string | null {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return null;
-}
-
-type PropReadResult =
-  | { ok: true; present: boolean; value: unknown }
-  | { ok: false; error: string };
-
-function safeReadOwnDataProp(obj: unknown, key: string, label: string): PropReadResult {
-  if (obj === null || obj === undefined || typeof obj !== "object") {
-    return { ok: true, present: false, value: undefined };
-  }
-  try {
-    const desc = Object.getOwnPropertyDescriptor(obj, key);
-    if (!desc) return { ok: true, present: false, value: undefined };
-    if (!("value" in desc)) {
-      return {
-        ok: false,
-        error: `${label}.${key} must be a plain data property (accessor getters are not allowed)`
-      };
-    }
-    return { ok: true, present: true, value: desc.value };
-  } catch (err: unknown) {
-    return { ok: false, error: `${label}.${key} could not be read safely: ${errorMessage(err)}` };
   }
 }
 
@@ -221,35 +154,14 @@ function snapshotPlainRecord(
   if (raw === undefined || (options.allowNullish === true && raw === null)) {
     return { ok: true, value: {} };
   }
-  if (raw === null || typeof raw !== "object") {
-    return { ok: false, error: `${label} must be a plain object` };
-  }
-  try {
-    if (Array.isArray(raw)) {
-      return { ok: false, error: `${label} must be a plain object` };
-    }
-    const proto = Object.getPrototypeOf(raw);
-    if (proto !== Object.prototype && proto !== null) {
-      return { ok: false, error: `${label} must be a plain object` };
-    }
-    const out: Record<string, unknown> = {};
-    for (const key of Object.getOwnPropertyNames(raw)) {
-      if (isForbiddenObjectKey(key)) continue;
-      const desc = Object.getOwnPropertyDescriptor(raw, key);
-      if (!desc) continue;
-      if (!("value" in desc)) {
-        return {
-          ok: false,
-          error: `${label} contains disallowed accessor property ${JSON.stringify(key)}`
-        };
-      }
-      if (!desc.enumerable) continue;
-      defineProp(out, key, desc.value);
-    }
-    return { ok: true, value: out };
-  } catch (err: unknown) {
-    return { ok: false, error: `${label} could not be read safely: ${errorMessage(err)}` };
-  }
+  const res = safeReadPlainObject(raw, label, {
+    allowNullish: options.allowNullish,
+    forbiddenKeyPolicy: "skip"
+  });
+  if (!res.ok) return { ok: false, error: res.error };
+  const value: Record<string, unknown> = {};
+  for (const [k, v] of res.entries) defineOwnProp(value, k, v);
+  return { ok: true, value };
 }
 
 function round2(value: number): number {
@@ -264,11 +176,6 @@ function round4(value: number): number {
   if (Math.abs(value) >= 1e13) return value;
   const rounded = Math.round(value * 10_000) / 10_000;
   return rounded === 0 ? 0 : rounded;
-}
-
-function clampInt(value: unknown, fallback: number, min: number, max: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
 function nearestRankValue(sorted: Float64Array, percentile: number): number {
@@ -536,309 +443,29 @@ export function evaluatePerfBudget(
   };
 }
 
-function addSecretValue(secrets: Set<string>, raw: unknown): void {
-  if (typeof raw !== "string") return;
-  const trimmed = raw.trim();
-  const record = (candidate: string): void => {
-    const c = candidate.trim();
-    if (c.length < 4 || c === "[REDACTED]" || c === "[REDACTED_VAULT]" || c === "[REDACTED_VAR]") return;
-    secrets.add(c);
-    if (c.includes("%")) {
-      try {
-        const dec = decodeURIComponent(c).trim();
-        if (dec.length >= 4 && dec !== c && dec !== "[REDACTED]") secrets.add(dec);
-      } catch {
-        // ignore malformed percent encoding
-      }
-    }
-  };
-  record(trimmed);
-  const authMatch = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i.exec(trimmed);
-  if (authMatch) record(authMatch[1]);
-  if (trimmed.includes("=")) {
-    for (const part of trimmed.split(";")) {
-      const eq = part.indexOf("=");
-      if (eq > 0) {
-        const k = part.slice(0, eq).trim().toLowerCase();
-        const v = part.slice(eq + 1).trim();
-        if (!COOKIE_ATTR_NAMES.has(k)) record(v);
-      }
-    }
-  }
-}
-
-function addUrlSecrets(secrets: Set<string>, rawUrl: string): void {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return;
-
-  // Fallback extraction for malformed URLs (e.g. spaces in password, invalid ports, bad hosts).
-  const schemeIdx = trimmed.indexOf("://");
-  if (schemeIdx > 0) {
-    const afterScheme = trimmed.slice(schemeIdx + 3);
-    const slashIdx = afterScheme.search(/[/?#]/);
-    const authority = slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
-    const atIdx = authority.lastIndexOf("@");
-    if (atIdx > 0) {
-      const userinfo = authority.slice(0, atIdx);
-      const colonIdx = userinfo.indexOf(":");
-      if (colonIdx >= 0) {
-        const user = userinfo.slice(0, colonIdx);
-        const pass = userinfo.slice(colonIdx + 1);
-        if (pass) {
-          addSecretValue(secrets, pass);
-          if (user) addSecretValue(secrets, `${user}:${pass}`);
-        }
-      } else if (userinfo.length >= 6) {
-        addSecretValue(secrets, userinfo);
-      }
-    }
-  }
-  const qIdx = trimmed.indexOf("?");
-  if (qIdx >= 0) {
-    const hashIdx = trimmed.indexOf("#", qIdx);
-    const queryStr = hashIdx === -1 ? trimmed.slice(qIdx + 1) : trimmed.slice(qIdx + 1, hashIdx);
-    for (const part of queryStr.split("&")) {
-      const eq = part.indexOf("=");
-      if (eq > 0) {
-        const k = part.slice(0, eq).trim();
-        const v = part.slice(eq + 1);
-        if (isSensitiveQueryParam(k) || SENSITIVE_KEY_RE.test(k)) addSecretValue(secrets, v);
-      }
-    }
-  }
-
-  let parsed: URL;
-  try {
-    parsed = parseTargetBaseUrl(trimmed);
-  } catch {
-    return;
-  }
-  if (parsed.password) {
-    addSecretValue(secrets, parsed.password);
-    if (parsed.username) addSecretValue(secrets, `${parsed.username}:${parsed.password}`);
-  } else if (parsed.username && parsed.username.length >= 6) {
-    addSecretValue(secrets, parsed.username);
-  }
-  for (const [k, v] of parsed.searchParams.entries()) {
-    if (isSensitiveQueryParam(k) || SENSITIVE_KEY_RE.test(k)) addSecretValue(secrets, v);
-  }
-}
-
-function addHeaderSecrets(secrets: Set<string>, headers: Record<string, unknown> | undefined): void {
-  if (!isPlainRecord(headers)) return;
-  for (const key of Object.keys(headers)) {
-    if (isForbiddenObjectKey(key)) continue;
-    const desc = Object.getOwnPropertyDescriptor(headers, key);
-    if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
-    const s = safePrimitiveToString(desc.value);
-    if (s === null) continue;
-    if (isSensitiveHeader(key) || SENSITIVE_KEY_RE.test(key) || redactSensitiveText(s) !== s) {
-      addSecretValue(secrets, s);
-    }
-  }
-}
-
-function addJsonSecrets(
-  secrets: Set<string>,
-  node: unknown,
-  depth = 0,
-  ancestors = new WeakSet<object>()
-): void {
-  if (depth > MAX_TRAVERSAL_DEPTH || node === null || typeof node !== "object") return;
-  if (ancestors.has(node)) return;
-  ancestors.add(node);
-  try {
-    if (safeIsArray(node)) {
-      const len = safeLength(node, 10_000);
-      for (let i = 0; i < len; i++) {
-        try {
-          addJsonSecrets(secrets, node[i], depth + 1, ancestors);
-        } catch {
-          continue;
-        }
-      }
-      return;
-    }
-    if (!isPlainRecord(node)) return;
-    let keys: string[];
-    try {
-      keys = Object.keys(node);
-    } catch {
-      return;
-    }
-    for (const k of keys) {
-      if (isForbiddenObjectKey(k)) continue;
-      let desc: PropertyDescriptor | undefined;
-      try {
-        desc = Object.getOwnPropertyDescriptor(node, k);
-      } catch {
-        continue;
-      }
-      if (!desc || !("value" in desc)) continue;
-      const v = desc.value;
-      if (typeof v === "string") {
-        if (SENSITIVE_KEY_RE.test(k) || redactSensitiveText(v) !== v) addSecretValue(secrets, v);
-      } else if (v !== null && typeof v === "object") {
-        addJsonSecrets(secrets, v, depth + 1, ancestors);
-      }
-    }
-  } finally {
-    ancestors.delete(node);
-  }
-}
-
-function expandSecretVariants(
-  base: string,
-  hasPercent: boolean,
-  hasPlus: boolean,
-  hasBackslash: boolean
-): string[] {
-  const out = [base];
-  const add = (make: () => string): void => {
-    try {
-      const v = make();
-      if (v.length >= 4 && v !== base) out.push(v);
-    } catch {
-      // ignore lone surrogates
-    }
-  };
-  if (hasPercent || hasPlus) {
-    let enc: string | undefined;
-    try {
-      enc = encodeURIComponent(base);
-    } catch {
-      // ignore lone surrogates
-    }
-    if (enc !== undefined && enc !== base) {
-      if (hasPercent && enc.length >= 4) {
-        out.push(enc);
-        const lower = enc.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
-        if (lower !== enc) out.push(lower);
-      }
-      if (hasPlus) {
-        const plus = enc.replaceAll("%20", "+");
-        if (plus.length >= 4 && (hasPercent || !plus.includes("%"))) out.push(plus);
-      }
-    }
-    add(() => {
-      const form = new URLSearchParams([["", base]]).toString().slice(1);
-      if ((!hasPercent && form.includes("%")) || (!hasPlus && form.includes("+"))) return "";
-      return form;
-    });
-    add(() => {
-      const formLower = new URLSearchParams([["", base]])
-        .toString()
-        .slice(1)
-        .replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
-      if ((!hasPercent && formLower.includes("%")) || (!hasPlus && formLower.includes("+"))) return "";
-      return formLower;
-    });
-    if (hasPercent) add(() => encodeURI(base));
-  }
-  if (hasBackslash) add(() => JSON.stringify(base).slice(1, -1));
-  return out;
-}
-
-function redactExtraSecrets(text: string, extraSecrets: ReadonlySet<string>): string {
-  if (!text || extraSecrets.size === 0) return text;
-  const hasPercent = text.includes("%");
-  const hasPlus = text.includes("+");
-  const hasBackslash = text.includes("\\");
-  const needles = new Set<string>();
-  for (const s of extraSecrets) {
-    if (s.length < 4) continue;
-    for (const v of expandSecretVariants(s, hasPercent, hasPlus, hasBackslash)) {
-      needles.add(v);
-    }
-  }
-  const n = text.length;
-  let covered: Uint8Array | null = null;
-  for (const needle of needles) {
-    let idx = text.indexOf(needle);
-    if (idx === -1) continue;
-    if (covered === null) covered = new Uint8Array(n);
-    const len = needle.length;
-    for (; idx !== -1; idx = text.indexOf(needle, idx + len)) {
-      covered.fill(1, idx, idx + len);
-    }
-  }
-  if (covered === null) return text;
-  const parts: string[] = [];
-  for (let i = 0; i < n; ) {
-    if (covered[i] === 1) {
-      parts.push("[REDACTED]");
-      while (i < n && covered[i] === 1) i++;
-    } else {
-      const start = i;
-      while (i < n && covered[i] === 0) i++;
-      parts.push(text.slice(start, i));
-    }
-  }
-  return parts.join("");
-}
-
 function redactAll(
   text: string,
   runtimeVars: Record<string, string> | undefined,
   extraSecrets: ReadonlySet<string>
 ): string {
-  const raw = typeof text === "string" ? text : String(text ?? "");
+  const raw = typeof text === "string" ? text : safeString(text);
   if (!raw) return "";
-  let out = redactRuntimeVars(raw, runtimeVars);
+  const preScrub = redactSecretSpans(raw, extraSecrets);
+  const out = redactRuntimeVars(preScrub, runtimeVars);
   if (!out) return "";
-  out = redactExtraSecrets(out, extraSecrets);
-  return redactSensitiveText(out);
+  return redactSensitiveText(redactSecretSpans(out, extraSecrets));
 }
 
 function redactDeep(
   value: unknown,
   runtimeVars: Record<string, string> | undefined,
-  extraSecrets: ReadonlySet<string>,
-  depth = 0,
-  seen = new WeakSet<object>()
+  extraSecrets: ReadonlySet<string>
 ): unknown {
-  if (typeof value === "string") return redactAll(value, runtimeVars, extraSecrets);
-  if (value === null || typeof value !== "object") return value;
-  if (depth >= MAX_TRAVERSAL_DEPTH) return "[Truncated]";
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-  try {
-    if (safeIsArray(value)) {
-      const len = safeLength(value, 10_000);
-      const arr: unknown[] = [];
-      for (let i = 0; i < len; i++) {
-        try {
-          arr.push(redactDeep(value[i], runtimeVars, extraSecrets, depth + 1, seen));
-        } catch {
-          arr.push("[Unreadable]");
-        }
-      }
-      return arr;
-    }
-    let keys: string[];
-    try {
-      keys = Object.keys(value);
-    } catch {
-      return "[Unreadable]";
-    }
-    const out: Record<string, unknown> = {};
-    for (const k of keys) {
-      if (isForbiddenObjectKey(k)) continue;
-      let desc: PropertyDescriptor | undefined;
-      try {
-        desc = Object.getOwnPropertyDescriptor(value, k);
-      } catch {
-        continue;
-      }
-      if (!desc || !("value" in desc)) continue;
-      const safeKey = redactAll(k, runtimeVars, extraSecrets);
-      if (isForbiddenObjectKey(safeKey)) continue;
-      defineProp(out, safeKey, redactDeep(desc.value, runtimeVars, extraSecrets, depth + 1, seen));
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
+  return redactDeepValue(value, {
+    maxDepth: MAX_TRAVERSAL_DEPTH,
+    redactText: (s) => redactAll(s, runtimeVars, extraSecrets),
+    preserveKeys: PRESERVE_HASH_KEYS
+  });
 }
 
 function scrubOutcome(
@@ -875,7 +502,7 @@ function readSafeStringMapChecked(raw: unknown, label: string): StringMapResult 
   const out: Record<string, string> = {};
   for (const [key, val] of Object.entries(snap.value)) {
     if (typeof val === "string") {
-      defineProp(out, key, val);
+      defineOwnProp(out, key, val);
     }
   }
   return { ok: true, value: out };
@@ -942,84 +569,12 @@ function interpolateVarsDeep(
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(snap.value)) {
       if (isForbiddenObjectKey(k)) continue;
-      defineProp(out, k, interpolateVarsDeep(v, vars, unresolved, blocked, errors, depth + 1, ancestors));
+      defineOwnProp(out, k, interpolateVarsDeep(v, vars, unresolved, blocked, errors, depth + 1, ancestors));
     }
     return out;
   } finally {
     ancestors.delete(node);
   }
-}
-
-function parseTargetBaseUrl(rawBase: string): URL {
-  const base = rawBase.trim();
-  if (!base) throw new Error("target URL is empty");
-  if (CONTROL_CHAR_RE.test(rawBase)) throw new Error("URL contains control characters");
-  if (/^https?:\/\/\//i.test(base) || base.startsWith("//") || base.startsWith("\\")) {
-    throw new Error("malformed target URL");
-  }
-  const schemeEnd = base.indexOf("://");
-  if (schemeEnd >= 0) {
-    const after = base.slice(schemeEnd + 3);
-    const pathStart = after.search(/[/?#]/);
-    const authority = pathStart === -1 ? after : after.slice(0, pathStart);
-    if (authority.includes("\\")) {
-      throw new Error("malformed target URL authority");
-    }
-  } else if (/^https?:\\/i.test(base)) {
-    throw new Error("malformed target URL");
-  }
-
-  // Never prepend http:// to explicit non-HTTP schemes (e.g. file:, javascript:, data:, ftp:).
-  if (
-    DISALLOWED_NO_SLASH_SCHEME_RE.test(base) ||
-    /^[a-z][a-z0-9+.-]*:\/\//i.test(base) ||
-    (EXPLICIT_SCHEME_RE.test(base) && !HOST_PORT_RE.test(base))
-  ) {
-    return new URL(base);
-  }
-  return new URL(`http://${base}`);
-}
-
-function resolveHttpUrl(
-  rawBase: string,
-  rawPath: string,
-  query?: Record<string, string | number | boolean>
-): URL {
-  if (CONTROL_CHAR_RE.test(rawBase) || CONTROL_CHAR_RE.test(rawPath)) {
-    throw new Error("URL contains control characters");
-  }
-  const baseUrl = parseTargetBaseUrl(rawBase);
-  if (baseUrl.protocol !== "http:" && baseUrl.protocol !== "https:") {
-    throw new Error(`Unsupported URL protocol "${baseUrl.protocol}" (only http: and https: are allowed)`);
-  }
-  if (!baseUrl.hostname) {
-    throw new Error("target URL is missing a hostname");
-  }
-  const trimmedPath = rawPath.trim() || "/";
-  if (trimmedPath.startsWith("//") || trimmedPath.startsWith("\\")) {
-    throw new Error("HTTP input.path must not use protocol-relative or backslash authority overrides");
-  }
-  const resolved = new URL(trimmedPath, baseUrl);
-  if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
-    throw new Error(`Unsupported URL protocol "${resolved.protocol}" (only http: and https: are allowed)`);
-  }
-  if (resolved.origin !== baseUrl.origin) {
-    throw new Error("HTTP input.path must not redirect to a different origin than target");
-  }
-  if (isPlainRecord(query)) {
-    for (const [k, v] of Object.entries(query)) {
-      if (isForbiddenObjectKey(k) || v === undefined || v === null) continue;
-      const valStr = safePrimitiveToString(v);
-      if (valStr === null) {
-        throw new Error(`Query parameter ${JSON.stringify(k)} must be a primitive value`);
-      }
-      if (CONTROL_CHAR_RE.test(k) || CONTROL_CHAR_RE.test(valStr)) {
-        throw new Error("Query parameter contains control characters");
-      }
-      resolved.searchParams.set(k, valStr);
-    }
-  }
-  return resolved;
 }
 
 function sanitizeHeaderRecordChecked(raw: unknown, label: string): StringMapResult {
@@ -1032,7 +587,7 @@ function sanitizeHeaderRecordChecked(raw: unknown, label: string): StringMapResu
     if (strVal === null) {
       return { ok: false, error: `${label}[${JSON.stringify(key)}] must be a string or primitive value` };
     }
-    defineProp(out, key, strVal);
+    defineOwnProp(out, key, strVal);
   }
   return { ok: true, value: out };
 }
@@ -1042,15 +597,15 @@ function validateHeaders(headers: Record<string, string> | undefined): string | 
   for (const [rawKey, rawVal] of Object.entries(headers)) {
     const trimmed = rawKey.trim();
     if (
-      CONTROL_CHAR_RE.test(rawKey) ||
+      STRICT_CONTROL_CHARS_RE.test(rawKey) ||
       rawKey !== trimmed ||
       !trimmed ||
       isForbiddenObjectKey(trimmed) ||
-      !HTTP_HEADER_TOKEN_RE.test(trimmed)
+      !HTTP_HEADER_NAME_RE.test(trimmed)
     ) {
       return `invalid HTTP header name ${JSON.stringify(rawKey)}`;
     }
-    if (CONTROL_CHAR_RE.test(rawVal)) {
+    if (STRICT_CONTROL_CHARS_RE.test(rawVal)) {
       return `invalid HTTP header value for ${JSON.stringify(trimmed)}: contains control characters`;
     }
   }
@@ -1106,7 +661,7 @@ function extractBudgetSpec(
   ] as const;
   for (const key of numericKeys) {
     if (hasOwn(rawExpected, key) && rawExpected[key] !== undefined) {
-      defineProp(spec as unknown as Record<string, unknown>, key, rawExpected[key]);
+      defineOwnProp(spec as unknown as Record<string, unknown>, key, rawExpected[key]);
     }
   }
   if (hasOwn(rawExpected, "status") && rawExpected.status !== undefined) {
@@ -1138,7 +693,7 @@ function summarizeBudget(spec: PerfBudgetSpec): Record<string, unknown> {
     "exitCode"
   ] as const) {
     if (spec[key] !== undefined) {
-      defineProp(out, key, spec[key]);
+      defineOwnProp(out, key, spec[key]);
     }
   }
   return out;
@@ -1158,9 +713,10 @@ async function measureHttpRun(
     rawBody?: unknown;
     timeoutMs: number;
     expectedStatus?: number | number[];
+    captureHash?: boolean;
   },
   fetchWithTimeout?: VerifyDeps["fetchWithTimeout"]
-): Promise<Omit<PerfSample, "run">> {
+): Promise<Omit<PerfSample, "run"> & { candidateOutputHash?: string }> {
   if (fetchWithTimeout) {
     const started = performance.now();
     try {
@@ -1171,7 +727,8 @@ async function measureHttpRun(
         timeoutMs: options.timeoutMs
       });
       const durationMs = round2(Math.max(0, performance.now() - started));
-      const rawBytes = Buffer.byteLength(typeof obs?.text === "string" ? obs.text : "", "utf8");
+      const bodyStr = typeof obs?.text === "string" ? obs.text : "";
+      const rawBytes = Buffer.byteLength(bodyStr, "utf8");
       const exceededCap = rawBytes > MAX_PERF_BODY_BYTES;
       const bytes = exceededCap ? MAX_PERF_BODY_BYTES + 1 : rawBytes;
       const statusOk = isExpectedHttpStatus(obs?.status, options.expectedStatus);
@@ -1184,12 +741,17 @@ async function measureHttpRun(
           options.expectedStatus !== undefined ? JSON.stringify(options.expectedStatus) : "200..299";
         errors.push(`status expected ${expLabel}, got ${obs?.status}`);
       }
+      const candidateOutputHash =
+        options.captureHash && !exceededCap && rawBytes > 0
+          ? crypto.createHash("sha256").update(bodyStr, "utf8").digest("hex")
+          : undefined;
       return {
         durationMs,
         bytes,
         ok: errors.length === 0,
         status: obs?.status,
-        ...(errors.length > 0 ? { error: errors.join("; ") } : {})
+        ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+        ...(candidateOutputHash ? { candidateOutputHash } : {})
       };
     } catch (err: unknown) {
       const durationMs = round2(Math.max(0, performance.now() - started));
@@ -1204,11 +766,11 @@ async function measureHttpRun(
 
   const ctrl = new AbortController();
   let timedOut = false;
+  // Keep timer ref'd until finally clears it so hanging AbortSignal promises trigger timeout cleanly.
   const timer = setTimeout(() => {
     timedOut = true;
     ctrl.abort();
   }, options.timeoutMs);
-  timer.unref?.();
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   const started = performance.now();
 
@@ -1222,6 +784,7 @@ async function measureHttpRun(
 
     let bytes = 0;
     let exceededCap = false;
+    const hasher = options.captureHash ? crypto.createHash("sha256") : null;
     if (res.body) {
       reader = res.body.getReader();
       while (true) {
@@ -1237,6 +800,7 @@ async function measureHttpRun(
             await reader.cancel().catch(() => {});
             break;
           }
+          hasher?.update(chunk.value);
         }
       }
     }
@@ -1252,12 +816,14 @@ async function measureHttpRun(
         options.expectedStatus !== undefined ? JSON.stringify(options.expectedStatus) : "200..299";
       errors.push(`status expected ${expLabel}, got ${res.status}`);
     }
+    const candidateOutputHash = hasher && !exceededCap && bytes > 0 ? hasher.digest("hex") : undefined;
     return {
       durationMs,
       bytes,
       ok: errors.length === 0,
       status: res.status,
-      ...(errors.length > 0 ? { error: errors.join("; ") } : {})
+      ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+      ...(candidateOutputHash ? { candidateOutputHash } : {})
     };
   } catch (err: unknown) {
     const durationMs = round2(Math.max(0, performance.now() - started));
@@ -1283,44 +849,6 @@ async function measureHttpRun(
   }
 }
 
-function killPerfProcessTree(child: ChildProcess): void {
-  if (child.pid) {
-    if (process.platform === "win32") {
-      try {
-        spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-          windowsHide: true,
-          timeout: 5000,
-          stdio: "ignore"
-        });
-      } catch {
-        // Fallback to direct child kill below.
-      }
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore if already exited.
-      }
-      return;
-    }
-    try {
-      process.kill(-child.pid, "SIGKILL");
-      return;
-    } catch {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore if already exited.
-      }
-      return;
-    }
-  }
-  try {
-    child.kill("SIGKILL");
-  } catch {
-    // Ignore if already exited.
-  }
-}
-
 /**
  * Streams stdout + stderr byte counts in O(1) memory without buffering payloads in RAM,
  * immediately terminating the child process tree if output exceeds MAX_PERF_BODY_BYTES
@@ -1336,8 +864,9 @@ async function measureCliRun(
     timeoutMs: number;
     shell: boolean;
     expectedExitCode: number | number[];
+    captureHash?: boolean;
   }
-): Promise<Omit<PerfSample, "run">> {
+): Promise<Omit<PerfSample, "run"> & { candidateOutputHash?: string }> {
   const started = performance.now();
   const strArgs = args.map(String);
   const useShell = Boolean(options.shell);
@@ -1377,7 +906,7 @@ async function measureCliRun(
     };
   }
 
-  return new Promise<Omit<PerfSample, "run">>((resolve) => {
+  return new Promise<Omit<PerfSample, "run"> & { candidateOutputHash?: string }>((resolve) => {
     let totalBytes = 0;
     let exceededCap = false;
     let timedOut = false;
@@ -1386,6 +915,7 @@ async function measureCliRun(
     let exitCode: number | null = null;
     let timeoutTimer: NodeJS.Timeout | null = null;
     let postKillTimer: NodeJS.Timeout | null = null;
+    const hasher = options.captureHash ? crypto.createHash("sha256") : null;
 
     const finish = (code: number | null, err: Error | null): void => {
       if (settled) return;
@@ -1442,12 +972,14 @@ async function measureCliRun(
           : [options.expectedExitCode];
         errors.push(`exitCode expected ${JSON.stringify(expArr)}, got ${code}`);
       }
+      const candidateOutputHash = hasher && bytes > 0 ? hasher.digest("hex") : undefined;
       resolve({
         durationMs,
         bytes,
         ok: errors.length === 0,
         ...(code !== null ? { exitCode: code } : {}),
-        ...(errors.length > 0 ? { error: errors.join("; ") } : {})
+        ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+        ...(candidateOutputHash ? { candidateOutputHash } : {})
       });
     };
 
@@ -1461,12 +993,17 @@ async function measureCliRun(
         child.stdin?.destroy();
         child.stdout?.destroy();
         child.stderr?.destroy();
-        killPerfProcessTree(child);
+        killProcessTree(child);
         if (postKillTimer) clearTimeout(postKillTimer);
         postKillTimer = setTimeout(() => {
           finish(exitCode, spawnErr);
         }, 500);
         postKillTimer.unref?.();
+        return;
+      }
+      if (hasher) {
+        if (Buffer.isBuffer(chunk)) hasher.update(chunk);
+        else hasher.update(chunk, "utf8");
       }
     };
 
@@ -1486,7 +1023,7 @@ async function measureCliRun(
       timeoutTimer = setTimeout(() => {
         if (settled) return;
         timedOut = true;
-        killPerfProcessTree(child);
+        killProcessTree(child);
         if (postKillTimer) clearTimeout(postKillTimer);
         postKillTimer = setTimeout(() => {
           finish(null, spawnErr);
@@ -1566,6 +1103,7 @@ export async function verifyPerfBudget(
   deps: VerifyDeps = {}
 ): Promise<OracleInvariantOutcome> {
   const extraSecrets = new Set<string>();
+  const secretOpts = {} as const;
   const emptyFallbackMetrics = (
     kindVal: PerfBudgetKind = "http",
     runsVal = DEFAULT_PERF_RUNS,
@@ -1649,7 +1187,9 @@ export async function verifyPerfBudget(
   if (!inputVarsSnap.ok) return fail(inputVarsSnap.error);
   const inputVars = inputVarsSnap.value;
   for (const [k, v] of Object.entries(inputVars)) {
-    if (SENSITIVE_KEY_RE.test(k) || redactSensitiveText(v) !== v) addSecretValue(extraSecrets, v);
+    if (isSensitiveKeyName(k) || isSensitiveHeaderName(k) || redactSensitiveText(v) !== v) {
+      collectSecretValue(extraSecrets, v, secretOpts);
+    }
   }
   const mergedVars = mergeRuntimeVars(inputVars, safeCtxVars);
 
@@ -1678,12 +1218,12 @@ export async function verifyPerfBudget(
   const overallStarted = performance.now();
 
   if (kind === "http") {
-    addUrlSecrets(extraSecrets, targetStr);
+    collectUrlSecrets(extraSecrets, targetStr, secretOpts);
 
     const ctxHeadersSnap = sanitizeHeaderRecordChecked(ctxHeadersProp.value, "ctx.headers");
     if (!ctxHeadersSnap.ok) return fail(ctxHeadersSnap.error);
     const sanitizedCtxHeaders = ctxHeadersSnap.value;
-    addHeaderSecrets(extraSecrets, sanitizedCtxHeaders);
+    collectHeaderSecrets(extraSecrets, sanitizedCtxHeaders, secretOpts);
 
     const unresolved: string[] = [];
     const blocked: string[] = [];
@@ -1695,7 +1235,7 @@ export async function verifyPerfBudget(
       typeof rawInput.method === "string"
         ? interpolateVarsString(rawInput.method, mergedVars, unresolved, blocked)
         : "GET";
-    const methodHadControlChars = CONTROL_CHAR_RE.test(rawMethod);
+    const methodHadControlChars = STRICT_CONTROL_CHARS_RE.test(rawMethod);
     const methodTrimmed = rawMethod.trim();
     const method = rawInput.method === undefined ? "GET" : methodTrimmed.toUpperCase();
 
@@ -1706,7 +1246,7 @@ export async function verifyPerfBudget(
       typeof rawInput.path === "string"
         ? interpolateVarsString(rawInput.path, mergedVars, unresolved, blocked)
         : "/";
-    addUrlSecrets(extraSecrets, rawPath);
+    collectUrlSecrets(extraSecrets, rawPath, secretOpts);
 
     let interpolatedQuery: Record<string, string | number | boolean> | undefined;
     if (rawInput.query !== undefined) {
@@ -1726,10 +1266,10 @@ export async function verifyPerfBudget(
             { method }
           );
         }
-        if (isSensitiveQueryParam(k) || SENSITIVE_KEY_RE.test(k)) {
-          addSecretValue(extraSecrets, String(resolvedVal));
+        if (isSensitiveQueryParamName(k) || isSensitiveKeyName(k)) {
+          collectSecretValue(extraSecrets, String(resolvedVal), secretOpts);
         }
-        defineProp(interpolatedQuery as Record<string, unknown>, k, resolvedVal);
+        defineOwnProp(interpolatedQuery as Record<string, unknown>, k, resolvedVal);
       }
     }
 
@@ -1740,9 +1280,9 @@ export async function verifyPerfBudget(
       rawInputHeaders = {};
       for (const [k, v] of Object.entries(inputHeadersSnap.value)) {
         const resolvedVal = interpolateVarsString(v, mergedVars, unresolved, blocked);
-        defineProp(rawInputHeaders, k, resolvedVal);
+        defineOwnProp(rawInputHeaders, k, resolvedVal);
       }
-      addHeaderSecrets(extraSecrets, rawInputHeaders);
+      collectHeaderSecrets(extraSecrets, rawInputHeaders, secretOpts);
     }
 
     let resolvedRawBody: unknown = undefined;
@@ -1752,10 +1292,10 @@ export async function verifyPerfBudget(
       if (bodyErrors.length > 0) return fail(bodyErrors, { method, url: rawPath });
       if (typeof resolvedRawBody === "string") {
         if (redactSensitiveText(resolvedRawBody) !== resolvedRawBody) {
-          addSecretValue(extraSecrets, resolvedRawBody);
+          collectSecretValue(extraSecrets, resolvedRawBody, secretOpts);
         }
       } else {
-        addJsonSecrets(extraSecrets, resolvedRawBody);
+        collectJsonSecrets(extraSecrets, resolvedRawBody, { maxDepth: MAX_TRAVERSAL_DEPTH, ...secretOpts });
       }
     }
 
@@ -1771,14 +1311,14 @@ export async function verifyPerfBudget(
 
     let parsedUrl: URL;
     try {
-      parsedUrl = resolveHttpUrl(targetStr, rawPath, interpolatedQuery);
+      parsedUrl = resolveSafeTargetUrl(rawPath, targetStr, { query: interpolatedQuery });
     } catch (err: unknown) {
       return fail(`invalid HTTP URL: ${errorMessage(err)}`, { method, url: rawPath });
     }
     const url = parsedUrl.toString();
-    addUrlSecrets(extraSecrets, url);
+    collectUrlSecrets(extraSecrets, url, secretOpts);
 
-    if (methodHadControlChars || !method || CONTROL_CHAR_RE.test(method) || !HTTP_METHOD_RE.test(method)) {
+    if (methodHadControlChars || !method || STRICT_CONTROL_CHARS_RE.test(method) || !HTTP_METHOD_RE.test(method)) {
       return fail(`invalid HTTP method: ${JSON.stringify(rawMethod)}`, { method, url });
     }
 
@@ -1821,8 +1361,14 @@ export async function verifyPerfBudget(
 
     // Sequential measured runs to avoid self-contention distortion.
     const samples: PerfSample[] = [];
+    let lastOutputHash: string | undefined;
     for (let run = 1; run <= runs; run++) {
-      const sample = await measureHttpRun(url, runOptions, fetchWithTimeout);
+      const { candidateOutputHash, ...sample } = await measureHttpRun(
+        url,
+        run === runs ? { ...runOptions, captureHash: true } : runOptions,
+        fetchWithTimeout
+      );
+      if (candidateOutputHash) lastOutputHash = candidateOutputHash;
       samples.push({ run, ...sample });
     }
 
@@ -1860,7 +1406,8 @@ export async function verifyPerfBudget(
           errorCount: evaluation.errorCount,
           errorRate: evaluation.errorRate,
           sampleCount: evaluation.sampleCount,
-          durationMs: round2(Math.max(0, performance.now() - overallStarted))
+          durationMs: round2(Math.max(0, performance.now() - overallStarted)),
+          ...(lastOutputHash ? { candidateOutputHash: lastOutputHash } : {})
         }
       },
       safeCtxVars,
@@ -1869,7 +1416,7 @@ export async function verifyPerfBudget(
   }
 
   // CLI mode (`kind === "command"`)
-  addUrlSecrets(extraSecrets, targetStr);
+  collectUrlSecrets(extraSecrets, targetStr, secretOpts);
   const tokens = parseCommandTarget(targetStr);
   if (tokens.length === 0) {
     throw new VibecodeError("TARGET_MISSING", "Invalid --target command for CLI performance budget verification.");
@@ -1895,8 +1442,8 @@ export async function verifyPerfBudget(
       const strArg = safePrimitiveToString(rawArg);
       if (strArg === null) return fail(`perf_budget input.args[${i}] must be a string or primitive value`);
       const resolvedArg = interpolateVarsString(strArg, mergedVars, unresolved, blocked);
-      addUrlSecrets(extraSecrets, resolvedArg);
-      if (redactSensitiveText(resolvedArg) !== resolvedArg) addSecretValue(extraSecrets, resolvedArg);
+      collectUrlSecrets(extraSecrets, resolvedArg, secretOpts);
+      if (redactSensitiveText(resolvedArg) !== resolvedArg) collectSecretValue(extraSecrets, resolvedArg, secretOpts);
       interpolatedInputArgs.push(resolvedArg);
     }
   }
@@ -1906,7 +1453,7 @@ export async function verifyPerfBudget(
     const stdinStr = safePrimitiveToString(rawInput.stdin);
     if (stdinStr === null) return fail("perf_budget input.stdin must be a string");
     stdin = interpolateVarsString(stdinStr, mergedVars, unresolved, blocked);
-    if (redactSensitiveText(stdin) !== stdin) addSecretValue(extraSecrets, stdin);
+    if (redactSensitiveText(stdin) !== stdin) collectSecretValue(extraSecrets, stdin, secretOpts);
   }
 
   const env: Record<string, string | undefined> = { ...DETERMINISTIC_CLI_ENV };
@@ -1916,15 +1463,15 @@ export async function verifyPerfBudget(
     for (const [k, v] of Object.entries(envSnap.value)) {
       if (isForbiddenObjectKey(k)) continue;
       if (v === undefined) {
-        defineProp(env as Record<string, unknown>, k, undefined);
+        defineOwnProp(env as Record<string, unknown>, k, undefined);
       } else {
         const valStr = safePrimitiveToString(v);
         if (valStr === null) return fail(`perf_budget input.env[${JSON.stringify(k)}] must be a string or primitive value`);
         const resolvedVal = interpolateVarsString(valStr, mergedVars, unresolved, blocked);
-        if (SENSITIVE_KEY_RE.test(k) || redactSensitiveText(resolvedVal) !== resolvedVal) {
-          addSecretValue(extraSecrets, resolvedVal);
+        if (isSensitiveKeyName(k) || isSensitiveHeaderName(k) || redactSensitiveText(resolvedVal) !== resolvedVal) {
+          collectSecretValue(extraSecrets, resolvedVal, secretOpts);
         }
-        defineProp(env as Record<string, unknown>, k, resolvedVal);
+        defineOwnProp(env as Record<string, unknown>, k, resolvedVal);
       }
     }
   }
@@ -1932,7 +1479,7 @@ export async function verifyPerfBudget(
   if (rawInput.cwd !== undefined && typeof rawInput.cwd !== "string") {
     return fail("perf_budget input.cwd must be a string");
   }
-  if (typeof rawInput.cwd === "string" && CONTROL_CHAR_RE.test(rawInput.cwd)) {
+  if (typeof rawInput.cwd === "string" && STRICT_CONTROL_CHARS_RE.test(rawInput.cwd)) {
     return fail("perf_budget input.cwd must not contain control characters");
   }
 
@@ -1963,6 +1510,7 @@ export async function verifyPerfBudget(
   }
 
   const samples: PerfSample[] = [];
+  let lastOutputHash: string | undefined;
   try {
     const cliOptions = {
       stdin,
@@ -1978,7 +1526,12 @@ export async function verifyPerfBudget(
     }
 
     for (let run = 1; run <= runs; run++) {
-      const sample = await measureCliRun(targetCmd, finalArgs, cliOptions);
+      const { candidateOutputHash, ...sample } = await measureCliRun(
+        targetCmd,
+        finalArgs,
+        run === runs ? { ...cliOptions, captureHash: true } : cliOptions
+      );
+      if (candidateOutputHash) lastOutputHash = candidateOutputHash;
       samples.push({ run, ...sample });
     }
   } finally {
@@ -2019,7 +1572,8 @@ export async function verifyPerfBudget(
         errorCount: evaluation.errorCount,
         errorRate: evaluation.errorRate,
         sampleCount: evaluation.sampleCount,
-        durationMs: round2(Math.max(0, performance.now() - overallStarted))
+        durationMs: round2(Math.max(0, performance.now() - overallStarted)),
+        ...(lastOutputHash ? { candidateOutputHash: lastOutputHash } : {})
       }
     },
     safeCtxVars,

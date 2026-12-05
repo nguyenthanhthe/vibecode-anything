@@ -3,8 +3,22 @@
  */
 
 import { VibecodeError } from "../core/errors.js";
-import { sanitizeSingleLine } from "../core/security.js";
+import {
+  ANSI,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  redactSensitiveText,
+  safeOwnProp,
+  sanitizeSingleLine,
+  styleAnsi
+} from "../core/security.js";
 import { resolveWorkspace } from "../core/store.js";
+import {
+  redactRuntimeVars,
+  validateRuntimeVarsObject,
+  validateTargetMapObject,
+  type TargetMap
+} from "../core/target-map.js";
 import { verifyContract } from "../oracles/index.js";
 import type { ContractV02, Invariant, NormalizeMode, OracleContext, VerifyDeps } from "../core/types.js";
 
@@ -67,6 +81,9 @@ export interface AnalyzeFlakesOptions {
   runs?: number;
   cwd?: string;
   target?: string;
+  targets?: TargetMap;
+  vars?: Record<string, string>;
+  skipFixtures?: boolean;
   strict?: boolean;
   invariantIds?: string[];
   headers?: Record<string, string>;
@@ -86,13 +103,11 @@ const MAX_SAMPLE_FAILURE_CHARS = 4096;
 const MAX_SCAN_SAMPLES = 64;
 const MAX_SCAN_CHARS = 32_768;
 const MAX_ORDER_ITEMS = 200;
-const SKIPPED_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const KIND_ORDER: readonly NondeterminismKind[] = [
   "timestamps", "uuids_or_ids", "paths_or_pids", "line_or_array_order", "latency_jitter", "ansi_or_crlf"
 ];
 const NORMALIZE_MODE_ORDER: readonly NormalizeMode[] = ["timestamps", "paths", "ansi", "crlf", "trim"];
-const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m" } as const;
 const SKIPPED_DIFF_KEYS = new Set(["diffPng", "diffPath", "diffPngPath", "candidatePath", "referencePath"]);
 const ALWAYS_DYNAMIC_ID_KEYS = new Set([
   "req_id", "req-id", "reqid", "request_id", "request-id", "requestid",
@@ -119,14 +134,6 @@ const CRLF_MENTION_RE = /\bcrlf\b|line endings?/i;
 const LATENCY_JITTER_RE = /\blatency\s+\d+(?:\.\d+)?\s*ms\s*>\s*maxLatencyMs(?:\s+\d+(?:\.\d+)?\s*ms)?\b/i;
 const ORDER_MISMATCH_RE = /\b(?:order(?:ing)?\s+mismatch|out\s+of\s+order|array\s+order|line\s+order|index\s+mismatch)\b/i;
 const EXPECTED_ARRAY_PAIR_RE = /expected\s+(\[[^\r\n]{1,500}\]),\s*got\s+(\[[^\r\n]{1,500}\])/i;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function ownProp(obj: unknown, key: string): unknown {
-  return isRecord(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
 
 function isPermutation(a: readonly string[], b: readonly string[]): boolean {
   if (a.length < 2 || a.length !== b.length || a.every((v, i) => v === b[i])) return false;
@@ -339,7 +346,7 @@ function safeJsonPreview(
     const keys = Object.keys(rec).slice(0, 24);
     const parts: string[] = [];
     for (const k of keys) {
-      if (SKIPPED_PROTOTYPE_KEYS.has(k)) continue;
+      if (isForbiddenObjectKey(k)) continue;
       let v: unknown;
       try {
         v = rec[k];
@@ -367,10 +374,10 @@ function extractDiffSignals(diff: unknown, out: string[], depth = 0, seen: WeakS
     if (Array.isArray(diff)) {
       for (const item of diff.slice(0, 12)) {
         if (out.length >= MAX_SCAN_SAMPLES) break;
-        if (isRecord(item)) {
+        if (isRecordSafe(item)) {
           const parts: string[] = [];
-          const itemPath = ownProp(item, "path");
-          const itemMsg = ownProp(item, "message");
+          const itemPath = safeOwnProp(item, "path");
+          const itemMsg = safeOwnProp(item, "message");
           if (typeof itemPath === "string") parts.push(itemPath);
           if (typeof itemMsg === "string") parts.push(itemMsg);
           if (Object.hasOwn(item, "expected") || Object.hasOwn(item, "actual")) {
@@ -383,12 +390,12 @@ function extractDiffSignals(diff: unknown, out: string[], depth = 0, seen: WeakS
       }
       return;
     }
-    if (isRecord(diff)) {
+    if (isRecordSafe(diff)) {
       let keysVisited = 0;
       for (const [k, v] of Object.entries(diff)) {
         if (out.length >= MAX_SCAN_SAMPLES || keysVisited >= 64) break;
         keysVisited++;
-        if (SKIPPED_DIFF_KEYS.has(k) || SKIPPED_PROTOTYPE_KEYS.has(k)) continue;
+        if (SKIPPED_DIFF_KEYS.has(k) || isForbiddenObjectKey(k)) continue;
         extractDiffSignals(v, out, depth + 1, seen);
       }
     }
@@ -419,25 +426,35 @@ export async function analyzeFlakes(
   options: AnalyzeFlakesOptions = {},
   deps: VerifyDeps & { verifyContract?: typeof verifyContract } = {}
 ): Promise<FlakeAnalysisReport> {
-  const opts = isRecord(options) ? (options as AnalyzeFlakesOptions) : {};
-  const safeDeps = isRecord(deps) ? (deps as VerifyDeps & { verifyContract?: typeof verifyContract }) : {};
+  const opts = isRecordSafe(options) ? (options as AnalyzeFlakesOptions) : {};
+  const safeDeps = isRecordSafe(deps) ? (deps as VerifyDeps & { verifyContract?: typeof verifyContract }) : {};
   const runs = opts.runs === undefined ? DEFAULT_RUNS : opts.runs;
   if (typeof runs !== "number" || !Number.isInteger(runs) || runs < MIN_RUNS || runs > MAX_RUNS) {
     throw new VibecodeError("CONFIG_INVALID", `Invalid runs=${String(opts.runs)}: expected integer ${MIN_RUNS}..${MAX_RUNS}.`);
   }
-  const safeContract: ContractV02 = isRecord(contract) ? contract : ({ invariants: [] } as unknown as ContractV02);
+  const validatedTargets = opts.targets !== undefined ? validateTargetMapObject(opts.targets) : undefined;
+  const targets = validatedTargets && Object.keys(validatedTargets).length > 0 ? validatedTargets : undefined;
+  const validatedVars = opts.vars !== undefined ? validateRuntimeVarsObject(opts.vars) : undefined;
+  const vars = validatedVars && Object.keys(validatedVars).length > 0 ? validatedVars : undefined;
+  const skipFixtures = Boolean(opts.skipFixtures);
+  const scrubText = (value: string): string => redactSensitiveText(vars ? redactRuntimeVars(value, vars) : value);
+
+  const safeContract: ContractV02 = isRecordSafe(contract) ? contract : ({ invariants: [] } as unknown as ContractV02);
   const revealHoldouts = Boolean(opts.revealHoldouts);
   const strict = Boolean(opts.strict);
   const contractInvById = new Map<string, Invariant>();
   const contractInvs = Array.isArray(safeContract.invariants) ? safeContract.invariants : [];
   for (const inv of contractInvs) {
-    if (isRecord(inv) && typeof inv.id === "string") {
+    if (isRecordSafe(inv) && typeof inv.id === "string") {
       contractInvById.set(inv.id, inv as unknown as Invariant);
     }
   }
   const workspace = typeof opts.cwd === "string" && opts.cwd ? resolveWorkspace(opts.cwd) : null;
   const baseCtx: Omit<OracleContext, "runtimeCache"> = {
     target: typeof opts.target === "string" ? opts.target : "",
+    ...(targets ? { targets } : {}),
+    ...(vars ? { vars } : {}),
+    ...(skipFixtures ? { skipFixtures: true } : {}),
     contract: safeContract,
     strict,
     useCache: false,
@@ -445,7 +462,7 @@ export async function analyzeFlakes(
     ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
     ...(workspace ? { artifactsDir: workspace.artifactsDir, cacheDir: workspace.cacheDir } : {}),
     ...(Array.isArray(opts.invariantIds) ? { invariantIds: opts.invariantIds } : {}),
-    ...(isRecord(opts.headers) ? { headers: opts.headers } : {}),
+    ...(isRecordSafe(opts.headers) ? { headers: opts.headers } : {}),
     ...(typeof opts.storageState === "string" && opts.storageState ? { storageState: opts.storageState } : {})
   };
   const runVerify = typeof safeDeps.verifyContract === "function" ? safeDeps.verifyContract : verifyContract;
@@ -453,9 +470,9 @@ export async function analyzeFlakes(
   const accumulators = new Map<string, InvariantAccumulator>();
   for (let runIdx = 0; runIdx < runs; runIdx++) {
     const report = await runVerify(safeContract, { ...baseCtx, runtimeCache: {} }, safeDeps);
-    const results = isRecord(report) && Array.isArray(report.results) ? report.results : [];
+    const results = isRecordSafe(report) && Array.isArray(report.results) ? report.results : [];
     for (const res of results) {
-      if (!isRecord(res) || typeof res.id !== "string") continue;
+      if (!isRecordSafe(res) || typeof res.id !== "string") continue;
       let acc = accumulators.get(res.id);
       if (!acc) {
         acc = {
@@ -477,15 +494,15 @@ export async function analyzeFlakes(
       }
 
       const contractInv = contractInvById.get(res.id);
-      const resMetrics = ownProp(res, "metrics");
+      const resMetrics = safeOwnProp(res, "metrics");
       const isHoldout =
         !revealHoldouts &&
         (contractInv?.holdout === true ||
           !contractInvById.has(res.id) ||
-          ownProp(res, "redacted") === true ||
-          ownProp(res, "holdout") === true ||
-          ownProp(resMetrics, "holdout") === true);
-      if (isHoldout || ownProp(resMetrics, "redacted") === true) acc.redacted = true;
+          safeOwnProp(res, "redacted") === true ||
+          safeOwnProp(res, "holdout") === true ||
+          safeOwnProp(resMetrics, "holdout") === true);
+      if (isHoldout || safeOwnProp(resMetrics, "redacted") === true) acc.redacted = true;
 
       const status = typeof res.status === "string" ? res.status : "fail";
       acc.statusesSeen.add(status);
@@ -494,33 +511,36 @@ export async function analyzeFlakes(
       else acc.failCount++;
 
       if (acc.redacted) continue;
-      const candHash = ownProp(resMetrics, "candidateOutputHash");
+      const candHash = safeOwnProp(resMetrics, "candidateOutputHash");
       if (typeof candHash === "string" && candHash.length > 0) {
         acc.outputHashes.add(candHash);
       }
       if (status === "fail" || status === "error" || status === "warn") {
         const runSignals: string[] = [];
         const failureLines: string[] = [];
-        const rawFailures = ownProp(res, "failures");
+        const scrubSignal = (raw: string): string => (vars ? redactRuntimeVars(raw, vars) : raw);
+        const rawFailures = safeOwnProp(res, "failures");
         if (Array.isArray(rawFailures)) {
           for (const f of rawFailures) {
             if (typeof f === "string" && f.length > 0) {
-              runSignals.push(f);
+              runSignals.push(scrubSignal(f));
               failureLines.push(f);
             }
           }
         }
-        const reason = ownProp(res, "reason");
+        const reason = safeOwnProp(res, "reason");
         if (typeof reason === "string" && reason.length > 0) {
-          runSignals.push(reason);
+          runSignals.push(scrubSignal(reason));
           if (failureLines.length === 0) failureLines.push(reason);
         }
-        const diagMsg = ownProp(ownProp(res, "diagnostic"), "message");
+        const diagMsg = safeOwnProp(safeOwnProp(res, "diagnostic"), "message");
         if (typeof diagMsg === "string" && diagMsg.length > 0) {
-          runSignals.push(diagMsg);
+          runSignals.push(scrubSignal(diagMsg));
           if (failureLines.length === 0) failureLines.push(diagMsg);
         }
-        extractDiffSignals(ownProp(res, "diff"), runSignals);
+        const diffSignals: string[] = [];
+        extractDiffSignals(safeOwnProp(res, "diff"), diffSignals);
+        for (const ds of diffSignals) runSignals.push(scrubSignal(ds));
         for (const sig of runSignals) {
           if (acc.rawSignals.length < MAX_SCAN_SAMPLES) acc.rawSignals.push(sig);
         }
@@ -530,7 +550,7 @@ export async function analyzeFlakes(
         if (status !== "warn" || strict) {
           for (const line of failureLines) {
             if (acc.sampleFailures.length >= MAX_SAMPLE_FAILURES) break;
-            const clean = sanitizeSingleLine(line, MAX_SAMPLE_FAILURE_CHARS);
+            const clean = sanitizeSingleLine(scrubText(line), MAX_SAMPLE_FAILURE_CHARS);
             if (clean.length > 0 && !acc.sampleFailureSet.has(clean)) {
               acc.sampleFailureSet.add(clean);
               acc.sampleFailures.push(clean);
@@ -588,9 +608,9 @@ export async function analyzeFlakes(
 
     for (const rule of suggestedRules) for (const m of rule.normalizeModes) allSuggestedModes.add(m);
     invariants.push({
-      id: sanitizeSingleLine(acc.id),
-      type: sanitizeSingleLine(acc.type),
-      severity: sanitizeSingleLine(acc.severity),
+      id: sanitizeSingleLine(scrubText(acc.id)),
+      type: sanitizeSingleLine(scrubText(acc.type)),
+      severity: sanitizeSingleLine(scrubText(acc.severity)),
       redacted: acc.redacted,
       runs,
       passCount: acc.passCount,
@@ -607,12 +627,12 @@ export async function analyzeFlakes(
 
   const hasFlakes = flakyIntermittent > 0 || nondeterministicOutput > 0;
   const targetName =
-    isRecord(safeContract.target) && typeof safeContract.target.name === "string"
+    isRecordSafe(safeContract.target) && typeof safeContract.target.name === "string"
       ? safeContract.target.name
       : "unknown";
   return {
     ok: !hasFlakes && deterministicFail === 0,
-    contractName: sanitizeSingleLine(targetName),
+    contractName: sanitizeSingleLine(scrubText(targetName)),
     runs,
     evaluated: invariants.length - skipped,
     deterministicPass,
@@ -627,55 +647,51 @@ export async function analyzeFlakes(
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
-
 function classificationBadge(classification: FlakeClassification, useColor: boolean): string {
   switch (classification) {
-    case "deterministic_pass": return style("[PASS]", `${ANSI.bold}${ANSI.green}`, useColor);
-    case "deterministic_fail": return style("[FAIL]", `${ANSI.bold}${ANSI.red}`, useColor);
-    case "flaky_intermittent": return style("[FLAKY]", `${ANSI.bold}${ANSI.yellow}`, useColor);
-    case "nondeterministic_output": return style("[NONDET]", `${ANSI.bold}${ANSI.yellow}`, useColor);
-    case "skipped": return style("[SKIP]", `${ANSI.bold}${ANSI.dim}`, useColor);
+    case "deterministic_pass": return styleAnsi("[PASS]", `${ANSI.bold}${ANSI.green}`, useColor);
+    case "deterministic_fail": return styleAnsi("[FAIL]", `${ANSI.bold}${ANSI.red}`, useColor);
+    case "flaky_intermittent": return styleAnsi("[FLAKY]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+    case "nondeterministic_output": return styleAnsi("[NONDET]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+    case "skipped": return styleAnsi("[SKIP]", `${ANSI.bold}${ANSI.dim}`, useColor);
   }
 }
 
 /** Formats a FlakeAnalysisReport for human-readable terminal display (plain or ANSI color). */
 export function formatPrettyFlake(report: FlakeAnalysisReport, options: FormatPrettyFlakeOptions = {}): string {
-  const opts = isRecord(options) ? options : {};
+  const opts = isRecordSafe(options) ? options : {};
   const useColor = opts.color === true;
   const bannerText = report?.ok ? "STABLE" : report?.hasFlakes ? "FLAKY" : "DETERMINISTIC FAIL";
   const bannerColor = report?.ok ? `${ANSI.bold}${ANSI.green}` : report?.hasFlakes ? `${ANSI.bold}${ANSI.yellow}` : `${ANSI.bold}${ANSI.red}`;
   const lines = [
-    `${style(`[${bannerText}]`, bannerColor, useColor)} ${style(sanitizeSingleLine(String(report?.contractName ?? "unknown")), ANSI.bold, useColor)} (${report?.runs ?? 0} runs)`,
+    `${styleAnsi(`[${bannerText}]`, bannerColor, useColor)} ${styleAnsi(sanitizeSingleLine(String(report?.contractName ?? "unknown")), ANSI.bold, useColor)} (${report?.runs ?? 0} runs)`,
     `Summary:         evaluated=${report?.evaluated ?? 0}, pass=${report?.deterministicPass ?? 0}, fail=${report?.deterministicFail ?? 0}, flaky=${report?.flakyIntermittent ?? 0}, nondeterministic=${report?.nondeterministicOutput ?? 0}, skipped=${report?.skipped ?? 0}`
   ];
 
   const suggestedModes = Array.isArray(report?.suggestedNormalizeModes) ? report.suggestedNormalizeModes : [];
   if (suggestedModes.length > 0) {
-    lines.push(`Normalize Modes: ${style(suggestedModes.map((m) => sanitizeSingleLine(String(m))).join(", "), ANSI.cyan, useColor)}`);
+    lines.push(`Normalize Modes: ${styleAnsi(suggestedModes.map((m) => sanitizeSingleLine(String(m))).join(", "), ANSI.cyan, useColor)}`);
   }
   const invs = Array.isArray(report?.invariants) ? report.invariants : [];
   if (invs.length > 0) {
     lines.push(`Invariants (${invs.length}):`);
     for (const inv of invs) {
-      if (!isRecord(inv)) continue;
+      if (!isRecordSafe(inv)) continue;
       const counts = `${inv.passCount}/${inv.runs} pass, ${inv.failCount} fail${inv.skippedCount > 0 ? `, ${inv.skippedCount} skipped` : ""}`;
-      const redactedTag = inv.redacted ? ` ${style("[holdout redacted]", ANSI.dim, useColor)}` : "";
-      lines.push(`  - ${classificationBadge(inv.classification, useColor)} ${sanitizeSingleLine(String(inv.id))} ${style(`(${sanitizeSingleLine(String(inv.type))}, ${sanitizeSingleLine(String(inv.severity))})`, ANSI.dim, useColor)} ${counts}${redactedTag}`);
+      const redactedTag = inv.redacted ? ` ${styleAnsi("[holdout redacted]", ANSI.dim, useColor)}` : "";
+      lines.push(`  - ${classificationBadge(inv.classification, useColor)} ${sanitizeSingleLine(String(inv.id))} ${styleAnsi(`(${sanitizeSingleLine(String(inv.type))}, ${sanitizeSingleLine(String(inv.severity))})`, ANSI.dim, useColor)} ${counts}${redactedTag}`);
       if (inv.redacted) continue;
       const signals: string[] = [];
       if (inv.distinctOutputHashes > 1) signals.push(`hashes=${inv.distinctOutputHashes}`);
       const kinds = Array.isArray(inv.nondeterminismKinds) ? inv.nondeterminismKinds : [];
       if (kinds.length > 0) signals.push(`kinds=${kinds.join(", ")}`);
-      if (signals.length > 0) lines.push(`    ${style("signals:", ANSI.dim, useColor)} ${signals.join("; ")}`);
+      if (signals.length > 0) lines.push(`    ${styleAnsi("signals:", ANSI.dim, useColor)} ${signals.join("; ")}`);
       const rules = Array.isArray(inv.suggestedRules) ? inv.suggestedRules : [];
       for (const rule of rules) {
-        if (isRecord(rule)) lines.push(`    ${style("hint:", ANSI.dim, useColor)} ${sanitizeSingleLine(String(rule.contractHint ?? ""))}`);
+        if (isRecordSafe(rule)) lines.push(`    ${styleAnsi("hint:", ANSI.dim, useColor)} ${sanitizeSingleLine(String(rule.contractHint ?? ""))}`);
       }
       const samples = Array.isArray(inv.sampleFailures) ? inv.sampleFailures : [];
-      for (const sample of samples) lines.push(`    ${style("failure:", ANSI.dim, useColor)} ${sanitizeSingleLine(String(sample))}`);
+      for (const sample of samples) lines.push(`    ${styleAnsi("failure:", ANSI.dim, useColor)} ${sanitizeSingleLine(String(sample))}`);
     }
   }
   return lines.join("\n");

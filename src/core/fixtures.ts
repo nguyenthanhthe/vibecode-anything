@@ -12,17 +12,31 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "./errors.js";
-import { VALID_DOMAINS } from "./schema.js";
 import {
-  hasCrossPlatformPathEscape,
+  ANSI,
+  HEADER_VALUE_UNSAFE_RE,
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  USERINFO_IN_FIRST_SEG_RE,
+  VALID_DOMAINS,
+  collectHeaderSecrets,
+  collectSecretValue,
+  defineOwnProp,
   hasVaultOrHoldoutSegment,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPathWithinDir,
   isSecretRelativePath,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
   redactSensitiveText,
+  safeReadArray,
+  safeReadPlainObject,
   sanitizeSingleLine,
-  stripTerminalEscapes
+  stripTerminalEscapes,
+  styleAnsi,
+  validateOriginRelativePath,
+  validateSafeWorkspaceRelPath
 } from "./security.js";
 import {
   redactRuntimeVars,
@@ -30,6 +44,8 @@ import {
   type TargetMap
 } from "./target-map.js";
 import type { Domain } from "./types.js";
+
+export { isSensitiveHeaderName };
 
 export const MAX_FIXTURE_SEED_FILES = 50;
 export const MAX_FIXTURE_SEED_BYTES = 1024 * 1024;
@@ -229,40 +245,10 @@ const FORBIDDEN_FIXTURE_SEGMENTS: ReadonlySet<string> = new Set([
   ".vibecode-vault"
 ]);
 
-const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
-const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const BASE64_STRICT_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const VAR_PLACEHOLDER_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
 const HAS_VAR_PLACEHOLDER_RE = /\{\{\s*vars\.[A-Za-z_][A-Za-z0-9_.-]{0,63}\s*\}\}/;
-const USERINFO_IN_FIRST_SEG_RE = /^\/[^/?#]*@/;
 const COMMAND_SHELL_METACHAR_RE = /[;&|`$<>]/;
-const SENSITIVE_ENV_KEY_RE =
-  /(?:secret|token|password|passwd|passphrase|api[_-]?key|apikey|private[_-]?key|auth|cookie|credential|jwt|session|csrf|xsrf|signing[_-]?key|webhook[_-]?secret)/i;
-
-// C0/DEL/C1 controls, Unicode line separators, and bidi overrides.
-// eslint-disable-next-line no-control-regex
-const STRICT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-// HTTP header values allow SP (0x20) and HTAB (0x09) but never NUL, CR, LF, other C0, DEL, C1, or bidi.
-// eslint-disable-next-line no-control-regex
-const HEADER_VALUE_UNSAFE_RE = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-
-const SENSITIVE_HEADER_NAME_RE =
-  /(?:authorization|proxy[-_]?authorization|www[-_]?authenticate|proxy[-_]?authenticate|cookie|set[-_]?cookie|api[-_]?key|apikey|token|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session(?:[-_]?id)?|jwt|hmac|signature|signing[-_]?key|webhook[-_]?secret|(?:^|[-_])auth(?:$|[-_]))/i;
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
 
 function configError(message: string, details?: unknown): VibecodeError {
   return new VibecodeError(
@@ -270,15 +256,6 @@ function configError(message: string, details?: unknown): VibecodeError {
     sanitizeSingleLine(message, 400),
     details !== undefined ? { details } : {}
   );
-}
-
-function defineOwn<T>(obj: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(obj, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true
-  });
 }
 
 function compareStrings(a: string, b: string): number {
@@ -293,99 +270,22 @@ function canonicalRelKey(rel: string): string {
   return process.platform === "win32" ? rel.toLowerCase() : rel;
 }
 
-/**
- * Returns true if an HTTP header name commonly carries credentials, secrets, or session tokens.
- */
-export function isSensitiveHeaderName(name: string): boolean {
-  if (typeof name !== "string") return false;
-  const cleaned = stripTerminalEscapes(name).trim();
-  if (!cleaned) return false;
-  return SENSITIVE_HEADER_NAME_RE.test(cleaned);
-}
-
-function isPlainRecordSafe(value: unknown): boolean {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-/**
- * Reads own data properties of a plain object strictly via property descriptors.
- * Never invokes getters or crashes on hostile Proxies; rejects forbidden prototype keys.
- */
-function safeReadPlainObject(
-  raw: unknown,
-  label: string,
-  errors: string[]
-): Map<string, unknown> | null {
-  try {
-    if (!isPlainRecordSafe(raw)) {
-      errors.push(`${label}: must be a plain object.`);
-      return null;
-    }
-    const obj = raw as Record<string, unknown>;
-    const entries = new Map<string, unknown>();
-    for (const key of Object.getOwnPropertyNames(obj)) {
-      if (isForbiddenObjectKey(key)) {
-        errors.push(`${label}: forbidden property key ${JSON.stringify(sanitizeSingleLine(key, 64))}.`);
-        return null;
-      }
-      const desc = Object.getOwnPropertyDescriptor(obj, key);
-      if (!desc) continue;
-      if (!("value" in desc)) {
-        errors.push(`${label}.${sanitizeSingleLine(key, 64)}: accessor properties are not allowed.`);
-        return null;
-      }
-      entries.set(key, desc.value);
-    }
-    return entries;
-  } catch (err: unknown) {
-    errors.push(`${label}: object could not be read safely (${sanitizeSingleLine(errorMessage(err), 160)}).`);
+function readPlainEntries(raw: unknown, label: string, errors: string[]): Map<string, unknown> | null {
+  const res = safeReadPlainObject(raw, label, { forbiddenKeyPolicy: "reject", includeNonEnumerable: true });
+  if (!res.ok) {
+    errors.push(res.error);
     return null;
   }
+  return res.entries;
 }
 
-/**
- * Reads array elements via own descriptors so hostile Proxies/getters cannot throw uncaught errors.
- */
-function safeReadArray(
-  raw: unknown,
-  label: string,
-  maxItems: number,
-  errors: string[]
-): unknown[] | null {
-  try {
-    if (!Array.isArray(raw)) {
-      errors.push(`${label}: must be an array.`);
-      return null;
-    }
-    const len = raw.length;
-    if (!Number.isInteger(len) || len < 0) {
-      errors.push(`${label}: invalid array length.`);
-      return null;
-    }
-    if (len > maxItems) {
-      errors.push(`${label}: exceeds maximum length of ${maxItems} (got ${len}).`);
-      return null;
-    }
-    const items: unknown[] = [];
-    for (let i = 0; i < len; i++) {
-      const desc = Object.getOwnPropertyDescriptor(raw, String(i));
-      if (!desc) {
-        errors.push(`${label}[${i}]: sparse array holes are not allowed.`);
-        return null;
-      }
-      if (!("value" in desc)) {
-        errors.push(`${label}[${i}]: accessor elements are not allowed.`);
-        return null;
-      }
-      items.push(desc.value);
-    }
-    return items;
-  } catch (err: unknown) {
-    errors.push(`${label}: array could not be read safely (${sanitizeSingleLine(errorMessage(err), 160)}).`);
+function readArrayItems(raw: unknown, label: string, maxItems: number, errors: string[]): unknown[] | null {
+  const res = safeReadArray(raw, label, maxItems);
+  if (!res.ok) {
+    errors.push(res.error);
     return null;
   }
+  return res.items;
 }
 
 /**
@@ -432,7 +332,7 @@ function safeCloneJsonValue(
   ancestors.add(raw);
   try {
     if (isArr) {
-      const items = safeReadArray(raw, label, 10_000, errors);
+      const items = readArrayItems(raw, label, 10_000, errors);
       if (!items) return { ok: false, value: undefined };
       const out: unknown[] = [];
       for (let i = 0; i < items.length; i++) {
@@ -443,14 +343,14 @@ function safeCloneJsonValue(
       return { ok: true, value: out };
     }
 
-    const entries = safeReadPlainObject(raw, label, errors);
+    const entries = readPlainEntries(raw, label, errors);
     if (!entries) return { ok: false, value: undefined };
     const out: Record<string, unknown> = {};
     for (const [k, v] of entries) {
       if (v === undefined) continue;
       const cloned = safeCloneJsonValue(v, `${label}.${sanitizeSingleLine(k, 64)}`, errors, depth + 1, ancestors);
       if (!cloned.ok) return { ok: false, value: undefined };
-      defineOwn(out, k, cloned.value);
+      defineOwnProp(out, k, cloned.value);
     }
     return { ok: true, value: out };
   } finally {
@@ -458,147 +358,29 @@ function safeCloneJsonValue(
   }
 }
 
-/**
- * Validates and normalizes a workspace-relative fixture file or snapshot path.
- * Returns normalized POSIX relative path (e.g. "data/state.json"), or null on validation failure.
- */
 function validateFixtureRelPath(raw: unknown, label: string, errors: string[]): string | null {
-  if (typeof raw !== "string") {
-    errors.push(`${label}: path must be a non-empty string.`);
+  const res = validateSafeWorkspaceRelPath(raw, {
+    label,
+    forbiddenSegments: FORBIDDEN_FIXTURE_SEGMENTS
+  });
+  if (!res.ok) {
+    errors.push(res.error);
     return null;
   }
-  if (STRICT_CONTROL_CHARS_RE.test(raw)) {
-    errors.push(`${label}: path must not contain NUL or control characters.`);
-    return null;
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    errors.push(`${label}: path must not be empty.`);
-    return null;
-  }
-  if (
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("\\") ||
-    path.isAbsolute(trimmed) ||
-    WINDOWS_DRIVE_RE.test(trimmed) ||
-    hasCrossPlatformPathEscape(trimmed)
-  ) {
-    errors.push(`${label}: path must be a relative path inside the workspace without traversal or drive prefixes.`);
-    return null;
-  }
-
-  const slashNorm = trimmed.replace(/\\/g, "/");
-  const rawSegments = slashNorm.split("/");
-  const cleanSegments: string[] = [];
-
-  for (const seg of rawSegments) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      errors.push(`${label}: path traversal ("..") is not allowed.`);
-      return null;
-    }
-    if (/^\s|[.\s]$/.test(seg)) {
-      errors.push(`${label}: path segments must not have leading whitespace or trailing dots/spaces.`);
-      return null;
-    }
-    if (seg.includes(":")) {
-      errors.push(`${label}: path segments must not contain ":".`);
-      return null;
-    }
-    if (WINDOWS_RESERVED_NAME_RE.test(seg.trim())) {
-      errors.push(`${label}: path segment ${JSON.stringify(sanitizeSingleLine(seg, 32))} is a reserved device name.`);
-      return null;
-    }
-    if (hasVaultOrHoldoutSegment(seg)) {
-      errors.push(`${label}: touching vault or holdout paths is not allowed.`);
-      return null;
-    }
-    const lower = seg.toLowerCase();
-    if (FORBIDDEN_FIXTURE_SEGMENTS.has(lower)) {
-      errors.push(`${label}: touching protected directory "${seg}" is not allowed.`);
-      return null;
-    }
-    cleanSegments.push(seg);
-  }
-
-  if (cleanSegments.length === 0) {
-    errors.push(`${label}: path must refer to a file or subdirectory inside the workspace, not workspace root.`);
-    return null;
-  }
-
-  const normalized = cleanSegments.join("/");
-  if (hasVaultOrHoldoutSegment(normalized)) {
-    errors.push(`${label}: touching vault or holdout paths is not allowed.`);
-    return null;
-  }
-  if (isSecretRelativePath(normalized)) {
-    errors.push(`${label}: touching secret or credential files is not allowed.`);
-    return null;
-  }
-
-  return normalized;
+  return res.relPath;
 }
 
-/**
- * Validates that an HTTP hook path is a strictly relative origin path starting with `/`.
- * Prevents cross-origin SSRF (`http://`, `https://`, `//evil`, `\`, userinfo `@`, CRLF).
- */
 function validateHttpHookPath(raw: unknown, label: string, errors: string[]): string | null {
-  if (typeof raw !== "string") {
-    errors.push(`${label}: path must be a non-empty string starting with "/".`);
+  const res = validateOriginRelativePath(raw, label, {
+    maxLength: MAX_HTTP_HOOK_PATH_CHARS,
+    allowVarPlaceholders: true,
+    varPlaceholderRe: VAR_PLACEHOLDER_RE
+  });
+  if (!res.ok) {
+    errors.push(res.error);
     return null;
   }
-  if (!raw || raw.length > MAX_HTTP_HOOK_PATH_CHARS) {
-    errors.push(`${label}: path must be between 1 and ${MAX_HTTP_HOOK_PATH_CHARS} characters.`);
-    return null;
-  }
-  if (STRICT_CONTROL_CHARS_RE.test(raw)) {
-    errors.push(`${label}: path must not contain control characters or CRLF.`);
-    return null;
-  }
-  if (!raw.startsWith("/")) {
-    errors.push(`${label}: path must be a relative origin path starting with "/".`);
-    return null;
-  }
-  if (raw.startsWith("//")) {
-    errors.push(`${label}: protocol-relative paths ("//...") are forbidden.`);
-    return null;
-  }
-  if (raw.includes("\\")) {
-    errors.push(`${label}: backslashes are forbidden in HTTP hook paths.`);
-    return null;
-  }
-  const beforeQuery = raw.split(/[?#]/, 1)[0] ?? raw;
-  if (beforeQuery.includes("://")) {
-    errors.push(`${label}: embedded URL schemes are forbidden in HTTP hook paths.`);
-    return null;
-  }
-  if (USERINFO_IN_FIRST_SEG_RE.test(raw)) {
-    errors.push(`${label}: userinfo-style "@"-delimited authority segments are forbidden.`);
-    return null;
-  }
-
-  // Verify WHATWG URL parsing stays strictly on the dummy origin without credentials
-  // and does not normalize `..` segments into a protocol-relative or userinfo-style path.
-  const probe = raw.replace(VAR_PLACEHOLDER_RE, "placeholder");
-  try {
-    const parsed = new URL(probe, "http://fixture.invalid");
-    if (
-      parsed.origin !== "http://fixture.invalid" ||
-      parsed.username !== "" ||
-      parsed.password !== "" ||
-      parsed.pathname.startsWith("//") ||
-      USERINFO_IN_FIRST_SEG_RE.test(parsed.pathname)
-    ) {
-      errors.push(`${label}: path must stay on the target origin without userinfo.`);
-      return null;
-    }
-  } catch {
-    errors.push(`${label}: path is not a valid relative URL path.`);
-    return null;
-  }
-
-  return raw;
+  return res.path;
 }
 
 function validateTimeoutMs(raw: unknown, label: string, errors: string[]): number | undefined {
@@ -624,7 +406,7 @@ function validateHeadersObject(
   warnings: string[]
 ): Record<string, string> | undefined {
   if (raw === undefined) return undefined;
-  const entries = safeReadPlainObject(raw, label, errors);
+  const entries = readPlainEntries(raw, label, errors);
   if (!entries) return undefined;
   if (entries.size > MAX_HTTP_HOOK_HEADERS) {
     errors.push(`${label}: exceeds maximum of ${MAX_HTTP_HOOK_HEADERS} headers.`);
@@ -650,7 +432,7 @@ function validateHeadersObject(
         `${label}[${JSON.stringify(name)}]: sensitive header uses a literal value; prefer "{{vars.NAME}}" to avoid embedding secrets in contracts.`
       );
     }
-    defineOwn(out, name, rawVal);
+    defineOwnProp(out, name, rawVal);
   }
   return out;
 }
@@ -662,13 +444,13 @@ function validateHttpHooks(
   warnings: string[]
 ): FixtureHttpHook[] | undefined {
   if (raw === undefined) return undefined;
-  const items = safeReadArray(raw, label, MAX_FIXTURE_HOOKS, errors);
+  const items = readArrayItems(raw, label, MAX_FIXTURE_HOOKS, errors);
   if (!items) return undefined;
 
   const normalized: FixtureHttpHook[] = [];
   for (let i = 0; i < items.length; i++) {
     const itemLabel = `${label}[${i}]`;
-    const entries = safeReadPlainObject(items[i], itemLabel, errors);
+    const entries = readPlainEntries(items[i], itemLabel, errors);
     if (!entries) continue;
 
     for (const key of entries.keys()) {
@@ -732,7 +514,7 @@ function validateHttpHooks(
           expectStatus = rawExpect;
         }
       } else if (Array.isArray(rawExpect)) {
-        const statusItems = safeReadArray(rawExpect, `${itemLabel}.expectStatus`, MAX_HTTP_EXPECT_STATUS_LIST, errors);
+        const statusItems = readArrayItems(rawExpect, `${itemLabel}.expectStatus`, MAX_HTTP_EXPECT_STATUS_LIST, errors);
         if (statusItems) {
           if (statusItems.length === 0) {
             errors.push(`${itemLabel}.expectStatus: array must not be empty.`);
@@ -788,13 +570,13 @@ function validateCommandHooks(
   errors: string[]
 ): FixtureCommandHook[] | undefined {
   if (raw === undefined) return undefined;
-  const items = safeReadArray(raw, label, MAX_FIXTURE_HOOKS, errors);
+  const items = readArrayItems(raw, label, MAX_FIXTURE_HOOKS, errors);
   if (!items) return undefined;
 
   const normalized: FixtureCommandHook[] = [];
   for (let i = 0; i < items.length; i++) {
     const itemLabel = `${label}[${i}]`;
-    const entries = safeReadPlainObject(items[i], itemLabel, errors);
+    const entries = readPlainEntries(items[i], itemLabel, errors);
     if (!entries) continue;
 
     for (const key of entries.keys()) {
@@ -819,7 +601,7 @@ function validateCommandHooks(
 
     let args: string[] | undefined;
     if (entries.has("args") && entries.get("args") !== undefined) {
-      const rawArgs = safeReadArray(entries.get("args"), `${itemLabel}.args`, MAX_COMMAND_ARGS, errors);
+      const rawArgs = readArrayItems(entries.get("args"), `${itemLabel}.args`, MAX_COMMAND_ARGS, errors);
       if (rawArgs) {
         args = [];
         for (let j = 0; j < rawArgs.length; j++) {
@@ -839,7 +621,7 @@ function validateCommandHooks(
 
     let env: Record<string, string> | undefined;
     if (entries.has("env") && entries.get("env") !== undefined) {
-      const envEntries = safeReadPlainObject(entries.get("env"), `${itemLabel}.env`, errors);
+      const envEntries = readPlainEntries(entries.get("env"), `${itemLabel}.env`, errors);
       if (envEntries) {
         if (envEntries.size > MAX_COMMAND_ENV_VARS) {
           errors.push(`${itemLabel}.env: exceeds maximum of ${MAX_COMMAND_ENV_VARS} variables.`);
@@ -864,7 +646,7 @@ function validateCommandHooks(
               );
               continue;
             }
-            defineOwn(env, k, v);
+            defineOwnProp(env, k, v);
           }
         }
       }
@@ -911,7 +693,7 @@ export function validateContractFixtures(raw: unknown): FixtureValidationResult 
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  const entries = safeReadPlainObject(raw, "fixtures", errors);
+  const entries = readPlainEntries(raw, "fixtures", errors);
   if (!entries) {
     return { valid: false, errors, warnings };
   }
@@ -926,13 +708,13 @@ export function validateContractFixtures(raw: unknown): FixtureValidationResult 
 
   // 1. seedFiles
   if (entries.has("seedFiles") && entries.get("seedFiles") !== undefined) {
-    const rawSeeds = safeReadArray(entries.get("seedFiles"), "fixtures.seedFiles", MAX_FIXTURE_SEED_FILES, errors);
+    const rawSeeds = readArrayItems(entries.get("seedFiles"), "fixtures.seedFiles", MAX_FIXTURE_SEED_FILES, errors);
     if (rawSeeds) {
       const seeds: FixtureSeedFile[] = [];
       const seenSeedPaths = new Set<string>();
       for (let i = 0; i < rawSeeds.length; i++) {
         const itemLabel = `fixtures.seedFiles[${i}]`;
-        const seedEntries = safeReadPlainObject(rawSeeds[i], itemLabel, errors);
+        const seedEntries = readPlainEntries(rawSeeds[i], itemLabel, errors);
         if (!seedEntries) continue;
 
         for (const key of seedEntries.keys()) {
@@ -1009,7 +791,7 @@ export function validateContractFixtures(raw: unknown): FixtureValidationResult 
 
   // 2. snapshotPaths
   if (entries.has("snapshotPaths") && entries.get("snapshotPaths") !== undefined) {
-    const rawSnaps = safeReadArray(
+    const rawSnaps = readArrayItems(
       entries.get("snapshotPaths"),
       "fixtures.snapshotPaths",
       MAX_FIXTURE_SNAPSHOT_PATHS,
@@ -1934,60 +1716,32 @@ function collectExtraSecrets(
   commandHooks?: readonly FixtureCommandHook[]
 ): Set<string> {
   const secrets = new Set<string>();
-  const addSecretCandidate = (rawVal: string): void => {
-    const raw = rawVal.trim();
-    if (raw.length >= 4 && !HAS_VAR_PLACEHOLDER_RE.test(raw)) {
-      secrets.add(raw);
-      const m = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i.exec(raw);
-      if (m && m[1].trim().length >= 4) secrets.add(m[1].trim());
-    }
-  };
-  const recordFromHeaders = (headers?: Record<string, string>): void => {
-    if (!headers || typeof headers !== "object") return;
-    let keys: string[];
-    try {
-      keys = Object.keys(headers);
-    } catch {
-      return;
-    }
-    for (const key of keys) {
-      if (isForbiddenObjectKey(key) || !isSensitiveHeaderName(key)) continue;
-      let desc: PropertyDescriptor | undefined;
-      try {
-        desc = Object.getOwnPropertyDescriptor(headers, key);
-      } catch {
-        continue;
-      }
-      if (!desc || !("value" in desc) || typeof desc.value !== "string") continue;
-      addSecretCandidate(desc.value);
-    }
-  };
-  const recordFromEnv = (env?: Record<string, string>): void => {
-    if (!env || typeof env !== "object") return;
-    let keys: string[];
-    try {
-      keys = Object.keys(env);
-    } catch {
-      return;
-    }
-    for (const key of keys) {
-      if (isForbiddenObjectKey(key) || !SENSITIVE_ENV_KEY_RE.test(key)) continue;
-      let desc: PropertyDescriptor | undefined;
-      try {
-        desc = Object.getOwnPropertyDescriptor(env, key);
-      } catch {
-        continue;
-      }
-      if (!desc || !("value" in desc) || typeof desc.value !== "string") continue;
-      addSecretCandidate(desc.value);
-    }
-  };
-  recordFromHeaders(optionsHeaders);
+  const opts = { skipVarPlaceholders: true };
+  collectHeaderSecrets(secrets, optionsHeaders, opts);
   if (httpHooks) {
-    for (const h of httpHooks) recordFromHeaders(h.headers);
+    for (const h of httpHooks) collectHeaderSecrets(secrets, h.headers, opts);
   }
   if (commandHooks) {
-    for (const c of commandHooks) recordFromEnv(c.env);
+    for (const c of commandHooks) {
+      if (!c.env || typeof c.env !== "object") continue;
+      let keys: string[];
+      try {
+        keys = Object.keys(c.env);
+      } catch {
+        continue;
+      }
+      for (const key of keys) {
+        if (isForbiddenObjectKey(key) || !isSensitiveKeyName(key)) continue;
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(c.env, key);
+        } catch {
+          continue;
+        }
+        if (!desc || !("value" in desc) || typeof desc.value !== "string") continue;
+        collectSecretValue(secrets, desc.value, opts);
+      }
+    }
   }
   return secrets;
 }
@@ -2005,7 +1759,7 @@ function buildCombinedSecretVars(
         if (isForbiddenObjectKey(k)) continue;
         const desc = Object.getOwnPropertyDescriptor(vars, k);
         if (desc && "value" in desc && typeof desc.value === "string") {
-          defineOwn(out, k, desc.value);
+          defineOwnProp(out, k, desc.value);
         }
       }
       return out;
@@ -2020,7 +1774,7 @@ function buildCombinedSecretVars(
         if (isForbiddenObjectKey(k)) continue;
         const desc = Object.getOwnPropertyDescriptor(vars, k);
         if (desc && "value" in desc && typeof desc.value === "string") {
-          defineOwn(combined, k, desc.value);
+          defineOwnProp(combined, k, desc.value);
         }
       }
     } catch {
@@ -2030,7 +1784,7 @@ function buildCombinedSecretVars(
   let idx = 0;
   for (const secret of extraSecrets!) {
     if (secret.length >= 4) {
-      defineOwn(combined, `__fixture_extra_${idx++}`, secret);
+      defineOwnProp(combined, `__fixture_extra_${idx++}`, secret);
     }
   }
   return combined;
@@ -2095,7 +1849,7 @@ function interpolateJsonWithVars(
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(node as Record<string, unknown>)) {
       if (isForbiddenObjectKey(key)) continue;
-      defineOwn(out, key, interpolateJsonWithVars((node as Record<string, unknown>)[key], vars, depth + 1));
+      defineOwnProp(out, key, interpolateJsonWithVars((node as Record<string, unknown>)[key], vars, depth + 1));
     }
     return out;
   }
@@ -2124,7 +1878,7 @@ function mergeHttpHeaders(
       delete out[prevKey];
     }
     lowerToKey.set(lower, name);
-    defineOwn(out, name, rawValue);
+    defineOwnProp(out, name, rawValue);
   };
 
   if (baseHeaders && typeof baseHeaders === "object") {
@@ -2280,7 +2034,7 @@ async function executeHttpHook(
         payload = JSON.stringify(interpolatedBody);
         const hasContentType = Object.keys(headers).some((k) => k.toLowerCase() === "content-type");
         if (!hasContentType) {
-          defineOwn(headers, "content-type", "application/json");
+          defineOwnProp(headers, "content-type", "application/json");
         }
       }
     }
@@ -2288,7 +2042,6 @@ async function executeHttpHook(
     const timeoutMs = clampHookTimeout(hook.timeoutMs, options.timeoutMs);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref?.();
 
     const fetchFn = options.fetchImpl ?? globalThis.fetch;
     if (typeof fetchFn !== "function") {
@@ -2821,19 +2574,19 @@ export function formatPrettyFixtureSummary(
   options: FormatPrettyFixtureSummaryOptions = {}
 ): string {
   const useColor = options.color === true;
-  const banner = style("[FIXTURES]", `${ANSI.bold}${ANSI.cyan}`, useColor);
+  const banner = styleAnsi("[FIXTURES]", `${ANSI.bold}${ANSI.cyan}`, useColor);
 
   if (!summary.applied) {
-    return `${banner} ${style("SKIPPED", ANSI.dim, useColor)} (no fixtures applied)`;
+    return `${banner} ${styleAnsi("SKIPPED", ANSI.dim, useColor)} (no fixtures applied)`;
   }
 
   const lines: string[] = [];
   const hasWarnings = summary.warnings.length > 0 || summary.failedHooks > 0;
   const statusLabel = !summary.rolledBack
-    ? style("ROLLBACK INCOMPLETE", `${ANSI.bold}${ANSI.red}`, useColor)
+    ? styleAnsi("ROLLBACK INCOMPLETE", `${ANSI.bold}${ANSI.red}`, useColor)
     : hasWarnings
-      ? style("ROLLED BACK (WITH WARNINGS)", `${ANSI.bold}${ANSI.yellow}`, useColor)
-      : style("ROLLED BACK", `${ANSI.bold}${ANSI.green}`, useColor);
+      ? styleAnsi("ROLLED BACK (WITH WARNINGS)", `${ANSI.bold}${ANSI.yellow}`, useColor)
+      : styleAnsi("ROLLED BACK", `${ANSI.bold}${ANSI.green}`, useColor);
 
   const totalMs = Number.isFinite(summary.totalDurationMs) ? Math.max(0, Math.round(summary.totalDurationMs)) : 0;
   lines.push(`${banner} ${statusLabel} (${totalMs}ms)`);
@@ -2846,14 +2599,14 @@ export function formatPrettyFixtureSummary(
     `cmd ${summary.commandSetupCount} setup / ${summary.commandTeardownCount} teardown`
   ];
   if (summary.failedHooks > 0) {
-    hookParts.push(style(`${summary.failedHooks} failed`, ANSI.red, useColor));
+    hookParts.push(styleAnsi(`${summary.failedHooks} failed`, ANSI.red, useColor));
   }
   lines.push(`Hooks:    ${hookParts.join(", ")}`);
 
   if (Array.isArray(summary.records) && summary.records.length > 0) {
     lines.push("Phases:");
     for (const rec of summary.records.slice(0, MAX_PRETTY_RECORDS)) {
-      const badge = rec.ok ? style("OK", ANSI.green, useColor) : style("FAIL", ANSI.red, useColor);
+      const badge = rec.ok ? styleAnsi("OK", ANSI.green, useColor) : styleAnsi("FAIL", ANSI.red, useColor);
       const safeKind = sanitizeSingleLine(String(rec.kind), 32);
       const safeTarget = sanitizeSingleLine(String(rec.target), 120);
       const meta: string[] = [];
@@ -2867,7 +2620,7 @@ export function formatPrettyFixtureSummary(
     }
     if (summary.records.length > MAX_PRETTY_RECORDS) {
       lines.push(
-        `  ${style(`... and ${summary.records.length - MAX_PRETTY_RECORDS} more`, ANSI.dim, useColor)}`
+        `  ${styleAnsi(`... and ${summary.records.length - MAX_PRETTY_RECORDS} more`, ANSI.dim, useColor)}`
       );
     }
   }
@@ -2875,11 +2628,11 @@ export function formatPrettyFixtureSummary(
   if (Array.isArray(summary.warnings) && summary.warnings.length > 0) {
     lines.push("Warnings:");
     for (const warning of summary.warnings.slice(0, MAX_PRETTY_WARNINGS)) {
-      lines.push(`  - ${style(sanitizeSingleLine(String(warning), 220), ANSI.yellow, useColor)}`);
+      lines.push(`  - ${styleAnsi(sanitizeSingleLine(String(warning), 220), ANSI.yellow, useColor)}`);
     }
     if (summary.warnings.length > MAX_PRETTY_WARNINGS) {
       lines.push(
-        `  ${style(`... and ${summary.warnings.length - MAX_PRETTY_WARNINGS} more`, ANSI.dim, useColor)}`
+        `  ${styleAnsi(`... and ${summary.warnings.length - MAX_PRETTY_WARNINGS} more`, ANSI.dim, useColor)}`
       );
     }
   }

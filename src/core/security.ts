@@ -8,6 +8,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo"]);
+
+export const ANSI = {
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  red: "\x1b[31m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  cyan: "\x1b[36m"
+} as const;
+
+export function styleAnsi(text: string, codes: string, useColor: boolean): string {
+  return useColor ? `${codes}${text}${ANSI.reset}` : text;
+}
+
 export const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 export function isForbiddenObjectKey(key: string): boolean {
@@ -20,6 +36,16 @@ const ASCII_UPPER_RE = /[A-Z]+/g;
 export function asciiLower(value: string): string {
   if (typeof value !== "string" || !value) return "";
   return value.replace(ASCII_UPPER_RE, (m) => m.toLowerCase());
+}
+
+/** Expands leading `~`, `~/`, or `~\` against `os.homedir()`. */
+export function expandLeadingTilde(rawPath: string): string {
+  if (typeof rawPath !== "string") return "";
+  if (rawPath === "~") return os.homedir();
+  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
+    return path.join(os.homedir(), rawPath.slice(2));
+  }
+  return rawPath;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -36,6 +62,15 @@ const HAS_UNSAFE_TERMINAL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e
 const UNSAFE_TERMINAL_CONTROLS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
 // eslint-disable-next-line no-control-regex
 const UNSAFE_PATH_CONTROL_RE = /[\x00-\x1f\x7f]/;
+// C0/DEL/C1 controls, Unicode line separators, and bidi overrides.
+// eslint-disable-next-line no-control-regex
+export const STRICT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+// HTTP header values allow SP (0x20) and HTAB (0x09) but never NUL, CR, LF, other C0, DEL, C1, or bidi.
+// eslint-disable-next-line no-control-regex
+export const HEADER_VALUE_UNSAFE_RE = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+export const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+export const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+export const USERINFO_IN_FIRST_SEG_RE = /^\/[^/?#]*@/;
 
 /**
  * Strictly O(N) linear-time stripper for ANSI CSI/OSC/DCS/APC/PM/SOS, standalone ESC,
@@ -62,6 +97,34 @@ const TOKEN_RE = /[^\s"'`<>()[\]{}=]+/g;
 const HOLDOUT_FILENAME_RE = /^holdouts?(?:-[a-z0-9._-]+)?\.json(?:\.tmp)?$/i;
 const HOLDOUT_TOKEN_RE =
   /(?:^|[\\/_])holdouts?(?:-[a-z0-9._-]{1,64})?\.json(?:\.tmp)?(?:$|[?#:,;.])|\bholdouts?(?:-[a-z0-9._-]{1,64})?\.json(?:\.tmp)?\b/i;
+
+const SENSITIVE_HEADER_NAME_RE =
+  /(?:authorization|proxy[-_]?authorization|www[-_]?authenticate|proxy[-_]?authenticate|authentication|cookie|set[-_]?cookie|api[-_]?key|apikey|token(?!s(?:$|[a-z0-9_.\-\[\]])|iz(?:e|ed|es|ing|er|ers|ation)|[_.\-]?(?:counts?|limits?|usage|budget|rate)(?:$|[_.\-\[\]0-9]))|(?:^tokens$|(?:auth|access|refresh|id|session|bearer|api|csrf|xsrf|secret|oauth|jwt)[-_.]?tokens(?=$|[-_.]))|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session(?:[-_]?id)?|jwt|hmac|signature|signing[-_]?key|webhook[-_]?secret|(?:^|[-_])auth(?:[-_](?:tokens?|key|secret|header|code|ticket|credential))?$|(?:^|[-_])sig(?:$|[-_]))/i;
+const SENSITIVE_QUERY_PARAM_NAME_RE =
+  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?(?:id|token)|sig|signature|private[_-]?key|csrf[_-]?token|xsrf[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|credential|x-[a-z0-9-]{0,32}(?:key|token|secret|auth|csrf|xsrf))$/i;
+export const SENSITIVE_KEY_NAME_RE =
+  /(?:secret|token(?!s(?:$|[a-z0-9_.\-\[\]])|iz(?:e|ed|es|ing|er|ers|ation)|[_.\-]?(?:counts?|limits?|usage|budget|rate)(?:$|[_.\-\[\]0-9]))|(?:^tokens$|(?:auth|access|refresh|id|session|bearer|api|csrf|xsrf|secret|oauth|jwt)[_.\-]?tokens(?=$|[_.\-\[\]]))|password|passwd|passphrase|authorization|authentication|cookie|session|jwt|api[_-]?key|apikey|private[_-]?key|signing[_-]?key|webhook[_-]?secret|csrf|xsrf|cred(?:ential)?|auth[_-]?(?:header|key|code|ticket|user|pass))|(?:^|[_.\-[\]])(?:auth|sid|sig|signature)$|(?:^|[_.\-[\]])(?:sid|sig|signature)[_.\-[\]]|^x-[a-z0-9-]{0,24}(?:key|tokens?|secret|auth)$/i;
+
+export function isSensitiveHeaderName(name: string): boolean {
+  if (typeof name !== "string") return false;
+  const cleaned = stripTerminalEscapes(name).trim();
+  if (!cleaned) return false;
+  return SENSITIVE_HEADER_NAME_RE.test(cleaned);
+}
+
+export function isSensitiveQueryParamName(name: string): boolean {
+  if (typeof name !== "string") return false;
+  const cleaned = stripTerminalEscapes(name).trim();
+  if (!cleaned) return false;
+  return SENSITIVE_QUERY_PARAM_NAME_RE.test(cleaned);
+}
+
+export function isSensitiveKeyName(name: string): boolean {
+  if (typeof name !== "string") return false;
+  const cleaned = stripTerminalEscapes(name).trim();
+  if (!cleaned) return false;
+  return SENSITIVE_KEY_NAME_RE.test(cleaned);
+}
 
 const VAULT_ENV_ASSIGN_RE =
   /(\bVIBECODE_VAULT_DIR\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;})&#]+)/gi;
@@ -126,31 +189,46 @@ function isTrivialVaultPath(raw: string): boolean {
   const noTrailing = trimmed.replace(/[\\/]+$/, "");
   if (noTrailing.length < 3 || noTrailing === "." || noTrailing === "..") return true;
   if (path.parse(noTrailing).root === noTrailing) return true;
-  const abs = path.resolve(noTrailing);
+  const expanded = expandLeadingTilde(noTrailing);
+  const abs = path.resolve(expanded);
   if (abs === path.parse(abs).root) return true;
+  if ((noTrailing === "~" || noTrailing.startsWith("~/") || noTrailing.startsWith("~\\")) && abs === path.resolve(os.homedir())) {
+    return true;
+  }
   return false;
 }
 
-let cachedVault: { envVault: string; cwd: string; prefixes: string[]; realResolved: boolean } | null = null;
+let cachedVault: { envVault: string; cwd: string; homedir: string; prefixes: string[]; realResolved: boolean } | null = null;
 
 function getActiveVaultPrefixes(rawEnvVault?: string): string[] {
   const envVault = (rawEnvVault ?? process.env.VIBECODE_VAULT_DIR?.trim()) ?? "";
   if (!envVault || isTrivialVaultPath(envVault)) {
-    cachedVault = envVault ? { envVault, cwd: "", prefixes: [], realResolved: true } : null;
+    cachedVault = envVault ? { envVault, cwd: "", homedir: "", prefixes: [], realResolved: true } : null;
     return [];
   }
-  const cwd = path.isAbsolute(envVault) ? "" : process.cwd();
-  if (cachedVault && cachedVault.envVault === envVault && cachedVault.cwd === cwd && cachedVault.realResolved) {
+  const expandedEnv = expandLeadingTilde(envVault);
+  const homedir = os.homedir();
+  const cwd = path.isAbsolute(expandedEnv) ? "" : process.cwd();
+  if (
+    cachedVault &&
+    cachedVault.envVault === envVault &&
+    cachedVault.cwd === cwd &&
+    cachedVault.homedir === homedir &&
+    cachedVault.realResolved
+  ) {
     return cachedVault.prefixes;
   }
   const out = new Set<string>();
   const addVariant = (candidate: string): void => {
-    if (isTrivialVaultPath(candidate)) return;
+    if (!candidate || isTrivialVaultPath(candidate)) return;
     out.add(asciiLowerSlashExact(candidate.trim().replace(/[\\/]+$/, "")));
   };
   addVariant(envVault);
-  const absVault = path.resolve(envVault);
+  addVariant(expandedEnv);
+  const absVault = path.resolve(expandedEnv);
   addVariant(absVault);
+  const viaAncestor = resolvePathViaExistingAncestor(absVault);
+  if (viaAncestor) addVariant(viaAncestor);
   let realResolved = false;
   try {
     if (fs.existsSync(absVault)) {
@@ -169,11 +247,15 @@ function getActiveVaultPrefixes(rawEnvVault?: string): string[] {
     // ignore inaccessible vault path
   }
   const prefixes = [...out].sort((a, b) => b.length - a.length);
-  cachedVault = { envVault, cwd, prefixes, realResolved };
+  cachedVault = { envVault, cwd, homedir, prefixes, realResolved };
   return prefixes;
 }
 
-function redactSpacedVaultPrefixes(text: string, spacedPrefixes: readonly string[]): string {
+function redactSpacedVaultPrefixes(
+  text: string,
+  spacedPrefixes: readonly string[],
+  vaultToken = "[REDACTED_VAULT]"
+): string {
   let current = text;
   for (const needle of spacedPrefixes) {
     const normalized = asciiLowerSlashExact(current);
@@ -182,7 +264,7 @@ function redactSpacedVaultPrefixes(text: string, spacedPrefixes: readonly string
     let out = "";
     let cursor = 0;
     while (idx !== -1) {
-      out += current.slice(cursor, idx) + "[REDACTED_VAULT]";
+      out += current.slice(cursor, idx) + vaultToken;
       let end = idx + needle.length;
       while (end < current.length && !/[\s"'`<>()[\]{}=]/.test(current[end])) end++;
       cursor = end;
@@ -245,7 +327,11 @@ function safePercentDecode(raw: string): string {
   return parts.join("");
 }
 
-function redactEncodedVaultPrefixes(text: string, vaultPrefixes: readonly string[]): string {
+function redactEncodedVaultPrefixes(
+  text: string,
+  vaultPrefixes: readonly string[],
+  vaultToken = "[REDACTED_VAULT]"
+): string {
   if (vaultPrefixes.length === 0 || !text.includes("%")) return text;
   const needles = new Set<string>();
   const addEnc = (candidate: string): void => {
@@ -278,7 +364,7 @@ function redactEncodedVaultPrefixes(text: string, vaultPrefixes: readonly string
     let out = "";
     let cursor = 0;
     while (idx !== -1) {
-      out += current.slice(cursor, idx) + "[REDACTED_VAULT]";
+      out += current.slice(cursor, idx) + vaultToken;
       let end = idx + needle.length;
       while (end < current.length && !/[\s"'`<>()[\]{}=&#]/.test(current[end])) {
         if (
@@ -304,8 +390,12 @@ function testGlobalRe(re: RegExp, input: string): boolean {
   return re.test(input);
 }
 
-function redactPercentEncoded(text: string, vaultPrefixes: readonly string[]): string {
-  let out = redactEncodedVaultPrefixes(text, vaultPrefixes);
+function redactPercentEncoded(
+  text: string,
+  vaultPrefixes: readonly string[],
+  vaultToken = "[REDACTED_VAULT]"
+): string {
+  let out = redactEncodedVaultPrefixes(text, vaultPrefixes, vaultToken);
   const lower = asciiLower(out);
 
   if (lower.includes("%40") && lower.includes("%3a")) {
@@ -339,10 +429,10 @@ function redactPercentEncoded(text: string, vaultPrefixes: readonly string[]): s
       normDec.includes(".vibecode-vault") ||
       (normDec.includes("holdout") && (hasVaultOrHoldoutSegment(decoded) || HOLDOUT_TOKEN_RE.test(decoded)))
     ) {
-      return "[REDACTED_VAULT]";
+      return vaultToken;
     }
     for (const prefix of vaultPrefixes) {
-      if (normDec.includes(prefix) || normDecForm.includes(prefix)) return "[REDACTED_VAULT]";
+      if (normDec.includes(prefix) || normDecForm.includes(prefix)) return vaultToken;
     }
     if (
       (decoded.length >= 15 && testGlobalRe(STANDALONE_API_KEY_RE, decoded)) ||
@@ -360,22 +450,20 @@ function redactPercentEncoded(text: string, vaultPrefixes: readonly string[]): s
   return out;
 }
 
-/**
- * Redacts secrets, credentials, auth headers/tokens, sensitive query/env/JSON fields,
- * `.vibecode-vault` paths, holdout filenames, and active `VIBECODE_VAULT_DIR` paths
- * in strict O(N) linear time (ReDoS-proof).
- */
-export function redactSensitiveText(text: string): string {
+function redactSensitiveTextCore(text: string, vaultToken: string): string {
   let out = stripTerminalEscapes(String(text ?? ""));
   if (!out) return "";
 
   let norm = fastLowerSlash(out);
   const rawEnvVault = process.env.VIBECODE_VAULT_DIR?.trim() ?? "";
   if (!rawEnvVault) cachedVault = null;
+  const expandedEnvVault = rawEnvVault ? expandLeadingTilde(rawEnvVault) : "";
   const hasPercent = out.includes("%");
   const needsVaultCheck =
     rawEnvVault.length > 0 &&
-    (norm.includes("/") || hasPercent || (!rawEnvVault.includes("/") && !rawEnvVault.includes("\\")));
+    (norm.includes("/") ||
+      hasPercent ||
+      (!expandedEnvVault.includes("/") && !expandedEnvVault.includes("\\")));
   const vaultPrefixes = needsVaultCheck ? getActiveVaultPrefixes(rawEnvVault) : [];
   let candidateVaultPrefixes = vaultPrefixes;
   if (vaultPrefixes.length > 0 && norm.includes("//")) {
@@ -396,13 +484,13 @@ export function redactSensitiveText(text: string): string {
   if (matchedPrefixes.length > 0) {
     const spaced = matchedPrefixes.filter((p) => p.includes(" "));
     if (spaced.length > 0) {
-      out = redactSpacedVaultPrefixes(out, spaced);
+      out = redactSpacedVaultPrefixes(out, spaced, vaultToken);
       norm = fastLowerSlash(out);
     }
   }
 
   if (norm.includes("vibecode_vault_dir")) {
-    out = out.replace(VAULT_ENV_ASSIGN_RE, "$1[REDACTED_VAULT]");
+    out = out.replace(VAULT_ENV_ASSIGN_RE, `$1${vaultToken}`);
     norm = fastLowerSlash(out);
   }
 
@@ -410,15 +498,15 @@ export function redactSensitiveText(text: string): string {
   if (norm.includes(".vibecode-vault") || norm.includes("holdout") || tokenPrefixes.length > 0) {
     out = out.replace(TOKEN_RE, (tok) => {
       const normTok = fastLowerSlash(tok);
-      if (normTok.includes(".vibecode-vault")) return "[REDACTED_VAULT]";
+      if (normTok.includes(".vibecode-vault")) return vaultToken;
       if (
         normTok.includes("holdout") &&
         ((normTok.includes("/") && hasVaultOrHoldoutSegment(tok)) || HOLDOUT_TOKEN_RE.test(tok))
       ) {
-        return "[REDACTED_VAULT]";
+        return vaultToken;
       }
       for (const prefix of tokenPrefixes) {
-        if (normTok.includes(prefix)) return "[REDACTED_VAULT]";
+        if (normTok.includes(prefix)) return vaultToken;
       }
       return tok;
     });
@@ -471,9 +559,26 @@ export function redactSensitiveText(text: string): string {
     out = out.replace(AUTH_SCHEME_TOKEN_RE, "$1[REDACTED]");
   }
   if (out.includes("%")) {
-    out = redactPercentEncoded(out, vaultPrefixes);
+    out = redactPercentEncoded(out, vaultPrefixes, vaultToken);
   }
   return out.length >= 15 ? out.replace(STANDALONE_API_KEY_RE, "[REDACTED]") : out;
+}
+
+/**
+ * Redacts secrets, credentials, auth headers/tokens, sensitive query/env/JSON fields,
+ * `.vibecode-vault` paths, holdout filenames, and active `VIBECODE_VAULT_DIR` paths
+ * (including tilde `~/...` forms) in strict O(N) linear time (ReDoS-proof).
+ */
+export function redactSensitiveText(text: string): string {
+  return redactSensitiveTextCore(text, "[REDACTED_VAULT]");
+}
+
+/**
+ * Variant of `redactSensitiveText` allowing an explicit vault replacement token
+ * (such as `"[REDACTED_VAULT_PATH]"` for MCP responses).
+ */
+export function redactSensitiveTextWithOptions(text: string, options: { vaultToken?: string } = {}): string {
+  return redactSensitiveTextCore(text, options.vaultToken || "[REDACTED_VAULT]");
 }
 
 /** Redacts text, strips escapes, collapses whitespace to a single line, and optionally bounds length. */
@@ -553,6 +658,11 @@ export function isPathWithinDir(
   return true;
 }
 
+/** Alias for `isPathWithinDir(targetPath, baseDir, { allowEqual: true })`. */
+export function isInsideOrEqualDir(targetPath: string, baseDir: string): boolean {
+  return isPathWithinDir(targetPath, baseDir, { allowEqual: true });
+}
+
 /** Checks path segments split on `/` or `\` for `.vibecode-vault`, `holdout`/`holdouts`, or `holdout(s)-*.json`. */
 export function hasVaultOrHoldoutSegment(relPath: string): boolean {
   if (typeof relPath !== "string" || !relPath) return false;
@@ -574,10 +684,15 @@ export function hasVaultOrHoldoutSegment(relPath: string): boolean {
 function collectVaultRoots(): string[] {
   const roots: string[] = [];
   const addRoot = (raw: string): void => {
-    if (isTrivialVaultPath(raw)) return;
-    const abs = path.resolve(raw);
+    const expanded = expandLeadingTilde(raw.trim());
+    if (isTrivialVaultPath(raw) || isTrivialVaultPath(expanded)) return;
+    const abs = path.resolve(expanded);
     if (abs === path.parse(abs).root) return;
     roots.push(abs);
+    const viaAncestor = resolvePathViaExistingAncestor(abs);
+    if (viaAncestor && viaAncestor !== abs && viaAncestor !== path.parse(viaAncestor).root) {
+      roots.push(viaAncestor);
+    }
     try {
       if (fs.existsSync(abs)) {
         const real = fs.realpathSync(abs);
@@ -589,28 +704,64 @@ function collectVaultRoots(): string[] {
   };
   addRoot(path.join(os.homedir(), ".vibecode-vault"));
   const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (envVault && !isTrivialVaultPath(envVault)) addRoot(envVault);
+  if (envVault) addRoot(envVault);
   return roots;
 }
 
-function resolvePathViaExistingAncestor(absPath: string): string | null {
-  let probe = absPath;
-  const trailing: string[] = [];
-  for (let steps = 0; steps < 64; steps++) {
-    try {
-      if (fs.existsSync(probe)) {
+/**
+ * Resolves `absPath` via its deepest existing ancestor (following intermediate or dangling
+ * symlinks across arbitrary path depth) while rejecting symlink cycles and > `maxHops` chains.
+ */
+export function resolvePathViaExistingAncestor(absPath: string, maxHops = 32): string | null {
+  if (typeof absPath !== "string" || !absPath.trim() || UNSAFE_PATH_CONTROL_RE.test(absPath)) {
+    return null;
+  }
+  const visited = new Set<string>();
+  const walk = (candidate: string, hopsLeft: number): string | null => {
+    const resolved = path.resolve(candidate);
+    const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    if (visited.has(key) || hopsLeft < 0) return null;
+    visited.add(key);
+
+    let probe = resolved;
+    const trailing: string[] = [];
+    while (true) {
+      let lstat: fs.Stats;
+      try {
+        lstat = fs.lstatSync(probe);
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          const parent = path.dirname(probe);
+          if (parent === probe) return null;
+          trailing.push(path.basename(probe));
+          probe = parent;
+          continue;
+        }
+        return null;
+      }
+
+      if (lstat.isSymbolicLink()) {
+        let linkTarget: string;
+        try {
+          linkTarget = fs.readlinkSync(probe);
+        } catch {
+          return null;
+        }
+        const nextBase = path.resolve(path.dirname(probe), linkTarget);
+        const nextFull = trailing.length > 0 ? path.join(nextBase, ...trailing.reverse()) : nextBase;
+        return walk(nextFull, hopsLeft - 1);
+      }
+
+      try {
         const realAncestor = fs.realpathSync(probe);
         return trailing.length > 0 ? path.join(realAncestor, ...trailing.reverse()) : realAncestor;
+      } catch {
+        return null;
       }
-    } catch {
-      return null;
     }
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    trailing.push(path.basename(probe));
-    probe = parent;
-  }
-  return null;
+  };
+  return walk(absPath, Math.max(0, Math.floor(maxHops)));
 }
 
 /**
@@ -621,12 +772,13 @@ export function isInsideVaultDirectory(targetPath: string): boolean {
   if (typeof targetPath !== "string" || !targetPath.trim()) return false;
   const trimmed = targetPath.trim();
   if (UNSAFE_PATH_CONTROL_RE.test(trimmed)) return false;
-  if (hasVaultOrHoldoutSegment(trimmed)) return true;
+  const expanded = expandLeadingTilde(trimmed);
+  if (hasVaultOrHoldoutSegment(trimmed) || hasVaultOrHoldoutSegment(expanded)) return true;
 
   const normalizedTarget =
-    process.platform === "win32" && trimmed.startsWith("\\\\?\\")
-      ? trimmed.slice(4)
-      : trimmed;
+    process.platform === "win32" && expanded.startsWith("\\\\?\\")
+      ? expanded.slice(4)
+      : expanded;
   const resolved = path.resolve(normalizedTarget);
   const candidates = new Set<string>([resolved]);
 
@@ -691,4 +843,1117 @@ export function isSecretRelativePath(
   if (options.allowEnvExample && ENV_EXAMPLE_NAMES.has(baseName)) return false;
   if (SECRET_EXACT_NAMES.has(baseName) || baseName.includes(".secret")) return true;
   return SECRET_FILE_EXTENSIONS.has(path.posix.extname(baseName));
+}
+
+/** Rejects Windows ADS colons, leading whitespace, NTFS trailing dots/spaces, control chars, and Windows reserved device names. */
+export function hasUnsafeRelativeSegment(relPath: string): boolean {
+  if (typeof relPath !== "string") return true;
+  if (STRICT_CONTROL_CHARS_RE.test(relPath)) return true;
+  for (const seg of relPath.split(/[/\\]+/)) {
+    if (!seg || seg === "." || seg === "..") continue;
+    if (seg.includes(":")) return true;
+    if (/^\s|[.\s]$/.test(seg)) return true;
+    if (WINDOWS_RESERVED_NAME_RE.test(seg)) return true;
+  }
+  return false;
+}
+
+export interface ValidateSafeWorkspaceRelPathOptions {
+  label?: string;
+  forbiddenSegments?: ReadonlySet<string>;
+  allowEnvExample?: boolean;
+  blockVaultOrHoldout?: boolean;
+  blockSecretFiles?: boolean;
+}
+
+export type SafeWorkspaceRelPathResult =
+  | { ok: true; relPath: string }
+  | { ok: false; error: string };
+
+/** Validates and normalizes a workspace-relative path, rejecting traversal, NTFS/reserved tricks, protected dirs, vault, and secrets. */
+export function validateSafeWorkspaceRelPath(
+  raw: unknown,
+  options: ValidateSafeWorkspaceRelPathOptions = {}
+): SafeWorkspaceRelPathResult {
+  const label = options.label ?? "path";
+  if (typeof raw !== "string") {
+    return { ok: false, error: `${label}: path must be a non-empty string.` };
+  }
+  if (STRICT_CONTROL_CHARS_RE.test(raw)) {
+    return { ok: false, error: `${label}: path must not contain NUL or control characters.` };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: `${label}: path must not be empty.` };
+  }
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    path.isAbsolute(trimmed) ||
+    WINDOWS_DRIVE_ANY_RE.test(trimmed) ||
+    hasCrossPlatformPathEscape(trimmed)
+  ) {
+    return {
+      ok: false,
+      error: `${label}: path must be a relative path inside the workspace without traversal or drive prefixes.`
+    };
+  }
+
+  const slashNorm = trimmed.replace(/\\/g, "/");
+  const rawSegments = slashNorm.split("/");
+  const cleanSegments: string[] = [];
+  const blockVault = options.blockVaultOrHoldout !== false;
+
+  for (const seg of rawSegments) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      return { ok: false, error: `${label}: path traversal ("..") is not allowed.` };
+    }
+    if (/^\s|[.\s]$/.test(seg)) {
+      return { ok: false, error: `${label}: path segments must not have leading whitespace or trailing dots/spaces.` };
+    }
+    if (seg.includes(":")) {
+      return { ok: false, error: `${label}: path segments must not contain ":".` };
+    }
+    if (WINDOWS_RESERVED_NAME_RE.test(seg.trim())) {
+      return {
+        ok: false,
+        error: `${label}: path segment ${JSON.stringify(sanitizeSingleLine(seg, 32))} is a reserved device name.`
+      };
+    }
+    if (blockVault && hasVaultOrHoldoutSegment(seg)) {
+      return { ok: false, error: `${label}: touching vault or holdout paths is not allowed.` };
+    }
+    if (options.forbiddenSegments?.has(seg.toLowerCase())) {
+      return { ok: false, error: `${label}: touching protected directory "${seg}" is not allowed.` };
+    }
+    cleanSegments.push(seg);
+  }
+
+  if (cleanSegments.length === 0) {
+    return { ok: false, error: `${label}: path must refer to a file or subdirectory inside the workspace, not workspace root.` };
+  }
+
+  const normalized = cleanSegments.join("/");
+  if (blockVault && hasVaultOrHoldoutSegment(normalized)) {
+    return { ok: false, error: `${label}: touching vault or holdout paths is not allowed.` };
+  }
+  if (options.blockSecretFiles !== false && isSecretRelativePath(normalized, { allowEnvExample: options.allowEnvExample })) {
+    return { ok: false, error: `${label}: touching secret or credential files is not allowed.` };
+  }
+  return { ok: true, relPath: normalized };
+}
+
+export interface ValidateOriginRelativePathOptions {
+  maxLength?: number;
+  allowVarPlaceholders?: boolean;
+  varPlaceholderRe?: RegExp;
+}
+
+export type OriginRelativePathResult =
+  | { ok: true; path: string }
+  | { ok: false; error: string };
+
+const DEFAULT_VAR_PLACEHOLDER_RE = /\{\{\s*vars\.[A-Za-z_][A-Za-z0-9_.-]{0,63}\s*\}\}/g;
+
+/** Validates that a request path is strictly `/`-rooted on the target origin without SSRF overrides or userinfo. */
+export function validateOriginRelativePath(
+  raw: unknown,
+  label = "path",
+  options: ValidateOriginRelativePathOptions = {}
+): OriginRelativePathResult {
+  const maxLength = options.maxLength ?? 4096;
+  if (typeof raw !== "string") {
+    return { ok: false, error: `${label}: path must be a non-empty string starting with "/".` };
+  }
+  if (!raw || raw.length > maxLength) {
+    return { ok: false, error: `${label}: path must be between 1 and ${maxLength} characters.` };
+  }
+  if (STRICT_CONTROL_CHARS_RE.test(raw)) {
+    return { ok: false, error: `${label}: path must not contain control characters or CRLF.` };
+  }
+  if (!raw.startsWith("/")) {
+    return { ok: false, error: `${label}: path must be a relative origin path starting with "/".` };
+  }
+  if (raw.startsWith("//")) {
+    return { ok: false, error: `${label}: protocol-relative paths ("//...") are forbidden.` };
+  }
+  if (raw.includes("\\")) {
+    return { ok: false, error: `${label}: backslashes are forbidden in HTTP hook paths.` };
+  }
+  const beforeQuery = raw.split(/[?#]/, 1)[0] ?? raw;
+  if (beforeQuery.includes("://")) {
+    return { ok: false, error: `${label}: embedded URL schemes are forbidden in HTTP hook paths.` };
+  }
+  if (USERINFO_IN_FIRST_SEG_RE.test(raw)) {
+    return { ok: false, error: `${label}: userinfo-style "@"-delimited authority segments are forbidden.` };
+  }
+
+  let probe = raw;
+  if (options.allowVarPlaceholders !== false) {
+    const varRe = options.varPlaceholderRe ?? DEFAULT_VAR_PLACEHOLDER_RE;
+    varRe.lastIndex = 0;
+    probe = raw.replace(varRe, "placeholder");
+  }
+  try {
+    const parsed = new URL(probe, "http://fixture.invalid");
+    if (
+      parsed.origin !== "http://fixture.invalid" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.pathname.startsWith("//") ||
+      USERINFO_IN_FIRST_SEG_RE.test(parsed.pathname)
+    ) {
+      return { ok: false, error: `${label}: path must stay on the target origin without userinfo.` };
+    }
+  } catch {
+    return { ok: false, error: `${label}: path is not a valid relative URL path.` };
+  }
+  return { ok: true, path: raw };
+}
+
+const EXPLICIT_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const DISALLOWED_NO_SLASH_SCHEME_RE = /^(?:javascript|data|file|vbscript|blob|about|mailto|ftp|ftps|ws|wss|gopher):/i;
+const HOST_PORT_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\]):\d{1,5}(?:\/|$)/i;
+
+export interface ParseSafeHttpBaseUrlOptions {
+  allowWs?: boolean;
+  defaultProtocol?: "http" | "ws";
+}
+
+/** Parses and validates an HTTP(S) (or optional WS/WSS) base target URL without silently rewriting non-HTTP schemes. */
+export function parseSafeHttpBaseUrl(rawBase: string, options: ParseSafeHttpBaseUrlOptions = {}): URL {
+  if (typeof rawBase !== "string") throw new Error("target URL is empty");
+  if (STRICT_CONTROL_CHARS_RE.test(rawBase)) throw new Error("URL contains control characters");
+  const base = rawBase.trim();
+  if (!base) throw new Error("target URL is empty");
+  if (
+    /^(?:https?|wss?):\/\/\//i.test(base) ||
+    base.startsWith("//") ||
+    base.startsWith("\\")
+  ) {
+    throw new Error("malformed target URL");
+  }
+  const schemeEnd = base.indexOf("://");
+  if (schemeEnd >= 0) {
+    const after = base.slice(schemeEnd + 3);
+    const pathStart = after.search(/[/?#]/);
+    const authority = pathStart === -1 ? after : after.slice(0, pathStart);
+    if (authority.includes("\\")) {
+      throw new Error("malformed target URL authority");
+    }
+  } else if (/^(?:https?|wss?):\\/i.test(base)) {
+    throw new Error("malformed target URL");
+  }
+
+  const defaultProto = options.defaultProtocol === "ws" ? "ws" : "http";
+  let parsed: URL;
+  if (
+    DISALLOWED_NO_SLASH_SCHEME_RE.test(base) ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(base) ||
+    (EXPLICIT_SCHEME_RE.test(base) && !HOST_PORT_RE.test(base))
+  ) {
+    parsed = new URL(base);
+  } else {
+    parsed = new URL(`${defaultProto}://${base}`);
+  }
+
+  const isHttp = parsed.protocol === "http:" || parsed.protocol === "https:";
+  const isWs = parsed.protocol === "ws:" || parsed.protocol === "wss:";
+  if (options.allowWs) {
+    if (!isHttp && !isWs) {
+      throw new Error(`Unsupported URL protocol "${parsed.protocol}" (only http:, https:, ws:, and wss: are allowed)`);
+    }
+  } else if (!isHttp) {
+    throw new Error(`Unsupported URL protocol "${parsed.protocol}" (only http: and https: are allowed)`);
+  }
+  if (!parsed.hostname) {
+    throw new Error("target URL is missing a hostname");
+  }
+  return parsed;
+}
+
+export interface ResolveSafeTargetUrlOptions {
+  allowCrossOrigin?: boolean;
+  allowWs?: boolean;
+  defaultProtocol?: "http" | "ws";
+  normalizeWsProtocol?: boolean;
+  query?: Record<string, unknown>;
+}
+
+/**
+ * Resolves `pathOrUrl` against `baseUrl` while blocking `file://`, `data:`, `javascript:`,
+ * `//evil`, backslash authority overrides, userinfo injection, and (by default) cross-origin redirects.
+ */
+export function resolveSafeTargetUrl(
+  pathOrUrl: string,
+  baseUrl: string | URL,
+  options: ResolveSafeTargetUrlOptions = {}
+): URL {
+  if (typeof pathOrUrl !== "string") throw new Error("URL path must be a string");
+  if (STRICT_CONTROL_CHARS_RE.test(pathOrUrl)) throw new Error("URL contains control characters");
+  const base =
+    baseUrl instanceof URL
+      ? parseSafeHttpBaseUrl(baseUrl.toString(), { allowWs: options.allowWs, defaultProtocol: options.defaultProtocol })
+      : parseSafeHttpBaseUrl(baseUrl, { allowWs: options.allowWs, defaultProtocol: options.defaultProtocol });
+
+  const trimmed = pathOrUrl.trim() || "/";
+  if (trimmed.startsWith("//") || trimmed.startsWith("\\") || trimmed.startsWith("/\\")) {
+    throw new Error("HTTP input.path must not use protocol-relative or backslash authority overrides");
+  }
+  const schemeIdx = trimmed.indexOf("://");
+  if (schemeIdx >= 0) {
+    const after = trimmed.slice(schemeIdx + 3);
+    const pathStart = after.search(/[/?#]/);
+    const authority = pathStart === -1 ? after : after.slice(0, pathStart);
+    if (authority.includes("\\") || authority.includes("@")) {
+      throw new Error("URL path must not include backslashes or userinfo in authority");
+    }
+  } else if (/^(?:https?|wss?):\\/i.test(trimmed)) {
+    throw new Error("malformed URL path");
+  } else if (USERINFO_IN_FIRST_SEG_RE.test(trimmed)) {
+    throw new Error('URL path must not contain userinfo-style "@"-delimited first segment');
+  }
+
+  const resolved = new URL(trimmed, base);
+  const isHttp = resolved.protocol === "http:" || resolved.protocol === "https:";
+  const isWs = resolved.protocol === "ws:" || resolved.protocol === "wss:";
+  if (options.allowWs) {
+    if (!isHttp && !isWs) {
+      throw new Error(`Unsupported URL protocol "${resolved.protocol}" (only http:, https:, ws:, and wss: are allowed)`);
+    }
+  } else if (!isHttp) {
+    throw new Error(`Unsupported URL protocol "${resolved.protocol}" (only http: and https: are allowed)`);
+  }
+  if (!resolved.hostname) {
+    throw new Error("Resolved URL is missing a hostname");
+  }
+  if (resolved.pathname.startsWith("//")) {
+    throw new Error("URL path must not resolve to a protocol-relative path");
+  }
+  if (resolved.username !== base.username || resolved.password !== base.password) {
+    throw new Error("URL path must not inject userinfo credentials");
+  }
+  if (USERINFO_IN_FIRST_SEG_RE.test(resolved.pathname)) {
+    throw new Error('URL path must not resolve to a userinfo-style "@"-delimited segment');
+  }
+  if (options.allowCrossOrigin !== true && resolved.origin !== base.origin) {
+    throw new Error("HTTP input.path must not redirect to a different origin than target");
+  }
+
+  if (options.normalizeWsProtocol && isHttp) {
+    resolved.protocol = resolved.protocol === "https:" ? "wss:" : "ws:";
+  }
+
+  if (options.query !== undefined && isPlainObjectSafe(options.query)) {
+    for (const key of Object.keys(options.query)) {
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(options.query, key);
+      if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
+      const valStr = safePrimitiveToString(desc.value);
+      if (valStr === null) {
+        throw new Error(`Query parameter ${JSON.stringify(key)} must be a primitive value`);
+      }
+      if (STRICT_CONTROL_CHARS_RE.test(key) || STRICT_CONTROL_CHARS_RE.test(valStr)) {
+        throw new Error("Query parameter contains control characters");
+      }
+      resolved.searchParams.set(key, valStr);
+    }
+  }
+  return resolved;
+}
+
+// ---------------------------------------------------------------------------
+// Descriptor-safe Proxy / prototype-pollution helpers
+// ---------------------------------------------------------------------------
+
+export function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+export function safeLength(arr: readonly unknown[], maxLen = Number.MAX_SAFE_INTEGER): number {
+  try {
+    const len = arr.length;
+    if (typeof len !== "number" || !Number.isFinite(len) || len <= 0) return 0;
+    return Math.min(maxLen, Math.floor(len));
+  } catch {
+    return 0;
+  }
+}
+
+export function isPlainObjectSafe(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false;
+  if (safeIsArray(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+/** Proxy-safe object check accepting any non-null, non-array object (regardless of prototype). */
+export function isRecordSafe(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !safeIsArray(value);
+}
+
+/** Own data-property read that ignores prototype pollution, never triggers getters, and catches Proxy traps. */
+export function safeOwnProp(obj: unknown, key: string): unknown {
+  if (!isRecordSafe(obj) || isForbiddenObjectKey(key)) return undefined;
+  try {
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    return desc && "value" in desc ? desc.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type PropReadResult =
+  | { ok: true; present: boolean; value: unknown }
+  | { ok: false; error: string };
+
+export function safeReadOwnDataProp(obj: unknown, key: string, label: string): PropReadResult {
+  if (obj === null || obj === undefined || typeof obj !== "object") {
+    return { ok: true, present: false, value: undefined };
+  }
+  if (isForbiddenObjectKey(key)) {
+    return { ok: false, error: `${label}: forbidden property key ${JSON.stringify(sanitizeSingleLine(key, 64))}` };
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) return { ok: true, present: false, value: undefined };
+    if (!("value" in desc)) {
+      return {
+        ok: false,
+        error: `${label}.${sanitizeSingleLine(key, 64)} must be a plain data property (accessor getters are not allowed)`
+      };
+    }
+    return { ok: true, present: true, value: desc.value };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `${label}.${sanitizeSingleLine(key, 64)} could not be read safely: ${sanitizeSingleLine(msg, 160)}`
+    };
+  }
+}
+
+export function defineOwnProp<T = unknown>(obj: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+}
+
+export interface SafeReadPlainObjectOptions {
+  allowNullish?: boolean;
+  forbiddenKeyPolicy?: "reject" | "skip" | "keep";
+  includeNonEnumerable?: boolean;
+}
+
+export type SafePlainObjectResult =
+  | { ok: true; entries: Map<string, unknown> }
+  | { ok: false; kind: "not_plain" | "forbidden_key" | "accessor" | "proxy_error"; error: string; key?: string };
+
+export function safeReadPlainObject(
+  raw: unknown,
+  label: string,
+  options: SafeReadPlainObjectOptions = {}
+): SafePlainObjectResult {
+  if ((raw === undefined || raw === null) && options.allowNullish === true) {
+    return { ok: true, entries: new Map() };
+  }
+  const policy = options.forbiddenKeyPolicy ?? "reject";
+  try {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ok: false, kind: "not_plain", error: `${label}: must be a plain object.` };
+    }
+    const proto = Object.getPrototypeOf(raw);
+    if (proto !== Object.prototype && proto !== null) {
+      return { ok: false, kind: "not_plain", error: `${label}: must be a plain object.` };
+    }
+    const entries = new Map<string, unknown>();
+    for (const key of Object.getOwnPropertyNames(raw)) {
+      if (isForbiddenObjectKey(key)) {
+        if (policy === "reject") {
+          return {
+            ok: false,
+            kind: "forbidden_key",
+            key,
+            error: `${label}: forbidden property key ${JSON.stringify(sanitizeSingleLine(key, 64))}.`
+          };
+        }
+        if (policy === "skip") continue;
+      }
+      const desc = Object.getOwnPropertyDescriptor(raw, key);
+      if (!desc) continue;
+      if (!("value" in desc)) {
+        return {
+          ok: false,
+          kind: "accessor",
+          key,
+          error: `${label}.${sanitizeSingleLine(key, 64)}: accessor properties are not allowed.`
+        };
+      }
+      if (!options.includeNonEnumerable && !desc.enumerable) continue;
+      entries.set(key, desc.value);
+    }
+    return { ok: true, entries };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      kind: "proxy_error",
+      error: `${label}: object could not be read safely (${sanitizeSingleLine(msg, 160)}).`
+    };
+  }
+}
+
+export type SafeArrayResult =
+  | { ok: true; items: unknown[] }
+  | { ok: false; error: string };
+
+export function safeReadArray(raw: unknown, label: string, maxItems = 10_000): SafeArrayResult {
+  try {
+    if (!safeIsArray(raw)) {
+      return { ok: false, error: `${label}: must be an array.` };
+    }
+    const len = raw.length;
+    if (!Number.isInteger(len) || len < 0) {
+      return { ok: false, error: `${label}: invalid array length.` };
+    }
+    if (len > maxItems) {
+      return { ok: false, error: `${label}: exceeds maximum length of ${maxItems} (got ${len}).` };
+    }
+    const items: unknown[] = [];
+    for (let i = 0; i < len; i++) {
+      const desc = Object.getOwnPropertyDescriptor(raw, String(i));
+      if (!desc) {
+        return { ok: false, error: `${label}[${i}]: sparse array holes are not allowed.` };
+      }
+      if (!("value" in desc)) {
+        return { ok: false, error: `${label}[${i}]: accessor elements are not allowed.` };
+      }
+      items.push(desc.value);
+    }
+    return { ok: true, items };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `${label}: array could not be read safely (${sanitizeSingleLine(msg, 160)}).`
+    };
+  }
+}
+
+export function safePrimitiveToString(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return null;
+}
+
+export function safeString(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
+  if (typeof value === "symbol") return value.description ? `Symbol(${value.description})` : "Symbol()";
+  try {
+    return String(value);
+  } catch {
+    return "[unprintable]";
+  }
+}
+
+export function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+// ---------------------------------------------------------------------------
+// Secret collection, span-union redaction & deep object scrubbing
+// ---------------------------------------------------------------------------
+
+const COOKIE_ATTR_NAMES: ReadonlySet<string> = new Set([
+  "path",
+  "domain",
+  "expires",
+  "max-age",
+  "samesite",
+  "priority",
+  "httponly",
+  "secure"
+]);
+const VAR_TEMPLATE_VALUE_RE = /\{\{\s*vars\.[A-Za-z_][A-Za-z0-9_.-]{0,63}\s*\}\}/;
+
+export interface CollectSecretOptions {
+  minLength?: number;
+  skipVarPlaceholders?: boolean;
+}
+
+export interface CollectJsonSecretsOptions extends CollectSecretOptions {
+  maxDepth?: number;
+}
+
+export function collectSecretValue(
+  secrets: Set<string>,
+  raw: unknown,
+  options: CollectSecretOptions = {}
+): void {
+  if (typeof raw !== "string") return;
+  const minLen = options.minLength ?? 4;
+  const trimmed = raw.trim();
+  if (options.skipVarPlaceholders && VAR_TEMPLATE_VALUE_RE.test(trimmed)) return;
+  const record = (candidate: string): void => {
+    const c = candidate.trim();
+    if (
+      c.length < minLen ||
+      c === "[REDACTED]" ||
+      c === "[REDACTED_VAULT]" ||
+      c === "[REDACTED_VAULT_PATH]" ||
+      c === "[REDACTED_VAR]"
+    ) {
+      return;
+    }
+    if (options.skipVarPlaceholders && VAR_TEMPLATE_VALUE_RE.test(c)) return;
+    secrets.add(c);
+    if (c.includes("%")) {
+      try {
+        const dec = decodeURIComponent(c).trim();
+        if (dec.length >= minLen && dec !== c && dec !== "[REDACTED]") secrets.add(dec);
+      } catch {
+        // ignore malformed percent encoding
+      }
+    }
+  };
+  record(trimmed);
+  const authMatch = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i.exec(trimmed);
+  if (authMatch) record(authMatch[1]);
+  if (trimmed.includes("=")) {
+    for (const part of trimmed.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq > 0) {
+        const k = part.slice(0, eq).trim().toLowerCase();
+        const v = part.slice(eq + 1).trim();
+        if (!COOKIE_ATTR_NAMES.has(k)) record(v);
+      }
+    }
+  }
+}
+
+export function collectUrlSecrets(
+  secrets: Set<string>,
+  rawUrl: string,
+  options: CollectSecretOptions = {}
+): void {
+  if (typeof rawUrl !== "string") return;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return;
+
+  const schemeIdx = trimmed.indexOf("://");
+  if (schemeIdx > 0) {
+    const afterScheme = trimmed.slice(schemeIdx + 3);
+    const slashIdx = afterScheme.search(/[/?#]/);
+    const authority = slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
+    const atIdx = authority.lastIndexOf("@");
+    if (atIdx > 0) {
+      const userinfo = authority.slice(0, atIdx);
+      const colonIdx = userinfo.indexOf(":");
+      if (colonIdx >= 0) {
+        const user = userinfo.slice(0, colonIdx);
+        const pass = userinfo.slice(colonIdx + 1);
+        if (pass) {
+          collectSecretValue(secrets, pass, options);
+          if (user) collectSecretValue(secrets, `${user}:${pass}`, options);
+        }
+      } else if (userinfo.length >= 6) {
+        collectSecretValue(secrets, userinfo, options);
+      }
+    }
+  }
+  const qIdx = trimmed.indexOf("?");
+  if (qIdx >= 0) {
+    const hashIdx = trimmed.indexOf("#", qIdx);
+    const queryStr = hashIdx === -1 ? trimmed.slice(qIdx + 1) : trimmed.slice(qIdx + 1, hashIdx);
+    for (const part of queryStr.split("&")) {
+      const eq = part.indexOf("=");
+      if (eq > 0) {
+        const k = part.slice(0, eq).trim();
+        const v = part.slice(eq + 1);
+        if (isSensitiveQueryParamName(k) || isSensitiveKeyName(k)) collectSecretValue(secrets, v, options);
+      }
+    }
+  }
+
+  let parsed: URL;
+  try {
+    parsed = parseSafeHttpBaseUrl(trimmed, { allowWs: true });
+  } catch {
+    return;
+  }
+  if (parsed.password) {
+    collectSecretValue(secrets, parsed.password, options);
+    if (parsed.username) collectSecretValue(secrets, `${parsed.username}:${parsed.password}`, options);
+  } else if (parsed.username && parsed.username.length >= 6) {
+    collectSecretValue(secrets, parsed.username, options);
+  }
+  for (const [k, v] of parsed.searchParams.entries()) {
+    if (isSensitiveQueryParamName(k) || isSensitiveKeyName(k)) collectSecretValue(secrets, v, options);
+  }
+}
+
+export function collectHeaderSecrets(
+  secrets: Set<string>,
+  headers: unknown,
+  options: CollectSecretOptions = {}
+): void {
+  if (!isPlainObjectSafe(headers)) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(headers);
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    if (isForbiddenObjectKey(key)) continue;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(headers, key);
+    } catch {
+      continue;
+    }
+    if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
+    const s = safePrimitiveToString(desc.value);
+    if (s === null) continue;
+    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key) || redactSensitiveText(s) !== s) {
+      collectSecretValue(secrets, s, options);
+    }
+  }
+}
+
+export function collectJsonSecrets(
+  secrets: Set<string>,
+  node: unknown,
+  options: CollectJsonSecretsOptions = {}
+): void {
+  const maxDepth = options.maxDepth ?? 24;
+  const ancestors = new WeakSet<object>();
+  const visit = (cur: unknown, depth: number, parentSensitive: boolean): void => {
+    if (depth > maxDepth || cur === null || typeof cur !== "object") return;
+    if (ancestors.has(cur)) return;
+    ancestors.add(cur);
+    try {
+      if (safeIsArray(cur)) {
+        const len = safeLength(cur, 10_000);
+        for (let i = 0; i < len; i++) {
+          let desc: PropertyDescriptor | undefined;
+          try {
+            desc = Object.getOwnPropertyDescriptor(cur, String(i));
+          } catch {
+            continue;
+          }
+          if (!desc || !("value" in desc)) continue;
+          const elem = desc.value;
+          if (typeof elem === "string") {
+            if (parentSensitive || redactSensitiveText(elem) !== elem) collectSecretValue(secrets, elem, options);
+          } else if (elem !== null && typeof elem === "object") {
+            visit(elem, depth + 1, parentSensitive);
+          }
+        }
+        return;
+      }
+      if (!isPlainObjectSafe(cur)) return;
+      let keys: string[];
+      try {
+        keys = Object.keys(cur);
+      } catch {
+        return;
+      }
+      for (const k of keys) {
+        if (isForbiddenObjectKey(k)) continue;
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(cur, k);
+        } catch {
+          continue;
+        }
+        if (!desc || !("value" in desc)) continue;
+        const v = desc.value;
+        const keySens = parentSensitive || isSensitiveKeyName(k);
+        if (typeof v === "string") {
+          if (keySens || redactSensitiveText(v) !== v) collectSecretValue(secrets, v, options);
+        } else if (v !== null && typeof v === "object") {
+          visit(v, depth + 1, keySens);
+        }
+      }
+    } finally {
+      ancestors.delete(cur);
+    }
+  };
+  visit(node, 0, false);
+}
+
+/** Expands a secret literal into raw + URL-encoded, lower-hex, form `+`, encodeURI, and JSON-escaped variants. */
+export function expandSecretVariants(
+  base: string,
+  hasPercent: boolean,
+  hasPlus: boolean,
+  hasBackslash: boolean
+): string[] {
+  const out = [base];
+  const add = (make: () => string): void => {
+    try {
+      const v = make();
+      if (v.length >= 4 && v !== base) out.push(v);
+    } catch {
+      // ignore lone surrogates
+    }
+  };
+  if (hasPercent || hasPlus) {
+    let enc: string | undefined;
+    try {
+      enc = encodeURIComponent(base);
+    } catch {
+      // ignore lone surrogates
+    }
+    if (enc !== undefined && enc !== base) {
+      if (hasPercent && enc.length >= 4) {
+        out.push(enc);
+        const lower = enc.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+        if (lower !== enc) out.push(lower);
+      }
+      if (hasPlus) {
+        const plus = enc.replaceAll("%20", "+");
+        if (plus.length >= 4 && (hasPercent || !plus.includes("%"))) out.push(plus);
+      }
+    }
+    add(() => {
+      const form = new URLSearchParams([["", base]]).toString().slice(1);
+      if ((!hasPercent && form.includes("%")) || (!hasPlus && form.includes("+"))) return "";
+      return form;
+    });
+    add(() => {
+      const formLower = new URLSearchParams([["", base]])
+        .toString()
+        .slice(1)
+        .replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+      if ((!hasPercent && formLower.includes("%")) || (!hasPlus && formLower.includes("+"))) return "";
+      return formLower;
+    });
+    if (hasPercent) add(() => encodeURI(base));
+  }
+  if (hasBackslash) add(() => JSON.stringify(base).slice(1, -1));
+  return out;
+}
+
+/**
+ * Replaces all occurrences of `secrets` (raw and encoded variants) in strict O(N) span-union
+ * fashion so overlapping secrets and sentinel collisions cannot leave fragments.
+ */
+export function redactSecretSpans(
+  text: string,
+  secrets: Iterable<string>,
+  token = "[REDACTED]"
+): string {
+  if (!text) return "";
+  const hasPercent = text.includes("%");
+  const hasPlus = text.includes("+");
+  const hasBackslash = text.includes("\\");
+  const needles = new Set<string>();
+  for (const s of secrets) {
+    if (typeof s !== "string" || s.length < 4) continue;
+    for (const v of expandSecretVariants(s, hasPercent, hasPlus, hasBackslash)) {
+      needles.add(v);
+    }
+  }
+  if (needles.size === 0) return text;
+
+  const n = text.length;
+  let covered: Uint8Array | null = null;
+  for (const needle of needles) {
+    let idx = text.indexOf(needle);
+    if (idx === -1) continue;
+    if (covered === null) covered = new Uint8Array(n);
+    const len = needle.length;
+    for (; idx !== -1; idx = text.indexOf(needle, idx + len)) {
+      covered.fill(1, idx, idx + len);
+    }
+  }
+  if (covered === null) return text;
+
+  const parts: string[] = [];
+  for (let i = 0; i < n; ) {
+    if (covered[i] === 1) {
+      parts.push(token);
+      while (i < n && covered[i] === 1) i++;
+    } else {
+      const start = i;
+      while (i < n && covered[i] === 0) i++;
+      parts.push(text.slice(start, i));
+    }
+  }
+  return parts.join("");
+}
+
+export interface RedactDeepValueOptions {
+  maxDepth?: number;
+  maxNodes?: number;
+  maxArrayItems?: number;
+  redactText?: (text: string) => string;
+  sensitiveKeyMode?: "none" | "value" | "strings";
+  sensitivePathAware?: boolean;
+  preserveKeys?: ReadonlySet<string>;
+  unwrapError?: boolean;
+  sanitizeNonFiniteNumbers?: boolean;
+  stringifyNonJsonPrimitives?: boolean;
+  truncatedToken?: string;
+  circularToken?: string;
+}
+
+/**
+ * Error-aware, depth-capped, prototype-safe, descriptor-safe, and DAG-safe deep value redactor.
+ */
+export function redactDeepValue(value: unknown, options: RedactDeepValueOptions = {}): unknown {
+  const maxDepth = options.maxDepth ?? 24;
+  const maxNodes = options.maxNodes;
+  const maxArrayItems = options.maxArrayItems ?? 10_000;
+  const redactTextFn = options.redactText ?? ((s: string) => redactSensitiveText(s));
+  const sensitiveKeyMode = options.sensitiveKeyMode ?? "none";
+  const sensitivePathAware = options.sensitivePathAware === true;
+  const preserveKeys = options.preserveKeys;
+  const unwrapError = options.unwrapError !== false;
+  const sanitizeNonFiniteNumbers = options.sanitizeNonFiniteNumbers === true;
+  const stringifyNonJsonPrimitives = options.stringifyNonJsonPrimitives === true;
+  const truncatedToken = options.truncatedToken ?? "[Truncated]";
+  const circularToken = options.circularToken ?? "[Circular]";
+
+  const seen = new WeakSet<object>();
+  const cache = maxNodes !== undefined ? new Map<string, string>() : null;
+  let remaining = maxNodes ?? Number.POSITIVE_INFINITY;
+
+  const scrubStr = (raw: string): string => {
+    if (!cache) return redactTextFn(raw);
+    const hit = cache.get(raw);
+    if (hit !== undefined) return hit;
+    const red = redactTextFn(raw);
+    if (cache.size < (maxNodes ?? 2000)) cache.set(raw, red);
+    return red;
+  };
+
+  const visit = (cur: unknown, depth: number, forceStrings: boolean): unknown => {
+    if (remaining <= 0) return truncatedToken;
+    remaining--;
+
+    if (typeof cur === "string") {
+      if (forceStrings && cur.length > 0) return "[REDACTED]";
+      return scrubStr(cur);
+    }
+    if (cur === null || cur === undefined || typeof cur === "boolean") return cur;
+    if (typeof cur === "number") {
+      return sanitizeNonFiniteNumbers && !Number.isFinite(cur) ? null : cur;
+    }
+    if (typeof cur !== "object") {
+      return stringifyNonJsonPrimitives ? scrubStr(safeString(cur)) : cur;
+    }
+
+    if (unwrapError && cur instanceof Error) {
+      let msg = "";
+      try {
+        msg = typeof cur.message === "string" ? cur.message : safeString(cur);
+      } catch {
+        msg = "[Unreadable]";
+      }
+      return scrubStr(msg);
+    }
+
+    if (depth >= maxDepth) return truncatedToken;
+    if (seen.has(cur)) return circularToken;
+    seen.add(cur);
+    try {
+      if (safeIsArray(cur)) {
+        const len = safeLength(cur, maxArrayItems);
+        const outArr: unknown[] = [];
+        for (let i = 0; i < len; i++) {
+          if (remaining <= 0) {
+            outArr.push(truncatedToken);
+            break;
+          }
+          let desc: PropertyDescriptor | undefined;
+          try {
+            desc = Object.getOwnPropertyDescriptor(cur, String(i));
+          } catch {
+            outArr.push("[Unreadable]");
+            continue;
+          }
+          if (!desc) {
+            outArr.push(undefined);
+          } else if (!("value" in desc)) {
+            outArr.push("[Unreadable]");
+          } else {
+            outArr.push(visit(desc.value, depth + 1, forceStrings));
+          }
+        }
+        return outArr;
+      }
+
+      let keys: string[];
+      try {
+        keys = Object.keys(cur);
+      } catch {
+        return "[Unreadable]";
+      }
+
+      let pathSensitive = false;
+      if (sensitivePathAware) {
+        const pathProp = safeOwnProp(cur, "path");
+        if (typeof pathProp === "string") {
+          pathSensitive = isSensitiveKeyName(pathProp.replace(/\[[^\]]*\]/g, "").split(".").pop() ?? "") || isSensitiveKeyName(pathProp);
+        }
+      }
+
+      const out: Record<string, unknown> = {};
+      for (const k of keys) {
+        if (remaining <= 0) {
+          defineOwnProp(out, "_truncated", true);
+          break;
+        }
+        if (isForbiddenObjectKey(k)) continue;
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(cur, k);
+        } catch {
+          continue;
+        }
+        if (!desc || !("value" in desc)) continue;
+        const safeKey = scrubStr(k);
+        if (isForbiddenObjectKey(safeKey)) continue;
+        if (preserveKeys?.has(k)) {
+          defineOwnProp(out, safeKey, desc.value);
+          continue;
+        }
+        const keyIsSensitive = isSensitiveKeyName(k) || isSensitiveHeaderName(k);
+        if (sensitiveKeyMode === "value" && (keyIsSensitive || (pathSensitive && (k === "expected" || k === "actual")))) {
+          defineOwnProp(out, safeKey, "[REDACTED]");
+          continue;
+        }
+        const nextForce = forceStrings || (sensitiveKeyMode === "strings" && keyIsSensitive);
+        defineOwnProp(out, safeKey, visit(desc.value, depth + 1, nextForce));
+      }
+      return out;
+    } finally {
+      seen.delete(cur);
+    }
+  };
+
+  return visit(value, 0, false);
+}
+
+// ---------------------------------------------------------------------------
+// Holdout result detection & bounded UTF-8 file reading
+// ---------------------------------------------------------------------------
+
+/** Descriptor-safe check whether a parity result record belongs to a holdout invariant. */
+export function isHoldoutResultRecord(result: unknown): boolean {
+  if (!isRecordSafe(result)) return false;
+  const metrics = safeOwnProp(result, "metrics");
+  return (
+    safeOwnProp(metrics, "redacted") === true ||
+    safeOwnProp(metrics, "holdout") === true ||
+    typeof safeOwnProp(metrics, "holdoutHint") === "string" ||
+    safeOwnProp(result, "redacted") === true ||
+    safeOwnProp(result, "holdout") === true ||
+    typeof safeOwnProp(result, "holdoutHint") === "string"
+  );
+}
+
+export interface ReadBoundedFileOptions {
+  noFollow?: boolean;
+  rejectBinary?: boolean;
+  strictUtf8?: boolean;
+  stripBom?: boolean;
+}
+
+export type ReadBoundedFileResult =
+  | { ok: true; text: string; bytes: number }
+  | { ok: false; reason: "oversized" | "binary" | "not_file" | "unreadable"; size?: number; code?: string };
+
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const READ_CHUNK_SIZE = 64 * 1024;
+
+/** Reads up to `maxBytes` of a regular file (or open fd) safely into UTF-8 with O_NOFOLLOW and binary guards. */
+export function readBoundedFileUtf8(
+  filePathOrFd: string | number,
+  maxBytes: number,
+  options: ReadBoundedFileOptions = {}
+): ReadBoundedFileResult {
+  const limit = Math.max(0, Math.floor(maxBytes));
+  const ownFd = typeof filePathOrFd === "string";
+  const noFollowFlag =
+    options.noFollow !== false && typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+  let fd: number | null = ownFd ? null : (filePathOrFd as number);
+  try {
+    if (ownFd) {
+      if (options.noFollow !== false) {
+        const lstat = fs.lstatSync(filePathOrFd);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) return { ok: false, reason: "not_file" };
+        if (lstat.size > limit) return { ok: false, reason: "oversized", size: lstat.size };
+      }
+      fd = fs.openSync(filePathOrFd, fs.constants.O_RDONLY | noFollowFlag);
+    }
+
+    const stat = fs.fstatSync(fd!);
+    if (!stat.isFile()) return { ok: false, reason: "not_file" };
+    if (stat.size > limit) return { ok: false, reason: "oversized", size: stat.size };
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const scratch = Buffer.allocUnsafe(Math.min(READ_CHUNK_SIZE, limit + 1));
+    while (true) {
+      const remaining = limit - totalBytes + 1;
+      const toRead = Math.min(scratch.length, remaining);
+      const n = fs.readSync(fd!, scratch, 0, toRead, null);
+      if (n <= 0) break;
+      totalBytes += n;
+      if (totalBytes > limit) {
+        return { ok: false, reason: "oversized", size: totalBytes };
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, n)));
+    }
+
+    const buf = chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes);
+    if (options.rejectBinary && buf.includes(0)) {
+      return { ok: false, reason: "binary" };
+    }
+
+    let text: string;
+    if (options.strictUtf8) {
+      try {
+        text = STRICT_UTF8_DECODER.decode(buf);
+      } catch {
+        return { ok: false, reason: "binary" };
+      }
+    } else {
+      text = buf.toString("utf8");
+    }
+    if (options.stripBom && text.charCodeAt(0) === 0xfeff) {
+      text = text.slice(1);
+    }
+    return { ok: true, text, bytes: totalBytes };
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return { ok: false, reason: "unreadable", ...(typeof code === "string" ? { code } : {}) };
+  } finally {
+    if (ownFd && fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
 }

@@ -16,18 +16,54 @@ import {
 import { scoreReport } from "../dist/core/parity.js";
 import { makeDefaultContract } from "../dist/core/schema.js";
 import {
+  ANSI,
   FORBIDDEN_OBJECT_KEYS,
+  VALID_DOMAINS,
   asciiLower,
+  clampInt,
+  collectHeaderSecrets,
+  collectJsonSecrets,
+  collectSecretValue,
+  collectUrlSecrets,
+  defineOwnProp,
+  expandLeadingTilde,
   hasCrossPlatformPathEscape,
+  hasUnsafeRelativeSegment,
   hasVaultOrHoldoutSegment,
   isForbiddenObjectKey,
+  isHoldoutResultRecord,
+  isInsideOrEqualDir,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isPlainObjectSafe,
+  isRecordSafe,
   isSecretRelativePath,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  parseSafeHttpBaseUrl,
+  readBoundedFileUtf8,
+  redactDeepValue,
+  redactSecretSpans,
   redactSensitiveText,
+  redactSensitiveTextWithOptions,
+  resolvePathViaExistingAncestor,
+  resolveSafeTargetUrl,
+  safeIsArray,
+  safeLength,
+  safeOwnProp,
+  safePrimitiveToString,
+  safeReadArray,
+  safeReadOwnDataProp,
+  safeReadPlainObject,
+  safeString,
   sanitizeSingleLine,
-  stripTerminalEscapes
+  stripTerminalEscapes,
+  styleAnsi,
+  validateOriginRelativePath,
+  validateSafeWorkspaceRelPath
 } from "../dist/core/security.js";
+import { killProcessTree, spawnBoundedCommand } from "../dist/core/exec.js";
 import { updateSliceProgress } from "../dist/core/slices.js";
 import { readContract, writeContract } from "../dist/core/store.js";
 import {
@@ -1014,4 +1050,282 @@ test("redactSensitiveText scrubs Windows 8.3 tilde (~1) + space vault paths enco
     if (prev === undefined) delete process.env.VIBECODE_VAULT_DIR;
     else process.env.VIBECODE_VAULT_DIR = prev;
   }
+});
+
+test("Cycle 12 foundation security primitives: tilde vault, deep/cyclic resolvePathViaExistingAncestor, URL SSRF guards, Proxy helpers, redactDeepValue DAG, readBoundedFileUtf8", async () => {
+  assert.ok(VALID_DOMAINS instanceof Set && VALID_DOMAINS.has("api") && VALID_DOMAINS.size === 6);
+  assert.equal(styleAnsi("ok", ANSI.green, false), "ok");
+  assert.equal(styleAnsi("ok", ANSI.green, true), `${ANSI.green}ok${ANSI.reset}`);
+  assert.equal(isInsideOrEqualDir("/a/b", "/a/b"), true);
+  assert.equal(isInsideOrEqualDir("/a/b/c", "/a/b"), true);
+  assert.equal(isInsideOrEqualDir("/a/bc", "/a/b"), false);
+
+  // expandLeadingTilde + tilde VIBECODE_VAULT_DIR redaction & containment
+  const home = os.homedir();
+  assert.equal(expandLeadingTilde("~"), home);
+  assert.equal(expandLeadingTilde("~/vault/a.json"), path.join(home, "vault", "a.json"));
+  assert.equal(expandLeadingTilde("/abs/path"), "/abs/path");
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  try {
+    const tildeSub = `~/vibecode-tilde-vault-${process.pid}`;
+    const expandedTarget = path.join(home, `vibecode-tilde-vault-${process.pid}`, "ws", "holdouts.json");
+    process.env.VIBECODE_VAULT_DIR = tildeSub;
+
+    const redDefault = redactSensitiveText(`failed reading ${expandedTarget} and ${tildeSub}/a.json`);
+    assert.equal(redDefault.includes(`vibecode-tilde-vault-${process.pid}`), false);
+    assert.ok(redDefault.includes("[REDACTED_VAULT]"));
+
+    const redCustomToken = redactSensitiveTextWithOptions(`failed reading ${expandedTarget}`, {
+      vaultToken: "[REDACTED_VAULT_PATH]"
+    });
+    assert.equal(redCustomToken.includes(`vibecode-tilde-vault-${process.pid}`), false);
+    assert.ok(redCustomToken.includes("[REDACTED_VAULT_PATH]"));
+
+    assert.equal(isInsideVaultDirectory(`${tildeSub}/future/case.json`), true);
+    assert.equal(isInsideVaultDirectory(expandedTarget), true);
+
+    // Trivial tilde root must not trap ordinary home files
+    process.env.VIBECODE_VAULT_DIR = "~/.";
+    assert.equal(isInsideVaultDirectory(path.join(home, "normal-project", "src", "app.ts")), false);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+  }
+
+  // resolvePathViaExistingAncestor: arbitrary depth (>70 levels) + dangling/cyclic symlinks
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c12-anc-"));
+  try {
+    const realRoot = fs.realpathSync(root);
+    const deepSegments = Array.from({ length: 75 }, (_, i) => `d${i}`);
+    const deepPath = path.join(root, ...deepSegments, "leaf.txt");
+    const resolvedDeep = resolvePathViaExistingAncestor(deepPath);
+    assert.equal(resolvedDeep, path.join(realRoot, ...deepSegments, "leaf.txt"));
+
+    // Symlink cycle a <-> b terminates cleanly with null instead of looping
+    const linkA = path.join(root, "loop-a");
+    const linkB = path.join(root, "loop-b");
+    fs.symlinkSync(linkB, linkA);
+    fs.symlinkSync(linkA, linkB);
+    assert.equal(resolvePathViaExistingAncestor(path.join(linkA, "child.txt")), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // Sensitive matchers
+  assert.equal(isSensitiveHeaderName("Authorization"), true);
+  assert.equal(isSensitiveHeaderName("X-Webhook-Secret"), true);
+  assert.equal(isSensitiveHeaderName("x-auth"), true);
+  assert.equal(isSensitiveHeaderName("x-auth-token"), true);
+  assert.equal(isSensitiveHeaderName("x-auth-tokens"), true);
+  assert.equal(isSensitiveHeaderName("x-auth-trace"), false);
+  assert.equal(isSensitiveHeaderName("Content-Type"), false);
+  assert.equal(isSensitiveQueryParamName("api_key"), true);
+  assert.equal(isSensitiveQueryParamName("page"), false);
+  assert.equal(isSensitiveKeyName("clientSecret"), true);
+  assert.equal(isSensitiveKeyName("AUTH_HEADER"), true);
+  assert.equal(isSensitiveKeyName("x-auth-trace"), false);
+  assert.equal(isSensitiveKeyName("authTrace"), false);
+  assert.equal(isSensitiveKeyName("order-key"), false);
+  assert.equal(isSensitiveKeyName("keyframeArtifact"), false);
+  assert.equal(isSensitiveKeyName("author"), false);
+
+  for (const benignTokenKey of [
+    "matchedTokens",
+    "matched_tokens",
+    "designTokens",
+    "design_tokens",
+    "totalTokens",
+    "promptTokens",
+    "completionTokens",
+    "maxTokens",
+    "outputTokens",
+    "inputTokens",
+    "cachedTokens",
+    "reasoningTokens",
+    "tokenCount",
+    "token_count",
+    "tokensCount",
+    "tokenCounts",
+    "tokenLimit",
+    "tokenUsage",
+    "tokenBudget",
+    "tokenRate",
+    "tokenizer",
+    "tokenizers",
+    "tokenize",
+    "tokenized",
+    "tokenization",
+    "x-token-count"
+  ]) {
+    assert.equal(isSensitiveKeyName(benignTokenKey), false, `isSensitiveKeyName must allow telemetry key ${benignTokenKey}`);
+    assert.equal(isSensitiveHeaderName(benignTokenKey), false, `isSensitiveHeaderName must allow telemetry key ${benignTokenKey}`);
+  }
+
+  for (const secretTokenKey of [
+    "token",
+    "tokens",
+    "authToken",
+    "authTokens",
+    "auth_tokens",
+    "accessToken",
+    "accessTokens",
+    "refreshToken",
+    "refreshTokens",
+    "idToken",
+    "idTokens",
+    "sessionToken",
+    "sessionTokens",
+    "bearerToken",
+    "bearerTokens",
+    "apiToken",
+    "apiTokens",
+    "csrfToken",
+    "csrfTokens",
+    "xsrfToken",
+    "xsrfTokens",
+    "secretToken",
+    "secretTokens",
+    "oauthToken",
+    "oauthTokens",
+    "tokenValue",
+    "token_id",
+    "x-auth-token",
+    "x-auth-tokens",
+    "x-csrf-token",
+    "x-api-token"
+  ]) {
+    assert.equal(isSensitiveKeyName(secretTokenKey), true, `isSensitiveKeyName must flag secret key ${secretTokenKey}`);
+    assert.equal(isSensitiveHeaderName(secretTokenKey), true, `isSensitiveHeaderName must flag secret key ${secretTokenKey}`);
+  }
+
+  // Path & URL SSRF validators
+  assert.equal(hasUnsafeRelativeSegment("a/file.txt."), true);
+  assert.equal(hasUnsafeRelativeSegment("a/CON.txt"), true);
+  assert.equal(hasUnsafeRelativeSegment("a/file.txt:ads"), true);
+  assert.equal(hasUnsafeRelativeSegment("src/app.ts"), false);
+
+  assert.equal(validateSafeWorkspaceRelPath("data/seed.json").ok, true);
+  assert.equal(validateSafeWorkspaceRelPath("../escape.txt").ok, false);
+  assert.equal(validateSafeWorkspaceRelPath("data/file.txt.").ok, false);
+  assert.equal(validateSafeWorkspaceRelPath(".env").ok, false);
+  assert.equal(validateSafeWorkspaceRelPath(".env.example", { allowEnvExample: true }).ok, true);
+
+  assert.equal(validateOriginRelativePath("/api/reset").ok, true);
+  assert.equal(validateOriginRelativePath("/@evil.com").ok, false);
+  assert.equal(validateOriginRelativePath("/api/../@evil.com").ok, false);
+  assert.equal(validateOriginRelativePath("//evil.com/x").ok, false);
+
+  assert.equal(parseSafeHttpBaseUrl("127.0.0.1:4000").origin, "http://127.0.0.1:4000");
+  assert.throws(() => parseSafeHttpBaseUrl("javascript:alert(1)"));
+  assert.throws(() => parseSafeHttpBaseUrl("file:///etc/passwd"));
+
+  assert.equal(
+    resolveSafeTargetUrl("/v1/items", "http://127.0.0.1:4000", { query: { page: 2, ok: true } }).toString(),
+    "http://127.0.0.1:4000/v1/items?page=2&ok=true"
+  );
+  for (const evil of ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "//evil.test/x", "/@evil.test", "http://other.test/x", "http://u:p@127.0.0.1:4000/x"]) {
+    assert.throws(() => resolveSafeTargetUrl(evil, "http://127.0.0.1:4000"), `Expected rejection for ${evil}`);
+  }
+  assert.equal(
+    resolveSafeTargetUrl("http://other.test/ok", "http://127.0.0.1:4000", { allowCrossOrigin: true }).toString(),
+    "http://other.test/ok"
+  );
+  // Even with allowCrossOrigin, dangerous schemes, //evil, and userinfo stay blocked
+  assert.throws(() => resolveSafeTargetUrl("file:///etc/passwd", "http://127.0.0.1:4000", { allowCrossOrigin: true }));
+  assert.throws(() => resolveSafeTargetUrl("http://u:p@other.test/x", "http://127.0.0.1:4000", { allowCrossOrigin: true }));
+
+  // Descriptor-safe Proxy / prototype-pollution helpers
+  assert.equal(isPlainObjectSafe({ a: 1 }), true);
+  assert.equal(isPlainObjectSafe(new Date()), false);
+  assert.equal(isRecordSafe(new Date()), true);
+  assert.equal(isRecordSafe([]), false);
+  assert.equal(safeIsArray([1, 2]), true);
+  assert.equal(safeLength([1, 2, 3], 2), 2);
+
+  let getterFired = 0;
+  const trapped = Object.defineProperty({ ok: "yes" }, "trap", {
+    enumerable: true,
+    get() {
+      getterFired++;
+      throw new Error("boom");
+    }
+  });
+  assert.equal(safeOwnProp(trapped, "ok"), "yes");
+  assert.equal(safeOwnProp(trapped, "trap"), undefined);
+  assert.equal(safeReadOwnDataProp(trapped, "trap", "obj").ok, false);
+  assert.equal(safeReadPlainObject(trapped, "obj").ok, false);
+  assert.equal(safeReadArray([1, 2], "arr").ok, true);
+  assert.equal(getterFired, 0);
+
+  const built: Record<string, unknown> = {};
+  defineOwnProp(built, "x", 42);
+  assert.equal(built.x, 42);
+  assert.equal(safePrimitiveToString(123), "123");
+  assert.equal(safeString(Symbol("s")), "Symbol(s)");
+  assert.equal(clampInt(99, 5, 1, 10), 10);
+
+  // Secret collection, span-union redaction, Error-aware & DAG-safe redactDeepValue
+  const secSet = new Set<string>();
+  collectSecretValue(secSet, "Bearer secretTok_12345");
+  collectUrlSecrets(secSet, "https://usr:urlPwd_999@api.example/x?token=qryTok_777");
+  collectHeaderSecrets(secSet, { "X-Api-Key": "hdrSecret_555" });
+  collectJsonSecrets(secSet, { nested: { clientSecret: "jsonSecret_333" } });
+  const scrubbedSpan = redactSecretSpans(
+    "u=urlPwd_999 h=hdrSecret_555 j=jsonSecret_333 q=qryTok_777 t=secretTok_12345",
+    secSet
+  );
+  assert.equal(scrubbedSpan, "u=[REDACTED] h=[REDACTED] j=[REDACTED] q=[REDACTED] t=[REDACTED]");
+
+  const sharedLeaf = { token: "Bearer dagSecret_111", ok: "visible" };
+  const cyclicObj: Record<string, unknown> = { a: sharedLeaf, b: sharedLeaf, err: new Error("err sk_live_errSecret123456") };
+  cyclicObj.self = cyclicObj;
+  const redDeep = redactDeepValue(cyclicObj, { sensitiveKeyMode: "value" }) as Record<string, unknown>;
+  assert.deepEqual(redDeep.a, { token: "[REDACTED]", ok: "visible" });
+  assert.deepEqual(redDeep.b, { token: "[REDACTED]", ok: "visible" });
+  assert.equal(redDeep.err, "err [REDACTED]");
+  assert.equal(redDeep.self, "[Circular]");
+
+  // isHoldoutResultRecord
+  assert.equal(isHoldoutResultRecord({ metrics: { redacted: true } }), true);
+  assert.equal(isHoldoutResultRecord({ holdout: true }), true);
+  assert.equal(isHoldoutResultRecord({ id: "pub", status: "pass" }), false);
+
+  // readBoundedFileUtf8
+  const fileDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c12-read-"));
+  try {
+    const goodPath = path.join(fileDir, "good.txt");
+    fs.writeFileSync(goodPath, "\uFEFFhello utf8", "utf8");
+    const goodRes = readBoundedFileUtf8(goodPath, 1024, { stripBom: true, strictUtf8: true, rejectBinary: true });
+    assert.deepEqual(goodRes, { ok: true, text: "hello utf8", bytes: Buffer.byteLength("\uFEFFhello utf8", "utf8") });
+
+    const bigPath = path.join(fileDir, "big.txt");
+    fs.writeFileSync(bigPath, "x".repeat(50), "utf8");
+    assert.equal(readBoundedFileUtf8(bigPath, 10).ok, false);
+
+    const binPath = path.join(fileDir, "bin.dat");
+    fs.writeFileSync(binPath, Buffer.from([0x41, 0x00, 0x42]));
+    const binRes = readBoundedFileUtf8(binPath, 100, { rejectBinary: true });
+    assert.deepEqual(binRes, { ok: false, reason: "binary" });
+  } finally {
+    fs.rmSync(fileDir, { recursive: true, force: true });
+  }
+});
+
+test("exec.ts spawnBoundedCommand and killProcessTree enforce stdin, bounded output, and timeout tree termination", async () => {
+  assert.equal(typeof killProcessTree, "function");
+  const okRes = await spawnBoundedCommand(process.execPath, ["-e", "process.stdin.resume(); let d=''; process.stdin.on('data',c=>d+=c); process.stdin.on('end',()=>{ process.stdout.write('OUT:'+d+'!'+'x'.repeat(200)); });"], {
+    stdin: "hi",
+    maxBufferBytes: 12,
+    timeoutMs: 5_000
+  });
+  assert.equal(okRes.exitCode, 0);
+  assert.equal(okRes.timedOut, false);
+  assert.equal(okRes.stdout, "OUT:hi!xxxxx");
+
+  const timedOutRes = await spawnBoundedCommand(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+    timeoutMs: 80
+  });
+  assert.equal(timedOutRes.timedOut, true);
+  assert.equal(timedOutRes.exitCode, null);
 });

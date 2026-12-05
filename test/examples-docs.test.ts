@@ -632,17 +632,28 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     assert.match(skill, new RegExp(`vibecode-anything ${cmd}\\b`), `SKILL.md missing command "${cmd}"`);
   }
   for (const mcpItem of [
+    "vibecode_discover",
+    "vibecode_lock",
     "vibecode_ingest",
     "vibecode_verify",
+    "vibecode_diagnose",
+    "vibecode_flake",
+    "vibecode_report",
     "vibecode_status",
     "vibecode_diff",
     "vibecode_doctor",
+    "asyncapi",
+    "proto",
+    "openrpc",
     "vibecode://contract",
     "vibecode://spec",
     "vibecode://last-report",
     "vibecode://report"
   ]) {
     assert.ok(skill.includes(mcpItem), `SKILL.md missing MCP surface "${mcpItem}"`);
+  }
+  for (const proto of ["asyncapi", "proto", "openrpc"]) {
+    assert.ok(readme.includes(proto), `README.md missing protocol "${proto}"`);
   }
 });
 

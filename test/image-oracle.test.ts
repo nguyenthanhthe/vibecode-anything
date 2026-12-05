@@ -20,8 +20,9 @@ import { verifyInvariant as verifyImageInvariant } from "../dist/oracles/image.j
 import { verifyContract } from "../dist/oracles/index.js";
 import { classifyFailure } from "../dist/diagnostics/diagnose.js";
 import { parseHexColor } from "../dist/core/visual-semantic.js";
+import { makeDefaultContract } from "../dist/core/schema.js";
 import type { ContractV02, Invariant, RgbaImage } from "../dist/core/types.js";
-import type { VibecodeError } from "../dist/core/errors.js";
+import { VibecodeError } from "../dist/core/errors.js";
 
 type RgbaTuple = [number, number, number, number];
 type RgbTuple = [number, number, number];
@@ -553,3 +554,46 @@ test("Cycle 5: semantic verify modes (exact, structural, functional, reskin), WC
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("image oracle rejects file:// schemes, cross-origin urlPath, and vault targets", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-img-sec-"));
+  const artifactsDir = path.join(tmpDir, ".vibecode", "artifacts");
+  fs.mkdirSync(artifactsDir, { recursive: true });
+  const refPath = path.join(artifactsDir, "ref.png");
+  fs.writeFileSync(refPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]));
+  const contract = makeDefaultContract({ name: "img-sec", domain: "image", source: "ref.png" });
+  contract.artifacts.files.ref = "ref.png";
+  const baseInv: Invariant = {
+    id: "img-ssrf",
+    domain: "image",
+    type: "image_layout",
+    severity: "hard",
+    description: "img ssrf",
+    tags: [],
+    input: { referenceArtifact: "ref" },
+    expected: {},
+    tolerance: {}
+  };
+  try {
+    await assert.rejects(
+      () => verifyImageInvariant(baseInv, { target: "file:///etc/passwd", cwd: tmpDir, contract }, { playwright: null }),
+      (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
+    );
+    await assert.rejects(
+      () =>
+        verifyImageInvariant(
+          { ...baseInv, input: { referenceArtifact: "ref", urlPath: "https://evil.test/x" } },
+          { target: "http://127.0.0.1:9999", cwd: tmpDir, contract },
+          { playwright: null }
+        ),
+      (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
+    );
+    await assert.rejects(
+      () => verifyImageInvariant(baseInv, { target: ".vibecode-vault/holdouts.json", cwd: tmpDir, contract }, { playwright: null }),
+      (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

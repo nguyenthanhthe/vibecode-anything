@@ -4,7 +4,7 @@ import { loadReplayCache, lookupCachedResult, saveReplayCache, storeCachedResult
 import { runWithFixtures, type FixtureExecutionOptions } from "../core/fixtures.js";
 import { readHoldouts } from "../core/store.js";
 import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
-import { redactSensitiveText } from "../core/security.js";
+import { redactDeepValue, redactSensitiveText } from "../core/security.js";
 import { normalizeConcurrency, runBoundedParallel } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES, applyVerifyModeToInvariant } from "../core/visual-semantic.js";
 import {
@@ -66,7 +66,7 @@ export async function getOracle(type: string): Promise<OracleFn | null> {
 }
 
 const MAX_SCRUB_DEPTH = 32;
-const SCRUB_FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const PRESERVE_HASH_KEYS: ReadonlySet<string> = new Set(["candidateOutputHash"]);
 
 function hasRuntimeVars(ctx: OracleContext): ctx is OracleContext & { vars: Record<string, string> } {
   return Boolean(ctx.vars && typeof ctx.vars === "object" && Object.keys(ctx.vars).length > 0);
@@ -107,29 +107,12 @@ export function redactRuntimeVarsDeep<T>(value: T, vars?: Record<string, string>
 }
 
 /** Cycle-safe, depth-bounded deep scrub of every string (values and keys) with runtime var redaction. */
-function scrubRuntimeValue(value: unknown, vars: Record<string, string>, depth = 0, seen = new WeakSet<object>()): unknown {
-  if (typeof value === "string") return redactRuntimeVars(value, vars);
-  if (value === null || typeof value !== "object") return value;
-  if (depth >= MAX_SCRUB_DEPTH) return "[Truncated]";
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) return value.map((item) => scrubRuntimeValue(item, vars, depth + 1, seen));
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      const safeKey = redactRuntimeVars(key, vars);
-      if (SCRUB_FORBIDDEN_KEYS.has(safeKey)) continue;
-      Object.defineProperty(out, safeKey, {
-        value: key === "candidateOutputHash" ? entry : scrubRuntimeValue(entry, vars, depth + 1, seen),
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
+function scrubRuntimeValue(value: unknown, vars: Record<string, string>): unknown {
+  return redactDeepValue(value, {
+    maxDepth: MAX_SCRUB_DEPTH,
+    redactText: (s) => redactRuntimeVars(s, vars),
+    preserveKeys: PRESERVE_HASH_KEYS
+  });
 }
 
 /** Scrub runtime var values from every free-text field of a result (failures/reason/diagnostic/diff/metrics). */

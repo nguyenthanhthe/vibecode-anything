@@ -290,7 +290,15 @@ test("adversarial 2: neutralizes shell metacharacters across discover commands, 
         },
         { fetchWithTimeout: mockHttp }
       );
-      assert.equal(res.ok, true);
+      if (/[\r\n]/.test(hostile)) {
+        assert.equal(res.ok, false, `Expected baseline verification to reject control-char URL ${JSON.stringify(hostile)}`);
+        assert.ok(
+          res.baselineReport?.results.some((r) => r.failures?.some((f) => /control characters/i.test(f))),
+          `Expected control characters failure for ${JSON.stringify(hostile)}`
+        );
+      } else {
+        assert.equal(res.ok, true);
+      }
       assert.equal(
         res.manifest.verifyCommand,
         'vibecode-anything verify --target "<target>"',
@@ -299,6 +307,24 @@ test("adversarial 2: neutralizes shell metacharacters across discover commands, 
       assert.equal(/[\r\n\0]/.test(res.manifest.verifyCommand), false);
       assert.ok(res.warnings.some((w) => /shell metacharacters/i.test(w)));
     }
+
+    // Even with noVerify: true, control-char targets must never leak raw newlines into verifyCommand
+    const noVerifyControlRes = await lockProject(
+      {
+        cwd,
+        domain: "api",
+        source: "http://localhost:3000/",
+        target: "http://localhost:3000/\r\nwhoami",
+        force: true,
+        noSpec: true,
+        noVerify: true
+      },
+      { fetchWithTimeout: mockHttp }
+    );
+    assert.equal(noVerifyControlRes.ok, true);
+    assert.equal(noVerifyControlRes.manifest.verifyCommand, 'vibecode-anything verify --target "<target>"');
+    assert.equal(/[\r\n\0]/.test(noVerifyControlRes.manifest.verifyCommand), false);
+    assert.ok(noVerifyControlRes.warnings.some((w) => /shell metacharacters/i.test(w)));
 
     // Legitimate space-containing CLI bin still works cleanly in autoInferLockTarget
     fs.writeFileSync(

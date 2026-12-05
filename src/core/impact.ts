@@ -12,13 +12,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "./errors.js";
 import {
+  ANSI,
+  clampInt,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
   isInsideVaultDirectory,
   isPathWithinDir,
+  isRecordSafe,
   isSecretRelativePath,
   redactSensitiveText,
-  sanitizeSingleLine
+  safeIsArray,
+  safeOwnProp,
+  safeString,
+  sanitizeSingleLine,
+  styleAnsi
 } from "./security.js";
 import { inferDomainForInvariant } from "./target-map.js";
 import type { ContractV02, Domain, Invariant } from "./types.js";
@@ -67,7 +74,12 @@ const VIBECODE_EPHEMERAL_FILES: ReadonlySet<string> = new Set([
   ".vibecode/report.html",
   ".vibecode/history.json",
   ".vibecode/cache.json",
-  ".vibecode/trends.ndjson"
+  ".vibecode/trends.ndjson",
+  ".vibecode/spec.md",
+  ".vibecode/results.sarif",
+  ".vibecode/junit.xml",
+  ".vibecode/parity-badge.svg",
+  ".vibecode/pr-comment.md"
 ]);
 const BASE_REF_RE = /^[A-Za-z0-9._/~^-]{1,128}$/;
 const SKIP_DIRS: ReadonlySet<string> = new Set([
@@ -141,40 +153,8 @@ const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
 ]);
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !safeIsArray(value);
-}
-
-/** Own-property read that ignores inherited prototype pollution and catches hostile Proxy traps. */
-function own(obj: unknown, key: string): unknown {
-  if (!isRecord(obj)) return undefined;
-  try {
-    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function safeString(value: unknown): string {
-  if (value === undefined || value === null) return "";
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
-  if (typeof value === "symbol") return value.description ? `Symbol(${value.description})` : "Symbol()";
-  try {
-    return String(value);
-  } catch {
-    return "[unprintable]";
-  }
-}
+const isRecord = isRecordSafe;
+const own = safeOwnProp;
 
 function safeInferDomain(inv: unknown): Domain {
   const rawDomain = own(inv, "domain");
@@ -191,11 +171,6 @@ function configError(message: string, details?: unknown): VibecodeError {
 
 function sortedUnique(items: Iterable<string>): string[] {
   return [...new Set(items)].sort(cmp);
-}
-
-function clampInt(value: unknown, fallback: number, min: number, max: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
 function baseName(p: string): string {
@@ -1351,12 +1326,10 @@ export function analyzeImpact(
 // formatting
 // ---------------------------------------------------------------------------
 
-const ANSI = { bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m", reset: "\x1b[0m" };
-
 /** Renders an impact report for terminals: no ANSI unless `color: true`, all dynamic text sanitized. */
 export function formatPrettyImpact(report: ImpactAnalysisReport, options: { color?: boolean } = {}): string {
   const color = own(options, "color") === true;
-  const paint = (code: string, text: string): string => (color ? `${code}${text}${ANSI.reset}` : text);
+  const paint = (code: string, text: string): string => styleAnsi(text, code, color);
   const clean = (v: unknown, max = 240): string => sanitizeSingleLine(safeString(v), max);
   const list = (items: unknown): string[] => {
     if (!safeIsArray(items)) return [];

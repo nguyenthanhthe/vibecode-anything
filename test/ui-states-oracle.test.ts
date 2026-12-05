@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import http from "node:http";
 import type net from "node:net";
+import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { VibecodeError } from "../dist/core/errors.js";
 import type { Invariant, PlaywrightLike } from "../dist/core/types.js";
@@ -622,4 +625,71 @@ test("supports boxShadow focus ring, fill/press triggers, >100 check capping, mi
   assert.equal(liveRes.metrics?.failed, 1);
   assert.match((liveRes.failures ?? []).join("\n"), /invalid storage area/);
   assert.equal(Object.prototype.hasOwnProperty.call(liveRes.diff?.checks ?? {}, "__proto__"), false);
+
+  // Cross-origin / file:// URL containment rejection
+  const crossOrigin = await verifyUiStates(
+    makeInvariant({ path: "https://evil.test/login", checks: [{ kind: "disabled", selector: "#btn" }] }),
+    { target: "http://127.0.0.1:4173" },
+    { playwright: null }
+  );
+  assert.equal(crossOrigin.status, "fail");
+  assert.match((crossOrigin.failures ?? []).join("\n"), /different origin|invalid web_ui_states URL/i);
 });
+
+test("web_ui_states P0 regression: bare Node subprocess settles hanging browser.close() cleanly instead of exiting early", async () => {
+  const modUrl = pathToFileURL(path.resolve(process.cwd(), "dist", "oracles", "ui-states.js")).href;
+  const script = `
+    import { verifyUiStates } from ${JSON.stringify(modUrl)};
+    const mockPw = {
+      chromium: {
+        async launch() {
+          return {
+            async newPage() {
+              return {
+                async goto() { return { status: () => 200 }; },
+                async content() { return "<html><body><button id='btn' disabled>Go</button></body></html>"; },
+                async $eval() { return null; },
+                async $$eval() { return []; },
+                async screenshot() { return Buffer.alloc(0); },
+                async hover() {},
+                async focus() {},
+                async fill() {},
+                async click() {},
+                async press() {},
+                async evaluate() { return { found: true, classes: [], attrs: {}, disabled: true, isFocused: false, hasFocusRing: false, visOk: true, hasRoleAlert: false, invFound: false, invTrue: false, text: "Go" }; },
+                close() { return new Promise(() => {}); }
+              };
+            },
+            close() { return new Promise(() => {}); }
+          };
+        }
+      }
+    };
+    const out = await verifyUiStates(
+      {
+        id: "inv-hang-close",
+        domain: "web",
+        type: "web_ui_states",
+        severity: "hard",
+        description: "hanging close test",
+        tags: [],
+        input: { path: "/", checks: [{ id: "d1", kind: "disabled", selector: "#btn", expectDisabled: true }] },
+        expected: {},
+        tolerance: {}
+      },
+      { target: "http://127.0.0.1:4173" },
+      { playwright: mockPw }
+    );
+    console.log(JSON.stringify({ status: out.status }));
+  `;
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 25_000
+  });
+  assert.equal(res.status, 0, `stderr=${res.stderr}`);
+  const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
+  assert.ok(lines.length > 0, `subprocess exited early before settleQuietly resolved: stdout=${JSON.stringify(res.stdout)}`);
+  const parsed = JSON.parse(lines[lines.length - 1]) as { status: string };
+  assert.equal(parsed.status, "pass");
+});
+
