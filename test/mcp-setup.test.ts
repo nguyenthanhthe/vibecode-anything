@@ -665,7 +665,7 @@ test("M5: setup/mcp --help prints help and writes nothing", () => {
         env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir }
       });
       assert.equal(result.status, 0, `${args.join(" ")} exited ${result.status}: ${result.stderr}`);
-      assert.match(result.stdout, /vibecode-anything v0\.4\.0/);
+      assert.match(result.stdout, /vibecode-anything v0\.5\.0/);
       assert.match(result.stdout, /setup \[--clients/);
       assert.equal(result.stdout.includes('"ok"'), false, `${args.join(" ")} ran setup instead of printing help`);
       assert.equal(result.stderr, "");

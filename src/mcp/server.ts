@@ -52,6 +52,7 @@ import {
 import { normalizeConcurrency } from "../core/scheduler.js";
 import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
 import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
+import { PACKAGE_VERSION } from "../core/version.js";
 import type {
   ApiEndpointOption,
   CliProbeSpec,
@@ -71,7 +72,7 @@ import type {
 } from "../core/types.js";
 
 const SERVER_NAME = "vibecode-anything";
-const SERVER_VERSION = "0.4.0";
+const SERVER_VERSION = PACKAGE_VERSION;
 // Newest first. `initialize` echoes the client's version when we speak it.
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 

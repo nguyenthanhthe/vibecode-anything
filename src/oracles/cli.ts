@@ -29,9 +29,12 @@ export async function verifyInvariant(
   ctx: OracleContext,
   _deps: VerifyDeps = {}
 ): Promise<OracleInvariantOutcome> {
-  if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command>\" for CLI verification.");
+  const hasArgv = Array.isArray(ctx.targetArgv) && ctx.targetArgv.length > 0;
+  if (!hasArgv && !ctx.target) {
+    throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command>\" for CLI verification.");
+  }
 
-  const tokens = splitCommand(ctx.target);
+  const tokens = hasArgv ? [...ctx.targetArgv!] : splitCommand(ctx.target);
   if (tokens.length === 0) throw new VibecodeError("TARGET_MISSING", "Invalid --target command");
   const resolvedTokens = resolveCommandForSandbox(tokens, ctx.cwd);
   const [target, ...baseArgs] = resolvedTokens;

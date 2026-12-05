@@ -90,14 +90,18 @@ export interface LockManifest {
 export interface LockProjectOptions {
   cwd?: string;
   source?: string;
+  sourceArgv?: string[];
   domain?: IngestDomain | string;
   target?: string;
+  targetArgv?: string[];
   name?: string;
   force?: boolean;
   strict?: boolean;
   noSpec?: boolean;
   noVerify?: boolean;
-  probes?: Array<string | CliProbeSpec> | string | CliProbeSpec;
+  noDefaultProbes?: boolean;
+  device?: string;
+  probes?: Array<string | string[] | CliProbeSpec> | string | CliProbeSpec;
   routes?: Array<string | WebRouteOption>;
   endpoints?: Array<string | ApiEndpointOption> | null;
   baseUrl?: string;
@@ -628,7 +632,7 @@ function inferDefaultTarget(
   const trimmedSource = source.trim();
   const trimmedBaseUrl = typeof baseUrl === "string" && baseUrl.trim() ? baseUrl.trim() : undefined;
 
-  if (normalized === "cli" || normalized === "script") {
+  if (normalized === "cli" || normalized === "script" || normalized === "test" || normalized === "android") {
     return trimmedSource || undefined;
   }
   if (normalized === "repo") {
@@ -1093,7 +1097,10 @@ async function lockProjectUnlocked(
     name: inferred.name,
     cwd: rootDir,
     ...(offlineSpecOnly ? { offline: true } : {}),
+    ...(options.sourceArgv && options.sourceArgv.length > 0 ? { sourceArgv: options.sourceArgv } : {}),
     ...(options.probes !== undefined ? { probes: options.probes } : {}),
+    ...(options.noDefaultProbes === true ? { noDefaultProbes: true } : {}),
+    ...(options.device ? { device: options.device } : {}),
     ...(options.routes !== undefined ? { routes: options.routes } : {}),
     ...(options.endpoints !== undefined ? { endpoints: options.endpoints } : {}),
     ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
@@ -1122,6 +1129,7 @@ async function lockProjectUnlocked(
     ...(deps.sharp !== undefined ? { sharp: deps.sharp } : {}),
     ...(deps.playwright !== undefined ? { playwright: deps.playwright } : {}),
     ...(deps.ffmpegAdapter !== undefined ? { ffmpegAdapter: deps.ffmpegAdapter } : {}),
+    ...(deps.adbExec !== undefined ? { adbExec: deps.adbExec } : {}),
     ...(adaptedFetchRoute ? { fetchRoute: adaptedFetchRoute } : {}),
     ...((deps.fetchJson ?? deps.fetchWithTimeout) ? { fetchJson: deps.fetchJson ?? deps.fetchWithTimeout } : {}),
     ...(deps.tmpDir !== undefined ? { tmpDir: deps.tmpDir } : {}),
@@ -1208,8 +1216,16 @@ async function lockProjectUnlocked(
       "No runnable target available for offline spec lock; baseline self-verification was skipped. Run verify with --target once your implementation is running."
     );
   } else {
+    const resolvedTargetArgv =
+      options.targetArgv && options.targetArgv.length > 0
+        ? options.targetArgv
+        : !options.target && options.sourceArgv && options.sourceArgv.length > 0
+          ? options.sourceArgv
+          : undefined;
     const ctx: OracleContext = {
       target: verifyTarget,
+      ...(resolvedTargetArgv ? { targetArgv: resolvedTargetArgv } : {}),
+      ...(options.device ? { device: options.device } : {}),
       cwd: rootDir,
       contract: persistedContract,
       artifactsDir: workspace.artifactsDir,

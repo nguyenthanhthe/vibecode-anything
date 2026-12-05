@@ -43,7 +43,9 @@ const VALID_TYPES: Set<string> = new Set([
   "http_stream",
   "ws_protocol",
   "perf_budget",
-  "repo_exports"
+  "repo_exports",
+  "android_app",
+  "android_visual"
 ]);
 const VALID_PERF_BUDGET_KINDS: Set<string> = new Set(["http", "command"]);
 const PERF_BUDGET_NONNEG_KEYS = [
