@@ -1733,6 +1733,7 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
   fs.writeFileSync(path.join(workDir, "smuggled-sh-abs.txt"), `sh -c "cat ${vaultHoldoutsFile}"\n`, "utf8");
   fs.writeFileSync(path.join(workDir, "smuggled-sh-link.txt"), `sh -c "cat ${linkToVault}"\n`, "utf8");
   fs.writeFileSync(path.join(workDir, "cmds-pwd.txt"), `sh -c "cat $PWD/link-to-vault.txt"\n`, "utf8");
+  fs.writeFileSync(path.join(workDir, "cmds-file-home.txt"), `sh -c "curl -s file://$HOME/home-link-to-vault.txt"\n`, "utf8");
 
   // Local HTTP server for positive parity checks
   const server = http.createServer((req, res) => {
@@ -1906,7 +1907,72 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
         { target: `sh -c "true ${scalarArgs520}; sh -c 'cat ${linkToVault}'"` },
         true
       );
+      // === C1-R5-D1: file:// URL env-prefix, percent-decoding, query/fragment & fixed-point normalization ===
+      for (const [label, target] of [
+        ["C1-R5-D1 verify file://$PWD", 'sh -c "curl -s file://$PWD/link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://${PWD}", 'sh -c "curl -s file://${PWD}/link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://$HOME", 'sh -c "curl -s file://$HOME/home-link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://${HOME}", 'sh -c "curl -s file://${HOME}/home-link-to-vault.txt"'],
+        ["C1-R5-D1 verify file:///$PWD", 'sh -c "curl -s file:///$PWD/link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://localhost/$HOME", 'sh -c "curl -s file://localhost/$HOME/home-link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://127.0.0.1/$PWD", 'sh -c "curl -s file://127.0.0.1/$PWD/link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://%24PWD", 'sh -c "curl -s file://%24PWD/link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://%24%7BPWD%7D", 'sh -c "curl -s file://%24%7BPWD%7D/link-to-vault.txt"'],
+        ["C1-R5-D1 verify url=file://$PWD", 'sh -c "curl -s url=file://$PWD/link-to-vault.txt"'],
+        ["C1-R5-D1 verify @file:///$PWD", 'sh -c "curl -s @file:///$PWD/link-to-vault.txt"'],
+        ["C1-R5-D1 verify file://$PWD?q=1", 'sh -c "curl -s file://$PWD/link-to-vault.txt?q=1"'],
+        ["C1-R5-D1 verify file://$PWD#frag", 'sh -c "curl -s file://$PWD/link-to-vault.txt#frag"'],
+        ["C1-R5-D1 verify leading-slash /$PWD", 'sh -c "cat /$PWD/link-to-vault.txt"']
+      ] as const) {
+        await assertBlockedAndIntact(label, "vibecode_verify", { target }, true);
+      }
+      await assertBlockedAndIntact(
+        "C1-R5-D1 ingest cli source file://$HOME",
+        "vibecode_ingest",
+        { domain: "cli", source: 'sh -c "curl -s file://$HOME/home-link-to-vault.txt"', force: true },
+        true
+      );
+      await assertBlockedAndIntact(
+        "C1-R5-D1 ingest fromCommands cmds-file-home.txt",
+        "vibecode_ingest",
+        { fromCommands: "cmds-file-home.txt", force: true },
+        true
+      );
+      // === C1-R5-D2: Fail-closed BFS bounds & tightened recursion predicate ===
+      const eqArgs520 = Array.from({ length: 521 }, (_, idx) => `x=${idx}`).join(" ");
+      const atArgs520 = Array.from({ length: 521 }, (_, idx) => `a@${idx}`).join(" ");
+      const commaArgs520 = Array.from({ length: 521 }, (_, idx) => `k,${idx}`).join(" ");
+      const quotedArgs520 = Array.from({ length: 521 }, (_, idx) => `'a ${idx}'`).join(" ");
+      for (const [label, target] of [
+        ["C1-R5-D2 verify 521 x=N before nested sh -c", `sh -c "true ${eqArgs520}; sh -c 'cat ${linkToVault}'"`],
+        ["C1-R5-D2 verify 521 a@N before nested sh -c", `sh -c "true ${atArgs520}; sh -c 'cat ${linkToVault}'"`],
+        ["C1-R5-D2 verify 521 k,N fail-closed", `sh -c "true ${commaArgs520}; sh -c 'cat ${linkToVault}'"`],
+        ["C1-R5-D2 verify 521 quoted multi-word fail-closed", `sh -c "true ${quotedArgs520}; sh -c 'cat ${linkToVault}'"`]
+      ] as const) {
+        await assertBlockedAndIntact(label, "vibecode_verify", { target }, true);
+      }
     }
+    // Cross-platform fail-closed depth-7 nesting and non-convergent normalization guards
+    const nestSh = (cmd: string, levels: number): string => {
+      let cur = cmd;
+      for (let i = 0; i < levels; i++) {
+        const escaped = cur.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        cur = `sh -c "${escaped}"`;
+      }
+      return cur;
+    };
+    await assertBlockedAndIntact(
+      "C1-R5-D2 verify depth-7 nested sh -c fail-closed",
+      "vibecode_verify",
+      { target: nestSh(`cat ${linkToVault}`, 7) },
+      true
+    );
+    await assertBlockedAndIntact(
+      "C1-R5-D1 verify >16 nested file:// normalization fails closed",
+      "vibecode_verify",
+      { target: `echo ${"file://".repeat(18)}ok` },
+      true
+    );
 
     // === C1-R3-D2: Strict INLINE_SPEC_PREFIX_RE & single-line path enforcement ===
     await assertBlockedAndIntact(
@@ -2102,6 +2168,34 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
     })) as { result: { isError?: boolean; structuredContent?: { error?: unknown } } };
     assert.equal(nodePositive.result.isError, undefined, `Expected node -e to succeed: ${JSON.stringify(nodePositive)}`);
 
+    const flags100 = Array.from({ length: 100 }, (_, idx) => `--k${idx}=v${idx}`).join(" ");
+    const longCliPositive = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: {
+        target: `${quote(process.execPath)} -e "process.exit(0)" ${flags100} https://example.com/?a=1&b=2`,
+        noReport: true
+      }
+    })) as { result: { isError?: boolean; structuredContent?: { error?: unknown } } };
+    assert.equal(
+      longCliPositive.result.isError,
+      undefined,
+      `Expected realistic 100-flag CLI command to succeed: ${JSON.stringify(longCliPositive)}`
+    );
+
+    const flags600 = Array.from({ length: 600 }, (_, idx) => `--k${idx}=v${idx}`).join(" ");
+    const longCli600Positive = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: {
+        target: `${quote(process.execPath)} -e "process.exit(0)" ${flags600}`,
+        noReport: true
+      }
+    })) as { result: { isError?: boolean; structuredContent?: { error?: unknown } } };
+    assert.equal(
+      longCli600Positive.result.isError,
+      undefined,
+      `Expected realistic 600-flag CLI command to succeed: ${JSON.stringify(longCli600Positive)}`
+    );
+
     if (process.platform !== "win32") {
       const shPositive = (await mcp.request("tools/call", {
         name: "vibecode_verify",
@@ -2114,6 +2208,17 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
         arguments: { target: 'sh -c "echo $PWD"', noReport: true }
       })) as { result: { isError?: boolean } };
       assert.equal(shPwdPositive.result.isError, undefined, `Expected sh -c "echo $PWD" to succeed: ${JSON.stringify(shPwdPositive)}`);
+
+      const benignEq520 = Array.from({ length: 521 }, (_, idx) => `x=${idx}`).join(" ");
+      const shEqPositive = (await mcp.request("tools/call", {
+        name: "vibecode_verify",
+        arguments: { target: `sh -c "true ${benignEq520}; echo ok"`, noReport: true }
+      })) as { result: { isError?: boolean } };
+      assert.equal(
+        shEqPositive.result.isError,
+        undefined,
+        `Expected benign 521 x=N command to succeed without false positive: ${JSON.stringify(shEqPositive)}`
+      );
     }
 
     // 2. Legitimate inline OpenAPI YAML spec
