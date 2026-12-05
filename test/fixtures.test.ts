@@ -1055,3 +1055,35 @@ test("directory snapshot rollback blocks planted symlinks inside snapshotted dir
     cleanupDir(outsideDir);
   }
 });
+
+test("Node 22 regression: hung fetchImpl with no other live handles still surfaces EXEC_TIMEOUT (abort timer stays ref'd)", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { pathToFileURL } = await import("node:url");
+  const cwd = makeTempDir("vibecode-fixtures-ref-");
+  try {
+    const fixturesUrl = pathToFileURL(path.resolve("dist", "core", "fixtures.js")).href;
+    const scriptPath = path.join(cwd, "hung-fetch.mjs");
+    fs.writeFileSync(
+      scriptPath,
+      [
+        `import { runWithFixtures } from ${JSON.stringify(fixturesUrl)};`,
+        "const hung = (_u, init) => new Promise((_res, rej) => {",
+        "  init.signal.addEventListener('abort', () => { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); });",
+        "});",
+        "try {",
+        `  await runWithFixtures({ httpSetup: [{ method: 'POST', path: '/slow', timeoutMs: 60 }] }, { cwd: ${JSON.stringify(cwd)}, target: 'http://127.0.0.1:4567', fetchImpl: hung }, async () => 'never');`,
+        "  process.stdout.write('UNEXPECTED_PASS');",
+        "} catch (err) {",
+        "  process.stdout.write('CODE=' + (err && err.code));",
+        "}",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+    const res = spawnSync(process.execPath, [scriptPath], { cwd, encoding: "utf8", timeout: 20_000 });
+    assert.equal(res.status, 0, `stdout=${res.stdout}\nstderr=${res.stderr}`);
+    assert.equal(res.stdout.trim(), "CODE=EXEC_TIMEOUT", `event loop exited before abort fired; stderr=${res.stderr}`);
+  } finally {
+    cleanupDir(cwd);
+  }
+});
