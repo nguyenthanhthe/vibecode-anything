@@ -67,9 +67,9 @@ function stripQuotedAndComments(cmdLine: string) {
 function extractFlags(text: string) {
   const cleaned = text
     .replace(/`--([a-z][a-z0-9-]*)[^`]*`/g, " --$1 ")
-    .replace(/`-h`/g, " -h ");
+    .replace(/`-([hv])`/g, " -$1 ");
   const found = new Set<string>();
-  for (const m of cleaned.matchAll(/(?:^|[\s[\("`'|])(--[a-z][a-z0-9-]*|-h)(?=$|[\s\]\)"`,=|.:;])/g)) {
+  for (const m of cleaned.matchAll(/(?:^|[\s[\("`'|])(--[a-z][a-z0-9-]*|-[hv])(?=$|[\s\]\)"`,=|.:;])/g)) {
     found.add(m[1]);
   }
   return found;
@@ -586,7 +586,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
       const sub = tokens[1];
       if (sub && !sub.startsWith("[")) {
         assert.ok(
-          commands.has(sub) || sub === "--help" || sub === "-h",
+          commands.has(sub) || sub === "--help" || sub === "-h" || sub === "--version" || sub === "-v",
           `${rel}: unknown CLI subcommand "${sub}" in "${cmdLine}"`
         );
       }

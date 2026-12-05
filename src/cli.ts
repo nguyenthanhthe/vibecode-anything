@@ -45,7 +45,10 @@ import type {
   WebRouteOption
 } from "./core/types.js";
 
-const VERSION = "0.4.0";
+import { PACKAGE_VERSION } from "./core/version.js";
+import type { VibecodeConfig } from "./core/config.js";
+
+const VERSION = PACKAGE_VERSION;
 const CONTRACT_DIR = ".vibecode";
 const CONTRACT_FILE = path.join(CONTRACT_DIR, "contract.json");
 
@@ -102,9 +105,37 @@ const VALUE_FLAGS = new Set([
   "concurrency",
   "plugin",
   "target-map",
-  "var"
+  "var",
+  "config",
+  "device"
 ]);
-const BOOL_FLAGS = new Set(["force", "strict", "dry-run", "local", "fs-diff", "no-spec", "no-verify", "check", "reveal-holdouts", "no-report", "no-fixtures", "allow-fixture-commands", "cache", "pretty", "brief", "affected", "smart", "strength", "trends", "help", "h"]);
+const BOOL_FLAGS = new Set([
+  "force",
+  "strict",
+  "dry-run",
+  "local",
+  "fs-diff",
+  "no-spec",
+  "no-verify",
+  "no-default-probes",
+  "update",
+  "check",
+  "reveal-holdouts",
+  "no-report",
+  "no-fixtures",
+  "allow-fixture-commands",
+  "cache",
+  "pretty",
+  "brief",
+  "affected",
+  "smart",
+  "strength",
+  "trends",
+  "version",
+  "v",
+  "help",
+  "h"
+]);
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
@@ -479,11 +510,28 @@ function cmdInit(flags: FlagsMap): void {
   process.stdout.write(`Initialized ${CONTRACT_FILE} (domain=${domain}, source=${source})\n`);
 }
 
+async function loadCliConfig(flags: FlagsMap): Promise<VibecodeConfig | null> {
+  const explicit = typeof flags.config === "string" && flags.config.trim() ? flags.config.trim() : undefined;
+  const { loadProjectConfig } = await import("./core/config.js");
+  const loaded = loadProjectConfig(process.cwd(), explicit);
+  return loaded ? loaded.config : null;
+}
+
 async function cmdIngest(flags: FlagsMap): Promise<void> {
+  const cfg = await loadCliConfig(flags);
+  const { formatCommandSpecForDisplay } = await import("./core/config.js");
+
   const crop = parseCropArg(flags);
-  const env = parseEnvFlags(flags);
-  const fsDiff = flags["fs-diff"] === true;
-  const headers = parseHeaderFlags(flags);
+  const cliEnv = parseEnvFlags(flags);
+  const env = cfg?.env || cliEnv ? { ...(cfg?.env || {}), ...(cliEnv || {}) } : undefined;
+  const fsDiff = flags["fs-diff"] === true || cfg?.fsDiff === true;
+  const noDefaultProbes = flags["no-default-probes"] === true || cfg?.noDefaultProbes === true;
+  const device =
+    typeof flags.device === "string" && flags.device.trim()
+      ? flags.device.trim()
+      : cfg?.device;
+  const cliHeaders = parseHeaderFlags(flags);
+  const headers = cfg?.headers || cliHeaders ? { ...(cfg?.headers || {}), ...(cliHeaders || {}) } : undefined;
   const storageState = parseFileFlag(flags, "storage-state");
   const fromCommands = parseFileFlag(flags, "from-commands");
   const fromHar = parseFileFlag(flags, "from-har");
@@ -493,8 +541,11 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     throw new VibecodeError("CONTRACT_INVALID", "Cannot combine --from-commands, --from-har, and --from-tests in a single ingest.");
   }
 
-  const rawSource = typeof flags.source === "string" ? flags.source.trim() : "";
-  if (!rawSource && !fromCommands && !fromHar && !fromTests) {
+  const cliSource = typeof flags.source === "string" ? flags.source.trim() : "";
+  const cfgSource = !cliSource && cfg?.source !== undefined ? cfg.source : undefined;
+  const sourceArgv = Array.isArray(cfgSource) ? [...cfgSource] : undefined;
+  const rawSource = cliSource || (cfgSource !== undefined ? formatCommandSpecForDisplay(cfgSource) : "");
+  if (!rawSource && !sourceArgv && !fromCommands && !fromHar && !fromTests) {
     throw new VibecodeError("TARGET_MISSING", "ingest requires --source <reference>, --from-commands <file>, --from-har <file>, or --from-tests <path>");
   }
   const noSpec = flags["no-spec"] === true;
@@ -503,8 +554,12 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     const { formatPrettyTestImport, ingestFromTests } = await import("./discovery/test-importer.js");
     const imported = await ingestFromTests(fromTests, {
       cwd: process.cwd(),
-      ...(typeof flags.name === "string" && flags.name.trim() ? { name: flags.name.trim() } : {}),
-      ...(typeof flags["base-url"] === "string" && flags["base-url"].trim() ? { baseUrl: flags["base-url"].trim() } : {}),
+      ...(typeof flags.name === "string" && flags.name.trim() ? { name: flags.name.trim() } : cfg?.name ? { name: cfg.name } : {}),
+      ...(typeof flags["base-url"] === "string" && flags["base-url"].trim()
+        ? { baseUrl: flags["base-url"].trim() }
+        : cfg?.baseUrl
+          ? { baseUrl: cfg.baseUrl }
+          : {}),
       ...(typeof flags.target === "string" && flags.target.trim() ? { target: flags.target.trim() } : {}),
       force: flags.force === true,
       noSpec
@@ -531,14 +586,20 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   }
 
   const effectiveSource = rawSource || fromCommands || fromHar || "";
-  const explicitDomain = typeof flags.domain === "string" && flags.domain.trim() ? flags.domain.trim() : undefined;
+  const explicitDomain =
+    typeof flags.domain === "string" && flags.domain.trim()
+      ? flags.domain.trim()
+      : cfg?.domain;
 
-  const probes: Array<string | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
+  const probes: Array<string | string[] | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
   if (typeof flags.probes === "string") {
     const file = path.resolve(process.cwd(), flags.probes);
     const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!Array.isArray(parsed)) throw new VibecodeError("CONTRACT_INVALID", "--probes file must contain a JSON array");
-    for (const p of parsed) probes.push(p as string | CliProbeSpec);
+    for (const p of parsed) probes.push(p as string | string[] | CliProbeSpec);
+  }
+  if (probes.length === 0 && Array.isArray(cfg?.probes)) {
+    for (const p of cfg.probes) probes.push(p);
   }
 
   const routes: Array<string | WebRouteOption> = flagList(flags, "route").filter((r): r is string => typeof r === "string");
@@ -573,7 +634,7 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   const contractName =
     typeof flags.name === "string" && flags.name.trim()
       ? flags.name.trim()
-      : (path.basename(process.cwd()) || path.basename(effectiveSource) || "unknown");
+      : (cfg?.name || path.basename(process.cwd()) || path.basename(effectiveSource) || "unknown");
 
   const [{ detectDomain, ingest }, { makeDefaultContract }, { writeContract }, specMod] = await Promise.all([
     import("./ingestors/index.js"),
@@ -585,12 +646,15 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   const ingestOptions: IngestOptions = {
     ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomain(rawSource) } : {})),
     ...(rawSource ? { source: rawSource } : {}),
+    ...(sourceArgv ? { sourceArgv } : {}),
     name: contractName,
     probes,
+    ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+    ...(device ? { device } : {}),
     routes,
     flow,
     endpoints,
-    baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : undefined,
+    baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : cfg?.baseUrl,
     sceneThreshold: flags["scene-threshold"] !== undefined ? Number(flags["scene-threshold"]) : undefined,
     maxFrames: flags["max-frames"] !== undefined ? Number(flags["max-frames"]) : undefined,
     noSpec,
@@ -606,7 +670,9 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     cwd: process.cwd()
   };
 
-  const result = await ingest(ingestOptions, {});
+  const result = await ingest(ingestOptions, {
+    ...(cfg?.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {})
+  });
 
   const contract = makeDefaultContract({ name: contractName, domain: result.domain, source: effectiveSource });
   const invDomains = (result.invariants || []).map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
@@ -635,11 +701,26 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   let concurrency: number | undefined;
   let pluginPaths: string[] = [];
   let rt: RuntimeTargetFlags;
+  let cfg: VibecodeConfig | null = null;
+  let targetArgv: string[] | undefined;
   try {
+    cfg = await loadCliConfig(flags);
     mode = await parseVerifyModeFlag(flags);
     concurrency = await parseConcurrencyFlag(flags);
     pluginPaths = parsePluginFlags(flags);
     rt = parseRuntimeTargetFlags(flags);
+    if (!rt.target && cfg?.target !== undefined) {
+      const { formatCommandSpecForDisplay } = await import("./core/config.js");
+      if (Array.isArray(cfg.target)) {
+        targetArgv = [...cfg.target];
+        rt.target = formatCommandSpecForDisplay(cfg.target);
+      } else {
+        rt.target = cfg.target;
+      }
+    }
+    if (!rt.targets && cfg?.targets && Object.keys(cfg.targets).length > 0) {
+      rt.targets = parseTargetMapEntries([JSON.stringify(cfg.targets)]);
+    }
   } catch (err: unknown) {
     fail(err, 2);
     return;
@@ -656,7 +737,12 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   const contract = readContract(process.cwd());
   requireTargetOrMap(rt, "verification");
   const target = rt.target ?? "";
-  const headers = parseHeaderFlags(flags);
+  const device =
+    typeof flags.device === "string" && flags.device.trim()
+      ? flags.device.trim()
+      : cfg?.device;
+  const cliHeaders = parseHeaderFlags(flags);
+  const headers = cfg?.headers || cliHeaders ? { ...(cfg?.headers || {}), ...(cliHeaders || {}) } : undefined;
   const storageState = parseFileFlag(flags, "storage-state");
   let pluginRegistry: PluginRegistry | undefined;
   if (pluginPaths.length > 0) {
@@ -783,13 +869,15 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
 
   const ctx: OracleContext = {
     target,
+    ...(targetArgv ? { targetArgv } : {}),
+    ...(device ? { device } : {}),
     ...(rt.targets ? { targets: rt.targets } : {}),
     ...(rt.vars ? { vars: rt.vars } : {}),
     cwd: process.cwd(),
     contract,
     artifactsDir,
     cacheDir,
-    strict: flags.strict === true,
+    strict: flags.strict === true || cfg?.strict === true,
     ...(mode ? { mode } : {}),
     ...(concurrency !== undefined ? { concurrency } : {}),
     ...(pluginRegistry ? { pluginRegistry } : {}),
@@ -1786,17 +1874,33 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
     return;
   }
 
-  const source = parseOptionalStringFlag(flags, "source");
-  const domain = parseOptionalStringFlag(flags, "domain");
-  const target = parseOptionalStringFlag(flags, "target");
-  const name = parseOptionalStringFlag(flags, "name");
-  const baseUrl = parseOptionalStringFlag(flags, "base-url");
-  const env = parseEnvFlags(flags);
-  const headers = parseHeaderFlags(flags);
-  const storageState = parseFileFlag(flags, "storage-state");
-  const fsDiff = flags["fs-diff"] === true;
+  const cfg = await loadCliConfig(flags);
+  const { formatCommandSpecForDisplay } = await import("./core/config.js");
 
-  const probes: Array<string | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
+  const cliSource = parseOptionalStringFlag(flags, "source");
+  const cfgSource = !cliSource && cfg?.source !== undefined ? cfg.source : undefined;
+  const sourceArgv = Array.isArray(cfgSource) ? [...cfgSource] : undefined;
+  const source = cliSource || (cfgSource !== undefined ? formatCommandSpecForDisplay(cfgSource) : undefined);
+
+  const domain = parseOptionalStringFlag(flags, "domain") ?? cfg?.domain;
+
+  const cliTarget = parseOptionalStringFlag(flags, "target");
+  const cfgTarget = !cliTarget && cfg?.target !== undefined ? cfg.target : undefined;
+  const targetArgv = Array.isArray(cfgTarget) ? [...cfgTarget] : undefined;
+  const target = cliTarget || (cfgTarget !== undefined ? formatCommandSpecForDisplay(cfgTarget) : undefined);
+
+  const name = parseOptionalStringFlag(flags, "name") ?? cfg?.name;
+  const baseUrl = parseOptionalStringFlag(flags, "base-url") ?? cfg?.baseUrl;
+  const device = parseOptionalStringFlag(flags, "device") ?? cfg?.device;
+  const cliEnv = parseEnvFlags(flags);
+  const env = cfg?.env || cliEnv ? { ...(cfg?.env || {}), ...(cliEnv || {}) } : undefined;
+  const cliHeaders = parseHeaderFlags(flags);
+  const headers = cfg?.headers || cliHeaders ? { ...(cfg?.headers || {}), ...(cliHeaders || {}) } : undefined;
+  const storageState = parseFileFlag(flags, "storage-state");
+  const fsDiff = flags["fs-diff"] === true || cfg?.fsDiff === true;
+  const noDefaultProbes = flags["no-default-probes"] === true || cfg?.noDefaultProbes === true;
+
+  const probes: Array<string | string[] | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
   if (flags.probes !== undefined) {
     const probesFile = parseFileFlag(flags, "probes")!;
     let parsed: unknown;
@@ -1806,7 +1910,10 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
       throw new VibecodeError("CONTRACT_INVALID", `Invalid JSON in --probes file: ${(err as Error)?.message ?? String(err)}`);
     }
     if (!Array.isArray(parsed)) throw new VibecodeError("CONTRACT_INVALID", "--probes file must contain a JSON array");
-    for (const p of parsed) probes.push(p as string | CliProbeSpec);
+    for (const p of parsed) probes.push(p as string | string[] | CliProbeSpec);
+  }
+  if (probes.length === 0 && Array.isArray(cfg?.probes)) {
+    for (const p of cfg.probes) probes.push(p);
   }
 
   const routes: Array<string | WebRouteOption> = flagList(flags, "route").filter((r): r is string => typeof r === "string");
@@ -1854,13 +1961,17 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
   const lockOptions: LockProjectOptions = {
     cwd,
     ...(source ? { source } : {}),
+    ...(sourceArgv ? { sourceArgv } : {}),
     ...(domain ? { domain } : {}),
     ...(target ? { target } : {}),
+    ...(targetArgv ? { targetArgv } : {}),
     ...(name ? { name } : {}),
     force: flags.force === true,
-    strict: flags.strict === true,
+    strict: flags.strict === true || cfg?.strict === true,
     noSpec: flags["no-spec"] === true,
     noVerify: flags["no-verify"] === true,
+    ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+    ...(device ? { device } : {}),
     ...(probes.length > 0 ? { probes } : {}),
     ...(routes.length > 0 ? { routes } : {}),
     ...(endpoints !== undefined ? { endpoints } : {}),
@@ -1874,7 +1985,9 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
     ...(discoverHint ? { discoverHint } : {})
   };
 
-  const result = await lockProject(lockOptions, {});
+  const result = await lockProject(lockOptions, {
+    ...(cfg?.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {})
+  });
   if (flags.pretty === true) {
     process.stdout.write(formatPrettyLock(result, { color: Boolean(process.stdout.isTTY) }) + "\n");
   } else {
@@ -2588,19 +2701,21 @@ function cmdHelp(): void {
   process.stdout.write(`vibecode-anything v${VERSION}
 
 Commands:
+  --version | -v                               Print the installed CLI version and exit 0
   discover [--dir <path>] [--pretty]           Inspect a project for frameworks, routes, specs, entrypoints & lock commands
-  lock [--source <ref>] [--domain <d>] [--target <cmd-or-url>] [--name <id>] [--force] [--strict]
-       [--no-spec] [--no-verify] [--check] [--pretty] [--probe <args>] [--probes <file.json>]
-       [--route <path>] [--crawl-depth <1-3>] [--holdout-route <path>] [--endpoints <file.json>]
-       [--base-url <url>] [--header <Key: Value>] [--storage-state <file>] [--env <KEY=VAL>] [--fs-diff]
+  lock [--source <ref>] [--domain <d>] [--target <cmd-or-url>] [--name <id>] [--config <path>] [--force] [--strict]
+       [--no-spec] [--no-verify] [--no-default-probes] [--device <serial>] [--check] [--pretty]
+       [--probe <args>] [--probes <file.json>] [--route <path>] [--crawl-depth <1-3>] [--holdout-route <path>]
+       [--endpoints <file.json>] [--base-url <url>] [--header <Key: Value>] [--storage-state <file>]
+       [--env <KEY=VAL>] [--fs-diff]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--no-spec] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|test|android|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>, --from-tests <path>
-  verify --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
+  verify --target "<command-or-url>" [--config <path>] [--device <serial>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
          [--affected] [--reveal-holdouts] [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Run the differential oracle, parity gate & report.html
                                                --affected verifies only git-changed impacted invariants (fail-closed full fallback);
@@ -2651,10 +2766,10 @@ Commands:
                                                Run multi-pass flake & nondeterminism detection with normalize hints
   lint [--strength] [--strict] [--pretty]      Audit .vibecode/contract.json for secret leaks, weak checks, slice issues & oracle strength
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]
-                                               Check Node, adapters, agent CLIs, and MCP registration
+                                               Check Node, adapters, agent CLIs, MCP registration & SKILL.md version drift
   mcp                                          Start the stdio MCP server
-  setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--dry-run]
-                                               Register MCP + SKILL.md for coding agents
+  setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--update] [--local] [--dry-run] [--antigravity-dir <dir>]
+                                               Register MCP + SKILL.md for coding agents (--update refreshes existing registrations)
   help                                         Show this help
 `);
 }
@@ -2662,6 +2777,10 @@ Commands:
 async function main(): Promise<void> {
   const { command, flags, positionals } = parseArgs(process.argv.slice(2));
   try {
+    if (command === "--version" || command === "-v") {
+      process.stdout.write(`vibecode-anything v${VERSION}\n`);
+      return;
+    }
     // `--help` after any subcommand must print help, never execute (e.g. `setup --help`).
     if (flags.help === true || flags.h === true || command === "help" || command === "--help" || command === "-h" || positionals.includes("-h")) {
       cmdHelp();
@@ -2702,11 +2821,14 @@ async function main(): Promise<void> {
       return;
     } else if (command === "setup") {
       const { runSetup } = await import("./setup/index.js");
+      const updateMode = flags.update === true;
+      const explicitScope = typeof flags.scope === "string" ? flags.scope : undefined;
       const report = await runSetup({
         clients: flagList(flags, "clients").filter((c): c is string => typeof c === "string"),
-        scope: typeof flags.scope === "string" ? flags.scope : "project",
+        ...(explicitScope !== undefined ? { scope: explicitScope } : !updateMode ? { scope: "project" } : {}),
         local: flags.local === true,
         dryRun: flags["dry-run"] === true,
+        update: updateMode,
         antigravityDir: typeof flags["antigravity-dir"] === "string" ? flags["antigravity-dir"] : undefined,
         cwd: process.cwd()
       });

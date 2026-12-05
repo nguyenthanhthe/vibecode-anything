@@ -271,19 +271,39 @@ function serialize(value: unknown): string {
   return JSON.stringify(value, null, 2) + "\n";
 }
 
+function hasRegisteredServer(
+  existing: { exists: boolean; value: Record<string, unknown> | null },
+  format: McpConfigFormat
+): boolean {
+  if (!existing.exists || !existing.value) return false;
+  if (format === "opencode") {
+    const mcp = existing.value.mcp;
+    if (!mcp || typeof mcp !== "object" || Array.isArray(mcp)) return false;
+    const entry = (mcp as Record<string, unknown>)[SERVER_ID];
+    return Boolean(entry && typeof entry === "object" && !Array.isArray(entry));
+  }
+  const servers = existing.value.mcpServers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return false;
+  return Boolean((servers as Record<string, unknown>)[SERVER_ID]);
+}
+
 /**
  * Idempotently register the MCP server + install SKILL.md for coding agents.
  * Never touches anything outside `cwd` / `homeDir` (both injectable for tests).
  */
-export async function runSetup({
-  clients = ["auto"],
-  scope = "project",
-  local = false,
-  dryRun = false,
-  cwd = process.cwd(),
-  homeDir = os.homedir(),
-  antigravityDir
-}: SetupOptions = {}): Promise<SetupReport> {
+export async function runSetup(options: SetupOptions = {}): Promise<SetupReport> {
+  const {
+    clients = ["auto"],
+    local = false,
+    dryRun = false,
+    update = false,
+    cwd = process.cwd(),
+    homeDir = os.homedir(),
+    antigravityDir
+  } = options;
+  const explicitScope = options.scope !== undefined;
+  const scope = options.scope ?? "project";
+
   if (!VALID_SCOPES.has(scope)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
@@ -298,7 +318,6 @@ export async function runSetup({
   const rootDir = path.resolve(cwd);
   const home = path.resolve(homeDir);
   const context: ClientLayoutContext = { scope: resolvedScope, cwd: rootDir, homeDir: home, antigravityDir };
-  const requested = normalizeClients(clients, context);
   const server = serverEntry(local);
   const skillText = fs.readFileSync(SKILL_SOURCE, "utf8");
 
@@ -308,43 +327,112 @@ export async function runSetup({
   const written: string[] = [];
   const activeClients: string[] = [];
 
-  for (const client of requested) {
-    const def = CLIENTS[client];
-    if (!def) {
-      warnings.push({
-        code: "UNKNOWN_CLIENT",
-        message: `Unknown client "${client}". Supported clients: ${SUPPORTED_CLIENTS.join(", ")}, "auto", or "all".`,
-        client,
-        supported: SUPPORTED_CLIENTS
-      });
-      continue;
-    }
-    activeClients.push(client);
-    const { mcpPath, skillPath } = def.layout(context);
+  if (update) {
+    const rawClients = Array.isArray(clients) ? clients : [clients];
+    const hasExplicitClients =
+      rawClients.length > 0 && !(rawClients.length === 1 && rawClients[0].trim().toLowerCase() === "auto");
+    const candidateClients = hasExplicitClients
+      ? normalizeClients(clients, context)
+      : [...SUPPORTED_CLIENTS];
+    const scopesToScan: SetupScope[] = explicitScope ? [resolvedScope] : ["project", "global"];
+    const seenMcpPaths = new Set<string>();
+    const seenSkillPaths = new Set<string>();
+    const activeClientSet = new Set<string>();
 
-    // 1) MCP config (merge, never clobber)
-    const existing = readJsonIfExists(mcpPath);
-    const merged = mergeMcpConfig(existing.value, server, mcpPath, def.format);
-    const desired = serialize(merged);
-    const mcpAction: SetupChange["action"] = !existing.exists ? "create" : existing.raw === desired ? "unchanged" : "update";
-    changes.push({ client, kind: "mcp", path: mcpPath, action: mcpAction });
-    if (!dryRun && mcpAction !== "unchanged") {
-      pendingWrites.push({ path: mcpPath, content: desired });
-    }
+    for (const client of candidateClients) {
+      const def = CLIENTS[client];
+      if (!def) {
+        warnings.push({
+          code: "UNKNOWN_CLIENT",
+          message: `Unknown client "${client}". Supported clients: ${SUPPORTED_CLIENTS.join(", ")}, "auto", or "all".`,
+          client,
+          supported: SUPPORTED_CLIENTS
+        });
+        continue;
+      }
 
-    // 2) SKILL.md
-    if (fs.existsSync(skillPath) && fs.statSync(skillPath).isDirectory()) {
-      throw new VibecodeError(
-        "CONFIG_INVALID",
-        `Refusing to overwrite ${skillPath}: path is a directory, expected a file. Move or remove the directory and re-run setup.`,
-        { details: { path: skillPath, reason: "is_directory" } }
-      );
+      for (const scanScope of scopesToScan) {
+        const scanCtx: ClientLayoutContext = { scope: scanScope, cwd: rootDir, homeDir: home, antigravityDir };
+        const { mcpPath, skillPath } = def.layout(scanCtx);
+
+        const existingMcp = readJsonIfExists(mcpPath);
+        const mcpRegistered = hasRegisteredServer(existingMcp, def.format);
+        if (fs.existsSync(skillPath) && fs.statSync(skillPath).isDirectory()) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Refusing to overwrite ${skillPath}: path is a directory, expected a file. Move or remove the directory and re-run setup.`,
+            { details: { path: skillPath, reason: "is_directory" } }
+          );
+        }
+        const skillExists = fs.existsSync(skillPath);
+
+        if (!mcpRegistered && !skillExists) continue;
+        activeClientSet.add(client);
+
+        if (mcpRegistered && !seenMcpPaths.has(mcpPath)) {
+          seenMcpPaths.add(mcpPath);
+          const merged = mergeMcpConfig(existingMcp.value, server, mcpPath, def.format);
+          const desired = serialize(merged);
+          const mcpAction: SetupChange["action"] = existingMcp.raw === desired ? "unchanged" : "update";
+          changes.push({ client, kind: "mcp", path: mcpPath, action: mcpAction });
+          if (!dryRun && mcpAction !== "unchanged") {
+            pendingWrites.push({ path: mcpPath, content: desired });
+          }
+        }
+
+        if ((skillExists || mcpRegistered) && !seenSkillPaths.has(skillPath)) {
+          seenSkillPaths.add(skillPath);
+          const skillCurrent = skillExists ? fs.readFileSync(skillPath, "utf8") : null;
+          const skillAction: SetupChange["action"] =
+            skillCurrent === null ? "create" : skillCurrent === skillText ? "unchanged" : "update";
+          changes.push({ client, kind: "skill", path: skillPath, action: skillAction });
+          if (!dryRun && skillAction !== "unchanged") {
+            pendingWrites.push({ path: skillPath, content: skillText });
+          }
+        }
+      }
     }
-    const skillCurrent = fs.existsSync(skillPath) ? fs.readFileSync(skillPath, "utf8") : null;
-    const skillAction: SetupChange["action"] = skillCurrent === null ? "create" : skillCurrent === skillText ? "unchanged" : "update";
-    changes.push({ client, kind: "skill", path: skillPath, action: skillAction });
-    if (!dryRun && skillAction !== "unchanged") {
-      pendingWrites.push({ path: skillPath, content: skillText });
+    activeClients.push(...activeClientSet);
+  } else {
+    const requested = normalizeClients(clients, context);
+    for (const client of requested) {
+      const def = CLIENTS[client];
+      if (!def) {
+        warnings.push({
+          code: "UNKNOWN_CLIENT",
+          message: `Unknown client "${client}". Supported clients: ${SUPPORTED_CLIENTS.join(", ")}, "auto", or "all".`,
+          client,
+          supported: SUPPORTED_CLIENTS
+        });
+        continue;
+      }
+      activeClients.push(client);
+      const { mcpPath, skillPath } = def.layout(context);
+
+      // 1) MCP config (merge, never clobber)
+      const existing = readJsonIfExists(mcpPath);
+      const merged = mergeMcpConfig(existing.value, server, mcpPath, def.format);
+      const desired = serialize(merged);
+      const mcpAction: SetupChange["action"] = !existing.exists ? "create" : existing.raw === desired ? "unchanged" : "update";
+      changes.push({ client, kind: "mcp", path: mcpPath, action: mcpAction });
+      if (!dryRun && mcpAction !== "unchanged") {
+        pendingWrites.push({ path: mcpPath, content: desired });
+      }
+
+      // 2) SKILL.md
+      if (fs.existsSync(skillPath) && fs.statSync(skillPath).isDirectory()) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          `Refusing to overwrite ${skillPath}: path is a directory, expected a file. Move or remove the directory and re-run setup.`,
+          { details: { path: skillPath, reason: "is_directory" } }
+        );
+      }
+      const skillCurrent = fs.existsSync(skillPath) ? fs.readFileSync(skillPath, "utf8") : null;
+      const skillAction: SetupChange["action"] = skillCurrent === null ? "create" : skillCurrent === skillText ? "unchanged" : "update";
+      changes.push({ client, kind: "skill", path: skillPath, action: skillAction });
+      if (!dryRun && skillAction !== "unchanged") {
+        pendingWrites.push({ path: skillPath, content: skillText });
+      }
     }
   }
 
@@ -367,6 +455,7 @@ export async function runSetup({
   return {
     ok: warnings.length === 0 || activeClients.length > 0,
     dryRun: Boolean(dryRun),
+    ...(update ? { update: true } : {}),
     scope: resolvedScope,
     local: Boolean(local),
     clients: activeClients,

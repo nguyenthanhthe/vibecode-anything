@@ -2544,7 +2544,7 @@ test(
             expected: {
               exitCode: 0,
               stderrExact: "",
-              stdoutContains: ["vibecode-anything v0.4.0", "discover", "verify", "diagnose", "flake", "lint"]
+              stdoutContains: ["vibecode-anything v0.5.0", "discover", "verify", "diagnose", "flake", "lint"]
             },
             tolerance: {}
           },

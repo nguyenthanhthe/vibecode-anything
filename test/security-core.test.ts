@@ -1053,7 +1053,7 @@ test("redactSensitiveText scrubs Windows 8.3 tilde (~1) + space vault paths enco
 });
 
 test("Cycle 12 foundation security primitives: tilde vault, deep/cyclic resolvePathViaExistingAncestor, URL SSRF guards, Proxy helpers, redactDeepValue DAG, readBoundedFileUtf8", async () => {
-  assert.ok(VALID_DOMAINS instanceof Set && VALID_DOMAINS.has("api") && VALID_DOMAINS.size === 6);
+  assert.ok(VALID_DOMAINS instanceof Set && VALID_DOMAINS.has("api") && VALID_DOMAINS.has("test") && VALID_DOMAINS.has("android") && VALID_DOMAINS.size === 8);
   assert.equal(styleAnsi("ok", ANSI.green, false), "ok");
   assert.equal(styleAnsi("ok", ANSI.green, true), `${ANSI.green}ok${ANSI.reset}`);
   assert.equal(isInsideOrEqualDir("/a/b", "/a/b"), true);

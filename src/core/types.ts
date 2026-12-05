@@ -11,7 +11,22 @@ import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
 
 export type { ContractFixtures, FixtureRunSummary, VerifyMode, WcagLevel };
 
-export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
+export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo" | "test" | "android";
+
+export type CommandSpec = string | string[];
+
+export interface AdbExecResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  error?: Error | null;
+}
+
+export type AdbExecFn = (
+  args: string[],
+  options?: { timeoutMs?: number; cwd?: string }
+) => Promise<AdbExecResult> | AdbExecResult;
 
 export type IngestDomain =
   | Domain
@@ -46,6 +61,8 @@ export type InvariantType =
   | "ws_protocol"
   | "perf_budget"
   | "repo_exports"
+  | "android_app"
+  | "android_visual"
   | "plugin_svg_a11y"
   | "plugin_state_file"
   | `plugin_${string}`;
@@ -510,6 +527,10 @@ export interface InvariantInput {
   fsDiff?: boolean;
   storageState?: string;
   ignorePaths?: string[];
+  packageName?: string;
+  activity?: string;
+  apkPath?: string;
+  device?: string;
   [key: string]: unknown;
 }
 
@@ -577,6 +598,12 @@ export interface InvariantExpected {
   requireAccessibleName?: boolean;
   minElements?: number;
   requiredIds?: string[];
+  packageInstalled?: boolean;
+  activityLaunched?: boolean;
+  processAlive?: boolean;
+  noFatalCrash?: boolean;
+  uiTexts?: string[];
+  uiResourceIds?: string[];
   [key: string]: unknown;
 }
 
@@ -760,9 +787,12 @@ export interface ApiEndpointOption {
 export interface IngestOptions {
   domain?: IngestDomain | string;
   source?: string;
+  sourceArgv?: string[];
   name?: string;
   cwd?: string;
-  probes?: Array<string | CliProbeSpec> | string | CliProbeSpec;
+  probes?: Array<string | string[] | CliProbeSpec> | string | CliProbeSpec;
+  noDefaultProbes?: boolean;
+  device?: string;
   routes?: Array<string | WebRouteOption>;
   flow?: WebFlowOption | null;
   endpoints?: Array<string | ApiEndpointOption> | null;
@@ -902,6 +932,7 @@ export interface IngestDeps {
   sharp?: SharpLike | null;
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
+  adbExec?: AdbExecFn;
   fetchRoute?: (
     url: string,
     viewport?: Viewport,
@@ -918,6 +949,8 @@ export type IngestorFn = (options?: IngestOptions, deps?: IngestDeps) => Promise
 
 export interface VerifyOptions {
   target: string;
+  targetArgv?: string[];
+  device?: string;
   strict?: boolean;
   mode?: VerifyMode;
   concurrency?: number;
@@ -931,6 +964,10 @@ export interface VerifyOptions {
 
 export interface OracleContext {
   target: string;
+  /** Optional argv array for shell-free command spawning (e.g. from .vibecode/config.json). */
+  targetArgv?: string[];
+  /** Optional Android ADB device serial override (--device <serial>). */
+  device?: string;
   /** Optional per-domain target overrides (e.g. { web: "http://localhost:3000", cli: "./bin/app" }). */
   targets?: TargetMap;
   /** Runtime workflow variables (secrets); never cached, always redacted from outputs. */
@@ -959,6 +996,7 @@ export interface VerifyDeps {
   sharp?: SharpLike | null;
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
+  adbExec?: AdbExecFn;
   fetchImpl?: typeof fetch;
   fetchRoute?: (
     url: string,
@@ -1015,6 +1053,7 @@ export interface SetupOptions {
   scope?: SetupScope | string;
   local?: boolean;
   dryRun?: boolean;
+  update?: boolean;
   cwd?: string;
   homeDir?: string;
   antigravityDir?: string;
@@ -1037,6 +1076,7 @@ export interface SetupWarning {
 export interface SetupReport {
   ok: boolean;
   dryRun: boolean;
+  update?: boolean;
   scope: SetupScope;
   local: boolean;
   clients: string[];

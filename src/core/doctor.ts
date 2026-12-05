@@ -13,6 +13,7 @@ import { probeAdapters } from "./adapters.js";
 import { CLI_AGENT_ORDER, findExecutableInPath, type CliAgentKind } from "./agent-adapter.js";
 import { VibecodeError, errorMessage } from "./errors.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
+import { PACKAGE_VERSION } from "./version.js";
 import type { AdapterProbeEntry, AdapterProbeResults, SetupScope } from "./types.js";
 
 export type DoctorCheckStatus = "ok" | "warn" | "fail";
@@ -96,6 +97,8 @@ interface ClientCheckDetail extends ClientLayout {
   mcpExists: boolean;
   registered: boolean;
   skillInstalled: boolean;
+  skillVersion?: string | null;
+  skillStale?: boolean;
   error?: string;
 }
 
@@ -341,9 +344,37 @@ function clientLayouts(
   ];
 }
 
+/** Extract `version: X.Y.Z` from SKILL.md YAML frontmatter or version comment. */
+export function extractSkillVersion(content: string): string | null {
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+  if (fmMatch) {
+    const verMatch = /^\s*version\s*:\s*['"]?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)['"]?\s*$/m.exec(fmMatch[1]);
+    if (verMatch) return verMatch[1];
+  }
+  const commentMatch = /vibecode-anything-version:\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/i.exec(content);
+  return commentMatch ? commentMatch[1] : null;
+}
+
+function parseSemverTuple(ver: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(ver.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** Return true when installed SKILL.md version is missing or lags behind the CLI version. */
+export function isSkillVersionStale(installedVersion: string | null, cliVersion = PACKAGE_VERSION): boolean {
+  if (!installedVersion) return true;
+  const inst = parseSemverTuple(installedVersion);
+  const cli = parseSemverTuple(cliVersion);
+  if (!inst || !cli) return installedVersion !== cliVersion;
+  if (inst[0] !== cli[0]) return inst[0] < cli[0];
+  if (inst[1] !== cli[1]) return inst[1] < cli[1];
+  return inst[2] < cli[2];
+}
+
 function inspectMcp(scope: SetupScope, cwd: string, homeDir: string, antigravityDir?: string): DoctorCheck {
   const clients: ClientCheckDetail[] = [];
   const errors: string[] = [];
+  const staleSkills: Array<{ client: string; path: string; installedVersion: string; cliVersion: string }> = [];
   let registeredCount = 0;
 
   for (const { client, configKey, layout } of clientLayouts(scope, cwd, homeDir, antigravityDir)) {
@@ -402,6 +433,21 @@ function inspectMcp(scope: SetupScope, cwd: string, homeDir: string, antigravity
 
     try {
       detail.skillInstalled = fs.existsSync(layout.skillPath) && fs.statSync(layout.skillPath).isFile();
+      if (detail.skillInstalled) {
+        const skillText = fs.readFileSync(layout.skillPath, "utf8");
+        const skillVersion = extractSkillVersion(skillText);
+        const stale = isSkillVersionStale(skillVersion, PACKAGE_VERSION);
+        detail.skillVersion = skillVersion ?? "unknown";
+        detail.skillStale = stale;
+        if (stale) {
+          staleSkills.push({
+            client,
+            path: layout.skillPath,
+            installedVersion: skillVersion ?? "legacy",
+            cliVersion: PACKAGE_VERSION
+          });
+        }
+      }
     } catch {
       detail.skillInstalled = false;
     }
@@ -411,13 +457,31 @@ function inspectMcp(scope: SetupScope, cwd: string, homeDir: string, antigravity
     clients.push(detail);
   }
 
-  const base = { id: "mcp" as const, name: "MCP registration", required: false, details: { clients } };
+  const baseDetails: Record<string, unknown> = {
+    clients,
+    ...(staleSkills.length > 0 ? { staleSkills, cliVersion: PACKAGE_VERSION } : {})
+  };
+  const base = { id: "mcp" as const, name: "MCP registration", required: false, details: baseDetails };
   if (errors.length > 0) {
     return {
       ...base,
       status: "fail",
       message: `MCP configuration errors: ${errors.join(" ")}`,
       installHint: `Fix the MCP configuration errors or re-run vibecode-anything setup --clients auto --scope ${scope}.`,
+      fallbackHint: MCP_FALLBACK
+    };
+  }
+  if (staleSkills.length > 0) {
+    const driftSummary = staleSkills.map((s) => `${s.client} (${s.installedVersion})`).join(", ");
+    const prefix =
+      registeredCount > 0
+        ? `MCP registered for ${registeredCount}/${clients.length} client(s)`
+        : "MCP is not registered for any supported client";
+    return {
+      ...base,
+      status: "warn",
+      message: `${prefix}; stale SKILL.md lags behind CLI v${PACKAGE_VERSION} for ${driftSummary}.`,
+      installHint: `Run: vibecode-anything setup --update`,
       fallbackHint: MCP_FALLBACK
     };
   }

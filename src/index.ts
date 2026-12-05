@@ -900,3 +900,32 @@ export {
 
 // Core shared types
 export type * from "./core/types.js";
+
+// v0.5.0: Version, Project Config, Test Runner, Android ADB & SKILL.md Drift Helpers
+export { PACKAGE_VERSION } from "./core/version.js";
+export {
+  DEFAULT_CONFIG_FILE,
+  formatCommandSpecForDisplay,
+  loadProjectConfig,
+  resolveCommandTokens
+} from "./core/config.js";
+export type { LoadedProjectConfig, VibecodeConfig } from "./core/config.js";
+export { extractTestSummary, ingest as ingestTestRunner } from "./ingestors/test-runner.js";
+export type { TestSummaryExtraction } from "./ingestors/test-runner.js";
+export {
+  ANDROID_REMOTE_SCREENCAP,
+  ANDROID_REMOTE_UI_XML,
+  captureAndroidScreenshot,
+  captureAndroidUiXml,
+  createDefaultAdbExec,
+  hasFatalAndroidCrash,
+  parseAdbDevices,
+  parseAndroidSourceSpec,
+  parseUiAutomatorXml,
+  resolveAndroidDevice
+} from "./core/adb.js";
+export type { AdbDeviceEntry, AndroidCrashCheckResult, AndroidSourceSpec, UiAutomatorSummary } from "./core/adb.js";
+export { ingest as ingestAndroid } from "./ingestors/android.js";
+export { verifyAndroidApp, verifyAndroidVisual, verifyInvariant as verifyAndroidInvariant } from "./oracles/android.js";
+export { extractSkillVersion, isSkillVersionStale } from "./core/doctor.js";
+

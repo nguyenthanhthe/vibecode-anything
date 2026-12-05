@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { formatCommandSpecForDisplay, resolveCommandTokens } from "../core/config.js";
 import { splitCommand } from "../core/exec.js";
 import {
   DETERMINISTIC_CLI_ENV,
@@ -178,17 +179,24 @@ function buildExpected({
  * Runs every probe inside a temporary directory — never the user's workspace.
  */
 export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
-  const source = options.source;
-  if (!source || typeof source !== "string") {
+  const hasArgv = Array.isArray(options.sourceArgv) && options.sourceArgv.length > 0;
+  const source =
+    typeof options.source === "string" && options.source.trim().length > 0
+      ? options.source
+      : hasArgv
+        ? formatCommandSpecForDisplay(options.sourceArgv!)
+        : "";
+  if (!hasArgv && !source) {
     throw new VibecodeError("TARGET_MISSING", "CLI ingestor requires --source <command>");
   }
 
-  const tokens = splitCommand(source);
+  const tokens = hasArgv ? resolveCommandTokens(options.sourceArgv!) : splitCommand(source);
   if (tokens.length === 0) throw new VibecodeError("TARGET_MISSING", "CLI source command is empty");
   const resolvedTokens = resolveCommandForSandbox(tokens, options.cwd);
   const [target, ...baseArgs] = resolvedTokens;
 
   const fsDiffEnabled = options.fsDiff === true;
+  const noDefaultProbes = options.noDefaultProbes === true;
   const timeoutMs = deps.timeoutMs || DEFAULT_TIMEOUT;
   const buildPersistedEnv = (probeEnv?: Record<string, string | undefined>): Record<string, string | undefined> => ({
     NO_COLOR: "1",
@@ -215,17 +223,20 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     probes.push({ args, ...meta });
   };
 
-  addProbe(["--help"], { name: "help" });
-  addProbe(["-h"], { name: "help-short" });
-  addProbe(["--version"], { name: "version" });
-  addProbe(["--__vibecode_unknown_flag__"], { name: "unknown-flag" });
-  addProbe([], { name: "no-args" });
+  if (!noDefaultProbes) {
+    addProbe(["--help"], { name: "help" });
+    addProbe(["-h"], { name: "help-short" });
+    addProbe(["--version"], { name: "version" });
+    addProbe(["--__vibecode_unknown_flag__"], { name: "unknown-flag" });
+    addProbe([], { name: "no-args" });
+  }
 
   // Explicit probes
   const explicit = options.probes || [];
   const probeList = Array.isArray(explicit) ? explicit : [explicit];
   for (const p of probeList) {
     if (typeof p === "string") addProbe(splitCommand(p), { name: "custom", explicit: true });
+    else if (Array.isArray(p)) addProbe([...p], { name: "custom", explicit: true });
     else if (p && Array.isArray(p.args)) {
       addProbe(p.args, { name: p.name || "custom", stdin: p.stdin, env: p.env, expected: p.expected, explicit: true });
     }
@@ -321,22 +332,24 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   };
 
   try {
-    try {
-      const helpRun = await runSandboxedCommand(target, [...baseArgs, "--help"], {
-        stdin: "",
-        cwd: sandbox,
-        timeoutMs,
-        env: buildExecEnv()
-      });
-      helpStderr = helpRun.stderr || "";
-      if (!helpRun.timedOut && !(helpRun.error && helpRun.exitCode === null)) {
-        rootHelpText = `${helpRun.stdout || ""}\n${helpRun.stderr || ""}`;
+    if (!noDefaultProbes) {
+      try {
+        const helpRun = await runSandboxedCommand(target, [...baseArgs, "--help"], {
+          stdin: "",
+          cwd: sandbox,
+          timeoutMs,
+          env: buildExecEnv()
+        });
+        helpStderr = helpRun.stderr || "";
+        if (!helpRun.timedOut && !(helpRun.error && helpRun.exitCode === null)) {
+          rootHelpText = `${helpRun.stdout || ""}\n${helpRun.stderr || ""}`;
+        }
+        subcommands = parseHelpSubcommands(helpRun.stdout);
+        if (subcommands.length === 0) subcommands = parseHelpSubcommands(helpRun.stderr);
+        for (const cmd of subcommands) addProbe([cmd, "--help"], { name: `cmd-${cmd}`, subcommand: true });
+      } catch (err: unknown) {
+        warnings.push({ code: "EXEC_ERROR", message: `Help probe failed: ${errorMessage(err)}` });
       }
-      subcommands = parseHelpSubcommands(helpRun.stdout);
-      if (subcommands.length === 0) subcommands = parseHelpSubcommands(helpRun.stderr);
-      for (const cmd of subcommands) addProbe([cmd, "--help"], { name: `cmd-${cmd}`, subcommand: true });
-    } catch (err: unknown) {
-      warnings.push({ code: "EXEC_ERROR", message: `Help probe failed: ${errorMessage(err)}` });
     }
 
     for (const probe of probes) {
@@ -399,87 +412,89 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       });
     }
 
-    // 1. Value-flag missing-value holdout probes (max 4 flags, deduped by flag name)
-    const seenFlags = new Set<string>();
-    const flagCandidates: Array<{ args: string[]; flag: string }> = [];
-    const collectFlagsFrom = (helpText: string, prefixArgs: string[]): void => {
-      for (const flag of extractValueFlags(helpText)) {
-        const norm = flag.toLowerCase();
-        if (norm === "--help" || norm === "--version" || seenFlags.has(norm)) continue;
-        seenFlags.add(norm);
-        flagCandidates.push({ args: [...prefixArgs, flag], flag });
+    if (!noDefaultProbes) {
+      // 1. Value-flag missing-value holdout probes (max 4 flags, deduped by flag name)
+      const seenFlags = new Set<string>();
+      const flagCandidates: Array<{ args: string[]; flag: string }> = [];
+      const collectFlagsFrom = (helpText: string, prefixArgs: string[]): void => {
+        for (const flag of extractValueFlags(helpText)) {
+          const norm = flag.toLowerCase();
+          if (norm === "--help" || norm === "--version" || seenFlags.has(norm)) continue;
+          seenFlags.add(norm);
+          flagCandidates.push({ args: [...prefixArgs, flag], flag });
+          if (flagCandidates.length >= MAX_VALUE_FLAG_PROBES) break;
+        }
+      };
+      for (const cmd of subcommands) {
         if (flagCandidates.length >= MAX_VALUE_FLAG_PROBES) break;
+        collectFlagsFrom(subcommandHelp.get(cmd) || "", [cmd]);
       }
-    };
-    for (const cmd of subcommands) {
-      if (flagCandidates.length >= MAX_VALUE_FLAG_PROBES) break;
-      collectFlagsFrom(subcommandHelp.get(cmd) || "", [cmd]);
-    }
-    if (flagCandidates.length < MAX_VALUE_FLAG_PROBES) {
-      collectFlagsFrom(rootHelpText, []);
-    }
-    for (const candidate of flagCandidates) {
-      if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
-      await emitHoldoutProbe({
-        args: candidate.args,
-        stdin: "",
-        baseId: `inv-cli-holdout-missing-${slug(candidate.args)}`,
-        description: `Holdout CLI probe: ${candidate.args.join(" ")} (missing flag value)`,
-        holdoutHint: `Missing value handling for ${candidate.flag}`,
-        tags: ["cli", "holdout", "negative", "flag"]
-      });
-    }
-
-    // 2. Stdin-accepting command holdout probes (max 3 command targets)
-    const stdinTargets: Array<{ args: string[]; label: string }> = [];
-    for (const cmd of subcommands) {
-      if (stdinTargets.length >= MAX_STDIN_TARGETS) break;
-      if (STDIN_HELP_RE.test(subcommandHelp.get(cmd) || "")) {
-        stdinTargets.push({ args: [cmd], label: cmd });
+      if (flagCandidates.length < MAX_VALUE_FLAG_PROBES) {
+        collectFlagsFrom(rootHelpText, []);
       }
-    }
-    if (stdinTargets.length < MAX_STDIN_TARGETS && STDIN_HELP_RE.test(rootHelpText)) {
-      stdinTargets.push({ args: [], label: "" });
-    }
-    for (const targetCmd of stdinTargets) {
-      if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
-      const hint = `Invalid or empty stdin handling${targetCmd.label ? ` for ${targetCmd.label}` : ""}`;
-      const emptyAlreadyProbed =
-        seen.has(probeKey(targetCmd.args, "", undefined)) ||
-        seen.has(probeKey(targetCmd.args, undefined, undefined));
-      if (!emptyAlreadyProbed) {
+      for (const candidate of flagCandidates) {
+        if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
         await emitHoldoutProbe({
-          args: targetCmd.args,
+          args: candidate.args,
           stdin: "",
-          baseId: `inv-cli-holdout-stdin-${slug([...targetCmd.args, "empty"])}`,
-          description: `Holdout CLI probe: ${targetCmd.args.join(" ") || "(no args)"} (empty stdin)`,
-          holdoutHint: hint,
-          tags: ["cli", "holdout", "negative", "stdin"]
+          baseId: `inv-cli-holdout-missing-${slug(candidate.args)}`,
+          description: `Holdout CLI probe: ${candidate.args.join(" ")} (missing flag value)`,
+          holdoutHint: `Missing value handling for ${candidate.flag}`,
+          tags: ["cli", "holdout", "negative", "flag"]
         });
       }
-      if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
-      if (!seen.has(probeKey(targetCmd.args, "{bad-json", undefined))) {
-        await emitHoldoutProbe({
-          args: targetCmd.args,
-          stdin: "{bad-json",
-          baseId: `inv-cli-holdout-stdin-${slug([...targetCmd.args, "bad-json"])}`,
-          description: `Holdout CLI probe: ${targetCmd.args.join(" ") || "(no args)"} (bad-json stdin)`,
-          holdoutHint: hint,
-          tags: ["cli", "holdout", "negative", "stdin"]
-        });
-      }
-    }
 
-    // 3. Unknown subcommand holdout probe
-    if (holdoutCount < MAX_HOLDOUT_PROBES) {
-      await emitHoldoutProbe({
-        args: ["__vibecode_unknown_cmd__"],
-        stdin: "",
-        baseId: "inv-cli-holdout-unknown-cmd",
-        description: "Holdout CLI probe: __vibecode_unknown_cmd__ (unknown subcommand)",
-        holdoutHint: "Unknown subcommand rejection",
-        tags: ["cli", "holdout", "negative", "subcommand"]
-      });
+      // 2. Stdin-accepting command holdout probes (max 3 command targets)
+      const stdinTargets: Array<{ args: string[]; label: string }> = [];
+      for (const cmd of subcommands) {
+        if (stdinTargets.length >= MAX_STDIN_TARGETS) break;
+        if (STDIN_HELP_RE.test(subcommandHelp.get(cmd) || "")) {
+          stdinTargets.push({ args: [cmd], label: cmd });
+        }
+      }
+      if (stdinTargets.length < MAX_STDIN_TARGETS && STDIN_HELP_RE.test(rootHelpText)) {
+        stdinTargets.push({ args: [], label: "" });
+      }
+      for (const targetCmd of stdinTargets) {
+        if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
+        const hint = `Invalid or empty stdin handling${targetCmd.label ? ` for ${targetCmd.label}` : ""}`;
+        const emptyAlreadyProbed =
+          seen.has(probeKey(targetCmd.args, "", undefined)) ||
+          seen.has(probeKey(targetCmd.args, undefined, undefined));
+        if (!emptyAlreadyProbed) {
+          await emitHoldoutProbe({
+            args: targetCmd.args,
+            stdin: "",
+            baseId: `inv-cli-holdout-stdin-${slug([...targetCmd.args, "empty"])}`,
+            description: `Holdout CLI probe: ${targetCmd.args.join(" ") || "(no args)"} (empty stdin)`,
+            holdoutHint: hint,
+            tags: ["cli", "holdout", "negative", "stdin"]
+          });
+        }
+        if (holdoutCount >= MAX_HOLDOUT_PROBES) break;
+        if (!seen.has(probeKey(targetCmd.args, "{bad-json", undefined))) {
+          await emitHoldoutProbe({
+            args: targetCmd.args,
+            stdin: "{bad-json",
+            baseId: `inv-cli-holdout-stdin-${slug([...targetCmd.args, "bad-json"])}`,
+            description: `Holdout CLI probe: ${targetCmd.args.join(" ") || "(no args)"} (bad-json stdin)`,
+            holdoutHint: hint,
+            tags: ["cli", "holdout", "negative", "stdin"]
+          });
+        }
+      }
+
+      // 3. Unknown subcommand holdout probe
+      if (holdoutCount < MAX_HOLDOUT_PROBES) {
+        await emitHoldoutProbe({
+          args: ["__vibecode_unknown_cmd__"],
+          stdin: "",
+          baseId: "inv-cli-holdout-unknown-cmd",
+          description: "Holdout CLI probe: __vibecode_unknown_cmd__ (unknown subcommand)",
+          holdoutHint: "Unknown subcommand rejection",
+          tags: ["cli", "holdout", "negative", "subcommand"]
+        });
+      }
     }
   } finally {
     if (ownsSandbox) fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });

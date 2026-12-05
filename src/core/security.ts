@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo"]);
+export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo", "test", "android"]);
 
 export const ANSI = {
   reset: "\x1b[0m",
