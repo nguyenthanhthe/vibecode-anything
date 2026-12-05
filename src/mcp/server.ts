@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveHoldoutVaultPath, resolveWorkspace } from "../core/store.js";
+import { CONTRACT_FILE, readContract, readHoldouts, readRawContract, writeContract, writeLastReport, readLastReport, resolveHoldoutVaultPath, resolveWorkspace } from "../core/store.js";
 import { splitCommand } from "../core/exec.js";
 import { writeSpecFile } from "../core/spec-writer.js";
 import { writeHtmlReport } from "../core/html-report.js";
@@ -439,12 +439,82 @@ function hasHoldoutSegment(relPath: string): boolean {
     .some((seg) => /^holdouts?$/i.test(seg) || /^holdouts?(?:-[a-f0-9]+)?\.json$/i.test(seg));
 }
 
-function expandLeadingTilde(rawPath: string): string {
+function getCurrentUserInfoSafe(): { username: string; homedir: string } | null {
+  try {
+    const info = os.userInfo();
+    if (info && typeof info.username === "string" && info.username) {
+      return { username: info.username, homedir: info.homedir || os.homedir() };
+    }
+  } catch {
+    // os.userInfo() can fail in minimal containers without a passwd entry.
+  }
+  return null;
+}
+
+function expandLeadingTilde(rawPath: string, rootDir?: string): string {
+  if (!rawPath.startsWith("~")) return rawPath;
   if (rawPath === "~") return os.homedir();
   if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
     return path.join(os.homedir(), rawPath.slice(2));
   }
+  if (rootDir) {
+    if (rawPath === "~+") return path.resolve(rootDir);
+    if (rawPath.startsWith("~+/") || rawPath.startsWith("~+\\")) {
+      return path.join(path.resolve(rootDir), rawPath.slice(3));
+    }
+  }
+  const oldPwd = process.env.OLDPWD?.trim();
+  if (oldPwd) {
+    if (rawPath === "~-") return path.resolve(oldPwd);
+    if (rawPath.startsWith("~-/") || rawPath.startsWith("~-\\")) {
+      return path.join(path.resolve(oldPwd), rawPath.slice(3));
+    }
+  }
+  const userInfo = getCurrentUserInfoSafe();
+  if (userInfo) {
+    const prefix = `~${userInfo.username}`;
+    if (rawPath === prefix) return userInfo.homedir;
+    if (rawPath.startsWith(`${prefix}/`) || rawPath.startsWith(`${prefix}\\`)) {
+      return path.join(userInfo.homedir, rawPath.slice(prefix.length + 1));
+    }
+  }
   return rawPath;
+}
+
+function expandLeadingTildeCandidates(rawPath: string, rootDir?: string): string[] {
+  const primary = expandLeadingTilde(rawPath, rootDir);
+  if (!rawPath.startsWith("~")) return [primary];
+  const userInfo = getCurrentUserInfoSafe();
+  if (userInfo) {
+    const envHome = os.homedir();
+    if (envHome && envHome !== userInfo.homedir) {
+      const prefix = `~${userInfo.username}`;
+      if (rawPath === prefix) return [primary, envHome];
+      if (rawPath.startsWith(`${prefix}/`) || rawPath.startsWith(`${prefix}\\`)) {
+        return [primary, path.join(envHome, rawPath.slice(prefix.length + 1))];
+      }
+    }
+  }
+  return [primary];
+}
+
+function isPureHttpUrlToken(raw: string): boolean {
+  const s = raw.trim();
+  if (!/^https?:\/\/[^\s"'`;|<>()\r\n\\]+$/i.test(s)) return false;
+  if (s.includes("&&") || s.includes("$(") || s.includes("${") || /\$[A-Za-z_]/.test(s)) return false;
+  if (s.includes("&")) {
+    if (/[{}]/.test(s)) return false;
+    const qIdx = s.indexOf("?");
+    const hIdx = s.indexOf("#");
+    const cutoff = qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : Math.max(qIdx, hIdx);
+    if (cutoff < 0 || s.indexOf("&") < cutoff) return false;
+  }
+  try {
+    const u = new URL(s);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 function safeRealpath(targetPath: string): string {
@@ -512,7 +582,7 @@ function getVaultBaseDirs(rootDir?: string): string[] {
   const dirs = new Set<string>();
   const addDir = (candidate: string | undefined): void => {
     if (!candidate || !candidate.trim()) return;
-    const resolved = path.resolve(expandLeadingTilde(candidate.trim()));
+    const resolved = path.resolve(expandLeadingTilde(candidate.trim(), rootDir));
     dirs.add(resolved);
     dirs.add(safeRealpathOrNearestAncestor(resolved));
   };
@@ -531,7 +601,7 @@ function getVaultBaseDirs(rootDir?: string): string[] {
 }
 
 function isInsideVaultDir(targetPath: string, rootDir?: string): boolean {
-  const resolvedTarget = path.resolve(expandLeadingTilde(targetPath));
+  const resolvedTarget = path.resolve(expandLeadingTilde(targetPath, rootDir));
   const realTarget = safeRealpathOrNearestAncestor(resolvedTarget);
   for (const vaultDir of getVaultBaseDirs(rootDir)) {
     if (isWithinOrEqualDir(resolvedTarget, vaultDir) || isWithinOrEqualDir(realTarget, vaultDir)) {
@@ -595,7 +665,7 @@ function resolveMcpOutputPath(rootDir: string, raw: unknown, fieldName: string):
   }
   const trimmed = raw.trim();
   const baseRoot = path.resolve(rootDir);
-  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed, baseRoot));
   if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
@@ -653,7 +723,7 @@ function resolveMcpContainedInputFile(rootDir: string, raw: unknown, fieldName: 
   }
   const trimmed = raw.trim();
   const baseRoot = path.resolve(rootDir);
-  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed, baseRoot));
   if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
@@ -729,7 +799,7 @@ function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
   const trimmed = raw.trim();
-  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed, baseRoot));
   if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
@@ -886,7 +956,7 @@ const CURL_SHORT_NON_FILE_VALUE_FLAGS = new Set(["X", "u", "U", "A", "e", "w", "
 
 function detectDomainInWorkspace(rootDir: string, source: string): Domain {
   const trimmed = source.trim();
-  if (!trimmed || /^https?:\/\//i.test(trimmed)) return detectDomain(trimmed);
+  if (!trimmed || isPureHttpUrlToken(trimmed)) return detectDomain(trimmed);
   if (!/[\r\n]/.test(trimmed)) {
     const absCandidate = path.resolve(rootDir, trimmed);
     if (fs.existsSync(absCandidate)) {
@@ -908,20 +978,22 @@ function textMentionsVaultOrHoldout(rawText: string, rootDir: string): boolean {
   }
   const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
   if (envVault) {
-    const resolvedVault = path.resolve(expandLeadingTilde(envVault));
+    const resolvedVault = path.resolve(expandLeadingTilde(envVault, rootDir));
     const realVault = safeRealpathOrNearestAncestor(resolvedVault);
     for (const variant of [envVault, resolvedVault, realVault, resolvedVault.replace(/\\/g, "/"), realVault.replace(/\\/g, "/")]) {
       if (variant && lower.includes(variant.toLowerCase())) return true;
     }
   }
   if (!/[\r\n]/.test(rawText)) {
-    const candidate = path.resolve(rootDir, expandLeadingTilde(rawText));
-    if (isInsideVaultDir(candidate, rootDir) || hasVaultSegment(candidate) || hasVaultSegment(safeRealpathOrNearestAncestor(candidate))) {
-      return true;
-    }
-    if ((rawText.includes("/") || rawText.includes("\\") || fs.existsSync(candidate) || lstatExists(candidate)) &&
-      isPathTargetingVaultOrHoldout(candidate, rootDir)) {
-      return true;
+    for (const expanded of expandLeadingTildeCandidates(rawText, rootDir)) {
+      const candidate = path.resolve(rootDir, expanded);
+      if (isInsideVaultDir(candidate, rootDir) || hasVaultSegment(candidate) || hasVaultSegment(safeRealpathOrNearestAncestor(candidate))) {
+        return true;
+      }
+      if ((rawText.includes("/") || rawText.includes("\\") || fs.existsSync(candidate) || lstatExists(candidate)) &&
+        isPathTargetingVaultOrHoldout(candidate, rootDir)) {
+        return true;
+      }
     }
   }
   return false;
@@ -938,16 +1010,25 @@ function stripOuterMatchingQuotes(raw: string): string {
   return cand;
 }
 
-function expandCommandEnvPrefixes(raw: string): string {
-  const vaultBase = process.env.VIBECODE_VAULT_DIR?.trim() || "~/.vibecode-vault";
-  return raw
-    .replace(/^\/+(?=\$(?:\{(?:PWD|HOME|VIBECODE_VAULT_DIR)\}|(?:PWD|HOME|VIBECODE_VAULT_DIR))(?=[\\/]|$))/, "")
-    .replace(/^\$\{PWD\}(?=[\\/]|$)/, ".")
-    .replace(/^\$PWD(?=[\\/]|$)/, ".")
-    .replace(/^\$\{HOME\}(?=[\\/]|$)/, "~")
-    .replace(/^\$HOME(?=[\\/]|$)/, "~")
-    .replace(/^\$\{VIBECODE_VAULT_DIR\}(?=[\\/]|$)/, () => vaultBase)
-    .replace(/^\$VIBECODE_VAULT_DIR(?=[\\/]|$)/, () => vaultBase);
+function expandCommandEnvVars(raw: string, rootDir: string): string {
+  const absRoot = path.resolve(rootDir);
+  const absHome = os.homedir();
+  const vaultBase = path.resolve(
+    expandLeadingTilde(process.env.VIBECODE_VAULT_DIR?.trim() || "~/.vibecode-vault", absRoot)
+  );
+  const oldPwd = process.env.OLDPWD?.trim();
+  const absOldPwd = oldPwd ? path.resolve(oldPwd) : undefined;
+  return raw.replace(
+    /\$\{(PWD|HOME|VIBECODE_VAULT_DIR|OLDPWD)(?:(?::?[-=?]|[%#]+)[^}]*)?\}|\$(PWD|HOME|VIBECODE_VAULT_DIR|OLDPWD)(?![A-Za-z0-9_])/g,
+    (match, braced: string | undefined, bare: string | undefined) => {
+      const name = braced ?? bare;
+      if (name === "PWD") return absRoot;
+      if (name === "HOME") return absHome;
+      if (name === "VIBECODE_VAULT_DIR") return vaultBase;
+      if (name === "OLDPWD" && absOldPwd) return absOldPwd;
+      return match;
+    }
+  );
 }
 
 interface NormalizedCandidateResult {
@@ -955,7 +1036,7 @@ interface NormalizedCandidateResult {
   converged: boolean;
 }
 
-function normalizeCommandCandidatePath(rawCand: string): NormalizedCandidateResult {
+function normalizeCommandCandidatePath(rawCand: string, rootDir: string): NormalizedCandidateResult {
   let cand = rawCand.trim();
   let converged = false;
 
@@ -976,11 +1057,13 @@ function normalizeCommandCandidatePath(rawCand: string): NormalizedCandidateResu
       }
       fileRest = fileRest.replace(/^(?:localhost|127\.0\.0\.1)(?=[\\/]|$)/i, "");
       cand = fileRest.replace(/^\/+(?=[$~])/, "");
-      if (process.platform === "win32") {
-        cand = cand.replace(/^\/+(?=[A-Za-z]:[\\/])/, "");
-      }
     }
-    cand = expandCommandEnvPrefixes(cand).trim();
+    cand = expandCommandEnvVars(cand, rootDir);
+    cand = expandLeadingTilde(cand, rootDir);
+    if (process.platform === "win32") {
+      cand = cand.replace(/^[\\/.]+(?=[A-Za-z]:[\\/])/, "");
+    }
+    cand = cand.trim();
     if (cand === prev) {
       converged = true;
       break;
@@ -1008,7 +1091,7 @@ interface RecursiveCommandCandidatesResult {
   unconverged: boolean;
 }
 
-function collectRecursiveCommandCandidates(rawText: string): RecursiveCommandCandidatesResult {
+function collectRecursiveCommandCandidates(rawText: string, rootDir: string): RecursiveCommandCandidatesResult {
   const candidates: string[] = [];
   const seenCandidates = new Set<string>();
   const visited = new Set<string>();
@@ -1017,14 +1100,14 @@ function collectRecursiveCommandCandidates(rawText: string): RecursiveCommandCan
   let unconverged = false;
 
   const recordCandidate = (value: string): void => {
-    if (!value || /^https?:\/\//i.test(value) || seenCandidates.has(value)) return;
+    if (!value || isPureHttpUrlToken(value) || seenCandidates.has(value)) return;
     seenCandidates.add(value);
     candidates.push(value);
   };
 
   const enqueue = (text: string, depth: number): void => {
     const trimmed = text.trim();
-    if (!trimmed || /^https?:\/\//i.test(trimmed)) return;
+    if (!trimmed || isPureHttpUrlToken(trimmed)) return;
     if (depth > 0 && !needsRecursiveTokenization(trimmed)) return;
     if (visited.has(trimmed)) return;
     if (depth > MAX_COMMAND_TOKEN_DEPTH || visited.size >= MAX_COMMAND_TOKEN_NODES) {
@@ -1037,9 +1120,9 @@ function collectRecursiveCommandCandidates(rawText: string): RecursiveCommandCan
 
   const addCandidate = (rawCand: string): void => {
     const trimmed = rawCand.trim();
-    if (!trimmed || /^https?:\/\//i.test(trimmed)) return;
+    if (!trimmed || isPureHttpUrlToken(trimmed)) return;
     recordCandidate(trimmed);
-    const { value: normalized, converged } = normalizeCommandCandidatePath(trimmed);
+    const { value: normalized, converged } = normalizeCommandCandidatePath(trimmed, rootDir);
     if (!converged) {
       unconverged = true;
     }
@@ -1053,7 +1136,7 @@ function collectRecursiveCommandCandidates(rawText: string): RecursiveCommandCan
       }
       unescaped = unescaped.replace(/\\+$/, "").trim();
       recordCandidate(unescaped);
-      const unescapedNorm = normalizeCommandCandidatePath(unescaped);
+      const unescapedNorm = normalizeCommandCandidatePath(unescaped, rootDir);
       if (!unescapedNorm.converged) {
         unconverged = true;
       }
@@ -1073,7 +1156,7 @@ function collectRecursiveCommandCandidates(rawText: string): RecursiveCommandCan
     for (const rawTok of combined) {
       if (truncated || unconverged) break;
       const tok = rawTok.trim();
-      if (!tok || /^https?:\/\//i.test(tok)) continue;
+      if (!tok || isPureHttpUrlToken(tok)) continue;
 
       addCandidate(tok);
 
@@ -1126,7 +1209,10 @@ function collectRecursiveCommandCandidates(rawText: string): RecursiveCommandCan
         }
       }
 
-      const expandedTok = expandCommandEnvPrefixes(tok);
+      const expandedTok = expandCommandEnvVars(
+        tok.replace(/\$\{IFS\}|\$IFS(?![A-Za-z0-9_])/g, " "),
+        rootDir
+      );
       const stripped = expandedTok
         .replace(/^(?:\$\(|[0-9]+[<>]+|[<>]+)+/, "")
         .replace(/\)+$/, "")
@@ -1146,21 +1232,20 @@ function collectRecursiveCommandCandidates(rawText: string): RecursiveCommandCan
 }
 
 function commandTokensTargetVaultOrHoldout(rawText: string, rootDir: string): boolean {
-  const { candidates, truncated, unconverged } = collectRecursiveCommandCandidates(rawText);
+  const { candidates, truncated, unconverged } = collectRecursiveCommandCandidates(rawText, rootDir);
   if (truncated || unconverged) {
     return true;
   }
   const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
   const envVaultVariants: string[] = [];
   if (envVault) {
-    const resolvedVault = path.resolve(expandLeadingTilde(envVault));
+    const resolvedVault = path.resolve(expandLeadingTilde(envVault, rootDir));
     const realVault = safeRealpathOrNearestAncestor(resolvedVault);
     for (const variant of [envVault, resolvedVault, realVault, resolvedVault.replace(/\\/g, "/"), realVault.replace(/\\/g, "/")]) {
       if (variant) envVaultVariants.push(variant.toLowerCase());
     }
   }
   for (const cand of candidates) {
-    if (!cand || /^https?:\/\//i.test(cand)) continue;
     const lowerCand = cand.toLowerCase();
     if (
       hasVaultSegment(cand) ||
@@ -1171,14 +1256,16 @@ function commandTokensTargetVaultOrHoldout(rawText: string, rootDir: string): bo
     ) {
       return true;
     }
-    const resolved = path.resolve(rootDir, expandLeadingTilde(cand));
-    const realTarget = safeRealpathOrNearestAncestor(resolved);
-    if (isInsideVaultDir(resolved, rootDir) || isInsideVaultDir(realTarget, rootDir) || hasVaultSegment(resolved) || hasVaultSegment(realTarget)) {
-      return true;
-    }
-    if ((cand.includes("/") || cand.includes("\\") || fs.existsSync(resolved) || lstatExists(resolved)) &&
-      isPathTargetingVaultOrHoldout(resolved, rootDir)) {
-      return true;
+    for (const expanded of expandLeadingTildeCandidates(cand, rootDir)) {
+      const resolved = path.resolve(rootDir, expanded);
+      const realTarget = safeRealpathOrNearestAncestor(resolved);
+      if (isInsideVaultDir(resolved, rootDir) || isInsideVaultDir(realTarget, rootDir) || hasVaultSegment(resolved) || hasVaultSegment(realTarget)) {
+        return true;
+      }
+      if ((cand.includes("/") || cand.includes("\\") || fs.existsSync(resolved) || lstatExists(resolved)) &&
+        isPathTargetingVaultOrHoldout(resolved, rootDir)) {
+        return true;
+      }
     }
   }
   return false;
@@ -1188,8 +1275,14 @@ function assertNoVaultAccessInText(rootDir: string, rawText: string, fieldName: 
   if (rawText.includes("\0")) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
   }
-  if (/^https?:\/\//i.test(rawText)) return;
-  if (textMentionsVaultOrHoldout(rawText, rootDir) || commandTokensTargetVaultOrHoldout(rawText, rootDir)) {
+  if (textMentionsVaultOrHoldout(rawText, rootDir)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(rawText, true)}`
+    );
+  }
+  if (isPureHttpUrlToken(rawText)) return;
+  if (commandTokensTargetVaultOrHoldout(rawText, rootDir)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
       `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(rawText, true)}`
@@ -1201,7 +1294,7 @@ function assertMcpPathContainedInWorkspace(rootDir: string, rawPath: string, fie
   const trimmed = rawPath.trim();
   const baseRoot = path.resolve(rootDir);
   const realBase = safeRealpath(baseRoot);
-  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed));
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed, baseRoot));
   const realTarget = safeRealpathOrNearestAncestor(resolved);
   if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot) || isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
     throw new VibecodeError(
@@ -1265,7 +1358,7 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
     if (!rawVal) return;
     const val = rawVal.trim();
     if (!val || val === "-") return;
-    const candidate = path.resolve(rootDir, expandLeadingTilde(val.replace(/^@/, "")));
+    const candidate = path.resolve(rootDir, expandLeadingTilde(val.replace(/^@/, ""), rootDir));
     const looksLikeFile =
       !val.includes("=") ||
       val.includes("/") ||
@@ -1339,12 +1432,12 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
   const trimmed = rawSource.trim();
   if (!trimmed) return;
   assertNoVaultAccessInText(rootDir, trimmed, fieldName);
-  if (/^https?:\/\//i.test(trimmed)) return;
+  const domain = explicitDomain?.toLowerCase();
+  if (domain !== "cli" && domain !== "script" && isPureHttpUrlToken(trimmed)) return;
   if (/^file:\/\//i.test(trimmed)) {
     throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot use file:// URLs: ${redactMcpText(trimmed)}`);
   }
 
-  const domain = explicitDomain?.toLowerCase();
   if (domain === "repo") {
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
     return;
@@ -1357,13 +1450,13 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
   const hasNewline = /[\r\n]/.test(trimmed);
   const looksStrictlyInline = INLINE_SPEC_PREFIX_RE.test(trimmed);
   const looksInlineCurl = CURL_INLINE_RE.test(trimmed);
-  const candidate = !hasNewline ? path.resolve(rootDir, expandLeadingTilde(trimmed)) : "";
+  const candidate = !hasNewline ? path.resolve(rootDir, expandLeadingTilde(trimmed, rootDir)) : "";
   const existsOrSymlinkOnDisk = !hasNewline && (lstatExists(candidate) || fs.existsSync(candidate));
   const containsTraversal =
     !hasNewline &&
     (PATH_TRAVERSAL_SEGMENT_RE.test(trimmed) ||
       hasCrossPlatformTraversalOrDriveEscape(trimmed) ||
-      /^~(?:[\\/]|$)/.test(trimmed));
+      /^~(?:[+-]|[A-Za-z0-9._-]+)?(?:[\\/]|$)/.test(trimmed));
 
   if (domain && HYBRID_PATH_OR_INLINE_DOMAINS.has(domain)) {
     if (!hasNewline && (containsTraversal || existsOrSymlinkOnDisk || !looksStrictlyInline)) {
@@ -1547,7 +1640,7 @@ function buildMcpLockDiscoverHint(
     });
   const primarySpec = lockableSpecs.find((s) => !MCP_EXAMPLE_SPEC_PATH_RE.test(s.path));
   const fallbackSpec = lockableSpecs[0];
-  const isHttpTarget = typeof explicitTarget === "string" && /^https?:\/\//i.test(explicitTarget.trim());
+  const isHttpTarget = typeof explicitTarget === "string" && isPureHttpUrlToken(explicitTarget);
 
   if (explicitDomain) {
     if (explicitDomain === "cli" || explicitDomain === "script") {
@@ -1633,6 +1726,7 @@ function redactMcpText(input: string): string {
   out = out.replace(/[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
   out = out.replace(/[^\s"'`<>()[\]{}]*\bholdouts?(?:-[a-f0-9]+)?\.json\b/gi, "[REDACTED_VAULT_PATH]");
   out = out.replace(/\.vibecode[\\/]holdouts\.json/gi, "[REDACTED_VAULT_PATH]");
+  out = out.replace(/[^\s"'`<>()[\]{}]*\$\{?VIBECODE_VAULT_DIR\}?[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
   out = out.replace(/(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi, "$1[REDACTED]$3");
   out = out.replace(
     /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|client_secret)=)([^&#\s"'`<>]+)/gi,
@@ -1751,8 +1845,11 @@ function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
   if (typeof result.repro === "string") {
     copy.repro = redactMcpText(result.repro);
   }
-  if (result.diagnostic && typeof result.diagnostic.message === "string") {
-    copy.diagnostic = { ...result.diagnostic, message: redactMcpText(result.diagnostic.message) };
+  if (result.diff !== undefined) {
+    copy.diff = redactMcpValue(result.diff) as Record<string, unknown>;
+  }
+  if (result.diagnostic) {
+    copy.diagnostic = redactDiagnostic(result.diagnostic);
   }
   return copy;
 }
@@ -1988,6 +2085,9 @@ export function createMcpServer({
       validateMcpSource(rootDir, rawSource, explicitDomain, "source");
     }
     validateMcpProbes(rootDir, args.probes);
+    if (!Boolean(args.force) && fs.existsSync(resolveWorkspace(rootDir).contractPath)) {
+      throw new VibecodeError("CONTRACT_INVALID", `Contract already exists at ${CONTRACT_FILE}. Use --force to overwrite.`);
+    }
     const effectiveSource = rawSource || fromCommands || fromHar || "";
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : path.basename(rootDir);
     const result = await ingest(
@@ -2068,7 +2168,7 @@ export function createMcpServer({
         throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(trimmedTarget)}`);
       }
       resolveMcpContainedDir(rootDir, trimmedTarget, "target");
-    } else if ((contractDomains.has("image") || contractDomains.has("video")) && !/^https?:\/\//i.test(trimmedTarget)) {
+    } else if ((contractDomains.has("image") || contractDomains.has("video")) && !isPureHttpUrlToken(trimmedTarget)) {
       if (/^file:\/\//i.test(trimmedTarget)) {
         throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(trimmedTarget)}`);
       }
@@ -2351,7 +2451,7 @@ export function createMcpServer({
           throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
         }
         resolveMcpContainedDir(rootDir, target, "target");
-      } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !/^https?:\/\//i.test(target)) {
+      } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !isPureHttpUrlToken(target)) {
         if (/^file:\/\//i.test(target)) {
           throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
         }
@@ -2926,9 +3026,11 @@ export function createMcpServer({
       if (!report) {
         throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run vibecode_verify first.");
       }
+      const holdoutById = loadHoldoutMap();
+      const sanitized = sanitizeReportForMcp(report, holdoutById);
       const safeReport: ParityReport = {
-        ...report,
-        results: (report.results || []).map(sanitizeResult)
+        ...sanitized,
+        results: (sanitized.results || []).map(sanitizeResult)
       };
       return { uri, mimeType: "application/json", text: JSON.stringify(safeReport, null, 2) };
     }
