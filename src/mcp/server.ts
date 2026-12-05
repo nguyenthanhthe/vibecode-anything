@@ -2474,7 +2474,7 @@ export function createMcpServer({
             thresholds: contract.thresholds,
             slices: safeSlices
           }
-        : { exists: false, ...(contractError ? { error: redactDiagnostic(contractError) } : {}) },
+        : { exists: false, ...(contractError ? { error: redactMcpDiagnostic(contractError) } : {}) },
       adapters,
       lastReport: last
         ? {
