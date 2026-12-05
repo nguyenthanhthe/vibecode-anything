@@ -1734,6 +1734,7 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
   fs.writeFileSync(path.join(workDir, "smuggled-sh-link.txt"), `sh -c "cat ${linkToVault}"\n`, "utf8");
   fs.writeFileSync(path.join(workDir, "cmds-pwd.txt"), `sh -c "cat $PWD/link-to-vault.txt"\n`, "utf8");
   fs.writeFileSync(path.join(workDir, "cmds-file-home.txt"), `sh -c "curl -s file://$HOME/home-link-to-vault.txt"\n`, "utf8");
+  fs.writeFileSync(path.join(workDir, "cmds-dot-home.txt"), `sh -c "cat /.$HOME/home-link-to-vault.txt"\n`, "utf8");
 
   // Local HTTP server for positive parity checks
   const server = http.createServer((req, res) => {
@@ -1951,7 +1952,119 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
       ] as const) {
         await assertBlockedAndIntact(label, "vibecode_verify", { target }, true);
       }
+      // === C1-R6-D2: Global /g env-var expansion + ~+ / ~<currentUser> tilde expansion ===
+      let currentUser = "";
+      try {
+        currentUser = os.userInfo().username || "";
+      } catch {
+        currentUser = "";
+      }
+      const r6D2VerifyCases: Array<readonly [string, string]> = [
+        ["C1-R6-D2 verify /.$PWD symlink", 'sh -c "cat /.$PWD/link-to-vault.txt"'],
+        ["C1-R6-D2 verify /./$PWD symlink", 'sh -c "cat /./$PWD/link-to-vault.txt"'],
+        ["C1-R6-D2 verify /..$PWD symlink", 'sh -c "cat /..$PWD/link-to-vault.txt"'],
+        ["C1-R6-D2 verify rel dotdot $PWD symlink", 'sh -c "cat ../../../../../../../../$PWD/link-to-vault.txt"'],
+        ["C1-R6-D2 verify /.$HOME symlink", 'sh -c "cat /.$HOME/home-link-to-vault.txt"'],
+        ["C1-R6-D2 verify /..${HOME} symlink", 'sh -c "cat /..${HOME}/home-link-to-vault.txt"'],
+        ["C1-R6-D2 verify ${PWD:-/tmp} symlink", 'sh -c "cat ${PWD:-/tmp}/link-to-vault.txt"'],
+        ["C1-R6-D2 verify ${HOME:-/tmp} symlink", 'sh -c "cat ${HOME:-/tmp}/home-link-to-vault.txt"'],
+        ["C1-R6-D2 verify bash ~+ symlink", 'bash -c "cat ~+/link-to-vault.txt"'],
+        ["C1-R6-D2 verify $IFS $PWD symlink", 'sh -c "cat$IFS$PWD/link-to-vault.txt"'],
+        ...(currentUser
+          ? ([["C1-R6-D2 verify ~<currentUser> symlink", `bash -c "cat ~${currentUser}/home-link-to-vault.txt"`]] as const)
+          : [])
+      ];
+      for (const [label, target] of r6D2VerifyCases) {
+        await assertBlockedAndIntact(label, "vibecode_verify", { target }, true);
+      }
+      await assertBlockedAndIntact(
+        "C1-R6-D2 ingest cli source /.$HOME",
+        "vibecode_ingest",
+        { domain: "cli", source: 'sh -c "cat /.$HOME/home-link-to-vault.txt"', force: true },
+        true
+      );
+      await assertBlockedAndIntact(
+        "C1-R6-D2 ingest fromCommands cmds-dot-home.txt",
+        "vibecode_ingest",
+        { fromCommands: "cmds-dot-home.txt", force: true },
+        true
+      );
+      // C1-R6-D1 symlinked probes & query-$IFS bypasses
+      await assertBlockedAndIntact(
+        "C1-R6-D1 ingest probes https://a;cat symlink",
+        "vibecode_ingest",
+        { domain: "cli", source: "sh", force: true, probes: [{ name: "p1", args: ["-c", "https://a;cat link-to-vault.txt"] }] },
+        true
+      );
+      await assertBlockedAndIntact(
+        "C1-R6-D1 ingest probes https://a?x=1&cat$IFS$PWD symlink",
+        "vibecode_ingest",
+        { domain: "cli", source: "sh", force: true, probes: [{ name: "p1", args: ["-c", "https://a?x=1&cat$IFS$PWD/link-to-vault.txt"] }] },
+        true
+      );
+      await assertBlockedAndIntact(
+        "C1-R6-D1 ingest cli source https://a;cat symlink",
+        "vibecode_ingest",
+        { domain: "cli", source: "https://a;cat link-to-vault.txt", force: true },
+        true
+      );
     }
+    // Cross-platform zero-symlink C1-R6-D1 vectors: blanket ^https?:// short-circuits & force:false fail-fast
+    for (const toolName of ["vibecode_ingest", "vibecode_lock"] as const) {
+      const extra = toolName === "vibecode_lock" ? { noVerify: true, force: true } : { force: true };
+      for (const [label, payload] of [
+        [`C1-R6-D1 ${toolName} probes https://a;cat holdouts`, `https://a;cat ${vaultHoldoutsFile}`],
+        [`C1-R6-D1 ${toolName} probes https://a;cat $VIBECODE_VAULT_DIR`, `https://a;cat $VIBECODE_VAULT_DIR/${wsKey}/holdouts.json`],
+        [`C1-R6-D1 ${toolName} probes https://a||cat holdouts`, `https://a||cat ${vaultHoldoutsFile}`],
+        [`C1-R6-D1 ${toolName} probes https://a\\ncat holdouts`, `https://a\ncat ${vaultHoldoutsFile}`]
+      ] as const) {
+        await assertBlockedAndIntact(
+          label,
+          toolName,
+          { domain: "cli", source: "sh", ...extra, probes: [{ name: "p1", args: ["-c", payload] }] },
+          true
+        );
+      }
+    }
+    const stealthStolenFile = path.join(workDir, "stolen.txt");
+    await assertBlockedAndIntact(
+      "C1-R6-D1 ingest force:false stealth https probe never executes or creates stolen.txt",
+      "vibecode_ingest",
+      {
+        domain: "cli",
+        source: "sh",
+        force: false,
+        probes: [{ name: "p1", args: ["-c", `https://a;cat ${vaultHoldoutsFile} > ${stealthStolenFile}`] }]
+      },
+      true
+    );
+    assert.equal(fs.existsSync(stealthStolenFile), false, "C1-R6-D1 stealth force:false probe must never create stolen.txt");
+
+    // Fail-fast CONTRACT_EXISTS before ingest() even for benign probes when force: false
+    const benignForceFalseSideEffect = path.join(workDir, "benign-side-effect.txt");
+    const forceFalseBenignRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        domain: "cli",
+        source: process.execPath,
+        force: false,
+        probes: [
+          {
+            name: "p1",
+            args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(benignForceFalseSideEffect)}, "ran")`]
+          }
+        ]
+      }
+    })) as { result: { isError?: boolean; structuredContent?: { error?: { code?: string; message?: string } } } };
+    assert.equal(forceFalseBenignRes.result.isError, true);
+    assert.equal(forceFalseBenignRes.result.structuredContent?.error?.code, "CONTRACT_INVALID");
+    assert.match(forceFalseBenignRes.result.structuredContent?.error?.message ?? "", /Contract already exists/);
+    assert.equal(
+      fs.existsSync(benignForceFalseSideEffect),
+      false,
+      "force:false vibecode_ingest must fail fast before executing benign probes"
+    );
+
     // Cross-platform fail-closed depth-7 nesting and non-convergent normalization guards
     const nestSh = (cmd: string, levels: number): string => {
       let cur = cmd;
@@ -2235,18 +2348,34 @@ test("MCP containment closes nested shell subcommands, inline-prefix path bypass
     assert.equal(inlineApiRes.result.structuredContent?.ok, true);
     assert.equal(inlineApiRes.result.structuredContent?.domain, "api");
 
-    // 3. Legitimate inline curl command
+    // 3. Legitimate inline curl command & pure HTTP URL with query string & fragment (?a=1&b=2#frag)
     const inlineCurlRes = (await mcp.request("tools/call", {
       name: "vibecode_ingest",
       arguments: {
         domain: "curl",
-        source: `curl -H "Accept: application/json" -b "sid=demo123" ${baseUrl}/api/ping`,
+        source: `curl -H "Accept: application/json" -b "sid=demo123" ${baseUrl}/api/ping?a=1&b=2#frag`,
         force: true
       }
     })) as { result: { isError?: boolean; structuredContent?: { ok?: boolean; domain?: string } } };
     assert.equal(inlineCurlRes.result.isError, undefined, `Expected inline curl to succeed: ${JSON.stringify(inlineCurlRes)}`);
     assert.equal(inlineCurlRes.result.structuredContent?.ok, true);
     assert.equal(inlineCurlRes.result.structuredContent?.domain, "api");
+
+    const pureHttpQueryFragRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        domain: "web",
+        source: `${baseUrl}/api/ping?a=1&b=2#frag`,
+        force: true
+      }
+    })) as { result: { isError?: boolean; structuredContent?: { ok?: boolean; domain?: string } } };
+    assert.equal(
+      pureHttpQueryFragRes.result.isError,
+      undefined,
+      `Expected pure HTTP URL with ?a=1&b=2#frag to succeed: ${JSON.stringify(pureHttpQueryFragRes)}`
+    );
+    assert.equal(pureHttpQueryFragRes.result.structuredContent?.ok, true);
+    assert.equal(pureHttpQueryFragRes.result.structuredContent?.domain, "web");
 
     // 4. Legitimate omitted-domain vibecode_lock targeting workspace "."
     const legitLockRes = (await mcp.request("tools/call", {
