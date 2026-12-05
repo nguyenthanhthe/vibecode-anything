@@ -12,7 +12,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { splitCommand } from "../core/exec.js";
-import { VALID_DOMAINS, makeDefaultContract } from "../core/schema.js";
+import { VALID_DOMAINS, VALID_SLICE_STATUSES, makeDefaultContract } from "../core/schema.js";
+import {
+  hasCrossPlatformPathEscape,
+  isInsideVaultDirectory,
+  isPathWithinDir,
+  isSecretRelativePath,
+  redactSensitiveText
+} from "../core/security.js";
+import { deriveDefaultSlices } from "../core/slices.js";
 import { writeSpecFile } from "../core/spec-writer.js";
 import {
   CONTRACT_FILE,
@@ -29,6 +37,7 @@ import { verifyContract } from "../oracles/index.js";
 import type {
   ApiEndpointOption,
   CliProbeSpec,
+  ContractSlice,
   Domain,
   GateStatus,
   IngestDeps,
@@ -61,6 +70,7 @@ export interface LockManifest {
   source: string;
   target?: string;
   contractSha256: string;
+  canonicalContractSha256?: string;
   visibleInvariants: number;
   holdoutInvariants: number;
   baselineVerified: boolean;
@@ -92,6 +102,7 @@ export interface LockProjectOptions {
   crawlDepth?: number;
   holdoutRoutes?: string[];
   env?: Record<string, string>;
+  slices?: ContractSlice[] | boolean;
   discoverHint?: LockDiscoverHint;
 }
 
@@ -138,149 +149,48 @@ const MAX_LOCK_NAME_LENGTH = 256;
 const MAX_LOCK_COMMAND_LENGTH = 4096;
 const MAX_LOCK_PATH_LENGTH = 512;
 const MAX_LOCK_DATE_LENGTH = 64;
+const MAX_CANONICAL_CONTRACT_BYTES = 16 * 1024 * 1024;
+const MAX_CANONICAL_JSON_DEPTH = 64;
+const MAX_SLICE_NOTES_LENGTH = 4096;
 const MAX_EXPORT_WALK_DEPTH = 6;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const CONTROL_CHAR_NON_WS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f\x7f]+/g;
-const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
 const WINDOWS_DRIVE_ANY_RE = /^[A-Za-z]:/;
-const UNC_PREFIX_RE = /^(?:\\\\|\/\/)/;
 const SHELL_UNSAFE_BIN_PATH_RE = /[\x00-\x1f\x7f$`;&|<>()'"\\!%^*?~#{}[\]]/;
 const SAFE_BIN_NAME_RE = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/;
+const MUTABLE_SLICE_FIELDS = new Set(["status", "lastVerifiedAt", "lastScore", "notes"]);
+const ALLOWED_SLICE_FIELDS = new Set([
+  "id",
+  "title",
+  "description",
+  "invariantIds",
+  "dependsOn",
+  "status",
+  "lastVerifiedAt",
+  "lastScore",
+  "notes"
+]);
 
-const STANDARD_MANIFEST_FILES = [
-  "package.json",
-  "tsconfig.json",
-  "pyproject.toml",
-  "Cargo.toml",
-  "go.mod",
-  "Makefile"
-] as const;
-
+const STANDARD_MANIFEST_FILES = ["package.json", "tsconfig.json", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile"] as const;
 const COMMON_ENTRY_FILES = [
-  "src/index.ts",
-  "src/index.mts",
-  "src/index.js",
-  "src/index.mjs",
-  "src/index.cjs",
-  "src/main.ts",
-  "src/main.js",
-  "src/cli.ts",
-  "src/cli.js",
-  "index.ts",
-  "index.js",
-  "index.mjs",
-  "index.cjs",
-  "main.py",
-  "app.py",
-  "src/main.rs",
-  "src/lib.rs",
-  "main.go"
+  "src/index.ts", "src/index.mts", "src/index.js", "src/index.mjs", "src/index.cjs",
+  "src/main.ts", "src/main.js", "src/cli.ts", "src/cli.js",
+  "index.ts", "index.js", "index.mjs", "index.cjs",
+  "main.py", "app.py", "src/main.rs", "src/lib.rs", "main.go"
 ] as const;
-
-const IGNORED_PATH_SEGMENTS = new Set([
-  ".git",
-  "node_modules",
-  ".vibecode",
-  ".vibecode-vault"
-]);
-
-const SECRET_FILE_EXTENSIONS = new Set([
-  ".pem",
-  ".key",
-  ".p12",
-  ".pfx",
-  ".jks",
-  ".keystore",
-  ".crt"
-]);
-
-const SECRET_FILE_NAMES = new Set([
-  ".envrc",
-  ".npmrc",
-  ".netrc",
-  ".pypirc",
-  ".htpasswd",
-  "id_rsa",
-  "id_ed25519",
-  "id_dsa",
-  "id_ecdsa",
-  "credentials.json",
-  "service-account.json",
-  "secrets.json",
-  "secrets.yaml",
-  "secrets.yml",
-  "secrets.toml",
-  "token.json"
-]);
-
+const IGNORED_PATH_SEGMENTS = new Set([".git", "node_modules", ".vibecode", ".vibecode-vault"]);
 const INTERPRETER_TOKENS = new Set([
-  "node",
-  "node.exe",
-  "python",
-  "python3",
-  "py",
-  "tsx",
-  "ts-node",
-  "npx",
-  "npm",
-  "pnpm",
-  "yarn",
-  "deno",
-  "bun",
-  "ruby",
-  "perl",
-  "bash",
-  "sh",
-  "zsh",
-  "pwsh",
-  "powershell",
-  "cmd",
-  "cmd.exe",
-  "php",
-  "java",
-  "go",
-  "cargo"
+  "node", "node.exe", "python", "python3", "py", "tsx", "ts-node", "npx", "npm", "pnpm", "yarn",
+  "deno", "bun", "ruby", "perl", "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "cmd.exe", "php", "java", "go", "cargo"
 ]);
-
-const VALID_BASELINE_GATES = new Set<LockBaselineGate>([
-  "pass",
-  "pass_with_warnings",
-  "fail",
-  "incomplete",
-  "unverified"
-]);
-
-const VAULT_DIR_RE =
-  /(?:^|(?<=[\s"'`<>()[\]{}]))[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
-const VAULT_FILE_RE =
-  /(?:^|(?<=[\s"'`<>()[\]{}]))(?:[A-Za-z]:\\|\/|\.?\.?[\\/])[^\s"'`<>()[\]{}]*holdouts?(?:-[A-Za-z0-9._-]+)?\.json/gi;
-const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^@\s"'`<>/?#]{1,512})(@)/gi;
-const SENSITIVE_ENV_ASSIGN_RE =
-  /(\b[A-Z0-9_]{0,64}(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_KEY|CLIENT_SECRET|ACCESS_KEY|JWT|SESSION_KEY|CREDENTIAL)[A-Z0-9_]{0,32}\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`;|&]+)/gi;
-const SENSITIVE_QUERY_PARAM_RE =
-  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
-const SENSITIVE_COOKIE_RE =
-  /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
-const SENSITIVE_JSON_FIELD_RE =
-  /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["']\s*[:=]\s*["'])([^"'\r\n]+)(["'])/gi;
-const SENSITIVE_HEADER_VALUE_RE =
-  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|api[_-]?key|apikey)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
-const BEARER_TOKEN_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{3,})/gi;
-const BASIC_TOKEN_RE = /(\bBasic\s+)([A-Za-z0-9._~+/=-]{6,}|[^:\s"'`<>]+:[^\s"'`<>]+)/gi;
+const VALID_BASELINE_GATES = new Set<LockBaselineGate>(["pass", "pass_with_warnings", "fail", "incomplete", "unverified"]);
 const SENSITIVE_META_KEY_RE =
   /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[-_]?key|apikey|secret|client[-_]?secret|password|passwd|token|jwt|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|auth|sig|signature|private[-_]?key|session[-_]?id)$/i;
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
+const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m" } as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -288,10 +198,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function compareAscii(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function toPosixRelative(rootReal: string, targetReal: string): string {
@@ -305,17 +211,6 @@ function resolveCanonicalDir(dirPath: string): string {
   } catch {
     return resolved;
   }
-}
-
-function isInsideRoot(rootReal: string, candidateReal: string): boolean {
-  const rootCmp = process.platform === "win32" ? rootReal.toLowerCase() : rootReal;
-  const candCmp = process.platform === "win32" ? candidateReal.toLowerCase() : candidateReal;
-  const rel = path.relative(rootCmp, candCmp);
-  if (!rel) return true;
-  if (path.isAbsolute(rel)) return false;
-  if (rel === "..") return false;
-  if (rel.startsWith(`..${path.sep}`) || rel.startsWith("../")) return false;
-  return true;
 }
 
 interface PathInspection {
@@ -337,13 +232,7 @@ function inspectPathNoFollow(filePath: string): PathInspection {
       size: lstat.size
     };
   } catch {
-    return {
-      exists: false,
-      isSymlink: false,
-      isFile: false,
-      isDirectory: false,
-      size: 0
-    };
+    return { exists: false, isSymlink: false, isFile: false, isDirectory: false, size: 0 };
   }
 }
 
@@ -351,15 +240,10 @@ function inspectVibecodeDirSafety(rootDir: string, rootReal: string): string | n
   const vibecodeDir = path.join(rootDir, ".vibecode");
   const info = inspectPathNoFollow(vibecodeDir);
   if (!info.exists) return null;
-  if (info.isSymlink) {
-    return "Refusing to operate on symlinked .vibecode directory.";
-  }
-  if (!info.isDirectory) {
-    return "Invalid .vibecode path: expected a directory.";
-  }
+  if (info.isSymlink) return "Refusing to operate on symlinked .vibecode directory.";
+  if (!info.isDirectory) return "Invalid .vibecode path: expected a directory.";
   try {
-    const dirReal = fs.realpathSync(vibecodeDir);
-    if (!isInsideRoot(rootReal, dirReal)) {
+    if (!isPathWithinDir(fs.realpathSync(vibecodeDir), rootReal)) {
       return "Refusing to operate on .vibecode directory resolving outside workspace root.";
     }
   } catch {
@@ -369,23 +253,9 @@ function inspectVibecodeDirSafety(rootDir: string, rootReal: string): string | n
 }
 
 function isSecretOrExcludedRelativePath(posixRel: string): boolean {
-  if (!posixRel || posixRel === "." || posixRel.startsWith("/") || posixRel.startsWith("..")) {
-    return true;
-  }
-  const segments = posixRel.split("/");
-  for (const segment of segments) {
-    const lower = segment.toLowerCase();
-    if (!segment || segment === "." || segment === "..") return true;
-    if (IGNORED_PATH_SEGMENTS.has(lower)) return true;
-    if (lower === ".env" || lower.startsWith(".env.")) return true;
-  }
-  const base = segments[segments.length - 1].toLowerCase();
-  if (SECRET_FILE_NAMES.has(base)) return true;
-  if (base === "holdouts.json" || /^holdout-[a-z0-9._-]+\.json$/i.test(base)) return true;
-  if (base.includes(".secret")) return true;
-  const ext = path.extname(base);
-  if (SECRET_FILE_EXTENSIONS.has(ext)) return true;
-  return false;
+  if (!posixRel || posixRel === "." || posixRel.startsWith("/") || posixRel.startsWith("..")) return true;
+  if (posixRel.split("/").some((s) => !s || s === "." || s === "..")) return true;
+  return isSecretRelativePath(posixRel, { allowEnvExample: false, ignoredSegments: IGNORED_PATH_SEGMENTS });
 }
 
 function style(text: string, codes: string, useColor: boolean): string {
@@ -414,60 +284,144 @@ export function computeFileSha256(filePath: string): string {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
+function stableJsonStringify(value: unknown, depth = 0, seen = new WeakSet<object>()): string {
+  if (depth > MAX_CANONICAL_JSON_DEPTH) {
+    throw new Error("Canonical JSON depth limit exceeded.");
+  }
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (seen.has(value)) {
+    throw new Error("Circular reference in canonical JSON.");
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => (item === undefined ? "null" : stableJsonStringify(item, depth + 1, seen))).join(",")}]`;
+    }
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec).sort(compareAscii);
+    const parts: string[] = [];
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+      const val = rec[key];
+      if (val === undefined) continue;
+      parts.push(`${JSON.stringify(key)}:${stableJsonStringify(val, depth + 1, seen)}`);
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function isValidSliceNotes(notes: unknown): boolean {
+  if (notes === undefined) return true;
+  if (typeof notes !== "string" || notes.length > MAX_SLICE_NOTES_LENGTH) return false;
+  if (CONTROL_CHAR_NON_WS_RE.test(notes)) return false;
+  return redactSensitiveText(notes) === notes;
+}
+
+function isValidSliceVerifiedAt(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= MAX_LOCK_DATE_LENGTH &&
+    !CONTROL_CHAR_RE.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function inspectCanonicalContract(contractPath: string): { sha256: string; hasValidSlices: boolean } | null {
+  if (typeof contractPath !== "string" || !contractPath || contractPath.includes("\0")) return null;
+  let parsed: unknown;
+  try {
+    const resolved = path.resolve(contractPath);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size > MAX_CANONICAL_CONTRACT_BYTES) return null;
+    parsed = JSON.parse(fs.readFileSync(resolved, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+
+  const canonical = Object.create(null) as Record<string, unknown>;
+  let hasValidSlices = false;
+  let hasDangerousTopKey = false;
+  for (const key of Object.keys(parsed)) {
+    if (!Object.prototype.hasOwnProperty.call(parsed, key)) continue;
+    if (DANGEROUS_KEYS.has(key)) {
+      hasDangerousTopKey = true;
+    }
+    if (key === "slices" && Array.isArray(parsed.slices)) {
+      let slicesValid = parsed.slices.length > 0;
+      canonical.slices = parsed.slices.map((entry) => {
+        if (!isRecord(entry)) {
+          slicesValid = false;
+          return entry;
+        }
+        const id = getOwn(entry, "id");
+        const title = getOwn(entry, "title");
+        const invariantIds = getOwn(entry, "invariantIds");
+        const status = getOwn(entry, "status");
+        const lastVerifiedAt = getOwn(entry, "lastVerifiedAt");
+        const lastScore = getOwn(entry, "lastScore");
+        const notes = getOwn(entry, "notes");
+        if (
+          typeof id !== "string" ||
+          !id.trim() ||
+          typeof title !== "string" ||
+          !title.trim() ||
+          !Array.isArray(invariantIds) ||
+          (status !== undefined && (typeof status !== "string" || !VALID_SLICE_STATUSES.has(status))) ||
+          !isValidSliceVerifiedAt(lastVerifiedAt) ||
+          (lastScore !== undefined &&
+            (typeof lastScore !== "number" || !Number.isFinite(lastScore) || lastScore < 0 || lastScore > 1)) ||
+          !isValidSliceNotes(notes)
+        ) {
+          slicesValid = false;
+        }
+        const cleaned = Object.create(null) as Record<string, unknown>;
+        for (const sk of Object.keys(entry)) {
+          if (!Object.prototype.hasOwnProperty.call(entry, sk)) continue;
+          if (DANGEROUS_KEYS.has(sk) || !ALLOWED_SLICE_FIELDS.has(sk)) {
+            slicesValid = false;
+          }
+          if (!MUTABLE_SLICE_FIELDS.has(sk)) {
+            cleaned[sk] = entry[sk];
+          }
+        }
+        return cleaned;
+      });
+      hasValidSlices = slicesValid;
+    } else {
+      canonical[key] = parsed[key];
+    }
+  }
+
+  let serialized: string;
+  try {
+    serialized = stableJsonStringify(canonical);
+  } catch {
+    return null;
+  }
+
+  return {
+    sha256: crypto.createHash("sha256").update(serialized, "utf8").digest("hex"),
+    hasValidSlices: hasValidSlices && !hasDangerousTopKey
+  };
+}
+
+/**
+ * Computes a deterministic SHA-256 hash of `.vibecode/contract.json` after stripping
+ * ONLY mutable slice progress fields (`status`, `lastVerifiedAt`, `lastScore`, `notes`)
+ * from `slices[]`, preserving all contract invariants, thresholds, target metadata, and
+ * immutable slice definitions verbatim.
+ */
+export function computeCanonicalContractSha256(contractPath: string): string | null {
+  return inspectCanonicalContract(contractPath)?.sha256 ?? null;
+}
+
 export function redactLockValue(value: string): string {
-  let out = String(value ?? "");
-
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (envVault) {
-    const resolvedVault = path.resolve(envVault);
-    let realVault: string | undefined;
-    try {
-      realVault = fs.realpathSync(resolvedVault);
-    } catch {
-      realVault = undefined;
-    }
-    const vaultVariants = new Set<string>([
-      envVault,
-      resolvedVault,
-      envVault.replace(/\\/g, "/"),
-      resolvedVault.replace(/\\/g, "/"),
-      ...(realVault ? [realVault, realVault.replace(/\\/g, "/")] : [])
-    ]);
-    for (const variant of vaultVariants) {
-      if (!variant || variant.length < 3 || variant === "." || variant === "..") continue;
-      if (path.parse(variant).root === variant) continue;
-      const needle = process.platform === "win32" ? variant.toLowerCase() : variant;
-      const haystack = process.platform === "win32" ? out.toLowerCase() : out;
-      if (!haystack.includes(needle)) continue;
-      const re = new RegExp(
-        `${escapeRegExp(variant)}[^\\s"'\`<>()[\\]{}]{0,512}`,
-        process.platform === "win32" ? "gi" : "g"
-      );
-      out = out.replace(re, "[REDACTED_VAULT]");
-    }
-  }
-
-  const lower = out.toLowerCase();
-  if (lower.includes(".vibecode-vault")) {
-    out = out.replace(VAULT_DIR_RE, "[REDACTED_VAULT]");
-  }
-  if (lower.includes("holdout")) {
-    out = out.replace(VAULT_FILE_RE, "[REDACTED_VAULT]");
-  }
-  if (out.includes("://")) {
-    out = out.replace(URL_USERINFO_RE, "$1[REDACTED]$3");
-  }
-
-  out = out
-    .replace(SENSITIVE_ENV_ASSIGN_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_QUERY_PARAM_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_COOKIE_RE, "$1[REDACTED]")
-    .replace(SENSITIVE_JSON_FIELD_RE, "$1[REDACTED]$3")
-    .replace(SENSITIVE_HEADER_VALUE_RE, "$1[REDACTED]")
-    .replace(BEARER_TOKEN_RE, "$1[REDACTED]")
-    .replace(BASIC_TOKEN_RE, "$1[REDACTED]");
-
-  return out;
+  return redactSensitiveText(value);
 }
 
 function readPackageJsonSafe(rootDir: string, rootReal: string): Record<string, unknown> | null {
@@ -549,46 +503,31 @@ function resolveSafeWorkspaceFile(
   candidatePath: string,
   maxBytes?: number
 ): { posixRel: string; realPath: string } | null {
-  if (typeof candidatePath !== "string") return null;
+  if (typeof candidatePath !== "string" || hasCrossPlatformPathEscape(candidatePath)) return null;
   const trimmed = candidatePath.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
-  if (UNC_PREFIX_RE.test(trimmed) || WINDOWS_DRIVE_RELATIVE_RE.test(trimmed)) return null;
+  if (!trimmed) return null;
 
   // Normalize Windows separators for relative paths so `src\\index.ts` and `..\\..\\` behave consistently across OSes.
   const isWinAbs = /^[A-Za-z]:[\\/]/.test(trimmed);
   const normalizedInput = !isWinAbs && !path.isAbsolute(trimmed) ? trimmed.replace(/\\/g, "/") : trimmed;
-  if (isWinAbs && process.platform !== "win32") return null;
-
   const absCandidate = path.resolve(rootDir, normalizedInput);
   let lstat: fs.Stats;
-  try {
-    lstat = fs.lstatSync(absCandidate);
-  } catch {
-    return null;
-  }
-
   let realPath: string;
-  try {
-    realPath = fs.realpathSync(absCandidate);
-  } catch {
-    return null;
-  }
-
-  if (!isInsideRoot(rootReal, realPath)) return null;
-
   let stat: fs.Stats;
   try {
+    lstat = fs.lstatSync(absCandidate);
+    realPath = fs.realpathSync(absCandidate);
+    if (!isPathWithinDir(realPath, rootReal) || isInsideVaultDirectory(absCandidate) || isInsideVaultDirectory(realPath)) {
+      return null;
+    }
     stat = lstat.isSymbolicLink() ? fs.statSync(realPath) : lstat;
   } catch {
     return null;
   }
 
-  if (!stat.isFile()) return null;
-  if (typeof maxBytes === "number" && stat.size > maxBytes) return null;
-
+  if (!stat.isFile() || (typeof maxBytes === "number" && stat.size > maxBytes)) return null;
   const posixRel = toPosixRelative(rootReal, realPath);
   if (isSecretOrExcludedRelativePath(posixRel)) return null;
-
   return { posixRel, realPath };
 }
 
@@ -903,6 +842,24 @@ function sanitizeInvariantForLock(inv: Invariant): Invariant {
   return next;
 }
 
+function sanitizeSliceForLock(slice: ContractSlice): ContractSlice {
+  const cleanNotes =
+    typeof slice.notes === "string"
+      ? redactLockValue(slice.notes).slice(0, MAX_SLICE_NOTES_LENGTH)
+      : undefined;
+  return {
+    id: slice.id,
+    title: redactLockValue(slice.title),
+    invariantIds: Array.isArray(slice.invariantIds) ? [...slice.invariantIds] : [],
+    status: slice.status,
+    ...(typeof slice.description === "string" ? { description: redactLockValue(slice.description) } : {}),
+    ...(Array.isArray(slice.dependsOn) ? { dependsOn: [...slice.dependsOn] } : {}),
+    ...(typeof slice.lastVerifiedAt === "string" ? { lastVerifiedAt: slice.lastVerifiedAt } : {}),
+    ...(typeof slice.lastScore === "number" ? { lastScore: slice.lastScore } : {}),
+    ...(cleanNotes !== undefined ? { notes: cleanNotes } : {})
+  };
+}
+
 function sanitizeSourceMetaValue(value: unknown, depth: number): unknown {
   if (depth > 5) return "[REDACTED]";
   if (typeof value === "string") return redactLockValue(value);
@@ -1194,6 +1151,12 @@ async function lockProjectUnlocked(
   }));
   contract.artifacts = ingested.artifacts;
   contract.invariants = (ingested.invariants || []).map(sanitizeInvariantForLock);
+  if (options.slices === true) {
+    const derived = deriveDefaultSlices(contract);
+    if (derived.length > 0) contract.slices = derived;
+  } else if (Array.isArray(options.slices) && options.slices.length > 0) {
+    contract.slices = options.slices.map(sanitizeSliceForLock);
+  }
 
   const contractPath = writeContract(contract, rootDir, {
     force: Boolean(options.force),
@@ -1281,6 +1244,8 @@ async function lockProjectUnlocked(
   }
 
   const contractSha256 = computeFileSha256(contractPath);
+  const canonicalInfo = inspectCanonicalContract(contractPath);
+  const canonicalContractSha256 = canonicalInfo?.hasValidSlices ? canonicalInfo.sha256 : undefined;
   const redactedTarget =
     verifyTarget !== undefined
       ? ingested.domain === "repo" && path.resolve(rootDir, verifyTarget) === rootDir
@@ -1301,6 +1266,7 @@ async function lockProjectUnlocked(
     source: redactedSource,
     ...(redactedTarget !== undefined ? { target: redactedTarget } : {}),
     contractSha256,
+    ...(canonicalContractSha256 ? { canonicalContractSha256 } : {}),
     visibleInvariants,
     holdoutInvariants,
     baselineVerified,
@@ -1355,14 +1321,16 @@ function isValidFingerprintedEntry(entry: unknown): entry is string {
   if (typeof entry !== "string" || entry.length === 0 || entry.length > MAX_LOCK_PATH_LENGTH) {
     return false;
   }
-  if (CONTROL_CHAR_RE.test(entry)) return false;
-  if (path.isAbsolute(entry) || entry.startsWith("/") || UNC_PREFIX_RE.test(entry) || WINDOWS_DRIVE_ANY_RE.test(entry)) {
+  if (
+    hasCrossPlatformPathEscape(entry) ||
+    path.isAbsolute(entry) ||
+    entry.startsWith("/") ||
+    WINDOWS_DRIVE_ANY_RE.test(entry)
+  ) {
     return false;
   }
   const normalized = entry.replace(/\\/g, "/");
-  if (normalized.split("/").includes("..")) return false;
-  if (isSecretOrExcludedRelativePath(normalized)) return false;
-  return true;
+  return !normalized.split("/").includes("..") && !isSecretOrExcludedRelativePath(normalized);
 }
 
 function validateLockManifest(raw: unknown): { manifest?: LockManifest; issues: string[] } {
@@ -1378,6 +1346,7 @@ function validateLockManifest(raw: unknown): { manifest?: LockManifest; issues: 
   const source = getOwn(raw, "source");
   const target = getOwn(raw, "target");
   const contractSha256 = getOwn(raw, "contractSha256");
+  const canonicalContractSha256 = getOwn(raw, "canonicalContractSha256");
   const visibleInvariants = getOwn(raw, "visibleInvariants");
   const holdoutInvariants = getOwn(raw, "holdoutInvariants");
   const baselineVerified = getOwn(raw, "baselineVerified");
@@ -1422,6 +1391,12 @@ function validateLockManifest(raw: unknown): { manifest?: LockManifest; issues: 
   }
   if (typeof contractSha256 !== "string" || !SHA256_HEX_RE.test(contractSha256)) {
     issues.push(`Missing or invalid contractSha256 in ${LOCK_FILE}.`);
+  }
+  if (
+    canonicalContractSha256 !== undefined &&
+    (typeof canonicalContractSha256 !== "string" || !SHA256_HEX_RE.test(canonicalContractSha256))
+  ) {
+    issues.push(`Invalid canonicalContractSha256 in ${LOCK_FILE}.`);
   }
   if (
     typeof visibleInvariants !== "number" ||
@@ -1502,6 +1477,7 @@ function validateLockManifest(raw: unknown): { manifest?: LockManifest; issues: 
     source: source as string,
     ...(target !== undefined ? { target: target as string } : {}),
     contractSha256: contractSha256 as string,
+    ...(canonicalContractSha256 !== undefined ? { canonicalContractSha256: canonicalContractSha256 as string } : {}),
     visibleInvariants: visibleInvariants as number,
     holdoutInvariants: holdoutInvariants as number,
     baselineVerified: baselineVerified as boolean,
@@ -1557,7 +1533,7 @@ function parseLockManifestFile(
   }
   try {
     const realLockPath = fs.realpathSync(lockPath);
-    if (!isInsideRoot(rootReal, realLockPath)) {
+    if (!isPathWithinDir(realLockPath, rootReal)) {
       return {
         exists: true,
         issues: [`Refusing to read ${LOCK_FILE} resolving outside workspace root.`]
@@ -1643,12 +1619,26 @@ export function checkLockStatus(cwd = process.cwd()): LockCheckResult {
   } else {
     try {
       const contractReal = fs.realpathSync(workspace.contractPath);
-      if (!isInsideRoot(rootReal, contractReal)) {
+      if (!isPathWithinDir(contractReal, rootReal)) {
         contractTampered = true;
         issues.push(`Refusing to verify ${CONTRACT_FILE} resolving outside workspace root.`);
       } else {
         currentContractSha256 = computeFileSha256(contractReal);
-        if (currentContractSha256.toLowerCase() !== manifest.contractSha256.toLowerCase()) {
+        const rawMatches = currentContractSha256.toLowerCase() === manifest.contractSha256.toLowerCase();
+        if (manifest.canonicalContractSha256) {
+          const canonical = inspectCanonicalContract(contractReal);
+          const canonicalMatches =
+            Boolean(canonical?.hasValidSlices) &&
+            canonical!.sha256.toLowerCase() === manifest.canonicalContractSha256.toLowerCase();
+          if (!canonicalMatches) {
+            contractTampered = true;
+            issues.push(
+              rawMatches
+                ? `Contract tamper detected: ${LOCK_FILE} canonicalContractSha256 does not match ${CONTRACT_FILE} canonical slice integrity.`
+                : `Contract tamper detected: ${CONTRACT_FILE} SHA-256 (${currentContractSha256.slice(0, 12)}) does not match locked SHA-256 (${manifest.contractSha256.slice(0, 12)}).`
+            );
+          }
+        } else if (!rawMatches) {
           contractTampered = true;
           issues.push(
             `Contract tamper detected: ${CONTRACT_FILE} SHA-256 (${currentContractSha256.slice(0, 12)}) does not match locked SHA-256 (${manifest.contractSha256.slice(0, 12)}).`

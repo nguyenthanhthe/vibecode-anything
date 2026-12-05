@@ -639,19 +639,145 @@ console.log(formatPrettyServerExport(scaffold));
 
 ---
 
+### Diff-Driven Impact Analysis, Smart Watch & Oracle Strength Audit (`analyzeImpact`, `startWatch`, `auditContractStrength`)
+
+Map changed files (from git or live file edits) to the minimal affected invariant subset with fail-closed fallbacks, run `startWatch` in `smart: true` mode with native multi-domain `targets`/`vars`/`mode`/`concurrency`, and score contract resistance to stub-bypass mutants:
+
+```ts
+import {
+  analyzeImpact,
+  auditContractStrength,
+  formatPrettyImpact,
+  formatPrettyMutationAudit,
+  getGitChangedFiles,
+  readContract,
+  readHoldouts,
+  startWatch
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+
+// 1. Diff-driven impact selection (fail-closed on config, contract, or shared-hub edits)
+const changedFiles = getGitChangedFiles(process.cwd());
+const impact = analyzeImpact(contract, changedFiles, { cwd: process.cwd(), selectAllOnEmpty: false });
+console.log(formatPrettyImpact(impact));
+
+// 2. Smart selective watch with native multi-target map + concurrency
+const watcher = await startWatch({
+  targets: { api: "http://127.0.0.1:3000", cli: "node ./dist/cli.js" },
+  concurrency: 4,
+  smart: true,
+  cwd: process.cwd(),
+  onRun: (event) => console.log(event.impact?.summary, event.report.gate.status)
+});
+await watcher.close();
+
+// 3. Static oracle strength & stub-bypass mutation self-audit
+const strength = auditContractStrength(contract, {
+  strict: true,
+  holdoutCount: readHoldouts(process.cwd()).length
+});
+console.log(formatPrettyMutationAudit(strength));
+```
+
+---
+
+### Latency/Payload Budgets & Persistent Verification Trends (`verifyPerfBudget`, `appendTrendEntry`, `analyzeTrends`)
+
+Enforce live HTTP/CLI latency percentile (`p50`/`p95`/`p99`/`mean`/`max`) and UTF-8 payload byte ceilings (`perf_budget`, never served from replay cache), and track holdout-opaque verification history, Unicode sparklines, latency drift, and flaky hotspots in `.vibecode/trends.ndjson`:
+
+```ts
+import {
+  analyzeTrends,
+  appendTrendEntry,
+  computeLatencyPercentiles,
+  evaluatePerfBudget,
+  formatPrettyTrends,
+  readTrendEntries,
+  verifyPerfBudget,
+  type LatencyPercentiles,
+  type TrendReport
+} from "vibecode-anything";
+
+// 1. Live HTTP or CLI performance budget verification
+const outcome = await verifyPerfBudget(
+  {
+    id: "perf-health",
+    domain: "api",
+    type: "perf_budget",
+    severity: "hard",
+    description: "Health endpoint stays fast and compact",
+    tags: ["perf"],
+    input: { kind: "http", method: "GET", path: "/health", runs: 5, warmupRuns: 1 },
+    expected: { status: 200, maxP95Ms: 100, maxBytes: 4096 },
+    tolerance: {}
+  },
+  { target: "http://127.0.0.1:3000" }
+);
+const pct: LatencyPercentiles = computeLatencyPercentiles([12, 18, 25, 40, 52]);
+const evalRes = evaluatePerfBudget([{ run: 1, durationMs: 12, bytes: 128, ok: true, status: 200 }], { maxP95Ms: 50 });
+console.log({ perfStatus: outcome.status, p95: pct.p95Ms, evalPassed: evalRes.passed });
+
+// 2. Append holdout-opaque run summary and analyze trends
+appendTrendEntry(process.cwd(), report, { mode: "exact" });
+const trends: TrendReport = analyzeTrends(readTrendEntries(process.cwd()), { window: 20 });
+console.log(formatPrettyTrends(trends));
+```
+
+---
+
+### Static Test-Suite Importer & Stateful Fixtures with Guaranteed Rollback (`ingestFromTests`, `runWithFixtures`)
+
+Statically import existing JS/TS (`node:test`, Jest, Vitest, Supertest) and Python (`pytest`) test suites into contracts and isolated vault holdouts without executing untrusted test files, and declare workspace file seeds, snapshots, HTTP setup/teardown hooks, and opt-in shell-free command hooks that roll back after verification:
+
+```ts
+import {
+  formatPrettyFixtureSummary,
+  formatPrettyTestImport,
+  ingestFromTests,
+  runWithFixtures,
+  validateContractFixtures,
+  type ContractFixtures
+} from "vibecode-anything";
+
+// 1. Static zero-execution test-suite import into .vibecode/contract.json + SPEC.md + vault holdouts
+const imported = await ingestFromTests("./tests", { cwd: process.cwd(), force: true });
+console.log(formatPrettyTestImport(imported));
+
+// 2. Validate & execute declarative fixtures with guaranteed teardown and disk rollback
+const fixtures: ContractFixtures = {
+  seedFiles: [{ path: "data/state.json", content: JSON.stringify({ seeded: true }) }],
+  snapshotPaths: ["data"],
+  httpSetup: [{ method: "POST", path: "/__test/reset", expectStatus: 200 }],
+  httpTeardown: [{ method: "POST", path: "/__test/cleanup", expectStatus: 200 }]
+};
+const check = validateContractFixtures(fixtures);
+if (!check.valid) throw new Error(check.errors.join("; "));
+
+const { fixtureSummary } = await runWithFixtures(fixtures, { cwd: process.cwd(), target: "http://127.0.0.1:3000" }, async () => "ok");
+console.log(formatPrettyFixtureSummary(fixtureSummary));
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
 | --- | --- | --- |
 | **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything`, `ingestCurl`, `isCurlCommandText`, `parseCurlCommands`, `ingestGraphql`, `isGraphqlIntrospectionDoc`, `isGraphqlSchemaText`, `parseGraphqlSchema`, `ingestHttpFile`, `isHttpFileText`, `parseHttpFile`, `importInsomniaExport`, `ingestBrunoCollection`, `ingestAsyncApi`, `ingestProto`, `ingestOpenRpc`, `isInsomniaExportDoc`, `isBrunoFileText`, `isBrunoCollectionDir`, `parseBrunoFile`, `isAsyncApiDoc`, `isAsyncApiText`, `parseAsyncApiSpec`, `isProtoSchemaText`, `parseProtoSpec`, `isOpenRpcDoc`, `isOpenRpcText`, `parseOpenRpcSpec` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn`, `ParsedCurlRequest`, `GraphqlArgSpec`, `GraphqlFieldSpec`, `GraphqlInputFieldSpec`, `GraphqlTypeDef`, `GraphqlTypeRef`, `ParsedGraphqlSchema`, `ParsedHttpFileRequest`, `ParsedBrunoRequest`, `ParsedAsyncApiChannel`, `ParsedAsyncApiSpec`, `ParsedProtoField`, `ParsedProtoMessage`, `ParsedProtoRpc`, `ParsedProtoSpec`, `ParsedOpenRpcParam`, `ParsedOpenRpcMethod`, `ParsedOpenRpcSpec` |
-| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult` |
+| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `redactRuntimeVarsDeep`, `verifyUiStates`, `evaluateStaticUiStates`, `DEFAULT_PERF_RUNS`, `MAX_PERF_RUNS`, `DEFAULT_PERF_WARMUP`, `MAX_PERF_WARMUP`, `DEFAULT_PERF_TIMEOUT_MS`, `MAX_PERF_TIMEOUT_MS`, `MAX_PERF_BODY_BYTES`, `computeLatencyPercentiles`, `evaluatePerfBudget`, `verifyPerfBudget`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult`, `UiStateCheck`, `UiStateCheckKind`, `UiStateTrigger`, `UiStateCheckOutcome`, `StaticUiStatesResult`, `PerfBudgetKind`, `PerfSample`, `LatencyPercentiles`, `PerfBudgetSpec`, `PerfBudgetEvaluation`, `PerfBudgetInput` |
+| **Multi-Domain Targets & Runtime Vars** | `MAX_RUNTIME_VARS`, `MAX_RUNTIME_VAR_VALUE_CHARS`, `RUNTIME_VAR_ENV_PREFIX`, `inferDomainForInvariant`, `validateTargetMapObject`, `parseTargetMapEntries`, `resolveTargetForInvariant`, `validateRuntimeVarsObject`, `parseRuntimeVarEntries`, `mergeRuntimeVars`, `collectRuntimeSecretValues`, `redactRuntimeVars` | `TargetMap` |
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
 | **Reports, Badges & Formatters** | `buildHtmlReport`, `writeHtmlReport`, `escapeHtml`, `renderParityBadgeSvg`, `writeParityBadgeSvg`, `renderPrCommentMarkdown`, `writePrCommentMarkdown`, `formatPrettyReport`, `formatPrettyRun`, `formatPrettyStatus`, `formatPrettyDiff` | `BuildHtmlReportOptions`, `WriteHtmlReportOptions`, `BadgeOptions`, `PrSummaryOptions`, `FormatPrettyReportOptions`, `FormatPrettyRunOptions`, `FormatPrettyStatusOptions`, `PrettyStatusInput`, `FormatPrettyDiffOptions` |
 | **CI Standards & Test Export** | `renderSarifReport`, `writeSarifReport`, `renderJunitXml`, `writeJunitXml`, `exportContractTests`, `writeExportedTests`, `exportPlaywrightTests`, `writePlaywrightTests`, `exportOpenApiSpec`, `writeOpenApiSpec`, `exportHttpCollection`, `writeHttpCollection`, `exportClientCode`, `writeClientCode`, `formatPrettyClientExport`, `exportHarArchive`, `writeHarArchive`, `formatPrettyHarExport`, `exportGraphqlSchema`, `writeGraphqlSchema`, `formatPrettyGraphqlExport`, `exportMcpServer`, `writeMcpServer`, `formatPrettyMcpExport`, `exportContractSchemas`, `writeContractSchemas`, `formatPrettySchemaExport`, `exportLoadSuite`, `writeLoadSuite`, `formatPrettyLoadExport`, `exportContractDocs`, `writeContractDocs`, `formatPrettyDocsExport`, `exportCiPipeline`, `writeCiPipeline`, `formatPrettyCiExport`, `exportServerScaffold`, `writeServerScaffold`, `formatPrettyServerExport`, `compileMockRoutes`, `createContractMockServer`, `startContractMockServer`, `formatPrettyMockServer` | `SarifReportOptions`, `JunitXmlOptions`, `TestExportFormat`, `ExportTestsOptions`, `ExportTestsResult`, `WriteExportedTestsOptions`, `WriteExportedTestsResult`, `ExportPlaywrightOptions`, `ExportPlaywrightResult`, `WritePlaywrightOptions`, `WritePlaywrightResult`, `OpenApiExportFormat`, `ExportOpenApiOptions`, `ExportOpenApiResult`, `WriteOpenApiOptions`, `WriteOpenApiResult`, `HttpExportFormat`, `ExportHttpOptions`, `ExportHttpResult`, `WriteHttpExportOptions`, `WriteHttpExportResult`, `ClientExportFormat`, `ExportClientOptions`, `ExportClientResult`, `ExportHarOptions`, `ExportHarResult`, `GraphqlExportFormat`, `ExportGraphqlOptions`, `ExportGraphqlResult`, `McpExportFormat`, `ExportMcpOptions`, `ExportMcpResult`, `SchemaExportFormat`, `ExportSchemaOptions`, `ExportSchemaResult`, `LoadExportFormat`, `ExportLoadOptions`, `ExportLoadResult`, `DocsExportFormat`, `ExportDocsOptions`, `ExportDocsResult`, `CiExportFormat`, `ExportCiOptions`, `ExportCiResult`, `ServerExportFormat`, `ExportServerOptions`, `ExportServerResult`, `MockServerOptions`, `MockRouteSpec`, `MockServerHandle`, `CompiledMockRoutes`, `CreatedMockServer`, `FormatPrettyMockServerOptions` |
 | **YAML & Spec Writer** | `parseYaml`, `serializeYaml`, `MAX_GOLDEN_CHARS`, `buildSpecMarkdown`, `writeSpecFile` | `SerializeYamlOptions`, `WriteSpecOptions` |
 | **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
-| **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |
+| **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `VALID_INVARIANT_TYPES`, `VALID_UI_STATE_CHECK_KINDS`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |
 | **Incremental Slices** | `deriveDefaultSlices`, `getContractSlices`, `addOrUpdateSlice`, `resolveSliceInvariants`, `summarizeSlices`, `updateSliceProgress` | `ContractSlice`, `SliceStatus`, `SliceSummary` |
-| **Watch, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `runDoctor`, `formatPrettyDoctor`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
+| **Watch, Impact, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `MAX_IMPACT_GRAPH_FILES`, `MAX_IMPACT_FILE_BYTES`, `MAX_IMPACT_FILES_INPUT`, `getGitChangedFiles`, `extractLocalImportSpecifiers`, `isImportGraphTruncated`, `buildLocalImportGraph`, `collectTransitiveImporters`, `analyzeImpact`, `formatPrettyImpact`, `runDoctor`, `formatPrettyDoctor`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `ImpactFallbackReason`, `InvariantImpactMatch`, `ImpactAnalysisOptions`, `ImpactAnalysisReport`, `GitChangedFilesOptions`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
+| **Diagnostics, Strength Audit & Trends** | `computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`, `computeBBoxShiftVectors`, `classifyFailure`, `buildRepairBrief`, `diagnoseReport`, `formatPrettyDiagnosis`, `detectNondeterminismKinds`, `synthesizeNormalizeRules`, `analyzeFlakes`, `formatPrettyFlake`, `DEFAULT_MAX_HARDENING_BRIEF_CHARS`, `DEFAULT_MIN_STRENGTH_SCORE`, `scoreToGrade`, `auditContractStrength`, `formatPrettyMutationAudit`, `TRENDS_FILE`, `MAX_TREND_ENTRIES`, `MAX_TRENDS_FILE_BYTES`, `DEFAULT_TREND_WINDOW`, `DEFAULT_MAX_TREND_BRIEF_CHARS`, `renderSparkline`, `buildTrendEntry`, `readTrendEntries`, `appendTrendEntry`, `analyzeTrends`, `formatPrettyTrends` | `SpatialCell`, `SpatialHeatmapOptions`, `SpatialHeatmapResult`, `SpatialQuadrantId`, `BBoxShiftVector`, `DiagnoseReportOptions`, `DiagnosisConfidence`, `DiagnosisItem`, `DiagnosisReport`, `FailureCategory`, `FailureClassification`, `FormatPrettyDiagnosisOptions`, `AnalyzeFlakesOptions`, `FlakeAnalysisReport`, `FlakeClassification`, `FormatPrettyFlakeOptions`, `InvariantFlakeReport`, `NondeterminismKind`, `SuggestedNormalizeRule`, `StrengthGrade`, `MutationRiskSeverity`, `MutationRisk`, `InvariantStrengthScore`, `MutationAuditOptions`, `MutationAuditReport`, `TrendInvariantSample`, `TrendEntry`, `HotspotEntry`, `LatencyDriftSummary`, `TrendDirection`, `TrendReport`, `RecordTrendOptions`, `AnalyzeTrendsOptions`, `FormatPrettyTrendsOptions` |
+| **Test-Suite Importer** | `MAX_IMPORT_TEST_FILES`, `MAX_IMPORT_TEST_FILE_BYTES`, `MAX_IMPORT_INVARIANTS`, `MAX_IMPORT_SCAN_DEPTH`, `detectTestFramework`, `parseTestSuiteText`, `scanTestSuitePath`, `buildContractFromTests`, `ingestFromTests`, `formatPrettyTestImport` | `TestFramework`, `ImportedTestCase`, `ParsedTestFile`, `ImportTestsOptions`, `ImportTestsResult` |
+| **Stateful Fixtures & Rollback** | `MAX_FIXTURE_SEED_FILES`, `MAX_FIXTURE_SEED_BYTES`, `MAX_FIXTURE_SNAPSHOT_PATHS`, `MAX_FIXTURE_SNAPSHOT_FILES`, `MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES`, `MAX_FIXTURE_HOOKS`, `DEFAULT_FIXTURE_HOOK_TIMEOUT_MS`, `MAX_FIXTURE_HOOK_TIMEOUT_MS`, `isSensitiveHeaderName`, `validateContractFixtures`, `captureWorkspaceSnapshots`, `restoreWorkspaceSnapshots`, `runWithFixtures`, `formatPrettyFixtureSummary` | `FixtureSeedFile`, `FixtureHttpHook`, `FixtureCommandHook`, `ContractFixtures`, `FixturePhaseKind`, `FixturePhaseRecord`, `FixtureRunSummary`, `FixtureExecutionOptions`, `FixtureValidationResult`, `WorkspaceSnapshotFileEntry`, `WorkspaceSnapshotDirEntry`, `WorkspaceSnapshotEntry`, `WorkspaceSnapshot`, `RestoreWorkspaceSnapshotsResult`, `FormatPrettyFixtureSummaryOptions` |
+| **Security Helpers** | `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower`, `stripTerminalEscapes`, `redactSensitiveText`, `hasCrossPlatformPathEscape` | — |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |

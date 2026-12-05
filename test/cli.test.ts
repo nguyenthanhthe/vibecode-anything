@@ -299,9 +299,13 @@ process.exit(0);
     const visibleFail = report.results.find((r) => r.id === "inv-cli-emit");
     const holdoutFails = report.results.filter((r) => r.metrics?.redacted === true);
     assert.ok(visibleFail && visibleFail.status === "fail");
+    const expectedQuotedTarget =
+      brokenCmd.includes('"') && !brokenCmd.includes("'")
+        ? `'${brokenCmd}'`
+        : `"${brokenCmd.replace(/"/g, '\\"')}"`;
     assert.equal(
       visibleFail.repro,
-      `vibecode-anything verify --target "${brokenCmd.replace(/"/g, '\\"')}" --invariant inv-cli-emit --strict`
+      `vibecode-anything verify --target ${expectedQuotedTarget} --invariant inv-cli-emit --strict`
     );
     assert.ok(holdoutFails.length >= 1, "Expected at least one redacted holdout failure");
     for (const h of holdoutFails) {
@@ -2073,6 +2077,1587 @@ process.exit(2);
     assert.equal(tamperJson.valid, false);
     assert.equal(tamperJson.contractTampered, true);
   } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("CLI diagnose and flake support --brief, --pretty, --runs, --slice, --help, holdout redaction, and strict exit codes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-diag-flake-"));
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  try {
+    const holdoutSentinel = "CLI_DIAG_FLAKE_HOLDOUT_SENTINEL_5519";
+    const refScript = path.join(tmpDir, "ref.mjs");
+    const brokenScript = path.join(tmpDir, "broken.mjs");
+    const flakyScript = path.join(tmpDir, "flaky.mjs");
+    const flakyCounter = path.join(tmpDir, "flaky-count.txt");
+
+    fs.writeFileSync(
+      refScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd>\\n\\nCommands:\\n  calc  Calculate\\n\\nOptions:\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args[0] === "calc") { process.stdout.write(JSON.stringify({ total: 10 }) + "\\n"); process.exit(0); }
+process.stderr.write("${holdoutSentinel}\\n");
+process.exit(2);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      brokenScript,
+      `const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd>\\n\\nCommands:\\n  calc  Calculate\\n\\nOptions:\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args[0] === "calc") { process.stdout.write(JSON.stringify({ total: 9 }) + "\\n"); process.exit(0); }
+process.stdout.write("wrong-ok\\n");
+process.exit(0);
+`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      flakyScript,
+      `import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: demo <cmd>\\n\\nCommands:\\n  calc  Calculate\\n\\nOptions:\\n  --version  Version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("demo 1.0.0\\n"); process.exit(0); }
+if (args[0] === "calc") {
+  const n = (fs.existsSync(${JSON.stringify(flakyCounter)}) ? Number(fs.readFileSync(${JSON.stringify(flakyCounter)}, "utf8").trim()) : 0) + 1;
+  fs.writeFileSync(${JSON.stringify(flakyCounter)}, String(n), "utf8");
+  if (n % 2 === 1) {
+    process.stdout.write(JSON.stringify({ total: 10 }) + "\\n");
+    process.exit(0);
+  }
+  process.stdout.write("2026-12-04T12:00:0" + n + "Z\\n");
+  process.exit(1);
+}
+process.stderr.write("${holdoutSentinel}\\n");
+process.exit(2);
+`,
+      "utf8"
+    );
+
+    const refCmd = `${quote(process.execPath)} ${quote(refScript)}`;
+    const brokenCmd = `${quote(process.execPath)} ${quote(brokenScript)}`;
+    const flakyCmd = `${quote(process.execPath)} ${quote(flakyScript)}`;
+
+    // 1. --help / -h are side-effect free for diagnose and flake
+    const diagHelp = await runCliAsync(["diagnose", "--help"], { cwd: workDir, env });
+    assert.equal(diagHelp.status, 0, diagHelp.stderr);
+    assert.match(diagHelp.stdout, /diagnose \[--brief\]/);
+    const flakeHelp = await runCliAsync(["flake", "-h"], { cwd: workDir, env });
+    assert.equal(flakeHelp.status, 0, flakeHelp.stderr);
+    assert.match(flakeHelp.stdout, /flake --target/);
+    assert.equal(fs.existsSync(path.join(workDir, ".vibecode")), false);
+
+    // 2. Missing report -> diagnose exit 2 NOT_FOUND; missing target / invalid --runs / missing contract -> flake exit 2
+    const diagMissing = await runCliAsync(["diagnose"], { cwd: workDir, env });
+    assert.equal(diagMissing.status, 2);
+    assert.match(diagMissing.stderr, /NOT_FOUND/);
+
+    const flakeNoTarget = await runCliAsync(["flake"], { cwd: workDir, env });
+    assert.equal(flakeNoTarget.status, 2);
+    assert.match(flakeNoTarget.stderr, /TARGET_MISSING/);
+
+    for (const badRuns of ["1", "11", "abc", "2.5", "-2"]) {
+      const badRunsRes = await runCliAsync(["flake", "--target", refCmd, "--runs", badRuns], { cwd: workDir, env });
+      assert.equal(badRunsRes.status, 2, `Expected exit 2 for --runs ${badRuns}`);
+      assert.match(badRunsRes.stderr, /CONFIG_INVALID/);
+    }
+
+    const flakeNoContract = await runCliAsync(["flake", "--target", refCmd, "--runs", "2"], { cwd: workDir, env });
+    assert.equal(flakeNoContract.status, 2);
+    assert.match(flakeNoContract.stderr, /CONTRACT_NOT_FOUND/);
+
+    // 3. Ingest + verify broken -> diagnose JSON, --brief, --pretty (exit 1, zero holdout leaks)
+    const ingestRes = await runCliAsync(
+      ["ingest", "--domain", "cli", "--source", refCmd, "--probe", "calc", "--name", "diag-demo", "--force"],
+      { cwd: workDir, env }
+    );
+    assert.equal(ingestRes.status, 0, ingestRes.stdout + ingestRes.stderr);
+
+    const brokenVerify = await runCliAsync(["verify", "--target", brokenCmd, "--no-report"], { cwd: workDir, env });
+    assert.equal(brokenVerify.status, 1, brokenVerify.stdout + brokenVerify.stderr);
+
+    const diagJsonRes = await runCliAsync(["diagnose"], { cwd: workDir, env });
+    assert.equal(diagJsonRes.status, 1, diagJsonRes.stdout + diagJsonRes.stderr);
+    const diagJson = JSON.parse(diagJsonRes.stdout) as {
+      command: string;
+      ok: boolean;
+      totalDiagnosed: number;
+      items: Array<{ invariantId: string; category: string; redacted: boolean }>;
+      repairBrief: string;
+    };
+    assert.equal(diagJson.command, "diagnose");
+    assert.equal(diagJson.ok, false);
+    assert.ok(diagJson.totalDiagnosed >= 2);
+    assert.ok(diagJson.items.some((i) => i.invariantId === "inv-cli-calc" && i.category === "OFF_BY_ONE"));
+    assert.ok(diagJson.items.some((i) => i.redacted === true));
+    assert.equal(diagJsonRes.stdout.includes(holdoutSentinel), false, "diagnose must not leak holdout sentinel");
+
+    const diagBriefRes = await runCliAsync(["diagnose", "--brief"], { cwd: workDir, env });
+    assert.equal(diagBriefRes.status, 1, diagBriefRes.stderr);
+    assert.match(diagBriefRes.stdout, /^# Repair Brief/);
+    assert.throws(() => JSON.parse(diagBriefRes.stdout));
+    assert.equal(diagBriefRes.stdout.includes(holdoutSentinel), false);
+
+    const diagPrettyRes = await runCliAsync(["diagnose", "--pretty"], { cwd: workDir, env });
+    assert.equal(diagPrettyRes.status, 1, diagPrettyRes.stderr);
+    assert.match(diagPrettyRes.stdout, /\[DIAGNOSE\]/);
+    assert.equal(/\x1b\[/.test(diagPrettyRes.stdout), false, "diagnose --pretty non-TTY must not emit ANSI codes");
+    assert.equal(diagPrettyRes.stdout.includes(holdoutSentinel), false);
+
+    // 4. diagnose gracefully works even when .vibecode/contract.json is absent (only last-report.json present)
+    const noContractDir = path.join(tmpDir, "no-contract");
+    fs.mkdirSync(path.join(noContractDir, ".vibecode"), { recursive: true });
+    fs.copyFileSync(
+      path.join(workDir, ".vibecode", "last-report.json"),
+      path.join(noContractDir, ".vibecode", "last-report.json")
+    );
+    const diagNoContract = await runCliAsync(["diagnose"], { cwd: noContractDir, env });
+    assert.equal(diagNoContract.status, 1, diagNoContract.stdout + diagNoContract.stderr);
+    assert.equal(JSON.parse(diagNoContract.stdout).command, "diagnose");
+
+    // 5. Verify passing target -> diagnose exits 0 across JSON, --brief, --pretty
+    const passVerify = await runCliAsync(["verify", "--target", refCmd, "--no-report"], { cwd: workDir, env });
+    assert.equal(passVerify.status, 0, passVerify.stdout + passVerify.stderr);
+
+    const diagPassJson = await runCliAsync(["diagnose"], { cwd: workDir, env });
+    assert.equal(diagPassJson.status, 0, diagPassJson.stdout + diagPassJson.stderr);
+    assert.equal(JSON.parse(diagPassJson.stdout).ok, true);
+    assert.equal(JSON.parse(diagPassJson.stdout).totalDiagnosed, 0);
+
+    const diagPassBrief = await runCliAsync(["diagnose", "--brief"], { cwd: workDir, env });
+    assert.equal(diagPassBrief.status, 0);
+    assert.match(diagPassBrief.stdout, /No failures, warnings, or missing adapters diagnosed/);
+
+    // 6. flake deterministic pass -> exit 0 (JSON & --pretty)
+    const flakePass = await runCliAsync(["flake", "--target", refCmd, "--runs", "2", "--slice", "cli-core"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakePass.status, 0, flakePass.stdout + flakePass.stderr);
+    const flakePassJson = JSON.parse(flakePass.stdout) as {
+      command: string;
+      ok: boolean;
+      hasFlakes: boolean;
+      runs: number;
+      deterministicPass: number;
+    };
+    assert.equal(flakePassJson.command, "flake");
+    assert.equal(flakePassJson.ok, true);
+    assert.equal(flakePassJson.hasFlakes, false);
+    assert.equal(flakePassJson.runs, 2);
+    assert.ok(flakePassJson.deterministicPass >= 1);
+
+    const flakePassPretty = await runCliAsync(["flake", "--target", refCmd, "--runs", "2", "--pretty"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakePassPretty.status, 0, flakePassPretty.stdout + flakePassPretty.stderr);
+    assert.match(flakePassPretty.stdout, /\[STABLE\]/);
+    assert.equal(/\x1b\[/.test(flakePassPretty.stdout), false, "flake --pretty non-TTY must not emit ANSI codes");
+
+    // 7. flake intermittent flaky target -> exit 1, detects flaky_intermittent & timestamps normalize mode
+    const flakeIntermittent = await runCliAsync(["flake", "--target", flakyCmd, "--runs", "4"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakeIntermittent.status, 1, flakeIntermittent.stdout + flakeIntermittent.stderr);
+    const flakeFailJson = JSON.parse(flakeIntermittent.stdout) as {
+      ok: boolean;
+      hasFlakes: boolean;
+      flakyIntermittent: number;
+      invariants: Array<{ id: string; classification: string }>;
+    };
+    assert.equal(flakeFailJson.ok, false);
+    assert.equal(flakeFailJson.hasFlakes, true);
+    assert.ok(flakeFailJson.flakyIntermittent >= 1);
+    assert.ok(flakeFailJson.invariants.some((i) => i.id === "inv-cli-calc" && i.classification === "flaky_intermittent"));
+    assert.equal(flakeIntermittent.stdout.includes(holdoutSentinel), false);
+
+    const flakeFailPretty = await runCliAsync(["flake", "--target", flakyCmd, "--runs", "2", "--pretty"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakeFailPretty.status, 1, flakeFailPretty.stderr);
+    assert.match(flakeFailPretty.stdout, /\[FLAKY\]/);
+
+    // 8. flake unknown slice -> exit 2 NOT_FOUND; all-skipped contract -> exit 2
+    const flakeBadSlice = await runCliAsync(["flake", "--target", refCmd, "--slice", "nonexistent"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(flakeBadSlice.status, 2);
+    assert.match(flakeBadSlice.stderr, /NOT_FOUND/);
+
+    const skippedDir = path.join(tmpDir, "all-skipped");
+    fs.mkdirSync(path.join(skippedDir, ".vibecode"), { recursive: true });
+    fs.writeFileSync(
+      path.join(skippedDir, ".vibecode", "contract.json"),
+      JSON.stringify(
+        {
+          schemaVersion: "0.2.0",
+          target: { name: "all-skipped", domains: ["web"], sources: [] },
+          invariants: [
+            {
+              id: "inv-web-net-only",
+              domain: "web",
+              type: "web_network",
+              severity: "hard",
+              description: "Requires playwright adapter",
+              tags: [],
+              input: { path: "/" },
+              expected: {},
+              tolerance: {}
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    const flakeSkipped = await runCliAsync(
+      ["flake", "--target", "http://127.0.0.1:1", "--runs", "2"],
+      { cwd: skippedDir, env: { ...env, NODE_PATH: "" } }
+    );
+    const flakeSkippedJson = JSON.parse(flakeSkipped.stdout) as {
+      skipped: number;
+      evaluated: number;
+      invariants: Array<{ classification: string }>;
+    };
+    if (flakeSkippedJson.skipped === flakeSkippedJson.invariants.length && flakeSkippedJson.invariants.length > 0) {
+      assert.equal(flakeSkipped.status, 2, "all-skipped flake run must exit 2");
+      assert.equal(flakeSkippedJson.evaluated, 0);
+    }
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("CLI verify and watch support --mode (exact, structural, functional, reskin) with strict exit 2 validation", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-mode-"));
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const paintPng = (bg: [number, number, number], fg: [number, number, number]): Buffer => {
+    const w = 160;
+    const h = 100;
+    const data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        const isBlock = x >= 20 && x < 140 && ((y >= 16 && y < 32) || (y >= 56 && y < 74));
+        const rgb = isBlock ? fg : bg;
+        data[p] = rgb[0];
+        data[p + 1] = rgb[1];
+        data[p + 2] = rgb[2];
+        data[p + 3] = 255;
+      }
+    }
+    return encodePng({ width: w, height: h, data });
+  };
+
+  try {
+    // 1. help prints --mode on verify and watch
+    const helpRes = await runCliAsync(["help"], { cwd: tmpDir, env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /verify[^\n]*--mode <exact\|structural\|functional\|reskin>/);
+    assert.match(helpRes.stdout, /watch[^\n]*--mode <exact\|structural\|functional\|reskin>/);
+
+    // 2. Invalid --mode on verify & watch -> exit 2 + CONFIG_INVALID
+    const badVerifyMode = await runCliAsync(["verify", "--target", "dummy", "--mode", "bogus"], { cwd: tmpDir, env });
+    assert.equal(badVerifyMode.status, 2);
+    assert.match(badVerifyMode.stderr, /CONFIG_INVALID/);
+
+    const badWatchMode = await runCliAsync(["watch", "--target", "dummy", "--mode", "invalid"], { cwd: tmpDir, env });
+    assert.equal(badWatchMode.status, 2);
+    assert.match(badWatchMode.stderr, /CONFIG_INVALID/);
+
+    // 3. Image reskin & structural modes via CLI
+    const refPng = path.join(tmpDir, "ref.png");
+    const darkPng = path.join(tmpDir, "dark.png");
+    const lowContrastPng = path.join(tmpDir, "low-contrast.png");
+    fs.writeFileSync(refPng, paintPng([255, 255, 255], [17, 24, 39]));
+    fs.writeFileSync(darkPng, paintPng([15, 23, 42], [248, 250, 252]));
+    fs.writeFileSync(lowContrastPng, paintPng([216, 216, 216], [160, 160, 160]));
+
+    const imgIngest = await runCliAsync(["ingest", "--domain", "image", "--source", refPng, "--force"], { cwd: tmpDir, env });
+    assert.equal(imgIngest.status, 0, imgIngest.stderr);
+
+    // Exact strict fails dark reskin
+    const exactFail = await runCliAsync(["verify", "--target", darkPng, "--strict", "--no-report"], { cwd: tmpDir, env });
+    assert.equal(exactFail.status, 1);
+
+    // Structural strict skips image_perceptual and passes layout
+    const structuralPass = await runCliAsync(
+      ["verify", "--target", darkPng, "--mode", "structural", "--strict", "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(structuralPass.status, 0, structuralPass.stdout + structuralPass.stderr);
+    const structuralJson = JSON.parse(structuralPass.stdout) as ParityReport;
+    assert.equal(structuralJson.results.find((r) => r.id === "inv-img-perceptual")?.status, "skipped");
+
+    // Reskin strict passes dark reskin (WCAG AA)
+    const reskinPass = await runCliAsync(
+      ["verify", "--target", darkPng, "--mode", "reskin", "--strict", "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(reskinPass.status, 0, reskinPass.stdout + reskinPass.stderr);
+    const reskinPassJson = JSON.parse(reskinPass.stdout) as ParityReport;
+    assert.equal(reskinPassJson.gate.status, "pass");
+
+    // Reskin strict fails low-contrast reskin and emits --mode reskin in repro
+    const reskinFail = await runCliAsync(
+      ["verify", "--target", lowContrastPng, "--mode", "reskin", "--strict", "--no-report"],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(reskinFail.status, 1);
+    const reskinFailJson = JSON.parse(reskinFail.stdout) as ParityReport;
+    const failedPerc = reskinFailJson.results.find((r) => r.id === "inv-img-perceptual");
+    assert.ok(failedPerc && failedPerc.status === "fail");
+    assert.ok((failedPerc.failures ?? []).some((f) => /WCAG/i.test(f)));
+    assert.match(failedPerc.repro ?? "", /--mode reskin/);
+
+    // 4. Functional mode on mixed CLI + image contract skips visual invariants and passes CLI invariant
+    const mixedDir = path.join(tmpDir, "mixed");
+    fs.mkdirSync(mixedDir, { recursive: true });
+    const cliTool = path.join(mixedDir, "tool.mjs");
+    fs.writeFileSync(cliTool, 'console.log("ok"); process.exit(0);\n', "utf8");
+    const mixedContract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "mixed", domains: ["cli", "image"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-cli-ok",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "CLI succeeds",
+          tags: ["cli"],
+          input: { args: [] },
+          expected: { exitCode: 0, stdoutContains: ["ok"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-visual-skipped",
+          domain: "image",
+          type: "image_perceptual",
+          severity: "soft",
+          description: "Visual check skipped in functional mode",
+          tags: ["image"],
+          input: { referenceArtifact: "ref-missing" },
+          expected: {},
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(mixedContract, mixedDir, { force: true });
+
+    const fnVerify = await runCliAsync(
+      ["verify", "--target", `${quote(process.execPath)} ${quote(cliTool)}`, "--mode", "functional", "--strict", "--no-report"],
+      { cwd: mixedDir, env }
+    );
+    assert.equal(fnVerify.status, 0, fnVerify.stdout + fnVerify.stderr);
+    const fnJson = JSON.parse(fnVerify.stdout) as ParityReport;
+    assert.equal(fnJson.gate.status, "pass");
+    assert.equal(fnJson.results.find((r) => r.id === "inv-cli-ok")?.status, "pass");
+    const skippedVisual = fnJson.results.find((r) => r.id === "inv-visual-skipped");
+    assert.equal(skippedVisual?.status, "skipped");
+    assert.equal(skippedVisual?.diagnostic, undefined);
+    assert.equal(skippedVisual?.reason, "Skipped in functional verification mode");
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("CLI verify and watch support --concurrency <1-8>, built-in plugins, and repeatable --plugin <file.mjs> with strict exit 2 validation", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-cli-c6-"));
+  const workDir = path.join(tmpDir, "ws");
+  const outsideDir = path.join(tmpDir, "outside");
+  const vaultDir = path.join(tmpDir, "vault");
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  try {
+    // 1. help documents --concurrency and --plugin on verify, and --concurrency on watch
+    const helpRes = await runCliAsync(["help"], { cwd: workDir, env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /verify[^\n]*--concurrency <1-8>[^\n]*--plugin <file\.mjs>/);
+    assert.match(helpRes.stdout, /watch[^\n]*--concurrency <1-8>/);
+
+    // 2. Invalid --concurrency on verify and watch exits 2 with CONFIG_INVALID
+    for (const badConc of ["0", "9", "-1", "1.5", "abc"]) {
+      const badVerify = await runCliAsync(["verify", "--target", ".", "--concurrency", badConc], { cwd: workDir, env });
+      assert.equal(badVerify.status, 2, `Expected exit 2 for verify --concurrency ${badConc}`);
+      assert.match(badVerify.stderr, /CONFIG_INVALID/);
+
+      const badWatch = await runCliAsync(["watch", "--target", ".", "--concurrency", badConc], { cwd: workDir, env });
+      assert.equal(badWatch.status, 2, `Expected exit 2 for watch --concurrency ${badConc}`);
+      assert.match(badWatch.stderr, /CONFIG_INVALID/);
+    }
+
+    // 3. Create workspace fixtures: accessible SVG, JSON state file, and 2 local custom ESM plugins
+    fs.writeFileSync(
+      path.join(workDir, "icon.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><title>Check</title><path id="p1" d="M2 12l6 6L22 4"/></svg>',
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(workDir, "state.json"),
+      JSON.stringify({ status: "ok", count: 3, generatedAt: "2026-12-04T00:00:00Z" }),
+      "utf8"
+    );
+    fs.mkdirSync(path.join(workDir, "plugins"), { recursive: true });
+    fs.writeFileSync(
+      path.join(workDir, "plugins", "alpha.mjs"),
+      [
+        "export default {",
+        '  kind: "oracle",',
+        '  name: "local-alpha",',
+        '  invariantTypes: ["plugin_alpha"],',
+        "  async verify(inv) {",
+        "    await new Promise((r) => setTimeout(r, 30));",
+        '    return { status: "pass", score: 1, metrics: { tag: inv.input.tag } };',
+        "  }",
+        "};"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(workDir, "plugins", "beta.mjs"),
+      [
+        "export default {",
+        '  kind: "oracle",',
+        '  name: "local-beta",',
+        '  invariantTypes: ["plugin_beta"],',
+        "  verify(inv) {",
+        '    return { status: inv.expected.ok === true ? "pass" : "fail", score: inv.expected.ok === true ? 1 : 0 };',
+        "  }",
+        "};"
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(path.join(workDir, "plugins", "bad.json"), "{}", "utf8");
+    fs.writeFileSync(
+      path.join(outsideDir, "escape.mjs"),
+      'export default { kind: "oracle", name: "evil", invariantTypes: ["plugin_evil"], verify: () => ({ status: "pass", score: 1 }) };',
+      "utf8"
+    );
+
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "cli-c6-plugins", domains: ["repo", "image"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-svg-a11y",
+          domain: "image",
+          type: "plugin_svg_a11y",
+          severity: "hard",
+          description: "SVG passes a11y audit",
+          tags: ["svg"],
+          input: { path: "icon.svg" },
+          expected: { minElements: 1, requiredIds: ["p1"] },
+          tolerance: {}
+        },
+        {
+          id: "inv-state-json",
+          domain: "repo",
+          type: "plugin_state_file",
+          severity: "hard",
+          description: "State JSON matches after ignoring timestamp",
+          tags: ["state"],
+          input: { path: "state.json", ignorePaths: ["$.generatedAt"] },
+          expected: { jsonSubset: { status: "ok", count: 3 } },
+          tolerance: {}
+        },
+        {
+          id: "inv-alpha",
+          domain: "repo",
+          type: "plugin_alpha",
+          severity: "hard",
+          description: "Custom alpha plugin",
+          tags: ["plugin"],
+          input: { tag: "a1" },
+          expected: { ok: true },
+          tolerance: {}
+        },
+        {
+          id: "inv-beta",
+          domain: "repo",
+          type: "plugin_beta",
+          severity: "hard",
+          description: "Custom beta plugin",
+          tags: ["plugin"],
+          input: { tag: "b1" },
+          expected: { ok: true },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, workDir, { force: true });
+
+    // 4. Built-in plugins pass via CLI verify with --concurrency 4; custom types without --plugin skip cleanly
+    const builtinOnly = await runCliAsync(
+      ["verify", "--target", ".", "--concurrency", "4", "--invariant", "inv-svg-a11y", "--invariant", "inv-state-json", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(builtinOnly.status, 0, builtinOnly.stdout + builtinOnly.stderr);
+    const builtinJson = JSON.parse(builtinOnly.stdout) as ParityReport;
+    assert.equal(builtinJson.gate.passed, true);
+    assert.deepEqual(builtinJson.results.map((r) => [r.id, r.status]), [
+      ["inv-svg-a11y", "pass"],
+      ["inv-state-json", "pass"]
+    ]);
+
+    // 5. Repeatable --plugin loads both custom plugins alongside built-ins under --concurrency 4 in deterministic order
+    const allPlugins = await runCliAsync(
+      [
+        "verify",
+        "--target",
+        ".",
+        "--concurrency",
+        "4",
+        "--plugin",
+        "plugins/alpha.mjs",
+        "--plugin",
+        "plugins/beta.mjs",
+        "--no-report"
+      ],
+      { cwd: workDir, env }
+    );
+    assert.equal(allPlugins.status, 0, allPlugins.stdout + allPlugins.stderr);
+    const allJson = JSON.parse(allPlugins.stdout) as ParityReport;
+    assert.equal(allJson.gate.passed, true);
+    assert.equal(allJson.hard.passed, 4);
+    assert.deepEqual(
+      allJson.results.map((r) => r.id),
+      ["inv-svg-a11y", "inv-state-json", "inv-alpha", "inv-beta"]
+    );
+
+    // 6. Confined --plugin security: path traversal, non-JS extension, and missing file exit 2
+    for (const [badPluginPath, expectedCode] of [
+      ["../outside/escape.mjs", /CONFIG_INVALID/],
+      ["plugins/bad.json", /CONFIG_INVALID/],
+      ["plugins/does-not-exist.mjs", /NOT_FOUND/]
+    ] as const) {
+      const badPluginRes = await runCliAsync(
+        ["verify", "--target", ".", "--plugin", badPluginPath, "--no-report"],
+        { cwd: workDir, env }
+      );
+      assert.equal(badPluginRes.status, 2, `Expected exit 2 for --plugin ${badPluginPath}`);
+      assert.match(badPluginRes.stderr, expectedCode);
+    }
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("Cycle 7 CLI: --target-map routes domains without --target, --var/VIBECODE_VAR_* secrets never leak, repro redacts vars and keeps --plugin", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c7-cli-"));
+  // Synthetic runtime secret built dynamically (never a committed literal token pattern).
+  const secret = ["vc", "c7", "runtime", "secret", String(process.pid), String(Date.now())].join("_");
+  const server = http.createServer((req, res) => {
+    if (req.url === "/secure" && req.headers.authorization === `Bearer ${secret}`) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, echo: secret }));
+      return;
+    }
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const workDir = path.join(tmpDir, "work");
+    fs.mkdirSync(path.join(workDir, "plugins"), { recursive: true });
+    fs.writeFileSync(path.join(workDir, "ok.mjs"), 'process.stdout.write("cycle7-ok\\n");\n', "utf8");
+    fs.writeFileSync(
+      path.join(workDir, "plugins", "beta.mjs"),
+      'export default { kind: "oracle", name: "c7-beta", invariantTypes: ["plugin_beta"], verify: (inv) => ({ status: inv.expected.ok === true ? "pass" : "fail", score: 0, failures: ["beta mismatch"] }) };\n',
+      "utf8"
+    );
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "c7-multi", domains: ["cli", "api", "repo"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: { minSSIM: 0.85, maxPixelDiffRatio: 0.1, colorDelta: 0.1, minLayoutIoU: 0.75, minPaletteSimilarity: 0.8, stateMatchFloor: 0.7, minMotionRegionIoU: 0.55 }
+      },
+      invariants: [
+        {
+          id: "inv-cli-ok", domain: "cli", type: "command", severity: "hard", description: "cli prints ok", tags: [],
+          input: { args: [] }, expected: { exitCode: 0, stdoutContains: ["cycle7-ok"] }, tolerance: {}
+        },
+        {
+          id: "inv-api-secure", domain: "api", type: "http_workflow", severity: "hard", description: "secure endpoint", tags: [],
+          input: { steps: [{ id: "s1", path: "/secure", headers: { Authorization: "Bearer {{vars.API_TOKEN}}" }, expected: { status: 200, bodyContains: ["never-present-marker"] } }] },
+          expected: {}, tolerance: {}
+        },
+        {
+          id: "inv-beta", domain: "repo", type: "plugin_beta", severity: "hard", description: "plugin beta", tags: [],
+          input: { tag: "b" }, expected: { ok: false }, tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, workDir, { force: true });
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+    const cliTarget = `"${process.execPath}" "${path.join(workDir, "ok.mjs")}"`;
+    const apiTarget = `http://127.0.0.1:${port}`;
+
+    // 1. No --target: --target-map routes cli + api, --var feeds {{vars.API_TOKEN}}.
+    const res = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", JSON.stringify({ api: apiTarget }), "--var", `API_TOKEN=${secret}`, "--plugin", "plugins/beta.mjs"],
+      { cwd: workDir, env }
+    );
+    assert.equal(res.status, 1, res.stdout + res.stderr);
+    const report = JSON.parse(res.stdout) as ParityReport;
+    const byId = new Map(report.results.map((r) => [r.id, r]));
+    assert.equal(byId.get("inv-cli-ok")?.status, "pass", JSON.stringify(byId.get("inv-cli-ok")));
+    const apiRes = byId.get("inv-api-secure");
+    assert.equal(apiRes?.status, "fail");
+    assert.match(String(apiRes?.failures?.join("\n")), /never-present-marker/, "authorized request reached body assertion (status 200)");
+    // stdout is additionally scrubbed by redactRuntimeVars, which may normalise the marker to [REDACTED].
+    assert.match(String(apiRes?.repro), /--var API_TOKEN=(?:<REDACTED>|\[REDACTED\])/);
+    const savedReport = JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8")) as ParityReport;
+    assert.match(String(savedReport.results.find((r) => r.id === "inv-api-secure")?.repro), /--var API_TOKEN=<REDACTED>/);
+    assert.match(String(apiRes?.repro), /--target-map "api=http:\/\/127\.0\.0\.1:\d+"/);
+    assert.doesNotMatch(String(apiRes?.repro), /--target "/);
+    assert.doesNotMatch(String(apiRes?.repro), /--plugin/);
+    assert.match(String(byId.get("inv-beta")?.repro), /--plugin "plugins\/beta\.mjs"/);
+    for (const [label, text] of [
+      ["stdout", res.stdout],
+      ["stderr", res.stderr],
+      ["last-report.json", fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8")],
+      ["report.html", fs.readFileSync(path.join(workDir, ".vibecode", "report.html"), "utf8")]
+    ] as const) {
+      assert.equal(text.includes(secret), false, `runtime secret leaked into ${label}`);
+    }
+
+    // 2. VIBECODE_VAR_* env loading works with the same redaction guarantees (and no --var in repro).
+    const envRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--invariant", "inv-api-secure", "--no-report", "--pretty"],
+      { cwd: workDir, env: { ...env, VIBECODE_VAR_API_TOKEN: secret } }
+    );
+    assert.equal(envRes.status, 1, envRes.stdout + envRes.stderr);
+    assert.equal((envRes.stdout + envRes.stderr).includes(secret), false, "env runtime secret leaked");
+    assert.match(envRes.stdout, /never-present-marker/);
+
+    // 3. Neither --target nor --target-map keeps exit-2 TARGET_MISSING; invalid domains are CONFIG_INVALID exit 2.
+    for (const cmd of ["verify", "flake", "watch"]) {
+      const missing = await runCliAsync([cmd, "--var", `API_TOKEN=${secret}`], { cwd: workDir, env });
+      assert.equal(missing.status, 2, `${cmd}: ${missing.stderr}`);
+      assert.match(missing.stderr, /TARGET_MISSING/);
+      assert.equal(missing.stderr.includes(secret), false);
+    }
+    const badDomain = await runCliAsync(["verify", "--target-map", "desktop=./app"], { cwd: workDir, env });
+    assert.equal(badDomain.status, 2, badDomain.stderr);
+    assert.match(badDomain.stderr, /CONFIG_INVALID/);
+    const badVar = await runCliAsync(["verify", "--target", ".", "--var", "no-equals-sign"], { cwd: workDir, env });
+    assert.equal(badVar.status, 2, badVar.stderr);
+    assert.match(badVar.stderr, /CONFIG_INVALID/);
+
+    // 4. flake runs with --target-map only and stays secret-free.
+    const flake = await runCliAsync(
+      ["flake", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--var", `API_TOKEN=${secret}`, "--runs", "2", "--invariant", "inv-cli-ok"],
+      { cwd: workDir, env }
+    );
+    assert.equal(flake.status, 0, flake.stdout + flake.stderr);
+    assert.equal((flake.stdout + flake.stderr).includes(secret), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("Cycle 8 CLI: verify --affected, watch --smart, lint --strength, and --help wiring", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c8-cli-"));
+  const repoDir = path.join(tmpDir, "repo");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const env = { ...process.env, VIBECODE_VAULT_DIR: vaultDir, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
+
+  const git = (args: string[]): void => {
+    const res = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], {
+      cwd: repoDir,
+      env,
+      encoding: "utf8"
+    });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stdout}\n${res.stderr}`);
+  };
+
+  try {
+    // 1. CLI help documents --affected, --smart, and --strength
+    const helpRes = await runCliAsync(["help"], { cwd: repoDir, env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /verify[\s\S]*--affected/);
+    assert.match(helpRes.stdout, /watch[\s\S]*--smart/);
+    assert.match(helpRes.stdout, /lint[^\n]*--strength/);
+
+    // 2. Build a clean git repository with two CLI scripts & contract invariants
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo Repo\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "c8-demo", type: "module" }, null, 2) + "\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), 'process.stdout.write("users-ok\\n");\n', "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "orders.mjs"), 'process.stdout.write("orders-ok\\n");\n', "utf8");
+    fs.writeFileSync(
+      path.join(repoDir, "src", "dispatch.mjs"),
+      [
+        'import { spawnSync } from "node:child_process";',
+        'const script = process.argv[2];',
+        'const res = spawnSync(process.execPath, [script], { encoding: "utf8" });',
+        'process.stdout.write(res.stdout ?? "");',
+        'process.exit(res.status ?? 1);'
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "c8-cli-impact", domains: ["cli"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-users",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "Runs src/users.mjs",
+          tags: ["users"],
+          input: { args: ["src/users.mjs"] },
+          expected: { exitCode: 0, stdoutExact: "users-ok\n" },
+          tolerance: {}
+        },
+        {
+          id: "inv-orders",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "Runs src/orders.mjs",
+          tags: ["orders"],
+          input: { args: ["src/orders.mjs"] },
+          expected: { exitCode: 0, stdoutExact: "orders-ok\n" },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, repoDir, { force: true });
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), ".vibecode/last-report.json\n.vibecode/report.html\n", "utf8");
+
+    git(["init"]);
+    git(["add", "."]);
+    git(["commit", "-m", "initial"]);
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(repoDir, "src", "dispatch.mjs"))}`;
+
+    // 3. Clean git tree -> verify --affected returns clean pass exit 0 (never exit 2)
+    const cleanRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(cleanRes.status, 0, cleanRes.stdout + cleanRes.stderr);
+    const cleanJson = JSON.parse(cleanRes.stdout) as ParityReport & {
+      note?: string;
+      impact?: { selectedInvariantIds: string[]; fallbackToFull: boolean; docsOnly: boolean };
+    };
+    assert.equal(cleanJson.gate.status, "pass");
+    assert.equal(cleanJson.gate.exitCode, 0);
+    assert.equal(cleanJson.note, "No impacted invariants to re-run");
+    assert.deepEqual(cleanJson.results, []);
+    assert.deepEqual(cleanJson.impact?.selectedInvariantIds, []);
+
+    const cleanPretty = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report", "--pretty"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(cleanPretty.status, 0, cleanPretty.stdout + cleanPretty.stderr);
+    assert.match(cleanPretty.stdout, /Impact analysis:/);
+    assert.match(cleanPretty.stdout, /\[PASS\]/);
+    assert.match(cleanPretty.stdout, /No impacted invariants to re-run/);
+
+    // 4. Docs-only edit -> clean pass exit 0 with impact.docsOnly = true
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo Repo Updated\n", "utf8");
+    const docsRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(docsRes.status, 0, docsRes.stdout + docsRes.stderr);
+    const docsJson = JSON.parse(docsRes.stdout) as ParityReport & {
+      impact?: { docsOnly: boolean; selectedInvariantIds: string[] };
+    };
+    assert.equal(docsJson.gate.status, "pass");
+    assert.equal(docsJson.impact?.docsOnly, true);
+    assert.deepEqual(docsJson.impact?.selectedInvariantIds, []);
+    assert.deepEqual(docsJson.results, []);
+
+    // 5. Targeted code edit (src/users.mjs) -> runs ONLY inv-users
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), '/* edit */\nprocess.stdout.write("users-ok\\n");\n', "utf8");
+    const targetedRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(targetedRes.status, 0, targetedRes.stdout + targetedRes.stderr);
+    const targetedJson = JSON.parse(targetedRes.stdout) as ParityReport & {
+      impact?: { selectedInvariantIds: string[]; skippedInvariantIds: string[]; fallbackToFull: boolean };
+    };
+    assert.equal(targetedJson.gate.status, "pass");
+    assert.equal(targetedJson.impact?.fallbackToFull, false);
+    assert.deepEqual(targetedJson.impact?.selectedInvariantIds, ["inv-users"]);
+    assert.deepEqual(targetedJson.impact?.skippedInvariantIds, ["inv-orders"]);
+    assert.deepEqual(targetedJson.results.map((r) => r.id), ["inv-users"]);
+
+    // 6. Intersecting --affected with disjoint --invariant yields clean pass exit 0 (no re-run needed)
+    const disjointRes = await runCliAsync(
+      ["verify", "--target", targetCmd, "--affected", "--invariant", "inv-orders", "--no-report"],
+      { cwd: repoDir, env }
+    );
+    assert.equal(disjointRes.status, 0, disjointRes.stdout + disjointRes.stderr);
+    const disjointJson = JSON.parse(disjointRes.stdout) as ParityReport & { note?: string };
+    assert.equal(disjointJson.note, "No impacted invariants to re-run");
+    assert.deepEqual(disjointJson.results, []);
+
+    // 7. --affected --pretty renders Impact analysis above Parity report
+    const targetedPretty = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report", "--pretty"], {
+      cwd: repoDir,
+      env
+    });
+    assert.equal(targetedPretty.status, 0, targetedPretty.stdout + targetedPretty.stderr);
+    const impactIdx = targetedPretty.stdout.indexOf("Impact analysis:");
+    const passIdx = targetedPretty.stdout.indexOf("[PASS]");
+    assert.ok(impactIdx >= 0 && passIdx > impactIdx, "formatPrettyImpact must render above formatPrettyReport");
+
+    // 8. Global config change (package.json) -> fail-closed fallback runs ALL invariants
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "c8-demo", version: "1.0.1", type: "module" }, null, 2) + "\n", "utf8");
+    const fallbackRes = await runCliAsync(["verify", "--target", targetCmd, "--affected", "--no-report"], { cwd: repoDir, env });
+    assert.equal(fallbackRes.status, 0, fallbackRes.stdout + fallbackRes.stderr);
+    const fallbackJson = JSON.parse(fallbackRes.stdout) as ParityReport & {
+      impact?: { fallbackToFull: boolean; fallbackReason: string };
+    };
+    assert.equal(fallbackJson.impact?.fallbackToFull, true);
+    assert.equal(fallbackJson.impact?.fallbackReason, "global_config");
+    assert.deepEqual(fallbackJson.results.map((r) => r.id), ["inv-users", "inv-orders"]);
+
+    // 9. lint --strength emits strength report and honors --pretty
+    const lintStrengthRes = await runCliAsync(["lint", "--strength"], { cwd: repoDir, env });
+    assert.equal(lintStrengthRes.status, 0, lintStrengthRes.stdout + lintStrengthRes.stderr);
+    const lintStrengthJson = JSON.parse(lintStrengthRes.stdout) as {
+      ok: boolean;
+      strength?: { ok: boolean; score: number; grade: string; hardeningBrief: string };
+    };
+    assert.equal(lintStrengthJson.ok, true);
+    assert.ok(lintStrengthJson.strength);
+    assert.equal(typeof lintStrengthJson.strength.score, "number");
+    assert.match(lintStrengthJson.strength.grade, /^[ABCDF]$/);
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("Cycle 9 CLI polish: clean single-quoted repro for double-quoted --target-map and --cache + --var bypass notice", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c9-polish-"));
+  const secret = ["vc", "c9", "cache", "secret", String(process.pid), String(Date.now())].join("_");
+  try {
+    const workDir = path.join(tmpDir, "work");
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.writeFileSync(path.join(workDir, "ok.mjs"), 'process.stdout.write("c9-ok\\n");\n', "utf8");
+    fs.writeFileSync(path.join(workDir, "bad.mjs"), 'process.stdout.write("c9-wrong\\n");\n', "utf8");
+
+    const contract: ContractV02 = {
+      schemaVersion: "0.2.0",
+      createdAt: new Date().toISOString(),
+      generator: { name: "test", version: "0.4.0", adapter: "test" },
+      target: { name: "c9-polish", domains: ["cli"], sources: [] },
+      artifacts: { root: ".vibecode/artifacts", files: {} },
+      thresholds: {
+        hardBehavioralParity: 1,
+        softPerceptualParity: 0.85,
+        softGateMode: "warn",
+        defaults: {
+          minSSIM: 0.85,
+          maxPixelDiffRatio: 0.1,
+          colorDelta: 0.1,
+          minLayoutIoU: 0.75,
+          minPaletteSimilarity: 0.8,
+          stateMatchFloor: 0.7,
+          minMotionRegionIoU: 0.55
+        }
+      },
+      invariants: [
+        {
+          id: "inv-cli-c9",
+          domain: "cli",
+          type: "command",
+          severity: "hard",
+          description: "CLI prints c9-ok",
+          tags: [],
+          input: { args: [] },
+          expected: { exitCode: 0, stdoutExact: "c9-ok\n" },
+          tolerance: {}
+        }
+      ]
+    };
+    writeContract(contract, workDir, { force: true });
+
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+
+    const quotedBadTarget = `"${process.execPath}" "${path.join(workDir, "bad.mjs")}"`;
+    const quotedOkTarget = `"${process.execPath}" "${path.join(workDir, "ok.mjs")}"`;
+
+    // 1. Failing verify with double-quoted --target-map wraps cleanly in single quotes (no ugly \" escapes)
+    const failRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${quotedBadTarget}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(failRes.status, 1, failRes.stdout + failRes.stderr);
+    const failJson = JSON.parse(failRes.stdout) as ParityReport & { cacheBypassedReason?: string };
+    const repro = String(failJson.results[0]?.repro ?? "");
+    if (!quotedBadTarget.includes("'")) {
+      assert.equal(
+        repro.includes(`--target-map 'cli=${quotedBadTarget}'`),
+        true,
+        `Expected single-quoted --target-map in repro, got: ${repro}`
+      );
+      assert.equal(repro.includes('\\"'), false, `Expected no escaped double quotes in repro, got: ${repro}`);
+    }
+    assert.equal(failJson.cacheBypassedReason, undefined);
+
+    // 2. verify --cache + --var emits cacheBypassedReason: "runtime_vars_present" in JSON and one-line note in --pretty
+    const cacheVarJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--var", `API_KEY=${secret}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheVarJson.status, 0, cacheVarJson.stdout + cacheVarJson.stderr);
+    assert.equal((cacheVarJson.stdout + cacheVarJson.stderr).includes(secret), false);
+    const parsedCacheVar = JSON.parse(cacheVarJson.stdout) as ParityReport & { cacheBypassedReason?: string };
+    assert.equal(parsedCacheVar.gate.passed, true);
+    assert.equal(parsedCacheVar.cacheBypassedReason, "runtime_vars_present");
+
+    const cacheVarPretty = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--var", `API_KEY=${secret}`, "--no-report", "--pretty"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheVarPretty.status, 0, cacheVarPretty.stdout + cacheVarPretty.stderr);
+    assert.equal((cacheVarPretty.stdout + cacheVarPretty.stderr).includes(secret), false);
+    assert.match(cacheVarPretty.stdout, /Note: replay cache bypassed \(runtime_vars_present\) for secret safety\./);
+
+    // 3. verify --cache + VIBECODE_VAR_* env emits the same cacheBypassedReason & pretty note
+    const cacheEnvJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--no-report"],
+      { cwd: workDir, env: { ...env, VIBECODE_VAR_API_KEY: secret } }
+    );
+    assert.equal(cacheEnvJson.status, 0, cacheEnvJson.stdout + cacheEnvJson.stderr);
+    assert.equal((cacheEnvJson.stdout + cacheEnvJson.stderr).includes(secret), false);
+    assert.equal(
+      (JSON.parse(cacheEnvJson.stdout) as { cacheBypassedReason?: string }).cacheBypassedReason,
+      "runtime_vars_present"
+    );
+
+    // 4. verify --cache without runtime vars omits cacheBypassedReason & pretty note
+    const cacheOnlyJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheOnlyJson.status, 0, cacheOnlyJson.stdout + cacheOnlyJson.stderr);
+    assert.equal("cacheBypassedReason" in JSON.parse(cacheOnlyJson.stdout), false);
+
+    const cacheOnlyPretty = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--cache", "--no-report", "--pretty"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheOnlyPretty.status, 0, cacheOnlyPretty.stdout + cacheOnlyPretty.stderr);
+    assert.doesNotMatch(cacheOnlyPretty.stdout, /cache bypassed/i);
+
+    // 5. verify --var without --cache also omits cacheBypassedReason
+    const varOnlyJson = await runCliAsync(
+      ["verify", "--target", quotedOkTarget, "--var", `API_KEY=${secret}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(varOnlyJson.status, 0, varOnlyJson.stdout + varOnlyJson.stderr);
+    assert.equal("cacheBypassedReason" in JSON.parse(varOnlyJson.stdout), false);
+  } finally {
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("Cycle 10 CLI wiring: perf_budget live execution, trends ledger, status --trends, and --affected filter", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c10-cli-"));
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const secret = ["c10", "cli", "secret", "99887766"].join("_");
+  const holdoutSentinel = "HOLDOUT_C10_CLI_SENTINEL_7741";
+  let httpHits = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/fast") {
+      httpHits += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, hit: httpHits }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const apiTarget = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. help output documents status --trends
+    const helpRes = await runCliAsync(["--help"], { cwd: workDir });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /status \[--trends\] \[--pretty\]/);
+
+    // Prepare workspace scripts + git repo for gitSha & consecutive verify --affected tests
+    fs.mkdirSync(path.join(workDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(workDir, "src", "greeter.js"), "export const version = 1;\n");
+    fs.writeFileSync(
+      path.join(workDir, "ok.mjs"),
+      `const args = process.argv.slice(2);\nif (args.includes("--holdout")) { console.log(${JSON.stringify(holdoutSentinel)}); } else { console.log("ok"); }\n`
+    );
+
+    const prevVault = process.env.VIBECODE_VAULT_DIR;
+    process.env.VIBECODE_VAULT_DIR = vaultDir;
+    try {
+      const contract: ContractV02 = {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c10-cli-app", domains: ["cli", "api"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-cmd-ok",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "CLI smoke check mapped to src/greeter.js",
+            tags: ["smoke"],
+            input: { args: ["src/greeter.js"] },
+            expected: { exitCode: 0, stdoutContains: ["ok"] },
+            tolerance: {}
+          },
+          {
+            id: "inv-perf-http",
+            domain: "api",
+            type: "perf_budget",
+            severity: "hard",
+            description: "Fast HTTP latency and payload budget",
+            tags: ["perf"],
+            input: { kind: "http", method: "GET", path: "/fast", runs: 3, warmupRuns: 1 },
+            expected: { status: 200, maxP95Ms: 5000, maxBytes: 1024 },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Hidden holdout check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["--holdout"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      };
+      writeContract(contract, workDir, { force: true, replaceHoldouts: true });
+    } finally {
+      if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+      else process.env.VIBECODE_VAULT_DIR = prevVault;
+    }
+
+    const gitRun = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: workDir, encoding: "utf8" });
+      assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stdout} ${r.stderr}`);
+    };
+    gitRun(["init"]);
+    gitRun(["config", "user.email", "c10@example.com"]);
+    gitRun(["config", "user.name", "C10 Test"]);
+    gitRun(["add", "src/greeter.js", "ok.mjs", ".vibecode/contract.json"]);
+    gitRun(["commit", "-m", "init"]);
+
+    const env: Record<string, string | undefined> = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+    for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+    const cliTarget = `${quote(process.execPath)} ${quote(path.join(workDir, "ok.mjs"))}`;
+    const trendsFile = path.join(workDir, ".vibecode", "trends.ndjson");
+
+    // 2. verify --no-report does NOT create .vibecode/trends.ndjson
+    const noRepRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(noRepRes.status, 0, noRepRes.stdout + noRepRes.stderr);
+    assert.equal(fs.existsSync(trendsFile), false, "--no-report must not write trends.ndjson");
+    assert.equal(httpHits, 4, "expected warmup(1) + runs(3) = 4 HTTP hits");
+
+    // 3. verify --cache (twice!) still executes perf_budget live every time and appends to trends.ndjson safely
+    const cacheRun1 = await runCliAsync(
+      [
+        "verify",
+        "--target-map",
+        `cli=${cliTarget}`,
+        "--target-map",
+        `api=${apiTarget}`,
+        "--cache",
+        "--var",
+        `API_KEY=${secret}`
+      ],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheRun1.status, 0, cacheRun1.stdout + cacheRun1.stderr);
+    assert.equal(httpHits, 8, "perf_budget must execute live on cache run 1");
+    assert.equal(fs.existsSync(trendsFile), true, "verify should create .vibecode/trends.ndjson");
+
+    const cacheRun2 = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--cache", "--mode", "exact"],
+      { cwd: workDir, env }
+    );
+    assert.equal(cacheRun2.status, 0, cacheRun2.stdout + cacheRun2.stderr);
+    assert.equal(httpHits, 12, "perf_budget must bypass replay cache on cache run 2 without vars");
+
+    const rawTrends = fs.readFileSync(trendsFile, "utf8");
+    assert.equal(rawTrends.includes(holdoutSentinel), false, "trends.ndjson must not leak holdout sentinel");
+    assert.equal(rawTrends.includes("inv-holdout"), false, "trends.ndjson must not leak holdout ID");
+    assert.equal(rawTrends.includes(secret), false, "trends.ndjson must not leak runtime var secret");
+    assert.equal(rawTrends.includes(vaultDir), false, "trends.ndjson must not leak vault path");
+    const trendLines = rawTrends
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as { gitSha?: string; mode?: string; holdoutCount: number; visibleInvariants: Array<{ id: string }> });
+    assert.equal(trendLines.length, 2);
+    assert.match(String(trendLines[0].gitSha), /^[0-9a-f]{4,40}$/i);
+    assert.equal(trendLines[0].mode, undefined);
+    assert.equal(trendLines[1].mode, "exact");
+    assert.equal(trendLines[0].holdoutCount, 1);
+    assert.deepEqual(
+      trendLines[0].visibleInvariants.map((v) => v.id).sort(),
+      ["inv-cmd-ok", "inv-perf-http"]
+    );
+
+    // 4. Consecutive verify --affected runs never trigger false unmapped_code_change from .vibecode/trends.ndjson
+    fs.writeFileSync(path.join(workDir, "src", "greeter.js"), "export const version = 2;\n");
+    const aff1 = await runCliAsync(
+      ["verify", "--affected", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`],
+      { cwd: workDir, env }
+    );
+    assert.equal(aff1.status, 0, aff1.stdout + aff1.stderr);
+    const aff1Json = JSON.parse(aff1.stdout) as ParityReport & {
+      impact?: { fallbackToFull: boolean; fallbackReason: string; changedFiles: string[]; selectedInvariantIds: string[] };
+    };
+    assert.equal(aff1Json.impact?.fallbackToFull, false, JSON.stringify(aff1Json.impact));
+    assert.equal(aff1Json.impact?.fallbackReason, "none");
+    assert.equal(aff1Json.impact?.changedFiles.includes(".vibecode/trends.ndjson"), false);
+
+    const aff2 = await runCliAsync(
+      ["verify", "--affected", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`],
+      { cwd: workDir, env }
+    );
+    assert.equal(aff2.status, 0, aff2.stdout + aff2.stderr);
+    const aff2Json = JSON.parse(aff2.stdout) as ParityReport & {
+      impact?: { fallbackToFull: boolean; fallbackReason: string; changedFiles: string[]; selectedInvariantIds: string[] };
+    };
+    assert.equal(aff2Json.impact?.fallbackToFull, false, JSON.stringify(aff2Json.impact));
+    assert.equal(aff2Json.impact?.fallbackReason, "none");
+    assert.equal(aff2Json.impact?.changedFiles.includes(".vibecode/trends.ndjson"), false);
+    assert.equal(aff2Json.impact?.selectedInvariantIds.includes("inv-cmd-ok"), true);
+
+    // 5. status (no --trends) omits trends; status --trends attaches trends JSON; --pretty renders [TRENDS]
+    const statusPlain = await runCliAsync(["status"], { cwd: workDir, env });
+    assert.equal(statusPlain.status, 0, statusPlain.stderr);
+    assert.equal("trends" in JSON.parse(statusPlain.stdout), false);
+
+    const statusTrends = await runCliAsync(["status", "--trends"], { cwd: workDir, env });
+    assert.equal(statusTrends.status, 0, statusTrends.stderr);
+    assert.equal(statusTrends.stdout.includes(holdoutSentinel), false);
+    assert.equal(statusTrends.stdout.includes("inv-holdout"), false);
+    assert.equal(statusTrends.stdout.includes(secret), false);
+    const statusTrendsJson = JSON.parse(statusTrends.stdout) as {
+      trends?: {
+        runCount: number;
+        windowSize: number;
+        latest?: { affected?: boolean; holdoutCount: number };
+        scoreSparkline: string;
+        durationSparkline: string;
+        hotspots: unknown[];
+        summaryBrief: string;
+      };
+    };
+    assert.equal(statusTrendsJson.trends?.runCount, 4);
+    assert.equal(statusTrendsJson.trends?.windowSize, 4);
+    assert.equal(statusTrendsJson.trends?.latest?.affected, true);
+    assert.equal(statusTrendsJson.trends?.latest?.holdoutCount, 0);
+    assert.equal(statusTrendsJson.trends?.scoreSparkline.length, 4);
+    assert.equal(typeof statusTrendsJson.trends?.summaryBrief, "string");
+
+    const statusPretty = await runCliAsync(["status", "--trends", "--pretty"], { cwd: workDir, env });
+    assert.equal(statusPretty.status, 0, statusPretty.stderr);
+    assert.match(statusPretty.stdout, /\[TRENDS\]/);
+    assert.match(statusPretty.stdout, /Score sparkline:/);
+    assert.match(statusPretty.stdout, /Latency sparkline:/);
+    assert.equal(/\x1b\[/.test(statusPretty.stdout), false, "piped --pretty must omit ANSI escapes");
+    assert.equal(statusPretty.stdout.includes(holdoutSentinel), false);
+    assert.equal(statusPretty.stdout.includes("inv-holdout"), false);
+    assert.equal(statusPretty.stdout.includes(secret), false);
+
+    // 6. Non-fatal trend append when .vibecode/trends.ndjson cannot be written (directory obstruction)
+    fs.rmSync(trendsFile, { force: true });
+    fs.mkdirSync(trendsFile);
+    const obstructedRes = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`],
+      { cwd: workDir, env }
+    );
+    assert.equal(obstructedRes.status, 0, obstructedRes.stdout + obstructedRes.stderr);
+    assert.equal((JSON.parse(obstructedRes.stdout) as ParityReport).gate.passed, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    removeDirSafe(tmpDir);
+  }
+});
+
+test("Cycle 11 CLI: ingest --from-tests (dir/file/--pretty/mutual-exclusivity) + verify/flake/watch fixtures & rollback", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c11-cli-"));
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(path.join(workDir, "tests"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const env: Record<string, string | undefined> = { ...process.env, VIBECODE_VAULT_DIR: vaultDir };
+  for (const k of Object.keys(env)) if (k.startsWith("VIBECODE_VAR_")) delete env[k];
+
+  const leakedTestToken = ["sk", "live", "FromTestsSecretHeader998877"].join("_");
+  fs.writeFileSync(
+    path.join(workDir, "tests", "api.test.ts"),
+    [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'test("GET /health returns ok", async () => {',
+      `  const res = await fetch("http://127.0.0.1:4000/health", { headers: { Authorization: "Bearer ${leakedTestToken}" } });`,
+      "  assert.equal(res.status, 200);",
+      "  const data = await res.json();",
+      '  assert.equal(data.status, "ok");',
+      "});",
+      'test("GET /version returns 200", async () => {',
+      '  const res = await fetch("http://127.0.0.1:4000/version");',
+      "  assert.equal(res.status, 200);",
+      "});",
+      'test("GET /missing returns 404 not found", async () => {',
+      '  const res = await fetch("http://127.0.0.1:4000/missing");',
+      "  assert.equal(res.status, 404);",
+      "});",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(path.join(workDir, "cmds.txt"), "echo hello\n", "utf8");
+
+  let setupCalls = 0;
+  let teardownCalls = 0;
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (req.method === "POST" && pathname === "/__setup") {
+      setupCalls++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "POST" && pathname === "/__teardown") {
+      teardownCalls++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ status: "ok" }));
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as AddressInfo;
+    const apiTarget = `http://127.0.0.1:${addr.port}`;
+
+    // 1. ingest --from-tests with a directory succeeds and partitions holdouts while scrubbing secrets
+    const dirIngest = await runCliAsync(["ingest", "--from-tests", "tests", "--name", "c11-imported", "--force"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(dirIngest.status, 0, dirIngest.stdout + dirIngest.stderr);
+    const dirJson = JSON.parse(dirIngest.stdout) as {
+      ok: boolean;
+      command: string;
+      invariants: number;
+      visibleInvariants: number;
+      holdouts: number;
+      filesScanned: number;
+      frameworks: string[];
+    };
+    assert.equal(dirJson.ok, true);
+    assert.equal(dirJson.command, "ingest");
+    assert.equal(dirJson.filesScanned, 1);
+    assert.ok(dirJson.invariants >= 2);
+    assert.ok(dirJson.holdouts >= 1);
+    assert.ok(dirJson.frameworks.includes("node-test"));
+    const contractText = fs.readFileSync(path.join(workDir, ".vibecode", "contract.json"), "utf8");
+    assert.equal(contractText.includes(leakedTestToken), false, "contract must not contain raw test token");
+
+    // 2. ingest --from-tests with a single file + --pretty formats cleanly without ANSI in pipes
+    const filePretty = await runCliAsync(["ingest", "--from-tests", "tests/api.test.ts", "--pretty", "--force"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(filePretty.status, 0, filePretty.stdout + filePretty.stderr);
+    assert.match(filePretty.stdout, /vibecode-anything import-tests \[OK\]/);
+    assert.equal(/\x1b\[/.test(filePretty.stdout), false);
+
+    // 3. Mutual exclusivity: combining --from-tests and --from-commands fails with exit 2 CONTRACT_INVALID
+    const conflict = await runCliAsync(["ingest", "--from-tests", "tests", "--from-commands", "cmds.txt"], {
+      cwd: workDir,
+      env
+    });
+    assert.equal(conflict.status, 2, conflict.stdout + conflict.stderr);
+    assert.match(conflict.stderr, /CONTRACT_INVALID/);
+    assert.match(conflict.stderr, /Cannot combine --from-commands, --from-har, and --from-tests/);
+
+    // 4. Declarative fixtures on verify + rollback + SPEC.md secret redaction
+    const seedSentinel = "SEED_MARKER_OK_112233";
+    const seedPrivateBody = "PRIVATE_SEED_ONLY_CONTENT_998877";
+    const httpSetupHeaderSecret = ["fixture", "setup", "token", "776655"].join("_");
+    fs.writeFileSync(
+      path.join(workDir, "check-seed.mjs"),
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'const seedFile = path.join(process.cwd(), "data", "seed.json");',
+        'const markerFile = path.join(process.cwd(), "data", "ephemeral.txt");',
+        'if (!fs.existsSync(seedFile)) { console.error("missing seed"); process.exit(1); }',
+        'const parsed = JSON.parse(fs.readFileSync(seedFile, "utf8"));',
+        'fs.writeFileSync(markerFile, "dirty-during-run", "utf8");',
+        'process.stdout.write(`seeded=${parsed.marker}\\n`);'
+      ].join("\n"),
+      "utf8"
+    );
+
+    const prevVault = process.env.VIBECODE_VAULT_DIR;
+    process.env.VIBECODE_VAULT_DIR = vaultDir;
+    try {
+      const fixtureContract: ContractV02 = {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c11-fixture-app", domains: ["cli", "api"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        fixtures: {
+          seedFiles: [{ path: "data/seed.json", content: JSON.stringify({ marker: seedSentinel, secret: seedPrivateBody }) }],
+          snapshotPaths: ["data"],
+          httpSetup: [
+            {
+              method: "POST",
+              path: "/__setup",
+              headers: { Authorization: `Bearer ${httpSetupHeaderSecret}` },
+              expectStatus: 200,
+              targetDomain: "api"
+            }
+          ],
+          httpTeardown: [{ method: "POST", path: "/__teardown", expectStatus: 200, targetDomain: "api" }]
+        },
+        invariants: [
+          {
+            id: "inv-check-seed",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Reads fixture seed and writes ephemeral file",
+            tags: ["fixture"],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutContains: [`seeded=${seedSentinel}`] },
+            tolerance: {}
+          }
+        ]
+      };
+      writeContract(fixtureContract, workDir, { force: true, replaceHoldouts: true });
+      const { writeSpecFile } = await import("../dist/core/spec-writer.js");
+      const specPath = writeSpecFile(workDir, { contract: fixtureContract });
+      const specText = fs.readFileSync(specPath, "utf8");
+      assert.match(specText, /## Fixtures & Rollback/);
+      assert.match(specText, /\| Seed Files \| 1 \|/);
+      assert.match(specText, /\| HTTP Setup \/ Teardown Hooks \| 1 \/ 1 \|/);
+      assert.equal(specText.includes(seedPrivateBody), false, "SPEC.md must never echo raw seedFiles content");
+      assert.equal(specText.includes(httpSetupHeaderSecret), false, "SPEC.md must never echo sensitive fixture headers");
+    } finally {
+      if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+      else process.env.VIBECODE_VAULT_DIR = prevVault;
+    }
+
+    const cliTarget = `${quote(process.execPath)} ${quote(path.join(workDir, "check-seed.mjs"))}`;
+
+    // 4a. verify --pretty applies fixtures, prints [FIXTURES] ROLLED BACK, and restores workspace cleanly
+    const prettyVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--pretty", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(prettyVerify.status, 0, prettyVerify.stdout + prettyVerify.stderr);
+    assert.match(prettyVerify.stdout, /\[FIXTURES\] ROLLED BACK/);
+    assert.equal(setupCalls, 1);
+    assert.equal(teardownCalls, 1);
+    assert.equal(fs.existsSync(path.join(workDir, "data", "seed.json")), false, "seeded file must be rolled back");
+    assert.equal(fs.existsSync(path.join(workDir, "data", "ephemeral.txt")), false, "created file must be removed on rollback");
+
+    // 4b. verify --no-fixtures skips setup/teardown and omits fixtureSummary
+    const skipVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--no-fixtures", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(skipVerify.status, 1, "without fixtures seed file is missing so invariant fails");
+    const skipReport = JSON.parse(skipVerify.stdout) as ParityReport;
+    assert.equal(skipReport.fixtureSummary, undefined);
+    assert.equal(setupCalls, 1, "httpSetup must not run when --no-fixtures is passed");
+    assert.equal(teardownCalls, 1, "httpTeardown must not run when --no-fixtures is passed");
+
+    // 5. Command hooks require explicit --allow-fixture-commands on verify and flake
+    const cmdContract = readContract(workDir);
+    cmdContract.fixtures = {
+      ...cmdContract.fixtures,
+      commandSetup: [{ command: process.execPath, args: ["-e", "process.exit(0)"] }],
+      commandTeardown: [{ command: process.execPath, args: ["-e", "process.exit(0)"] }]
+    };
+    writeContract(cmdContract, workDir, { force: true, preserveHoldouts: true });
+
+    const deniedVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(deniedVerify.status, 2, deniedVerify.stdout + deniedVerify.stderr);
+    assert.match(deniedVerify.stderr, /CONFIG_INVALID/);
+
+    const allowedVerify = await runCliAsync(
+      ["verify", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--allow-fixture-commands", "--no-report"],
+      { cwd: workDir, env }
+    );
+    assert.equal(allowedVerify.status, 0, allowedVerify.stdout + allowedVerify.stderr);
+    const allowedReport = JSON.parse(allowedVerify.stdout) as ParityReport;
+    assert.equal(allowedReport.fixtureSummary?.applied, true);
+    assert.equal(allowedReport.fixtureSummary?.commandSetupCount, 1);
+    assert.equal(allowedReport.fixtureSummary?.commandTeardownCount, 1);
+
+    const flakeAllowed = await runCliAsync(
+      ["flake", "--target-map", `cli=${cliTarget}`, "--target-map", `api=${apiTarget}`, "--runs", "2", "--allow-fixture-commands"],
+      { cwd: workDir, env }
+    );
+    assert.equal(flakeAllowed.status, 0, flakeAllowed.stdout + flakeAllowed.stderr);
+
+    // 6. startWatch threads skipFixtures cleanly
+    const watchEvents: ParityReport[] = [];
+    const handle = await startWatch({
+      targets: { cli: cliTarget, api: apiTarget },
+      cwd: workDir,
+      skipFixtures: true,
+      maxRuns: 1,
+      onRun: (ev) => watchEvents.push(ev.report)
+    });
+    await handle.done;
+    assert.equal(watchEvents.length, 1);
+    assert.equal(watchEvents[0].fixtureSummary, undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     removeDirSafe(tmpDir);
   }
 });

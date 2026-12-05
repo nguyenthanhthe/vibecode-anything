@@ -2,6 +2,15 @@
  * Shared TypeScript types and interfaces for vibecode-anything.
  */
 
+import type { HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
+import type { StreamEventExpectation } from "../oracles/stream.js";
+import type { PluginRegistry } from "../plugins/registry.js";
+import type { ContractFixtures, FixtureRunSummary } from "./fixtures.js";
+import type { TargetMap } from "./target-map.js";
+import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
+
+export type { ContractFixtures, FixtureRunSummary, VerifyMode, WcagLevel };
+
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo";
 
 export type IngestDomain =
@@ -27,11 +36,19 @@ export type InvariantType =
   | "web_route"
   | "web_flow"
   | "web_network"
+  | "web_ui_states"
   | "image_layout"
   | "image_perceptual"
   | "video_timeline"
   | "http"
-  | "repo_exports";
+  | "http_workflow"
+  | "http_stream"
+  | "ws_protocol"
+  | "perf_budget"
+  | "repo_exports"
+  | "plugin_svg_a11y"
+  | "plugin_state_file"
+  | `plugin_${string}`;
 
 export type SoftGateMode = "warn" | "fail";
 
@@ -382,6 +399,32 @@ export interface WebFlowStep {
   [key: string]: unknown;
 }
 
+export interface InvariantStep {
+  action?: string;
+  selector?: string;
+  value?: unknown;
+  key?: string;
+  url?: string;
+  path?: string;
+  waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit";
+  timeoutMs?: number;
+  text?: string;
+  id?: string;
+  method?: string;
+  query?: Record<string, string | number | boolean>;
+  headers?: Record<string, string>;
+  body?: unknown;
+  extract?: Record<string, string>;
+  expected?: HttpWorkflowStepExpected;
+  json?: unknown;
+  code?: number;
+  textExact?: string;
+  textContains?: string;
+  jsonSchema?: JsonSchema;
+  jsonSubset?: unknown;
+  jsonPaths?: JsonPathAssertion[];
+}
+
 export interface WebDomAssertion {
   selector: string;
   count?: number;
@@ -431,6 +474,9 @@ export interface ImageDimensionsExpected {
 }
 
 export interface InvariantInput {
+  kind?: "http" | "command";
+  runs?: number;
+  warmupRuns?: number;
   args?: string[];
   stdin?: string | null;
   env?: Record<string, string | undefined>;
@@ -443,7 +489,14 @@ export interface InvariantInput {
   triggerPath?: string;
   viewport?: Viewport;
   waitUntil?: string;
-  steps?: WebFlowStep[];
+  steps?: Array<WebFlowStep | InvariantStep>;
+  finallySteps?: HttpWorkflowStep[];
+  vars?: Record<string, string>;
+  cookieJar?: boolean;
+  format?: "sse" | "ndjson" | "auto";
+  maxBytes?: number;
+  maxEvents?: number;
+  maxMessageBytes?: number;
   method?: string;
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean>;
@@ -456,6 +509,7 @@ export interface InvariantInput {
   dimensions?: ImageDimensionsExpected;
   fsDiff?: boolean;
   storageState?: string;
+  ignorePaths?: string[];
   [key: string]: unknown;
 }
 
@@ -474,6 +528,20 @@ export interface InvariantExpected {
   jsonPaths?: JsonPathAssertion[];
   status?: number | number[];
   maxLatencyMs?: number;
+  maxP50Ms?: number;
+  maxP95Ms?: number;
+  maxP99Ms?: number;
+  maxMeanMs?: number;
+  maxDurationMs?: number;
+  maxBytes?: number;
+  minBytes?: number;
+  maxErrorRate?: number;
+  minEvents?: number;
+  maxEvents?: number;
+  forbidMalformedEvents?: boolean;
+  terminalEvent?: StreamEventExpectation;
+  orderedEvents?: StreamEventExpectation[];
+  closeCode?: number;
   bodyExact?: string;
   bodyContains?: string | string[];
   headers?: Record<string, string>;
@@ -503,6 +571,12 @@ export interface InvariantExpected {
   interactiveLandmarks?: WebInteractiveLandmark[];
   noPageErrors?: boolean;
   noServerErrors?: boolean;
+  wcagLevel?: WcagLevel;
+  responsiveViewports?: Array<{ name: string; width: number; height: number }>;
+  requireViewBox?: boolean;
+  requireAccessibleName?: boolean;
+  minElements?: number;
+  requiredIds?: string[];
   [key: string]: unknown;
 }
 
@@ -579,6 +653,7 @@ export interface ContractV02 {
   thresholds: ParityThresholds;
   invariants: Invariant[];
   slices?: ContractSlice[];
+  fixtures?: ContractFixtures;
 }
 
 export interface InvariantResult {
@@ -639,6 +714,7 @@ export interface ParityReport {
   };
   nextAction: NextAction;
   antiCheat?: AntiCheatReport;
+  fixtureSummary?: FixtureRunSummary;
   results: InvariantResult[];
 }
 
@@ -708,6 +784,7 @@ export interface IngestOptions {
   storageState?: string;
   fromCommands?: string;
   fromHar?: string;
+  fromTests?: string;
 }
 
 export interface IngestResult {
@@ -767,6 +844,7 @@ export interface PlaywrightPageLike {
   waitForLoadState?(state?: "load" | "domcontentloaded" | "networkidle", options?: { timeout?: number }): Promise<void>;
   setExtraHTTPHeaders?(headers: Record<string, string>): Promise<void>;
   setViewportSize?(viewport: Viewport): Promise<void>;
+  content?(): Promise<string>;
   url?(): string;
   evaluate<R>(pageFunction: () => R): Promise<R>;
   on?(event: "response", listener: (res: PlaywrightResponseLike) => void): void;
@@ -841,6 +919,9 @@ export type IngestorFn = (options?: IngestOptions, deps?: IngestDeps) => Promise
 export interface VerifyOptions {
   target: string;
   strict?: boolean;
+  mode?: VerifyMode;
+  concurrency?: number;
+  pluginRegistry?: PluginRegistry;
   invariantIds?: string[];
   sliceIds?: string[];
   cwd?: string;
@@ -850,11 +931,18 @@ export interface VerifyOptions {
 
 export interface OracleContext {
   target: string;
+  /** Optional per-domain target overrides (e.g. { web: "http://localhost:3000", cli: "./bin/app" }). */
+  targets?: TargetMap;
+  /** Runtime workflow variables (secrets); never cached, always redacted from outputs. */
+  vars?: Record<string, string>;
   cwd?: string;
   contract?: ContractV02;
   artifactsDir?: string;
   cacheDir?: string;
   strict?: boolean;
+  mode?: VerifyMode;
+  concurrency?: number;
+  pluginRegistry?: PluginRegistry;
   invariantIds?: string[];
   viewport?: Viewport;
   currentInvariantId?: string;
@@ -863,12 +951,15 @@ export interface OracleContext {
   useCache?: boolean;
   headers?: Record<string, string>;
   storageState?: string;
+  skipFixtures?: boolean;
+  allowFixtureCommands?: boolean;
 }
 
 export interface VerifyDeps {
   sharp?: SharpLike | null;
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
+  fetchImpl?: typeof fetch;
   fetchRoute?: (
     url: string,
     timeoutMs?: number,

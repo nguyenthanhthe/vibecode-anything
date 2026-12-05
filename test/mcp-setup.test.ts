@@ -174,9 +174,11 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     assert.deepEqual(
       list.result.tools.map((t) => t.name).sort(),
       [
+        "vibecode_diagnose",
         "vibecode_diff",
         "vibecode_discover",
         "vibecode_doctor",
+        "vibecode_flake",
         "vibecode_ingest",
         "vibecode_lock",
         "vibecode_report",
@@ -200,6 +202,20 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     assert.equal(verifyTool.inputSchema.additionalProperties, false);
     assert.equal(
       verifyTool.inputSchema.properties ? "revealHoldouts" in verifyTool.inputSchema.properties : false,
+      false
+    );
+
+    const diagnoseTool = list.result.tools.find((t) => t.name === "vibecode_diagnose");
+    assert.ok(diagnoseTool);
+    assert.equal(diagnoseTool.inputSchema.additionalProperties, false);
+    assert.ok(diagnoseTool.inputSchema.properties && "briefOnly" in diagnoseTool.inputSchema.properties);
+
+    const flakeTool = list.result.tools.find((t) => t.name === "vibecode_flake");
+    assert.ok(flakeTool);
+    assert.equal(flakeTool.inputSchema.additionalProperties, false);
+    assert.ok(flakeTool.inputSchema.properties && "runs" in flakeTool.inputSchema.properties);
+    assert.equal(
+      flakeTool.inputSchema.properties ? "revealHoldouts" in flakeTool.inputSchema.properties : false,
       false
     );
 

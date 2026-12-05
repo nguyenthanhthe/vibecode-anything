@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,8 @@ import { redactHoldoutResult } from "../core/parity.js";
 import { readRunHistory } from "../core/run.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
 import { redactHeaders } from "../ingestors/trace.js";
-import { verifyContract } from "../oracles/index.js";
+import { redactRuntimeVarsDeep, verifyContract } from "../oracles/index.js";
+import { redactRuntimeVars, validateRuntimeVarsObject, validateTargetMapObject, type TargetMap } from "../core/target-map.js";
 import { probeAdapters } from "../core/adapters.js";
 import { getContractSlices, resolveSliceInvariants, summarizeSlices, updateSliceProgress } from "../core/slices.js";
 import { runDoctor } from "../core/doctor.js";
@@ -20,20 +22,31 @@ import { discoverProject } from "../discovery/discover.js";
 import type { ProjectDiscoveryReport } from "../discovery/discover.js";
 import { autoInferLockTarget, checkLockStatus, lockProject } from "../discovery/lock.js";
 import type { LockDiscoverHint, LockProjectOptions } from "../discovery/lock.js";
+import { ingestFromTests } from "../discovery/test-importer.js";
+import { diagnoseReport } from "../diagnostics/diagnose.js";
+import { analyzeFlakes } from "../diagnostics/flake.js";
+import { auditContractStrength, type MutationAuditReport } from "../diagnostics/mutation-audit.js";
+import { analyzeTrends, appendTrendEntry, MAX_TREND_ENTRIES, readTrendEntries, type TrendReport } from "../diagnostics/trends.js";
+import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
-import { makeDefaultContract, VALID_DOMAINS } from "../core/schema.js";
+import { isForbiddenObjectKey, isSecretRelativePath, redactSensitiveText as redactCoreSensitiveText } from "../core/security.js";
+import { normalizeConcurrency } from "../core/scheduler.js";
+import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
+import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
 import type {
   ApiEndpointOption,
   CliProbeSpec,
   ContractV02,
   Diagnostic,
   Domain,
+  FixtureRunSummary,
   Invariant,
   InvariantResult,
   McpServerInstance,
   McpServerOptions,
   McpToolResult,
   ParityReport,
+  VerifyMode,
   WebFlowOption,
   WebRouteOption
 } from "../core/types.js";
@@ -197,7 +210,11 @@ const TOOLS = [
         headers: { type: "object", additionalProperties: { type: "string" } },
         storageState: { type: "string" },
         fromCommands: { type: "string" },
-        fromHar: { type: "string" }
+        fromHar: { type: "string" },
+        fromTests: {
+          type: "string",
+          description: "Workspace-contained test file or directory to statically import (node:test, Jest, Vitest, Supertest, pytest) without executing test code."
+        }
       },
       required: [],
       additionalProperties: false
@@ -210,23 +227,65 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        target: { type: "string", description: "Command or URL of the build under test." },
+        target: { type: "string", description: "Command or URL of the build under test (optional when targets is given)." },
+        targets: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Per-domain targets, e.g. { \"web\": \"http://localhost:3000\", \"cli\": \"node ./bin/app.mjs\" }; target is the fallback."
+        },
+        vars: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Runtime workflow secrets for {{vars.NAME}} templates; never cached and redacted from all output."
+        },
+        mode: {
+          type: "string",
+          enum: ["exact", "structural", "functional", "reskin"],
+          description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
+        },
+        concurrency: {
+          type: "integer",
+          minimum: 1,
+          maximum: 8,
+          description: "Bounded parallel invariant worker count (1..8, default 1; deterministic result ordering)."
+        },
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
+        affected: {
+          type: "boolean",
+          description: "Analyze git-changed files and verify only impacted invariants (fail-closed fallback to full run on config/contract/shared-hub changes)."
+        },
         invariantIds: { type: "array", items: { type: "string" } },
         sliceIds: { type: "array", items: { type: "string" }, description: "Incremental contract slice IDs to verify and update." },
         useCache: { type: "boolean", description: "Reuse cached passing non-holdout invariant results when local target inputs match." },
         noReport: { type: "boolean", description: "Skip generating .vibecode/report.html after verification." },
+        skipFixtures: { type: "boolean", description: "Skip contract.fixtures setup, teardown, and workspace rollback for this verification run." },
         headers: { type: "object", additionalProperties: { type: "string" } },
         storageState: { type: "string" }
       },
-      required: ["target"],
+      required: [],
       additionalProperties: false
     }
   },
   {
     name: "vibecode_status",
-    description: "Contract metadata, hard/soft counts, optional adapter availability, slice summary, and the last parity summary.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+    description:
+      "Contract metadata, hard/soft counts, optional adapter availability, slice summary, last parity summary, and optional verification trend & hotspot analytics.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeTrends: {
+          type: "boolean",
+          description: "Include verification trend analytics, sparklines, latency drift, and flaky hotspots from .vibecode/trends.ndjson (default false)."
+        },
+        trendWindow: {
+          type: "integer",
+          minimum: 1,
+          maximum: 200,
+          description: "Sliding window of recent verification runs to analyze when includeTrends is true (1..200, default 20)."
+        }
+      },
+      additionalProperties: false
+    }
   },
   {
     name: "vibecode_diff",
@@ -262,6 +321,77 @@ const TOOLS = [
     }
   },
   {
+    name: "vibecode_diagnose",
+    description:
+      "Run root-cause failure triage on .vibecode/last-report.json with 3x3 spatial pixel-diff heatmaps, bounding-box shift vectors, and a compact repair brief (holdouts strictly redacted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeVisualHeatmap: {
+          type: "boolean",
+          description: "Compute 3x3 spatial pixel-diff heatmaps for visual failures (default true)."
+        },
+        maxBriefChars: {
+          type: "integer",
+          minimum: 200,
+          maximum: 20000,
+          description: "Maximum character budget for the generated repairBrief markdown (200..20000, default 2400)."
+        },
+        briefOnly: {
+          type: "boolean",
+          description: "Return only summary counts and repairBrief without full per-item arrays (default false)."
+        },
+        includeStrength: {
+          type: "boolean",
+          description: "Also run static oracle strength & stub-bypass mutation audit on .vibecode/contract.json (default false)."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "vibecode_flake",
+    description:
+      "Run sequential multi-pass differential verification (bypassing cache) to detect flaky or nondeterministic invariants and suggest expected.normalize rules (holdouts always redacted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string", description: "Command or URL of the build under test." },
+        runs: {
+          type: "integer",
+          minimum: 2,
+          maximum: 10,
+          description: "Number of sequential verification runs (2..10, default 3)."
+        },
+        invariantIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional invariant IDs to evaluate."
+        },
+        sliceIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional contract slice IDs to evaluate."
+        },
+        strict: {
+          type: "boolean",
+          description: "Treat soft warnings as failures during flake analysis."
+        },
+        headers: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Optional HTTP request headers forwarded to the target."
+        },
+        storageState: {
+          type: "string",
+          description: "Optional workspace-contained Playwright storageState JSON file path."
+        }
+      },
+      required: ["target"],
+      additionalProperties: false
+    }
+  },
+  {
     name: "vibecode_report",
     description:
       "Generate a self-contained visual HTML proof report, parity SVG badge, PR Markdown summary, SARIF 2.1.0 report, and/or JUnit XML from the last parity report.",
@@ -280,6 +410,24 @@ const TOOLS = [
     }
   }
 ];
+
+const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
+  "target",
+  "targets",
+  "vars",
+  "mode",
+  "concurrency",
+  "strict",
+  "affected",
+  "invariantIds",
+  "sliceIds",
+  "useCache",
+  "noReport",
+  "skipFixtures",
+  "headers",
+  "storageState",
+  "revealHoldouts"
+]);
 
 interface McpPromptArgument {
   name: string;
@@ -859,6 +1007,88 @@ function resolveMcpContainedDir(rootDir: string, raw: unknown, fieldName: string
         "CONTRACT_INVALID",
         `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
       );
+    }
+  }
+  return resolved;
+}
+
+function resolveMcpContainedInputPath(rootDir: string, raw: unknown, fieldName: string): string {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty file or directory path string.`);
+  }
+  if (raw.includes("\0")) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain NUL bytes.`);
+  }
+  const trimmed = raw.trim();
+  const baseRoot = path.resolve(rootDir);
+  const resolved = path.resolve(baseRoot, expandLeadingTilde(trimmed, baseRoot));
+  if (hasVaultSegment(trimmed) || isPathTargetingVaultOrHoldout(resolved, baseRoot)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+    );
+  }
+  if (hasCrossPlatformTraversalOrDriveEscape(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+  if (!isWithinOrEqualDir(resolved, baseRoot)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+  const rel = path.relative(baseRoot, resolved);
+  if (rel) {
+    if (hasVaultSegment(rel) || hasHoldoutSegment(rel)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
+    }
+    if (isSecretRelativePath(rel)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
+    }
+  }
+  if (fs.existsSync(baseRoot)) {
+    const realBase = safeRealpath(baseRoot);
+    const realTarget = safeRealpathOrNearestAncestor(resolved);
+    if (isPathTargetingVaultOrHoldout(realTarget, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
+    }
+    if (!isWithinOrEqualDir(realTarget, realBase)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
+  }
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} path does not exist: ${redactMcpText(trimmed)}`);
+  }
+  if (!st.isFile() && !st.isDirectory()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must point to a regular file or directory: ${redactMcpText(trimmed)}`);
+  }
+  if (fs.existsSync(baseRoot)) {
+    const realBase = safeRealpath(baseRoot);
+    const realResolved = safeRealpath(resolved);
+    if (isPathTargetingVaultOrHoldout(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
+    }
+    if (!isWithinOrEqualDir(realResolved, realBase)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
+    const realRel = path.relative(realBase, realResolved);
+    if ((realRel && (hasVaultSegment(realRel) || hasHoldoutSegment(realRel))) || isInsideVaultDir(realResolved, baseRoot)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(trimmed, true)}`
+      );
+    }
+    if (realRel && isSecretRelativePath(realRel)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} cannot access secret or credential files: ${redactMcpText(trimmed)}`);
     }
   }
   return resolved;
@@ -1719,56 +1949,52 @@ function redactMcpText(input: string): string {
       )
     ].sort((a, b) => b.length - a.length);
     for (const v of variants) {
+      const noTrailing = v.replace(/[\\/]+$/, "");
+      if (noTrailing.length < 3 || path.parse(noTrailing).root === noTrailing) continue;
       const re = new RegExp(`[^\\s"'` + "`" + `<>()\\[\\]{}]*${escapeRegExp(v)}[^\\s"'` + "`" + `<>()\\[\\]{}]*`, "gi");
       out = out.replace(re, "[REDACTED_VAULT_PATH]");
     }
   }
-  out = out.replace(/[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/[^\s"'`<>()[\]{}]*\bholdouts?(?:-[a-f0-9]+)?\.json\b/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/\.vibecode[\\/]holdouts\.json/gi, "[REDACTED_VAULT_PATH]");
   out = out.replace(/[^\s"'`<>()[\]{}]*\$\{?VIBECODE_VAULT_DIR\}?[^\s"'`<>()[\]{}]*/gi, "[REDACTED_VAULT_PATH]");
-  out = out.replace(/(https?:\/\/)([^:@\s"'`<>\/]+:[^@\s"'`<>\/]+)(@)/gi, "$1[REDACTED]$3");
-  out = out.replace(
-    /([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|client_secret)=)([^&#\s"'`<>]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(/(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi, "$1[REDACTED]");
-  out = out.replace(
-    /(["']\s*(?:authorization|proxy-authorization|x-api-key|x-auth-token)\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(
-    /(["']\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b["']\s*[:=]\s*["'])(?:(?:bearer|basic|token|digest|apikey)\s+)?([^"'`\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(
-    /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token)\b\s*[:=]\s*)(?:(?:bearer|basic|token|digest|apikey)\s+)?([^\s"'`;&,}\r\n]+)/gi,
-    "$1[REDACTED]"
-  );
-  out = out.replace(/(\bBearer\s+)([A-Za-z0-9._~+/=-]{2,})/gi, "$1[REDACTED]");
+  out = redactCoreSensitiveText(out).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
   return out;
 }
 
-function redactMcpValue(value: unknown, seen = new WeakSet<object>()): unknown {
+function redactMcpValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
   if (typeof value === "string") return redactMcpText(value);
   if (value === null || typeof value !== "object") return value;
   if (value instanceof Error) return redactMcpText(value.message);
+  if (depth >= 12) return "[Truncated]";
   if (seen.has(value)) return "[Circular]";
   seen.add(value);
-  if (Array.isArray(value)) return value.map((item) => redactMcpValue(item, seen));
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    out[k] = redactMcpValue(v, seen);
+  try {
+    if (Array.isArray(value)) return value.map((item) => redactMcpValue(item, depth + 1, seen));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isForbiddenObjectKey(k)) continue;
+      const safeKey = redactMcpText(k);
+      if (isForbiddenObjectKey(safeKey)) continue;
+      Object.defineProperty(out, safeKey, {
+        value: redactMcpValue(v, depth + 1, seen),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  return out;
 }
 
 function redactDiagnostic(diag: Diagnostic): Diagnostic {
   return {
     ...diag,
+    code: redactMcpText(diag.code),
     message: redactMcpText(diag.message),
-    ...(diag.installHint ? { installHint: redactMcpText(diag.installHint) } : {}),
-    ...(diag.fallbackHint ? { fallbackHint: redactMcpText(diag.fallbackHint) } : {}),
+    ...(diag.adapter !== undefined ? { adapter: redactMcpText(diag.adapter) } : {}),
+    ...(diag.installHint !== undefined ? { installHint: redactMcpText(diag.installHint) } : {}),
+    ...(diag.fallbackHint !== undefined ? { fallbackHint: redactMcpText(diag.fallbackHint) } : {}),
     ...(diag.details !== undefined ? { details: redactMcpValue(diag.details) } : {})
   };
 }
@@ -1835,7 +2061,11 @@ function sanitizeHoldoutResultForMcp(result: InvariantResult, holdoutInv?: Invar
 }
 
 function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
-  const copy: InvariantResult = { ...result };
+  const copy: InvariantResult = {
+    ...result,
+    id: redactMcpText(result.id),
+    type: redactMcpText(String(result.type)) as InvariantResult["type"]
+  };
   if (Array.isArray(result.failures)) {
     copy.failures = result.failures.map((f) => redactMcpText(f));
   }
@@ -1854,9 +2084,34 @@ function sanitizeVisibleResultForMcp(result: InvariantResult): InvariantResult {
   return copy;
 }
 
+function sanitizeFixtureSummaryForMcp(summary: FixtureRunSummary): FixtureRunSummary {
+  return {
+    ...summary,
+    warnings: Array.isArray(summary.warnings) ? summary.warnings.map((w) => redactMcpText(w)) : [],
+    records: Array.isArray(summary.records)
+      ? summary.records.map((rec) => ({
+          ...rec,
+          target: redactMcpText(rec.target),
+          ...(typeof rec.detail === "string" ? { detail: redactMcpText(rec.detail) } : {})
+        }))
+      : []
+  };
+}
+
 function sanitizeReportForMcp(report: ParityReport, holdoutById: ReadonlyMap<string, Invariant>): ParityReport {
   return {
     ...report,
+    ...(typeof report.timestamp === "string" ? { timestamp: redactMcpText(report.timestamp) } : {}),
+    ...(report.gate
+      ? {
+          gate: {
+            ...report.gate,
+            reasons: Array.isArray(report.gate.reasons)
+              ? report.gate.reasons.map((reason) => redactMcpText(reason))
+              : report.gate.reasons
+          }
+        }
+      : {}),
     ...(report.antiCheat
       ? {
           antiCheat: {
@@ -1867,6 +2122,7 @@ function sanitizeReportForMcp(report: ParityReport, holdoutById: ReadonlyMap<str
           }
         }
       : {}),
+    ...(report.fixtureSummary ? { fixtureSummary: sanitizeFixtureSummaryForMcp(report.fixtureSummary) } : {}),
     results: (report.results || []).map((r) => {
       const holdoutInv = holdoutById.get(r.id);
       const isHoldout =
@@ -1923,12 +2179,29 @@ function sanitizeHeadersRecord(headers: unknown): unknown {
   return redactHeaders(headers as Record<string, string>, "mask");
 }
 
+function sanitizeFixturesResource(rawFixtures: unknown): unknown {
+  if (!rawFixtures || typeof rawFixtures !== "object" || Array.isArray(rawFixtures)) return rawFixtures;
+  const copy: Record<string, unknown> = { ...(rawFixtures as Record<string, unknown>) };
+  for (const key of ["httpSetup", "httpTeardown"] as const) {
+    if (Array.isArray(copy[key])) {
+      copy[key] = (copy[key] as unknown[]).map((hook) => {
+        if (!hook || typeof hook !== "object" || Array.isArray(hook)) return hook;
+        const h = { ...(hook as Record<string, unknown>) };
+        if (h.headers) h.headers = sanitizeHeadersRecord(h.headers);
+        return h;
+      });
+    }
+  }
+  return copy;
+}
+
 function sanitizeContractResource(raw: unknown): unknown {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const rec = raw as Record<string, unknown>;
   if (!Array.isArray(rec.invariants)) return raw;
   return {
     ...rec,
+    ...(rec.fixtures !== undefined ? { fixtures: sanitizeFixturesResource(rec.fixtures) } : {}),
     invariants: rec.invariants
       .filter((inv) => !(inv && typeof inv === "object" && !Array.isArray(inv) && (inv as Record<string, unknown>).holdout === true))
       .map((inv) => {
@@ -1947,6 +2220,102 @@ function sanitizeContractResource(raw: unknown): unknown {
   };
 }
 
+function sanitizeImpactForMcp(impact: ImpactAnalysisReport): ImpactAnalysisReport {
+  return {
+    ...impact,
+    changedFiles: impact.changedFiles.map((f) => redactMcpText(f)),
+    transitiveFiles: impact.transitiveFiles.map((f) => redactMcpText(f)),
+    selectedInvariantIds: impact.selectedInvariantIds.map((id) => redactMcpText(id)),
+    skippedInvariantIds: impact.skippedInvariantIds.map((id) => redactMcpText(id)),
+    affectedSliceIds: impact.affectedSliceIds.map((id) => redactMcpText(id)),
+    matches: impact.matches.map((m) => ({
+      ...m,
+      id: redactMcpText(m.id),
+      files: m.files.map((f) => redactMcpText(f))
+    }))
+  };
+}
+
+function sanitizeMutationAuditForMcp(report: MutationAuditReport): MutationAuditReport {
+  return {
+    ...report,
+    hardeningBrief: redactMcpText(report.hardeningBrief),
+    invariants: report.invariants.map((inv) => ({
+      ...inv,
+      id: redactMcpText(inv.id),
+      type: redactMcpText(inv.type),
+      risks: inv.risks.map((r) => ({
+        ...r,
+        ...(r.invariantId !== undefined ? { invariantId: redactMcpText(r.invariantId) } : {}),
+        message: redactMcpText(r.message),
+        mutantScenario: redactMcpText(r.mutantScenario),
+        recommendation: redactMcpText(r.recommendation)
+      }))
+    })),
+    contractRisks: report.contractRisks.map((r) => ({
+      ...r,
+      message: redactMcpText(r.message),
+      mutantScenario: redactMcpText(r.mutantScenario),
+      recommendation: redactMcpText(r.recommendation)
+    })),
+    topRisks: report.topRisks.map((r) => ({
+      ...r,
+      ...(r.invariantId !== undefined ? { invariantId: redactMcpText(r.invariantId) } : {}),
+      message: redactMcpText(r.message),
+      mutantScenario: redactMcpText(r.mutantScenario),
+      recommendation: redactMcpText(r.recommendation)
+    }))
+  };
+}
+
+function resolveGitShortShaSafe(cwd: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--short=12", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      timeout: 2000,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
+    }).trim();
+    return /^[0-9a-f]{4,40}$/i.test(out) ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeTrendsForMcp(report: TrendReport): TrendReport {
+  return {
+    ...report,
+    ...(report.latest
+      ? {
+          latest: {
+            ...report.latest,
+            timestamp: redactMcpText(report.latest.timestamp),
+            ...(report.latest.gitSha !== undefined ? { gitSha: redactMcpText(report.latest.gitSha) } : {}),
+            ...(report.latest.mode !== undefined ? { mode: redactMcpText(report.latest.mode) } : {}),
+            visibleInvariants: report.latest.visibleInvariants.map((sample) => ({
+              ...sample,
+              id: redactMcpText(sample.id)
+            }))
+          }
+        }
+      : {}),
+    latencyDrift: {
+      ...report.latencyDrift,
+      slowestInvariants: report.latencyDrift.slowestInvariants.map((item) => ({
+        ...item,
+        id: redactMcpText(item.id)
+      }))
+    },
+    hotspots: report.hotspots.map((hotspot) => ({
+      ...hotspot,
+      id: redactMcpText(hotspot.id)
+    })),
+    summaryBrief: redactMcpText(report.summaryBrief)
+  };
+}
+
 function compactReport(report: ParityReport) {
   return {
     schemaVersion: report.schemaVersion,
@@ -1960,6 +2329,7 @@ function compactReport(report: ParityReport) {
     gate: report.gate,
     nextAction: report.nextAction,
     ...(report.antiCheat ? { antiCheat: report.antiCheat } : {}),
+    ...(report.fixtureSummary?.applied ? { fixtureSummary: report.fixtureSummary } : {}),
     results: (report.results || []).map((r) => ({
       id: r.id,
       type: r.type,
@@ -1990,7 +2360,33 @@ export function createMcpServer({
     stdout.write(JSON.stringify(message) + "\n");
   };
 
-  async function statusPayload() {
+  async function statusPayload(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_status arguments must be an object.");
+    }
+    const allowedKeys = new Set(["includeTrends", "trendWindow"]);
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_status argument: ${redactMcpText(key)}`);
+      }
+    }
+    const includeTrends = parseMcpBoolean(args.includeTrends, "includeTrends") === true;
+    let trendWindow: number | undefined;
+    if (args.trendWindow !== undefined) {
+      if (
+        typeof args.trendWindow !== "number" ||
+        !Number.isInteger(args.trendWindow) ||
+        args.trendWindow < 1 ||
+        args.trendWindow > MAX_TREND_ENTRIES
+      ) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `trendWindow must be an integer between 1 and ${MAX_TREND_ENTRIES}.`
+        );
+      }
+      trendWindow = args.trendWindow;
+    }
+
     let contract: ContractV02 | null = null;
     let contractError: Diagnostic | null = null;
     try {
@@ -2004,36 +2400,72 @@ export function createMcpServer({
     const allInvs = contract ? [...contract.invariants, ...holdouts] : [];
     const hard = allInvs.filter((i) => i.severity === "hard").length;
     const soft = allInvs.filter((i) => i.severity === "soft").length;
+    const rawSlices = contract ? summarizeSlices(contract) : undefined;
+    const safeSlices = rawSlices
+      ? {
+          ...rawSlices,
+          ...(rawSlices.nextSlice ? { nextSlice: redactMcpText(rawSlices.nextSlice) } : {}),
+          slices: rawSlices.slices.map((s) => ({
+            ...s,
+            id: redactMcpText(s.id),
+            title: redactMcpText(s.title)
+          }))
+        }
+      : undefined;
+    let trends: TrendReport | undefined;
+    if (includeTrends) {
+      const holdoutIds = new Set<string>(holdouts.map((h) => h.id));
+      if (contract) {
+        for (const inv of contract.invariants) {
+          if (inv.holdout === true) holdoutIds.add(inv.id);
+        }
+      }
+      const rawEntries = readTrendEntries(rootDir);
+      const safeEntries =
+        holdoutIds.size > 0
+          ? rawEntries.map((entry) => ({
+              ...entry,
+              visibleInvariants: entry.visibleInvariants.filter((s) => !holdoutIds.has(s.id))
+            }))
+          : rawEntries;
+      trends = sanitizeTrendsForMcp(
+        analyzeTrends(safeEntries, trendWindow !== undefined ? { window: trendWindow } : undefined)
+      );
+    }
     return {
       ok: true,
       command: "status",
       contract: contract
         ? {
             exists: true,
-            schemaVersion: contract.schemaVersion,
-            name: contract.target.name,
-            domains: contract.target.domains,
-            sources: contract.target.sources,
+            schemaVersion: redactMcpText(contract.schemaVersion),
+            name: redactMcpText(contract.target.name),
+            domains: contract.target.domains.map((d) => redactMcpText(String(d))),
+            sources: redactMcpValue(contract.target.sources),
             invariants: allInvs.length,
             holdouts: holdouts.length,
             hard,
             soft,
             thresholds: contract.thresholds,
-            slices: summarizeSlices(contract)
+            slices: safeSlices
           }
-        : { exists: false, ...(contractError ? { error: contractError } : {}) },
+        : { exists: false, ...(contractError ? { error: redactDiagnostic(contractError) } : {}) },
       adapters,
       lastReport: last
         ? {
-            timestamp: last.timestamp,
-            gate: last.gate,
+            timestamp: redactMcpText(last.timestamp),
+            gate: {
+              ...last.gate,
+              reasons: Array.isArray(last.gate.reasons) ? last.gate.reasons.map((r) => redactMcpText(r)) : last.gate.reasons
+            },
             hard: last.hard,
             soft: last.soft,
             compositeScore: last.compositeScore,
             parity: last.parity,
-            nextAction: last.nextAction
+            nextAction: typeof last.nextAction === "string" ? redactMcpText(last.nextAction) : last.nextAction
           }
-        : null
+        : null,
+      ...(trends ? { trends } : {})
     };
   }
 
@@ -2046,11 +2478,41 @@ export function createMcpServer({
       args.fromCommands === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.fromCommands, "fromCommands");
     const fromHar =
       args.fromHar === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.fromHar, "fromHar");
-    if (fromCommands && fromHar) {
-      throw new VibecodeError("CONTRACT_INVALID", "Cannot combine fromCommands and fromHar in a single vibecode_ingest call.");
+    const fromTests =
+      args.fromTests === undefined ? undefined : resolveMcpContainedInputPath(rootDir, args.fromTests, "fromTests");
+    const multiImportCount = [fromCommands, fromHar, fromTests].filter(Boolean).length;
+    if (multiImportCount > 1) {
+      throw new VibecodeError("CONTRACT_INVALID", "Cannot combine fromCommands, fromHar, and fromTests in a single vibecode_ingest call.");
     }
-    if (!rawSource && !fromCommands && !fromHar) {
-      throw new VibecodeError("TARGET_MISSING", "vibecode_ingest requires source, fromCommands, or fromHar");
+    if (!rawSource && !fromCommands && !fromHar && !fromTests) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_ingest requires source, fromCommands, fromHar, or fromTests");
+    }
+
+    const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
+    const force = parseMcpBoolean(args.force, "force") === true;
+
+    if (fromTests) {
+      const imported = await ingestFromTests(fromTests, {
+        cwd: rootDir,
+        ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
+        ...(typeof args.baseUrl === "string" && args.baseUrl.trim() ? { baseUrl: args.baseUrl.trim() } : {}),
+        force,
+        noSpec
+      });
+      return {
+        ok: true,
+        command: "ingest",
+        domain: imported.contract.target.domains[0] ?? "api",
+        domains: imported.contract.target.domains,
+        ...(imported.contractPath ? { contractPath: redactMcpText(imported.contractPath) } : {}),
+        ...(imported.specPath ? { specPath: redactMcpText(imported.specPath) } : {}),
+        invariants: imported.importedCount,
+        visibleInvariants: imported.contract.invariants.length,
+        holdouts: imported.holdoutCount,
+        filesScanned: imported.filesScanned,
+        frameworks: imported.frameworks,
+        warnings: imported.warnings.map((w) => redactMcpText(w))
+      };
     }
 
     const crop = parseMcpCrop(args.crop);
@@ -2075,7 +2537,6 @@ export function createMcpServer({
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
-    const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
 
     const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
     if (fromCommands) {
@@ -2140,39 +2601,152 @@ export function createMcpServer({
   }
 
   async function toolVerify(args: Record<string, unknown> = {}) {
-    const target = args.target;
-    if (typeof target !== "string" || !target.trim()) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONFIG_INVALID", "vibecode_verify arguments must be an object.");
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "plugin") ||
+      Object.prototype.hasOwnProperty.call(args, "plugins") ||
+      Object.prototype.hasOwnProperty.call(args, "pluginRegistry")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
+      );
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "allowFixtureCommands") ||
+      Object.prototype.hasOwnProperty.call(args, "allowCommandHooks")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Fixture command hooks are CLI-only (--allow-fixture-commands) and not permitted over MCP."
+      );
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (!ALLOWED_VERIFY_KEYS.has(key)) {
+        throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_verify argument: ${redactMcpText(key)}`);
+      }
+    }
+    const rawTargets = args.targets !== undefined ? validateTargetMapObject(args.targets) : undefined;
+    const targets = rawTargets && Object.keys(rawTargets).length > 0 ? rawTargets : undefined;
+    const rawVars = args.vars !== undefined ? validateRuntimeVarsObject(args.vars) : undefined;
+    const vars = rawVars && Object.keys(rawVars).length > 0 ? rawVars : undefined;
+    if (!vars) return toolVerifyWithRuntime(args, targets);
+    try {
+      return redactRuntimeVarsDeep(await toolVerifyWithRuntime(args, targets, vars), vars);
+    } catch (err: unknown) {
+      throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", redactRuntimeVars(errorMessage(err), vars));
+    }
+  }
+
+  async function toolVerifyWithRuntime(args: Record<string, unknown>, targets?: TargetMap, vars?: Record<string, string>) {
+    const rawTarget = args.target;
+    if (rawTarget !== undefined && typeof rawTarget !== "string") {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL");
     }
-    assertNoVaultAccessInText(rootDir, target.trim(), "target");
+    const target = typeof rawTarget === "string" && rawTarget.trim() ? rawTarget : "";
+    if (!target && !targets) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL (or a targets domain map)");
+    }
+    if (target.trim()) {
+      assertNoVaultAccessInText(rootDir, target.trim(), "target");
+    }
+    if (targets) {
+      for (const [dom, domTarget] of Object.entries(targets)) {
+        const trimmedDomTarget = String(domTarget).trim();
+        if (trimmedDomTarget) {
+          assertNoVaultAccessInText(rootDir, trimmedDomTarget, `targets.${dom}`);
+        }
+      }
+    }
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState =
       args.storageState === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
+    let mode: VerifyMode | undefined;
+    if (args.mode !== undefined) {
+      if (typeof args.mode !== "string" || !VALID_VERIFY_MODES.has(args.mode.trim())) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          `Invalid verify mode: ${redactMcpText(String(args.mode))} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+        );
+      }
+      mode = args.mode.trim() as VerifyMode;
+    }
+    let concurrency: number | undefined;
+    if (args.concurrency !== undefined) {
+      if (args.concurrency === null) {
+        throw new VibecodeError("CONFIG_INVALID", "Invalid verify concurrency null: expected an integer between 1 and 8.");
+      }
+      concurrency = normalizeConcurrency(args.concurrency);
+    }
     const strict = Boolean(args.strict);
+    const affected = parseMcpBoolean(args.affected, "affected") === true;
     const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
+    const cacheBypassedReason = useCache && vars ? "runtime_vars_present" : undefined;
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
+    const skipFixtures = parseMcpBoolean(args.skipFixtures, "skipFixtures") === true;
     const contract = readContract(rootDir);
     const trimmedTarget = target.trim();
     const contractDomains = new Set<string>(
       (contract.target?.domains || []).map((d) => String(d).toLowerCase())
     );
     const allContractInvs = [...(contract.invariants || []), ...readHoldouts(rootDir)];
+    let needsRepoTargetDir = false;
+    let needsImageTargetPath = false;
+    let needsVideoTargetPath = false;
+    let needsPluginTargetFile = false;
     for (const inv of allContractInvs) {
-      if (inv.domain) contractDomains.add(String(inv.domain).toLowerCase());
-      if (inv.type === "repo_exports") contractDomains.add("repo");
-      if (inv.type === "image_layout" || inv.type === "image_perceptual") contractDomains.add("image");
-      if (inv.type === "video_timeline") contractDomains.add("video");
+      if (inv.type === "repo_exports") needsRepoTargetDir = true;
+      if (inv.type === "image_layout" || inv.type === "image_perceptual") needsImageTargetPath = true;
+      if (inv.type === "video_timeline") needsVideoTargetPath = true;
+      if (
+        (inv.type === "plugin_svg_a11y" || inv.type === "plugin_state_file") &&
+        !(typeof inv.input?.path === "string" && inv.input.path.trim())
+      ) {
+        needsPluginTargetFile = true;
+      }
     }
-    if (contractDomains.has("repo")) {
-      if (/^file:\/\//i.test(trimmedTarget)) {
-        throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(trimmedTarget)}`);
+    if (allContractInvs.length === 0) {
+      if (contractDomains.has("repo")) needsRepoTargetDir = true;
+      if (contractDomains.has("image")) needsImageTargetPath = true;
+      if (contractDomains.has("video")) needsVideoTargetPath = true;
+    }
+    if (trimmedTarget) {
+      if (needsRepoTargetDir && !targets?.repo) {
+        if (/^file:\/\//i.test(trimmedTarget)) {
+          throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(trimmedTarget)}`);
+        }
+        resolveMcpContainedDir(rootDir, trimmedTarget, "target");
+      } else if (
+        ((needsImageTargetPath && !targets?.image) ||
+          (needsVideoTargetPath && !targets?.video) ||
+          needsPluginTargetFile) &&
+        !isPureHttpUrlToken(trimmedTarget)
+      ) {
+        if (/^file:\/\//i.test(trimmedTarget)) {
+          throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(trimmedTarget)}`);
+        }
+        assertMcpPathContainedInWorkspace(rootDir, trimmedTarget, "target");
       }
-      resolveMcpContainedDir(rootDir, trimmedTarget, "target");
-    } else if ((contractDomains.has("image") || contractDomains.has("video")) && !isPureHttpUrlToken(trimmedTarget)) {
-      if (/^file:\/\//i.test(trimmedTarget)) {
-        throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(trimmedTarget)}`);
+    }
+    if (targets) {
+      const repoTarget = typeof targets.repo === "string" ? targets.repo.trim() : "";
+      if (repoTarget) {
+        if (/^file:\/\//i.test(repoTarget)) {
+          throw new VibecodeError("CONTRACT_INVALID", `targets.repo cannot use file:// URLs: ${redactMcpText(repoTarget)}`);
+        }
+        resolveMcpContainedDir(rootDir, repoTarget, "targets.repo");
       }
-      assertMcpPathContainedInWorkspace(rootDir, trimmedTarget, "target");
+      for (const mediaDom of ["image", "video"] as const) {
+        const mediaTarget = typeof targets[mediaDom] === "string" ? targets[mediaDom].trim() : "";
+        if (mediaTarget && !isPureHttpUrlToken(mediaTarget)) {
+          if (/^file:\/\//i.test(mediaTarget)) {
+            throw new VibecodeError("CONTRACT_INVALID", `targets.${mediaDom} cannot use file:// URLs: ${redactMcpText(mediaTarget)}`);
+          }
+          assertMcpPathContainedInWorkspace(rootDir, mediaTarget, `targets.${mediaDom}`);
+        }
+      }
     }
     const { artifactsDir, cacheDir } = resolveWorkspace(rootDir);
     const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map(String).filter(Boolean) : [];
@@ -2197,48 +2771,139 @@ export function createMcpServer({
       }
     }
 
+    const holdouts = readHoldouts(rootDir);
+    const holdoutIds = new Set(
+      [...holdouts, ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
+    );
+
+    let impact: ImpactAnalysisReport | undefined;
+    let effectiveInvariantIds = invariantIds;
+    if (affected) {
+      const safeContractForImpact: ContractV02 = {
+        ...contract,
+        invariants: contract.invariants.filter((inv) => inv.holdout !== true)
+      };
+      const changedFiles = getGitChangedFiles(rootDir);
+      const lastReport = readLastReport(rootDir);
+      const failedIdsFromLastReport = (lastReport?.results ?? [])
+        .filter((r) => r.status !== "pass" && r.status !== "skipped" && !holdoutIds.has(r.id))
+        .map((r) => r.id);
+      const rawImpact = analyzeImpact(safeContractForImpact, changedFiles, {
+        cwd: rootDir,
+        previousFailedIds: failedIdsFromLastReport,
+        selectAllOnEmpty: false
+      });
+      impact = sanitizeImpactForMcp(rawImpact);
+      if (!rawImpact.fallbackToFull) {
+        if (invariantIds.length > 0) {
+          const impactedSet = new Set(rawImpact.selectedInvariantIds);
+          effectiveInvariantIds = invariantIds.filter((id) => impactedSet.has(id));
+        } else {
+          effectiveInvariantIds = [...rawImpact.selectedInvariantIds];
+        }
+        if (effectiveInvariantIds.length === 0) {
+          const noImpactReport: ParityReport = {
+            schemaVersion: contract.schemaVersion || SCHEMA_VERSION,
+            timestamp: new Date().toISOString(),
+            passed: 0,
+            total: 0,
+            parity: 1.0,
+            compositeScore: 1.0,
+            hard: { passed: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, parity: 1.0 },
+            soft: { passed: 0, warned: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, meanScore: 1.0, parity: 1.0 },
+            gate: {
+              passed: true,
+              status: "pass",
+              exitCode: 0,
+              reasons: ["No impacted invariants to re-run"]
+            },
+            nextAction: "none",
+            results: []
+          };
+          return {
+            ...compactReport(noImpactReport),
+            ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
+            note: "No impacted invariants to re-run",
+            impact
+          };
+        }
+      }
+    }
+
+    const verifyStartedAt = Date.now();
     const report = await verifyContract(
       contract,
       {
         target,
+        ...(targets ? { targets } : {}),
+        ...(vars ? { vars } : {}),
         cwd: rootDir,
         contract,
         artifactsDir,
         cacheDir,
         strict,
+        ...(mode ? { mode } : {}),
+        ...(concurrency !== undefined ? { concurrency } : {}),
         revealHoldouts: false,
         ...(useCache ? { useCache: true } : {}),
-        invariantIds,
+        invariantIds: effectiveInvariantIds,
         ...(headers !== undefined ? { headers } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
+        ...(skipFixtures ? { skipFixtures: true } : {}),
+        allowFixtureCommands: false,
         runtimeCache: {}
       },
       deps.verifyDeps || {}
     );
-    const holdoutIds = new Set(
-      [...readHoldouts(rootDir), ...contract.invariants.filter((i) => i.holdout === true)].map((i) => i.id)
-    );
-    const escapedTarget = target.replace(/"/g, '\\"');
+    const totalDurationMs = Math.max(0, Date.now() - verifyStartedAt);
+    const quote = (v: string): string => (v.includes('"') && !v.includes("'") ? `'${v}'` : `"${v.replace(/"/g, '\\"')}"`);
+    const reproPrefix = [
+      "vibecode-anything verify",
+      ...(target ? [`--target ${quote(target)}`] : []),
+      ...Object.entries(targets ?? {}).map(([d, t]) => `--target-map ${quote(`${d}=${String(t)}`)}`)
+    ].join(" ");
+    const varFlags = Object.keys(vars ?? {}).map((name) => ` --var ${name}=<REDACTED>`).join("");
     const strictSuffix = strict ? " --strict" : "";
+    const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
     for (const r of report.results || []) {
       if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-        r.repro = `vibecode-anything verify --target "${escapedTarget}" --invariant ${r.id}${strictSuffix}`;
+        const repro = `${reproPrefix} --invariant ${r.id}${strictSuffix}${modeSuffix}`;
+        r.repro = (vars ? redactRuntimeVars(repro, vars) : redactMcpText(repro)) + varFlags;
       }
     }
-    writeLastReport(report, rootDir);
+    const holdoutById = new Map<string, Invariant>();
+    for (const h of holdouts) holdoutById.set(h.id, h);
+    for (const inv of contract.invariants) {
+      if (inv.holdout === true && !holdoutById.has(inv.id)) holdoutById.set(inv.id, inv);
+    }
+    const safeReport = sanitizeReportForMcp(report, holdoutById);
+    writeLastReport(safeReport, rootDir);
+    if (!noReport) {
+      try {
+        const gitSha = resolveGitShortShaSafe(rootDir);
+        const trendInput = vars ? redactRuntimeVarsDeep(safeReport, vars) : safeReport;
+        appendTrendEntry(rootDir, trendInput, {
+          ...(gitSha ? { gitSha } : {}),
+          ...(mode ? { mode } : {}),
+          ...(affected ? { affected: true } : {}),
+          totalDurationMs
+        });
+      } catch {
+        // Best-effort: trend persistence is non-fatal on read-only workspaces or confined symlink errors.
+      }
+    }
     let contractForReport = contract;
     let sliceSummary: ReturnType<typeof summarizeSlices> | undefined;
     if (resolvedSliceIds.length > 0 || (Array.isArray(contract.slices) && contract.slices.length > 0)) {
       const updated = updateSliceProgress(
         contract,
-        report,
+        safeReport,
         resolvedSliceIds.length > 0 ? { sliceIds: resolvedSliceIds } : {}
       );
       writeContract(updated, rootDir, { force: true, preserveHoldouts: true });
       contractForReport = updated;
       sliceSummary = summarizeSlices(updated);
     }
-    const holdouts = readHoldouts(rootDir);
     const mergedForHtml: ContractV02 =
       holdouts.length > 0
         ? {
@@ -2253,14 +2918,14 @@ export function createMcpServer({
       ? undefined
       : writeHtmlReport(rootDir, {
           contract: mergedForHtml,
-          report,
+          report: safeReport,
           history: readRunHistory(rootDir),
           workspaceDir: rootDir
         });
-    const holdoutById = loadHoldoutMap();
-    const safeReport = sanitizeReportForMcp(report, holdoutById);
     return {
       ...compactReport(safeReport),
+      ...(cacheBypassedReason ? { cacheBypassedReason } : {}),
+      ...(impact ? { impact } : {}),
       ...(sliceSummary ? { slices: sliceSummary } : {}),
       ...(reportHtmlPath ? { reportHtmlPath: redactMcpText(reportHtmlPath) } : {})
     };
@@ -2707,6 +3372,244 @@ export function createMcpServer({
     };
   }
 
+  async function toolDiagnose(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_diagnose arguments must be an object.");
+    }
+    const allowedKeys = new Set(["includeVisualHeatmap", "maxBriefChars", "briefOnly", "includeStrength"]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diagnose argument: ${key}`);
+      }
+    }
+    const includeVisualHeatmap = parseMcpBoolean(args.includeVisualHeatmap, "includeVisualHeatmap");
+    const briefOnly = parseMcpBoolean(args.briefOnly, "briefOnly") === true;
+    const includeStrength = parseMcpBoolean(args.includeStrength, "includeStrength") === true;
+    let maxBriefChars: number | undefined;
+    if (args.maxBriefChars !== undefined) {
+      if (
+        typeof args.maxBriefChars !== "number" ||
+        !Number.isInteger(args.maxBriefChars) ||
+        args.maxBriefChars < 200 ||
+        args.maxBriefChars > 20000
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "maxBriefChars must be an integer between 200 and 20000.");
+      }
+      maxBriefChars = args.maxBriefChars;
+    }
+
+    const lastReport = readLastReport(rootDir);
+    if (!lastReport) {
+      throw new VibecodeError("NOT_FOUND", "No .vibecode/last-report.json found. Run vibecode_verify first.");
+    }
+
+    let contract: ContractV02 | undefined;
+    try {
+      contract = readContract(rootDir);
+    } catch (err: unknown) {
+      if (errorCode(err) !== "CONTRACT_NOT_FOUND") throw err;
+    }
+
+    const holdoutById = loadHoldoutMap();
+    const safeLastReport = sanitizeReportForMcp(lastReport, holdoutById);
+    const safeContract: ContractV02 | undefined = contract
+      ? {
+          ...contract,
+          invariants: contract.invariants.filter((inv) => inv.holdout !== true)
+        }
+      : undefined;
+
+    const diagnosis = await diagnoseReport(safeLastReport, {
+      ...(safeContract ? { contract: safeContract } : {}),
+      cwd: rootDir,
+      ...(includeVisualHeatmap !== undefined ? { includeVisualHeatmap } : {}),
+      ...(maxBriefChars !== undefined ? { maxBriefChars } : {})
+    });
+
+    const redactedBrief = redactMcpText(diagnosis.repairBrief);
+    const safeBrief =
+      maxBriefChars !== undefined && redactedBrief.length > maxBriefChars
+        ? redactedBrief.slice(0, maxBriefChars)
+        : redactedBrief;
+    const safeContractName = redactMcpText(diagnosis.contractName);
+    const safeGate = redactMcpText(diagnosis.gate);
+    const strength = includeStrength
+      ? sanitizeMutationAuditForMcp(
+          auditContractStrength((safeContract ?? { invariants: [] }) as ContractV02, {
+            holdoutCount: holdoutById.size,
+            ...(maxBriefChars !== undefined ? { maxBriefChars } : {})
+          })
+        )
+      : undefined;
+
+    if (briefOnly) {
+      return {
+        ok: diagnosis.ok,
+        tool: "vibecode_diagnose",
+        contractName: safeContractName,
+        gate: safeGate,
+        totalDiagnosed: diagnosis.totalDiagnosed,
+        categoryCounts: diagnosis.categoryCounts,
+        repairBrief: safeBrief,
+        ...(strength ? { strength } : {}),
+        generatedAt: diagnosis.generatedAt
+      };
+    }
+
+    const safeItems = diagnosis.items.map((item) => ({
+      invariantId: redactMcpText(item.invariantId),
+      type: redactMcpText(item.type),
+      severity: redactMcpText(item.severity),
+      status: redactMcpText(item.status),
+      category: item.category,
+      confidence: item.confidence,
+      redacted: item.redacted,
+      headline: redactMcpText(item.headline),
+      evidence: item.redacted ? ["[REDACTED_HOLDOUT]"] : item.evidence.map((e) => redactMcpText(e)),
+      suggestedFix: redactMcpText(item.suggestedFix),
+      ...(!item.redacted && item.repro ? { repro: redactMcpText(item.repro) } : {}),
+      ...(!item.redacted && item.spatialHeatmap
+        ? {
+            spatialHeatmap: {
+              ...item.spatialHeatmap,
+              summary: redactMcpText(item.spatialHeatmap.summary),
+              asciiGrid: redactMcpText(item.spatialHeatmap.asciiGrid)
+            }
+          }
+        : {}),
+      ...(!item.redacted && item.bboxShifts
+        ? {
+            bboxShifts: item.bboxShifts.map((s) => ({
+              ...s,
+              refId: redactMcpText(s.refId),
+              candId: redactMcpText(s.candId),
+              direction: redactMcpText(s.direction)
+            }))
+          }
+        : {})
+    }));
+
+    return {
+      ok: diagnosis.ok,
+      tool: "vibecode_diagnose",
+      contractName: safeContractName,
+      gate: safeGate,
+      totalDiagnosed: diagnosis.totalDiagnosed,
+      categoryCounts: diagnosis.categoryCounts,
+      items: safeItems,
+      repairBrief: safeBrief,
+      ...(strength ? { strength } : {}),
+      generatedAt: diagnosis.generatedAt
+    };
+  }
+
+  async function toolFlake(args: Record<string, unknown> = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_flake arguments must be an object.");
+    }
+    const allowedKeys = new Set(["target", "runs", "invariantIds", "sliceIds", "strict", "headers", "storageState"]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_flake argument: ${key}`);
+      }
+    }
+
+    const target = args.target;
+    if (typeof target !== "string" || !target.trim()) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_flake requires a target command or URL.");
+    }
+    assertNoVaultAccessInText(rootDir, target.trim(), "target");
+
+    let runs: number | undefined;
+    if (args.runs !== undefined) {
+      if (typeof args.runs !== "number" || !Number.isInteger(args.runs) || args.runs < 2 || args.runs > 10) {
+        throw new VibecodeError("CONTRACT_INVALID", "runs must be an integer between 2 and 10.");
+      }
+      runs = args.runs;
+    }
+
+    if (
+      args.invariantIds !== undefined &&
+      (!Array.isArray(args.invariantIds) || args.invariantIds.some((id) => typeof id !== "string" || !id.trim()))
+    ) {
+      throw new VibecodeError("CONTRACT_INVALID", "invariantIds must be an array of non-empty strings.");
+    }
+    if (
+      args.sliceIds !== undefined &&
+      (!Array.isArray(args.sliceIds) || args.sliceIds.some((id) => typeof id !== "string" || !id.trim()))
+    ) {
+      throw new VibecodeError("CONTRACT_INVALID", "sliceIds must be an array of non-empty strings.");
+    }
+
+    const strict = parseMcpBoolean(args.strict, "strict") === true;
+    const headers = parseMcpStringRecord(args.headers, "headers");
+    const storageState =
+      args.storageState !== undefined
+        ? resolveMcpContainedInputFile(rootDir, args.storageState, "storageState")
+        : undefined;
+
+    const contract = readContract(rootDir);
+    const sliceArgs = Array.isArray(args.sliceIds) ? args.sliceIds.map((s) => String(s).trim()).filter(Boolean) : [];
+    const explicitIds = Array.isArray(args.invariantIds)
+      ? args.invariantIds.map((s) => String(s).trim()).filter(Boolean)
+      : [];
+    const invariantIds: string[] = [];
+    const seenIds = new Set<string>();
+    if (sliceArgs.length > 0) {
+      const resolved = resolveSliceInvariants(contract, sliceArgs);
+      for (const id of resolved.invariantIds) {
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          invariantIds.push(id);
+        }
+      }
+    }
+    for (const id of explicitIds) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        invariantIds.push(id);
+      }
+    }
+
+    const report = await analyzeFlakes(
+      contract,
+      {
+        ...(runs !== undefined ? { runs } : {}),
+        cwd: rootDir,
+        target: target.trim(),
+        strict,
+        ...(invariantIds.length > 0 ? { invariantIds } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(storageState !== undefined ? { storageState } : {}),
+        revealHoldouts: false
+      },
+      deps.verifyDeps || {}
+    );
+
+    return {
+      tool: "vibecode_flake",
+      ...report,
+      contractName: redactMcpText(report.contractName),
+      invariants: report.invariants.map((inv) => ({
+        ...inv,
+        id: redactMcpText(inv.id),
+        type: redactMcpText(inv.type),
+        severity: redactMcpText(inv.severity),
+        distinctOutputHashes: inv.redacted ? 0 : inv.distinctOutputHashes,
+        distinctFailureSignatures: inv.redacted ? 0 : inv.distinctFailureSignatures,
+        nondeterminismKinds: inv.redacted ? [] : inv.nondeterminismKinds,
+        suggestedRules: inv.redacted
+          ? []
+          : inv.suggestedRules.map((rule) => ({
+              ...rule,
+              description: redactMcpText(rule.description),
+              contractHint: redactMcpText(rule.contractHint)
+            })),
+        sampleFailures: inv.redacted ? [] : inv.sampleFailures.map((f) => redactMcpText(f))
+      }))
+    };
+  }
+
   function loadPromptContext() {
     let contract: ContractV02 | null = null;
     try {
@@ -2996,11 +3899,15 @@ export function createMcpServer({
       case "vibecode_verify":
         return toolVerify(args);
       case "vibecode_status":
-        return statusPayload();
+        return statusPayload(args);
       case "vibecode_diff":
         return toolDiff(args);
       case "vibecode_doctor":
         return toolDoctor(args);
+      case "vibecode_diagnose":
+        return toolDiagnose(args);
+      case "vibecode_flake":
+        return toolFlake(args);
       case "vibecode_report":
         return toolReport(args);
       default:
@@ -3236,7 +4143,16 @@ export function createMcpServer({
       if (buffer.trim()) enqueue(buffer.replace(/\r$/, ""));
       buffer = "";
       if (stdin === process.stdin) {
-        void lineQueue.finally(() => process.exit(process.exitCode || 0));
+        void lineQueue.finally(() => {
+          // Pause/unref stdin so Node exits naturally (avoids Windows libuv UV_HANDLE_CLOSING aborts
+          // when calling process.exit() immediately after execFileSync + fetch); keep a short unref'd
+          // safety timer in case an external ref'd handle lingers.
+          if (typeof stdin.pause === "function") stdin.pause();
+          const unrefable = stdin as unknown as { unref?: () => void };
+          if (typeof unrefable.unref === "function") unrefable.unref();
+          const forceTimer = setTimeout(() => process.exit(process.exitCode || 0), 250);
+          forceTimer.unref();
+        });
       }
     });
     stdin.on("error", (err: Error) => log(`stdin error: ${err.message}`));

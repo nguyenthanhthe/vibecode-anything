@@ -14,14 +14,14 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - Refactor safety lock: `vibecode-anything lock [--source "<ref>"] [--domain <domain>] [--target "<cmd-or-url>"] [--name <id>] [--force] [--strict] [--no-spec] [--no-verify] [--check] [--pretty]` snapshots golden behavior + `.vibecode/lock.json` (auto-discovering source when omitted; `--check` verifies contract tamper & source drift; shares CLI/web/API probe, route, endpoint, header, env, and `--fs-diff` flags).
    - Starter stub: `vibecode-anything init --domain <cli|web|api> --source "<ref>" [--name <id>] [--force]`
    - Auto-probed v0.2 contract + `.vibecode/SPEC.md`: `vibecode-anything ingest --source "<ref>" [--domain <domain>] [--name <id>] [--force] [--no-spec]`
-   - CLI & Trace options: `--probe "<args>"`, `--probes probes.json`, `--env <KEY=VAL>`, `--fs-diff`, `--from-commands <file>` (no `--source` needed)
+   - CLI & Trace options: `--probe "<args>"`, `--probes probes.json`, `--env <KEY=VAL>`, `--fs-diff`, `--from-commands <file>`, `--from-tests <path>` (static JS/TS/pytest import; no `--source` needed)
    - Web, API & Video options: `--route /path`, `--crawl-depth <1-3>`, `--holdout-route <path>`, `--flow flow.json`, `--endpoints endpoints.json`, `--base-url <url>`, `--header <Key: Value>`, `--storage-state <file>`, `--from-har <file>`, `--scene-threshold <n>`, `--max-frames <n>`, `--crop <w:h:x:y>`
 
 2. **Build Piece by Piece**
    - Follow `.vibecode/SPEC.md` (or `vibecode://spec`); implement one invariant or slice at a time rather than guessing "done".
 
 3. **Verify or Run Closed Loop Against the Oracle**
-   - `vibecode-anything verify --target "<cmd-or-url>" [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts] [--no-report] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]`
+   - `vibecode-anything verify --target "<cmd-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--affected] [--strict] [--invariant <id>] [--slice <id>] [--reveal-holdouts] [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]` (repeatable `--target-map web=http://localhost:3000` routes each domain, making `--target` optional; `--affected` verifies only git-changed impacted invariants with fail-closed full fallback; repeatable `--var` / `VIBECODE_VAR_*` fill `{{vars.NAME}}` secrets that bypass the cache and are redacted everywhere; `contract.fixtures` auto-snapshot & roll back unless `--no-fixtures`, and command hooks require CLI `--allow-fixture-commands`)
    - `vibecode-anything run --target "<cmd-or-url>" [--source <ref>] [--domain <domain>] [--agent <auto|claude|codex|agy|opencode|mock:script>] [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force] [--no-report] [--cache] [--pretty]`
    - `vibecode-anything report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]` generates `.vibecode/report.html`, SVG badges, PR Markdown, SARIF 2.1.0, and JUnit XML.
    - `vibecode-anything export-tests [--format <node-test|vitest|pytest|shell|playwright>] [--out <file>] [--target <cmd-or-url>]` emits standalone regression tests (holdouts excluded).
@@ -37,16 +37,19 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
    - `vibecode-anything export-ci [--format <github-actions|gitlab-ci|makefile>] [--out <file>] [--name <title>] [--target <cmd-or-url>] [--strict] [--cache] [--pretty]` emits CI parity workflows.
    - `vibecode-anything export-server [--format <node-http|express-ts|python-http>] [--out <file>] [--name <title>] [--port <n>] [--strict] [--pretty]` generates runnable Node, Express TS, or Python HTTP server scaffolds.
    - `vibecode-anything mock [--port <n>] [--dry-run] [--pretty]` serves a deterministic HTTP/web mock server from `.vibecode/contract.json`.
-   - `--strict` promotes soft perceptual mismatches to exit `1`; `--cache` reuses SHA-256 passing local results; `--pretty` prints human terminal summaries; `--reveal-holdouts` is CLI-only (never exposed over MCP).
+   - API/protocol oracles also verify stateful multi-step `http_workflow` chains (cookies, extraction, `finallySteps`), `http_stream` (SSE/NDJSON), RFC 6455 `ws_protocol` exchanges, and live `perf_budget` latency/payload checks (bypassing cache); `web_ui_states` checks hover/focus, keyboard Tab order & focus traps, disabled/empty/error states, and local/session storage.
+   - `--mode <exact|structural|functional|reskin>` selects semantic verification (`reskin` enforces WCAG 2.1 contrast; `web_route` supports `responsiveViewports`); `--concurrency <1-8>` runs bounded parallel verification with deterministic result ordering; `--plugin <file.mjs>` (repeatable, CLI-only) loads workspace-confined ESM plugins alongside built-in `plugin_svg_a11y` and `plugin_state_file`; `--strict` promotes soft mismatches to exit `1`; `--cache` reuses SHA-256 `exact` local passes; `--pretty` formats terminal output; `--reveal-holdouts` is CLI-only (never exposed over MCP).
    - Visible failures include copy-pasteable `repro` commands and `antiCheat` diagnostics.
 
 4. **Watch & Diagnose**
-   - `vibecode-anything watch --target "<cmd-or-url>" [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]` re-verifies on edits while preserving holdouts.
+   - `vibecode-anything watch --target "<cmd-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--smart] [--slice <id>] [--watch-path <dir>] [--debounce <ms>] [--strict] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]` re-verifies on edits while preserving holdouts (`--smart` runs only impacted invariants per edit, skipping docs-only edits).
+   - `vibecode-anything diagnose [--brief] [--strict] [--pretty]` triages `.vibecode/last-report.json` into root-cause categories, 3×3 spatial heatmaps, bbox shifts, and a minimal-token repair brief (`--brief`).
+   - `vibecode-anything flake --target "<cmd-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict] [--reveal-holdouts] [--no-fixtures] [--allow-fixture-commands] [--pretty] [--header <Key: Value>] [--storage-state <file>]` runs multi-pass flake/nondeterminism analysis (bypassing cache) and suggests `expected.normalize` rules.
    - `vibecode-anything doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]` checks Node, adapters, agent CLIs, and MCP registration.
-   - `vibecode-anything lint [--strict] [--pretty]` audits `.vibecode/contract.json` for exposed secrets, weak checks, and slice issues.
+   - `vibecode-anything lint [--strength] [--strict] [--pretty]` audits `.vibecode/contract.json` for exposed secrets, weak checks, slice issues, and (`--strength`) stub-bypass oracle strength.
 
 5. **Inspect Status & Diffs**
-   - `vibecode-anything status [--pretty]` prints contract metadata, holdout/adapter counts, slices, and the last report summary.
+   - `vibecode-anything status [--trends] [--pretty]` prints contract metadata, holdout/adapter counts, slices, the last report summary, and (`--trends`) `.vibecode/trends.ndjson` sparklines, latency drift & flaky hotspots.
    - `vibecode-anything diff [--invariant <id> | --id <id>] [--baseline <report.json>] [--strict] [--pretty]` compares against a baseline report or prints invariant diffs.
    - `vibecode-anything merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]` composes multi-domain contracts safely.
    - `vibecode-anything help` (or `--help` / `-h` after any subcommand) prints CLI usage safely.
@@ -54,19 +57,19 @@ Use this skill to rebuild, clone, port, or verify software against a reference (
 ## MCP & Setup
 
 - Start stdio JSON-RPC 2.0 server: `vibecode-anything mcp` (no stdout log noise).
-- Tools: `vibecode_discover` (`dir`, `maxDepth`, `maxFiles`), `vibecode_lock` (`check`, `noVerify`, auto-discovery when `source` omitted; never exposes `revealHoldouts`), `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, plus CLI/web/trace & API domains), `vibecode_verify` (`sliceIds`, `useCache`, `noReport`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_report` (`sarifPath`, `junitPath`), `vibecode_status`, `vibecode_diff` (`invariantId` or `baselinePath`), `vibecode_doctor`.
+- Tools: `vibecode_discover` (`dir`, `maxDepth`, `maxFiles`), `vibecode_lock` (`check`, `noVerify`, auto-discovery when `source` omitted; never exposes `revealHoldouts`), `vibecode_ingest` (`noSpec`, `crawlDepth`, `holdoutRoutes`, `fromTests` workspace-confined static test import, plus CLI/web/trace & API domains), `vibecode_verify` (`affected` git-diff impact filter, `targets` domain map makes `target` optional, redacted `vars`, `mode`, `concurrency`, `sliceIds`, `useCache`, `noReport`, `skipFixtures`, `headers`, `storageState`; records `.vibecode/trends.ndjson` unless `noReport`; built-in `plugin_svg_a11y` & `plugin_state_file` work automatically; never exposes `--plugin`, `allowFixtureCommands`, or `revealHoldouts`), `vibecode_diagnose` (`includeVisualHeatmap`, `maxBriefChars`, `briefOnly`, `includeStrength`), `vibecode_flake` (`target`, `runs`, `invariantIds`, `sliceIds`, `strict`, `headers`, `storageState`; never exposes `revealHoldouts`), `vibecode_report` (`sarifPath`, `junitPath`), `vibecode_status` (`includeTrends`, `trendWindow`), `vibecode_diff` (`invariantId` or `baselinePath`), `vibecode_doctor`.
 - Prompts: `vibecode_rebuild_slice`, `vibecode_fix_failures` (`prompts/list`, `prompts/get`).
 - Resources: `vibecode://contract`, `vibecode://spec`, `vibecode://last-report`, `vibecode://report`.
 - Register MCP + `SKILL.md`: `vibecode-anything setup [--clients auto|all|claude-code,cursor,antigravity,codex,opencode,windsurf,cline] [--scope project|global] [--local] [--dry-run] [--antigravity-dir <dir>]`.
 
 ## Exit Codes & Gate Semantics
 
-- **Exit `0` (`pass` / `pass_with_warnings`):** All evaluated hard invariants pass, `discover` succeeds, or `lock --check` is valid; soft warnings fail only with `--strict`.
-- **Exit `1` (`fail`):** Hard parity or `antiCheat` fails, `--strict` fails a soft check, `lock` baseline/tamper/overwrite fails, `doctor` fails, or `setup`/`init` hits a conflict.
-- **Exit `2` (`incomplete` / input error):** All invariants skipped (`ADAPTER_MISSING`), invalid flags (`--dir`, `--crawl-depth`, `--crop`, `--env`, `--header`, missing files, combined `--from-commands` + `--from-har`), missing target/lock/contract/ID, or unknown command.
+- **Exit `0` (`pass` / `pass_with_warnings`):** All evaluated hard invariants pass, `discover` succeeds, `diagnose` is clean, `flake` is stable, or `lock --check` is valid; soft warnings fail only with `--strict`.
+- **Exit `1` (`fail`):** Hard parity or `antiCheat` fails, `--strict` fails a soft check, `diagnose` finds issues, `flake` finds flaky/nondeterministic/failing invariants, `lock` baseline/tamper/overwrite fails, `doctor` fails, or `setup`/`init` hits a conflict.
+- **Exit `2` (`incomplete` / input error):** All invariants skipped (`ADAPTER_MISSING` / all `flake` invariants skipped), invalid flags (`--mode`, `--concurrency`, `--plugin`, `--dir`, `--runs`, `--crawl-depth`, `--crop`, `--env`, `--header`, missing files, combined `--from-commands` / `--from-har` / `--from-tests`), missing target/report/lock/contract/ID, or unknown command.
 
 ## Rules
 
 - Never edit `.vibecode/contract.json` or attempt to locate isolated external holdouts outside the workspace.
-- Secret auth headers are stripped or redacted from `.vibecode/SPEC.md`, `.vibecode/contract.json`, and `repro`; CLI probes run in a temp sandbox.
+- Secret auth headers are stripped or redacted from `.vibecode/SPEC.md`, `.vibecode/contract.json`, and `repro` (`--var` values print as `<REDACTED>`); CLI probes run in a temp sandbox.
 - Keep `.vibecode/contract.json`, `.vibecode/SPEC.md`, and `.vibecode/last-report.json` as the source of truth.

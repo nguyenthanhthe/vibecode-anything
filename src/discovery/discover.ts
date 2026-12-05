@@ -10,6 +10,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import {
+  hasCrossPlatformPathEscape,
+  hasVaultOrHoldoutSegment,
+  isEnvExampleFileName,
+  isInsideVaultDirectory,
+  isPathWithinDir,
+  isSecretRelativePath,
+  redactSensitiveText
+} from "../core/security.js";
 import type { Domain, IngestDomain } from "../core/types.js";
 import {
   MAX_ROUTE_FILE_BYTES,
@@ -224,26 +233,6 @@ const RUST_DEP_TO_FRAMEWORK: Readonly<Record<string, string>> = {
   clap: "clap"
 };
 
-const ENV_EXAMPLE_NAMES = new Set([".env.example", ".env.sample", ".env.template"]);
-const SECRET_EXACT_NAMES = new Set([
-  ".envrc",
-  ".npmrc",
-  ".pypirc",
-  ".netrc",
-  ".htpasswd",
-  "id_rsa",
-  "id_ed25519",
-  "id_dsa",
-  "id_ecdsa",
-  "credentials.json",
-  "service-account.json",
-  "secrets.json",
-  "secrets.yaml",
-  "secrets.yml",
-  "secrets.toml",
-  "token.json"
-]);
-const SECRET_EXTS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".crt"]);
 const DANGEROUS_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const EXCLUDED_MANIFEST_SEGMENTS = new Set([".git", ".vibecode", ".vibecode-vault", "node_modules"]);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -343,23 +332,6 @@ const PORT_PY_ENV_RE = /os\.(?:getenv|environ\.get)\(\s*["']PORT["']\s*,\s*["']?
 const SERVER_LISTEN_HINT_RE =
   /(?:\.listen\(|createServer\(|uvicorn\.run\(|app\.run\(|Bun\.serve\(|Deno\.serve\(|ListenAndServe\(|axum::serve\(|HttpServer::new\()/;
 
-// Secret sanitization for displayed scripts/commands (ReDoS-safe, defense-in-depth).
-const SANITIZE_VAULT_RE =
-  /(?:^|(?<=[\s"'`<>()[\]{}]))[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
-const SANITIZE_VAULT_FILE_RE =
-  /(?:^|(?<=[\s"'`<>()[\]{}]))(?:[A-Za-z]:\\|\/|\.?\.?[\\/])[^\s"'`<>()[\]{}]*holdouts?(?:-[A-Za-z0-9._-]+)?\.json/gi;
-const SANITIZE_URL_AUTH_RE = /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^@\s"'`<>/?#]{1,512})(@)/gi;
-const SANITIZE_ENV_SECRET_RE =
-  /(\b[A-Z0-9_]{0,64}(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_KEY|CLIENT_SECRET|ACCESS_KEY|JWT|SESSION_KEY|CREDENTIAL)[A-Z0-9_]{0,32}\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`;|&]+)/gi;
-const SANITIZE_COOKIE_RE =
-  /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
-const SANITIZE_HEADER_SECRET_RE =
-  /(\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|api[_-]?key|apikey)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic|token|digest|apikey)\s+)?[^\s'",;})&#]+)/gi;
-const SANITIZE_BEARER_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{3,})/gi;
-const SANITIZE_BASIC_RE = /(\bBasic\s+)([A-Za-z0-9._~+/=-]{6,}|[^:\s"'`<>]+:[^\s"'`<>]+)/gi;
-const SANITIZE_QUERY_SECRET_RE =
-  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
-
 const ANSI = {
   reset: "\x1b[0m",
   bold: "\x1b[1m",
@@ -378,12 +350,8 @@ function ownLookup<T>(map: Readonly<Record<string, T>>, key: string): T | undefi
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
 }
 
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function sanitizeDisplayName(value: string): string {
-  return sanitizeText(value.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim()).slice(0, MAX_DISPLAY_NAME_LENGTH);
+  return redactSensitiveText(value.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim()).slice(0, MAX_DISPLAY_NAME_LENGTH);
 }
 
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -393,17 +361,6 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
 
 function canonicalFsKey(absPath: string): string {
   return process.platform === "win32" ? absPath.toLowerCase() : absPath;
-}
-
-function isInsideRoot(targetRealPath: string, rootRealPath: string): boolean {
-  const rootCmp = canonicalFsKey(rootRealPath);
-  const targetCmp = canonicalFsKey(targetRealPath);
-  const rel = path.relative(rootCmp, targetCmp);
-  if (rel === "") return true;
-  if (path.isAbsolute(rel)) return false;
-  if (rel === "..") return false;
-  if (rel.startsWith(`..${path.sep}`) || rel.startsWith("../")) return false;
-  return true;
 }
 
 function toPosixRel(rootDir: string, absPath: string): string {
@@ -430,45 +387,46 @@ function resolveSafeWorkspaceRelPath(
   if (typeof candidate !== "string") return null;
   const trimmed = candidate.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
-  if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed) || UNC_PREFIX_RE.test(trimmed) || trimmed.startsWith("/")) {
+  if (
+    WINDOWS_DRIVE_PREFIX_RE.test(trimmed) ||
+    UNC_PREFIX_RE.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\")
+  ) {
     return null;
   }
+  if (baseDirAbs === realRoot && hasCrossPlatformPathEscape(trimmed)) return null;
 
   // Normalize backslashes before resolving so `..\\..\\evil.sh` is rejected on POSIX as well as Windows.
-  const posixCandidate = trimmed.replace(/\\/g, "/");
-  const resolved = path.resolve(baseDirAbs, posixCandidate);
-  if (!isInsideRoot(resolved, realRoot)) return null;
+  const resolved = path.resolve(baseDirAbs, trimmed.replace(/\\/g, "/"));
+  if (!isPathWithinDir(resolved, realRoot)) return null;
 
   let targetExists = false;
   try {
     const lstat = fs.lstatSync(resolved);
     targetExists = true;
-    let targetReal: string;
-    try {
-      targetReal = fs.realpathSync(resolved);
-    } catch {
-      // Broken symlink or unreadable target -> reject.
+    const targetReal = fs.realpathSync(resolved);
+    if (!isPathWithinDir(targetReal, realRoot) || isInsideVaultDirectory(resolved) || isInsideVaultDirectory(targetReal)) {
       return null;
     }
-    if (!isInsideRoot(targetReal, realRoot)) return null;
-    let targetStat: fs.Stats;
-    try {
-      targetStat = lstat.isSymbolicLink() ? fs.statSync(targetReal) : lstat;
-    } catch {
-      return null;
-    }
+    const targetStat = lstat.isSymbolicLink() ? fs.statSync(targetReal) : lstat;
     if (!targetStat.isFile()) return null;
     const realRel = toPosixRel(realRoot, targetReal);
     if (
       !realRel ||
       realRel === "." ||
-      hasIgnoredPathSegment(realRel, EXCLUDED_MANIFEST_SEGMENTS) ||
-      isSecretFilePath(path.posix.basename(realRel), realRel)
+      isSecretRelativePath(realRel, { allowEnvExample: true, ignoredSegments: EXCLUDED_MANIFEST_SEGMENTS })
     ) {
       return null;
     }
   } catch {
-    targetExists = false;
+    // Either target doesn't exist, or it's a broken symlink / unreadable target.
+    try {
+      fs.lstatSync(resolved);
+      return null; // Entry exists (e.g. broken symlink) -> reject.
+    } catch {
+      targetExists = false;
+    }
   }
 
   if (!targetExists) {
@@ -480,7 +438,7 @@ function resolveSafeWorkspaceRelPath(
       ancestor = parent;
       try {
         const ancestorReal = fs.realpathSync(ancestor);
-        if (!isInsideRoot(ancestorReal, realRoot)) return null;
+        if (!isPathWithinDir(ancestorReal, realRoot) || isInsideVaultDirectory(ancestorReal)) return null;
         break;
       } catch {
         // Keep walking up until an existing ancestor is found.
@@ -493,87 +451,19 @@ function resolveSafeWorkspaceRelPath(
     !rel ||
     rel === "." ||
     rel.split("/").includes("..") ||
-    hasIgnoredPathSegment(rel, EXCLUDED_MANIFEST_SEGMENTS) ||
-    isSecretFilePath(path.posix.basename(rel), rel)
+    isSecretRelativePath(rel, { allowEnvExample: true, ignoredSegments: EXCLUDED_MANIFEST_SEGMENTS })
   ) {
     return null;
   }
   return rel;
 }
 
-function isEnvExampleFile(baseName: string): boolean {
-  return ENV_EXAMPLE_NAMES.has(baseName.toLowerCase());
-}
-
-function isSecretFilePath(baseName: string, relPath: string): boolean {
-  const lowerName = baseName.toLowerCase();
-  const lowerRel = relPath.toLowerCase();
-  if (isEnvExampleFile(lowerName)) return false;
-  if (lowerName === ".env" || lowerName.startsWith(".env.")) return true;
-  if (SECRET_EXACT_NAMES.has(lowerName)) return true;
-  const ext = path.posix.extname(lowerName);
-  if (SECRET_EXTS.has(ext)) return true;
-  if (lowerRel.includes(".vibecode-vault")) return true;
-  if (lowerName === "holdouts.json" || /^holdout-[a-z0-9._-]+\.json$/i.test(lowerName)) return true;
-  if (lowerName.includes(".secret")) return true;
-  return false;
+function isSecretFilePath(relPath: string): boolean {
+  return isSecretRelativePath(relPath, { allowEnvExample: true });
 }
 
 function isTestOrFixturePath(relPath: string): boolean {
   return TEST_OR_FIXTURE_PATH_RE.test(relPath) || TEST_FILENAME_RE.test(relPath);
-}
-
-function sanitizeText(text: string): string {
-  let out = String(text ?? "");
-
-  const envVault = process.env.VIBECODE_VAULT_DIR?.trim();
-  if (envVault) {
-    const resolvedVault = path.resolve(envVault);
-    let realVault: string | undefined;
-    try {
-      realVault = fs.realpathSync(resolvedVault);
-    } catch {
-      realVault = undefined;
-    }
-    const vaultVariants = new Set<string>([
-      envVault,
-      resolvedVault,
-      envVault.replace(/\\/g, "/"),
-      resolvedVault.replace(/\\/g, "/"),
-      ...(realVault ? [realVault, realVault.replace(/\\/g, "/")] : [])
-    ]);
-    for (const variant of vaultVariants) {
-      if (!variant || variant.length < 3 || variant === "." || variant === "..") continue;
-      if (path.parse(variant).root === variant) continue;
-      const needle = process.platform === "win32" ? variant.toLowerCase() : variant;
-      const haystack = process.platform === "win32" ? out.toLowerCase() : out;
-      if (!haystack.includes(needle)) continue;
-      const re = new RegExp(
-        `${escapeRegExp(variant)}[^\\s"'\`<>()[\\]{}]{0,512}`,
-        process.platform === "win32" ? "gi" : "g"
-      );
-      out = out.replace(re, "[REDACTED_VAULT]");
-    }
-  }
-
-  const lower = out.toLowerCase();
-  if (lower.includes(".vibecode-vault")) {
-    out = out.replace(SANITIZE_VAULT_RE, "[REDACTED_VAULT]");
-  }
-  if (lower.includes("holdout")) {
-    out = out.replace(SANITIZE_VAULT_FILE_RE, "[REDACTED_VAULT]");
-  }
-  if (out.includes("://")) {
-    out = out.replace(SANITIZE_URL_AUTH_RE, "$1[REDACTED]$3");
-  }
-  out = out
-    .replace(SANITIZE_ENV_SECRET_RE, "$1[REDACTED]")
-    .replace(SANITIZE_QUERY_SECRET_RE, "$1[REDACTED]")
-    .replace(SANITIZE_COOKIE_RE, "$1[REDACTED]")
-    .replace(SANITIZE_HEADER_SECRET_RE, "$1[REDACTED]")
-    .replace(SANITIZE_BEARER_RE, "$1[REDACTED]")
-    .replace(SANITIZE_BASIC_RE, "$1[REDACTED]");
-  return out;
 }
 
 function isValidTcpPort(port: number): boolean {
@@ -720,6 +610,13 @@ function parsePyprojectToml(content: string): ParsedPyproject {
   let section = "";
   let inDepsArray = false;
 
+  const addQuotedDeps = (raw: string): void => {
+    for (const match of raw.matchAll(/["']([^"']+)["']/g)) {
+      const dep = extractPythonDepName(match[1]);
+      if (dep && !DANGEROUS_OBJECT_KEYS.has(dep)) result.deps.add(dep);
+    }
+  };
+
   for (const rawLine of content.split(/\r\n|\r|\n/)) {
     const line = stripTomlInlineComment(rawLine).trim();
     if (!line) continue;
@@ -730,10 +627,7 @@ function parsePyprojectToml(content: string): ParsedPyproject {
     }
 
     if (inDepsArray) {
-      for (const match of line.matchAll(/["']([^"']+)["']/g)) {
-        const dep = extractPythonDepName(match[1]);
-        if (dep && !DANGEROUS_OBJECT_KEYS.has(dep)) result.deps.add(dep);
-      }
+      addQuotedDeps(line);
       if (line.includes("]")) inDepsArray = false;
       continue;
     }
@@ -750,26 +644,20 @@ function parsePyprojectToml(content: string): ParsedPyproject {
       } else if (keyLower === "version" && !result.version) {
         result.version = parseTomlQuotedString(val) ?? undefined;
       } else if (keyLower === "dependencies" && val.startsWith("[")) {
-        for (const match of val.matchAll(/["']([^"']+)["']/g)) {
-          const dep = extractPythonDepName(match[1]);
-          if (dep && !DANGEROUS_OBJECT_KEYS.has(dep)) result.deps.add(dep);
-        }
+        addQuotedDeps(val);
         if (!val.includes("]")) inDepsArray = true;
       }
     } else if (section === "tool.poetry.dependencies" || section.startsWith("tool.poetry.group.")) {
       if (keyLower !== "python" && !DANGEROUS_OBJECT_KEYS.has(keyLower)) result.deps.add(keyLower);
     } else if (section === "project.optional-dependencies") {
       if (val.startsWith("[")) {
-        for (const match of val.matchAll(/["']([^"']+)["']/g)) {
-          const dep = extractPythonDepName(match[1]);
-          if (dep && !DANGEROUS_OBJECT_KEYS.has(dep)) result.deps.add(dep);
-        }
+        addQuotedDeps(val);
         if (!val.includes("]")) inDepsArray = true;
       }
     } else if (section === "project.scripts" || section === "tool.poetry.scripts") {
       const target = parseTomlQuotedString(val);
       if (target && !DANGEROUS_OBJECT_KEYS.has(key) && SAFE_PY_SCRIPT_NAME_RE.test(key)) {
-        result.scripts[key] = sanitizeText(target.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim());
+        result.scripts[key] = redactSensitiveText(target.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim());
       }
     }
   }
@@ -964,6 +852,27 @@ function detectSpecsFromJson(doc: unknown, relPath: string): DiscoveredSpec | nu
   return null;
 }
 
+const JS_FRAMEWORK_IMPORT_CHECKS: ReadonlyArray<[string, RegExp]> = (
+  [
+    ["express", "express", "express"],
+    ["fastify", "fastify", "fastify"],
+    ["hono", "hono(?:/[^\"']*)?", "hono"],
+    ["koa", "(?:koa|@koa/router|koa-router)", "(?:koa|@koa/router|koa-router)"],
+    ["nestjs", "@nestjs/(?:core|common)", null],
+    ["commander", "commander", "commander"],
+    ["yargs", "yargs(?:/[^\"']*)?", "yargs"],
+    ["cac", "cac", "cac"]
+  ] as const
+).map(([id, esmPkg, cjsPkg]) => [
+  id,
+  new RegExp(
+    cjsPkg
+      ? `^\\s*(?:import\\b[^\\r\\n;]{0,160}\\bfrom\\s+["']${esmPkg}["']|(?:const|let|var)\\b[^\\r\\n;]{0,80}=\\s*require\\(\\s*["']${cjsPkg}["']\\s*\\))`
+      : `^\\s*import\\b[^\\r\\n;]{0,160}\\bfrom\\s+["']${esmPkg}["']`,
+    "m"
+  )
+]);
+
 function detectFrameworksFromSourceImports(
   content: string,
   ext: string,
@@ -971,67 +880,32 @@ function detectFrameworksFromSourceImports(
   addFramework: (id: string, evidence: string) => void
 ): void {
   if (ext === ".py") {
-    if (/^\s*(?:from\s+fastapi\b|import\s+fastapi\b)/m.test(content)) addFramework("fastapi", `import in ${relPath}`);
-    if (/^\s*(?:from\s+flask\b|import\s+flask\b)/m.test(content)) addFramework("flask", `import in ${relPath}`);
-    if (/^\s*(?:from\s+django\b|import\s+django\b)/m.test(content)) addFramework("django", `import in ${relPath}`);
-    if (/^\s*(?:from\s+typer\b|import\s+typer\b)/m.test(content)) addFramework("typer", `import in ${relPath}`);
-    if (/^\s*(?:from\s+click\b|import\s+click\b)/m.test(content)) addFramework("click", `import in ${relPath}`);
+    for (const fw of ["fastapi", "flask", "django", "typer", "click"] as const) {
+      if (new RegExp(`^\\s*(?:from\\s+${fw}\\b|import\\s+${fw}\\b)`, "m").test(content)) {
+        addFramework(fw, `import in ${relPath}`);
+      }
+    }
     return;
   }
-
   if (ext === ".rs") {
-    if (/^\s*use\s+axum\b/m.test(content)) addFramework("axum", `import in ${relPath}`);
-    if (/^\s*use\s+actix_web\b/m.test(content)) addFramework("actix", `import in ${relPath}`);
-    if (/^\s*use\s+clap\b/m.test(content)) addFramework("clap", `import in ${relPath}`);
+    for (const [fw, crate] of [["axum", "axum"], ["actix", "actix_web"], ["clap", "clap"]] as const) {
+      if (new RegExp(`^\\s*use\\s+${crate}\\b`, "m").test(content)) addFramework(fw, `import in ${relPath}`);
+    }
     return;
   }
-
   if (ext === ".go") {
-    if (/^\s*(?:import\s+)?(?:[A-Za-z0-9_.]+\s+)?"github\.com\/gin-gonic\/gin"/m.test(content)) {
-      addFramework("gin", `import in ${relPath}`);
-    }
-    if (/^\s*(?:import\s+)?(?:[A-Za-z0-9_.]+\s+)?"github\.com\/gofiber\/fiber(?:\/[^"]*)?"/m.test(content)) {
-      addFramework("fiber", `import in ${relPath}`);
-    }
-    if (/^\s*(?:import\s+)?(?:[A-Za-z0-9_.]+\s+)?"github\.com\/spf13\/cobra"/m.test(content)) {
-      addFramework("cobra", `import in ${relPath}`);
+    for (const [fw, mod] of [
+      ["gin", "github\\.com\\/gin-gonic\\/gin"],
+      ["fiber", "github\\.com\\/gofiber\\/fiber(?:\\/[^\"]*)?"],
+      ["cobra", "github\\.com\\/spf13\\/cobra"]
+    ] as const) {
+      if (new RegExp(`^\\s*(?:import\\s+)?(?:[A-Za-z0-9_.]+\\s+)?"${mod}"`, "m").test(content)) {
+        addFramework(fw, `import in ${relPath}`);
+      }
     }
     return;
   }
-
-  // Line-anchored JS/TS imports and CommonJS requires so string literals never trigger false positives.
-  const jsImportChecks: ReadonlyArray<[string, RegExp]> = [
-    [
-      "express",
-      /^\s*(?:import\b[^\r\n;]{0,160}\bfrom\s+["']express["']|(?:const|let|var)\b[^\r\n;]{0,80}=\s*require\(\s*["']express["']\s*\))/m
-    ],
-    [
-      "fastify",
-      /^\s*(?:import\b[^\r\n;]{0,160}\bfrom\s+["']fastify["']|(?:const|let|var)\b[^\r\n;]{0,80}=\s*require\(\s*["']fastify["']\s*\))/m
-    ],
-    [
-      "hono",
-      /^\s*(?:import\b[^\r\n;]{0,160}\bfrom\s+["']hono(?:\/[^"']*)?["']|(?:const|let|var)\b[^\r\n;]{0,80}=\s*require\(\s*["']hono["']\s*\))/m
-    ],
-    [
-      "koa",
-      /^\s*(?:import\b[^\r\n;]{0,160}\bfrom\s+["'](?:koa|@koa\/router|koa-router)["']|(?:const|let|var)\b[^\r\n;]{0,80}=\s*require\(\s*["'](?:koa|@koa\/router|koa-router)["']\s*\))/m
-    ],
-    ["nestjs", /^\s*import\b[^\r\n;]{0,160}\bfrom\s+["']@nestjs\/(?:core|common)["']/m],
-    [
-      "commander",
-      /^\s*(?:import\b[^\r\n;]{0,160}\bfrom\s+["']commander["']|(?:const|let|var)\b[^\r\n;]{0,80}=\s*require\(\s*["']commander["']\s*\))/m
-    ],
-    [
-      "yargs",
-      /^\s*(?:import\b[^\r\n;]{0,160}\bfrom\s+["']yargs(?:\/[^"']*)?["']|(?:const|let|var)\b[^\r\n;]{0,80}=\s*require\(\s*["']yargs["']\s*\))/m
-    ],
-    [
-      "cac",
-      /^\s*(?:import\b[^\r\n;]{0,160}\bfrom\s+["']cac["']|(?:const|let|var)\b[^\r\n;]{0,80}=\s*require\(\s*["']cac["']\s*\))/m
-    ]
-  ];
-  for (const [fwId, pattern] of jsImportChecks) {
+  for (const [fwId, pattern] of JS_FRAMEWORK_IMPORT_CHECKS) {
     if (pattern.test(content)) addFramework(fwId, `import in ${relPath}`);
   }
 }
@@ -1045,13 +919,11 @@ function isShellSafeCliSource(value: string): boolean {
   if (!value || CONTROL_CHAR_RE.test(value)) return false;
   // Allow only clean space-wrapping double quotes like `node "dir with space/cli.js"`, never shell metacharacters.
   if (/[`$;|&<>'\\!%()]/.test(value)) return false;
-  const quoteCount = (value.match(/"/g) ?? []).length;
-  if (quoteCount % 2 !== 0) return false;
-  return true;
+  return ((value.match(/"/g) ?? []).length % 2) === 0;
 }
 
 function shellQuote(value: string): string {
-  const clean = sanitizeText(value.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim());
+  const clean = redactSensitiveText(value.replace(CONTROL_CHAR_GLOBAL_RE, " ").trim());
   if (/^[A-Za-z0-9_./:@-]+$/.test(clean)) return clean;
   return `"${clean.replace(/[\\"$`!]/g, "\\$&")}"`;
 }
@@ -1241,9 +1113,9 @@ function buildCommandSuggestions(params: {
   const pushCmd = (entry: DiscoveryCommandSuggestion): void => {
     const safeEntry: DiscoveryCommandSuggestion = {
       ...entry,
-      label: sanitizeText(entry.label),
-      command: sanitizeText(entry.command),
-      reason: sanitizeText(entry.reason)
+      label: redactSensitiveText(entry.label),
+      command: redactSensitiveText(entry.command),
+      reason: redactSensitiveText(entry.reason)
     };
     if (seenCmds.has(safeEntry.command)) return;
     seenCmds.add(safeEntry.command);
@@ -1456,7 +1328,7 @@ export function discoverProject(
   };
   const warnings: string[] = [];
   const pushWarning = (msg: string): void => {
-    warnings.push(sanitizeText(msg));
+    warnings.push(redactSensitiveText(msg));
   };
 
   // Breadth-first traversal so root manifests and top-level files are always discovered first.
@@ -1492,6 +1364,10 @@ export function discoverProject(
       }
 
       if (lstat.isSymbolicLink()) {
+        if (hasVaultOrHoldoutSegment(entry.name)) {
+          stats.symlinksSkipped++;
+          continue;
+        }
         let targetReal: string;
         let targetStat: fs.Stats;
         try {
@@ -1501,22 +1377,18 @@ export function discoverProject(
           stats.symlinksSkipped++;
           continue;
         }
-        if (!isInsideRoot(targetReal, realRoot)) {
+        if (!isPathWithinDir(targetReal, realRoot) || isInsideVaultDirectory(targetReal)) {
           stats.symlinksSkipped++;
           continue;
         }
         const targetRel = toPosixRel(realRoot, targetReal);
-        if (hasIgnoredPathSegment(targetRel, IGNORED_DISCOVERY_DIRS)) {
+        if (hasIgnoredPathSegment(targetRel, IGNORED_DISCOVERY_DIRS) || hasVaultOrHoldoutSegment(targetRel)) {
           stats.symlinksSkipped++;
           continue;
         }
         if (targetStat.isDirectory()) {
-          if (IGNORED_DISCOVERY_DIRS.has(entry.name)) {
-            stats.symlinksSkipped++;
-            continue;
-          }
           const dirKey = canonicalFsKey(targetReal);
-          if (visitedRealDirs.has(dirKey)) {
+          if (IGNORED_DISCOVERY_DIRS.has(entry.name) || visitedRealDirs.has(dirKey)) {
             stats.symlinksSkipped++;
             continue;
           }
@@ -1528,7 +1400,7 @@ export function discoverProject(
         }
         if (targetStat.isFile()) {
           // Never follow an internal symlink disguised under a harmless name into a secret file (e.g. `src/a.ts -> ../.env`).
-          if (isSecretFilePath(path.posix.basename(targetRel), targetRel)) {
+          if (isSecretFilePath(targetRel)) {
             stats.symlinksSkipped++;
             continue;
           }
@@ -1536,10 +1408,9 @@ export function discoverProject(
             stats.truncated = true;
             break;
           }
-          const relPath = toPosixRel(realRoot, absPath);
           scannedFiles.push({
             absPath,
-            relPath,
+            relPath: toPosixRel(realRoot, absPath),
             baseName: entry.name,
             ext: path.posix.extname(entry.name).toLowerCase(),
             size: targetStat.size
@@ -1547,6 +1418,8 @@ export function discoverProject(
         }
         continue;
       }
+
+      if (hasVaultOrHoldoutSegment(entry.name) || isInsideVaultDirectory(absPath)) continue;
 
       if (lstat.isDirectory()) {
         if (IGNORED_DISCOVERY_DIRS.has(entry.name)) continue;
@@ -1557,12 +1430,8 @@ export function discoverProject(
           } catch {
             continue;
           }
-          if (!isInsideRoot(dirReal, realRoot)) {
-            stats.symlinksSkipped++;
-            continue;
-          }
           const dirKey = canonicalFsKey(dirReal);
-          if (visitedRealDirs.has(dirKey)) {
+          if (!isPathWithinDir(dirReal, realRoot) || isInsideVaultDirectory(dirReal) || visitedRealDirs.has(dirKey)) {
             stats.symlinksSkipped++;
             continue;
           }
@@ -1598,7 +1467,7 @@ export function discoverProject(
   for (const f of scannedFiles) fileByRel.set(f.relPath, f);
 
   const readScannedText = (file: ScannedFile): string | null => {
-    if (isSecretFilePath(file.baseName, file.relPath)) return null;
+    if (isSecretFilePath(file.relPath)) return null;
     if (textCache.has(file.relPath)) return textCache.get(file.relPath) ?? null;
     if (file.size > maxFileBytes) {
       if (!oversizedRecorded.has(file.relPath)) {
@@ -1653,29 +1522,30 @@ export function discoverProject(
   for (const file of scannedFiles) {
     const lowerBase = file.baseName.toLowerCase();
 
-    if (isSecretFilePath(file.baseName, file.relPath)) continue;
+    if (isSecretFilePath(file.relPath)) continue;
 
     // Safe PORT-only extraction from `.env.example` / `.env.sample` / `.env.template`
-    if (isEnvExampleFile(lowerBase)) {
+    if (isEnvExampleFileName(lowerBase)) {
       const content = readScannedText(file);
       if (content) extractPortsFromText(content, portsSet, "env-example");
       continue;
     }
 
     // Config-file framework hints
-    if (/^next\.config\.(?:js|mjs|cjs|ts|mts)$/i.test(lowerBase)) {
-      ecosystemsSet.add("node");
-      addFramework("nextjs", file.relPath);
-    } else if (/^vite\.config\.(?:js|mjs|cjs|ts|mts)$/i.test(lowerBase)) {
-      ecosystemsSet.add("node");
-      addFramework("vite", file.relPath);
-    } else if (/^svelte\.config\.(?:js|mjs|cjs|ts)$/i.test(lowerBase)) {
-      ecosystemsSet.add("node");
-      addFramework("svelte", file.relPath);
-    } else if (/^nuxt\.config\.(?:js|mjs|ts)$/i.test(lowerBase)) {
-      ecosystemsSet.add("node");
-      addFramework("vue", file.relPath);
-    } else if (lowerBase === "manage.py") {
+    const configFw: ReadonlyArray<[RegExp, string]> = [
+      [/^next\.config\.(?:js|mjs|cjs|ts|mts)$/i, "nextjs"],
+      [/^vite\.config\.(?:js|mjs|cjs|ts|mts)$/i, "vite"],
+      [/^svelte\.config\.(?:js|mjs|cjs|ts)$/i, "svelte"],
+      [/^nuxt\.config\.(?:js|mjs|ts)$/i, "vue"]
+    ];
+    for (const [re, fwId] of configFw) {
+      if (re.test(lowerBase)) {
+        ecosystemsSet.add("node");
+        addFramework(fwId, file.relPath);
+        break;
+      }
+    }
+    if (lowerBase === "manage.py") {
       ecosystemsSet.add("python");
       const content = readScannedText(file);
       if (content && content.includes("django")) addFramework("django", file.relPath);
@@ -1715,7 +1585,7 @@ export function discoverProject(
       if (Object.prototype.hasOwnProperty.call(pkg, "scripts") && isRecord(pkg.scripts)) {
         for (const [scriptName, scriptVal] of Object.entries(pkg.scripts)) {
           if (DANGEROUS_OBJECT_KEYS.has(scriptName) || typeof scriptVal !== "string") continue;
-          const cleanCmd = sanitizeText(scriptVal.trim());
+          const cleanCmd = redactSensitiveText(scriptVal.trim());
           sanitizedScripts[scriptName] = cleanCmd;
           extractPortsFromText(scriptVal, portsSet, "script");
           if (NOTABLE_SCRIPT_NAMES.has(scriptName.toLowerCase())) {
@@ -1790,21 +1660,11 @@ export function discoverProject(
       if (Object.prototype.hasOwnProperty.call(pkg, "exports") && pkg.exports !== undefined) {
         extractPackageExportsTargets(pkg.exports, exportTargets);
       }
-      if (
-        Object.prototype.hasOwnProperty.call(pkg, "main") &&
-        typeof pkg.main === "string" &&
-        pkg.main.trim() &&
-        isRuntimeCodePath(pkg.main)
-      ) {
-        exportTargets.push(pkg.main.trim());
-      }
-      if (
-        Object.prototype.hasOwnProperty.call(pkg, "module") &&
-        typeof pkg.module === "string" &&
-        pkg.module.trim() &&
-        isRuntimeCodePath(pkg.module)
-      ) {
-        exportTargets.push(pkg.module.trim());
+      for (const field of ["main", "module"] as const) {
+        const val = Object.prototype.hasOwnProperty.call(pkg, field) ? pkg[field] : undefined;
+        if (typeof val === "string" && val.trim() && isRuntimeCodePath(val)) {
+          exportTargets.push(val.trim());
+        }
       }
       for (const target of exportTargets) {
         const relEntry = resolveSafeWorkspaceRelPath(pkgDirAbs, target, realRoot);
@@ -2032,7 +1892,7 @@ export function discoverProject(
 
   // Pass 3: Source file scanning (routes, ports, imports, repo/server entrypoints)
   for (const file of scannedFiles) {
-    if (isSecretFilePath(file.baseName, file.relPath)) continue;
+    if (isSecretFilePath(file.relPath)) continue;
 
     // Infer ecosystems from source file extensions when manifests are absent
     if (file.ext === ".py") ecosystemsSet.add("python");
@@ -2066,7 +1926,7 @@ export function discoverProject(
       if (extracted.length > 0) {
         fileHasRoutes = true;
         for (const r of extracted) {
-          rawRoutes.push({ ...r, path: sanitizeText(r.path) });
+          rawRoutes.push({ ...r, path: redactSensitiveText(r.path) });
           if (r.framework && ownLookup(FRAMEWORK_CATALOG, r.framework)) {
             addFramework(r.framework, `route in ${file.relPath}`);
           }
@@ -2203,7 +2063,7 @@ export function formatPrettyDiscovery(
     : style("[UNKNOWN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
 
   lines.push(
-    `${style("vibecode-anything discover", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(sanitizeText(report.projectName), ANSI.bold, useColor)} ${domainBadge}`
+    `${style("vibecode-anything discover", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(redactSensitiveText(report.projectName), ANSI.bold, useColor)} ${domainBadge}`
   );
   lines.push(
     `Ecosystems: ${report.ecosystems.length > 0 ? report.ecosystems.join(", ") : "none"} | Domains: ${report.suggestedDomains.length > 0 ? report.suggestedDomains.join(", ") : "none"} | Ports: ${report.ports.length > 0 ? report.ports.join(", ") : "none"}`
@@ -2226,10 +2086,10 @@ export function formatPrettyDiscovery(
     lines.push(style(`Entrypoints (${report.entrypoints.length}):`, ANSI.bold, useColor));
     for (const ep of report.entrypoints.slice(0, 12)) {
       const kindTag = style(`[${ep.kind.toUpperCase()}]`.padEnd(8), ANSI.cyan, useColor);
-      const detail = sanitizeText(
+      const detail = redactSensitiveText(
         ep.path && ep.command ? `${ep.path} -> ${ep.command}` : ep.path ?? ep.command ?? ep.name
       );
-      lines.push(`  ${kindTag} ${sanitizeText(ep.name)} ${style(`(${detail})`, ANSI.dim, useColor)}`);
+      lines.push(`  ${kindTag} ${redactSensitiveText(ep.name)} ${style(`(${detail})`, ANSI.dim, useColor)}`);
     }
     if (report.entrypoints.length > 12) {
       lines.push(style(`  ... and ${report.entrypoints.length - 12} more`, ANSI.dim, useColor));
@@ -2251,7 +2111,7 @@ export function formatPrettyDiscovery(
     for (const route of report.routes.slice(0, maxRoutes)) {
       const m = style(route.method.padEnd(7), `${ANSI.bold}${methodColor(route.method)}`, useColor);
       const meta = route.framework ? `${route.source} [${route.framework}]` : route.source;
-      lines.push(`  ${m} ${sanitizeText(route.path)} ${style(`(${meta})`, ANSI.dim, useColor)}`);
+      lines.push(`  ${m} ${redactSensitiveText(route.path)} ${style(`(${meta})`, ANSI.dim, useColor)}`);
     }
     if (report.routes.length > maxRoutes) {
       lines.push(style(`  ... and ${report.routes.length - maxRoutes} more`, ANSI.dim, useColor));
@@ -2277,7 +2137,7 @@ export function formatPrettyDiscovery(
         cmd.action === "lock" ? `${ANSI.bold}${ANSI.green}` : `${ANSI.bold}${ANSI.cyan}`,
         useColor
       );
-      lines.push(`  ${actionTag} ${sanitizeText(cmd.command)}`);
+      lines.push(`  ${actionTag} ${redactSensitiveText(cmd.command)}`);
     }
   }
 
@@ -2285,7 +2145,7 @@ export function formatPrettyDiscovery(
     lines.push("");
     lines.push(style(`Warnings (${report.warnings.length}):`, `${ANSI.bold}${ANSI.yellow}`, useColor));
     for (const warn of report.warnings) {
-      lines.push(`  ${style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor)} ${sanitizeText(warn)}`);
+      lines.push(`  ${style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor)} ${redactSensitiveText(warn)}`);
     }
   }
 

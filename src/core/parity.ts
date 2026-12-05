@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION } from "./schema.js";
+import { redactSensitiveText } from "./security.js";
 import type { AntiCheatReport, ContractV02, GateStatus, Invariant, InvariantResult, NextAction, ParityReport } from "./types.js";
 
 /**
@@ -10,13 +11,14 @@ export function redactHoldoutResult(
   revealHoldouts = false
 ): InvariantResult {
   if (invariant.holdout === true && (outcome.status === "fail" || outcome.status === "error") && !revealHoldouts) {
+    const safeHint = typeof invariant.holdoutHint === "string" ? redactSensitiveText(invariant.holdoutHint).trim() : "";
     return {
-      id: outcome.id,
+      id: redactSensitiveText(outcome.id),
       type: outcome.type,
       severity: outcome.severity,
       status: outcome.status,
       score: 0,
-      failures: [invariant.holdoutHint || "Holdout invariant failed (expected details redacted)"],
+      failures: [safeHint || "Holdout invariant failed (expected details redacted)"],
       metrics: {
         ...(outcome.metrics?.exitCode !== undefined ? { exitCode: outcome.metrics.exitCode } : {}),
         redacted: true

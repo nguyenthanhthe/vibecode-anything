@@ -3,6 +3,14 @@ import { VibecodeError, errorMessage } from "../core/errors.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { compareRegionsIoU } from "../core/visual.js";
 import {
+  auditResponsiveViewports,
+  extractResponsiveSnapshotFromHtml,
+  type ResponsiveAuditReport,
+  type ResponsiveElementBox,
+  type ResponsiveViewportSnapshot,
+  type ResponsiveViewportSpec
+} from "../core/responsive.js";
+import {
   extractTitle,
   extractAllLandmarks,
   stripTags,
@@ -158,6 +166,209 @@ function checkStatus(expectedStatus: number | number[] | undefined, actualStatus
   return null;
 }
 
+function normalizeResponsiveViewports(
+  raw: Array<{ name: string; width: number; height: number }> | undefined
+): ResponsiveViewportSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ResponsiveViewportSpec[] = [];
+  for (const vp of raw) {
+    if (
+      vp &&
+      typeof vp === "object" &&
+      typeof vp.name === "string" &&
+      vp.name.trim().length > 0 &&
+      typeof vp.width === "number" &&
+      Number.isFinite(vp.width) &&
+      vp.width > 0 &&
+      typeof vp.height === "number" &&
+      Number.isFinite(vp.height) &&
+      vp.height > 0
+    ) {
+      out.push({ name: vp.name.trim(), width: vp.width, height: vp.height });
+    }
+  }
+  return out;
+}
+
+function applyResponsiveReport(
+  responsive: ResponsiveAuditReport,
+  failures: string[],
+  metrics: Record<string, unknown>,
+  diff: Record<string, unknown>
+): void {
+  metrics.responsive = {
+    passed: responsive.passed,
+    score: responsive.score,
+    viewportsChecked: responsive.viewportsChecked,
+    failedViewports: responsive.failedViewports,
+    totalErrors: responsive.totalErrors,
+    totalWarnings: responsive.totalWarnings,
+    viewports: responsive.viewports.map((v) => ({
+      name: v.viewport.name,
+      width: v.viewport.width,
+      height: v.viewport.height,
+      passed: v.passed,
+      errorCount: v.errorCount,
+      warningCount: v.warningCount,
+      scrollWidth: v.scrollWidth
+    }))
+  };
+  if (!responsive.passed) {
+    const errorIssues = responsive.issues.filter((i) => i.severity === "error");
+    const toReport = errorIssues.length > 0 ? errorIssues : responsive.issues;
+    for (const issue of toReport.slice(0, 15)) {
+      failures.push(`responsive [${issue.viewport}] ${issue.kind}: ${issue.message}`);
+    }
+    if (toReport.length > 15) {
+      failures.push(`responsive: ${toReport.length - 15} more responsive layout issues`);
+    }
+    diff.responsiveIssues = responsive.issues;
+  }
+}
+
+async function readPageHtmlFallback(page: PlaywrightPageLike): Promise<string> {
+  if (typeof page.content === "function") {
+    try {
+      const html = await page.content();
+      if (typeof html === "string") return html;
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    const html = await page.evaluate(() => {
+      if (typeof document === "undefined") return "";
+      if (document.documentElement && typeof document.documentElement.outerHTML === "string") {
+        return document.documentElement.outerHTML;
+      }
+      if (document.body && typeof document.body.innerHTML === "string") {
+        return document.body.innerHTML;
+      }
+      return "";
+    });
+    return typeof html === "string" ? html : "";
+  } catch {
+    return "";
+  }
+}
+
+async function capturePlaywrightResponsiveSnapshots(
+  page: PlaywrightPageLike,
+  viewports: readonly ResponsiveViewportSpec[],
+  originalViewport: { width: number; height: number }
+): Promise<ResponsiveViewportSnapshot[]> {
+  let cachedFallbackHtml: string | null = null;
+  const getFallbackHtml = async (): Promise<string> => {
+    if (cachedFallbackHtml === null) cachedFallbackHtml = await readPageHtmlFallback(page);
+    return cachedFallbackHtml;
+  };
+
+  if (typeof page.setViewportSize !== "function") {
+    const html = await getFallbackHtml();
+    return viewports.map((vp) => extractResponsiveSnapshotFromHtml(html, vp));
+  }
+
+  const snapshots: ResponsiveViewportSnapshot[] = [];
+  try {
+    for (const vp of viewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      let evaluated: {
+        scrollWidth?: unknown;
+        scrollHeight?: unknown;
+        hasViewportMeta?: unknown;
+        elements?: unknown;
+      } | null = null;
+      try {
+        evaluated = await page.evaluate(() => {
+          if (typeof document === "undefined" || !document.documentElement) return null;
+          const docEl = document.documentElement;
+          const body = document.body;
+          const scrollWidth = Math.max(Number(docEl.scrollWidth || 0), Number(body?.scrollWidth || 0));
+          const scrollHeight = Math.max(Number(docEl.scrollHeight || 0), Number(body?.scrollHeight || 0));
+          let hasViewportMeta: boolean | undefined;
+          if (typeof document.querySelectorAll === "function") {
+            const metas = document.querySelectorAll("meta");
+            hasViewportMeta = false;
+            for (let m = 0; m < metas.length; m++) {
+              const nameAttr = metas[m]?.getAttribute?.("name");
+              if (typeof nameAttr === "string" && nameAttr.trim().toLowerCase() === "viewport") {
+                hasViewportMeta = true;
+                break;
+              }
+            }
+          }
+          const elements: ResponsiveElementBox[] = [];
+          if (typeof document.querySelectorAll === "function") {
+            const nodes = document.querySelectorAll(
+              "header,nav,main,footer,section,article,aside,form,table,h1,h2,h3,p,a,button,input,select,textarea,[role='button'],[role='link'],[data-testid]"
+            );
+            const interactiveSet = new Set(["a", "button", "input", "select", "textarea"]);
+            const limit = Math.min(nodes.length, 500);
+            for (let i = 0; i < limit; i++) {
+              const el = nodes[i] as Element & {
+                id?: string;
+                getBoundingClientRect?: () => { x: number; y: number; width: number; height: number };
+              };
+              if (!el || typeof el.getBoundingClientRect !== "function") continue;
+              if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+                const cs = window.getComputedStyle(el);
+                if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) continue;
+              }
+              const r = el.getBoundingClientRect();
+              const tag = String(el.tagName || "").toLowerCase();
+              const role = typeof el.getAttribute === "function" ? (el.getAttribute("role") || undefined) : undefined;
+              const interactive = interactiveSet.has(tag) || role === "button" || role === "link";
+              const idAttr = typeof el.getAttribute === "function" ? el.getAttribute("id") : el.id;
+              const testId = typeof el.getAttribute === "function" ? el.getAttribute("data-testid") : null;
+              const id = (idAttr && idAttr.trim()) || (testId && testId.trim()) || `${tag || "el"}-${i + 1}`;
+              elements.push({
+                id,
+                ...(tag ? { tag } : {}),
+                ...(role ? { role } : {}),
+                interactive,
+                visible: true,
+                bbox: { x: r.x, y: r.y, w: r.width, h: r.height }
+              });
+            }
+          }
+          return { scrollWidth, scrollHeight, hasViewportMeta, elements };
+        });
+      } catch {
+        evaluated = null;
+      }
+
+      if (
+        evaluated &&
+        typeof evaluated === "object" &&
+        typeof evaluated.scrollWidth === "number" &&
+        Number.isFinite(evaluated.scrollWidth) &&
+        Array.isArray(evaluated.elements)
+      ) {
+        snapshots.push({
+          viewport: vp,
+          scrollWidth: evaluated.scrollWidth,
+          scrollHeight:
+            typeof evaluated.scrollHeight === "number" && Number.isFinite(evaluated.scrollHeight)
+              ? evaluated.scrollHeight
+              : vp.height,
+          elements: evaluated.elements as ResponsiveElementBox[],
+          ...(typeof evaluated.hasViewportMeta === "boolean" ? { hasViewportMeta: evaluated.hasViewportMeta } : {})
+        });
+      } else {
+        const html = await getFallbackHtml();
+        snapshots.push(extractResponsiveSnapshotFromHtml(html, vp));
+      }
+    }
+  } finally {
+    try {
+      await page.setViewportSize(originalViewport);
+    } catch {
+      // ignore viewport restore errors
+    }
+  }
+  return snapshots;
+}
+
 async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   const input = invariant.input || {};
   const expected = invariant.expected || {};
@@ -192,17 +403,34 @@ async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, de
   }
   failures.push(...checkLandmarks(expected.landmarks, obs.landmarks));
   const candidateOutputHash = computeCandidateOutputHash(obs.title || "", stripTags(obs.html || ""));
+  const metrics: Record<string, unknown> = {
+    backend: "fetch",
+    status: obs.status,
+    title: obs.title,
+    landmarkCount: obs.landmarks.length,
+    ...(candidateOutputHash ? { candidateOutputHash } : {})
+  };
+  const diff: Record<string, unknown> = {};
+  const responsiveViewports = normalizeResponsiveViewports(expected.responsiveViewports);
+  let responsiveReport: ResponsiveAuditReport | null = null;
+  if (responsiveViewports.length > 0) {
+    const snapshots = responsiveViewports.map((vp) => extractResponsiveSnapshotFromHtml(obs.html || "", vp));
+    responsiveReport = auditResponsiveViewports(snapshots);
+    applyResponsiveReport(responsiveReport, failures, metrics, diff);
+  }
+  const hasDiff = Object.keys(diff).length > 0;
+  const score =
+    failures.length === 0
+      ? 1
+      : invariant.severity === "soft" && responsiveReport
+        ? responsiveReport.score
+        : 0;
   return {
     status: failures.length ? "fail" : "pass",
-    score: failures.length ? 0 : 1,
+    score,
     failures,
-    metrics: {
-      backend: "fetch",
-      status: obs.status,
-      title: obs.title,
-      landmarkCount: obs.landmarks.length,
-      ...(candidateOutputHash ? { candidateOutputHash } : {})
-    }
+    metrics,
+    ...(hasDiff ? { diff } : {})
   };
 }
 
@@ -260,6 +488,7 @@ async function verifyRouteWithPlaywright(
       failures.push(...checkLandmarks(expected.landmarks, found));
 
       const metrics: Record<string, unknown> = { backend: "playwright", status, title, landmarkCount: found.length };
+      const diff: Record<string, unknown> = {};
       if (Array.isArray(expected.interactiveLandmarks) && expected.interactiveLandmarks.length > 0) {
         const foundInteractive = await extractInteractiveLandmarks(page);
         metrics.interactiveLandmarkCount = foundInteractive.length;
@@ -291,6 +520,14 @@ async function verifyRouteWithPlaywright(
         metrics.layoutIoU = cmp.meanIoU;
         const minIoU = invariant.tolerance?.minLayoutIoU ?? 0.75;
         if (cmp.meanIoU < minIoU) failures.push(`layoutIoU ${cmp.meanIoU.toFixed(3)} < ${minIoU}`);
+      }
+
+      const responsiveViewports = normalizeResponsiveViewports(expected.responsiveViewports);
+      let responsiveReport: ResponsiveAuditReport | null = null;
+      if (responsiveViewports.length > 0) {
+        const snapshots = await capturePlaywrightResponsiveSnapshots(page, responsiveViewports, viewport);
+        responsiveReport = auditResponsiveViewports(snapshots);
+        applyResponsiveReport(responsiveReport, failures, metrics, diff);
       }
 
       const telemetryNow = telemetry.collect();
@@ -330,11 +567,14 @@ async function verifyRouteWithPlaywright(
       metrics.pageErrors = telemetryNow.pageErrors.length;
       metrics.serverErrors = serverErrorResponses.length;
 
+      const hasDiff = Object.keys(diff).length > 0;
       const score =
         invariant.severity === "soft" && typeof metrics.layoutIoU === "number"
-          ? metrics.layoutIoU
-          : (failures.length ? 0 : 1);
-      return { status: failures.length ? "fail" : "pass", score, failures, metrics };
+          ? (responsiveReport ? Math.min(metrics.layoutIoU, responsiveReport.score) : metrics.layoutIoU)
+          : invariant.severity === "soft" && responsiveReport
+            ? (failures.length ? responsiveReport.score : 1)
+            : (failures.length ? 0 : 1);
+      return { status: failures.length ? "fail" : "pass", score, failures, metrics, ...(hasDiff ? { diff } : {}) };
     } finally {
       await pageHandle.close();
     }

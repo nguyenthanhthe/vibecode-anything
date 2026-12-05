@@ -407,7 +407,11 @@ test("WS-3B Test 1: video dense backfill + --crop -> live loopback HTTP URL veri
     if (prevVaultDir === undefined) delete process.env.VIBECODE_VAULT_DIR;
     else process.env.VIBECODE_VAULT_DIR = prevVaultDir;
     if (server) await closeServer(server);
-    fs.rmSync(rootTmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    try {
+      fs.rmSync(rootTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // Windows AV/indexer transient EPERM on os.tmpdir cleanup
+    }
   }
 });
 
@@ -593,7 +597,11 @@ process.exit(0);
     assert.equal(fixedReport.gate.passed, true);
     assert.equal(fixedReport.antiCheat?.status, "clean");
   } finally {
-    fs.rmSync(rootTmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    try {
+      fs.rmSync(rootTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // Windows AV/indexer transient EPERM on os.tmpdir cleanup
+    }
   }
 });
 
@@ -849,6 +857,10 @@ test("WS-3B Test 3: authenticated loopback SPA/API via real CLI --from-har --hea
     );
   } finally {
     await Promise.all([closeServer(fixed.server), closeServer(broken.server)]);
-    fs.rmSync(rootTmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    try {
+      fs.rmSync(rootTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // Windows AV/indexer transient EPERM on os.tmpdir cleanup
+    }
   }
 });

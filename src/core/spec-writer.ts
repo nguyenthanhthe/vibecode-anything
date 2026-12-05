@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, resolveWorkspace } from "./store.js";
-import { redactHeaders } from "../ingestors/trace.js";
+import { redactSensitiveText } from "./security.js";
+import { isSensitiveQueryParam, redactHeaders } from "../ingestors/trace.js";
 import type {
   BBox,
+  ContractFixtures,
   ContractSlice,
   ContractV02,
   FsEffectEntry,
@@ -104,8 +106,69 @@ function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean
   return Object.keys(record).some((key) => record[key] !== undefined);
 }
 
+const SENSITIVE_SPEC_VAR_RE =
+  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.-])(?:auth|sid|sig|signature)(?:$|[_.-])/i;
+const FORBIDDEN_SPEC_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_PLUGIN_SPEC_DEPTH = 16;
+
+function redactPluginSpecValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return redactSensitiveText(value);
+  if (value === null || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "object") return value;
+  if (depth >= MAX_PLUGIN_SPEC_DEPTH) return "[Truncated]";
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactPluginSpecValue(item, depth + 1, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_SPEC_KEYS.has(key) || entry === undefined) continue;
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === "headers" && entry && typeof entry === "object" && !Array.isArray(entry)) {
+        out[key] = redactSpecHeaders(entry as Record<string, string>);
+      } else if (SENSITIVE_SPEC_VAR_RE.test(key)) {
+        out[key] = "[REDACTED]";
+      } else {
+        out[key] = redactPluginSpecValue(entry, depth + 1, seen);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 function redactSpecHeaders(headers: Record<string, string> | undefined): Record<string, string> {
   return redactHeaders(headers, "mask");
+}
+
+function redactSpecVars(vars: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    out[k] = SENSITIVE_SPEC_VAR_RE.test(k) ? "[REDACTED]" : v;
+  }
+  return out;
+}
+
+function redactWorkflowStepsForSpec(steps: unknown[]): unknown[] {
+  return steps.map((step) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return step;
+    const rec = { ...(step as Record<string, unknown>) };
+    if (rec.headers && typeof rec.headers === "object" && !Array.isArray(rec.headers)) {
+      rec.headers = redactSpecHeaders(rec.headers as Record<string, string>);
+    }
+    if (rec.expected && typeof rec.expected === "object" && !Array.isArray(rec.expected)) {
+      const exp = { ...(rec.expected as Record<string, unknown>) };
+      if (exp.headers && typeof exp.headers === "object" && !Array.isArray(exp.headers)) {
+        exp.headers = redactSpecHeaders(exp.headers as Record<string, string>);
+      }
+      rec.expected = exp;
+    }
+    return rec;
+  });
 }
 
 function pushTextAssertionBlock(lines: string[], label: string, value: string): void {
@@ -431,6 +494,93 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderHttpWorkflowInvariant(lines: string[], inv: Invariant): void {
+  const { input } = inv;
+
+  if (typeof input.cookieJar === "boolean") {
+    lines.push(`- **Cookie Jar:** \`${String(input.cookieJar)}\``);
+  }
+  if (hasNonEmptyRecord(input.vars)) {
+    lines.push("- **Variables:**");
+    lines.push(renderJsonBlock(redactSpecVars(input.vars as Record<string, string>)));
+  }
+  if (Array.isArray(input.steps) && input.steps.length > 0) {
+    lines.push("- **Workflow Steps:**");
+    lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.steps), true));
+  }
+  if (Array.isArray(input.finallySteps) && input.finallySteps.length > 0) {
+    lines.push("- **Finally Steps:**");
+    lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.finallySteps), true));
+  }
+}
+
+function renderHttpStreamInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+
+  if (typeof input.format === "string") {
+    lines.push(`- **Stream Format:** ${inlineCode(input.format)}`);
+  }
+  renderHttpInvariant(lines, inv);
+  if (typeof input.maxBytes === "number") {
+    lines.push(`- **Max Bytes:** \`${input.maxBytes}\``);
+  }
+  if (typeof input.maxEvents === "number") {
+    lines.push(`- **Input Max Events:** \`${input.maxEvents}\``);
+  }
+  if (typeof expected.minEvents === "number") {
+    lines.push(`- **Min Events:** \`${expected.minEvents}\``);
+  }
+  if (typeof expected.maxEvents === "number") {
+    lines.push(`- **Max Events:** \`${expected.maxEvents}\``);
+  }
+  if (typeof expected.maxDurationMs === "number") {
+    lines.push(`- **Max Duration (ms):** \`${expected.maxDurationMs}\``);
+  }
+  if (typeof expected.forbidMalformedEvents === "boolean") {
+    lines.push(`- **Forbid Malformed Events:** \`${String(expected.forbidMalformedEvents)}\``);
+  }
+  if (Array.isArray(expected.orderedEvents) && expected.orderedEvents.length > 0) {
+    lines.push("- **Ordered Events:**");
+    lines.push(renderJsonBlock(expected.orderedEvents, true));
+  }
+  if (expected.terminalEvent !== undefined) {
+    lines.push("- **Terminal Event:**");
+    lines.push(renderJsonBlock(expected.terminalEvent));
+  }
+}
+
+function renderWsProtocolInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+
+  if (typeof input.path === "string") {
+    lines.push(`- **Path:** ${inlineCode(input.path)}`);
+  }
+  if (hasNonEmptyRecord(input.query)) {
+    lines.push("- **Query:**");
+    lines.push(renderJsonBlock(input.query));
+  }
+  if (hasNonEmptyRecord(input.headers)) {
+    const safeHeaders = redactSpecHeaders(input.headers);
+    if (hasNonEmptyRecord(safeHeaders)) {
+      lines.push("- **Request Headers:**");
+      lines.push(renderJsonBlock(safeHeaders));
+    }
+  }
+  if (typeof input.maxMessageBytes === "number") {
+    lines.push(`- **Max Message Bytes:** \`${input.maxMessageBytes}\``);
+  }
+  if (Array.isArray(input.steps) && input.steps.length > 0) {
+    lines.push("- **Protocol Steps:**");
+    lines.push(renderJsonBlock(input.steps, true));
+  }
+  if (typeof expected.closeCode === "number") {
+    lines.push(`- **Expected Close Code:** \`${expected.closeCode}\``);
+  }
+  if (typeof expected.maxDurationMs === "number") {
+    lines.push(`- **Max Duration (ms):** \`${expected.maxDurationMs}\``);
+  }
+}
+
 function formatImageDimensions(dims: ImageDimensionsExpected): string {
   const parts: string[] = [];
   if (typeof dims.width === "number" || typeof dims.height === "number") {
@@ -571,6 +721,253 @@ function renderRepoExportsInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderPluginSvgA11yInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **SVG Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (typeof expected.requireViewBox === "boolean") {
+    lines.push(`- **Require ViewBox:** \`${String(expected.requireViewBox)}\``);
+  }
+  if (typeof expected.requireAccessibleName === "boolean") {
+    lines.push(`- **Require Accessible Name:** \`${String(expected.requireAccessibleName)}\``);
+  }
+  if (typeof expected.minElements === "number" && Number.isFinite(expected.minElements)) {
+    lines.push(`- **Min Graphical Elements:** \`${expected.minElements}\``);
+  }
+  if (Array.isArray(expected.requiredIds) && expected.requiredIds.length > 0) {
+    const ids = expected.requiredIds
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+      .map((id) => inlineCode(redactSensitiveText(id)));
+    if (ids.length > 0) {
+      lines.push(`- **Required IDs:** ${ids.join(", ")}`);
+    }
+  }
+}
+
+function renderPluginStateFileInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **State File Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (Array.isArray(input.ignorePaths) && input.ignorePaths.length > 0) {
+    const ignored = input.ignorePaths
+      .filter((p): p is string => typeof p === "string" && p.length > 0)
+      .map((p) => inlineCode(redactSensitiveText(p)));
+    if (ignored.length > 0) {
+      lines.push(`- **Ignore Paths:** ${ignored.join(", ")}`);
+    }
+  }
+  if (expected.jsonSchema !== undefined) {
+    lines.push("- **JSON Schema:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSchema), true));
+  }
+  if (expected.jsonSubset !== undefined) {
+    lines.push("- **JSON Subset:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSubset), true));
+  }
+  if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
+    const safePaths = expected.jsonPaths.map((jp) => ({
+      path: redactSensitiveText(jp.path),
+      ...(jp.equals !== undefined ? { equals: redactPluginSpecValue(jp.equals) } : {}),
+      ...(typeof jp.matches === "string" ? { matches: redactSensitiveText(jp.matches) } : {})
+    }));
+    renderJsonPaths(lines, safePaths);
+  }
+}
+
+const UI_VARS_TEMPLATE_RE = /^\{\{\s*vars\.[A-Za-z0-9_.-]+\s*\}\}$/;
+
+/** Mask literal values (typed input, storage values) unless they are `{{vars.NAME}}` templates. */
+function maskUiStateValue(value: unknown): string {
+  return typeof value === "string" && UI_VARS_TEMPLATE_RE.test(value.trim()) ? value.trim() : "[REDACTED]";
+}
+
+function describeUiStateCheck(raw: unknown, idx: number): string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return `${inlineCode(`check-${idx + 1}`)}: invalid (not an object)`;
+  const c = raw as Record<string, unknown>;
+  const kind = typeof c.kind === "string" && c.kind ? c.kind : "unknown";
+  const id = typeof c.id === "string" && c.id.trim() ? c.id.trim() : `${kind}-${idx + 1}`;
+  const safe = (v: unknown): string => inlineCode(redactSensitiveText(String(v)));
+  const parts: string[] = [];
+  if (typeof c.selector === "string" && c.selector) parts.push(`selector ${safe(c.selector)}`);
+  if (Array.isArray(c.expectedFocusOrder) && c.expectedFocusOrder.length > 0) {
+    parts.push(`focus order ${c.expectedFocusOrder.filter((s) => typeof s === "string").map(safe).join(" → ")}`);
+  }
+  if (typeof c.count === "number") parts.push(`count ${c.count}`);
+  if (typeof c.expectVisible === "string") parts.push(`expect visible ${safe(c.expectVisible)}`);
+  if (typeof c.expectClass === "string") parts.push(`expect class ${safe(c.expectClass)}`);
+  if (c.expectAttr && typeof c.expectAttr === "object" && !Array.isArray(c.expectAttr)) {
+    parts.push(`expect attrs ${inlineCode(stableJson(redactPluginSpecValue(c.expectAttr), 0))}`);
+  }
+  for (const flag of ["expectFocused", "expectVisibleFocusRing", "expectDisabled", "expectRoleAlert", "expectExists", "expectAbsent"] as const) {
+    if (typeof c[flag] === "boolean") parts.push(`${flag}=${String(c[flag])}`);
+  }
+  if (typeof c.expectAriaInvalid === "string") parts.push(`aria-invalid=${safe(c.expectAriaInvalid)}`);
+  const texts = typeof c.expectTextContains === "string" ? [c.expectTextContains] : Array.isArray(c.expectTextContains) ? c.expectTextContains : [];
+  if (texts.length > 0) parts.push(`text contains ${texts.filter((t) => typeof t === "string").map(safe).join(", ")}`);
+  if (c.trigger && typeof c.trigger === "object" && !Array.isArray(c.trigger)) {
+    const t = c.trigger as Record<string, unknown>;
+    const action = typeof t.action === "string" ? t.action : "?";
+    const target = typeof t.selector === "string" ? ` ${safe(t.selector)}` : "";
+    const value = t.value !== undefined ? ` = ${inlineCode(maskUiStateValue(t.value))}` : "";
+    const key = typeof t.key === "string" ? ` key ${safe(t.key)}` : "";
+    parts.push(`trigger ${action}${target}${value}${key}`);
+  }
+  if (kind === "storage") {
+    const area = c.area === "sessionStorage" ? "sessionStorage" : "localStorage";
+    if (typeof c.key === "string") parts.push(`${area}[${safe(c.key)}]`);
+    if (c.expectEquals !== undefined) parts.push(`equals ${inlineCode(maskUiStateValue(c.expectEquals))}`);
+    if (c.expectContains !== undefined) parts.push(`contains ${inlineCode(maskUiStateValue(c.expectContains))}`);
+  }
+  return `${inlineCode(redactSensitiveText(id))} (${escapeFence(kind)})${parts.length ? `: ${parts.join("; ")}` : ""}`;
+}
+
+function renderWebUiStatesInvariant(lines: string[], inv: Invariant): void {
+  const { input } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (input.headers && typeof input.headers === "object" && !Array.isArray(input.headers)) {
+    lines.push("- **Headers:**");
+    lines.push(renderJsonBlock(redactSpecHeaders(input.headers as Record<string, string>)));
+  }
+  const checks = Array.isArray(input.checks) ? (input.checks as unknown[]) : [];
+  if (checks.length === 0) {
+    lines.push("- **UI State Checks:** none (invalid: `web_ui_states` requires a non-empty `checks` array)");
+    return;
+  }
+  lines.push(`- **UI State Checks (${checks.length}):**`);
+  checks.forEach((check, i) => lines.push(`  - ${describeUiStateCheck(check, i)}`));
+}
+
+function redactSpecQuery(query: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(query)) {
+    if (FORBIDDEN_SPEC_KEYS.has(k) || v === undefined) continue;
+    if (isSensitiveQueryParam(k) || SENSITIVE_SPEC_VAR_RE.test(k)) {
+      out[k] = "[REDACTED]";
+    } else if (typeof v === "string") {
+      out[k] = redactSensitiveText(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function renderPerfBudgetInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  const kind =
+    input.kind === "http" || input.kind === "command"
+      ? input.kind
+      : inv.domain === "cli" || (Array.isArray(input.args) && typeof input.path !== "string")
+        ? "command"
+        : "http";
+
+  lines.push(`- **Kind:** ${inlineCode(kind)}`);
+  if (kind === "http") {
+    if (typeof input.method === "string" && input.method.trim().length > 0) {
+      lines.push(`- **Method:** ${inlineCode(redactSensitiveText(input.method.trim().toUpperCase()))}`);
+    }
+    if (typeof input.path === "string" && input.path.trim().length > 0) {
+      lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+    }
+    if (hasNonEmptyRecord(input.query)) {
+      lines.push("- **Query:**");
+      lines.push(renderJsonBlock(redactSpecQuery(input.query as Record<string, unknown>)));
+    }
+    if (hasNonEmptyRecord(input.headers)) {
+      const safeHeaders = redactSpecHeaders(input.headers);
+      if (hasNonEmptyRecord(safeHeaders)) {
+        lines.push("- **Request Headers:**");
+        lines.push(renderJsonBlock(safeHeaders));
+      }
+    }
+    if (input.body !== undefined && input.body !== null) {
+      if (typeof input.body === "string") {
+        pushTextAssertionBlock(lines, "Request Body", redactSensitiveText(input.body));
+      } else {
+        lines.push("- **Request Body:**");
+        lines.push(renderJsonBlock(redactPluginSpecValue(input.body), true));
+      }
+    }
+  } else {
+    if (Array.isArray(input.args)) {
+      const argsText =
+        input.args.length > 0
+          ? input.args.map((a) => inlineCode(redactSensitiveText(String(a)))).join(" ")
+          : "`(none)`";
+      lines.push(`- **Args:** ${argsText}`);
+    }
+    if (hasNonEmptyRecord(input.env)) {
+      lines.push("- **Env:**");
+      lines.push(renderJsonBlock(redactPluginSpecValue(input.env)));
+    }
+    if (typeof input.cwd === "string" && input.cwd.length > 0) {
+      lines.push(`- **Working Directory:** ${inlineCode(redactSensitiveText(input.cwd))}`);
+    }
+  }
+  if (hasNonEmptyRecord(input.vars)) {
+    const safeVars: Record<string, string> = {};
+    for (const [k, v] of Object.entries(redactSpecVars(input.vars as Record<string, string>))) {
+      safeVars[k] = redactSensitiveText(v);
+    }
+    lines.push("- **Variables:**");
+    lines.push(renderJsonBlock(safeVars));
+  }
+  if (typeof input.runs === "number" && Number.isFinite(input.runs)) {
+    lines.push(`- **Runs:** \`${input.runs}\``);
+  }
+  if (typeof input.warmupRuns === "number" && Number.isFinite(input.warmupRuns)) {
+    lines.push(`- **Warmup Runs:** \`${input.warmupRuns}\``);
+  }
+  if (typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)) {
+    lines.push(`- **Timeout (ms):** \`${input.timeoutMs}\``);
+  }
+  if (expected.status !== undefined) {
+    lines.push(`- **Expected Status:** ${formatNumberOrArray(expected.status)}`);
+  }
+  if (expected.exitCode !== undefined) {
+    lines.push(`- **Expected Exit Code:** ${formatNumberOrArray(expected.exitCode)}`);
+  }
+  const budgetLabels: Array<[keyof typeof expected, string]> = [
+    ["maxP50Ms", "Max P50 Latency (ms)"],
+    ["maxP95Ms", "Max P95 Latency (ms)"],
+    ["maxP99Ms", "Max P99 Latency (ms)"],
+    ["maxMeanMs", "Max Mean Latency (ms)"],
+    ["maxDurationMs", "Max Duration (ms)"],
+    ["minBytes", "Min Payload Bytes"],
+    ["maxBytes", "Max Payload Bytes"],
+    ["maxErrorRate", "Max Error Rate"]
+  ];
+  for (const [key, label] of budgetLabels) {
+    const val = expected[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      lines.push(`- **${label}:** \`${val}\``);
+    }
+  }
+}
+
+function renderGenericPluginInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected, tolerance } = inv;
+  if (typeof input.path === "string" && input.path.trim().length > 0) {
+    lines.push(`- **Path:** ${inlineCode(redactSensitiveText(input.path))}`);
+  }
+  if (hasNonEmptyRecord(input)) {
+    lines.push("- **Plugin Input:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(input), true));
+  }
+  if (hasNonEmptyRecord(expected)) {
+    lines.push("- **Plugin Expected:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected), true));
+  }
+  if (hasNonEmptyRecord(tolerance)) {
+    lines.push("- **Plugin Tolerance:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(tolerance), true));
+  }
+}
+
 function renderInvariantSection(inv: Invariant): string {
   const lines: string[] = [`### ${escapeFence(normalizeNewlines(inv.id))} (${inv.type}, ${inv.severity})`];
 
@@ -590,8 +987,23 @@ function renderInvariantSection(inv: Invariant): string {
     case "web_network":
       renderWebInvariant(lines, inv);
       break;
+    case "web_ui_states":
+      renderWebUiStatesInvariant(lines, inv);
+      break;
     case "http":
       renderHttpInvariant(lines, inv);
+      break;
+    case "http_workflow":
+      renderHttpWorkflowInvariant(lines, inv);
+      break;
+    case "http_stream":
+      renderHttpStreamInvariant(lines, inv);
+      break;
+    case "ws_protocol":
+      renderWsProtocolInvariant(lines, inv);
+      break;
+    case "perf_budget":
+      renderPerfBudgetInvariant(lines, inv);
       break;
     case "image_layout":
     case "image_perceptual":
@@ -603,13 +1015,44 @@ function renderInvariantSection(inv: Invariant): string {
     case "repo_exports":
       renderRepoExportsInvariant(lines, inv);
       break;
+    case "plugin_svg_a11y":
+      renderPluginSvgA11yInvariant(lines, inv);
+      break;
+    case "plugin_state_file":
+      renderPluginStateFileInvariant(lines, inv);
+      break;
     default: {
-      const _exhaustive: never = inv.type;
-      void _exhaustive;
+      renderGenericPluginInvariant(lines, inv);
+      break;
     }
   }
 
   return lines.join("\n");
+}
+
+function renderFixturesSection(fixtures: ContractFixtures | undefined): string | null {
+  if (!fixtures || typeof fixtures !== "object" || Array.isArray(fixtures)) return null;
+  const seedCount = Array.isArray(fixtures.seedFiles) ? fixtures.seedFiles.length : 0;
+  const snapshotCount = Array.isArray(fixtures.snapshotPaths) ? fixtures.snapshotPaths.length : 0;
+  const httpSetupCount = Array.isArray(fixtures.httpSetup) ? fixtures.httpSetup.length : 0;
+  const httpTeardownCount = Array.isArray(fixtures.httpTeardown) ? fixtures.httpTeardown.length : 0;
+  const cmdSetupCount = Array.isArray(fixtures.commandSetup) ? fixtures.commandSetup.length : 0;
+  const cmdTeardownCount = Array.isArray(fixtures.commandTeardown) ? fixtures.commandTeardown.length : 0;
+  if (seedCount + snapshotCount + httpSetupCount + httpTeardownCount + cmdSetupCount + cmdTeardownCount === 0) {
+    return null;
+  }
+
+  return [
+    "## Fixtures & Rollback",
+    "Declarative workspace fixtures run before verification and roll back afterward (values, file contents, and sensitive headers are omitted from this spec).",
+    "",
+    "| Phase | Count |",
+    "| :--- | :--- |",
+    `| Seed Files | ${seedCount} |`,
+    `| Snapshot Paths | ${snapshotCount} |`,
+    `| HTTP Setup / Teardown Hooks | ${httpSetupCount} / ${httpTeardownCount} |`,
+    `| Command Setup / Teardown Hooks | ${cmdSetupCount} / ${cmdTeardownCount} |`
+  ].join("\n");
 }
 
 function renderSlicesSection(slices: ContractSlice[], holdoutIds: Set<string>): string {
@@ -677,6 +1120,7 @@ export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number):
 
   const slices = Array.isArray(contract.slices) ? contract.slices : [];
   const slicesSection = renderSlicesSection(slices, holdoutIds);
+  const fixturesSection = renderFixturesSection(contract.fixtures);
 
   const visibleLines = ["## Visible Invariants"];
   if (visible.length === 0) {
@@ -696,6 +1140,7 @@ export function buildSpecMarkdown(contract: ContractV02, holdoutCount?: number):
     headerLines.join("\n"),
     rulesLines.join("\n"),
     slicesSection,
+    ...(fixturesSection ? [fixturesSection] : []),
     visibleLines.join("\n\n"),
     holdoutLines.join("\n")
   ];

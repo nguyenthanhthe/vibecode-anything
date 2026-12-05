@@ -92,9 +92,92 @@ export type {
 // Oracles
 export {
   getOracle,
+  redactRuntimeVarsDeep,
   verifyContract,
   verifyInvariant
 } from "./oracles/index.js";
+export {
+  evaluateStaticUiStates,
+  verifyUiStates
+} from "./oracles/ui-states.js";
+export type {
+  StaticUiStatesResult,
+  UiStateCheck,
+  UiStateCheckKind,
+  UiStateCheckOutcome,
+  UiStateTrigger
+} from "./oracles/ui-states.js";
+
+// Multi-domain targets & secret-safe runtime workflow variables
+export {
+  MAX_RUNTIME_VARS,
+  MAX_RUNTIME_VAR_VALUE_CHARS,
+  RUNTIME_VAR_ENV_PREFIX,
+  collectRuntimeSecretValues,
+  inferDomainForInvariant,
+  mergeRuntimeVars,
+  parseRuntimeVarEntries,
+  parseTargetMapEntries,
+  redactRuntimeVars,
+  resolveTargetForInvariant,
+  validateRuntimeVarsObject,
+  validateTargetMapObject
+} from "./core/target-map.js";
+export type { TargetMap } from "./core/target-map.js";
+export {
+  CookieJar,
+  interpolateWorkflowValue,
+  verifyHttpWorkflow
+} from "./oracles/http-workflow.js";
+export type {
+  HttpWorkflowInput,
+  HttpWorkflowStep,
+  HttpWorkflowStepExpected,
+  WorkflowScope,
+  WorkflowStepRecord,
+  WorkflowStepSummary
+} from "./oracles/http-workflow.js";
+export {
+  decodeWsFrames,
+  encodeWsClientFrame,
+  parseNdjsonText,
+  parseSseText,
+  verifyHttpStream,
+  verifyWsProtocol
+} from "./oracles/stream.js";
+export type {
+  DecodeWsFramesResult,
+  HttpStreamExpected,
+  HttpStreamInput,
+  NdjsonParseError,
+  NdjsonParseResult,
+  SseEvent,
+  StreamEventExpectation,
+  WsFrame,
+  WsProtocolExpected,
+  WsProtocolInput,
+  WsProtocolStep
+} from "./oracles/stream.js";
+export {
+  DEFAULT_PERF_RUNS,
+  DEFAULT_PERF_TIMEOUT_MS,
+  DEFAULT_PERF_WARMUP,
+  MAX_PERF_BODY_BYTES,
+  MAX_PERF_RUNS,
+  MAX_PERF_TIMEOUT_MS,
+  MAX_PERF_WARMUP,
+  computeLatencyPercentiles,
+  evaluatePerfBudget,
+  verifyPerfBudget
+} from "./oracles/perf-budget.js";
+export type {
+  LatencyPercentiles,
+  PerfBudgetEvaluation,
+  PerfBudgetInput,
+  PerfBudgetKind,
+  PerfBudgetSpec,
+  PerfSample
+} from "./oracles/perf-budget.js";
 
 // Parity scoring & holdout redaction
 export {
@@ -252,6 +335,8 @@ export {
   VALID_SEVERITIES,
   VALID_SLICE_STATUSES,
   VALID_TYPES,
+  VALID_INVARIANT_TYPES,
+  VALID_UI_STATE_CHECK_KINDS,
   assertValidContract,
   makeDefaultContract,
   normalizeContract,
@@ -442,7 +527,7 @@ export {
   updateSliceProgress
 } from "./core/slices.js";
 
-// Watch mode
+// Watch mode & diff-driven impact analysis
 export {
   formatPrettyWatchEvent,
   formatWatchEvent,
@@ -457,6 +542,25 @@ export type {
   WatchRunEvent,
   WatchRunReason
 } from "./core/watch.js";
+export {
+  MAX_IMPACT_FILE_BYTES,
+  MAX_IMPACT_FILES_INPUT,
+  MAX_IMPACT_GRAPH_FILES,
+  analyzeImpact,
+  buildLocalImportGraph,
+  collectTransitiveImporters,
+  extractLocalImportSpecifiers,
+  formatPrettyImpact,
+  getGitChangedFiles,
+  isImportGraphTruncated
+} from "./core/impact.js";
+export type {
+  GitChangedFilesOptions,
+  ImpactAnalysisOptions,
+  ImpactAnalysisReport,
+  ImpactFallbackReason,
+  InvariantImpactMatch
+} from "./core/impact.js";
 
 // Environment diagnostics (doctor)
 export {
@@ -514,11 +618,22 @@ export type {
   SpecKind
 } from "./discovery/discover.js";
 
+// Security helpers
+export {
+  FORBIDDEN_OBJECT_KEYS,
+  asciiLower,
+  hasCrossPlatformPathEscape,
+  isForbiddenObjectKey,
+  redactSensitiveText,
+  stripTerminalEscapes
+} from "./core/security.js";
+
 // Refactor safety lock
 export {
   LOCK_FILE,
   autoInferLockTarget,
   checkLockStatus,
+  computeCanonicalContractSha256,
   computeFileSha256,
   computeWorkspaceFingerprint,
   formatPrettyLock,
@@ -539,6 +654,145 @@ export type {
   LockProjectResult
 } from "./discovery/lock.js";
 
+// Static test-suite-to-contract importer
+export {
+  MAX_IMPORT_INVARIANTS,
+  MAX_IMPORT_SCAN_DEPTH,
+  MAX_IMPORT_TEST_FILE_BYTES,
+  MAX_IMPORT_TEST_FILES,
+  buildContractFromTests,
+  detectTestFramework,
+  formatPrettyTestImport,
+  ingestFromTests,
+  parseTestSuiteText,
+  scanTestSuitePath
+} from "./discovery/test-importer.js";
+export type {
+  ImportTestsOptions,
+  ImportTestsResult,
+  ImportedTestCase,
+  ParsedTestFile,
+  TestFramework
+} from "./discovery/test-importer.js";
+
+// Declarative stateful fixtures & guaranteed rollback
+export {
+  DEFAULT_FIXTURE_HOOK_TIMEOUT_MS,
+  MAX_FIXTURE_HOOK_TIMEOUT_MS,
+  MAX_FIXTURE_HOOKS,
+  MAX_FIXTURE_SEED_BYTES,
+  MAX_FIXTURE_SEED_FILES,
+  MAX_FIXTURE_SNAPSHOT_FILES,
+  MAX_FIXTURE_SNAPSHOT_PATHS,
+  MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES,
+  captureWorkspaceSnapshots,
+  formatPrettyFixtureSummary,
+  isSensitiveHeaderName,
+  restoreWorkspaceSnapshots,
+  runWithFixtures,
+  validateContractFixtures
+} from "./core/fixtures.js";
+export type {
+  ContractFixtures,
+  FixtureCommandHook,
+  FixtureExecutionOptions,
+  FixtureHttpHook,
+  FixturePhaseKind,
+  FixturePhaseRecord,
+  FixtureRunSummary,
+  FixtureSeedFile,
+  FixtureValidationResult,
+  FormatPrettyFixtureSummaryOptions,
+  RestoreWorkspaceSnapshotsResult,
+  WorkspaceSnapshot,
+  WorkspaceSnapshotDirEntry,
+  WorkspaceSnapshotEntry,
+  WorkspaceSnapshotFileEntry
+} from "./core/fixtures.js";
+
+// Diagnostics: spatial visual analysis, root-cause failure triage & flake detection
+export {
+  computeBBoxShiftVectors,
+  computeSpatialHeatmapFromFiles,
+  computeSpatialQuadrantHeatmap
+} from "./diagnostics/spatial.js";
+export type {
+  BBoxShiftVector,
+  SpatialCell,
+  SpatialHeatmapOptions,
+  SpatialHeatmapResult,
+  SpatialQuadrantId
+} from "./diagnostics/spatial.js";
+export {
+  buildRepairBrief,
+  classifyFailure,
+  diagnoseReport,
+  formatPrettyDiagnosis
+} from "./diagnostics/diagnose.js";
+export type {
+  DiagnoseReportOptions,
+  DiagnosisConfidence,
+  DiagnosisItem,
+  DiagnosisReport,
+  FailureCategory,
+  FailureClassification,
+  FormatPrettyDiagnosisOptions
+} from "./diagnostics/diagnose.js";
+export {
+  analyzeFlakes,
+  detectNondeterminismKinds,
+  formatPrettyFlake,
+  synthesizeNormalizeRules
+} from "./diagnostics/flake.js";
+export type {
+  AnalyzeFlakesOptions,
+  FlakeAnalysisReport,
+  FlakeClassification,
+  FormatPrettyFlakeOptions,
+  InvariantFlakeReport,
+  NondeterminismKind,
+  SuggestedNormalizeRule
+} from "./diagnostics/flake.js";
+export {
+  DEFAULT_MAX_HARDENING_BRIEF_CHARS,
+  DEFAULT_MIN_STRENGTH_SCORE,
+  auditContractStrength,
+  formatPrettyMutationAudit,
+  scoreToGrade
+} from "./diagnostics/mutation-audit.js";
+export type {
+  InvariantStrengthScore,
+  MutationAuditOptions,
+  MutationAuditReport,
+  MutationRisk,
+  MutationRiskSeverity,
+  StrengthGrade
+} from "./diagnostics/mutation-audit.js";
+export {
+  DEFAULT_MAX_TREND_BRIEF_CHARS,
+  DEFAULT_TREND_WINDOW,
+  MAX_TRENDS_FILE_BYTES,
+  MAX_TREND_ENTRIES,
+  TRENDS_FILE,
+  analyzeTrends,
+  appendTrendEntry,
+  buildTrendEntry,
+  formatPrettyTrends,
+  readTrendEntries,
+  renderSparkline
+} from "./diagnostics/trends.js";
+export type {
+  AnalyzeTrendsOptions,
+  FormatPrettyTrendsOptions,
+  HotspotEntry,
+  LatencyDriftSummary,
+  RecordTrendOptions,
+  TrendDirection,
+  TrendEntry,
+  TrendInvariantSample,
+  TrendReport
+} from "./diagnostics/trends.js";
+
 // Client MCP + skill setup
 export {
   SUPPORTED_CLIENTS,
@@ -549,6 +803,91 @@ export {
 export {
   createMcpServer
 } from "./mcp/server.js";
+
+// Semantic visual verification, WCAG 2.1 contrast & design tokens
+export {
+  VALID_VERIFY_MODES,
+  applyVerifyModeToInvariant,
+  auditWcagContrast,
+  computeContrastRatio,
+  computeRelativeLuminance,
+  extractDesignTokens,
+  formatPrettyWcagAudit,
+  parseHexColor,
+  rgbToHex
+} from "./core/visual-semantic.js";
+export type {
+  DesignTokenReport,
+  RgbColor,
+  SemanticModeDecision,
+  VerifyMode,
+  WcagContrastAuditReport,
+  WcagContrastViolation,
+  WcagLevel
+} from "./core/visual-semantic.js";
+
+// Multi-viewport responsive layout audit
+export {
+  DEFAULT_RESPONSIVE_VIEWPORTS,
+  auditResponsiveViewport,
+  auditResponsiveViewports,
+  detectClippedOrTinyTargets,
+  detectElementOverlaps,
+  detectHorizontalOverflow,
+  extractResponsiveSnapshotFromHtml,
+  formatPrettyResponsive
+} from "./core/responsive.js";
+export type {
+  ResponsiveAuditOptions,
+  ResponsiveAuditReport,
+  ResponsiveElementBox,
+  ResponsiveIssue,
+  ResponsiveIssueKind,
+  ResponsiveViewportName,
+  ResponsiveViewportSnapshot,
+  ResponsiveViewportSpec,
+  ViewportAuditResult
+} from "./core/responsive.js";
+
+// Bounded parallel scheduler
+export {
+  DEFAULT_VERIFY_CONCURRENCY,
+  MAX_VERIFY_CONCURRENCY,
+  normalizeConcurrency,
+  runBoundedParallel
+} from "./core/scheduler.js";
+export type {
+  BoundedParallelOptions
+} from "./core/scheduler.js";
+
+// Local Plugin SDK & built-in reference plugins
+export {
+  DEFAULT_PLUGIN_TIMEOUT_MS,
+  MAX_PLUGIN_TIMEOUT_MS,
+  MIN_PLUGIN_TIMEOUT_MS,
+  PluginRegistry,
+  RESERVED_CORE_DOMAINS,
+  RESERVED_CORE_INVARIANT_TYPES,
+  loadLocalPlugins,
+  runWithPluginTimeout
+} from "./plugins/registry.js";
+export type {
+  IngestorPlugin,
+  LoadLocalPluginsOptions,
+  LoadLocalPluginsResult,
+  OraclePlugin,
+  PluginKind,
+  PluginSummary,
+  RegisterPluginOptions,
+  ReporterPlugin,
+  VibecodePlugin
+} from "./plugins/registry.js";
+export {
+  createDefaultPluginRegistry,
+  ndjsonSummaryReporterPlugin,
+  stateFileDiffOraclePlugin,
+  svgA11yOraclePlugin
+} from "./plugins/builtins.js";
 
 // Structured errors & diagnostics
 export {

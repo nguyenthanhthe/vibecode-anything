@@ -13,8 +13,10 @@ import {
   comparePalettes,
   extractLayoutRegions,
   compareRegionsIoU,
+  estimateTypographyBands,
   writeDiffPng
 } from "../core/visual.js";
+import { auditWcagContrast, type WcagContrastAuditReport } from "../core/visual-semantic.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import type {
   DecodedImage,
@@ -23,8 +25,47 @@ import type {
   OracleContext,
   OracleInvariantOutcome,
   RgbaImage,
-  VerifyDeps
+  VerifyDeps,
+  VerifyMode
 } from "../core/types.js";
+
+function applyWcagAudit(
+  candImg: RgbaImage,
+  level: "AA" | "AAA",
+  failures: string[],
+  metrics: Record<string, unknown>,
+  diff: Record<string, unknown>
+): WcagContrastAuditReport {
+  const wcag = auditWcagContrast(candImg, { level });
+  metrics.wcagAudit = {
+    passed: wcag.passed,
+    level: wcag.level,
+    worstContrastRatio: wcag.worstContrastRatio,
+    violationsCount: wcag.violations.length,
+    checkedRegions: wcag.checkedRegions,
+    minRequiredRatio: wcag.minRequiredRatio,
+    designTokens: wcag.designTokens
+  };
+  if (!wcag.passed) {
+    for (const v of wcag.violations.slice(0, 10)) {
+      failures.push(
+        `WCAG ${v.level} contrast ratio ${v.contrastRatio.toFixed(2)}:1 < ${v.requiredRatio.toFixed(1)}:1 ` +
+          `in region ${v.regionId} (${v.foregroundHex} on ${v.backgroundHex})`
+      );
+    }
+    if (wcag.violations.length > 10) {
+      failures.push(`WCAG ${wcag.level} contrast audit found ${wcag.violations.length} total contrast violations`);
+    }
+    diff.wcagViolations = wcag.violations;
+  }
+  return wcag;
+}
+
+function wcagAuditScore(wcag: WcagContrastAuditReport | null): number {
+  if (!wcag || wcag.passed) return 1;
+  const req = wcag.minRequiredRatio > 0 ? wcag.minRequiredRatio : 4.5;
+  return Math.max(0, Math.min(0.99, wcag.worstContrastRatio / req));
+}
 
 function assertValidPngHeaderIfPng(filePath: string): void {
   if (path.extname(filePath).toLowerCase() !== ".png") return;
@@ -169,12 +210,17 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
   assertValidPngHeaderIfPng(candPath);
   const expected = invariant.expected || {};
   const tolerance = invariant.tolerance || {};
+  const mode: VerifyMode = ctx.mode ?? "exact";
+  const skipPalette = mode === "reskin" || mode === "structural";
+  const runWcag = mode === "reskin" || expected.wcagLevel !== undefined;
 
   const expectedPalette = Array.isArray(expected.palette) ? expected.palette : [];
   const expectedRegions = Array.isArray(expected.regions) ? expected.regions : [];
+  const expectedTypography = Array.isArray(expected.typographyHierarchy) ? expected.typographyHierarchy : [];
   const hasPalette = expectedPalette.length > 0;
   const hasRegions = expectedRegions.length > 0;
-  const needsPixels = Boolean(expected.nonBlank) || hasPalette || hasRegions;
+  const hasTypography = expectedTypography.length > 0;
+  const needsPixels = Boolean(expected.nonBlank) || (hasPalette && !skipPalette) || hasRegions || runWcag;
 
   if (!needsPixels) {
     const refDims = readImageDimensions(fs.readFileSync(refPath));
@@ -197,6 +243,7 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
   const candImg = await decodeCached(candPath, ctx, deps);
 
   const failures: string[] = [];
+  const diff: Record<string, unknown> = {};
   const metrics: Record<string, unknown> = {
     referencePath: refPath,
     candidatePath: candPath,
@@ -231,11 +278,11 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
     metrics.nonBlank = !failures.some((f) => f.includes("blank"));
   }
 
-  // Soft metrics: palette/regions
+  // Soft metrics: palette/regions/typography/WCAG
   let paletteSimilarity = 1;
   let regionIoU = 1;
 
-  if (hasPalette) {
+  if (hasPalette && !skipPalette) {
     const candPalette = extractPalette(candImg, expectedPalette.length);
     paletteSimilarity = comparePalettes(expectedPalette, candPalette);
     metrics.paletteSimilarity = paletteSimilarity;
@@ -251,14 +298,33 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
     const minIoU = typeof tolerance.minLayoutIoU === "number" ? tolerance.minLayoutIoU : 0.75;
     if (regionIoU < minIoU) failures.push(`regionIoU ${regionIoU.toFixed(3)} < ${minIoU}`);
   }
-
-  if (failures.length > 0) {
-    // Hard dimension mismatch should fail; soft palette/region also fail when invoked as soft invariant under strict gate handled by scorer.
-    // Status here is pass/fail; scorer applies severity/gate.
-    return { status: "fail", score: invariant.severity === "hard" ? 0 : Math.min(paletteSimilarity, regionIoU), failures, metrics };
+  if (mode === "reskin" && hasTypography) {
+    const candTypography = estimateTypographyBands(candImg);
+    metrics.typographyHierarchy = candTypography;
+    if (candTypography.length === 0) {
+      failures.push("typography structure missing (expected typography bands, found 0)");
+    }
   }
 
-  const score = invariant.severity === "hard" ? 1 : Math.min(paletteSimilarity, regionIoU);
+  const wcag = runWcag
+    ? applyWcagAudit(candImg, expected.wcagLevel ?? "AA", failures, metrics, diff)
+    : null;
+  const wcagScore = wcagAuditScore(wcag);
+  const hasDiff = Object.keys(diff).length > 0;
+
+  if (failures.length > 0) {
+    // Hard dimension mismatch should fail; soft palette/region/WCAG also fail when invoked as soft invariant under strict gate handled by scorer.
+    // Status here is pass/fail; scorer applies severity/gate.
+    return {
+      status: "fail",
+      score: invariant.severity === "hard" ? 0 : Math.min(paletteSimilarity, regionIoU, wcagScore),
+      failures,
+      metrics,
+      ...(hasDiff ? { diff } : {})
+    };
+  }
+
+  const score = invariant.severity === "hard" ? 1 : Math.min(paletteSimilarity, regionIoU, wcagScore);
   return { status: "pass", score, failures: [], metrics };
 }
 
@@ -267,7 +333,41 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
   const candPath = await resolveCandidatePath(invariant, ctx, deps);
   assertValidPngHeaderIfPng(refPath);
   assertValidPngHeaderIfPng(candPath);
+  const expected = invariant.expected || {};
   const tolerance = invariant.tolerance || {};
+  const mode: VerifyMode = ctx.mode ?? "exact";
+
+  if (mode === "reskin") {
+    const candImg = await decodeCached(candPath, ctx, deps);
+    const failures: string[] = [];
+    const diff: Record<string, unknown> = {};
+    const metrics: Record<string, unknown> = {
+      referencePath: refPath,
+      candidatePath: candPath,
+      candidate: { width: candImg.width, height: candImg.height },
+      mode: "reskin"
+    };
+    const dimFailures = checkDimensions(expected.dimensions, { width: candImg.width, height: candImg.height });
+    if (dimFailures.length > 0) {
+      failures.push(...dimFailures);
+      metrics.dimensionMismatch = true;
+    }
+    const wcag = applyWcagAudit(candImg, expected.wcagLevel ?? "AA", failures, metrics, diff);
+    const hasDiff = Object.keys(diff).length > 0;
+    const score =
+      failures.length === 0
+        ? 1
+        : dimFailures.length > 0 || invariant.severity === "hard"
+          ? 0
+          : wcagAuditScore(wcag);
+    return {
+      status: failures.length > 0 ? "fail" : "pass",
+      score,
+      failures,
+      metrics,
+      ...(hasDiff ? { diff } : {})
+    };
+  }
 
   const refImg = await decodeCached(refPath, ctx, deps);
   const candImg = await decodeCached(candPath, ctx, deps);
@@ -299,24 +399,32 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
     dimensionMismatch: ssimRes.dimensionMismatch || diffRes.dimensionMismatch
   };
 
+  const diff: Record<string, unknown> = {};
+  const wcag = expected.wcagLevel !== undefined
+    ? applyWcagAudit(candImg, expected.wcagLevel, failures, metrics, diff)
+    : null;
+
   let diffArtifact: string | null = null;
   if (failures.length > 0) {
     try {
       diffArtifact = writeDiffArtifact(diffRes.diffMask, invariant, ctx);
       metrics.diffPng = diffArtifact;
+      diff.diffPng = diffArtifact;
     } catch {
       // ignore diff write failures
     }
   }
 
   // Continuous score for soft perceptual: blend ssim and pixel match
-  const score = Math.max(0, Math.min(1, (ssimRes.ssim * 0.7) + ((1 - diffRes.diffRatio) * 0.3)));
+  const baseScore = Math.max(0, Math.min(1, (ssimRes.ssim * 0.7) + ((1 - diffRes.diffRatio) * 0.3)));
+  const score = wcag && !wcag.passed ? Math.min(baseScore, wcagAuditScore(wcag)) : baseScore;
+  const hasDiff = Object.keys(diff).length > 0;
   return {
     status: failures.length > 0 ? "fail" : "pass",
     score,
     failures,
     metrics,
-    ...(diffArtifact ? { diff: { diffPng: diffArtifact } } : {})
+    ...(hasDiff ? { diff } : {})
   };
 }
 

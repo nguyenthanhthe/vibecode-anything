@@ -11,6 +11,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
 import { createMcpServer } from "../dist/mcp/server.js";
+import { encodePng } from "../dist/core/png.js";
 import type { AdapterProbeResults } from "../dist/core/types.js";
 
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -213,9 +214,11 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
     assert.deepEqual(
       toolsRes.result.tools.map((t) => t.name).sort(),
       [
+        "vibecode_diagnose",
         "vibecode_diff",
         "vibecode_discover",
         "vibecode_doctor",
+        "vibecode_flake",
         "vibecode_ingest",
         "vibecode_lock",
         "vibecode_report",
@@ -274,6 +277,34 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
     assert.equal(props.junitPath?.type, "string");
     assert.equal(props.noReport?.type, "boolean");
     assert.equal(props.label?.type, "string");
+
+    const diagnoseTool = toolsRes.result.tools.find((t) => t.name === "vibecode_diagnose");
+    assert.ok(diagnoseTool, "Expected vibecode_diagnose in tools/list");
+    assert.equal(diagnoseTool.inputSchema.type, "object");
+    assert.equal(diagnoseTool.inputSchema.additionalProperties, false);
+    const diagProps = diagnoseTool.inputSchema.properties ?? {};
+    assert.equal(diagProps.includeVisualHeatmap?.type, "boolean");
+    assert.equal(diagProps.maxBriefChars?.type, "integer");
+    assert.equal(diagProps.briefOnly?.type, "boolean");
+
+    const flakeTool = toolsRes.result.tools.find((t) => t.name === "vibecode_flake");
+    assert.ok(flakeTool, "Expected vibecode_flake in tools/list");
+    assert.equal(flakeTool.inputSchema.type, "object");
+    assert.equal(flakeTool.inputSchema.additionalProperties, false);
+    assert.deepEqual(flakeTool.inputSchema.required, ["target"]);
+    const flakeProps = flakeTool.inputSchema.properties ?? {};
+    assert.equal(flakeProps.target?.type, "string");
+    assert.equal(flakeProps.runs?.type, "integer");
+    assert.equal(flakeProps.invariantIds?.type, "array");
+    assert.equal(flakeProps.sliceIds?.type, "array");
+    assert.equal(flakeProps.strict?.type, "boolean");
+    assert.equal(flakeProps.headers?.type, "object");
+    assert.equal(flakeProps.storageState?.type, "string");
+    assert.equal(
+      "revealHoldouts" in flakeProps,
+      false,
+      "vibecode_flake must never expose revealHoldouts"
+    );
 
     const promptsRes = (await mcp.request("prompts/list")) as {
       result: {
@@ -1158,6 +1189,1417 @@ process.exit(2);
     assert.equal(tamperCheck.result.structuredContent.contractTampered, true);
   } finally {
     await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP vibecode_diagnose and vibecode_flake triage failures, detect flakes, enforce storageState containment, and never leak holdouts/secrets", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-diag-flake-");
+  const workDir = path.join(tmpDir, "workspace");
+  const vaultDir = path.join(tmpDir, "vault-secret-99");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const holdoutSentinel = "MCP_DIAG_FLAKE_HOLDOUT_SECRET_4412";
+  const secretToken = "MCP_DIAG_FLAKE_BEARER_TOKEN_8831";
+  const { refCmd, brokenCmd, fixedCmd } = writeCliFixtures(tmpDir, holdoutSentinel);
+
+  const counterFile = path.join(tmpDir, "mcp-flake-counter.txt");
+  const flakyScript = path.join(tmpDir, "flaky-cli.mjs");
+  fs.writeFileSync(
+    flakyScript,
+    `import fs from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  process.stdout.write("Usage: calc-cli <command> [options]\\n\\nCommands:\\n  add     Add two numbers\\n  info    Show JSON info\\n\\nOptions:\\n  --version  Show version\\n");
+  process.exit(0);
+}
+if (args.includes("--version")) { process.stdout.write("calc-cli 1.2.0\\n"); process.exit(0); }
+if (args[0] === "add") {
+  const n = (fs.existsSync(${JSON.stringify(counterFile)}) ? Number(fs.readFileSync(${JSON.stringify(counterFile)}, "utf8").trim()) : 0) + 1;
+  fs.writeFileSync(${JSON.stringify(counterFile)}, String(n), "utf8");
+  if (n % 2 === 1) {
+    process.stdout.write(String(Number(args[1]) + Number(args[2])) + "\\n");
+    process.exit(0);
+  }
+  process.stdout.write("2026-12-04T12:00:0" + n + "Z wrong-flaky\\n");
+  process.exit(1);
+}
+if (args[0] === "info") {
+  process.stdout.write(JSON.stringify({ ok: true, service: "calc-cli", version: "1.2.0" }) + "\\n");
+  process.exit(0);
+}
+process.stdout.write("wrong-holdout-ok\\n");
+process.exit(0);
+`,
+    "utf8"
+  );
+  const flakyCmd = `${quote(process.execPath)} ${quote(flakyScript)}`;
+
+  const mcp = startMcp({ cwd: workDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+  try {
+    await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mcp-diag-flake-test", version: "0.4.0" }
+    });
+    mcp.notify("notifications/initialized");
+
+    // 1. vibecode_diagnose before verify -> NOT_FOUND
+    const noReportDiag = (await mcp.request("tools/call", {
+      name: "vibecode_diagnose",
+      arguments: {}
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+    assert.equal(noReportDiag.result.isError, true);
+    assert.equal(noReportDiag.result.structuredContent.error.code, "NOT_FOUND");
+
+    // 2. Ingest + verify broken target (visible + holdout failures)
+    const ingestRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: {
+        source: refCmd,
+        name: "diag-flake-cli",
+        force: true,
+        probes: [{ args: ["add", "2", "3"] }, { args: ["info"] }]
+      }
+    })) as { result: { isError?: boolean; structuredContent: { ok: boolean } } };
+    assert.equal(ingestRes.result.isError, undefined);
+    assert.equal(ingestRes.result.structuredContent.ok, true);
+
+    const verifyBroken = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: brokenCmd, noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { gate: { passed: boolean } } } };
+    assert.equal(verifyBroken.result.isError, undefined);
+    assert.equal(verifyBroken.result.structuredContent.gate.passed, false);
+
+    // Inject unredacted holdout sentinel + bearer token + vault path into last-report.json to prove defense-in-depth
+    const lastReportPath = path.join(workDir, ".vibecode", "last-report.json");
+    const rawReport = JSON.parse(fs.readFileSync(lastReportPath, "utf8")) as {
+      results: Array<{ id: string; status: string; failures?: string[]; repro?: string; metrics?: Record<string, unknown> }>;
+    };
+    const visFail = rawReport.results.find((r) => !r.id.startsWith("inv-cli-holdout-") && r.status === "fail");
+    const holdoutFail = rawReport.results.find((r) => r.id.startsWith("inv-cli-holdout-"));
+    assert.ok(visFail, "Expected visible failure");
+    assert.ok(holdoutFail, "Expected holdout failure");
+    visFail.failures = [
+      ...(visFail.failures ?? []),
+      `Auth error: Authorization: Bearer ${secretToken} via ${vaultDir}`
+    ];
+    holdoutFail.failures = [`LEAKED ${holdoutSentinel} from ${vaultDir}`];
+    holdoutFail.repro = `vibecode-anything verify --target broken --invariant ${holdoutFail.id}`;
+    holdoutFail.metrics = {};
+    fs.writeFileSync(lastReportPath, JSON.stringify(rawReport, null, 2), "utf8");
+
+    // 3. vibecode_diagnose returns triaged items + repairBrief with zero leaks
+    const diagRes = (await mcp.request("tools/call", {
+      name: "vibecode_diagnose",
+      arguments: { includeVisualHeatmap: false }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          ok: boolean;
+          tool: string;
+          totalDiagnosed: number;
+          items: Array<{ invariantId: string; redacted: boolean; repro?: string; category: string }>;
+          repairBrief: string;
+        };
+      };
+    };
+    assert.equal(diagRes.result.isError, undefined);
+    const diagPayload = diagRes.result.structuredContent;
+    assert.equal(diagPayload.tool, "vibecode_diagnose");
+    assert.equal(diagPayload.ok, false);
+    assert.ok(diagPayload.totalDiagnosed >= 2);
+    assert.ok(Array.isArray(diagPayload.items) && diagPayload.items.length === diagPayload.totalDiagnosed);
+    assert.match(diagPayload.repairBrief, /^# Repair Brief/);
+
+    const diagHoldoutItem = diagPayload.items.find((i) => i.invariantId === holdoutFail.id);
+    assert.ok(diagHoldoutItem, "Expected redacted holdout item in diagnosis");
+    assert.equal(diagHoldoutItem.redacted, true);
+    assert.equal(diagHoldoutItem.repro, undefined);
+
+    const serializedDiag = JSON.stringify(diagPayload);
+    for (const forbidden of [holdoutSentinel, secretToken, vaultDir, "holdouts.json"]) {
+      assert.equal(serializedDiag.includes(forbidden), false, `vibecode_diagnose leaked ${forbidden}`);
+    }
+
+    // 4. vibecode_diagnose with briefOnly + maxBriefChars omits items and respects length budget
+    const briefOnlyRes = (await mcp.request("tools/call", {
+      name: "vibecode_diagnose",
+      arguments: { briefOnly: true, maxBriefChars: 240 }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          tool: string;
+          totalDiagnosed: number;
+          repairBrief: string;
+          items?: unknown;
+        };
+      };
+    };
+    assert.equal(briefOnlyRes.result.isError, undefined);
+    assert.equal(briefOnlyRes.result.structuredContent.tool, "vibecode_diagnose");
+    assert.equal("items" in briefOnlyRes.result.structuredContent, false);
+    assert.ok(briefOnlyRes.result.structuredContent.repairBrief.length <= 240);
+
+    // Invalid vibecode_diagnose arguments -> CONTRACT_INVALID
+    for (const badDiagArgs of [
+      { maxBriefChars: 50 },
+      { maxBriefChars: 99999 },
+      { maxBriefChars: 250.5 },
+      { briefOnly: "yes" },
+      { unknownKey: true }
+    ]) {
+      const badRes = (await mcp.request("tools/call", {
+        name: "vibecode_diagnose",
+        arguments: badDiagArgs
+      })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+      assert.equal(badRes.result.isError, true, `Expected error for diagnose ${JSON.stringify(badDiagArgs)}`);
+      assert.equal(badRes.result.structuredContent.error.code, "CONTRACT_INVALID");
+    }
+
+    // 5. vibecode_flake rejects revealHoldouts, invalid runs, missing target, and unsafe storageState paths
+    const outsideStorage = path.join(tmpDir, "outside-storage.json");
+    fs.writeFileSync(outsideStorage, JSON.stringify({ cookies: [], origins: [] }), "utf8");
+    const validStorage = path.join(workDir, "storage.json");
+    fs.writeFileSync(validStorage, JSON.stringify({ cookies: [], origins: [] }), "utf8");
+
+    const missingTargetFlake = (await mcp.request("tools/call", {
+      name: "vibecode_flake",
+      arguments: {}
+    })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+    assert.equal(missingTargetFlake.result.isError, true);
+    assert.equal(missingTargetFlake.result.structuredContent.error.code, "TARGET_MISSING");
+
+    for (const badFlakeArgs of [
+      { target: fixedCmd, revealHoldouts: true },
+      { target: fixedCmd, runs: 1 },
+      { target: fixedCmd, runs: 11 },
+      { target: fixedCmd, runs: 2.5 },
+      { target: fixedCmd, storageState: "../outside-storage.json" },
+      { target: fixedCmd, storageState: outsideStorage },
+      { target: fixedCmd, storageState: ".vibecode/holdouts.json" },
+      { target: fixedCmd, storageState: ".vibecode-vault/abc/holdouts.json" },
+      { target: fixedCmd, unknownFlag: true }
+    ]) {
+      const badRes = (await mcp.request("tools/call", {
+        name: "vibecode_flake",
+        arguments: badFlakeArgs
+      })) as { result: { isError?: boolean; structuredContent: { error: { code: string } } } };
+      assert.equal(badRes.result.isError, true, `Expected rejection for flake ${JSON.stringify(badFlakeArgs)}`);
+      assert.equal(badRes.result.structuredContent.error.code, "CONTRACT_INVALID");
+    }
+
+    // 6. vibecode_flake detects flaky intermittent invariant and redacts holdouts with zero leaks
+    const flakeFailRes = (await mcp.request("tools/call", {
+      name: "vibecode_flake",
+      arguments: { target: flakyCmd, runs: 4, storageState: "storage.json" }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          tool: string;
+          ok: boolean;
+          hasFlakes: boolean;
+          runs: number;
+          flakyIntermittent: number;
+          invariants: Array<{
+            id: string;
+            redacted: boolean;
+            classification: string;
+            sampleFailures: string[];
+          }>;
+        };
+      };
+    };
+    assert.equal(flakeFailRes.result.isError, undefined);
+    const flakePayload = flakeFailRes.result.structuredContent;
+    assert.equal(flakePayload.tool, "vibecode_flake");
+    assert.equal(flakePayload.ok, false);
+    assert.equal(flakePayload.hasFlakes, true);
+    assert.equal(flakePayload.runs, 4);
+    assert.ok(flakePayload.flakyIntermittent >= 1);
+    const flakyAdd = flakePayload.invariants.find((i) => i.id === "inv-cli-add-2-3");
+    assert.ok(flakyAdd && flakyAdd.classification === "flaky_intermittent");
+    const holdoutFlake = flakePayload.invariants.find((i) => i.id.startsWith("inv-cli-holdout-"));
+    assert.ok(holdoutFlake, "Expected holdout invariant in flake report");
+    assert.equal(holdoutFlake.redacted, true);
+    assert.deepEqual(holdoutFlake.sampleFailures, []);
+
+    const serializedFlake = JSON.stringify(flakePayload);
+    for (const forbidden of [holdoutSentinel, vaultDir, "holdouts.json"]) {
+      assert.equal(serializedFlake.includes(forbidden), false, `vibecode_flake leaked ${forbidden}`);
+    }
+
+    // 7. vibecode_flake against deterministic passing target -> ok: true, hasFlakes: false
+    const flakePassRes = (await mcp.request("tools/call", {
+      name: "vibecode_flake",
+      arguments: { target: fixedCmd, runs: 2, sliceIds: ["cli-core"] }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: { ok: boolean; hasFlakes: boolean; deterministicPass: number; evaluated: number };
+      };
+    };
+    assert.equal(flakePassRes.result.isError, undefined);
+    assert.equal(flakePassRes.result.structuredContent.ok, true);
+    assert.equal(flakePassRes.result.structuredContent.hasFlakes, false);
+    assert.ok(flakePassRes.result.structuredContent.deterministicPass >= 1);
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP vibecode_verify exposes and forwards semantic mode (exact/structural/functional/reskin) and rejects invalid modes", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-mode-");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const mcp = startMcp({ cwd: tmpDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+
+  const paintPng = (bg: [number, number, number], fg: [number, number, number]): Buffer => {
+    const w = 160;
+    const h = 100;
+    const data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        const isBlock = x >= 20 && x < 140 && ((y >= 16 && y < 32) || (y >= 56 && y < 74));
+        const rgb = isBlock ? fg : bg;
+        data[p] = rgb[0];
+        data[p + 1] = rgb[1];
+        data[p + 2] = rgb[2];
+        data[p + 3] = 255;
+      }
+    }
+    return encodePng({ width: w, height: h, data });
+  };
+
+  try {
+    await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+
+    // 1. tools/list exposes mode enum on vibecode_verify
+    const listRes = (await mcp.request("tools/list")) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties?: Record<string, { enum?: string[] }> } }> };
+    };
+    const verifyTool = listRes.result.tools.find((t) => t.name === "vibecode_verify");
+    assert.ok(verifyTool);
+    assert.deepEqual(verifyTool.inputSchema.properties?.mode?.enum, ["exact", "structural", "functional", "reskin"]);
+
+    // 2. Ingest light-theme PNG and verify dark reskin + low-contrast reskin + invalid mode over MCP
+    const refPng = path.join(tmpDir, "ref.png");
+    const darkPng = path.join(tmpDir, "dark.png");
+    const lowContrastPng = path.join(tmpDir, "low.png");
+    fs.writeFileSync(refPng, paintPng([255, 255, 255], [17, 24, 39]));
+    fs.writeFileSync(darkPng, paintPng([15, 23, 42], [248, 250, 252]));
+    fs.writeFileSync(lowContrastPng, paintPng([216, 216, 216], [160, 160, 160]));
+
+    const ingestRes = (await mcp.request("tools/call", {
+      name: "vibecode_ingest",
+      arguments: { domain: "image", source: refPng, force: true }
+    })) as { result: { isError?: boolean } };
+    assert.equal(ingestRes.result.isError, undefined);
+
+    const reskinPass = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: darkPng, mode: "reskin", strict: true, noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { gate: { status: string; passed: boolean } } } };
+    assert.equal(reskinPass.result.isError, undefined);
+    assert.equal(reskinPass.result.structuredContent.gate.passed, true);
+    assert.equal(reskinPass.result.structuredContent.gate.status, "pass");
+
+    const reskinFail = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: lowContrastPng, mode: "reskin", strict: true, noReport: true }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          gate: { passed: boolean };
+          results: Array<{ id: string; status: string; failures?: string[]; repro?: string }>;
+        };
+      };
+    };
+    assert.equal(reskinFail.result.isError, undefined);
+    assert.equal(reskinFail.result.structuredContent.gate.passed, false);
+    const failedPerc = reskinFail.result.structuredContent.results.find((r) => r.id === "inv-img-perceptual");
+    assert.ok(failedPerc && failedPerc.status === "fail");
+    assert.ok((failedPerc.failures ?? []).some((f) => /WCAG/i.test(f)));
+    assert.match(failedPerc.repro ?? "", /--mode reskin/);
+
+    const structuralPass = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: darkPng, mode: "structural", strict: true, noReport: true }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: { gate: { passed: boolean }; results: Array<{ id: string; status: string; reason?: string }> };
+      };
+    };
+    assert.equal(structuralPass.result.isError, undefined);
+    assert.equal(structuralPass.result.structuredContent.gate.passed, true);
+    assert.equal(structuralPass.result.structuredContent.results.find((r) => r.id === "inv-img-perceptual")?.status, "skipped");
+
+    const invalidModeRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: darkPng, mode: "bogus", noReport: true }
+    })) as { result: { isError?: boolean; structuredContent: { error?: { code?: string } } } };
+    assert.equal(invalidModeRes.result.isError, true);
+    assert.equal(invalidModeRes.result.structuredContent.error?.code, "CONFIG_INVALID");
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("MCP vibecode_verify exposes concurrency (1..8), runs built-in plugins automatically, rejects invalid concurrency, and blocks arbitrary plugin execution", async () => {
+  const tmpDir = makeTempDir("vibecode-mcp-c6-");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const mcp = startMcp({ cwd: tmpDir, env: { VIBECODE_VAULT_DIR: vaultDir } });
+
+  try {
+    await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+
+    // 1. tools/list exposes concurrency (integer 1..8) and NEVER exposes plugin/plugins
+    const listRes = (await mcp.request("tools/list")) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema: {
+            properties?: Record<string, { type?: string; minimum?: number; maximum?: number }>;
+          };
+        }>;
+      };
+    };
+    const verifyTool = listRes.result.tools.find((t) => t.name === "vibecode_verify");
+    assert.ok(verifyTool);
+    const props = verifyTool.inputSchema.properties ?? {};
+    assert.equal(props.concurrency?.type, "integer");
+    assert.equal(props.concurrency?.minimum, 1);
+    assert.equal(props.concurrency?.maximum, 8);
+    assert.equal("plugin" in props, false, "MCP vibecode_verify must never expose plugin loading");
+    assert.equal("plugins" in props, false, "MCP vibecode_verify must never expose plugins loading");
+
+    // 2. Write contract with built-in plugin_svg_a11y & plugin_state_file + workspace files
+    fs.writeFileSync(
+      path.join(tmpDir, "badge.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30"><title>Parity Badge</title><rect id="bg" width="100" height="30"/></svg>',
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "state.json"),
+      JSON.stringify({ ok: true, count: 4, updatedAt: "2026-12-04T00:00:00Z" }),
+      "utf8"
+    );
+    fs.mkdirSync(path.join(tmpDir, ".vibecode"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, ".vibecode", "contract.json"),
+      JSON.stringify(
+        {
+          schemaVersion: "0.2.0",
+          createdAt: new Date().toISOString(),
+          generator: { name: "test", version: "0.4.0", adapter: "test" },
+          target: { name: "mcp-c6", domains: ["repo", "image"], sources: [] },
+          artifacts: { root: ".vibecode/artifacts", files: {} },
+          thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn" },
+          invariants: [
+            {
+              id: "inv-mcp-svg",
+              domain: "image",
+              type: "plugin_svg_a11y",
+              severity: "hard",
+              description: "Built-in SVG a11y audit over MCP",
+              tags: ["svg"],
+              input: { path: "badge.svg" },
+              expected: { minElements: 1, requiredIds: ["bg"] },
+              tolerance: {}
+            },
+            {
+              id: "inv-mcp-state",
+              domain: "repo",
+              type: "plugin_state_file",
+              severity: "hard",
+              description: "Built-in state JSON diff over MCP",
+              tags: ["state"],
+              input: { path: "state.json", ignorePaths: ["$.updatedAt"] },
+              expected: { jsonSubset: { ok: true, count: 4 } },
+              tolerance: {}
+            }
+          ]
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    // 3. Built-in plugins execute cleanly with concurrency=4 in deterministic order
+    const passRes = (await mcp.request("tools/call", {
+      name: "vibecode_verify",
+      arguments: { target: ".", concurrency: 4, noReport: true }
+    })) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          gate: { passed: boolean; status: string };
+          results: Array<{ id: string; status: string }>;
+        };
+      };
+    };
+    assert.equal(passRes.result.isError, undefined);
+    assert.equal(passRes.result.structuredContent.gate.passed, true);
+    assert.deepEqual(
+      passRes.result.structuredContent.results.map((r) => [r.id, r.status]),
+      [
+        ["inv-mcp-svg", "pass"],
+        ["inv-mcp-state", "pass"]
+      ]
+    );
+
+    // 4. Reject invalid concurrency values and any attempt to pass plugin/plugins over MCP
+    for (const badArgs of [
+      { target: ".", concurrency: 0, noReport: true },
+      { target: ".", concurrency: 9, noReport: true },
+      { target: ".", concurrency: 2.5, noReport: true },
+      { target: ".", concurrency: "4", noReport: true },
+      { target: ".", concurrency: null, noReport: true },
+      { target: ".", plugin: "./evil.mjs", noReport: true },
+      { target: ".", plugins: ["./evil.mjs"], noReport: true }
+    ]) {
+      const badRes = (await mcp.request("tools/call", {
+        name: "vibecode_verify",
+        arguments: badArgs
+      })) as { result: { isError?: boolean; structuredContent: { error?: { code?: string } } } };
+      assert.equal(badRes.result.isError, true, `Expected isError for ${JSON.stringify(badArgs)}`);
+      assert.equal(badRes.result.structuredContent.error?.code, "CONFIG_INVALID");
+    }
+  } finally {
+    await mcp.close();
+    cleanupDir(tmpDir);
+  }
+});
+
+test("Cycle 7 MCP: vibecode_verify accepts targets without target, validates targets/vars, scrubs runtime secrets, and still rejects plugins", async () => {
+  const http = await import("node:http");
+  const { writeContract } = await import("../dist/core/store.js");
+  const dir = makeTempDir("vibecode-mcp-c7-");
+  const secret = ["vc", "mcp", "c7", "secret", String(process.pid), String(Date.now())].join("_");
+  const server = http.createServer((req, res) => {
+    const ok = req.headers.authorization === `Bearer ${secret}`;
+    res.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok, echo: ok ? secret : null }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    fs.writeFileSync(path.join(dir, "ok.mjs"), 'process.stdout.write("mcp-c7-ok\\n");\n', "utf8");
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "mcp-c7", domains: ["cli", "api"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn",
+          defaults: { minSSIM: 0.85, maxPixelDiffRatio: 0.1, colorDelta: 0.1, minLayoutIoU: 0.75, minPaletteSimilarity: 0.8, stateMatchFloor: 0.7, minMotionRegionIoU: 0.55 }
+        },
+        invariants: [
+          { id: "inv-cli", domain: "cli", type: "command", severity: "hard", description: "", tags: [], input: { args: [] }, expected: { exitCode: 0, stdoutContains: ["mcp-c7-ok"] }, tolerance: {} },
+          {
+            id: "inv-api", domain: "api", type: "http_workflow", severity: "hard", description: "", tags: [],
+            input: { steps: [{ id: "s1", path: "/", headers: { Authorization: "Bearer {{vars.API_TOKEN}}" }, expected: { status: 200, bodyContains: ["absent-marker"] } }] },
+            expected: {}, tolerance: {}
+          }
+        ]
+      },
+      dir,
+      { force: true }
+    );
+    const mcp = createMcpServer({ cwd: dir });
+    let id = 0;
+    const call = async (args: Record<string, unknown>) =>
+      (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "vibecode_verify", arguments: args } })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    const list = (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }> };
+    };
+    const verifyTool = list.result.tools.find((t) => t.name === "vibecode_verify")!;
+    assert.ok("targets" in verifyTool.inputSchema.properties && "vars" in verifyTool.inputSchema.properties);
+    assert.equal("revealHoldouts" in verifyTool.inputSchema.properties, false);
+    assert.equal(verifyTool.inputSchema.required?.includes("target") ?? false, false);
+
+    const ok = await call({
+      targets: { cli: `"${process.execPath}" "${path.join(dir, "ok.mjs")}"`, api: `http://127.0.0.1:${port}` },
+      vars: { API_TOKEN: secret },
+      noReport: true
+    });
+    assert.notEqual(ok.result.isError, true, ok.result.content[0].text);
+    const results = ok.result.structuredContent.results as Array<{ id: string; status: string; failures?: string[]; repro?: string }>;
+    assert.equal(results.find((r) => r.id === "inv-cli")?.status, "pass");
+    const api = results.find((r) => r.id === "inv-api");
+    assert.equal(api?.status, "fail");
+    assert.match(String(api?.failures?.join("\n")), /absent-marker/);
+    assert.match(String(api?.repro), /--target-map "api=http:\/\/127\.0\.0\.1:\d+"/);
+    assert.match(String(api?.repro), /--var API_TOKEN=/);
+    assert.equal(ok.result.content[0].text.includes(secret), false, "runtime secret leaked into MCP text");
+    assert.equal(JSON.stringify(ok.result.structuredContent).includes(secret), false, "runtime secret leaked into structuredContent");
+    assert.equal(fs.readFileSync(path.join(dir, ".vibecode", "last-report.json"), "utf8").includes(secret), false);
+
+    for (const [args, code] of [
+      [{ vars: { API_TOKEN: secret } }, "TARGET_MISSING"],
+      [{ targets: { desktop: "./app" } }, "CONFIG_INVALID"],
+      [{ target: ".", targets: "web=http://x" }, "CONFIG_INVALID"],
+      [{ target: ".", vars: { API_TOKEN: 42 } }, "CONFIG_INVALID"],
+      [{ target: ".", vars: { "bad name": "x" } }, "CONFIG_INVALID"],
+      [{ targets: { cli: "." }, plugin: "plugins/x.mjs" }, "CONFIG_INVALID"]
+    ] as const) {
+      const res = await call(args as Record<string, unknown>);
+      assert.equal(res.result.isError, true, JSON.stringify(args));
+      assert.match(res.result.content[0].text, new RegExp(code));
+      assert.equal(res.result.content[0].text.includes(secret), false);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanupDir(dir);
+  }
+});
+
+test("Cycle 8 MCP: vibecode_verify affected, vibecode_diagnose includeStrength, secret scrubbing & holdout/plugin security", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-mcp-c8-");
+  const repoDir = path.join(tmpDir, "repo");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const secret = ["vc", "mcp", "c8", "tok", String(process.pid), String(Date.now())].join("_");
+  const holdoutSentinel = ["vc", "holdout", "c8", "sentinel"].join("_");
+
+  const git = (args: string[]): void => {
+    const res = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], {
+      cwd: repoDir,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+      encoding: "utf8"
+    });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stdout}\n${res.stderr}`);
+  };
+
+  try {
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# MCP C8\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "mcp-c8", type: "module" }, null, 2) + "\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), 'process.stdout.write("users-ok\\n");\n', "utf8");
+    fs.writeFileSync(path.join(repoDir, "src", "orders.mjs"), 'process.stdout.write("orders-ok\\n");\n', "utf8");
+    fs.writeFileSync(
+      path.join(repoDir, "src", "dispatch.mjs"),
+      [
+        'import { spawnSync } from "node:child_process";',
+        'const script = process.argv[2];',
+        'const res = spawnSync(process.execPath, [script], { encoding: "utf8" });',
+        'process.stdout.write(res.stdout ?? "");',
+        'process.exit(res.status ?? 1);'
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "mcp-c8-repo", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-users",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "users command",
+            tags: [],
+            input: { args: ["src/users.mjs"] },
+            expected: { exitCode: 0, stdoutExact: "users-ok\n" },
+            tolerance: {}
+          },
+          {
+            id: "inv-orders",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "orders command",
+            tags: [],
+            input: { args: ["src/orders.mjs"] },
+            expected: { exitCode: 0 },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout-secret",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "Hidden holdout check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["src/users.mjs"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      },
+      repoDir,
+      { force: true, replaceHoldouts: true }
+    );
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), ".vibecode/last-report.json\n.vibecode/report.html\n", "utf8");
+
+    git(["init"]);
+    git(["add", "."]);
+    git(["commit", "-m", "init"]);
+
+    const mcp = createMcpServer({ cwd: repoDir });
+    let id = 0;
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    // 1. tools/list schema checks: affected on vibecode_verify, includeStrength on vibecode_diagnose, NO plugin/revealHoldouts
+    const list = (await mcp.handleMessage({ jsonrpc: "2.0", id: ++id, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, { type?: string }> } }> };
+    };
+    const verifyTool = list.result.tools.find((t) => t.name === "vibecode_verify")!;
+    const diagnoseTool = list.result.tools.find((t) => t.name === "vibecode_diagnose")!;
+    assert.equal(verifyTool.inputSchema.properties.affected?.type, "boolean");
+    assert.equal("plugin" in verifyTool.inputSchema.properties, false);
+    assert.equal("plugins" in verifyTool.inputSchema.properties, false);
+    assert.equal("revealHoldouts" in verifyTool.inputSchema.properties, false);
+    assert.equal(diagnoseTool.inputSchema.properties.includeStrength?.type, "boolean");
+    assert.equal("revealHoldouts" in diagnoseTool.inputSchema.properties, false);
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(repoDir, "src", "dispatch.mjs"))}`;
+
+    // 2. Clean git tree -> vibecode_verify affected=true returns pass with zero results and scrubs vars
+    const cleanRes = await call("vibecode_verify", {
+      target: targetCmd,
+      affected: true,
+      vars: { API_TOKEN: secret },
+      noReport: true
+    });
+    assert.notEqual(cleanRes.result.isError, true, cleanRes.result.content[0].text);
+    const cleanPayload = cleanRes.result.structuredContent as {
+      gate: { passed: boolean; status: string };
+      note?: string;
+      results: unknown[];
+      impact?: { selectedInvariantIds: string[]; fallbackToFull: boolean };
+    };
+    assert.equal(cleanPayload.gate.passed, true);
+    assert.equal(cleanPayload.gate.status, "pass");
+    assert.equal(cleanPayload.note, "No impacted invariants to re-run");
+    assert.deepEqual(cleanPayload.results, []);
+    assert.deepEqual(cleanPayload.impact?.selectedInvariantIds, []);
+    assert.equal(cleanRes.result.content[0].text.includes(secret), false);
+
+    // 3. Edit src/users.mjs -> vibecode_verify affected=true runs ONLY inv-users, never leaks holdout or vars
+    fs.writeFileSync(path.join(repoDir, "src", "users.mjs"), '/* mcp-c8 */\nprocess.stdout.write("users-ok\\n");\n', "utf8");
+    const targetedRes = await call("vibecode_verify", {
+      target: targetCmd,
+      affected: true,
+      vars: { API_TOKEN: secret },
+      noReport: true
+    });
+    assert.notEqual(targetedRes.result.isError, true, targetedRes.result.content[0].text);
+    const targetedPayload = targetedRes.result.structuredContent as {
+      gate: { passed: boolean };
+      results: Array<{ id: string; status: string }>;
+      impact?: { selectedInvariantIds: string[]; skippedInvariantIds: string[]; fallbackToFull: boolean };
+    };
+    assert.equal(targetedPayload.gate.passed, true);
+    assert.deepEqual(targetedPayload.results.map((r) => r.id), ["inv-users"]);
+    assert.equal(targetedPayload.impact?.fallbackToFull, false);
+    assert.deepEqual(targetedPayload.impact?.selectedInvariantIds, ["inv-users"]);
+    assert.equal(targetedRes.result.content[0].text.includes(secret), false);
+    assert.equal(targetedRes.result.content[0].text.includes(holdoutSentinel), false);
+    assert.equal(targetedRes.result.content[0].text.includes("inv-holdout-secret"), false);
+
+    // 4. Edit package.json -> affected=true falls back to full (runs holdout, redacted)
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "mcp-c8", version: "2.0.0", type: "module" }, null, 2) + "\n", "utf8");
+    const fallbackRes = await call("vibecode_verify", {
+      target: targetCmd,
+      affected: true,
+      noReport: true
+    });
+    assert.notEqual(fallbackRes.result.isError, true, fallbackRes.result.content[0].text);
+    const fallbackPayload = fallbackRes.result.structuredContent as {
+      gate: { passed: boolean };
+      results: Array<{ id: string; status: string }>;
+      impact?: { fallbackToFull: boolean; fallbackReason: string };
+    };
+    assert.equal(fallbackPayload.impact?.fallbackToFull, true);
+    assert.equal(fallbackPayload.impact?.fallbackReason, "global_config");
+    assert.equal(fallbackPayload.gate.passed, false, "failing vault holdout must still gate full fallback run");
+    assert.equal(fallbackRes.result.content[0].text.includes(holdoutSentinel), false, "holdout detail must stay redacted");
+
+    // 5. Invalid affected or blocked plugin on vibecode_verify
+    const badAffected = await call("vibecode_verify", { target: targetCmd, affected: "yes", noReport: true });
+    assert.equal(badAffected.result.isError, true);
+    assert.match(badAffected.result.content[0].text, /CONTRACT_INVALID/);
+
+    const blockedPlugin = await call("vibecode_verify", { target: targetCmd, affected: true, plugin: "plugins/x.mjs", noReport: true });
+    assert.equal(blockedPlugin.result.isError, true);
+    assert.match(blockedPlugin.result.content[0].text, /CONFIG_INVALID/);
+
+    // 6. vibecode_diagnose with includeStrength=true attaches oracle strength audit (and omits when false)
+    const diagNoStrength = await call("vibecode_diagnose", { includeVisualHeatmap: false });
+    assert.notEqual(diagNoStrength.result.isError, true);
+    assert.equal("strength" in diagNoStrength.result.structuredContent, false);
+
+    const diagWithStrength = await call("vibecode_diagnose", { includeVisualHeatmap: false, includeStrength: true });
+    assert.notEqual(diagWithStrength.result.isError, true, diagWithStrength.result.content[0].text);
+    const strength = diagWithStrength.result.structuredContent.strength as {
+      score: number;
+      grade: string;
+      summary: { holdouts: number; invariants: number };
+      topRisks: Array<{ code: string }>;
+      hardeningBrief: string;
+    };
+    assert.ok(strength);
+    assert.equal(strength.summary.invariants, 2);
+    assert.equal(strength.summary.holdouts, 1);
+    assert.ok(strength.topRisks.some((r) => r.code === "CLI_EXIT_ONLY"));
+    assert.ok(strength.hardeningBrief.length > 0);
+    assert.equal(diagWithStrength.result.content[0].text.includes(holdoutSentinel), false);
+    assert.equal(diagWithStrength.result.content[0].text.includes(vaultDir), false);
+
+    const diagBriefStrength = await call("vibecode_diagnose", { briefOnly: true, includeStrength: true, maxBriefChars: 500 });
+    assert.notEqual(diagBriefStrength.result.isError, true);
+    assert.ok("strength" in diagBriefStrength.result.structuredContent);
+    assert.equal("items" in diagBriefStrength.result.structuredContent, false);
+
+    const badIncludeStrength = await call("vibecode_diagnose", { includeStrength: "yes" });
+    assert.equal(badIncludeStrength.result.isError, true);
+    assert.match(badIncludeStrength.result.content[0].text, /CONTRACT_INVALID/);
+
+    const blockedReveal = await call("vibecode_diagnose", { includeStrength: true, revealHoldouts: true });
+    assert.equal(blockedReveal.result.isError, true);
+    assert.match(blockedReveal.result.content[0].text, /CONTRACT_INVALID/);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(tmpDir);
+  }
+});
+
+test("Cycle 9 MCP polish: vibecode_verify enforces ALLOWED_VERIFY_KEYS, preserves plugin CLI-only error & revealHoldouts redaction, and reports cacheBypassedReason", async () => {
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-mcp-c9-");
+  const vaultDir = path.join(tmpDir, "vault");
+  const workDir = path.join(tmpDir, "work");
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const holdoutSentinel = ["vc", "mcp", "c9", "holdout", "secret"].join("_");
+  const runtimeSecret = ["vc", "mcp", "c9", "var", String(process.pid), String(Date.now())].join("_");
+  try {
+    fs.writeFileSync(path.join(workDir, "ok.mjs"), 'process.stdout.write("ok\\n");\n', "utf8");
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "mcp-c9", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-ok",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "prints ok",
+            tags: [],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutExact: "ok\n" },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "hidden check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["--secret-probe"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+
+    const mcp = createMcpServer({ cwd: workDir });
+    let id = 0;
+    const callVerify = async (args: Record<string, unknown>) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++id,
+        method: "tools/call",
+        params: { name: "vibecode_verify", arguments: args }
+      })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(workDir, "ok.mjs"))}`;
+
+    // 1. Unknown/typo keys rejected with CONFIG_INVALID
+    for (const [label, args] of [
+      ["typo concurreny", { target: targetCmd, concurreny: 4, vars: { API_TOKEN: runtimeSecret } }],
+      ["typo mod", { target: targetCmd, mod: "strict", vars: { API_TOKEN: runtimeSecret } }],
+      ["unknown cache", { target: targetCmd, cache: true, vars: { API_TOKEN: runtimeSecret } }],
+      ["unknown targetMap", { targetMap: { cli: targetCmd }, vars: { API_TOKEN: runtimeSecret } }],
+      [
+        "own __proto__",
+        JSON.parse(
+          `{"target":${JSON.stringify(targetCmd)},"__proto__":"x","vars":{"API_TOKEN":${JSON.stringify(runtimeSecret)}}}`
+        ) as Record<string, unknown>
+      ]
+    ] as const) {
+      const res = await callVerify(args as Record<string, unknown>);
+      assert.equal(res.result.isError, true, `${label} should fail`);
+      const err = res.result.structuredContent.error as { code?: string; message?: string };
+      assert.equal(err?.code, "CONFIG_INVALID", `${label}: ${JSON.stringify(err)}`);
+      assert.match(String(err?.message), /Unexpected vibecode_verify argument:/, label);
+      assert.equal(res.result.content[0].text.includes(runtimeSecret), false, `${label} leaked runtime secret`);
+    }
+
+    // 2. plugin / plugins / pluginRegistry preserve the specific CLI-only error message
+    for (const bad of [
+      { target: targetCmd, plugin: "plugins/x.mjs" },
+      { target: targetCmd, plugins: ["plugins/x.mjs"] },
+      { target: targetCmd, pluginRegistry: {} }
+    ]) {
+      const res = await callVerify(bad);
+      assert.equal(res.result.isError, true);
+      const err = res.result.structuredContent.error as { code?: string; message?: string };
+      assert.equal(err?.code, "CONFIG_INVALID");
+      assert.match(String(err?.message), /Custom local plugin loading is CLI-only/);
+    }
+
+    // 3. revealHoldouts: true is accepted without throwing and stays forced to false (holdout redacted)
+    const revealRes = await callVerify({ target: targetCmd, revealHoldouts: true, noReport: true });
+    assert.notEqual(revealRes.result.isError, true, revealRes.result.content[0].text);
+    assert.equal(revealRes.result.content[0].text.includes(holdoutSentinel), false, "holdout sentinel must remain redacted");
+    const revealResults = revealRes.result.structuredContent.results as Array<{ id: string; status: string }>;
+    assert.equal(revealResults.find((r) => r.id === "inv-holdout")?.status, "fail");
+
+    // 4. useCache + vars surfaces cacheBypassedReason without leaking secrets
+    const cacheVarRes = await callVerify({
+      target: targetCmd,
+      useCache: true,
+      vars: { API_TOKEN: runtimeSecret },
+      invariantIds: ["inv-ok"],
+      noReport: true
+    });
+    assert.notEqual(cacheVarRes.result.isError, true, cacheVarRes.result.content[0].text);
+    assert.equal(cacheVarRes.result.structuredContent.cacheBypassedReason, "runtime_vars_present");
+    assert.equal(cacheVarRes.result.content[0].text.includes(runtimeSecret), false);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(tmpDir);
+  }
+});
+
+test("Cycle 10 MCP wiring: vibecode_verify trends ledger & vibecode_status includeTrends/trendWindow with holdout/vault opacity", async () => {
+  const { writeContract } = await import("../dist/core/store.js");
+  const tmpDir = makeTempDir("vibecode-c10-mcp-");
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const runtimeSecret = ["c10", "mcp", "tok", "55443322"].join("_");
+  const holdoutSentinel = "HOLDOUT_C10_MCP_SENTINEL_8831";
+
+  try {
+    fs.writeFileSync(
+      path.join(workDir, "ok.mjs"),
+      `const args = process.argv.slice(2);\nif (args.includes("--holdout")) { console.log(${JSON.stringify(holdoutSentinel)}); } else { console.log("ok-fast"); }\n`
+    );
+
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c10-mcp-app", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        invariants: [
+          {
+            id: "inv-ok",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "visible check",
+            tags: ["smoke"],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutContains: ["ok-fast"] },
+            tolerance: {}
+          },
+          {
+            id: "inv-perf-cmd",
+            domain: "cli",
+            type: "perf_budget",
+            severity: "hard",
+            description: "command latency and byte budget",
+            tags: ["perf"],
+            input: { kind: "command", args: [], runs: 2, warmupRuns: 0 },
+            expected: { exitCode: 0, maxP95Ms: 5000, maxBytes: 1024 },
+            tolerance: {}
+          },
+          {
+            id: "inv-holdout",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "hidden check",
+            tags: ["holdout"],
+            holdout: true,
+            input: { args: ["--holdout"] },
+            expected: { exitCode: 0, stdoutContains: [holdoutSentinel] },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+
+    const mcp = createMcpServer({ cwd: workDir });
+    let id = 0;
+
+    // 1. tools/list advertises includeTrends and trendWindow on vibecode_status
+    const listRes = (await mcp.handleMessage({
+      jsonrpc: "2.0",
+      id: ++id,
+      method: "tools/list"
+    })) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema?: { properties?: Record<string, Record<string, unknown>> };
+        }>;
+      };
+    };
+    const statusTool = listRes.result.tools.find((t) => t.name === "vibecode_status");
+    assert.ok(statusTool, "vibecode_status tool missing");
+    assert.equal(statusTool.inputSchema?.properties?.includeTrends?.type, "boolean");
+    assert.equal(statusTool.inputSchema?.properties?.trendWindow?.type, "integer");
+    assert.equal(statusTool.inputSchema?.properties?.trendWindow?.minimum, 1);
+    assert.equal(statusTool.inputSchema?.properties?.trendWindow?.maximum, 200);
+
+    const callTool = async (name: string, args: Record<string, unknown>) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++id,
+        method: "tools/call",
+        params: { name, arguments: args }
+      })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(workDir, "ok.mjs"))}`;
+    const trendsFile = path.join(workDir, ".vibecode", "trends.ndjson");
+
+    // 2. vibecode_verify with noReport: true does not write trends.ndjson
+    const noRepRes = await callTool("vibecode_verify", { target: targetCmd, noReport: true });
+    assert.notEqual(noRepRes.result.isError, true, noRepRes.result.content[0].text);
+    assert.equal(fs.existsSync(trendsFile), false, "noReport: true must not write trends.ndjson");
+
+    // 3. vibecode_verify appends to trends.ndjson without leaking holdouts, vault, or runtime vars
+    for (let i = 0; i < 3; i++) {
+      const vRes = await callTool("vibecode_verify", {
+        target: targetCmd,
+        vars: { API_TOKEN: runtimeSecret }
+      });
+      assert.notEqual(vRes.result.isError, true, vRes.result.content[0].text);
+      assert.equal(vRes.result.content[0].text.includes(runtimeSecret), false);
+      assert.equal(vRes.result.content[0].text.includes(holdoutSentinel), false);
+    }
+    assert.equal(fs.existsSync(trendsFile), true);
+    const rawTrends = fs.readFileSync(trendsFile, "utf8");
+    assert.equal(rawTrends.includes(holdoutSentinel), false, "trends.ndjson must not leak holdout sentinel");
+    assert.equal(rawTrends.includes("inv-holdout"), false, "trends.ndjson must not leak holdout id");
+    assert.equal(rawTrends.includes(runtimeSecret), false, "trends.ndjson must not leak runtime secret");
+    assert.equal(rawTrends.includes(vaultDir), false, "trends.ndjson must not leak vault dir");
+
+    // 4. vibecode_status without includeTrends omits trends
+    const statusPlain = await callTool("vibecode_status", {});
+    assert.notEqual(statusPlain.result.isError, true, statusPlain.result.content[0].text);
+    assert.equal("trends" in statusPlain.result.structuredContent, false);
+
+    // 5. vibecode_status with includeTrends + trendWindow returns bounded redacted trends
+    const statusTrends = await callTool("vibecode_status", { includeTrends: true, trendWindow: 2 });
+    assert.notEqual(statusTrends.result.isError, true, statusTrends.result.content[0].text);
+    assert.equal(statusTrends.result.content[0].text.includes(holdoutSentinel), false);
+    assert.equal(statusTrends.result.content[0].text.includes("inv-holdout"), false);
+    assert.equal(statusTrends.result.content[0].text.includes(vaultDir), false);
+    const trends = statusTrends.result.structuredContent.trends as {
+      runCount: number;
+      windowSize: number;
+      scoreSparkline: string;
+      durationSparkline: string;
+      latest?: { holdoutCount: number; visibleInvariants: Array<{ id: string }> };
+      hotspots: Array<{ id: string }>;
+      summaryBrief: string;
+    };
+    assert.equal(trends.runCount, 3);
+    assert.equal(trends.windowSize, 2);
+    assert.equal(trends.scoreSparkline.length, 2);
+    assert.equal(trends.durationSparkline.length, 2);
+    assert.equal(trends.latest?.holdoutCount, 1);
+    assert.deepEqual(
+      trends.latest?.visibleInvariants.map((v) => v.id).sort(),
+      ["inv-ok", "inv-perf-cmd"]
+    );
+    assert.equal(typeof trends.summaryBrief, "string");
+
+    // 6. Defense-in-depth: manually injected holdout ID and vault-like path in trends.ndjson are stripped/redacted
+    const syntheticVaultLeak = ".vibecode-vault/holdouts-deadbeef.json";
+    fs.appendFileSync(
+      trendsFile,
+      `${JSON.stringify({
+        timestamp: "2026-12-05T00:00:00.000Z",
+        gateStatus: "fail",
+        compositeScore: 0.5,
+        hardPassed: 1,
+        hardTotal: 2,
+        hardParity: 0.5,
+        softPassed: 0,
+        softTotal: 0,
+        totalDurationMs: 25,
+        holdoutCount: 1,
+        visibleInvariants: [
+          { id: "inv-ok", status: "pass", durationMs: 5 },
+          { id: "inv-holdout", status: "fail", durationMs: 12 },
+          { id: `inv-path-${syntheticVaultLeak}`, status: "fail", durationMs: 8 }
+        ]
+      })}\n`,
+      "utf8"
+    );
+    const scrubbedStatus = await callTool("vibecode_status", { includeTrends: true });
+    assert.notEqual(scrubbedStatus.result.isError, true, scrubbedStatus.result.content[0].text);
+    const scrubbedText = scrubbedStatus.result.content[0].text;
+    assert.equal(scrubbedText.includes("inv-holdout"), false, "injected holdout ID must be stripped");
+    assert.equal(scrubbedText.includes(".vibecode-vault"), false, "vault path must be redacted");
+    assert.equal(scrubbedText.includes("holdouts-deadbeef.json"), false, "holdout filename must be redacted");
+    const scrubbedTrends = scrubbedStatus.result.structuredContent.trends as {
+      latest?: { visibleInvariants: Array<{ id: string }> };
+      hotspots: Array<{ id: string }>;
+    };
+    assert.equal(
+      scrubbedTrends.latest?.visibleInvariants.some((v) => v.id === "inv-holdout"),
+      false
+    );
+    assert.equal(
+      scrubbedTrends.hotspots.some((h) => h.id === "inv-holdout"),
+      false
+    );
+
+    // 7. Strict argument validation rejects malformed includeTrends / trendWindow / unknown keys
+    for (const [label, badArgs] of [
+      ["string includeTrends", { includeTrends: "yes" }],
+      ["zero trendWindow", { includeTrends: true, trendWindow: 0 }],
+      ["huge trendWindow", { includeTrends: true, trendWindow: 201 }],
+      ["fractional trendWindow", { includeTrends: true, trendWindow: 1.5 }],
+      ["unknown revealHoldouts", { revealHoldouts: true }]
+    ] as const) {
+      const res = await callTool("vibecode_status", badArgs as Record<string, unknown>);
+      assert.equal(res.result.isError, true, `${label} should fail`);
+      const err = res.result.structuredContent.error as { code?: string };
+      assert.equal(err?.code, "CONTRACT_INVALID", `${label}: ${JSON.stringify(err)}`);
+    }
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    cleanupDir(tmpDir);
+  }
+});
+
+test("Cycle 11 MCP: vibecode_ingest fromTests (confined/redacted) + vibecode_verify skipFixtures & command-hook denial", async () => {
+  const tmpDir = makeTempDir("vibecode-c11-mcp-");
+  const workDir = path.join(tmpDir, "work");
+  const vaultDir = path.join(tmpDir, "vault");
+  const outsideFile = path.join(tmpDir, "outside.test.ts");
+  fs.mkdirSync(path.join(workDir, "tests"), { recursive: true });
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.writeFileSync(outsideFile, 'test("outside", () => {});\n', "utf8");
+  fs.writeFileSync(path.join(workDir, ".env"), "SECRET=1\n", "utf8");
+  fs.writeFileSync(path.join(workDir, "cmds.txt"), "echo ok\n", "utf8");
+
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+
+  try {
+    const { writeContract } = await import("../dist/core/store.js");
+    fs.writeFileSync(
+      path.join(workDir, "tests", "suite.test.ts"),
+      [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'test("GET /items returns 200", async () => {',
+        '  const res = await fetch("http://127.0.0.1:4000/items");',
+        "  assert.equal(res.status, 200);",
+        "});",
+        'test("GET /health returns 200", async () => {',
+        '  const res = await fetch("http://127.0.0.1:4000/health");',
+        "  assert.equal(res.status, 200);",
+        "});",
+        'test("GET /invalid returns 400 error", async () => {',
+        '  const res = await fetch("http://127.0.0.1:4000/invalid");',
+        "  assert.equal(res.status, 400);",
+        "});",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+
+    const mcp = createMcpServer({ cwd: workDir });
+    let id = 0;
+
+    // 1. tools/list advertises fromTests on vibecode_ingest, skipFixtures on vibecode_verify, and NEVER allowFixtureCommands
+    const listRes = (await mcp.handleMessage({
+      jsonrpc: "2.0",
+      id: ++id,
+      method: "tools/list"
+    })) as {
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema?: { properties?: Record<string, Record<string, unknown>> };
+        }>;
+      };
+    };
+    const ingestTool = listRes.result.tools.find((t) => t.name === "vibecode_ingest");
+    const verifyTool = listRes.result.tools.find((t) => t.name === "vibecode_verify");
+    assert.equal(ingestTool?.inputSchema?.properties?.fromTests?.type, "string");
+    assert.equal(verifyTool?.inputSchema?.properties?.skipFixtures?.type, "boolean");
+    assert.equal(verifyTool?.inputSchema?.properties?.allowFixtureCommands, undefined);
+    assert.equal(verifyTool?.inputSchema?.properties?.allowCommandHooks, undefined);
+
+    const callTool = async (name: string, args: Record<string, unknown>) =>
+      (await mcp.handleMessage({
+        jsonrpc: "2.0",
+        id: ++id,
+        method: "tools/call",
+        params: { name, arguments: args }
+      })) as {
+        result: { isError?: boolean; content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+      };
+
+    // 2. vibecode_ingest rejects traversal, secret paths, and combined sources
+    for (const badArgs of [
+      { fromTests: "../outside.test.ts" },
+      { fromTests: ".env" },
+      { fromTests: "tests", fromCommands: "cmds.txt" }
+    ]) {
+      const badRes = await callTool("vibecode_ingest", badArgs);
+      assert.equal(badRes.result.isError, true, JSON.stringify(badArgs));
+      const err = badRes.result.structuredContent.error as { code?: string };
+      assert.equal(err?.code, "CONTRACT_INVALID", JSON.stringify(badRes.result.structuredContent));
+    }
+
+    // 3. vibecode_ingest fromTests succeeds on workspace-confined directory and hides holdout IDs/vault paths
+    const imported = await callTool("vibecode_ingest", { fromTests: "tests", name: "mcp-imported", force: true });
+    assert.notEqual(imported.result.isError, true, imported.result.content[0].text);
+    assert.equal(imported.result.structuredContent.ok, true);
+    assert.equal(imported.result.structuredContent.filesScanned, 1);
+    assert.ok(Number(imported.result.structuredContent.holdouts) >= 1);
+    assert.equal(imported.result.content[0].text.includes(vaultDir), false);
+    assert.equal(imported.result.content[0].text.includes(".vibecode-vault"), false);
+
+    // 4. vibecode_verify applies disk fixtures + rollback, honors skipFixtures, and strictly forbids command hooks
+    fs.writeFileSync(
+      path.join(workDir, "read-seed.mjs"),
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'const p = path.join(process.cwd(), "data", "seed.txt");',
+        'if (!fs.existsSync(p)) process.exit(1);',
+        'process.stdout.write(fs.readFileSync(p, "utf8") + "\\n");'
+      ].join("\n"),
+      "utf8"
+    );
+    const targetCmd = `${quote(process.execPath)} ${quote(path.join(workDir, "read-seed.mjs"))}`;
+
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c11-mcp-fixtures", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        fixtures: {
+          seedFiles: [{ path: "data/seed.txt", content: "mcp-fixture-ready" }],
+          snapshotPaths: ["data"]
+        },
+        invariants: [
+          {
+            id: "inv-seed",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "reads seeded fixture file",
+            tags: ["fixture"],
+            input: { args: [] },
+            expected: { exitCode: 0, stdoutContains: ["mcp-fixture-ready"] },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+
+    const applied = await callTool("vibecode_verify", { target: targetCmd, noReport: true });
+    assert.notEqual(applied.result.isError, true, applied.result.content[0].text);
+    const appliedGate = applied.result.structuredContent.gate as { passed: boolean };
+    const appliedSummary = applied.result.structuredContent.fixtureSummary as { applied: boolean; rolledBack: boolean; seededFiles: number };
+    assert.equal(appliedGate.passed, true);
+    assert.equal(appliedSummary?.applied, true);
+    assert.equal(appliedSummary?.rolledBack, true);
+    assert.equal(appliedSummary?.seededFiles, 1);
+    assert.equal(fs.existsSync(path.join(workDir, "data", "seed.txt")), false, "seed file must be rolled back");
+
+    const skipped = await callTool("vibecode_verify", { target: targetCmd, skipFixtures: true, noReport: true });
+    assert.notEqual(skipped.result.isError, true, skipped.result.content[0].text);
+    const skippedGate = skipped.result.structuredContent.gate as { passed: boolean };
+    assert.equal(skippedGate.passed, false);
+    assert.equal("fixtureSummary" in skipped.result.structuredContent, false);
+
+    // 5. Security mandate: allowFixtureCommands / allowCommandHooks rejected over MCP, and contract commandSetup fails closed
+    for (const badArg of [{ target: targetCmd, allowFixtureCommands: true }, { target: targetCmd, allowCommandHooks: true }]) {
+      const denied = await callTool("vibecode_verify", badArg);
+      assert.equal(denied.result.isError, true);
+      const err = denied.result.structuredContent.error as { code?: string };
+      assert.equal(err?.code, "CONFIG_INVALID");
+    }
+
+    writeContract(
+      {
+        schemaVersion: "0.2.0",
+        createdAt: new Date().toISOString(),
+        generator: { name: "test", version: "0.4.0", adapter: "test" },
+        target: { name: "c11-mcp-cmd-denied", domains: ["cli"], sources: [] },
+        artifacts: { root: ".vibecode/artifacts", files: {} },
+        thresholds: {
+          hardBehavioralParity: 1,
+          softPerceptualParity: 0.85,
+          softGateMode: "warn",
+          defaults: {
+            minSSIM: 0.85,
+            maxPixelDiffRatio: 0.1,
+            colorDelta: 0.1,
+            minLayoutIoU: 0.75,
+            minPaletteSimilarity: 0.8,
+            stateMatchFloor: 0.7,
+            minMotionRegionIoU: 0.55
+          }
+        },
+        fixtures: {
+          commandSetup: [{ command: process.execPath, args: ["-e", "process.exit(0)"] }]
+        },
+        invariants: [
+          {
+            id: "inv-seed",
+            domain: "cli",
+            type: "command",
+            severity: "hard",
+            description: "reads seeded fixture file",
+            tags: ["fixture"],
+            input: { args: [] },
+            expected: { exitCode: 0 },
+            tolerance: {}
+          }
+        ]
+      },
+      workDir,
+      { force: true, replaceHoldouts: true }
+    );
+    const cmdBlocked = await callTool("vibecode_verify", { target: targetCmd, noReport: true });
+    assert.equal(cmdBlocked.result.isError, true);
+    const cmdErr = cmdBlocked.result.structuredContent.error as { code?: string };
+    assert.equal(cmdErr?.code, "CONFIG_INVALID");
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
     cleanupDir(tmpDir);
   }
 });

@@ -7,6 +7,8 @@
  */
 
 import { validateContract } from "./schema.js";
+import { isSensitiveHeaderName as isFixtureSensitiveHeaderName, validateContractFixtures } from "./fixtures.js";
+import { redactSensitiveText } from "./security.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 
 export type LintSeverity = "error" | "warn";
@@ -80,6 +82,8 @@ const SANITIZE_BEARER_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
 const SANITIZE_COOKIE_RE = /(["']?\b(?:set-cookie|cookie)\b["']?\s*[:=]\s*["']?)([^\r\n"'`}]+)/gi;
 const SENSITIVE_ENV_KEY_RE =
   /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_HEADER|AUTHORIZATION|COOKIE)(?:$|_)/i;
+const SENSITIVE_VAR_KEY_RE =
+  /(?:secret|token|password|passwd|authorization|cookie|session|jwt|api[_-]?key|private[_-]?key|cred(?:ential)?)|(?:^|[_.-])(?:auth|sid|sig|signature)(?:$|[_.-])/i;
 // eslint-disable-next-line no-control-regex
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 // eslint-disable-next-line no-control-regex
@@ -316,7 +320,7 @@ function scanValueForSecrets(
   issues: ContractLintIssue[],
   seen: WeakSet<object>,
   depth = 0,
-  context: { inHeaders?: boolean; inQuery?: boolean; inArgs?: boolean; inEnv?: boolean } = {}
+  context: { inHeaders?: boolean; inQuery?: boolean; inArgs?: boolean; inEnv?: boolean; inVars?: boolean } = {}
 ): void {
   if (depth > MAX_WALK_DEPTH || value === null || value === undefined) return;
 
@@ -398,16 +402,69 @@ function scanValueForSecrets(
       }
     }
 
+    if (
+      context.inVars &&
+      (SENSITIVE_VAR_KEY_RE.test(key) ||
+        SENSITIVE_ENV_KEY_RE.test(key) ||
+        isSensitiveHeaderName(key) ||
+        isSensitiveQueryParam(key))
+    ) {
+      if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") {
+        const strVal = String(entry);
+        if (strVal.trim().length > 0 && !isSafePlaceholder(strVal)) {
+          issues.push({
+            code: "SECRET_EXPOSED",
+            severity: "error",
+            path: childPath,
+            message: `Sensitive workflow variable "${sanitizeLine(key)}" contains an unredacted value.`,
+            suggestion: `Remove "${sanitizeLine(key)}" from input.vars or replace its value with "[REDACTED]" or a "{{...}}" placeholder.`
+          });
+          if (typeof entry === "string") {
+            scanStringForSecrets(entry, childPath, issues, { skipRawBearerAndCookie: true });
+          }
+          continue;
+        }
+      }
+    }
+
     const lowerKey = key.toLowerCase();
     scanValueForSecrets(entry, childPath, issues, seen, depth + 1, {
       inHeaders: lowerKey === "headers",
       inQuery: lowerKey === "query",
       inArgs: lowerKey === "args",
-      inEnv: lowerKey === "env"
+      inEnv: lowerKey === "env",
+      inVars: lowerKey === "vars"
     });
   }
 
   seen.delete(value);
+}
+
+function hasHttpExpectation(expected: Record<string, unknown>): boolean {
+  return (
+    typeof expected.status === "number" ||
+    isNonEmptyArray(expected.status) ||
+    isNonEmptyObject(expected.jsonSchema) ||
+    expected.jsonSubset !== undefined ||
+    isNonEmptyArray(expected.jsonPaths) ||
+    isNonEmptyString(expected.bodyContains) ||
+    isNonEmptyArray(expected.bodyContains) ||
+    typeof expected.bodyExact === "string" ||
+    isNonEmptyObject(expected.headers) ||
+    typeof expected.maxLatencyMs === "number"
+  );
+}
+
+function hasStreamEventExpectation(rule: unknown): boolean {
+  if (!isObject(rule)) return false;
+  return (
+    isNonEmptyString(rule.event) ||
+    typeof rule.dataExact === "string" ||
+    isNonEmptyString(rule.dataContains) ||
+    isNonEmptyObject(rule.jsonSchema) ||
+    rule.jsonSubset !== undefined ||
+    isNonEmptyArray(rule.jsonPaths)
+  );
 }
 
 function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>, input: Record<string, unknown>): boolean {
@@ -430,17 +487,56 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
       );
 
     case "http":
+      return hasHttpExpectation(expected);
+
+    case "http_workflow": {
+      if (!isNonEmptyArray(input.steps)) return false;
+      const allSteps = [
+        ...input.steps,
+        ...(Array.isArray(input.finallySteps) ? input.finallySteps : [])
+      ];
+      return allSteps.some(
+        (step) => isObject(step) && isObject(step.expected) && hasHttpExpectation(step.expected)
+      );
+    }
+
+    case "http_stream":
       return (
         typeof expected.status === "number" ||
         isNonEmptyArray(expected.status) ||
-        isNonEmptyObject(expected.jsonSchema) ||
-        expected.jsonSubset !== undefined ||
-        isNonEmptyArray(expected.jsonPaths) ||
-        isNonEmptyString(expected.bodyContains) ||
-        isNonEmptyArray(expected.bodyContains) ||
-        typeof expected.bodyExact === "string" ||
         isNonEmptyObject(expected.headers) ||
-        typeof expected.maxLatencyMs === "number"
+        (typeof expected.minEvents === "number" && Number.isFinite(expected.minEvents) && expected.minEvents > 0) ||
+        (typeof expected.maxEvents === "number" && Number.isFinite(expected.maxEvents) && expected.maxEvents >= 0) ||
+        (typeof expected.maxDurationMs === "number" && Number.isFinite(expected.maxDurationMs) && expected.maxDurationMs > 0) ||
+        expected.forbidMalformedEvents === true ||
+        hasStreamEventExpectation(expected.terminalEvent) ||
+        (Array.isArray(expected.orderedEvents) && expected.orderedEvents.some((ev) => hasStreamEventExpectation(ev)))
+      );
+
+    case "ws_protocol": {
+      const hasExpectStep =
+        Array.isArray(input.steps) &&
+        input.steps.some((step) => isObject(step) && step.action === "expect");
+      return (
+        hasExpectStep ||
+        (typeof expected.closeCode === "number" && Number.isFinite(expected.closeCode)) ||
+        (typeof expected.maxDurationMs === "number" && Number.isFinite(expected.maxDurationMs) && expected.maxDurationMs > 0)
+      );
+    }
+
+    case "perf_budget":
+      return (
+        (typeof expected.maxP50Ms === "number" && Number.isFinite(expected.maxP50Ms) && expected.maxP50Ms >= 0) ||
+        (typeof expected.maxP95Ms === "number" && Number.isFinite(expected.maxP95Ms) && expected.maxP95Ms >= 0) ||
+        (typeof expected.maxP99Ms === "number" && Number.isFinite(expected.maxP99Ms) && expected.maxP99Ms >= 0) ||
+        (typeof expected.maxMeanMs === "number" && Number.isFinite(expected.maxMeanMs) && expected.maxMeanMs >= 0) ||
+        (typeof expected.maxDurationMs === "number" && Number.isFinite(expected.maxDurationMs) && expected.maxDurationMs >= 0) ||
+        (typeof expected.maxBytes === "number" && Number.isFinite(expected.maxBytes) && expected.maxBytes >= 0) ||
+        (typeof expected.minBytes === "number" && Number.isFinite(expected.minBytes) && expected.minBytes >= 0) ||
+        typeof expected.status === "number" ||
+        isNonEmptyArray(expected.status) ||
+        typeof expected.exitCode === "number" ||
+        isNonEmptyArray(expected.exitCode)
       );
 
     case "web_route":
@@ -530,12 +626,274 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
         typeof expected.durationMs === "number"
       );
 
+    case "plugin_svg_a11y":
+    case "plugin_state_file":
+      return isNonEmptyObject(expected) || isNonEmptyObject(input);
+
     default:
+      if (type.startsWith("plugin_")) {
+        return isNonEmptyObject(expected) || isNonEmptyObject(input);
+      }
       return Object.keys(expected).length > 0;
   }
 }
 
+const SENSITIVE_UI_FIELD_RE = /password|passwd|secret|token|otp|one-time|pin\b|cvv|cvc|card|ssn|api[_-]?key|credential/i;
+const SENSITIVE_STORAGE_KEY_RE = /token|auth|secret|session|password|passwd|cookie|jwt|key|credential|bearer|private/i;
+
+/** Audit web_ui_states checks: empty checks, and literal secrets in trigger.value / storage expectations. */
+function auditUiStatesChecks(input: Record<string, unknown>, inputPath: string, invId: string, issues: ContractLintIssue[]): void {
+  const checks = input.checks;
+  // Empty/missing checks are already reported as SCHEMA_INVALID ("web_ui_states requires a non-empty checks array").
+  if (!isNonEmptyArray(checks)) return;
+  const alreadyFlagged = (path: string): boolean => issues.some((i) => i.code === "SECRET_EXPOSED" && i.path === path);
+  const flagLiteral = (value: unknown, path: string, sensitiveContext: boolean, what: string): void => {
+    if (typeof value !== "string" || value.trim().length === 0 || isSafePlaceholder(value)) return;
+    if (!sensitiveContext && redactSensitiveText(value) === value) return;
+    if (alreadyFlagged(path)) return;
+    issues.push({
+      code: "SECRET_EXPOSED",
+      severity: "error",
+      path,
+      message: `web_ui_states ${what} in "${sanitizeLine(invId)}" contains a literal secret value.`,
+      suggestion: 'Replace the literal with a "{{vars.NAME}}" placeholder and supply it at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+    });
+  };
+  checks.forEach((check, i) => {
+    if (!isObject(check)) return;
+    const cp = `${inputPath}.checks[${i}]`;
+    if (isObject(check.trigger)) {
+      const sel = typeof check.trigger.selector === "string" ? check.trigger.selector : "";
+      flagLiteral(check.trigger.value, `${cp}.trigger.value`, SENSITIVE_UI_FIELD_RE.test(sel), "trigger.value");
+    }
+    const sensitiveKey = check.kind === "storage" && typeof check.key === "string" && SENSITIVE_STORAGE_KEY_RE.test(check.key);
+    flagLiteral(check.expectEquals, `${cp}.expectEquals`, sensitiveKey, "expectEquals");
+    flagLiteral(check.expectContains, `${cp}.expectContains`, sensitiveKey, "expectContains");
+  });
+}
+
+/** Audit perf_budget headers/env/query for embedded secret tokens even under non-standard key names. */
+function auditPerfBudgetSecrets(
+  input: Record<string, unknown>,
+  inputPath: string,
+  invId: string,
+  issues: ContractLintIssue[]
+): void {
+  const alreadyFlagged = (p: string): boolean => issues.some((i) => i.code === "SECRET_EXPOSED" && i.path === p);
+  for (const section of ["headers", "env", "query"] as const) {
+    const rec = input[section];
+    if (!isObject(rec)) continue;
+    const sectionPath = `${inputPath}.${section}`;
+    for (const [key, entry] of Object.entries(rec)) {
+      if (typeof entry !== "string" && typeof entry !== "number" && typeof entry !== "boolean") continue;
+      const strVal = String(entry);
+      if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
+      const childPath = formatPropPath(sectionPath, key);
+      if (alreadyFlagged(childPath)) continue;
+      if (redactSensitiveText(strVal) !== strVal) {
+        issues.push({
+          code: "SECRET_EXPOSED",
+          severity: "error",
+          path: childPath,
+          message: `perf_budget input.${section} entry "${sanitizeLine(key)}" in "${sanitizeLine(invId)}" contains a literal secret value.`,
+          suggestion: 'Replace the literal with a "{{vars.NAME}}" placeholder and supply it at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+        });
+      }
+    }
+  }
+}
+
+function auditFixtureStringSecret(
+  value: unknown,
+  path: string,
+  label: string,
+  issues: ContractLintIssue[],
+  alreadyFlagged: (p: string) => boolean
+): void {
+  if (typeof value !== "string" || value.trim().length === 0 || isSafePlaceholder(value)) return;
+  if (alreadyFlagged(path)) return;
+  if (redactSensitiveText(value) !== value) {
+    issues.push({
+      code: "SECRET_EXPOSED",
+      severity: "error",
+      path,
+      message: `${label} contains an unredacted secret value.`,
+      suggestion: 'Replace literal secrets with "{{vars.NAME}}" placeholders and supply them at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+    });
+  }
+}
+
+function walkFixtureBodySecrets(
+  value: unknown,
+  path: string,
+  issues: ContractLintIssue[],
+  alreadyFlagged: (p: string) => boolean,
+  seen: WeakSet<object>,
+  depth = 0
+): void {
+  if (depth > MAX_WALK_DEPTH || value === null || value === undefined) return;
+  if (typeof value === "string") {
+    auditFixtureStringSecret(value, path, "Fixture HTTP body field", issues, alreadyFlagged);
+    return;
+  }
+  if (typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        walkFixtureBodySecrets(value[i], `${path}[${i}]`, issues, alreadyFlagged, seen, depth + 1);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      walkFixtureBodySecrets(v, formatPropPath(path, k), issues, alreadyFlagged, seen, depth + 1);
+    }
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function auditFixtures(rawFixtures: unknown, issues: ContractLintIssue[], secretSeen: WeakSet<object>): void {
+  const validation = validateContractFixtures(rawFixtures);
+  if (!validation.valid) {
+    for (const rawErr of validation.errors) {
+      const match = rawErr.match(/^(fixtures(?:\.[A-Za-z0-9_]+|\[\d+\]|\[[^\]]+\])*):\s*(.*)$/);
+      const errPath = match ? `$.${match[1]}` : "$.fixtures";
+      const errMsg = match && match[2] ? match[2] : rawErr;
+      issues.push({
+        code: "FIXTURE_INVALID",
+        severity: "error",
+        path: errPath,
+        message: sanitizeLine(errMsg),
+        suggestion: "Fix contract.fixtures so all paths stay inside the workspace, HTTP hooks use relative origin paths, and hook limits are satisfied."
+      });
+    }
+  }
+
+  if (!isObject(rawFixtures)) return;
+
+  // Generic secret & vault path sweep (headers, query, args, env, Bearer, Cookie, vault paths)
+  try {
+    scanValueForSecrets(rawFixtures, "$.fixtures", issues, secretSeen);
+  } catch {
+    // Ignore hostile accessor traps already reported by validateContractFixtures.
+  }
+
+  const alreadyFlagged = (p: string): boolean => issues.some((i) => i.code === "SECRET_EXPOSED" && i.path === p);
+  const bodySeen = new WeakSet<object>();
+
+  try {
+    for (const section of ["httpSetup", "httpTeardown"] as const) {
+      const hooks = rawFixtures[section];
+      if (!Array.isArray(hooks)) continue;
+      hooks.forEach((hook, i) => {
+        if (!isObject(hook)) return;
+        const hp = `$.fixtures.${section}[${i}]`;
+        auditFixtureStringSecret(hook.path, `${hp}.path`, `fixtures.${section} path`, issues, alreadyFlagged);
+        if (isObject(hook.headers)) {
+          for (const [k, v] of Object.entries(hook.headers)) {
+            if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") continue;
+            const strVal = String(v);
+            if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
+            const childPath = formatPropPath(`${hp}.headers`, k);
+            if (alreadyFlagged(childPath)) continue;
+            if (isFixtureSensitiveHeaderName(k) || redactSensitiveText(strVal) !== strVal) {
+              issues.push({
+                code: "SECRET_EXPOSED",
+                severity: "error",
+                path: childPath,
+                message: `Sensitive fixture HTTP header "${sanitizeLine(k)}" contains an unredacted value.`,
+                suggestion: 'Replace literal header secrets with "{{vars.NAME}}" and pass values at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+              });
+            }
+          }
+        }
+        if (hook.body !== undefined) {
+          walkFixtureBodySecrets(hook.body, `${hp}.body`, issues, alreadyFlagged, bodySeen);
+        }
+      });
+    }
+
+    if (Array.isArray(rawFixtures.seedFiles)) {
+      rawFixtures.seedFiles.forEach((seed, i) => {
+        if (!isObject(seed) || typeof seed.content !== "string") return;
+        const cp = `$.fixtures.seedFiles[${i}].content`;
+        auditFixtureStringSecret(seed.content, cp, "fixtures.seedFiles content", issues, alreadyFlagged);
+        if (seed.encoding === "base64" && !alreadyFlagged(cp)) {
+          const compact = seed.content.replace(/\s+/g, "");
+          if (compact.length > 0 && compact.length <= 350_000) {
+            try {
+              const decoded = Buffer.from(compact, "base64").toString("utf8");
+              scanStringForSecrets(decoded, cp, issues);
+              auditFixtureStringSecret(decoded, cp, "fixtures.seedFiles base64 content", issues, alreadyFlagged);
+            } catch {
+              // Invalid base64 is already reported by FIXTURE_INVALID.
+            }
+          }
+        }
+      });
+    }
+
+    for (const section of ["commandSetup", "commandTeardown"] as const) {
+      const hooks = rawFixtures[section];
+      if (!Array.isArray(hooks)) continue;
+      hooks.forEach((hook, i) => {
+        if (!isObject(hook)) return;
+        const hp = `$.fixtures.${section}[${i}]`;
+        if (Array.isArray(hook.args)) {
+          hook.args.forEach((arg, j) => {
+            auditFixtureStringSecret(arg, `${hp}.args[${j}]`, `fixtures.${section} arg`, issues, alreadyFlagged);
+          });
+        }
+        if (isObject(hook.env)) {
+          for (const [k, v] of Object.entries(hook.env)) {
+            if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") continue;
+            const strVal = String(v);
+            if (strVal.trim().length === 0 || isSafePlaceholder(strVal)) continue;
+            const childPath = formatPropPath(`${hp}.env`, k);
+            if (alreadyFlagged(childPath)) continue;
+            if (isFixtureSensitiveHeaderName(k) || redactSensitiveText(strVal) !== strVal) {
+              issues.push({
+                code: "SECRET_EXPOSED",
+                severity: "error",
+                path: childPath,
+                message: `Sensitive fixture command env "${sanitizeLine(k)}" contains an unredacted value.`,
+                suggestion: 'Replace literal env secrets with "{{vars.NAME}}" and pass values at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+              });
+            }
+          }
+        }
+      });
+    }
+
+    if (isNonEmptyArray(rawFixtures.httpSetup) && !isNonEmptyArray(rawFixtures.httpTeardown)) {
+      issues.push({
+        code: "FIXTURE_NO_TEARDOWN",
+        severity: "warn",
+        path: "$.fixtures.httpSetup",
+        message: "fixtures.httpSetup is defined without fixtures.httpTeardown.",
+        suggestion: "Add fixtures.httpTeardown hooks so external HTTP state is cleaned up after verification."
+      });
+    }
+    if (isNonEmptyArray(rawFixtures.commandSetup) && !isNonEmptyArray(rawFixtures.commandTeardown)) {
+      issues.push({
+        code: "FIXTURE_NO_TEARDOWN",
+        severity: "warn",
+        path: "$.fixtures.commandSetup",
+        message: "fixtures.commandSetup is defined without fixtures.commandTeardown.",
+        suggestion: "Add fixtures.commandTeardown hooks so setup side effects are rolled back after verification."
+      });
+    }
+  } catch {
+    // Ignore hostile accessor traps already reported by validateContractFixtures.
+  }
+}
+
 function isHandledByDedicatedRule(path: string, message: string): boolean {
+  if (path === "$.fixtures" || path.startsWith("$.fixtures.")) {
+    return true;
+  }
   if (/^\$\.invariants\[\d+\]\.id$/.test(path) && message.startsWith("Duplicate invariant id:")) {
     return true;
   }
@@ -589,6 +947,9 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
   }
   if (contract.artifacts !== undefined) {
     scanValueForSecrets(contract.artifacts, "$.artifacts", issues, secretSeen);
+  }
+  if (contract.fixtures !== undefined) {
+    auditFixtures(contract.fixtures, issues, secretSeen);
   }
 
   const rawInvariants = Array.isArray(contract.invariants) ? contract.invariants : null;
@@ -653,6 +1014,15 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
       if (inv.expected !== undefined) {
         scanValueForSecrets(inv.expected, `${basePath}.expected`, issues, secretSeen);
       }
+      if (inv.tolerance !== undefined) {
+        scanValueForSecrets(inv.tolerance, `${basePath}.tolerance`, issues, secretSeen);
+      }
+      if (inv.type === "web_ui_states" && isObject(inv.input)) {
+        auditUiStatesChecks(inv.input, `${basePath}.input`, invId, issues);
+      }
+      if (inv.type === "perf_budget" && isObject(inv.input)) {
+        auditPerfBudgetSecrets(inv.input, `${basePath}.input`, invId, issues);
+      }
 
       // e. DUPLICATE_PROBE
       if (typeof inv.domain === "string" && typeof inv.type === "string" && isObject(inv.input)) {
@@ -672,7 +1042,8 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
       }
 
       // f. WEAK_INVARIANT
-      if (typeof inv.type === "string" && isObject(inv.expected)) {
+      // web_ui_states assertions live in input.checks and are audited by auditUiStatesChecks.
+      if (typeof inv.type === "string" && inv.type !== "web_ui_states" && isObject(inv.expected)) {
         const inputObj = isObject(inv.input) ? inv.input : {};
         if (!hasMeaningfulAssertion(inv.type, inv.expected, inputObj)) {
           issues.push({
