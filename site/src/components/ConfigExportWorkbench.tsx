@@ -12,15 +12,20 @@ import {
   Terminal,
 } from "lucide-react";
 import {
+  API_INGEST_PRESETS,
   buildActionYaml,
   CI_REMEDIATION_LOOP,
   CONFIG_PRESETS,
   DEFAULT_CI_TOGGLES,
   EXPORTER_SPECS,
+  LINT_STRENGTH_SCENARIOS,
+  MOCK_SDK_NOTE,
   WORKBENCH_TABS,
+  type ApiIngestPresetId,
   type CiGateToggles,
   type ConfigPresetId,
   type ExporterCommandId,
+  type LintStrengthModeId,
   type ValidVibecodeConfigFields,
   type WorkbenchTabId,
 } from "../data/workbenchData";
@@ -54,6 +59,9 @@ export function ConfigExportWorkbench({
   >({});
 
   const [ciToggles, setCiToggles] = useState<CiGateToggles>(DEFAULT_CI_TOGGLES);
+
+  const [selectedApiPresetId, setSelectedApiPresetId] = useState<ApiIngestPresetId>("openapi");
+  const [selectedLintModeId, setSelectedLintModeId] = useState<LintStrengthModeId>("weak-contract");
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -108,12 +116,19 @@ export function ConfigExportWorkbench({
 
   const actionYaml = useMemo(() => buildActionYaml(ciToggles), [ciToggles]);
 
+  const selectedApiPreset =
+    API_INGEST_PRESETS.find((p) => p.id === selectedApiPresetId) ?? API_INGEST_PRESETS[0];
+  const selectedLintMode =
+    LINT_STRENGTH_SCENARIOS.find((m) => m.id === selectedLintModeId) ?? LINT_STRENGTH_SCENARIOS[0];
+
   const primaryOutputText =
     activeTab === "config"
       ? liveConfigJson
       : activeTab === "exporters"
         ? exporterPreview.code
-        : actionYaml;
+        : activeTab === "mock-lint"
+          ? `${selectedApiPreset.mockDryRunJson}\n\n${selectedLintMode.lintOutputJson}`
+          : actionYaml;
 
   const handleCopyText = async (key: string, value: string) => {
     try {
@@ -264,7 +279,9 @@ export function ConfigExportWorkbench({
                   ? "Copy generated .vibecode/config.json"
                   : activeTab === "exporters"
                     ? `Copy ${selectedExporter.label} preview output`
-                    : "Copy GitHub Action parity.yml workflow"
+                    : activeTab === "mock-lint"
+                      ? `Copy ${selectedApiPreset.label} mock --dry-run and lint --strength output`
+                      : "Copy GitHub Action parity.yml workflow"
               }
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-emerald-300"
             >
@@ -281,7 +298,9 @@ export function ConfigExportWorkbench({
                       ? "Copy config.json"
                       : activeTab === "exporters"
                         ? "Copy preview"
-                        : "Copy YAML"}
+                        : activeTab === "mock-lint"
+                          ? "Copy mock & lint"
+                          : "Copy YAML"}
                   </span>
                 </>
               )}
@@ -679,6 +698,249 @@ export function ConfigExportWorkbench({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {activeTab === "mock-lint" && (
+            <div className="mt-6 space-y-6">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                {/* Left: 11-Format API Ingest Presets & Lint/Doctor Controls */}
+                <div className="space-y-5 lg:col-span-5">
+                  <div>
+                    <div className="font-mono text-xs font-semibold text-cyan-300">
+                      1. Select API Spec or Trace Format (11 Formats)
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
+                      {API_INGEST_PRESETS.map((preset) => {
+                        const active = preset.id === selectedApiPreset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setSelectedApiPresetId(preset.id)}
+                            data-testid={`workbench-api-format-${preset.id}`}
+                            aria-pressed={active}
+                            className={`rounded-xl border p-3 text-left transition-colors ${
+                              active
+                                ? "border-cyan-400/60 bg-cyan-950/30 text-slate-50"
+                                : "border-slate-800 bg-[#05070B] text-slate-300 hover:border-slate-700"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold sm:text-sm">{preset.label}</span>
+                              <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                                {preset.domainFlag}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-400">{preset.summary}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-800 bg-[#05070B] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-300">
+                        <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Ingest &amp; Offline Example</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText("api-ingest-cmd", selectedApiPreset.ingestCommand)}
+                        aria-label={`Copy ${selectedApiPreset.label} ingest command`}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
+                      >
+                        {copiedKey === "api-ingest-cmd" ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="precision-scroll mt-2 overflow-x-auto font-mono text-xs text-cyan-200">
+                      <code>{selectedApiPreset.ingestCommand}</code>
+                    </pre>
+                    <p className="mt-2 font-mono text-[11px] text-slate-400">
+                      Repro:{" "}
+                      <code className="text-emerald-300">
+                        {selectedApiPreset.examplePath.endsWith(".test.ts") ? "node --test " : "node "}
+                        {selectedApiPreset.examplePath}
+                      </code>
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="font-mono text-xs font-semibold text-cyan-300">
+                      2. Toggle lint --strength Audit Mode
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
+                      {LINT_STRENGTH_SCENARIOS.map((mode) => {
+                        const active = mode.id === selectedLintMode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => setSelectedLintModeId(mode.id)}
+                            data-testid={`workbench-lint-mode-${mode.id}`}
+                            aria-pressed={active}
+                            className={`rounded-xl border p-3 text-left transition-colors ${
+                              active
+                                ? mode.exitCode === 0
+                                  ? "border-emerald-400/60 bg-emerald-950/30 text-slate-50"
+                                  : "border-rose-400/60 bg-rose-950/30 text-slate-50"
+                                : "border-slate-800 bg-[#05070B] text-slate-300 hover:border-slate-700"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-xs font-semibold">{mode.label}</span>
+                              <span
+                                className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                                  mode.exitCode === 0
+                                    ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-300"
+                                    : "border-rose-500/40 bg-rose-950/40 text-rose-300"
+                                }`}
+                              >
+                                {mode.score}/100
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-400">{mode.summary}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right: Mock Dry-Run Preview, Lint/Doctor Output & CLI Snippets */}
+                <div className="space-y-4 lg:col-span-7">
+                  <div className="rounded-xl border border-slate-800 bg-[#05070B] p-4">
+                    <div className="font-mono text-xs font-semibold text-cyan-300">
+                      Quick CLI Commands (v0.5.0 origin/master)
+                    </div>
+                    <div className="mt-2.5 space-y-2">
+                      {[
+                        {
+                          key: "mock-dry",
+                          cmd: "vibecode-anything mock --port 0 --dry-run --pretty",
+                        },
+                        {
+                          key: "lint-str",
+                          cmd: "vibecode-anything lint --strength --strict --pretty",
+                        },
+                        {
+                          key: "doc-proj",
+                          cmd: "vibecode-anything doctor --scope project --pretty",
+                        },
+                      ].map((item) => (
+                        <div
+                          key={item.key}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#070B12] px-3 py-2"
+                        >
+                          <code className="precision-scroll overflow-x-auto font-mono text-xs text-emerald-300 whitespace-nowrap">
+                            {item.cmd}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(item.key, item.cmd)}
+                            aria-label={`Copy ${item.cmd}`}
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
+                          >
+                            {copiedKey === item.key ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="mt-2.5 text-xs leading-relaxed text-slate-400">
+                      {MOCK_SDK_NOTE}
+                    </p>
+                  </div>
+
+                  <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                    <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-2.5">
+                      <span className="font-mono text-xs font-semibold text-slate-200">
+                        mock --port 0 --dry-run --pretty ({selectedApiPreset.formatBadge})
+                      </span>
+                      <span className="font-mono text-[11px] text-emerald-300">
+                        Holdouts excluded · Headers scrubbed
+                      </span>
+                    </div>
+                    <pre className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-cyan-200">
+                      <code>{selectedApiPreset.mockDryRunJson}</code>
+                    </pre>
+                  </div>
+
+                  <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                    <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-2.5">
+                      <span className="font-mono text-xs font-semibold text-slate-200">
+                        lint --strength --strict --pretty (Grade {selectedLintMode.grade} · {selectedLintMode.score}/100)
+                      </span>
+                      <span
+                        className={`font-mono text-[11px] ${
+                          selectedLintMode.exitCode === 0 ? "text-emerald-300" : "text-rose-300"
+                        }`}
+                      >
+                        exit {selectedLintMode.exitCode}
+                      </span>
+                    </div>
+                    <pre className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-slate-200">
+                      <code>{selectedLintMode.lintOutputJson}</code>
+                    </pre>
+                  </div>
+
+                  <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                    <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-2.5">
+                      <span className="font-mono text-xs font-semibold text-slate-200">
+                        {selectedLintMode.doctorCommand}
+                      </span>
+                      <span className="font-mono text-[11px] text-cyan-300">
+                        7 checks · 7 MCP clients · 4 agent CLIs
+                      </span>
+                    </div>
+                    <pre className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-emerald-200">
+                      <code>{selectedLintMode.doctorOutputJson}</code>
+                    </pre>
+                  </div>
+                </div>
+              </div>
+
+              <figure className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-semibold text-cyan-300">
+                    v0.5.0 Multi-Format Ingest, Holdout-Safe Mock Sandbox &amp; Lint Strength Flow
+                  </span>
+                  <span className="rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                    Live on origin/master · v0.5.0
+                  </span>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
+                  <img
+                    src={`${import.meta.env.BASE_URL}api-mock-and-lint-strength.svg`}
+                    alt="vibecode-anything v0.5.0 diagram illustrating 11 API spec and trace ingestors, holdout-excluding mock --port 0 --dry-run sandbox, 12-code lint --strength mutation scoring, and 7-check doctor auditor"
+                    width={1120}
+                    height={460}
+                    style={{ aspectRatio: "1120 / 460" }}
+                    loading="lazy"
+                    className="h-auto w-full object-contain"
+                  />
+                </div>
+              </figure>
             </div>
           )}
         </div>

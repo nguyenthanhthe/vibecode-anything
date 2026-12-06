@@ -289,6 +289,22 @@ export function CommandPalette({
         },
       },
       {
+        id: "nav-workbench-mock-lint",
+        group: "Navigation",
+        label: "Workbench: Mock Server & Strength Lint",
+        detail: "11 API spec/trace ingestors, mock --dry-run, lint --strength & 7-check doctor",
+        keywords: "workbench mock lint strength doctor openapi asyncapi proto openrpc graphql postman insomnia bruno curl har",
+        action: () => {
+          if (onSelectWorkbenchTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectWorkbenchTab("mock-lint");
+            onClose();
+          } else {
+            navigateToSection("#workbench");
+          }
+        },
+      },
+      {
         id: "nav-report-explorer",
         group: "Navigation",
         label: "Jump to CLI Wizard & Report Explorer",
@@ -748,6 +764,24 @@ export function CommandPalette({
         keywords: "copy doctor health check skill drift",
         copyText: "vibecode-anything doctor --strict --pretty",
         action: () => copyCommand("copy-doctor", "vibecode-anything doctor --strict --pretty"),
+      },
+      {
+        id: "copy-mock-dry-run",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything mock --port 0 --dry-run --pretty",
+        detail: "Preview holdout-stripped HTTP mock routes bound to 127.0.0.1",
+        keywords: "copy mock dry-run port http routes holdout",
+        copyText: "vibecode-anything mock --port 0 --dry-run --pretty",
+        action: () => copyCommand("copy-mock-dry-run", "vibecode-anything mock --port 0 --dry-run --pretty"),
+      },
+      {
+        id: "copy-lint-strength",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything lint --strength --strict --pretty",
+        detail: "Score contract mutation resistance (0..100, Grade A..F) and check 12 lint rules",
+        keywords: "copy lint strength strict mutation audit score grade",
+        copyText: "vibecode-anything lint --strength --strict --pretty",
+        action: () => copyCommand("copy-lint-strength", "vibecode-anything lint --strength --strict --pretty"),
       },
       {
         id: "copy-version",

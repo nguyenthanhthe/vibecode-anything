@@ -25,6 +25,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Newsletter & Podcast Pitch](launches/newsletter-and-podcast-pitch.md) | `origin/master` `v0.5.0` | 100-word and 250-word developer newsletter pitches + podcast/conference CFP abstract (`128/128` vs `0/128`, `0` runtime deps) |
 | [GitHub Discussions & v0.5.0 Release Notes](launches/github-discussions-and-changelog.md) | `origin/master` `v0.5.0` | Copy-ready `v0.5.0` release notes digest + GitHub Discussions Show & Tell / RFC (`31` CLI, `10` MCP, `128/128`, `0 runtime dependencies`) |
 | [Discord & Developer Community Posts](launches/discord-and-dev-communities.md) | `origin/master` `v0.5.0` | Copy-ready Discord, Slack & engineering forum posts (`128/128` vs `0/128`, `0 runtime dependencies`, `--target-map`, `31` CLI, `10` MCP, `nguyenthanhthe/vibecode-anything@v0.4.0`) |
+| [Engineering Blog & v0.5.0 Release Digest](launches/engineering-blog-release-digest.md) | `origin/master` `v0.5.0` | Engineering release digest covering `31` CLI, `10` MCP, `8` domains, `12` exporters, 11 API formats, `mock`, `lint --strength`, `doctor`, and full `9`-category `128/128` benchmark table |
 | [Record Proxy Launch Teaser](launches/record-proxy-teaser.md) | `Preview · feat/team-technical @ a9b6364` | Changelog spotlight & social teaser for `[SHIP-T2M-C1]` `vibecode-anything record` (not yet merged to `master`) |
 | [MCP Differential Launch Teaser](launches/mcp-differential-teaser.md) | `Preview · feat/team-technical @ 1c6bb6a` | Changelog spotlight & social teaser for `[SHIP-T2M-C5]` `--domain mcp` / `mcp_protocol` differential engine (not yet merged to `master`) |
 
@@ -40,6 +41,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [vs. Snapshots & E2E](comparisons/vs-snapshot-and-e2e.md) | `origin/master` `v0.5.0` | Golden `.snap` & single-layer E2E scripts vs SHA-256 tamper locks, `~/.vibecode-vault/`, exit-`0` math drops, GraphQL partial errors, and perceptual `--strict` IoU |
 | [vs. Property-Based Testing & Fuzzing](comparisons/vs-property-based-and-fuzzing.md) | `origin/master` `v0.5.0` | Honest comparison vs `fast-check`, `Hypothesis`, `AFL++`/`libFuzzer`/`cargo-fuzz`, showing cross-domain parity + `~/.vibecode-vault/` holdouts (`128/128` vs `0/128`) |
 | [vs. Postman, Pact & OpenAPI](comparisons/vs-postman-pact-and-openapi.md) | `origin/master` `v0.5.0` | Honest teardown vs Postman/Newman, Pact & OpenAPI validators (`--target-map`, SSE/WS `ws_protocol`, `perf_budget`, `12` zero-dep exporters, `128/128` vs `0/128`, prerequisites) |
+| [vs. WireMock & Stoplight Prism](comparisons/vs-wiremock-and-prism.md) | `origin/master` `v0.5.0` | Honest matrix vs WireMock, Stoplight Prism & Mockoon (11 API formats, holdout-safe `mock`, `lint --strength`, `12` exporters, `128/128` vs `0/128`, prerequisites & adapter caveats) |
 
 ---
 
@@ -55,6 +57,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Visual Image & Video Parity Guide](guides/visual-image-video-parity.md) | `origin/master` `v0.5.0` | Pure-Node PNG / SSIM / `minLayoutIoU`, default vs `--strict`, `--mode reskin` WCAG 2.1 contrast, monotonic video timelines (`--scene-threshold`), and `128/128` proof |
 | [Full-Stack Target-Map, Streams, WCAG & Impact Guide](guides/fullstack-target-map-and-streams.md) | `origin/master` `v0.5.0` | `--target-map`, 4-variant `--var` scrubbing (`[REDACTED_VAR]`), `http_workflow` / `http_stream` / `ws_protocol`, `perf_budget` + `status --trends`, `--mode reskin` + responsive viewports, `--affected`, `watch --smart`, `1..8` concurrency & built-in plugins |
 | [Agent Prompt Pack](guides/agent-prompt-pack.md) | `origin/master` `v0.5.0` | Copy-ready Claude Code, Cursor, Antigravity & Codex prompts (`discover` -> `lock` -> `verify --strict` -> `lock --check` & Goldfish remediation) with exact `10`/`4`/`2` MCP bounds |
+| [API Ingestors, Mock Sandbox & Lint Strength Guide](guides/api-ingestors-mock-and-lint.md) | `origin/master` `v0.5.0` | All 11 API spec/trace ingestion paths (`ingest`), CLI vs SDK `mock` sandbox, `12` lint rules + `--strength` `0..100` A–F scorer, `doctor` `7` checks/`7` MCP clients/`4` agents, and `examples/12,15..18` |
 | [Record Proxy Preview Guide](guides/record-proxy-preview.md) | `Preview · feat/team-technical @ a9b6364` | Day-1 zero-spec API capture with `vibecode-anything record`, `record` <-> `mock` symmetry, SSRF/loop guards, and secret scrubbing (not yet merged to `master`) |
 | [Managed Serve Lifecycle Preview Guide](guides/managed-serve-preview.md) | `Preview · feat/team-technical @ 7b87d2d` | Zero-glue `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `inferWaitOnUrl()`, SSRF/DNS-rebinding guards, secret scrubbing, and process-tree teardown (not yet merged to `master`) |
 | [Red-Team Hardening & Dogfood Preview](guides/redteam-dogfood-preview.md) | `Preview · feat/team-technical @ 6035893` | `[SHIP-T2M-C3]` SSRF/redirect/DNS pinning, bounded HTTP/WS streams, `O_NOFOLLOW` atomic writes, SARIF/JUnit/URL scrubbing, `-214` net lines, `20/20` red-team locks, and offline dogfood (not yet merged to `master`) |
@@ -80,6 +83,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 - [v0.5.0 Autonomous Goldfish Loop & Stdio MCP Trace SVG](../assets/goldfish-mcp-loop.svg)
 - [v0.5.0 Multi-Domain Target-Map, Streams & Impact SVG](../assets/multidomain-target-map.svg)
 - [Visual Proof Report Preview SVG](../assets/report-preview.svg)
+- [v0.5.0 Multi-Format API Ingestors, Mock & Lint Strength SVG](../assets/api-mock-and-lint-strength.svg)
 - [Record <-> Mock Symmetry Preview SVG](../assets/record-mock-symmetry.svg) (`Preview · feat/team-technical @ a9b6364`)
 - [Managed Serve Lifecycle Preview SVG](../assets/managed-serve-lifecycle.svg) (`Preview · feat/team-technical @ 7b87d2d`)
 - [Cycle 3 Red-Team Hardening & Dogfood Preview SVG](../assets/redteam-hardening-preview.svg) (`Preview · feat/team-technical @ 6035893`)

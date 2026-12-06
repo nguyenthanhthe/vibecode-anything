@@ -1,4 +1,4 @@
-export type WorkbenchTabId = "config" | "exporters" | "ci-gate";
+export type WorkbenchTabId = "config" | "exporters" | "ci-gate" | "mock-lint";
 
 export interface WorkbenchTabMeta {
   id: WorkbenchTabId;
@@ -25,6 +25,13 @@ export const WORKBENCH_TABS: WorkbenchTabMeta[] = [
     label: "CI Parity Gate & Remediation",
     shortLabel: "CI Parity Gate",
     subtitle: "Pin nguyenthanhthe/vibecode-anything@v0.4.0 and run diff -> diagnose -> flake -> lint",
+  },
+  {
+    id: "mock-lint",
+    label: "Mock Server & Strength Lint",
+    shortLabel: "Mock & Lint",
+    subtitle:
+      "Ingest 11 API spec/trace formats, preview holdout-safe mock --dry-run routes, and run lint --strength + doctor",
   },
 ];
 
@@ -572,5 +579,302 @@ export const CI_REMEDIATION_LOOP: RemediationStep[] = [
     label: "Audit Contract Strength",
     command: "vibecode-anything lint --strength --strict --pretty",
     purpose: "Catch WEAK_INVARIANT, NO_HARD_INVARIANTS, SECRET_EXPOSED, or INLINE_HOLDOUT issues.",
+  },
+];
+
+export type ApiIngestPresetId =
+  | "openapi"
+  | "asyncapi"
+  | "proto"
+  | "openrpc"
+  | "graphql"
+  | "collections"
+  | "traces";
+
+export interface ApiIngestPreset {
+  id: ApiIngestPresetId;
+  label: string;
+  formatBadge: string;
+  domainFlag: string;
+  summary: string;
+  ingestCommand: string;
+  examplePath: string;
+  mockDryRunJson: string;
+}
+
+export const MOCK_SDK_NOTE =
+  "CLI mock binds 127.0.0.1 (--port, --dry-run, --pretty). Custom host and strictQuery are SDK-only options on startContractMockServer(contract, { host, port, strictQuery }).";
+
+export const API_INGEST_PRESETS: ApiIngestPreset[] = [
+  {
+    id: "openapi",
+    label: "OpenAPI 3.x / Swagger",
+    formatBadge: "openapi.yaml / json",
+    domainFlag: "--domain api (auto)",
+    summary:
+      "Ingests OpenAPI 3.x YAML/JSON paths, status codes, and response schemas into visible contract invariants plus isolated vault negative probes.",
+    ingestCommand:
+      "vibecode-anything ingest --source ./openapi.yaml --name orders-api --force",
+    examplePath: "examples/12-mock-server-http-export/run.ts",
+    mockDryRunJson: `{
+  "ok": true,
+  "dryRun": true,
+  "host": "127.0.0.1",
+  "port": 0,
+  "excludedHoldoutCount": 2,
+  "skippedIds": [],
+  "routes": [
+    { "method": "GET", "path": "/orders", "status": 200, "contentType": "application/json" },
+    { "method": "POST", "path": "/orders", "status": 201, "contentType": "application/json" }
+  ],
+  "fallback404": { "error": "not_found", "method": "<METHOD>", "path": "<PATH>" },
+  "redactedHeaders": ["authorization", "cookie", "x-api-key"]
+}`,
+  },
+  {
+    id: "asyncapi",
+    label: "AsyncAPI 2.x / 3.x",
+    formatBadge: "asyncapi.yaml",
+    domainFlag: "--domain asyncapi",
+    summary:
+      "Maps AsyncAPI channels and message schemas into contract invariants ready for export-docs, export-schema, and deterministic local verification.",
+    ingestCommand:
+      "vibecode-anything ingest --domain asyncapi --source ./asyncapi.yaml --name events-api --force",
+    examplePath: "examples/17-docs-asyncapi-export/run.ts",
+    mockDryRunJson: `{
+  "ok": true,
+  "dryRun": true,
+  "host": "127.0.0.1",
+  "port": 0,
+  "excludedHoldoutCount": 1,
+  "skippedIds": ["inv-asyncapi-channel-order-created"],
+  "routes": [
+    { "method": "GET", "path": "/health", "status": 200, "contentType": "application/json" }
+  ],
+  "note": "Non-HTTP channel invariants are listed in skippedIds while HTTP routes remain mockable."
+}`,
+  },
+  {
+    id: "proto",
+    label: "Protobuf (.proto)",
+    formatBadge: ".proto",
+    domainFlag: "--domain proto",
+    summary:
+      "Parses Protobuf service definitions and RPC message shapes from orders.proto into strict parity contracts and CI gates.",
+    ingestCommand:
+      "vibecode-anything ingest --domain proto --source ./orders.proto --name orders-grpc --force",
+    examplePath: "examples/18-proto-ci-export/run.ts",
+    mockDryRunJson: `{
+  "ok": true,
+  "dryRun": true,
+  "host": "127.0.0.1",
+  "port": 0,
+  "excludedHoldoutCount": 2,
+  "skippedIds": ["inv-proto-OrdersService-GetOrder", "inv-proto-OrdersService-CreateOrder"],
+  "routes": [],
+  "note": "gRPC RPC invariants stay verified by proto contract checks; mock serves HTTP/web_route targets cleanly."
+}`,
+  },
+  {
+    id: "openrpc",
+    label: "OpenRPC JSON-RPC",
+    formatBadge: "openrpc.json",
+    domainFlag: "--domain openrpc",
+    summary:
+      "Extracts JSON-RPC 2.0 method params, result schemas, and error codes from OpenRPC documents for schema and load exports.",
+    ingestCommand:
+      "vibecode-anything ingest --domain openrpc --source ./openrpc.json --name rpc-service --force",
+    examplePath: "test/openrpc-ingestor.test.ts",
+    mockDryRunJson: `{
+  "ok": true,
+  "dryRun": true,
+  "host": "127.0.0.1",
+  "port": 0,
+  "excludedHoldoutCount": 1,
+  "skippedIds": [],
+  "routes": [
+    { "method": "POST", "path": "/rpc", "status": 200, "contentType": "application/json" }
+  ],
+  "scrubbedKeys": ["token", "secret", "password"]
+}`,
+  },
+  {
+    id: "graphql",
+    label: "GraphQL SDL / Introspection",
+    formatBadge: ".graphql / .json",
+    domainFlag: "--domain graphql",
+    summary:
+      "Turns GraphQL SDL schemas or introspection JSON into executable query/mutation invariants without exposing holdout probes.",
+    ingestCommand:
+      "vibecode-anything ingest --domain graphql --source ./schema.graphql --name catalog-gql --force",
+    examplePath: "examples/15-graphql-mcp-export/run.ts",
+    mockDryRunJson: `{
+  "ok": true,
+  "dryRun": true,
+  "host": "127.0.0.1",
+  "port": 0,
+  "excludedHoldoutCount": 2,
+  "skippedIds": [],
+  "routes": [
+    { "method": "POST", "path": "/graphql", "status": 200, "contentType": "application/json" }
+  ],
+  "fallback404": { "error": "not_found", "method": "<METHOD>", "path": "<PATH>" }
+}`,
+  },
+  {
+    id: "collections",
+    label: "Postman / Insomnia / Bruno",
+    formatBadge: "postman | insomnia | bruno",
+    domainFlag: "--domain postman|insomnia|bruno",
+    summary:
+      "Converts Postman v2.1, Insomnia v4, and Bruno collections into deterministic HTTP parity contracts and scrubbed mock endpoints.",
+    ingestCommand:
+      "vibecode-anything ingest --domain postman --source ./collection.json --name billing-api --force",
+    examplePath: "examples/12-mock-server-http-export/run.ts",
+    mockDryRunJson: `{
+  "ok": true,
+  "dryRun": true,
+  "host": "127.0.0.1",
+  "port": 0,
+  "excludedHoldoutCount": 3,
+  "skippedIds": [],
+  "routes": [
+    { "method": "GET", "path": "/v1/invoices", "status": 200, "contentType": "application/json" },
+    { "method": "GET", "path": "/v1/invoices/42", "status": 200, "contentType": "application/json" }
+  ],
+  "supportedDomains": ["postman", "insomnia", "bruno"],
+  "redactedHeaders": ["authorization", "x-api-key"]
+}`,
+  },
+  {
+    id: "traces",
+    label: "cURL / .http / HAR 1.2",
+    formatBadge: "curl | http-file | --from-har",
+    domainFlag: "--domain curl|http-file / --from-har",
+    summary:
+      "Ingests cURL scripts (--domain curl), VS Code REST .http/.rest files (--domain http-file), or W3C HAR 1.2 traces (--from-har) with credential scrubbing.",
+    ingestCommand:
+      "vibecode-anything ingest --domain http-file --source ./probes.http --name trace-api --force",
+    examplePath: "examples/12-mock-server-http-export/run.ts",
+    mockDryRunJson: `{
+  "ok": true,
+  "dryRun": true,
+  "host": "127.0.0.1",
+  "port": 0,
+  "excludedHoldoutCount": 2,
+  "skippedIds": [],
+  "routes": [
+    { "method": "GET", "path": "/pets?status=sold", "status": 200, "contentType": "application/json" }
+  ],
+  "harCommand": "vibecode-anything ingest --from-har ./traffic.har --name har-api --force",
+  "curlCommand": "vibecode-anything ingest --domain curl --source ./probes.sh --name curl-api --force"
+}`,
+  },
+];
+
+export type LintStrengthModeId = "weak-contract" | "hardened-contract";
+
+export interface LintStrengthScenario {
+  id: LintStrengthModeId;
+  label: string;
+  grade: "F" | "A";
+  score: number;
+  exitCode: 0 | 1;
+  summary: string;
+  lintOutputJson: string;
+  doctorCommand: string;
+  doctorOutputJson: string;
+}
+
+export const LINT_STRENGTH_SCENARIOS: LintStrengthScenario[] = [
+  {
+    id: "weak-contract",
+    label: "Weak Contract (Grade F · Exit 1)",
+    grade: "F",
+    score: 20,
+    exitCode: 1,
+    summary:
+      "Exposes SECRET_EXPOSED, INLINE_HOLDOUT, and mutation-audit risks HTTP_STATUS_ONLY (-45), HTTP_NO_SCHEMA (-15), and ZERO_HOLDOUTS (-10) under lint --strength --strict.",
+    lintOutputJson: `{
+  "ok": false,
+  "exitCode": 1,
+  "errors": [
+    { "code": "SECRET_EXPOSED", "path": "invariants[0].probe.headers", "message": "Placeholder secret [REDACTED_SECRET] detected in visible contract" }
+  ],
+  "warnings": [
+    { "code": "INLINE_HOLDOUT", "id": "inv-api-admin-check", "message": "Holdout flag found inline instead of ~/.vibecode-vault/" },
+    { "code": "WEAK_INVARIANT", "id": "inv-api-orders", "message": "Status-only check misses response body mutations" }
+  ],
+  "strength": {
+    "ok": false,
+    "score": 20,
+    "grade": "F",
+    "minScore": 60,
+    "risks": [
+      { "code": "HTTP_STATUS_ONLY", "penalty": -45, "id": "inv-api-orders" },
+      { "code": "HTTP_NO_SCHEMA", "penalty": -15, "id": "inv-api-orders" },
+      { "code": "ZERO_HOLDOUTS", "penalty": -10 }
+    ],
+    "hardeningBrief": "Add JSON schema + content-type assertions and move private probes to vault."
+  }
+}`,
+    doctorCommand: "vibecode-anything doctor --scope project --pretty",
+    doctorOutputJson: `{
+  "ok": true,
+  "scope": "project",
+  "node": { "version": ">=20.0.0", "status": "pass" },
+  "checks": [
+    { "id": "node", "status": "pass", "required": true },
+    { "id": "playwright", "status": "optional_fallback", "fallback": "native HTTP fetch" },
+    { "id": "ffmpeg", "status": "optional_fallback", "fallback": "PNG keyframe dir" },
+    { "id": "sharp", "status": "optional_fallback", "fallback": "pure-Node PNG codec" },
+    { "id": "rea", "status": "optional" },
+    { "id": "cli-anything", "status": "optional" },
+    { "id": "mcp", "status": "pass", "clientsChecked": 7, "agentClisProbed": 4 }
+  ],
+  "mcpClients": ["claude-code", "cursor", "antigravity", "codex", "opencode", "windsurf", "cline"],
+  "agentClis": ["claude", "codex", "agy", "opencode"]
+}`,
+  },
+  {
+    id: "hardened-contract",
+    label: "Hardened Contract (Grade A · Exit 0)",
+    grade: "A",
+    score: 95,
+    exitCode: 0,
+    summary:
+      "Passes all 12 lint checks and mutation-audit heuristics (Grade A, 95/100) with JSON schema assertions, redacted vars, and isolated ~/.vibecode-vault/ holdouts.",
+    lintOutputJson: `{
+  "ok": true,
+  "exitCode": 0,
+  "errors": [],
+  "warnings": [],
+  "strength": {
+    "ok": true,
+    "score": 95,
+    "grade": "A",
+    "minScore": 60,
+    "holdoutCount": 4,
+    "risks": [],
+    "hardeningBrief": "Contract meets strict mutation resistance with schema, content-type, and vault holdout gates."
+  }
+}`,
+    doctorCommand: "vibecode-anything doctor --scope project --pretty",
+    doctorOutputJson: `{
+  "ok": true,
+  "scope": "project",
+  "node": { "version": ">=20.0.0", "status": "pass" },
+  "checks": [
+    { "id": "node", "status": "pass", "required": true },
+    { "id": "playwright", "status": "optional_fallback", "fallback": "native HTTP fetch" },
+    { "id": "ffmpeg", "status": "optional_fallback", "fallback": "PNG keyframe dir" },
+    { "id": "sharp", "status": "optional_fallback", "fallback": "pure-Node PNG codec" },
+    { "id": "rea", "status": "optional" },
+    { "id": "cli-anything", "status": "optional" },
+    { "id": "mcp", "status": "pass", "clientsChecked": 7, "agentClisProbed": 4 }
+  ],
+  "mcpClients": ["claude-code", "cursor", "antigravity", "codex", "opencode", "windsurf", "cline"],
+  "agentClis": ["claude", "codex", "agy", "opencode"]
+}`,
   },
 ];

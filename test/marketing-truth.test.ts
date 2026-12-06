@@ -738,6 +738,9 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/goldfish-autonomous-run-loop.md",
     "marketing/guides/visual-image-video-parity.md",
     "marketing/guides/fullstack-target-map-and-streams.md",
+    "marketing/guides/api-ingestors-mock-and-lint.md",
+    "marketing/comparisons/vs-wiremock-and-prism.md",
+    "marketing/launches/engineering-blog-release-digest.md",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
     "site/src/data/benchmarkData.ts",
@@ -2476,12 +2479,13 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
     "marketing/comparisons/vs-self-written-tests.md",
     "marketing/comparisons/vs-single-domain-tools.md",
     "marketing/comparisons/vs-snapshot-and-e2e.md",
+    "marketing/comparisons/vs-wiremock-and-prism.md",
   ];
 
   const actualComparisons = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]))
     .map((f) => path.relative(ROOT, f).replace(/\\/g, "/"))
     .sort();
-  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 6 marketing/comparisons/*.md files");
+  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 7 marketing/comparisons/*.md files");
 
   for (const rel of expectedComparisons) {
     const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -2596,5 +2600,157 @@ test("Cycle 13 [SHIP-T2M-C5] MCP differential preview case study, guide, teaser,
         `docs/index.html:${inv.line} must not contain preview-scoped invocation (${inv.raw})`
       );
     }
+  }
+});
+
+test("Cycle 14 origin/master v0.5.0 API ingestors, mock sandbox, lint --strength, doctor, and vs-wiremock-and-prism truth", () => {
+  const workbenchDataPath = path.join(SITE_SRC_DIR, "data", "workbenchData.ts");
+  const workbenchCompPath = path.join(SITE_SRC_DIR, "components", "ConfigExportWorkbench.tsx");
+  const palettePath = path.join(SITE_SRC_DIR, "components", "CommandPalette.tsx");
+
+  const workbenchData = fs.readFileSync(workbenchDataPath, "utf8");
+  const workbenchComp = fs.readFileSync(workbenchCompPath, "utf8");
+  const paletteSource = fs.readFileSync(palettePath, "utf8");
+
+  assert.ok(workbenchData.includes('"mock-lint"'), 'workbenchData.ts must define "mock-lint" in WORKBENCH_TABS');
+  assert.ok(workbenchData.includes("API_INGEST_PRESETS"), "workbenchData.ts must export API_INGEST_PRESETS");
+  assert.ok(workbenchData.includes("LINT_STRENGTH_SCENARIOS"), "workbenchData.ts must export LINT_STRENGTH_SCENARIOS");
+
+  for (const formatToken of [
+    "openapi",
+    "asyncapi",
+    "proto",
+    "openrpc",
+    "graphql",
+    "postman",
+    "insomnia",
+    "bruno",
+    "curl",
+    "http-file",
+    "--from-har",
+  ]) {
+    assert.ok(
+      workbenchData.toLowerCase().includes(formatToken),
+      `workbenchData.ts must cover API ingestion format/flag "${formatToken}"`
+    );
+  }
+
+  for (const [label, src] of [
+    ["site/src/data/workbenchData.ts", workbenchData],
+    ["site/src/components/ConfigExportWorkbench.tsx", workbenchComp],
+    ["site/src/components/CommandPalette.tsx", paletteSource],
+  ]) {
+    const badMockFlag = src.match(/\bmock\b[^\n]*--(?:strict-query|host)\b/);
+    assert.equal(
+      badMockFlag?.[0] ?? null,
+      null,
+      `${label} must not invent CLI flags (--strict-query or --host) on \`vibecode-anything mock\`: ${badMockFlag?.[0] ?? ""}`
+    );
+  }
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  for (const indexToken of [
+    "guides/api-ingestors-mock-and-lint.md",
+    "comparisons/vs-wiremock-and-prism.md",
+    "launches/engineering-blog-release-digest.md",
+    "api-mock-and-lint-strength.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  const masterCli = loadCliSurface();
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  const cycle14Docs = [
+    "marketing/guides/api-ingestors-mock-and-lint.md",
+    "marketing/comparisons/vs-wiremock-and-prism.md",
+    "marketing/launches/engineering-blog-release-digest.md",
+  ];
+
+  for (const rel of cycle14Docs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${rel}`
+    );
+    assert.ok(
+      content.includes("api-mock-and-lint-strength.svg"),
+      `${rel} must reference api-mock-and-lint-strength.svg`
+    );
+    assert.match(content, /128\s*\/\s*128/, `${rel} must cite 128 / 128 benchmark parity`);
+    assert.match(content, /\b0\s*\/\s*128\b/, `${rel} must cite 0 / 128 naive baseline`);
+    assert.match(content, /\b0\s+runtime\s+dependencies\b/i, `${rel} must cite 0 runtime dependencies`);
+    for (const tok of ["examples/12-mock-server-http-export/run.ts", "lint --strength", "doctor"]) {
+      assert.ok(content.includes(tok), `${rel} must include "${tok}"`);
+    }
+    for (const numTok of ["31", "10", "12"]) {
+      assert.match(content, new RegExp(`\\b${numTok}\\b`), `${rel} must cite origin/master count "${numTok}"`);
+    }
+
+    const badMockFlag = content.match(/\bmock\b[^\n]*--(?:strict-query|host)\b/);
+    assert.equal(
+      badMockFlag?.[0] ?? null,
+      null,
+      `${rel} must not invent CLI flags (--strict-query or --host) on \`mock\`: ${badMockFlag?.[0] ?? ""}`
+    );
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, masterCli, isPreviewAtLine);
+      for (const inv of extracted) {
+        assert.equal(
+          inv.previewScoped,
+          false,
+          `${rel}:${inv.line} must not contain preview-scoped invocation (${inv.raw})`
+        );
+        if (inv.commandOrFlag.startsWith("-")) {
+          assert.ok(
+            masterCli.topFlags.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown top-level CLI flag "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            masterCli.commands.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        }
+        for (const fl of inv.flags) {
+          assert.ok(
+            masterCli.allFlags.has(fl),
+            `${rel}:${inv.line} unknown origin/master CLI flag "--${fl}" (${inv.raw})`
+          );
+        }
+      }
+    }
+  }
+
+  const wiremockComp = fs.readFileSync(
+    path.join(MARKETING_DIR, "comparisons", "vs-wiremock-and-prism.md"),
+    "utf8"
+  );
+  assert.ok(
+    wiremockComp.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+    'vs-wiremock-and-prism.md must include "When vibecode-anything Does Not Fit (Prerequisites)"'
+  );
+  assert.match(
+    wiremockComp,
+    /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i,
+    "vs-wiremock-and-prism.md must document Node.js >= 20"
+  );
+  for (const adapter of ["playwright", "ffmpeg", "sharp"]) {
+    assert.ok(
+      wiremockComp.toLowerCase().includes(adapter),
+      `vs-wiremock-and-prism.md must document optional adapter fallback caveat for "${adapter}"`
+    );
   }
 });

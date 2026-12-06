@@ -466,3 +466,41 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `375x812`, `prefers-reduced-motion: reduce`, `#case=preview-cycle5-mcp`, `Ctrl+K`, standalone `docs/index.html`): **PASS**.
+
+
+---
+
+## [MKT-C14] Cycle 14 — Strictly `origin/master` `v0.5.0` Multi-Format API Ingestors, Deterministic `mock` Sandbox, `lint --strength` & `doctor` Showcase (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Truth Scope:** **Strictly `origin/master` (`v0.5.0` GA)** — zero Preview-only `feat/team-technical` commands/flags/domains/metrics (`record`, `compare`, `--serve`, `--wait-on`, `--domain mcp`, `32`/`33` CLI, `11` MCP tools, `9` domains) and zero invented CLI flags (`mock --host`, `mock --strict-query`, or `import`).
+
+### Cycle 14 Deliverables (M1 + M2 + M3)
+
+#### M1 — Workbench `"mock-lint"` Tab, Interactive API/Mock/Lint Explorer & CommandPalette (`site/src/**`)
+- **Workbench Data & Tab (`site/src/data/workbenchData.ts`, `ConfigExportWorkbench.tsx`, `App.tsx`):** Extended `WorkbenchTabId` with `"mock-lint"` (`#workbench=mock-lint`, `VALID_WORKBENCH_IDS` in `App.tsx`) and added `API_INGEST_PRESETS` + `LINT_STRENGTH_SCENARIOS` covering all `11` `origin/master` API spec/trace formats via `ingest` (OpenAPI 3.x, AsyncAPI, Protobuf, OpenRPC verified via `test/openrpc-ingestor.test.ts` with `node --test`, GraphQL SDL/Introspection, Postman v2.1, Insomnia v4, Bruno, cURL, `.http`/`.rest`, W3C HAR 1.2 `--from-har`), `mock --port 0 --dry-run --pretty` (noting `host`/`strictQuery` are SDK-only options on `startContractMockServer`), `lint --strength --strict --pretty` (`12` lint codes + `0..100` A–F grading + redacted `<= 2000`-char `hardeningBrief`), and `doctor --scope project --pretty` (`7` checks, `7` MCP clients, `4` agent CLIs), with `aria-pressed` state on `workbench-api-format-*` and `workbench-lint-mode-*` controls and embedded `api-mock-and-lint-strength.svg` (`1120x460`, `aspectRatio: "1120 / 460"`, `loading="lazy"`).
+- **Command Palette (`site/src/components/CommandPalette.tsx`):** Added `nav-workbench-mock-lint` (`#workbench=mock-lint`), `copy-mock-dry-run` (`vibecode-anything mock --port 0 --dry-run --pretty`), and `copy-lint-strength` (`vibecode-anything lint --strength --strict --pretty`).
+
+#### M2 — Visual Proof SVG, Guide, Comparison, Launch Digest & Index (`assets/`, `site/public/`, `marketing/`, `comms/`, `docs/`)
+- **Pipeline Diagram (`assets/api-mock-and-lint-strength.svg` & byte-for-byte mirror `site/public/api-mock-and-lint-strength.svg`):** Created `15,733`-byte `viewBox="0 0 1120 460"` 4-stage diagram (`01 Multi-Format Ingest` -> `02 Deterministic Mock` -> `03 Lint & Strength` -> `04 Doctor & Exporters`), badged `v0.5.0`, `0 Deps · Node 20+`, `128/128 Caught`, `31 CLI · 10 MCP`. Headless Chrome `getBBox()` confirmed **`65` `<text>` elements with `0` overflows** (`>= #94a3b8` contrast, `28/28` dense `.mono` rows `< 8.5` px, zero `Preview`/`feat/team-technical`).
+- **Guide, Comparison & Launch Digest (`marketing/`):**
+  - `marketing/guides/api-ingestors-mock-and-lint.md`: Documents all `11` API ingestion formats via `ingest` (citing `examples/13-client-codegen-har-replay/run.ts` for W3C HAR 1.2 alongside `examples/12`, `15`, `16`, `17`, `18`), CLI vs SDK `mock` options, all `12` lint codes + `--strength` `0..100` A–F scoring, and `doctor` `7` checks / `7` MCP clients / `4` agent CLIs.
+  - `marketing/comparisons/vs-wiremock-and-prism.md`: Honest matrix vs WireMock, Stoplight Prism & Mockoon (`128 / 128` vs `0 / 128`, `0 runtime dependencies`, `31` CLI, `10` MCP, `12` exporters, `lint --strength`, holdout-safe `mock`) with `## 3. When vibecode-anything Does Not Fit (Prerequisites)` (`Node.js >= 20.0.0` + optional adapter fallback caveats).
+  - `marketing/launches/engineering-blog-release-digest.md`: Grounded `origin/master` `v0.5.0` engineering release digest with `31` CLI, `10` MCP, `8` core domains, `12` exporters, `9`-category `128 / 128` (`18` tasks, `80` invariants) benchmark table, `0 runtime dependencies`, and `nguyenthanhthe/vibecode-anything@v0.4.0`.
+- **Marketing Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Indexed all 3 new markdown files + `../assets/api-mock-and-lint-strength.svg`, and appended `## [MKT-C14] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-009]` (`[REQ-M2T-006]` TOP PRIORITY) and adding `[REQ-M2T-010]`.
+
+#### M3 — Cycle 14 Truth, SEO/A11y & Bundle Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Added all 3 new markdown docs to `strictMasterOnlyFiles`, updated Cycle 12 `expectedComparisons` (`6 -> 7`), guarded against invented `mock --host` / `mock --strict-query`, and added Cycle 14 truth assertions for `workbenchData.ts`, `api-ingestors-mock-and-lint.md`, `vs-wiremock-and-prism.md`, and `engineering-blog-release-digest.md`.
+- **`test/marketing-site-seo.test.ts`:** Added `api-mock-and-lint-strength.svg` parity/contrast/bounds checks across `assets/`, `site/public/`, and `site/dist/`, asserted `4` `WORKBENCH_TABS` matching `VALID_WORKBENCH_IDS`, `workbench-tab-mock-lint` / `workbench-api-format-` / `workbench-lint-mode-` hooks, `CommandPalette.tsx` wiring, `docs/index.html <= 86,000` bytes, and entry JS `< 42,500` bytes.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`38,748` bytes** default / **`38.82 kB`** (`/vibecode-anything/` base, `< 42,500`-byte ceiling).
+  - `docs/index.html`: untouched at **`85,287 / 86,000` bytes** (`docs/demo/index.html` untouched and byte-identical to `site/dist/demo/index.html`).
+  - `assets/api-mock-and-lint-strength.svg` (`15,733` bytes === `site/public/api-mock-and-lint-strength.svg` === `site/dist/api-mock-and-lint-strength.svg`): **`65` `<text>` nodes, `0` Chrome `getBBox()` overflows**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`54 / 54` passed** (`21/21` `marketing-truth` + `21/21` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA + Skeptical-HN Critic:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=mock-lint`, `Ctrl+K`) & Skeptical-HN Critic: **PASS** (`0` remaining issues).

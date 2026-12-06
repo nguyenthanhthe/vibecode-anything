@@ -85,6 +85,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
     "mcp-protocol-preview.svg",
+    "api-mock-and-lint-strength.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -105,6 +106,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
     "mcp-protocol-preview.svg",
+    "api-mock-and-lint-strength.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -125,6 +127,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
     "mcp-protocol-preview.svg",
+    "api-mock-and-lint-strength.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -276,6 +279,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "goldfish-mcp-loop.svg",
       "multidomain-target-map.svg",
       "mcp-protocol-preview.svg",
+      "api-mock-and-lint-strength.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
@@ -294,6 +298,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "report-artifacts-anatomy.svg",
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
+    "api-mock-and-lint-strength.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, v05Svg), "utf8");
@@ -314,6 +319,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
     "mcp-protocol-preview.svg",
+    "api-mock-and-lint-strength.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -1828,6 +1834,117 @@ test("Cycle 13 [SHIP-T2M-C5] MCP preview wiring, mcp-protocol-preview.svg a11y/b
     assert.ok(
       entrySize < 42_500,
       `Cycle 13 entry bundle ${entryFiles[0]} must be strictly < 42,500 bytes, got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 14 WORKBENCH_TABS mock-lint wiring, api-mock-and-lint-strength.svg a11y/bounds, and bundle < 42.5 KB", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const workbenchDataSource = fs.readFileSync(path.join(siteSrcDir, "data", "workbenchData.ts"), "utf8");
+  const workbenchCompSource = fs.readFileSync(path.join(siteSrcDir, "components", "ConfigExportWorkbench.tsx"), "utf8");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+
+  const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
+  assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
+  const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.equal(tabIds.length, 4, `Expected 4 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.ok(tabIds.includes("mock-lint"), 'WORKBENCH_TABS must include "mock-lint"');
+
+  const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validWorkbenchMatch, "Expected VALID_WORKBENCH_IDS export in site/src/App.tsx");
+  const appWorkbenchIds = [...validWorkbenchMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.deepEqual(
+    appWorkbenchIds,
+    tabIds,
+    "VALID_WORKBENCH_IDS in App.tsx must match 4 WORKBENCH_TABS IDs in workbenchData.ts"
+  );
+
+  for (const hook of [
+    "workbench-tab-${tab.id}",
+    'activeTab === "mock-lint"',
+    "workbench-api-format-",
+    "workbench-lint-mode-",
+  ]) {
+    assert.ok(
+      workbenchCompSource.includes(hook),
+      `ConfigExportWorkbench.tsx must expose/wire "${hook}"`
+    );
+  }
+  assert.match(
+    workbenchCompSource,
+    /id=\{`workbench-tab-\$\{tab\.id\}`\}[\s\S]*?data-testid=\{`workbench-tab-\$\{tab\.id\}`\}|data-testid=\{`workbench-tab-\$\{tab\.id\}`\}[\s\S]*?id=\{`workbench-tab-\$\{tab\.id\}`\}/,
+    "ConfigExportWorkbench.tsx must wire id and data-testid dynamically via workbench-tab-${tab.id}"
+  );
+  const svgImgMatch = workbenchCompSource.match(/<img\b[^>]*api-mock-and-lint-strength\.svg[\s\S]*?\/>/);
+  assert.ok(svgImgMatch, "ConfigExportWorkbench.tsx must embed api-mock-and-lint-strength.svg <img>");
+  assert.match(svgImgMatch[0], /\bwidth=\{?\d+\}?/, "api-mock-and-lint-strength.svg <img> must declare width");
+  assert.match(svgImgMatch[0], /\bheight=\{?\d+\}?/, "api-mock-and-lint-strength.svg <img> must declare height");
+  assert.match(svgImgMatch[0], /\baspectRatio\s*:/, "api-mock-and-lint-strength.svg <img> must declare aspectRatio");
+
+  assert.ok(
+    paletteSource.includes('onSelectWorkbenchTab("mock-lint")') || paletteSource.includes("#workbench=mock-lint"),
+    'CommandPalette.tsx must wire #workbench=mock-lint / onSelectWorkbenchTab("mock-lint")'
+  );
+  assert.ok(paletteSource.includes("copy-mock-dry-run"), "CommandPalette.tsx must wire copy-mock-dry-run");
+  assert.ok(paletteSource.includes("copy-lint-strength"), "CommandPalette.tsx must wire copy-lint-strength");
+
+  const svgNorm = fs.readFileSync(path.join(ASSETS_DIR, "api-mock-and-lint-strength.svg"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(svgNorm, /viewBox=["']0 0 1120 460["']/, 'api-mock-and-lint-strength.svg must declare viewBox="0 0 1120 460"');
+  assert.match(svgNorm, /\bwidth=["']1120["']/, 'api-mock-and-lint-strength.svg must declare width="1120"');
+  assert.match(svgNorm, /\bheight=["']460["']/, 'api-mock-and-lint-strength.svg must declare height="460"');
+  assert.match(svgNorm, /\brole=["']img["']/, 'api-mock-and-lint-strength.svg must declare role="img"');
+  assert.match(svgNorm, /<title\b/, "api-mock-and-lint-strength.svg must declare <title>");
+  assert.match(svgNorm, /<desc\b/, "api-mock-and-lint-strength.svg must declare <desc>");
+  assert.ok(svgNorm.includes("v0.5.0"), "api-mock-and-lint-strength.svg must declare v0.5.0");
+  assert.equal(/\bPreview\b/i.test(svgNorm), false, "api-mock-and-lint-strength.svg must not claim Preview");
+  assert.equal(
+    svgNorm.includes("feat/team-technical"),
+    false,
+    "api-mock-and-lint-strength.svg must not reference feat/team-technical"
+  );
+  assert.equal(
+    /#(?:475569|64748b)/i.test(svgNorm),
+    false,
+    "api-mock-and-lint-strength.svg must not use low-contrast #475569/#64748b"
+  );
+
+  const monoTexts = [...svgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    monoTexts.length >= 4,
+    `Expected >= 4 dense mono column rows in api-mock-and-lint-strength.svg, got ${monoTexts.length}`
+  );
+  for (const m of monoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense mono SVG row "${m[2].trim()}" must keep font-size < 8.5 to avoid column overflow, got ${fontSize}`
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 86_000,
+    `Cycle 14 docs/index.html must stay <= 86,000 bytes, got ${docsStat.size} bytes`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 42_500,
+      `Cycle 14 entry bundle ${entryFiles[0]} must be strictly < 42,500 bytes, got ${entrySize} bytes`
     );
   }
 });
