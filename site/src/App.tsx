@@ -9,6 +9,7 @@ import type { DomainKey } from "./data/playgroundData";
 import type { CheatCaseId } from "./data/caughtCheatingData";
 import type { WorkbenchTabId } from "./data/workbenchData";
 import type { CaseStudyId } from "./data/caseStudiesData";
+import type { ReportTabId } from "./data/reportExplorerData";
 
 const PipelineShowcase = lazy(() =>
   import("./components/PipelineShowcase").then((m) => ({ default: m.PipelineShowcase }))
@@ -40,6 +41,11 @@ const InteractiveTerminal = lazy(() =>
 const ConfigExportWorkbench = lazy(() =>
   import("./components/ConfigExportWorkbench").then((m) => ({
     default: m.ConfigExportWorkbench,
+  }))
+);
+const ReportExplorerShowcase = lazy(() =>
+  import("./components/ReportExplorerShowcase").then((m) => ({
+    default: m.ReportExplorerShowcase,
   }))
 );
 const EcosystemHub = lazy(() =>
@@ -84,10 +90,18 @@ export const VALID_CASE_IDS = [
   "preview-cycle3-dogfood",
 ] as const satisfies readonly CaseStudyId[];
 
+export const VALID_REPORT_IDS = [
+  "pass-parity",
+  "cheat-caught",
+  "ci-sarif",
+  "diagnose-flake",
+] as const satisfies readonly ReportTabId[];
+
 const VALID_DOMAINS = new Set<DomainKey>(VALID_DOMAIN_IDS);
 const VALID_CHEAT_CASES = new Set<CheatCaseId>(VALID_CHEAT_IDS);
 const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(VALID_WORKBENCH_IDS);
 const VALID_CASE_STUDIES = new Set<CaseStudyId>(VALID_CASE_IDS);
+const VALID_REPORTS = new Set<ReportTabId>(VALID_REPORT_IDS);
 
 const PLAIN_SECTION_HASHES = new Set([
   "hero",
@@ -100,6 +114,7 @@ const PLAIN_SECTION_HASHES = new Set([
   "benchmarks",
   "terminal",
   "workbench",
+  "report-explorer",
   "ecosystem",
 ]);
 
@@ -108,6 +123,7 @@ type ParsedDeepLink =
   | { kind: "cheat"; caseId: CheatCaseId }
   | { kind: "case"; caseId: CaseStudyId }
   | { kind: "workbench"; tab: WorkbenchTabId }
+  | { kind: "report"; tab: ReportTabId }
   | { kind: "section"; selector: string }
   | null;
 
@@ -129,6 +145,10 @@ function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
   if (trimmed.startsWith("workbench=")) {
     const candidate = trimmed.slice("workbench=".length) as WorkbenchTabId;
     return VALID_WORKBENCH_TABS.has(candidate) ? { kind: "workbench", tab: candidate } : null;
+  }
+  if (trimmed.startsWith("report=")) {
+    const candidate = trimmed.slice("report=".length) as ReportTabId;
+    return VALID_REPORTS.has(candidate) ? { kind: "report", tab: candidate } : null;
   }
   if (PLAIN_SECTION_HASHES.has(trimmed)) {
     return { kind: "section", selector: `#${trimmed}` };
@@ -197,6 +217,11 @@ export function App() {
     if (typeof window === "undefined") return "config";
     const parsed = parseDeepLinkHash(window.location.hash);
     return parsed?.kind === "workbench" ? parsed.tab : "config";
+  });
+  const [activeReportTab, setActiveReportTab] = useState<ReportTabId>(() => {
+    if (typeof window === "undefined") return "pass-parity";
+    const parsed = parseDeepLinkHash(window.location.hash);
+    return parsed?.kind === "report" ? parsed.tab : "pass-parity";
   });
   const [bugByDomain, setBugByDomain] = useState<Record<DomainKey, boolean>>(INITIAL_DOMAIN_BUGS);
   const [runSignal, setRunSignal] = useState(0);
@@ -326,6 +351,9 @@ export function App() {
       } else if (parsed.kind === "workbench") {
         setActiveWorkbenchTab(parsed.tab);
         runScroll("#workbench");
+      } else if (parsed.kind === "report") {
+        setActiveReportTab(parsed.tab);
+        runScroll("#report-explorer");
       } else if (parsed.kind === "section") {
         runScroll(parsed.selector);
       }
@@ -390,6 +418,17 @@ export function App() {
   const handleSelectWorkbenchTabFromPalette = (tab: WorkbenchTabId) => {
     handleSelectWorkbenchTab(tab);
     scrollToSection("#workbench");
+  };
+
+  const handleSelectReportTab = (tab: ReportTabId) => {
+    if (!VALID_REPORTS.has(tab)) return;
+    setActiveReportTab(tab);
+    window.history.replaceState(null, "", `#report=${tab}`);
+  };
+
+  const handleSelectReportTabFromPalette = (tab: ReportTabId) => {
+    handleSelectReportTab(tab);
+    scrollToSection("#report-explorer");
   };
 
   const handleToggleDomainBug = (domain: DomainKey) => {
@@ -563,6 +602,21 @@ export function App() {
           <Suspense
             fallback={
               <SectionFallback
+                id="report-explorer"
+                minHeight="780px"
+                label="Loading CLI Wizard & Report Explorer"
+              />
+            }
+          >
+            <ReportExplorerShowcase
+              activeTab={activeReportTab}
+              onSelectTab={handleSelectReportTab}
+            />
+          </Suspense>
+
+          <Suspense
+            fallback={
+              <SectionFallback
                 id="ecosystem"
                 minHeight="720px"
                 label="Loading Ecosystem & MCP Hub"
@@ -599,6 +653,7 @@ export function App() {
               onSelectPlaygroundDomain={handleSelectDomainFromPalette}
               onSelectWorkbenchTab={handleSelectWorkbenchTabFromPalette}
               onSelectCaseStudy={handleSelectCaseStudyFromPalette}
+              onSelectReportTab={handleSelectReportTabFromPalette}
             />
           </Suspense>
         )}

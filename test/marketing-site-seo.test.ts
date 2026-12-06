@@ -80,6 +80,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
+    "report-artifacts-anatomy.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -95,6 +96,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
+    "report-artifacts-anatomy.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -110,6 +112,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
+    "report-artifacts-anatomy.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -230,6 +233,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "managed-serve-lifecycle.svg",
       "ci-vault-export-gate.svg",
       "redteam-hardening-preview.svg",
+      "report-artifacts-anatomy.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
@@ -245,6 +249,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "ci-vault-export-gate.svg",
+    "report-artifacts-anatomy.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, v05Svg), "utf8");
@@ -259,6 +264,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
+    "report-artifacts-anatomy.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -269,6 +275,15 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       `assets/${auditedSvg} must not use low-contrast #475569/#64748b on <text>: ${lowContrastMatch?.[0] ?? ""}`
     );
   }
+
+  const ogSvgPath = path.join(SITE_PUBLIC_DIR, "og-image.svg");
+  const ogSvg = fs.readFileSync(ogSvgPath, "utf8");
+  const ogLowContrastMatch = ogSvg.match(/<text\b[^>]*\bfill=["']#(?:475569|64748b)["'][^>]*>/i);
+  assert.equal(
+    ogLowContrastMatch?.[0] ?? null,
+    null,
+    `site/public/og-image.svg must not use low-contrast #475569/#64748b on <text>: ${ogLowContrastMatch?.[0] ?? ""}`
+  );
 });
 
 test("docs/index.html stays under 90,500 bytes with zero external assets, and all relative links in docs/index.html and marketing/**/*.md resolve", () => {
@@ -437,6 +452,7 @@ test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist acce
     "OraclePlayground.tsx",
     "ConfigExportWorkbench.tsx",
     "CaseStudiesShowcase.tsx",
+    "ReportExplorerShowcase.tsx",
   ]) {
     const src = fs.readFileSync(path.join(siteSrcDir, "components", tabComponent), "utf8");
     for (const required of [
@@ -593,6 +609,7 @@ test("Cycle 6 bundle split, preload budget, and deep-link ID parity in site/src/
     "BenchmarkArena",
     "InteractiveTerminal",
     "ConfigExportWorkbench",
+    "ReportExplorerShowcase",
     "EcosystemHub",
     "Footer",
     "CommandPalette",
@@ -941,4 +958,113 @@ test("Cycle 7 CaseStudiesShowcase, #case= deep-linking, 3-up VisualArchitectureS
   ]) {
     assert.ok(docsHtml.includes(exPath), `docs/index.html must include ${exPath}`);
   }
+});
+
+test("Cycle 8 ReportExplorerShowcase, #report= deep-linking, 2x2+3-up VisualArchitectureStrip, bundle split, and docs/index.html #report-artifacts-proof", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const reportCompPath = path.join(siteSrcDir, "components", "ReportExplorerShowcase.tsx");
+  const reportDataPath = path.join(siteSrcDir, "data", "reportExplorerData.ts");
+  const appPath = path.join(siteSrcDir, "App.tsx");
+  const quickstartPath = path.join(siteSrcDir, "components", "QuickstartStrip.tsx");
+  const stripPath = path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx");
+
+  assert.equal(fs.existsSync(reportCompPath), true, "Expected site/src/components/ReportExplorerShowcase.tsx to exist");
+  assert.equal(fs.existsSync(reportDataPath), true, "Expected site/src/data/reportExplorerData.ts to exist");
+
+  const appSource = fs.readFileSync(appPath, "utf8");
+  assert.match(appSource, /const\s+ReportExplorerShowcase\s*=\s*lazy\(/, "App.tsx must lazy-load ReportExplorerShowcase");
+  assert.match(appSource, /<Suspense\b[\s\S]*?<ReportExplorerShowcase\b/, "App.tsx must wrap ReportExplorerShowcase in <Suspense>");
+
+  const validReportIdsMatch = appSource.match(/export const VALID_REPORT_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validReportIdsMatch, "Expected VALID_REPORT_IDS export in site/src/App.tsx");
+  const appReportIds = [...validReportIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+
+  const reportDataSource = fs.readFileSync(reportDataPath, "utf8");
+  const reportDataBlock = reportDataSource.match(/export const REPORT_PREVIEWS:\s*ReportPreviewTab\[\]\s*=\s*\[([\s\S]*?)\n\];/);
+  assert.ok(reportDataBlock, "Expected REPORT_PREVIEWS export in site/src/data/reportExplorerData.ts");
+  const dataReportIds = [...reportDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.equal(dataReportIds.length, 4, `Expected 4 REPORT_PREVIEWS entries in reportExplorerData.ts, got ${dataReportIds.length}`);
+  assert.deepEqual(appReportIds, dataReportIds, "VALID_REPORT_IDS in App.tsx must match REPORT_PREVIEWS IDs in reportExplorerData.ts");
+
+  assert.ok(appSource.includes("#report="), "site/src/App.tsx must support #report= URL hash deep-linking");
+  const plainHashesMatch = appSource.match(/const PLAIN_SECTION_HASHES\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(plainHashesMatch, "Expected PLAIN_SECTION_HASHES in site/src/App.tsx");
+  assert.ok(
+    plainHashesMatch[1].includes('"report-explorer"'),
+    'PLAIN_SECTION_HASHES in site/src/App.tsx must include "report-explorer"'
+  );
+
+  const reportCompSource = fs.readFileSync(reportCompPath, "utf8");
+  for (const hook of [
+    "report-explorer-section",
+    "report-explorer-tab-",
+    "report-explorer-copy-link",
+    "report-explorer-copy-output",
+    "wizard-command-output",
+    "wizard-copy-cmd",
+    "wizard-domain-",
+    "wizard-action-",
+    "wizard-flag-",
+  ]) {
+    assert.ok(
+      reportCompSource.includes(hook),
+      `ReportExplorerShowcase.tsx must expose data-testid hook "${hook}"`
+    );
+  }
+
+  const quickstartSource = fs.readFileSync(quickstartPath, "utf8");
+  assert.ok(
+    quickstartSource.includes("quickstart-report-explorer-link"),
+    'QuickstartStrip.tsx must expose data-testid="quickstart-report-explorer-link"'
+  );
+
+  const stripSource = fs.readFileSync(stripPath, "utf8");
+  assert.ok(
+    stripSource.includes("report-artifacts-anatomy.svg"),
+    "VisualArchitectureStrip.tsx must render report-artifacts-anatomy.svg"
+  );
+  assert.ok(
+    stripSource.includes("lg:grid-cols-2"),
+    "VisualArchitectureStrip.tsx must render Live on master diagrams in a 2x2 lg:grid-cols-2 grid"
+  );
+  assert.ok(
+    stripSource.includes("lg:grid-cols-3"),
+    "VisualArchitectureStrip.tsx must retain Preview diagrams in a 3-up lg:grid-cols-3 grid"
+  );
+  const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.ok(stripImgTags.length >= 7, `Expected >= 7 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
+  for (const imgTag of stripImgTags) {
+    assert.match(imgTag, /\bwidth=\{?\d+\}?/, `Every <img> in VisualArchitectureStrip.tsx must declare width: ${imgTag}`);
+    assert.match(imgTag, /\bheight=\{?\d+\}?/, `Every <img> in VisualArchitectureStrip.tsx must declare height: ${imgTag}`);
+    assert.match(imgTag, /\baspectRatio\s*:/, `Every <img> in VisualArchitectureStrip.tsx must declare aspectRatio: ${imgTag}`);
+  }
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    assert.equal(fs.existsSync(distAssetsDir), true, "Expected site/dist/assets/ to exist");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 46_080,
+      `Entry bundle ${entryFiles[0]} must be strictly < 46,080 bytes (45 KiB), got ${entrySize} bytes`
+    );
+    assert.equal(
+      jsFiles.some((f) => /^ReportExplorerShowcase-.*\.js$/i.test(f)),
+      true,
+      "Expected async ReportExplorerShowcase-*.js chunk in site/dist/assets/"
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(docsStat.size > 0 && docsStat.size < 90_500, `docs/index.html must be < 90,500 bytes, got ${docsStat.size}`);
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.ok(docsHtml.includes('id="report-artifacts-proof"'), 'docs/index.html must expose #report-artifacts-proof');
+  assert.ok(
+    docsHtml.includes('data-copy-target="code-report-artifacts"'),
+    'docs/index.html must expose data-copy-target="code-report-artifacts"'
+  );
 });

@@ -39,9 +39,19 @@ export function QuickstartStrip({ onSelectPresetDomain }: QuickstartStripProps) 
               Pick your stack and verify your first parity gate in under a minute
             </h2>
           </div>
-          <span className="font-mono text-xs text-slate-400">
-            0 runtime dependencies · Pure Node.js &gt;=20
-          </span>
+          <div className="flex flex-col items-start gap-2 sm:items-end">
+            <span className="font-mono text-xs text-slate-400">
+              0 runtime dependencies · Pure Node.js &gt;=20
+            </span>
+            <a
+              href="#report-explorer"
+              data-testid="quickstart-report-explorer-link"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-950/25 px-3 py-1.5 font-mono text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-300/70 hover:bg-cyan-950/45"
+            >
+              <span>Open CLI Wizard &amp; Report Explorer</span>
+              <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          </div>
         </div>
 
         <div className="mt-7 grid grid-cols-1 gap-4 md:grid-cols-2">

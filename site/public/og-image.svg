@@ -82,7 +82,7 @@
 
   <!-- Canonical GitHub Pages URL & Repo Footer -->
   <text x="72" y="522" fill="#7DD3FC" font-family="'DejaVu Sans Mono', 'Liberation Mono', ui-monospace, monospace" font-size="15" font-weight="700">https://nguyenthanhthe.github.io/vibecode-anything/</text>
-  <text x="72" y="547" fill="#64748B" font-family="'DejaVu Sans Mono', 'Liberation Mono', ui-monospace, monospace" font-size="12" font-weight="400">github.com/nguyenthanhthe/vibecode-anything · 7 coding agents · 12 exporters</text>
+  <text x="72" y="547" fill="#94A3B8" font-family="'DejaVu Sans Mono', 'Liberation Mono', ui-monospace, monospace" font-size="12" font-weight="400">github.com/nguyenthanhthe/vibecode-anything · 7 coding agents · 12 exporters</text>
 
   <!-- Right Visual Zone: Dual-Lattice Differential Oracle Emblem (cx=946, cy=234) -->
   <g transform="translate(946 234)">
@@ -119,5 +119,5 @@
   <rect x="782" y="468" width="324" height="7" rx="3.5" fill="url(#barGrad)"/>
 
   <text x="782" y="499" fill="#CBD5E1" font-family="'DejaVu Sans Mono', 'Liberation Mono', ui-monospace, monospace" font-size="11.5" font-weight="400">Hard 19/19 · Vault 8/8 · Anti-Cheat CLEAN</text>
-  <text x="782" y="522" fill="#64748B" font-family="'DejaVu Sans Mono', 'Liberation Mono', ui-monospace, monospace" font-size="10.5" font-weight="400">STUB · OVERFIT · TAMPER GUARDS: ACTIVE</text>
+  <text x="782" y="522" fill="#94A3B8" font-family="'DejaVu Sans Mono', 'Liberation Mono', ui-monospace, monospace" font-size="10.5" font-weight="400">STUB · OVERFIT · TAMPER GUARDS: ACTIVE</text>
 </svg>

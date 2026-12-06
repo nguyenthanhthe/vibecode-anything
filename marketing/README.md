@@ -22,6 +22,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Dev.to Architecture Deep-Dive](launches/devto-architecture-deepdive.md) | `origin/master` `v0.5.0` | Offline repros (`examples/14-caught-ai-cheating`, `examples/03-gron-cli-rebuild`, `benchmarks/run.ts`), vault split, anti-cheat gates, and `2.20x` `--cache` replay |
 | [Product Hunt Launch Kit](launches/product-hunt.md) | `origin/master` `v0.5.0` | Taglines (`<= 60` chars), short description (`<= 260` chars), maker first comment (`128/128` across `9` categories), 4 gallery briefs, and skeptical-engineer FAQ |
 | [Video & LinkedIn Kit](launches/video-and-linkedin-kit.md) | `origin/master` `v0.5.0` | 60-second demo video storyboard (`0:00–0:60` offline repros, `~/.vibecode-vault/`, `docs/demo/index.html`, `128/128`) + 3 LinkedIn/engineering post variants |
+| [Newsletter & Podcast Pitch](launches/newsletter-and-podcast-pitch.md) | `origin/master` `v0.5.0` | 100-word and 250-word developer newsletter pitches + podcast/conference CFP abstract (`128/128` vs `0/128`, `0` runtime deps) |
 | [Record Proxy Launch Teaser](launches/record-proxy-teaser.md) | `Preview · feat/team-technical @ a9b6364` | Changelog spotlight & social teaser for `[SHIP-T2M-C1]` `vibecode-anything record` (not yet merged to `master`) |
 
 ---
@@ -34,6 +35,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [vs. Single-Domain Tools](comparisons/vs-single-domain-tools.md) | `origin/master` `v0.5.0` | Honest matrix contrasting Playwright-only / OpenAPI-only / pixel-diff tools against multi-domain differential contracts |
 | [vs. LLM-as-Judge Evals](comparisons/vs-llm-as-judge.md) | `origin/master` `v0.5.0` | Deterministic differential contracts + vault holdouts vs stochastic LLM-as-judge eval loops (including when prose judges fit) |
 | [vs. Snapshots & E2E](comparisons/vs-snapshot-and-e2e.md) | `origin/master` `v0.5.0` | Golden `.snap` & single-layer E2E scripts vs SHA-256 tamper locks, `~/.vibecode-vault/`, exit-`0` math drops, GraphQL partial errors, and perceptual `--strict` IoU |
+| [vs. Property-Based Testing & Fuzzing](comparisons/vs-property-based-and-fuzzing.md) | `origin/master` `v0.5.0` | Honest comparison vs `fast-check`, `Hypothesis`, `AFL++`/`libFuzzer`/`cargo-fuzz`, showing cross-domain parity + `~/.vibecode-vault/` holdouts (`128/128` vs `0/128`) |
 
 ---
 
@@ -43,6 +45,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | :--- | :--- | :--- |
 | [Brownfield Test Runner, Config & Android Quickstart](guides/brownfield-test-and-android-quickstart.md) | `origin/master` `v0.5.0` | `--domain test`, `--no-default-probes`, `.vibecode/config.json` `string[]` argv arrays, `--domain android --device`, and `setup --update` |
 | [CI Parity Gates & Exporters Playbook](guides/ci-parity-and-exporters-playbook.md) | `origin/master` `v0.5.0` | `action.yml` PR gates, `diff --baseline`, `report`, `lint --strength`, `flake`, and all `12` zero-dep exporters |
+| [GitHub Actions SARIF, JUnit & Badges Guide](guides/github-actions-sarif-and-badges.md) | `origin/master` `v0.5.0` | Complete `action.yml` GitHub Actions workflow, `report --out --sarif --junit --badge --markdown`, `upload-sarif@v3`, `$GITHUB_STEP_SUMMARY`, and `2.20x` `.vibecode/cache` restore |
 | [MCP Agent Loop Playbook](guides/mcp-agent-loop-playbook.md) | `origin/master` `v0.5.0` | All `10` stdio MCP tools, `4` resources, `2` prompts, `vars?`/`skipFixtures?` schema bounds, CLI-only guardrails, and fresh-context remediation loop |
 | [Agent Prompt Pack](guides/agent-prompt-pack.md) | `origin/master` `v0.5.0` | Copy-ready Claude Code, Cursor, Antigravity & Codex prompts (`discover` -> `lock` -> `verify --strict` -> `lock --check` & Goldfish remediation) with exact `10`/`4`/`2` MCP bounds |
 | [Record Proxy Preview Guide](guides/record-proxy-preview.md) | `Preview · feat/team-technical @ a9b6364` | Day-1 zero-spec API capture with `vibecode-anything record`, `record` <-> `mock` symmetry, SSRF/loop guards, and secret scrubbing (not yet merged to `master`) |
@@ -64,6 +67,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 - [v0.5.0 Closed-Loop Architecture SVG](../assets/architecture-v05.svg)
 - [v0.5.0 Config, Holdout Vault & 12-Exporter CI Gate SVG](../assets/ci-vault-export-gate.svg)
 - [v0.5.0 Capabilities Comparison Card SVG](../assets/v05-capabilities-card.svg)
+- [v0.5.0 Report & CI Artifacts Anatomy SVG](../assets/report-artifacts-anatomy.svg)
 - [Visual Proof Report Preview SVG](../assets/report-preview.svg)
 - [Record <-> Mock Symmetry Preview SVG](../assets/record-mock-symmetry.svg) (`Preview · feat/team-technical @ a9b6364`)
 - [Managed Serve Lifecycle Preview SVG](../assets/managed-serve-lifecycle.svg) (`Preview · feat/team-technical @ 7b87d2d`)

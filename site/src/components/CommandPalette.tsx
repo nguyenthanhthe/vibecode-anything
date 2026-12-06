@@ -15,6 +15,7 @@ import { DOMAIN_SCENARIOS, type DomainKey } from "../data/playgroundData";
 import { CACHE_BENCHMARK, TOTAL_MUTANTS } from "../data/benchmarkData";
 import type { WorkbenchTabId } from "../data/workbenchData";
 import type { CaseStudyId } from "../data/caseStudiesData";
+import type { ReportTabId } from "../data/reportExplorerData";
 
 interface CommandItem {
   id: string;
@@ -39,6 +40,7 @@ interface CommandPaletteProps {
   onSelectPlaygroundDomain: (domain: DomainKey, injectBug?: boolean, run?: boolean) => void;
   onSelectWorkbenchTab?: (tab: WorkbenchTabId) => void;
   onSelectCaseStudy?: (caseId: CaseStudyId) => void;
+  onSelectReportTab?: (tab: ReportTabId) => void;
 }
 
 export function CommandPalette({
@@ -54,6 +56,7 @@ export function CommandPalette({
   onSelectPlaygroundDomain,
   onSelectWorkbenchTab,
   onSelectCaseStudy,
+  onSelectReportTab,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -260,6 +263,78 @@ export function CommandPalette({
             onClose();
           } else {
             navigateToSection("#workbench");
+          }
+        },
+      },
+      {
+        id: "nav-report-explorer",
+        group: "Navigation",
+        label: "Jump to CLI Wizard & Report Explorer",
+        detail: "8-domain CLI command builder + live SARIF, JUnit, badge & diagnose previews",
+        keywords: "report explorer wizard cli domain lock ingest verify report sarif junit badge",
+        action: () => navigateToSection("#report-explorer"),
+      },
+      {
+        id: "nav-report-pass",
+        group: "Navigation",
+        label: "Report Explorer: Pass Parity (exit 0)",
+        detail: "verify --strict --cache JSON report with clean antiCheat & redacted vault",
+        keywords: "report explorer pass parity exit 0 cache vault",
+        action: () => {
+          if (onSelectReportTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectReportTab("pass-parity");
+            onClose();
+          } else {
+            navigateToSection("#report-explorer");
+          }
+        },
+      },
+      {
+        id: "nav-report-cheat",
+        group: "Navigation",
+        label: "Report Explorer: Cheat Caught (exit 1)",
+        detail: "HOLDOUT_OVERFIT_SUSPECTED / STUB_CONSTANT_OUTPUT redacted failure report",
+        keywords: "report explorer cheat caught overfit stub tamper redacted",
+        action: () => {
+          if (onSelectReportTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectReportTab("cheat-caught");
+            onClose();
+          } else {
+            navigateToSection("#report-explorer");
+          }
+        },
+      },
+      {
+        id: "nav-report-sarif",
+        group: "Navigation",
+        label: "Report Explorer: CI Artifacts (SARIF / JUnit / Badge)",
+        detail: "report --sarif --junit --badge --markdown output previews",
+        keywords: "report explorer ci sarif junit badge markdown",
+        action: () => {
+          if (onSelectReportTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectReportTab("ci-sarif");
+            onClose();
+          } else {
+            navigateToSection("#report-explorer");
+          }
+        },
+      },
+      {
+        id: "nav-report-diagnose",
+        group: "Navigation",
+        label: "Report Explorer: Diagnose & Flake Triage",
+        detail: "diagnose --brief Repair Brief + 3x3 heatmap + flake normalize hints",
+        keywords: "report explorer diagnose brief flake triage normalize heatmap",
+        action: () => {
+          if (onSelectReportTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectReportTab("diagnose-flake");
+            onClose();
+          } else {
+            navigateToSection("#report-explorer");
           }
         },
       },

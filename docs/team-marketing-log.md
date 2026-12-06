@@ -250,3 +250,40 @@
   - Full `npm test`: **`1,164 / 1,165` non-quarantined pass** (`1,163 / 1,166` under `--test-concurrency=4`, with `test/cycle12-consolidation-gauntlet.test.ts` passing `4/4` isolated, `1` skipped, and sole pre-existing quarantined `origin/master` failure `test/image-oracle.test.ts:261` fixed on `feat/team-technical @ 7b87d2d`).
 - **Gate 2 — Cold-Start Reviewer & Empirical Challenger Chrome QA:**
   - `1440x900`, `1024x768`, `375x812`, single-row `65px` `Navbar` at `1024px` & `1440px`, cold `/#case=ex14-caught-cheating` & `/#case=preview-cycle3-dogfood` at `71.7px`, WAI-ARIA `ArrowLeft`/`ArrowRight`/`Home`/`End`, `Ctrl+K` jump with zero snap-back, `6/6` `VisualArchitectureStrip` SVGs, and standalone `docs/index.html`: **PASS**.
+
+
+---
+
+## [MKT-C8] Cycle 8 — Multi-Domain CLI Wizard, Live Report Explorer, Report Anatomy SVG, OG Contrast & Distribution Kits (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 7 `754e6f9`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `6035893` / `bc29edd` (`[SHIP-T2M-C3]`)
+
+### Cycle 8 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Multi-Domain CLI Wizard & Live Report Explorer (`site/src/**`, `docs/index.html`)
+- **Lazy Report Explorer & CLI Wizard (`site/src/data/reportExplorerData.ts` + `site/src/components/ReportExplorerShowcase.tsx`):** Interactive `#report-explorer` combining an 8-domain (`cli`, `api`, `web`, `test`, `android`, `image`, `video`, `repo`) / 4-action (`lock`, `ingest`, `verify`, `report`) CLI command builder with strict `origin/master` flag scoping and a WAI-ARIA `tablist`/`tabpanel` report explorer (`#report=pass-parity`, `#report=cheat-caught`, `#report=ci-sarif`, `#report=diagnose-flake`).
+- **App Wiring, Palette, Quickstart CTA, 2x2 Live Grid & `docs/index.html` (`App.tsx`, `CommandPalette.tsx`, `QuickstartStrip.tsx`, `VisualArchitectureStrip.tsx`, `docs/index.html`):** Preserved `< 46,080`-byte initial entry JS split and `Navbar.tsx` single-row layout (`65px` at `1024px` & `1440px`), wired `VALID_REPORT_IDS` + `#report=` deep-linking + `Cmd+K` jump items + `quickstart-report-explorer-link`, updated `VisualArchitectureStrip` `Live on master` grid to `lg:grid-cols-2` adding `report-artifacts-anatomy.svg` (`7` total SVGs), and added `#report-artifacts-proof` in `docs/index.html` (`< 90,500` bytes).
+
+#### M2 — Visual Proof SVG, OG Contrast Upgrade, Distribution Kits, Index & Tech Sync (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Report & CI Artifacts Anatomy SVG (`assets/report-artifacts-anatomy.svg` + byte-for-byte mirror `site/public/report-artifacts-anatomy.svg`):** Added `viewBox="0 0 1120 460"` GA `v0.5.0` diagram (`01 Verify & Cache` -> `02 Report Engine` -> `03 5 Emitted Artifacts` -> `04 Triage & CI Gate`); `65` `<text>` nodes verified via headless Chrome `getBBox()` with `0` `viewBox-overflow` and `0` `rect-overflow`, zero `#475569`/`#64748b` fills, zero stale `v0.4.0`/`8 tools`, and zero XSS/external URLs.
+- **OG Card Contrast & Render (`site/public/og-image.svg`, `site/public/og-image.png`):** Upgraded lines 85 & 122 from `#64748B` to `#94A3B8` (`25` `<text>` nodes verified via Chrome `getBBox()`, `0` overflows) and re-rendered `site/public/og-image.png` (`263,036` bytes, verified `1200x630` via `decodePng()`).
+- **Strict `origin/master` `v0.5.0` Distribution Kits (`marketing/`):**
+  - `marketing/guides/github-actions-sarif-and-badges.md`: Complete `@v0.4.0` GitHub Actions workflow (`report --out --sarif --junit --badge --markdown`, `upload-sarif@v3`, `$GITHUB_STEP_SUMMARY`, `.vibecode/cache` `2.20x` restore, `diff --baseline`, `diagnose --brief`, `flake --target ... --runs 3`) embedding `../../assets/report-artifacts-anatomy.svg` and linking `ci-parity-and-exporters-playbook.md`.
+  - `marketing/comparisons/vs-property-based-and-fuzzing.md`: Honest comparison vs `fast-check`, `Hypothesis`, and coverage-guided fuzzers (`128 / 128` vs `0 / 128`, `18` tasks, `9` categories) cross-linking `vs-self-written-tests.md` and `../../assets/caught-cheating-ab.png`.
+  - `marketing/launches/newsletter-and-podcast-pitch.md`: 100-word & 250-word developer newsletter pitches + podcast/CFP abstract grounded in `examples/14-caught-ai-cheating/run.ts --pretty` and `benchmarks/run.ts`, cross-linking `show-hn.md` and `devto-architecture-deepdive.md`.
+- **Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Indexed all 3 new docs + `../assets/report-artifacts-anatomy.svg` and appended `## [MKT-C8] -> Tech & Orca Sync`.
+
+#### M3 — Cycle 8 Regression Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Enforced `reportExplorerData.ts` 8-domain / 4-action flag scoping, `strictMasterOnlyFiles` on the 3 new `marketing/` docs and `ReportExplorer*` files, `report-artifacts-anatomy.svg` mirror/contrast/bounds, `og-image.svg` zero `#64748b` text fills, lazy `ReportExplorerShowcase` + WAI-ARIA + `#report=` deep-linking, 2x2 + 3-up `VisualArchitectureStrip`, `< 46,080`-byte entry JS ceiling, and `docs/index.html` `#report-artifacts-proof` invariants.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS `site/dist/assets/index-BUeNDlBG.js` = **`40,745` bytes** (`< 46,080` bytes / `45 KiB`), `ReportExplorerShowcase-b7Gqag5T.js` = `25,401` bytes async chunk, `CaseStudiesShowcase-DO1M0b23.js` = `18,684` bytes, zero `three-`/`gsap-` `modulepreload`, **`0` `three-*.js` / `0` `gsap-*.js` / `0` `lenis-*.js` requests** under `prefers-reduced-motion: reduce`.
+  - `docs/index.html`: **`86,745 / 90,500` bytes** (`3,755` bytes headroom, zero external requests/errors, pure shell copy in `#code-report-artifacts`).
+  - `assets/report-artifacts-anatomy.svg` (`15,402` bytes, `SHA-256 811ca76f...` === `site/public/report-artifacts-anatomy.svg`) & `site/public/og-image.svg`: headless Chrome `getBBox()` **`0` `viewBox-overflow` / `0` `rect-overflow` / `0` `#475569`/`#64748b` text fills**; `site/public/og-image.png` verified via `decodePng()` at `1200x630` (`263,036` bytes).
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`42 / 42` passed** (`0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - `1440x900`, `1024x768`, `375x812`, `65px` single-row `Navbar`, CLI Wizard flag scoping across all 8 domains & 4 actions, `/#report=ci-sarif` & `/#report=diagnose-flake` at `71.8px`, WAI-ARIA `ArrowLeft`/`ArrowRight`/`Home`/`End`, `Ctrl+K` `nav-report-sarif` jump, `7/7` `VisualArchitectureStrip` SVGs, and standalone `docs/index.html`: **PASS**.

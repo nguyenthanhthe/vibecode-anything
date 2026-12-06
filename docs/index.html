@@ -963,6 +963,20 @@ Use shell-safe <code class="inline-code">CommandSpec</code> argv arrays in <code
 <span class="tok-cmd">vibecode-anything</span> flake <span class="tok-flag">--target</span> <span class="tok-str">"node ./dist/server.js"</span> <span class="tok-flag">--runs</span> 3 <span class="tok-flag">--pretty</span>
 <span class="tok-cmd">vibecode-anything</span> lint <span class="tok-flag">--strength</span> <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span></pre>
 </div>
+<div class="eco-card" style="margin-top: 16px;" id="report-artifacts-proof">
+<div class="code-head" style="margin: -4px -4px 12px; border-radius: 10px;">
+<div class="code-meta">
+<span class="code-title">CI Report Artifacts &amp; Interactive Wizard</span>
+<span class="code-tag">SARIF 2.1.0 · JUnit XML · SVG Badge · PR Markdown</span>
+</div>
+<button type="button" class="btn-copy" data-copy-target="code-report-artifacts" aria-label="Copy report &amp; CI artifact commands"><span>Copy snippet</span></button>
+</div>
+<pre class="code-block" id="code-report-artifacts"><span class="tok-cmd">vibecode-anything</span> report <span class="tok-flag">--out</span> .vibecode/report.html <span class="tok-flag">--sarif</span> .vibecode/report.sarif <span class="tok-flag">--junit</span> .vibecode/junit.xml <span class="tok-flag">--badge</span> .vibecode/parity-badge.svg <span class="tok-flag">--markdown</span> .vibecode/pr-summary.md
+<span class="tok-cmd">vibecode-anything</span> diagnose <span class="tok-flag">--brief</span> <span class="tok-flag">--pretty</span></pre>
+<p style="margin-top: 10px;">
+Assemble flag-scoped <code class="inline-code">lock</code>/<code class="inline-code">ingest</code>/<code class="inline-code">verify</code>/<code class="inline-code">report</code> commands across all 8 domains and inspect live redacted outputs in the <a href="https://nguyenthanhthe.github.io/vibecode-anything/#report-explorer" target="_blank" rel="noopener noreferrer">interactive CLI Wizard &amp; Report Explorer</a>.
+</p>
+</div>
 <div class="demo-banner">
 <div>
 <h3>See a real differential proof report in your browser</h3>

@@ -139,3 +139,28 @@
 4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) onto `master` and add a live `record` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
 5. **[REQ-M2T-005] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md`.
 6. **[REQ-M2T-006] (NEW — Cycle 7)** — Merge `[SHIP-T2M-C1..C3]` (`a9b6364`, `7b87d2d`, `6035893`) onto `master` so Marketing can promote `record`, `--serve`, `20/20` red-team SSRF/atomic-I/O hardening, `1201/1202` `0`-failure proof, `379/379` `docs/sdk.md` parity, and `examples/tech-cycle3-dogfood/run.ts` from `Preview` to GA `origin/master` surfaces.
+
+
+---
+
+## [MKT-C8] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `6035893` / `bc29edd`)
+
+### Shipped on `feat/team-marketing` (Cycle 8 — `origin/master` `v0.5.0` Multi-Domain CLI Wizard, Report Explorer & Distribution)
+- **Visual Proof & OG Contrast Upgrade (`assets/`, `site/public/`):**
+  - Created `assets/report-artifacts-anatomy.svg` + byte-for-byte mirror `site/public/report-artifacts-anatomy.svg` (`1120x460`, strictly `origin/master` `v0.5.0` GA, `>= #94a3b8` text contrast, `0` Chrome `getBBox()` overflows) illustrating `verify --strict --cache` -> `.vibecode/last-report.json` -> `vibecode-anything report` (`src/core/badge.ts`, `src/core/ci-formats.ts`) -> 5 emitted artifacts (`report.html`, `report.sarif`, `junit.xml`, `parity-badge.svg`, `pr-summary.md`) -> `diagnose --brief` / `flake --target ... --runs 3` / `diff --baseline` triage loop.
+  - Upgraded both `#64748B` `<text>` elements in `site/public/og-image.svg` to `#94A3B8` and re-rendered `site/public/og-image.png` (`1200x630`, `263,036` bytes, verified via `decodePng()`).
+- **Interactive Multi-Domain CLI Wizard & Live Report Explorer (`site/src/**`, `docs/index.html`):**
+  - Added lazy-loaded `#report-explorer` (`ReportExplorerShowcase.tsx` + `reportExplorerData.ts`) with interactive 8-domain / 4-action CLI command builder (`lock`, `ingest`, `verify`, `report` with strict flag scoping), WAI-ARIA `tablist`/`tabpanel` (`#report=pass-parity`, `#report=cheat-caught`, `#report=ci-sarif`, `#report=diagnose-flake`), `Cmd+K` jump links, `QuickstartStrip` CTA, `2x2` `Live on master` `VisualArchitectureStrip` adding `report-artifacts-anatomy.svg`, and compact `#report-artifacts-proof` in `docs/index.html`.
+- **Strict `origin/master` `v0.5.0` Distribution Kits (`marketing/`):**
+  - `marketing/guides/github-actions-sarif-and-badges.md`: Complete `@v0.4.0` GitHub Actions workflow with `report --out --sarif --junit --badge --markdown`, `github/codeql-action/upload-sarif@v3`, `$GITHUB_STEP_SUMMARY`, `.vibecode/cache` (`2.20x`), `diff --baseline`, `flake --target`, and `diagnose --brief`.
+  - `marketing/comparisons/vs-property-based-and-fuzzing.md`: Honest engineering comparison vs `fast-check`, `Hypothesis`, and coverage-guided fuzzers (`128 / 128` vs `0 / 128` across `18` tasks / `9` categories).
+  - `marketing/launches/newsletter-and-podcast-pitch.md`: 100-word & 250-word newsletter pitches + podcast/conference CFP abstract grounded in `examples/14-caught-ai-cheating/run.ts --pretty` and `benchmarks/run.ts`.
+  - Updated `marketing/README.md` index and Cycle 8 regression tests in `test/marketing-truth.test.ts` + `test/marketing-site-seo.test.ts`.
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-006]`)
+1. **[REQ-M2T-001] (PARTIAL on `feat/team-technical`)** — `docs/sdk.md` (`379/379` exports) and `README.md` hero/capabilities resolved on `feat/team-technical @ 6035893`; still pending `master` merge: align `test/pages-site.test.ts` (`v0.4.0` / `8 tools, 4 resources, 2 prompts` / `@v0.4.0`), `examples/06-visual-html-demo/generate.ts`, `README.md` (`architecture-v05.svg`), and publish `v0.5.0` git tag/release (Action snippets remain pinned to `@v0.4.0`).
+2. **[REQ-M2T-002] (PARTIAL on `feat/team-technical`)** — Offline `examples/tech-v05-test-android/run.ts` and `examples/tech-cycle3-dogfood/run.ts` exist on `feat/team-technical`; still open on `master`: numbered `examples/19-...` + `test`/`android`/`.vibecode/config.json` mutant coverage in `benchmarks/run.ts`.
+3. **[REQ-M2T-003] (FIXED on `feat/team-technical`, pending merge to `master`)** — `1201/1202` (`0` failed, `1` skipped) verified on `feat/team-technical @ 6035893`; `origin/master` still carries pre-existing quarantined `test/image-oracle.test.ts:261`.
+4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) onto `master` and add a live `record` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
+5. **[REQ-M2T-005] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md`.
+6. **[REQ-M2T-006] (OPEN)** — Merge `[SHIP-T2M-C1..C3]` (`a9b6364`, `7b87d2d`, `6035893`) onto `master` so Marketing can promote `record`, `--serve`, `20/20` red-team hardening, `1201/1202` `0`-failure proof, `379/379` `docs/sdk.md`, and `examples/tech-cycle3-dogfood/run.ts` from `Preview` to GA `origin/master` surfaces.

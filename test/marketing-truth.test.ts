@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PACKAGE_VERSION } from "../dist/core/version.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -641,16 +641,21 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
   const strictMasterOnlyFiles = [
     "marketing/comparisons/vs-llm-as-judge.md",
     "marketing/comparisons/vs-snapshot-and-e2e.md",
+    "marketing/comparisons/vs-property-based-and-fuzzing.md",
     "marketing/launches/devto-architecture-deepdive.md",
     "marketing/launches/product-hunt.md",
     "marketing/launches/video-and-linkedin-kit.md",
+    "marketing/launches/newsletter-and-podcast-pitch.md",
     "marketing/guides/mcp-agent-loop-playbook.md",
     "marketing/guides/agent-prompt-pack.md",
+    "marketing/guides/github-actions-sarif-and-badges.md",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
     "site/src/data/benchmarkData.ts",
+    "site/src/data/reportExplorerData.ts",
     "site/src/components/ConfigExportWorkbench.tsx",
     "site/src/components/BenchmarkArena.tsx",
+    "site/src/components/ReportExplorerShowcase.tsx",
     "docs/index.html",
   ];
   for (const rel of strictMasterOnlyFiles) {
@@ -1472,6 +1477,173 @@ test("Cycle 7 caseStudiesData.ts, redteam-dogfood-preview.md, and origin/master 
           inv.previewScoped,
           false,
           `${rel}:${inv.line} must not contain preview-scoped invocation (${inv.raw})`
+        );
+      }
+    }
+  }
+});
+
+test("Cycle 8 reportExplorerData.ts wizard flag scoping and origin/master distribution kits match src/core/types.ts and src/cli.ts", async () => {
+  const typesSource = fs.readFileSync(path.join(ROOT, "src", "core", "types.ts"), "utf8");
+  const domainLineMatch = typesSource.match(/export type Domain\s*=\s*([^\n;]+);/);
+  assert.ok(domainLineMatch, "Expected export type Domain in src/core/types.ts");
+  const expectedDomains = [...domainLineMatch[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort();
+  assert.equal(expectedDomains.length, 8, `Expected 8 Domain variants in src/core/types.ts, got ${expectedDomains.length}`);
+
+  const reportExplorerDataPath = path.join(SITE_SRC_DIR, "data", "reportExplorerData.ts");
+  assert.equal(fs.existsSync(reportExplorerDataPath), true, "Expected site/src/data/reportExplorerData.ts to exist");
+  const dataSource = fs.readFileSync(reportExplorerDataPath, "utf8");
+  assert.ok(dataSource.includes("WIZARD_DOMAINS"), "reportExplorerData.ts must export WIZARD_DOMAINS");
+  assert.ok(dataSource.includes("WIZARD_ACTIONS"), "reportExplorerData.ts must export WIZARD_ACTIONS");
+  assert.ok(dataSource.includes("REPORT_PREVIEWS"), "reportExplorerData.ts must export REPORT_PREVIEWS");
+
+  const mod = (await import(pathToFileURL(reportExplorerDataPath).href)) as {
+    WIZARD_DOMAINS: Array<{ id: string; device?: string }>;
+    WIZARD_ACTIONS: Array<{ id: string }>;
+    REPORT_PREVIEWS: Array<{ id: string }>;
+    buildWizardCommand: (
+      domain: string,
+      action: string,
+      flags: {
+        strict: boolean;
+        cache: boolean;
+        noDefaultProbes: boolean;
+        sarif: boolean;
+        junit: boolean;
+        badge: boolean;
+        markdown: boolean;
+      }
+    ) => { command: string; applicableFlags: string[]; ignoredNotes: string[] };
+  };
+
+  const actualDomains = mod.WIZARD_DOMAINS.map((d) => d.id).sort();
+  assert.deepEqual(actualDomains, expectedDomains, "WIZARD_DOMAINS must cover all 8 Domain values from src/core/types.ts");
+
+  const actualActions = mod.WIZARD_ACTIONS.map((a) => a.id).sort();
+  assert.deepEqual(actualActions, ["ingest", "lock", "report", "verify"], "WIZARD_ACTIONS must cover lock/ingest/verify/report");
+
+  const actualReportIds = mod.REPORT_PREVIEWS.map((r) => r.id).sort();
+  assert.deepEqual(
+    actualReportIds,
+    ["cheat-caught", "ci-sarif", "diagnose-flake", "pass-parity"],
+    "REPORT_PREVIEWS must cover all 4 report tab IDs"
+  );
+
+  const allOnFlags = {
+    strict: true,
+    cache: true,
+    noDefaultProbes: true,
+    sarif: true,
+    junit: true,
+    badge: true,
+    markdown: true,
+  };
+
+  const ingestCmd = mod.buildWizardCommand("cli", "ingest", allOnFlags);
+  assert.match(ingestCmd.command, /^vibecode-anything ingest\b/);
+  assert.equal(/\s--strict\b/.test(ingestCmd.command), false, "ingest must omit --strict");
+  assert.equal(/\s--cache\b/.test(ingestCmd.command), false, "ingest must omit --cache");
+  assert.equal(/\s--(?:sarif|junit|badge|markdown)\b/.test(ingestCmd.command), false, "ingest must omit report flags");
+  assert.ok(ingestCmd.command.includes("--no-default-probes"), "ingest must include --no-default-probes when enabled");
+  assert.ok(ingestCmd.ignoredNotes.some((n) => n.includes("--strict")), "ingest must note ignored --strict");
+  assert.ok(ingestCmd.ignoredNotes.some((n) => n.includes("--cache")), "ingest must note ignored --cache");
+
+  const verifyCmd = mod.buildWizardCommand("android", "verify", allOnFlags);
+  assert.match(verifyCmd.command, /^vibecode-anything verify\b/);
+  assert.equal(/\s--domain\b/.test(verifyCmd.command), false, "verify must omit --domain");
+  assert.equal(/\s--source\b/.test(verifyCmd.command), false, "verify must omit --source");
+  assert.equal(/\s--no-default-probes\b/.test(verifyCmd.command), false, "verify must omit --no-default-probes");
+  assert.equal(/\s--(?:sarif|junit|badge|markdown)\b/.test(verifyCmd.command), false, "verify must omit report flags");
+  assert.ok(verifyCmd.command.includes("--strict"), "verify must include --strict when enabled");
+  assert.ok(verifyCmd.command.includes("--cache"), "verify must include --cache when enabled");
+  assert.ok(verifyCmd.command.includes("--device "), "android verify must include --device");
+  assert.ok(verifyCmd.ignoredNotes.some((n) => n.includes("--no-default-probes")), "verify must note ignored --no-default-probes");
+
+  const reportCmd = mod.buildWizardCommand("web", "report", allOnFlags);
+  assert.match(reportCmd.command, /^vibecode-anything report\b/);
+  assert.equal(/\s--(?:target|source|strict|cache|domain|no-default-probes)\b/.test(reportCmd.command), false, "report must omit target/source/strict/cache/domain/no-default-probes");
+  for (const rFlag of ["--out", "--sarif", "--junit", "--badge", "--markdown"]) {
+    assert.ok(reportCmd.command.includes(rFlag), `report must include ${rFlag}`);
+  }
+  assert.ok(reportCmd.ignoredNotes.some((n) => n.includes("--strict")), "report must note ignored --strict");
+  assert.ok(reportCmd.ignoredNotes.some((n) => n.includes("--cache")), "report must note ignored --cache");
+
+  const lockCmd = mod.buildWizardCommand("test", "lock", allOnFlags);
+  assert.match(lockCmd.command, /^vibecode-anything lock\b/);
+  assert.equal(/\s--cache\b/.test(lockCmd.command), false, "lock must omit --cache");
+  assert.equal(/\s--(?:sarif|junit|badge|markdown|out)\b/.test(lockCmd.command), false, "lock must omit report flags");
+  assert.ok(lockCmd.command.includes("--strict"), "lock must include --strict when enabled");
+  assert.ok(lockCmd.command.includes("--no-default-probes"), "lock must include --no-default-probes when enabled");
+  assert.ok(lockCmd.ignoredNotes.some((n) => n.includes("--cache")), "lock must note ignored --cache");
+
+  const masterCli = loadCliSurface();
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  const cycle8Docs: Array<{ rel: string; requiredTokens: string[] }> = [
+    {
+      rel: "marketing/guides/github-actions-sarif-and-badges.md",
+      requiredTokens: [
+        "nguyenthanhthe/vibecode-anything@v0.4.0",
+        "report-artifacts-anatomy.svg",
+        "ci-parity-and-exporters-playbook.md",
+        "--sarif",
+        "--junit",
+        "--badge",
+        "--markdown",
+      ],
+    },
+    {
+      rel: "marketing/comparisons/vs-property-based-and-fuzzing.md",
+      requiredTokens: [
+        "128 / 128",
+        "0 / 128",
+        "benchmarks/run.ts",
+        "examples/14-caught-ai-cheating/run.ts",
+        "vs-self-written-tests.md",
+        "caught-cheating-ab.png",
+      ],
+    },
+    {
+      rel: "marketing/launches/newsletter-and-podcast-pitch.md",
+      requiredTokens: [
+        "128 / 128",
+        "0 / 128",
+        "benchmarks/run.ts",
+        "examples/14-caught-ai-cheating/run.ts",
+        "show-hn.md",
+        "devto-architecture-deepdive.md",
+      ],
+    },
+  ];
+
+  for (const docSpec of cycle8Docs) {
+    const abs = path.join(ROOT, docSpec.rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${docSpec.rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${docSpec.rel}`
+    );
+    for (const tok of docSpec.requiredTokens) {
+      assert.ok(content.includes(tok), `${docSpec.rel} must include "${tok}"`);
+    }
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(docSpec.rel, content) || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      const extracted = extractInvocationsFromCommandText(docSpec.rel, seg.text, seg.line, masterCli, isPreviewAtLine);
+      for (const inv of extracted) {
+        assert.equal(
+          inv.previewScoped,
+          false,
+          `${docSpec.rel}:${inv.line} must not contain preview-scoped invocation (${inv.raw})`
         );
       }
     }

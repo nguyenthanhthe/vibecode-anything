@@ -36,7 +36,7 @@ export function VisualArchitectureStrip() {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5">
               <div>
                 <div className="flex items-center justify-between gap-2 pb-3">
@@ -119,6 +119,36 @@ export function VisualArchitectureStrip() {
                 Seals <code className="font-mono text-cyan-300">~/.vibecode-vault/</code> holdouts behind a SHA-256
                 boundary while emitting 12 stripped export formats and gating PRs via{" "}
                 <code className="font-mono text-emerald-300">action.yml</code>.
+              </figcaption>
+            </figure>
+
+            <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5">
+              <div>
+                <div className="flex items-center justify-between gap-2 pb-3">
+                  <span className="font-mono text-xs font-semibold text-cyan-300">
+                    Report Artifacts &amp; Triage Loop Anatomy
+                  </span>
+                  <span className="rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                    Live on master
+                  </span>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
+                  <img
+                    src={`${baseUrl}report-artifacts-anatomy.svg`}
+                    alt="vibecode-anything v0.5.0 report artifacts anatomy diagram showing verify --strict --cache to .vibecode/last-report.json, report emitting HTML, SARIF 2.1.0, JUnit XML, SVG badge, PR Markdown, and diagnose --brief / flake triage loop"
+                    width={1120}
+                    height={460}
+                    style={{ aspectRatio: "1120 / 460" }}
+                    loading="lazy"
+                    className="h-auto w-full object-contain"
+                  />
+                </div>
+              </div>
+              <figcaption className="mt-3 text-xs leading-relaxed text-slate-400">
+                Turns <code className="font-mono text-cyan-300">.vibecode/last-report.json</code> into
+                redacted HTML, SARIF 2.1.0, JUnit XML, SVG badge, and PR Markdown, feeding{" "}
+                <code className="font-mono text-emerald-300">diagnose --brief</code> and{" "}
+                <code className="font-mono text-emerald-300">flake</code>.
               </figcaption>
             </figure>
           </div>
