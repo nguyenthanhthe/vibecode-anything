@@ -265,6 +265,7 @@ node examples/tech-record-proxy/run.ts            # reverse-proxy live HTTP traf
 node examples/tech-managed-serve/run.ts           # --serve + --wait-on + .vibecode/config.json managed candidate server lifecycle
 node examples/tech-v05-test-android/run.ts        # v0.5.0 --domain test, --no-default-probes, .vibecode/config.json & --domain android
 node examples/tech-mcp-differential/run.ts        # --domain mcp stdio MCP protocol differential verification & live A/B compare
+node examples/tech-cycle6-dogfood/run.ts          # Cycle 6 dogfood: config string[] argv, verify --affected, MCP compare, record->mock->export-mcp->report
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -290,6 +291,7 @@ node examples/tech-mcp-differential/run.ts        # --domain mcp stdio MCP proto
 | [Example — Managed Server Lifecycle (`--serve`)](examples/tech-managed-serve/README.md) | `api`, `web` | Offline workflow booting an ephemeral server with `--serve`, `--wait-on`, `--serve-timeout`, and `.vibecode/config.json` across `ingest`, `verify`, `flake`, `record`, and `run`, then guaranteeing clean process-tree teardown. |
 | [Example — v0.5.0 Test Runner & Android Parity](examples/tech-v05-test-android/README.md) | `test`, `android`, `cli` | Offline workflow demonstrating `--domain test`, `--no-default-probes`, `.vibecode/config.json` argv arrays, `setup --update`, and `--domain android` (`--device`) via CLI and stdio MCP. |
 | [Example — Stdio MCP Protocol Differential (`--domain mcp`)](examples/tech-mcp-differential/README.md) | `mcp` | Offline workflow ingesting and comparing stdio JSON-RPC 2.0 MCP servers (NDJSON + `Content-Length`), catching stdout pollution, schema drift, and malformed-frame crashes while verifying parity with zero `.vibecode/` residue. |
+| [Example — Cycle 6 End-to-End Dogfooding (`run --config`, `verify --affected`, `mcp`)](examples/tech-cycle6-dogfood/README.md) | `cli`, `api`, `mcp` | Offline workflow exercising `run --config` `string[]` argv arrays, `verify --affected --config` in git, `compare --domain mcp` self-dogfooding, `record -> mock -> verify -> lint -> diagnose -> export-mcp -> report`, and stdio MCP `structuredContent` stability. |
 
 ## Benchmarks
 

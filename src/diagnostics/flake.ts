@@ -2,6 +2,7 @@
  * Zero-dependency multi-run flake & nondeterminism detector for vibecode-anything.
  */
 
+import { formatCommandSpecForDisplay, validateArgvSpec } from "../core/config.js";
 import { VibecodeError } from "../core/errors.js";
 import {
   ANSI,
@@ -81,6 +82,7 @@ export interface AnalyzeFlakesOptions {
   runs?: number;
   cwd?: string;
   target?: string;
+  targetArgv?: string[];
   targets?: TargetMap;
   vars?: Record<string, string>;
   skipFixtures?: boolean;
@@ -449,9 +451,22 @@ export async function analyzeFlakes(
       contractInvById.set(inv.id, inv as unknown as Invariant);
     }
   }
+  const targetArgv =
+    opts.targetArgv !== undefined
+      ? validateArgvSpec(opts.targetArgv, "targetArgv", { rejectControlChars: true })
+      : undefined;
+  const target =
+    typeof opts.target === "string" && opts.target.trim().length > 0
+      ? opts.target
+      : targetArgv
+        ? formatCommandSpecForDisplay(targetArgv)
+        : typeof opts.target === "string"
+          ? opts.target
+          : "";
   const workspace = typeof opts.cwd === "string" && opts.cwd ? resolveWorkspace(opts.cwd) : null;
   const baseCtx: Omit<OracleContext, "runtimeCache"> = {
-    target: typeof opts.target === "string" ? opts.target : "",
+    target,
+    ...(targetArgv ? { targetArgv } : {}),
     ...(targets ? { targets } : {}),
     ...(vars ? { vars } : {}),
     ...(skipFixtures ? { skipFixtures: true } : {}),

@@ -14,6 +14,7 @@ import {
   type AgentInvokeContext,
   type AgentKind
 } from "./agent-adapter.js";
+import { formatCommandSpecForDisplay, validateArgvSpec } from "./config.js";
 import { VibecodeError, toDiagnostic } from "./errors.js";
 import { sha256Text } from "./fs-snapshot.js";
 import { normalizeConcurrency } from "./scheduler.js";
@@ -22,12 +23,12 @@ import { isHoldoutResultRecord, redactSensitiveText } from "./security.js";
 import { deriveDefaultSlices } from "./slices.js";
 import { writeSpecFile } from "./spec-writer.js";
 import {
-  ensureDir,
   readContract,
   readHoldouts,
   resolveWorkspace,
   writeContract,
-  writeLastReport
+  writeLastReport,
+  writeTextFileAtomically
 } from "./store.js";
 import {
   redactRuntimeVars,
@@ -45,6 +46,7 @@ import type {
   InvariantResult,
   OracleContext,
   ParityReport,
+  ProbeSpec,
   VerifyDeps,
   VerifyMode,
   WorkspacePaths
@@ -67,6 +69,7 @@ export interface RunHistoryEntry {
 
 export interface RunLoopOptions {
   target?: string;
+  targetArgv?: string[];
   targets?: TargetMap;
   vars?: Record<string, string>;
   mode?: VerifyMode;
@@ -77,6 +80,13 @@ export interface RunLoopOptions {
   recordTrends?: boolean;
   cwd?: string;
   source?: string;
+  sourceArgv?: string[];
+  probes?: Array<string | string[] | ProbeSpec>;
+  noDefaultProbes?: boolean;
+  device?: string;
+  env?: Record<string, string>;
+  fsDiff?: boolean;
+  ingestTimeoutMs?: number;
   domain?: string;
   agent?: string;
   maxIterations?: number;
@@ -256,11 +266,7 @@ export function readRunHistory(workspaceDir: string): RunHistoryEntry[] {
 
 export function writeRunHistory(workspaceDir: string, entries: readonly RunHistoryEntry[]): string {
   const historyPath = resolveHistoryPath(workspaceDir);
-  ensureDir(path.dirname(historyPath));
-  const tmp = `${historyPath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(entries, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, historyPath);
-  return historyPath;
+  return writeTextFileAtomically(historyPath, JSON.stringify(entries, null, 2) + "\n");
 }
 
 function resolvePlannedSlices(
@@ -344,7 +350,8 @@ function attachVisibleReproCommands(
   targets: TargetMap | undefined,
   strict: boolean,
   holdoutIds: ReadonlySet<string>,
-  vars?: Record<string, string>
+  vars?: Record<string, string>,
+  mode?: VerifyMode
 ): void {
   const safeTarget = target.trim() ? scrubRunText(target, vars) : "";
   const safeTargetMapFlag =
@@ -357,13 +364,14 @@ function attachVisibleReproCommands(
     ? `--target "${safeTarget.replace(/"/g, '\\"')}"`
     : safeTargetMapFlag;
   const strictSuffix = strict ? " --strict" : "";
+  const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
   for (const r of report.results || []) {
     if (r.metrics?.redacted === true || holdoutIds.has(r.id)) {
       if ("repro" in r) delete r.repro;
       continue;
     }
     if ((r.status === "fail" || r.status === "error") && targetFlag) {
-      r.repro = `vibecode-anything verify ${targetFlag} --invariant ${r.id}${strictSuffix}`;
+      r.repro = `vibecode-anything verify ${targetFlag} --invariant ${r.id}${strictSuffix}${modeSuffix}`;
     }
   }
 }
@@ -489,6 +497,8 @@ function isStagnant(previous: RunHistoryEntry, current: RunHistoryEntry): boolea
 
 function validateOptions(options: RunLoopOptions): {
   target: string;
+  targetArgv?: string[];
+  sourceArgv?: string[];
   targets?: TargetMap;
   vars?: Record<string, string>;
   mode?: VerifyMode;
@@ -498,10 +508,19 @@ function validateOptions(options: RunLoopOptions): {
   plateauLimit: number;
   timeoutMs: number;
 } {
-  const target = typeof options.target === "string" ? options.target.trim() : "";
+  const targetArgv =
+    options.targetArgv !== undefined
+      ? validateArgvSpec(options.targetArgv, "targetArgv", { rejectControlChars: true })
+      : undefined;
+  const sourceArgv =
+    options.sourceArgv !== undefined
+      ? validateArgvSpec(options.sourceArgv, "sourceArgv", { rejectControlChars: true })
+      : undefined;
+  const rawTarget = typeof options.target === "string" ? options.target.trim() : "";
+  const target = rawTarget || (targetArgv ? formatCommandSpecForDisplay(targetArgv) : "");
   const targets = options.targets !== undefined ? validateTargetMapObject(options.targets) : undefined;
   const hasTargets = Boolean(targets && Object.keys(targets).length > 0);
-  if (!target && !hasTargets) {
+  if (!target && !hasTargets && !targetArgv) {
     throw new VibecodeError("TARGET_MISSING", "Missing target (or targets map) for closed-loop run.");
   }
   const vars = options.vars !== undefined ? validateRuntimeVarsObject(options.vars) : undefined;
@@ -545,8 +564,22 @@ function validateOptions(options: RunLoopOptions): {
     );
   }
 
+  if (
+    options.ingestTimeoutMs !== undefined &&
+    (typeof options.ingestTimeoutMs !== "number" ||
+      !Number.isFinite(options.ingestTimeoutMs) ||
+      options.ingestTimeoutMs <= 0)
+  ) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `ingestTimeoutMs must be a positive number (got ${String(options.ingestTimeoutMs)}).`
+    );
+  }
+
   return {
     target,
+    ...(targetArgv ? { targetArgv } : {}),
+    ...(sourceArgv ? { sourceArgv } : {}),
     ...(hasTargets ? { targets } : {}),
     ...(vars ? { vars } : {}),
     ...(options.mode !== undefined ? { mode: options.mode } : {}),
@@ -564,6 +597,8 @@ export async function runClosedLoop(
 ): Promise<RunLoopResult> {
   const {
     target,
+    targetArgv,
+    sourceArgv,
     targets,
     vars,
     mode,
@@ -580,22 +615,33 @@ export async function runClosedLoop(
   const dryRun = Boolean(options.dryRun);
   const detectFn = deps.detectAgent ?? ((pref?: AgentKind) => detectAvailableAgent(pref));
 
-  if (options.source && !dryRun && (options.forceIngest || !fs.existsSync(workspace.contractPath))) {
+  const rawSource = typeof options.source === "string" ? options.source.trim() : "";
+  const displaySource = rawSource || (sourceArgv ? formatCommandSpecForDisplay(sourceArgv) : "");
+  if ((rawSource || sourceArgv) && !dryRun && (options.forceIngest || !fs.existsSync(workspace.contractPath))) {
     const ingestResult = await ingest(
       {
-        source: options.source,
+        ...(rawSource ? { source: rawSource } : {}),
+        ...(sourceArgv ? { sourceArgv } : {}),
         ...(options.domain ? { domain: options.domain } : {}),
         cwd: workspace.rootDir,
+        ...(options.probes !== undefined ? { probes: options.probes } : {}),
+        ...(options.noDefaultProbes !== undefined ? { noDefaultProbes: options.noDefaultProbes } : {}),
+        ...(options.device ? { device: options.device } : {}),
+        ...(options.env ? { env: options.env } : {}),
+        ...(options.fsDiff !== undefined ? { fsDiff: options.fsDiff } : {}),
         ...(options.headers ? { headers: options.headers } : {}),
         ...(options.storageState ? { storageState: options.storageState } : {})
       },
-      deps.ingestDeps ?? {}
+      {
+        ...(deps.ingestDeps ?? {}),
+        ...(options.ingestTimeoutMs !== undefined ? { timeoutMs: options.ingestTimeoutMs } : {})
+      }
     );
-    const contractName = path.basename(workspace.rootDir) || path.basename(options.source) || "unknown";
+    const contractName = path.basename(workspace.rootDir) || (displaySource ? path.basename(displaySource) : "") || "unknown";
     const built = makeDefaultContract({
       name: contractName,
       domain: ingestResult.domain,
-      source: options.source
+      source: displaySource
     });
     const invDomains = ingestResult.invariants.map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
     built.target.domains = [...new Set([ingestResult.domain, ...invDomains].filter((d) => VALID_DOMAINS.has(d)))] as Domain[];
@@ -659,6 +705,8 @@ export async function runClosedLoop(
     const started = Date.now();
     const ctx: OracleContext = {
       target,
+      ...(targetArgv ? { targetArgv } : {}),
+      ...(options.device ? { device: options.device } : {}),
       ...(targets ? { targets } : {}),
       ...(vars ? { vars } : {}),
       ...(mode !== undefined ? { mode } : {}),
@@ -679,7 +727,7 @@ export async function runClosedLoop(
       runtimeCache: {}
     };
     const report = await verifyContract(contract, ctx, deps.verifyDeps ?? {});
-    attachVisibleReproCommands(report, target, targets, strict, holdoutIds, vars);
+    attachVisibleReproCommands(report, target, targets, strict, holdoutIds, vars, mode);
     return { report, durationMs: Date.now() - started };
   };
 

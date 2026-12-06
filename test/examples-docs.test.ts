@@ -722,6 +722,36 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-cycle6-dogfood/run.ts executes config argv run, git affected verify, MCP self-compare, record->mock->export-mcp->report, and stdio MCP structuredContent cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-cycle6-dogfood");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-cycle6-dogfood failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. run --config \(string\[\] argv with spaces\/quotes\) -> ok \(/);
+    assert.match(res.stdout, /2\. verify --affected --config -> ok \(/);
+    assert.match(res.stdout, /3\. compare --domain mcp \(self vs mutated\) -> ok \(/);
+    assert.match(res.stdout, /4\. record -> mock -> verify --strict -> lint --strength -> diagnose --brief -> export-mcp -> report -> ok \(/);
+    assert.match(res.stdout, /5\. mcp stdio structuredContent \(vibecode_status, vibecode_verify, vibecode_compare\) -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -755,7 +785,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "tech-v05-test-android", "README.md"),
     path.join(ROOT, "examples", "tech-cycle3-dogfood", "README.md"),
     path.join(ROOT, "examples", "tech-live-compare", "README.md"),
-    path.join(ROOT, "examples", "tech-mcp-differential", "README.md")
+    path.join(ROOT, "examples", "tech-mcp-differential", "README.md"),
+    path.join(ROOT, "examples", "tech-cycle6-dogfood", "README.md")
   ];
 
   for (const file of docPaths) {

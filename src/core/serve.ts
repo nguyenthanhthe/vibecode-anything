@@ -8,7 +8,15 @@ import path from "node:path";
 import { findExecutableInPath } from "./agent-adapter.js";
 import { formatCommandSpecForDisplay } from "./config.js";
 import { VibecodeError, errorMessage } from "./errors.js";
-import { buildWindowsCmdSpawn, isWindowsCmdShim, splitCommand } from "./exec.js";
+import {
+  appendBoundedTail,
+  buildWindowsCmdSpawn,
+  isWindowsCmdShim,
+  readEnvCaseInsensitive,
+  splitCommand,
+  validateWindowsCmdShimTokens,
+  waitCloseBounded
+} from "./exec.js";
 import { resolveCommandForSandbox } from "./fs-snapshot.js";
 import {
   createPinnedDnsLookup,
@@ -38,7 +46,6 @@ const DEFAULT_STABILITY_WINDOW_MS = 800;
 const MAX_PROBE_TIMEOUT_MS = 1500;
 const POSIX_SIGTERM_GRACE_MS = 300;
 const STOP_CLOSE_TIMEOUT_MS = 1000;
-const WINDOWS_CMD_UNSAFE_TOKEN_RE = /[\r\n%!&|<>^]/;
 const ALLOWED_WAIT_ON_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "tcp:"]);
 
 export { isLoopbackIp };
@@ -57,6 +64,7 @@ export interface ManagedServeOptions {
   waitOn?: string;
   timeoutMs?: number;
   pollIntervalMs?: number;
+  stabilityWindowMs?: number;
   cwd?: string;
   env?: Record<string, string>;
   vars?: Record<string, string>;
@@ -121,31 +129,6 @@ function isBareCommandName(token: string, platform: NodeJS.Platform): boolean {
     return path.win32.extname(token) === "";
   }
   return path.posix.extname(token) === "";
-}
-
-function validateCmdShimTokens(tokens: readonly string[], platform: NodeJS.Platform): void {
-  if (!isWindowsCmdShim(tokens[0], platform)) return;
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (WINDOWS_CMD_UNSAFE_TOKEN_RE.test(tok)) {
-      throw new VibecodeError(
-        "CONFIG_INVALID",
-        `Serve command token[${i}] contains characters unsafe for Windows .cmd/.bat shim execution.`
-      );
-    }
-  }
-}
-
-function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, targetKey: string): string | undefined {
-  const direct = env[targetKey];
-  if (typeof direct === "string") return direct;
-  const lower = targetKey.toLowerCase();
-  for (const key of Object.keys(env)) {
-    if (key.toLowerCase() === lower && typeof env[key] === "string") {
-      return env[key];
-    }
-  }
-  return undefined;
 }
 
 function resolveWin32ShimOnPosixHost(commandName: string, env: NodeJS.ProcessEnv): string | null {
@@ -268,7 +251,7 @@ export function validateServeCommand(
     }
   }
 
-  validateCmdShimTokens(tokens, platform);
+  validateWindowsCmdShimTokens(tokens, "Serve", platform);
   return tokens;
 }
 
@@ -507,35 +490,6 @@ function validateServeEnv(env: unknown): Record<string, string> | undefined {
   return out;
 }
 
-function appendBoundedTail(
-  chunks: Buffer[],
-  currentBytes: number,
-  chunk: Buffer | string,
-  maxBytes: number
-): number {
-  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
-  if (buf.length === 0 || maxBytes <= 0) return currentBytes;
-  if (buf.length >= maxBytes) {
-    chunks.length = 0;
-    chunks.push(buf.subarray(buf.length - maxBytes));
-    return maxBytes;
-  }
-  chunks.push(buf);
-  let total = currentBytes + buf.length;
-  while (total > maxBytes && chunks.length > 0) {
-    const excess = total - maxBytes;
-    const head = chunks[0];
-    if (head.length <= excess) {
-      chunks.shift();
-      total -= head.length;
-    } else {
-      chunks[0] = head.subarray(excess);
-      total -= excess;
-    }
-  }
-  return total;
-}
-
 function probeTcpTarget(
   target: WaitOnTarget,
   probeTimeoutMs: number,
@@ -713,7 +667,7 @@ export async function startManagedServe(options: ManagedServeOptions): Promise<M
   const waitOnTarget = options.waitOn !== undefined ? await validateWaitOnTarget(options.waitOn) : undefined;
 
   const sandboxTokens = resolveCommandForSandbox(validatedTokens, resolvedCwd);
-  validateCmdShimTokens(sandboxTokens, process.platform);
+  validateWindowsCmdShimTokens(sandboxTokens, "Serve", process.platform);
 
   const redactedCommand = redactText(formatCommandSpecForDisplay(options.command), vars);
   const redactedWaitOn = waitOnTarget ? redactText(waitOnTarget.normalized, vars) : undefined;
@@ -850,23 +804,6 @@ export async function startManagedServe(options: ManagedServeOptions): Promise<M
     }
   };
 
-  const waitCloseBounded = async (ms: number): Promise<boolean> => {
-    if (closed) return true;
-    let timer: NodeJS.Timeout | null = null;
-    try {
-      await Promise.race([
-        closePromise,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, ms);
-          timer.unref?.();
-        })
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-    return closed;
-  };
-
   const stop = (): Promise<void> => {
     if (stopPromise) return stopPromise;
     stopping = true;
@@ -909,7 +846,7 @@ export async function startManagedServe(options: ManagedServeOptions): Promise<M
                 }
               }
               if (sentTerm) {
-                await waitCloseBounded(POSIX_SIGTERM_GRACE_MS);
+                await waitCloseBounded(closePromise, () => closed, POSIX_SIGTERM_GRACE_MS);
               }
               if (!closed) {
                 try {
@@ -930,7 +867,7 @@ export async function startManagedServe(options: ManagedServeOptions): Promise<M
               // Ignore if already exited.
             }
           }
-          await waitCloseBounded(STOP_CLOSE_TIMEOUT_MS);
+          await waitCloseBounded(closePromise, () => closed, STOP_CLOSE_TIMEOUT_MS);
         }
       } finally {
         destroyStreams();
@@ -972,7 +909,13 @@ export async function startManagedServe(options: ManagedServeOptions): Promise<M
   const startedAt = Date.now();
 
   if (!waitOnTarget) {
-    const stabilityMs = Math.min(DEFAULT_STABILITY_WINDOW_MS, timeoutMs);
+    const baseStability =
+      options.stabilityWindowMs !== undefined &&
+      Number.isFinite(options.stabilityWindowMs) &&
+      options.stabilityWindowMs >= 0
+        ? Math.floor(options.stabilityWindowMs)
+        : DEFAULT_STABILITY_WINDOW_MS;
+    const stabilityMs = Math.min(baseStability, timeoutMs);
     await Promise.race([
       (async () => {
         await spawnPromise;

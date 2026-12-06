@@ -10,11 +10,12 @@ import path from "node:path";
 import { formatCommandSpecForDisplay, resolveCommandTokens } from "../core/config.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { splitCommand } from "../core/exec.js";
-import { connectMcpClient } from "../core/mcp-client.js";
+import { connectMcpClient, extractMcpText } from "../core/mcp-client.js";
 import { VALID_MCP_OPS } from "../core/schema.js";
 import {
   STRICT_CONTROL_CHARS_RE,
   defineOwnProp,
+  interpolateRuntimeVars,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPlainObjectSafe,
@@ -306,16 +307,16 @@ export function parseMcpProbeSpec(raw: unknown): ParsedMcpProbeSpec {
   );
 }
 
-function synthesizeSchema(value: unknown, depth = 0): JsonSchema {
+function synthesizeSchema(value: unknown, vars?: Record<string, string>, depth = 0): JsonSchema {
   if (depth > MAX_SCHEMA_DEPTH) return {};
   if (value === null) return { type: "null" };
   if (Array.isArray(value)) {
     if (value.length === 0) return { type: "array", items: {} };
-    const first = synthesizeSchema(value[0], depth + 1);
+    const first = synthesizeSchema(value[0], vars, depth + 1);
     if (value.length === 1) return { type: "array", items: first };
     const firstKey = JSON.stringify(first);
     for (let i = 1; i < value.length; i++) {
-      if (JSON.stringify(synthesizeSchema(value[i], depth + 1)) !== firstKey) {
+      if (JSON.stringify(synthesizeSchema(value[i], vars, depth + 1)) !== firstKey) {
         return value.every((item) => isPlainObjectSafe(item))
           ? { type: "array", items: { type: "object" } }
           : { type: "array", items: {} };
@@ -327,10 +328,10 @@ function synthesizeSchema(value: unknown, depth = 0): JsonSchema {
     const properties: Record<string, JsonSchema> = {};
     const required: string[] = [];
     for (const k of Object.getOwnPropertyNames(value)) {
-      if (isForbiddenObjectKey(k)) continue;
+      if (isForbiddenObjectKey(k) || isSensitiveKeyName(k) || !isSecretFreeText(k, vars)) continue;
       const desc = Object.getOwnPropertyDescriptor(value, k);
       if (!desc || !("value" in desc) || desc.value === undefined) continue;
-      defineOwnProp(properties, k, synthesizeSchema(desc.value, depth + 1));
+      defineOwnProp(properties, k, synthesizeSchema(desc.value, vars, depth + 1));
       required.push(k);
     }
     return { type: "object", required, properties };
@@ -338,24 +339,53 @@ function synthesizeSchema(value: unknown, depth = 0): JsonSchema {
   return { type: typeof value };
 }
 
-function sanitizeSchemaForContract(schema: JsonSchema): JsonSchema {
+function sanitizeToolInputSchema(schema: JsonSchema, vars?: Record<string, string>): JsonSchema {
   return redactDeepValue(schema, {
     maxDepth: MAX_SCHEMA_DEPTH,
-    sensitiveKeyMode: "value",
+    redactText: (s) => scrubTextPreservingVars(s, vars),
+    sensitiveKeyMode: "none",
     sanitizeNonFiniteNumbers: true
   }) as JsonSchema;
 }
 
-function interpolateRuntimeVars(
+function scrubTextWithVars(text: string, vars?: Record<string, string>): string {
+  return vars && Object.keys(vars).length > 0
+    ? redactRuntimeVars(String(text ?? ""), vars)
+    : redactSensitiveText(String(text ?? ""));
+}
+
+function scrubTextPreservingVars(text: string, vars?: Record<string, string>): string {
+  const raw = String(text ?? "");
+  if (!raw) return "";
+  RUNTIME_VARS_TEMPLATE_RE.lastIndex = 0;
+  if (!RUNTIME_VARS_TEMPLATE_RE.test(raw)) {
+    return scrubTextWithVars(raw, vars);
+  }
+  RUNTIME_VARS_TEMPLATE_RE.lastIndex = 0;
+  const out: string[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = RUNTIME_VARS_TEMPLATE_RE.exec(raw)) !== null) {
+    if (match.index > lastIdx) {
+      out.push(scrubTextWithVars(raw.slice(lastIdx, match.index), vars));
+    }
+    out.push(match[0]);
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < raw.length) {
+    out.push(scrubTextWithVars(raw.slice(lastIdx), vars));
+  }
+  return out.join("");
+}
+
+function scrubProbeParamsPreservingVars(
   value: unknown,
-  vars: Record<string, string>,
+  vars?: Record<string, string>,
   depth = 0,
   seen = new WeakSet<object>()
 ): unknown {
   if (typeof value === "string") {
-    return value.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
-      Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name) ? vars[name] : match
-    );
+    return scrubTextPreservingVars(value, vars);
   }
   if (value === null || typeof value !== "object" || depth >= MAX_RUNTIME_DEPTH || seen.has(value)) {
     return value;
@@ -363,7 +393,7 @@ function interpolateRuntimeVars(
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.map((item) => interpolateRuntimeVars(item, vars, depth + 1, seen));
+      return value.map((item) => scrubProbeParamsPreservingVars(item, vars, depth + 1, seen));
     }
     if (!isPlainObjectSafe(value)) return value;
     const out: Record<string, unknown> = {};
@@ -371,18 +401,36 @@ function interpolateRuntimeVars(
       if (isForbiddenObjectKey(key)) continue;
       const desc = Object.getOwnPropertyDescriptor(value, key);
       if (!desc || !("value" in desc)) continue;
-      defineOwnProp(out, key, interpolateRuntimeVars(desc.value, vars, depth + 1, seen));
+      const safeKey = scrubTextPreservingVars(key, vars);
+      if (isForbiddenObjectKey(safeKey)) continue;
+      const val = desc.value;
+      if (isSensitiveKeyName(key)) {
+        if (typeof val === "string") {
+          if (VAR_PLACEHOLDER_ONLY_RE.test(val.trim())) {
+            defineOwnProp(out, safeKey, val);
+          } else {
+            RUNTIME_VARS_TEMPLATE_RE.lastIndex = 0;
+            if (RUNTIME_VARS_TEMPLATE_RE.test(val)) {
+              defineOwnProp(out, safeKey, scrubTextPreservingVars(val, vars));
+            } else {
+              defineOwnProp(out, safeKey, "[REDACTED]");
+            }
+          }
+        } else if (val !== null && typeof val === "object") {
+          defineOwnProp(out, safeKey, scrubProbeParamsPreservingVars(val, vars, depth + 1, seen));
+        } else if (val !== undefined && val !== null) {
+          defineOwnProp(out, safeKey, "[REDACTED]");
+        } else {
+          defineOwnProp(out, safeKey, val);
+        }
+        continue;
+      }
+      defineOwnProp(out, safeKey, scrubProbeParamsPreservingVars(val, vars, depth + 1, seen));
     }
     return out;
   } finally {
     seen.delete(value);
   }
-}
-
-function scrubTextWithVars(text: string, vars?: Record<string, string>): string {
-  return vars && Object.keys(vars).length > 0
-    ? redactRuntimeVars(String(text ?? ""), vars)
-    : redactSensitiveText(String(text ?? ""));
 }
 
 function scrubDeepWithVars<T>(value: T, vars?: Record<string, string>): T {
@@ -435,44 +483,6 @@ function stripSensitiveFromSubset(value: unknown, vars?: Record<string, string>,
   return undefined;
 }
 
-function extractMcpText(result: unknown): string | null {
-  if (typeof result === "string") return result;
-  if (!isPlainObjectSafe(result)) return null;
-  if (Array.isArray(result.content)) {
-    const parts: string[] = [];
-    for (const item of result.content) {
-      if (isPlainObjectSafe(item) && item.type === "text" && typeof item.text === "string") {
-        parts.push(item.text);
-      }
-    }
-    return parts.length > 0 ? parts.join("\n") : null;
-  }
-  if (Array.isArray(result.contents)) {
-    const parts: string[] = [];
-    for (const item of result.contents) {
-      if (isPlainObjectSafe(item) && typeof item.text === "string") {
-        parts.push(item.text);
-      }
-    }
-    return parts.length > 0 ? parts.join("\n") : null;
-  }
-  if (Array.isArray(result.messages)) {
-    const parts: string[] = [];
-    for (const item of result.messages) {
-      if (
-        isPlainObjectSafe(item) &&
-        isPlainObjectSafe(item.content) &&
-        item.content.type === "text" &&
-        typeof item.content.text === "string"
-      ) {
-        parts.push(item.content.text);
-      }
-    }
-    return parts.length > 0 ? parts.join("\n") : null;
-  }
-  return null;
-}
-
 function getToolRequiredArgs(tool: McpToolDescriptor): string[] {
   const req = tool.inputSchema?.required;
   if (!Array.isArray(req)) return [];
@@ -515,7 +525,7 @@ function buildExpectedFromRpc(
     };
   }
   const isToolError = isPlainObjectSafe(result) && result.isError === true;
-  const schema = synthesizeSchema(result);
+  const schema = synthesizeSchema(result, vars);
   const subset = stripSensitiveFromSubset(result, vars);
   const text = extractMcpText(result);
   const safeText = text !== null && isSecretFreeText(text, vars) ? text : null;
@@ -636,7 +646,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       expected: {
         protocolVersion: initRes.protocolVersion,
         ...(capabilityKeys.length > 0 ? { capabilities: capabilityKeys } : {}),
-        ...(initRes.serverInfo?.name ? { serverInfo: { name: initRes.serverInfo.name } } : {}),
+        ...(initRes.serverInfo?.name ? { serverInfo: { name: scrubTextPreservingVars(initRes.serverInfo.name, vars) } } : {}),
         requireCleanStdout: hygieneAfterInit.clean
       },
       tolerance: {}
@@ -696,7 +706,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       const exactToolNames = toolsRes.tools.map((t) => t.name);
       const toolExpectations = toolsRes.tools.map((t) => {
         const requiredArgs = getToolRequiredArgs(t);
-        const sanitizedSchema = t.inputSchema ? sanitizeSchemaForContract(t.inputSchema) : undefined;
+        const sanitizedSchema = t.inputSchema ? sanitizeToolInputSchema(t.inputSchema, vars) : undefined;
         return {
           name: t.name,
           ...(requiredArgs.length > 0 ? { requiredArgs } : {}),
@@ -809,68 +819,21 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     initMeta.resourceCount = resourcesRes.resources.length;
     initMeta.promptCount = promptsRes.prompts.length;
 
-    // 6. Explicit probes (--probe / --probes)
+    // 6. Explicit non-raw probes (--probe / --probes)
     const probedTools = new Set<string>();
+    const rawProbes: ParsedMcpProbeSpec[] = [];
     for (const probe of parsedProbes) {
+      if (probe.op === "raw") {
+        rawProbes.push(probe);
+        continue;
+      }
       if (probe.method === "tools/call" && isPlainObjectSafe(probe.params) && typeof probe.params.name === "string") {
         probedTools.add(probe.params.name);
       }
 
       const id = allocateId(`inv-mcp-probe-${probe.slug}`, usedIds);
-      if (probe.op === "raw") {
-        try {
-          const liveRawFrame =
-            hasVars && typeof probe.rawFrame === "string"
-              ? String(interpolateRuntimeVars(probe.rawFrame, vars!))
-              : (probe.rawFrame ?? "");
-          const rawRes = await client.sendRawFrame(liveRawFrame);
-          let survived = false;
-          try {
-            const p = await client.ping();
-            survived = p.ok;
-          } catch {
-            survived = false;
-          }
-          if (rawRes.closedEarly) {
-            warnings.push({
-              code: "EXEC_ERROR",
-              message: `Explicit raw MCP probe "${id}" closed the server early; skipped.`
-            });
-            continue;
-          }
-          const expected: InvariantExpected = probe.expected
-            ? { ...probe.expected }
-            : {
-                ...(rawRes.error ? { expectRpcError: true, rpcErrorCode: rawRes.error.code } : {}),
-                ...(rawRes.result !== undefined ? { jsonSchema: synthesizeSchema(rawRes.result) } : {}),
-                ...(survived ? { mustSurviveAfter: true } : {}),
-                requireCleanStdout: false
-              };
-          invariants.push({
-            id,
-            domain: "mcp",
-            type: "mcp_protocol",
-            severity: "hard",
-            description: `MCP raw probe: ${probe.name || id}`,
-            tags: ["mcp", "probe", "explicit"],
-            sourceId: "src-1",
-            input: {
-              op: "raw",
-              rawFrame: probe.rawFrame ?? "",
-              ...(persistedEnv ? { env: persistedEnv } : {}),
-              ...(timeoutMs !== undefined ? { timeoutMs } : {})
-            },
-            expected,
-            tolerance: {}
-          });
-        } catch (err: unknown) {
-          warnings.push({
-            code: "EXEC_ERROR",
-            message: `Explicit raw MCP probe failed: ${redactSensitiveText(errorMessage(err))}`
-          });
-        }
-        continue;
-      }
+      const persistedParams =
+        probe.params !== undefined ? scrubProbeParamsPreservingVars(probe.params, vars) : undefined;
 
       if (probe.op !== "rpc") {
         invariants.push({
@@ -884,7 +847,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           input: {
             op: probe.op,
             ...(probe.method ? { method: probe.method } : {}),
-            ...(probe.params !== undefined ? { params: probe.params } : {}),
+            ...(persistedParams !== undefined ? { params: persistedParams } : {}),
             ...(persistedEnv ? { env: persistedEnv } : {}),
             ...(timeoutMs !== undefined ? { timeoutMs } : {})
           },
@@ -912,7 +875,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           input: {
             op: "rpc",
             method: probe.method,
-            ...(probe.params !== undefined ? { params: probe.params } : {}),
+            ...(persistedParams !== undefined ? { params: persistedParams } : {}),
             ...(persistedEnv ? { env: persistedEnv } : {}),
             ...(timeoutMs !== undefined ? { timeoutMs } : {})
           },
@@ -1128,6 +1091,62 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       }
     } catch {
       // Do not emit if reference does not cleanly satisfy it
+    }
+
+    // 9. Explicit raw probes (executed after auto-probes and negative holdouts so raw frames cannot poison hygiene or crash the server before 8d)
+    for (const probe of rawProbes) {
+      const id = allocateId(`inv-mcp-probe-${probe.slug}`, usedIds);
+      try {
+        const liveRawFrame =
+          hasVars && typeof probe.rawFrame === "string"
+            ? String(interpolateRuntimeVars(probe.rawFrame, vars!))
+            : (probe.rawFrame ?? "");
+        const rawRes = await client.sendRawFrame(liveRawFrame);
+        let survived = false;
+        try {
+          const p = await client.ping();
+          survived = p.ok;
+        } catch {
+          survived = false;
+        }
+        if (rawRes.closedEarly) {
+          warnings.push({
+            code: "EXEC_ERROR",
+            message: `Explicit raw MCP probe "${id}" closed the server early; skipped.`
+          });
+          continue;
+        }
+        const expected: InvariantExpected = probe.expected
+          ? { ...probe.expected }
+          : {
+              ...(rawRes.error ? { expectRpcError: true, rpcErrorCode: rawRes.error.code } : {}),
+              ...(rawRes.result !== undefined ? { jsonSchema: synthesizeSchema(rawRes.result, vars) } : {}),
+              ...(survived ? { mustSurviveAfter: true } : {}),
+              requireCleanStdout: false
+            };
+        invariants.push({
+          id,
+          domain: "mcp",
+          type: "mcp_protocol",
+          severity: "hard",
+          description: `MCP raw probe: ${probe.name || id}`,
+          tags: ["mcp", "probe", "explicit"],
+          sourceId: "src-1",
+          input: {
+            op: "raw",
+            rawFrame: scrubTextPreservingVars(probe.rawFrame ?? "", vars),
+            ...(persistedEnv ? { env: persistedEnv } : {}),
+            ...(timeoutMs !== undefined ? { timeoutMs } : {})
+          },
+          expected,
+          tolerance: {}
+        });
+      } catch (err: unknown) {
+        warnings.push({
+          code: "EXEC_ERROR",
+          message: `Explicit raw MCP probe failed: ${redactSensitiveText(errorMessage(err))}`
+        });
+      }
     }
   } finally {
     await client.close();

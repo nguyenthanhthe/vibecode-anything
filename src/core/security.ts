@@ -7,6 +7,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { VibecodeError } from "./errors.js";
+import type { ErrorCode } from "./types.js";
 
 export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo", "test", "android", "mcp"]);
 
@@ -28,6 +30,79 @@ export const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set(["__proto__", 
 
 export function isForbiddenObjectKey(key: string): boolean {
   return typeof key === "string" && FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
+export interface AssertNoForbiddenObjectKeysOptions {
+  errorCode?: ErrorCode;
+  maxDepth?: number;
+  requirePlainObjects?: boolean;
+}
+
+/**
+ * Iterative, cycle-safe guard rejecting `__proto__`, `constructor`, `prototype`,
+ * accessor properties, and (by default) non-plain objects across nested JSON/config values.
+ */
+export function assertNoForbiddenObjectKeysDeep(
+  value: unknown,
+  fieldPath: string,
+  options: AssertNoForbiddenObjectKeysOptions = {}
+): void {
+  const errCode: ErrorCode = options.errorCode ?? "CONFIG_INVALID";
+  const maxDepth =
+    typeof options.maxDepth === "number" && Number.isFinite(options.maxDepth) && options.maxDepth >= 0
+      ? Math.floor(options.maxDepth)
+      : 16;
+  const requirePlainObjects = options.requirePlainObjects !== false;
+
+  type Frame =
+    | { kind: "visit"; value: unknown; path: string; depth: number }
+    | { kind: "exit"; obj: object };
+  const stack: Frame[] = [{ kind: "visit", value, path: fieldPath, depth: 0 }];
+  const ancestors = new WeakSet<object>();
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.kind === "exit") {
+      ancestors.delete(frame.obj);
+      continue;
+    }
+    const { value: cur, path: curPath, depth } = frame;
+    if (depth > maxDepth || cur === null || typeof cur !== "object") continue;
+    if (ancestors.has(cur)) continue;
+
+    if (safeIsArray(cur)) {
+      ancestors.add(cur);
+      stack.push({ kind: "exit", obj: cur });
+      for (let i = cur.length - 1; i >= 0; i--) {
+        if (Object.prototype.hasOwnProperty.call(cur, i)) {
+          stack.push({ kind: "visit", value: cur[i], path: `${curPath}[${i}]`, depth: depth + 1 });
+        }
+      }
+      continue;
+    }
+
+    if (!isPlainObjectSafe(cur)) {
+      if (requirePlainObjects) {
+        throw new VibecodeError(errCode, `${curPath} must be a plain object.`);
+      }
+      continue;
+    }
+
+    ancestors.add(cur);
+    stack.push({ kind: "exit", obj: cur });
+    const keys = Object.getOwnPropertyNames(cur);
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const key = keys[i];
+      if (isForbiddenObjectKey(key)) {
+        throw new VibecodeError(errCode, `${curPath} contains forbidden key: ${redactSensitiveText(key)}`);
+      }
+      const desc = Object.getOwnPropertyDescriptor(cur, key);
+      if (!desc || !("value" in desc)) {
+        throw new VibecodeError(errCode, `${curPath}.${redactSensitiveText(key)} must be a plain data property.`);
+      }
+      stack.push({ kind: "visit", value: desc.value, path: `${curPath}.${key}`, depth: depth + 1 });
+    }
+  }
 }
 
 const ASCII_UPPER_RE = /[A-Z]+/g;
@@ -2045,4 +2120,48 @@ export function summarizeVisibleIssue(item: unknown): string {
     (typeof diagMsg === "string" && diagMsg.trim()) ||
     `status=${typeof status === "string" ? status : "fail"}`;
   return normalizeReportSingleLine(redact(raw));
+}
+
+const MAX_INTERPOLATE_DEPTH = 32;
+const RUNTIME_VARS_TEMPLATE_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
+
+/** Cycle-safe, depth-bounded `{{vars.KEY}}` interpolation that skips forbidden prototype keys. */
+export function interpolateRuntimeVars(
+  value: unknown,
+  vars: Record<string, string>,
+  maxDepth = MAX_INTERPOLATE_DEPTH
+): unknown {
+  const limit =
+    typeof maxDepth === "number" && Number.isFinite(maxDepth) && maxDepth >= 0
+      ? Math.floor(maxDepth)
+      : MAX_INTERPOLATE_DEPTH;
+  const seen = new WeakSet<object>();
+  const visit = (cur: unknown, depth: number): unknown => {
+    if (typeof cur === "string") {
+      return cur.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
+        Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name) ? vars[name] : match
+      );
+    }
+    if (cur === null || typeof cur !== "object" || depth >= limit || seen.has(cur)) {
+      return cur;
+    }
+    seen.add(cur);
+    try {
+      if (Array.isArray(cur)) {
+        return cur.map((item) => visit(item, depth + 1));
+      }
+      if (!isPlainObjectSafe(cur)) return cur;
+      const out: Record<string, unknown> = {};
+      for (const key of Object.getOwnPropertyNames(cur)) {
+        if (isForbiddenObjectKey(key)) continue;
+        const desc = Object.getOwnPropertyDescriptor(cur, key);
+        if (!desc || !("value" in desc)) continue;
+        defineOwnProp(out, key, visit(desc.value, depth + 1));
+      }
+      return out;
+    } finally {
+      seen.delete(cur);
+    }
+  };
+  return visit(value, 0);
 }

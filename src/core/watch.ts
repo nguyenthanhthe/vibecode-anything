@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatCommandSpecForDisplay, validateArgvSpec } from "./config.js";
 import { VibecodeError, errorMessage, errorCode } from "./errors.js";
 import { analyzeImpact, type ImpactAnalysisReport } from "./impact.js";
 import { scoreReport } from "./parity.js";
@@ -44,6 +45,7 @@ export interface WatchRunEvent {
 
 export interface WatchOptions {
   target?: string;
+  targetArgv?: string[];
   targets?: TargetMap;
   vars?: Record<string, string>;
   mode?: VerifyMode;
@@ -109,17 +111,26 @@ function normalizeWatchError(error: unknown): unknown {
 
 /** Start a zero-dependency continuous verification watcher. */
 export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): Promise<WatchHandle> {
+  const targetArgv =
+    options.targetArgv !== undefined
+      ? validateArgvSpec(options.targetArgv, "targetArgv", { rejectControlChars: true })
+      : undefined;
   const hasTarget = typeof options.target === "string" && options.target.trim().length > 0;
+  const hasTargetArgv = Boolean(targetArgv && targetArgv.length > 0);
   const hasTargets = Boolean(
     options.targets &&
       typeof options.targets === "object" &&
       !Array.isArray(options.targets) &&
       Object.keys(options.targets).length > 0
   );
-  if (!hasTarget && !hasTargets) {
+  if (!hasTarget && !hasTargetArgv && !hasTargets) {
     throw new VibecodeError("TARGET_MISSING", "A non-empty verification target (or non-empty targets map) is required");
   }
-  const target = typeof options.target === "string" ? options.target : "";
+  const target = hasTarget
+    ? (options.target as string)
+    : targetArgv
+      ? formatCommandSpecForDisplay(targetArgv)
+      : "";
 
   const rootDir = resolveWorkspace(options.cwd ?? process.cwd()).rootDir;
   const read = deps.readContract ?? readContract;
@@ -314,6 +325,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
 
       const ctx: OracleContext = {
         target,
+        ...(targetArgv ? { targetArgv } : {}),
         ...(hasTargets ? { targets: options.targets } : {}),
         ...(options.vars && Object.keys(options.vars).length > 0 ? { vars: options.vars } : {}),
         cwd: rootDir,

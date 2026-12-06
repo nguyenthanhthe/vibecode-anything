@@ -175,6 +175,9 @@ console.log("Detected local agent:", detected);
 
 const runOptions: RunLoopOptions = {
   target: "node ./dist/app.js",
+  targetArgv: ["node", "./dist/app.js", "--port", "4000"], // optional argv array (no shell re-splitting)
+  source: "node ./dist/reference.js",
+  sourceArgv: ["node", "./dist/reference.js"], // optional reference argv array for auto-ingest
   cwd: process.cwd(),
   agent: "auto",
   maxIterations: 8,
@@ -970,6 +973,49 @@ const outcome = await verifyMcpProtocol(
 );
 console.log({ ingestedInvariants: ingested.invariants.length, status: outcome.status });
 ```
+
+---
+
+## MCP Server Tools & `structuredContent` Schemas (`createMcpServer`)
+
+Start the stdio MCP server programmatically via `createMcpServer({ cwd })` (or `vibecode-anything mcp`). All 11 MCP tools return standard MCP `content: [{ type: "text", text }]` JSON along with a stable `structuredContent` object (with holdout details and `vars` secrets always redacted):
+
+```ts
+import { createMcpServer } from "vibecode-anything";
+
+const server = createMcpServer({ cwd: process.cwd() });
+const res = await server.callTool("vibecode_compare", {
+  ref: "node ./reference-mcp.mjs",
+  target: "node ./candidate-mcp.mjs",
+  domain: "mcp",
+  normalize: ["crlf", "trim"],
+  strict: true,
+  save: false
+});
+console.log(res.structuredContent);
+```
+
+### `vibecode_compare` Tool Arguments & Usage
+
+`vibecode_compare` performs an instant, zero-residue (`save: false` by default) live A/B comparison between `ref` and `target` / `targets`, mirroring `compareLiveTargets`:
+- **Required:** `ref` (`string`) plus `target` (`string`) and/or `targets` (`Record<Domain, string>`).
+- **Optional:** `domain`, `name`, `probes`, `noDefaultProbes`, `routes`, `crawlDepth` (`1..3`), `holdoutRoutes`, `endpoints`, `baseUrl`, `normalize` (`("crlf" | "ansi" | "timestamps" | "paths" | "trim")[]`), `mode` (`"exact" | "structural" | "functional" | "reskin"`), `concurrency` (`1..8`), `strict`, `save`, `force`, `noSpec`, `noReport`, `headers`, `storageState`, `vars`, `device`, `fsDiff`.
+
+### `structuredContent` Field Schemas for All 11 MCP Tools
+
+| Tool | `structuredContent` Fields |
+| --- | --- |
+| `vibecode_discover` | `tool` (`"vibecode_discover"`), `rootDir`, `frameworks`, `manifests`, `specs`, `routes`, `entrypoints`, `slices`, `commands`, `stats`, `warnings` (`string[]`) |
+| `vibecode_lock` | Check mode (`check: true`): `ok`, `tool` (`"vibecode_lock"`), `mode` (`"check"`), `exists`, `valid`, `contractTampered`, `sourceChanged`, `currentContractSha256?`, `lockedContractSha256?`, `currentSourceFingerprint?`, `lockedSourceFingerprint?`, `manifest?`, `issues` (`string[]`). Lock mode: `ok`, `tool` (`"vibecode_lock"`), `mode` (`"lock"`), `manifest`, `contractPath`, `lockPath`, `specPath?`, `baselineReport?`, `warnings` (`string[]`), `nextSteps` (`string[]`) |
+| `vibecode_ingest` | `ok` (`true`), `command` (`"ingest"`), `domain`, `contractPath`, `specPath?`, `invariants` (`number`), `holdouts` (`number`), `warnings` (`Array<string \| Diagnostic>`) |
+| `vibecode_verify` | `schemaVersion`, `timestamp`, `passed`, `total`, `parity`, `compositeScore`, `hard` (`{ passed, failed, skipped, evaluated, total, parity }`), `soft` (`{ passed, warned, failed, skipped, evaluated, total, meanScore, parity }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `fixtureSummary?`, `results` (`Array<{ id, type, severity, status, score, failures?, reason?, repro?, durationMs }>`), `cacheBypassedReason?`, `note?`, `impact?`, `slices?`, `reportHtmlPath?` |
+| `vibecode_compare` | `ok`, `command` (`"compare"`), `domain`, `ref`, `target`, `saved`, `contractPath?`, `specPath?`, `reportHtmlPath?`, `normalize` (`NormalizeMode[]`), `durationMs`, `summary` (`{ total, visible, holdouts, passed, failed, warned, skipped, parity, compositeScore }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `warnings` (`Diagnostic[]`), `results` (`InvariantResult[]`) |
+| `vibecode_status` | `ok` (`true`), `command` (`"status"`), `contract` (`{ exists: false, error? }` or `{ exists: true, schemaVersion, name, domains, sources, invariants, holdouts, hard, soft, thresholds, slices? }`), `adapters`, `lastReport` (`null` or `{ timestamp, gate, hard, soft, compositeScore, parity, nextAction }`), `trends?` |
+| `vibecode_diff` | Single invariant (`invariantId`): sanitized `InvariantResult` (`id`, `type`, `severity`, `status`, `score`, `failures?`, `reason?`, `diff?`, `repro?`, `metrics?`, `durationMs`). Baseline diff (`baselinePath`): `ok`, `tool` (`"vibecode_diff"`), `mode` (`"baseline"`), `strict`, `baselineTimestamp`, `currentTimestamp`, `baselineParity`, `currentParity`, `parityDelta`, `baselineGate`, `currentGate`, `regressed`, `regressions`, `fixes`, `unchangedFailures`, `added`, `removed`, `markdownSummary` |
+| `vibecode_doctor` | `ok`, `command` (`"doctor"`), `scope` (`"project" \| "global"`), `strict`, `exitCode`, `summary` (`{ total, ok, warn, fail, requiredFailed }`), `checks` (`DoctorCheck[]`), `agents` (`DoctorAgentsSummary`) |
+| `vibecode_diagnose` | `ok`, `tool` (`"vibecode_diagnose"`), `contractName`, `gate` (`string`), `totalDiagnosed`, `categoryCounts`, `items?` (`DiagnosisItem[]`), `repairBrief` (`string`), `strength?` (`MutationAuditReport`), `generatedAt` |
+| `vibecode_flake` | `tool` (`"vibecode_flake"`), `ok`, `contractName`, `runs`, `evaluated`, `deterministicPass`, `deterministicFail`, `flakyIntermittent`, `nondeterministicOutput`, `skipped`, `hasFlakes`, `invariants` (`InvariantFlakeReport[]`), `suggestedNormalizeModes`, `generatedAt` |
+| `vibecode_report` | `ok` (`true`), `tool` (`"vibecode_report"`), `gate` (`GateStatus`), `reportHtmlPath?`, `badgePath?`, `markdownPath?`, `sarifPath?`, `junitPath?`, `markdownSummary` (`string`) |
 
 ---
 

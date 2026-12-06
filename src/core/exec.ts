@@ -5,6 +5,7 @@ import {
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns
 } from "node:child_process";
+import { VibecodeError } from "./errors.js";
 import type { CommandExecOptions, CommandExecResult } from "./types.js";
 
 const DEFAULT_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
@@ -50,8 +51,88 @@ export function splitCommand(cmdString: unknown): string[] {
   return args;
 }
 
+export const WINDOWS_CMD_UNSAFE_TOKEN_RE = /[\r\n%!&|<>^]/;
+
 export function isWindowsCmdShim(target: string, platform: NodeJS.Platform = process.platform): boolean {
   return platform === "win32" && /\.(cmd|bat)$/i.test(target);
+}
+
+export function validateWindowsCmdShimTokens(
+  tokens: readonly string[],
+  label = "Command",
+  platform: NodeJS.Platform = process.platform
+): void {
+  if (tokens.length === 0 || !isWindowsCmdShim(tokens[0], platform)) return;
+  for (let i = 0; i < tokens.length; i++) {
+    if (WINDOWS_CMD_UNSAFE_TOKEN_RE.test(tokens[i])) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `${label} command token[${i}] contains characters unsafe for Windows .cmd/.bat shim execution.`
+      );
+    }
+  }
+}
+
+export function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, targetKey: string): string | undefined {
+  const direct = env[targetKey];
+  if (typeof direct === "string") return direct;
+  const lower = targetKey.toLowerCase();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === lower && typeof env[key] === "string") {
+      return env[key];
+    }
+  }
+  return undefined;
+}
+
+export function appendBoundedTail(
+  chunks: Buffer[],
+  currentBytes: number,
+  chunk: Buffer | string,
+  maxBytes: number
+): number {
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+  if (buf.length === 0 || maxBytes <= 0) return currentBytes;
+  if (buf.length >= maxBytes) {
+    chunks.length = 0;
+    chunks.push(buf.subarray(buf.length - maxBytes));
+    return maxBytes;
+  }
+  chunks.push(buf);
+  let total = currentBytes + buf.length;
+  while (total > maxBytes && chunks.length > 0) {
+    const excess = total - maxBytes;
+    const head = chunks[0];
+    if (head.length <= excess) {
+      chunks.shift();
+      total -= head.length;
+    } else {
+      chunks[0] = head.subarray(excess);
+      total -= excess;
+    }
+  }
+  return total;
+}
+
+export async function waitCloseBounded(
+  closePromise: Promise<void>,
+  isClosed: () => boolean,
+  ms: number
+): Promise<boolean> {
+  if (isClosed()) return true;
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    await Promise.race([
+      closePromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return isClosed();
 }
 
 export function quoteWindowsCmdArg(arg: string): string {

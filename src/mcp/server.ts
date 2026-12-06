@@ -33,6 +33,7 @@ import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/er
 import { validateHttpUrlNoSsrf } from "../core/net-security.js";
 import {
   STRICT_CONTROL_CHARS_RE,
+  assertNoForbiddenObjectKeysDeep,
   defineOwnProp,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
@@ -2046,31 +2047,6 @@ function validateMcpEnv(rootDir: string, env: Record<string, string> | undefined
   }
 }
 
-function assertNoForbiddenMcpKeysDeep(value: unknown, fieldPath: string, depth = 0): void {
-  if (depth > 16 || value === null || typeof value !== "object") return;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        assertNoForbiddenMcpKeysDeep(value[i], `${fieldPath}[${i}]`, depth + 1);
-      }
-    }
-    return;
-  }
-  if (!isPlainObjectSafe(value)) {
-    throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} must be a plain object.`);
-  }
-  for (const key of Object.getOwnPropertyNames(value)) {
-    if (isForbiddenObjectKey(key)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} contains forbidden key: ${redactMcpText(key)}`);
-    }
-    const desc = Object.getOwnPropertyDescriptor(value, key);
-    if (!desc || !("value" in desc)) {
-      throw new VibecodeError("CONTRACT_INVALID", `${fieldPath}.${redactMcpText(key)} must be a plain data property.`);
-    }
-    assertNoForbiddenMcpKeysDeep(desc.value, `${fieldPath}.${key}`, depth + 1);
-  }
-}
-
 function validateMcpProbeNestedStrings(rootDir: string, value: unknown, fieldPath: string, depth = 0): void {
   if (depth > 16 || value === null || value === undefined) return;
   if (typeof value === "string") {
@@ -2114,7 +2090,7 @@ function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
         throw new VibecodeError("CONTRACT_INVALID", `probes[${i}] must not contain control characters.`);
       }
     } else if (isPlainObjectSafe(item)) {
-      assertNoForbiddenMcpKeysDeep(item, `probes[${i}]`);
+      assertNoForbiddenObjectKeysDeep(item, `probes[${i}]`, { errorCode: "CONTRACT_INVALID" });
       if (item.name !== undefined) {
         if (typeof item.name !== "string") {
           throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].name must be a string.`);
@@ -3282,15 +3258,25 @@ export function createMcpServer({
         assertNoVaultAccessInText(rootDir, v, `vars.${k}`);
       }
     }
-    if (!vars) return toolVerifyWithRuntime(args, targets);
+    const runVerify = async () => {
+      const headers = parseMcpStringRecord(args.headers, "headers");
+      assertNoForbiddenObjectKeysDeep(args, "vibecode_verify", { errorCode: "CONFIG_INVALID" });
+      return toolVerifyWithRuntime(args, targets, vars, headers);
+    };
+    if (!vars) return runVerify();
     try {
-      return redactRuntimeVarsDeep(await toolVerifyWithRuntime(args, targets, vars), vars);
+      return redactRuntimeVarsDeep(await runVerify(), vars);
     } catch (err: unknown) {
       throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", redactMcpText(redactRuntimeVars(errorMessage(err), vars)));
     }
   }
 
-  async function toolVerifyWithRuntime(args: Record<string, unknown>, targets?: TargetMap, vars?: Record<string, string>) {
+  async function toolVerifyWithRuntime(
+    args: Record<string, unknown>,
+    targets?: TargetMap,
+    vars?: Record<string, string>,
+    prevalidatedHeaders?: Record<string, string>
+  ) {
     const rawTarget = args.target;
     if (rawTarget !== undefined && typeof rawTarget !== "string") {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL");
@@ -3304,7 +3290,7 @@ export function createMcpServer({
       assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
       assertNotDisallowedUrlScheme(trimmedTarget, "target");
     }
-    const headers = parseMcpStringRecord(args.headers, "headers");
+    const headers = prevalidatedHeaders ?? parseMcpStringRecord(args.headers, "headers");
     const storageState =
       args.storageState === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
     let mode: VerifyMode | undefined;
@@ -3574,7 +3560,7 @@ export function createMcpServer({
     }
 
     try {
-      assertNoForbiddenMcpKeysDeep(args, "vibecode_compare");
+      assertNoForbiddenObjectKeysDeep(args, "vibecode_compare", { errorCode: "CONTRACT_INVALID" });
 
       let targets: TargetMap | undefined;
       if (args.targets !== undefined) {

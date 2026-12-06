@@ -13,6 +13,7 @@ import {
   HEADER_VALUE_UNSAFE_RE,
   STRICT_CONTROL_CHARS_RE,
   VALID_DOMAINS,
+  collectSecretValue,
   defineOwnProp,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
@@ -28,6 +29,7 @@ import {
   redactDeepValue,
   redactSecretSpans,
   redactSensitiveText,
+  resolvePathViaExistingAncestor,
   stripTerminalEscapes
 } from "./security.js";
 import { writeSpecFile } from "./spec-writer.js";
@@ -542,6 +544,39 @@ function validateUrlCandidate(
   }
 }
 
+function validateEnvOption(
+  rawEnv: unknown
+): { env: Record<string, string>; secrets: Set<string> } {
+  if (!isPlainObjectSafe(rawEnv)) {
+    throw new VibecodeError("CONFIG_INVALID", "env must be a plain object mapping variable names to strings.");
+  }
+  const env: Record<string, string> = {};
+  const secrets = new Set<string>();
+  for (const key of Object.getOwnPropertyNames(rawEnv)) {
+    if (isForbiddenObjectKey(key)) {
+      throw new VibecodeError("CONFIG_INVALID", `env contains forbidden key ${JSON.stringify(key)}.`);
+    }
+    if (!key.trim() || STRICT_CONTROL_CHARS_RE.test(key)) {
+      throw new VibecodeError("CONFIG_INVALID", `Invalid environment variable name ${JSON.stringify(key)}.`);
+    }
+    if (key.toUpperCase() === "VIBECODE_VAULT_DIR") {
+      throw new VibecodeError("CONFIG_INVALID", "env cannot override VIBECODE_VAULT_DIR.");
+    }
+    const desc = Object.getOwnPropertyDescriptor(rawEnv, key);
+    if (!desc || !("value" in desc) || typeof desc.value !== "string") {
+      throw new VibecodeError("CONFIG_INVALID", `env "${key}" value must be a string.`);
+    }
+    if (desc.value.includes("\0")) {
+      throw new VibecodeError("CONFIG_INVALID", `env "${key}" value must not contain NUL bytes.`);
+    }
+    defineOwnProp(env, key, desc.value);
+    if (isSensitiveKeyName(key) || redactSensitiveText(desc.value) !== desc.value) {
+      collectSecretValue(secrets, desc.value, { skipVarPlaceholders: true });
+    }
+  }
+  return { env, secrets };
+}
+
 function validateHeadersOption(
   rawHeaders: unknown
 ): { headers: Record<string, string>; secrets: Set<string> } {
@@ -770,10 +805,19 @@ export async function compareLiveTargets(
   }
 
   const startedAt = Date.now();
+  if (options.cwd !== undefined) {
+    if (typeof options.cwd !== "string" || STRICT_CONTROL_CHARS_RE.test(options.cwd)) {
+      throw new VibecodeError("CONFIG_INVALID", "compareLiveTargets cwd must be a string without control characters.");
+    }
+  }
   const realCwd =
     typeof options.cwd === "string" && options.cwd.trim()
       ? path.resolve(options.cwd)
       : process.cwd();
+  const resolvedCwdAncestor = resolvePathViaExistingAncestor(realCwd);
+  if (isInsideVaultDirectory(realCwd) || !resolvedCwdAncestor || isInsideVaultDirectory(resolvedCwdAncestor)) {
+    throw new VibecodeError("CONFIG_INVALID", "compareLiveTargets cwd must not point inside a holdout vault directory.");
+  }
 
   const vars = options.vars !== undefined ? validateRuntimeVarsObject(options.vars) : undefined;
   let extraSecrets: Set<string> | undefined;
@@ -784,6 +828,15 @@ export async function compareLiveTargets(
       const validated = validateHeadersOption(options.headers);
       cleanHeaders = validated.headers;
       if (validated.secrets.size > 0) extraSecrets = validated.secrets;
+    }
+    let cleanEnv: Record<string, string> | undefined;
+    if (options.env !== undefined) {
+      const validated = validateEnvOption(options.env);
+      cleanEnv = validated.env;
+      if (validated.secrets.size > 0) {
+        extraSecrets ??= new Set<string>();
+        for (const s of validated.secrets) extraSecrets.add(s);
+      }
     }
 
     const normalizeModes = parseNormalizeModes(options.normalize);
@@ -1006,7 +1059,7 @@ export async function compareLiveTargets(
           ...(options.flow !== undefined ? { flow: options.flow } : {}),
           ...(options.endpoints !== undefined ? { endpoints: options.endpoints } : {}),
           ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
-          ...(options.env ? { env: options.env } : {}),
+          ...(cleanEnv ? { env: cleanEnv } : {}),
           ...(options.fsDiff ? { fsDiff: true } : {}),
           ...(cleanHeaders ? { headers: cleanHeaders } : {}),
           ...(resolvedStorageState ? { storageState: resolvedStorageState } : {}),

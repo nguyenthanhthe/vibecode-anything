@@ -13,13 +13,14 @@ import { formatCommandSpecForDisplay } from "../core/config.js";
 import { diffJsonSubset, normalizeText } from "../core/diff.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { splitCommand } from "../core/exec.js";
-import { connectMcpClient } from "../core/mcp-client.js";
+import { connectMcpClient, extractMcpText } from "../core/mcp-client.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import {
   STRICT_CONTROL_CHARS_RE,
   collectJsonSecrets,
   collectSecretValue,
   defineOwnProp,
+  interpolateRuntimeVars,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPlainObjectSafe,
@@ -46,45 +47,12 @@ export type { McpProtocolInput, McpProtocolExpected };
 
 const MAX_RUNTIME_DEPTH = 32;
 const MAX_SCHEMA_CMP_DEPTH = 16;
-const RUNTIME_VARS_TEMPLATE_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
 const FORBIDDEN_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
 const PRESERVE_HASH_KEYS: ReadonlySet<string> = new Set(["candidateOutputHash"]);
 const HTTP_OR_WS_URL_RE = /^(?:https?|wss?):\/\//i;
 
 function hasRuntimeVars(ctx: OracleContext): ctx is OracleContext & { vars: Record<string, string> } {
   return Boolean(ctx.vars && typeof ctx.vars === "object" && Object.keys(ctx.vars).length > 0);
-}
-
-function interpolateRuntimeVars(
-  value: unknown,
-  vars: Record<string, string>,
-  depth = 0,
-  seen = new WeakSet<object>()
-): unknown {
-  if (typeof value === "string") {
-    return value.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
-      Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name) ? vars[name] : match
-    );
-  }
-  if (value === null || typeof value !== "object" || depth >= MAX_RUNTIME_DEPTH || seen.has(value)) {
-    return value;
-  }
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.map((item) => interpolateRuntimeVars(item, vars, depth + 1, seen));
-    }
-    const out: Record<string, unknown> = {};
-    for (const key of Object.getOwnPropertyNames(value)) {
-      if (isForbiddenObjectKey(key)) continue;
-      const desc = Object.getOwnPropertyDescriptor(value, key);
-      if (!desc || !("value" in desc)) continue;
-      defineOwnProp(out, key, interpolateRuntimeVars(desc.value, vars, depth + 1, seen));
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
 }
 
 function normalizeJsonLeaves(
@@ -142,44 +110,6 @@ function stableStringify(value: unknown, depth = 0, seen = new WeakSet<object>()
 
 function sha256Stable(value: unknown): string {
   return crypto.createHash("sha256").update(stableStringify(value), "utf8").digest("hex");
-}
-
-function extractMcpText(result: unknown): string | null {
-  if (typeof result === "string") return result;
-  if (!isPlainObjectSafe(result)) return null;
-  if (Array.isArray(result.content)) {
-    const parts: string[] = [];
-    for (const item of result.content) {
-      if (isPlainObjectSafe(item) && item.type === "text" && typeof item.text === "string") {
-        parts.push(item.text);
-      }
-    }
-    return parts.length > 0 ? parts.join("\n") : null;
-  }
-  if (Array.isArray(result.contents)) {
-    const parts: string[] = [];
-    for (const item of result.contents) {
-      if (isPlainObjectSafe(item) && typeof item.text === "string") {
-        parts.push(item.text);
-      }
-    }
-    return parts.length > 0 ? parts.join("\n") : null;
-  }
-  if (Array.isArray(result.messages)) {
-    const parts: string[] = [];
-    for (const item of result.messages) {
-      if (
-        isPlainObjectSafe(item) &&
-        isPlainObjectSafe(item.content) &&
-        item.content.type === "text" &&
-        typeof item.content.text === "string"
-      ) {
-        parts.push(item.content.text);
-      }
-    }
-    return parts.length > 0 ? parts.join("\n") : null;
-  }
-  return null;
 }
 
 function normalizeSchemaTypes(t: unknown): string[] {
@@ -484,18 +414,17 @@ export async function verifyInvariant(
     throw new VibecodeError("CONFIG_INVALID", "MCP domain requires a local stdio command, not an HTTP/WS URL.");
   }
 
-  const input: McpProtocolInput = vars
-    ? {
-        ...rawInput,
-        ...(rawInput.params !== undefined ? { params: interpolateRuntimeVars(rawInput.params, vars) } : {}),
-        ...(isPlainObjectSafe(rawInput.env)
-          ? { env: interpolateRuntimeVars(rawInput.env, vars) as Record<string, string | undefined> }
-          : {}),
-        ...(typeof rawInput.rawFrame === "string"
-          ? { rawFrame: interpolateRuntimeVars(rawInput.rawFrame, vars) as string }
-          : {})
-      }
-    : rawInput;
+  const activeVars = vars ?? {};
+  const input: McpProtocolInput = {
+    ...rawInput,
+    ...(rawInput.params !== undefined ? { params: interpolateRuntimeVars(rawInput.params, activeVars) } : {}),
+    ...(isPlainObjectSafe(rawInput.env)
+      ? { env: interpolateRuntimeVars(rawInput.env, activeVars) as Record<string, string | undefined> }
+      : {}),
+    ...(typeof rawInput.rawFrame === "string"
+      ? { rawFrame: interpolateRuntimeVars(rawInput.rawFrame, activeVars) as string }
+      : {})
+  };
 
   if (isPlainObjectSafe(input.env)) {
     for (const [k, v] of Object.entries(input.env)) {
@@ -610,7 +539,20 @@ export async function verifyInvariant(
       if (!listRes.supported) {
         failures.push("tools/list is not supported by candidate MCP server (-32601 Method not found)");
       } else {
-        const actualByName = new Map(listRes.tools.map((t) => [t.name, t]));
+        const actualByName = new Map<string, (typeof listRes.tools)[number]>();
+        const duplicateToolNames: string[] = [];
+        for (const tool of listRes.tools) {
+          if (actualByName.has(tool.name)) {
+            if (!duplicateToolNames.includes(tool.name)) duplicateToolNames.push(tool.name);
+          } else {
+            actualByName.set(tool.name, tool);
+          }
+        }
+        if (mode === "exact" && duplicateToolNames.length > 0) {
+          const sortedDups = [...duplicateToolNames].sort();
+          failures.push(`tools/list returned duplicate tool names: ${sortedDups.join(", ")}`);
+          diff.duplicateToolNames = sortedDups;
+        }
         const actualNames = [...actualByName.keys()];
 
         if (Array.isArray(expected.exactToolNames)) {
@@ -680,7 +622,20 @@ export async function verifyInvariant(
       if (!listRes.supported) {
         failures.push("resources/list is not supported by candidate MCP server (-32601 Method not found)");
       } else {
-        const actualByUri = new Map(listRes.resources.map((r) => [r.uri, r]));
+        const actualByUri = new Map<string, (typeof listRes.resources)[number]>();
+        const duplicateResourceUris: string[] = [];
+        for (const res of listRes.resources) {
+          if (actualByUri.has(res.uri)) {
+            if (!duplicateResourceUris.includes(res.uri)) duplicateResourceUris.push(res.uri);
+          } else {
+            actualByUri.set(res.uri, res);
+          }
+        }
+        if (mode === "exact" && duplicateResourceUris.length > 0) {
+          const sortedDups = [...duplicateResourceUris].sort();
+          failures.push(`resources/list returned duplicate resource URIs: ${sortedDups.join(", ")}`);
+          diff.duplicateResourceUris = sortedDups;
+        }
         const actualUris = [...actualByUri.keys()];
 
         if (Array.isArray(expected.exactResourceUris)) {
@@ -721,7 +676,20 @@ export async function verifyInvariant(
       if (!listRes.supported) {
         failures.push("prompts/list is not supported by candidate MCP server (-32601 Method not found)");
       } else {
-        const actualByName = new Map(listRes.prompts.map((p) => [p.name, p]));
+        const actualByName = new Map<string, (typeof listRes.prompts)[number]>();
+        const duplicatePromptNames: string[] = [];
+        for (const prompt of listRes.prompts) {
+          if (actualByName.has(prompt.name)) {
+            if (!duplicatePromptNames.includes(prompt.name)) duplicatePromptNames.push(prompt.name);
+          } else {
+            actualByName.set(prompt.name, prompt);
+          }
+        }
+        if (mode === "exact" && duplicatePromptNames.length > 0) {
+          const sortedDups = [...duplicatePromptNames].sort();
+          failures.push(`prompts/list returned duplicate prompt names: ${sortedDups.join(", ")}`);
+          diff.duplicatePromptNames = sortedDups;
+        }
         const actualNames = [...actualByName.keys()];
 
         if (Array.isArray(expected.exactPromptNames)) {

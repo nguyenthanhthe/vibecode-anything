@@ -8,11 +8,20 @@ import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { formatCommandSpecForDisplay } from "./config.js";
 import { VibecodeError, errorMessage } from "./errors.js";
-import { buildWindowsCmdSpawn, isWindowsCmdShim, killProcessTree } from "./exec.js";
+import {
+  appendBoundedTail,
+  buildWindowsCmdSpawn,
+  isWindowsCmdShim,
+  killProcessTree,
+  readEnvCaseInsensitive,
+  validateWindowsCmdShimTokens,
+  waitCloseBounded
+} from "./exec.js";
 import { DETERMINISTIC_CLI_ENV, resolveCommandForSandbox } from "./fs-snapshot.js";
 import {
   HTTP_HEADER_NAME_RE,
   STRICT_CONTROL_CHARS_RE,
+  assertNoForbiddenObjectKeysDeep,
   defineOwnProp,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
@@ -58,7 +67,6 @@ export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
   "2024-11-05"
 ] as const;
 
-const WINDOWS_CMD_UNSAFE_TOKEN_RE = /[\r\n%!&|<>^]/;
 const VALID_FRAMING_MODES: ReadonlySet<string> = new Set(["ndjson", "content-length", "auto"]);
 const POSIX_SIGTERM_GRACE_MS = 250;
 const CLOSE_WAIT_TIMEOUT_MS = 1000;
@@ -67,16 +75,46 @@ export function validateMcpCmdShimTokens(
   tokens: readonly string[],
   platform: NodeJS.Platform = process.platform
 ): void {
-  if (tokens.length === 0 || !isWindowsCmdShim(tokens[0], platform)) return;
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (WINDOWS_CMD_UNSAFE_TOKEN_RE.test(tok)) {
-      throw new VibecodeError(
-        "CONFIG_INVALID",
-        `MCP command token[${i}] contains characters unsafe for Windows .cmd/.bat shim execution.`
-      );
+  validateWindowsCmdShimTokens(tokens, "MCP", platform);
+}
+
+/** Extract concatenated text from MCP tool, resource, or prompt results. */
+export function extractMcpText(result: unknown): string | null {
+  if (typeof result === "string") return result;
+  if (!isPlainObjectSafe(result)) return null;
+  if (Array.isArray(result.content)) {
+    const parts: string[] = [];
+    for (const item of result.content) {
+      if (isPlainObjectSafe(item) && item.type === "text" && typeof item.text === "string") {
+        parts.push(item.text);
+      }
     }
+    return parts.length > 0 ? parts.join("\n") : null;
   }
+  if (Array.isArray(result.contents)) {
+    const parts: string[] = [];
+    for (const item of result.contents) {
+      if (isPlainObjectSafe(item) && typeof item.text === "string") {
+        parts.push(item.text);
+      }
+    }
+    return parts.length > 0 ? parts.join("\n") : null;
+  }
+  if (Array.isArray(result.messages)) {
+    const parts: string[] = [];
+    for (const item of result.messages) {
+      if (
+        isPlainObjectSafe(item) &&
+        isPlainObjectSafe(item.content) &&
+        item.content.type === "text" &&
+        typeof item.content.text === "string"
+      ) {
+        parts.push(item.content.text);
+      }
+    }
+    return parts.length > 0 ? parts.join("\n") : null;
+  }
+  return null;
 }
 
 export function sanitizeMcpJsonValue(
@@ -134,18 +172,6 @@ function normalizeMcpTimeoutMs(value: unknown): number {
     throw new VibecodeError("CONFIG_INVALID", "MCP client timeoutMs must be a positive finite number.");
   }
   return Math.min(MAX_MCP_TIMEOUT_MS, Math.max(MIN_MCP_TIMEOUT_MS, Math.floor(value)));
-}
-
-function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, targetKey: string): string | undefined {
-  const direct = env[targetKey];
-  if (typeof direct === "string") return direct;
-  const lower = targetKey.toLowerCase();
-  for (const key of Object.keys(env)) {
-    if (key.toLowerCase() === lower && typeof env[key] === "string") {
-      return env[key];
-    }
-  }
-  return undefined;
 }
 
 function buildMcpChildEnv(
@@ -230,35 +256,6 @@ function assertTokensOutsideVault(tokens: readonly string[], resolvedCwd?: strin
       }
     }
   }
-}
-
-function appendBoundedTail(
-  chunks: Buffer[],
-  currentBytes: number,
-  chunk: Buffer | string,
-  maxBytes: number
-): number {
-  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
-  if (buf.length === 0 || maxBytes <= 0) return currentBytes;
-  if (buf.length >= maxBytes) {
-    chunks.length = 0;
-    chunks.push(buf.subarray(buf.length - maxBytes));
-    return maxBytes;
-  }
-  chunks.push(buf);
-  let total = currentBytes + buf.length;
-  while (total > maxBytes && chunks.length > 0) {
-    const excess = total - maxBytes;
-    const head = chunks[0];
-    if (head.length <= excess) {
-      chunks.shift();
-      total -= head.length;
-    } else {
-      chunks[0] = head.subarray(excess);
-      total -= excess;
-    }
-  }
-  return total;
 }
 
 function findHeaderTerminator(buf: Buffer): { headerEnd: number; sepLen: number } | null {
@@ -366,16 +363,44 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
     );
   }
 
+  const validateProtocolVersion = (value: unknown, fieldPath: string): string => {
+    if (typeof value !== "string" || !value.trim() || STRICT_CONTROL_CHARS_RE.test(value)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `${fieldPath} must be a non-empty string without control characters.`
+      );
+    }
+    return value.trim();
+  };
+
+  const validateClientInfo = (value: unknown, fieldPath: string): { name: string; version: string } => {
+    assertNoForbiddenObjectKeysDeep(value, fieldPath, { errorCode: "CONFIG_INVALID" });
+    if (!isPlainObjectSafe(value)) {
+      throw new VibecodeError("CONFIG_INVALID", `${fieldPath} must be a plain object.`);
+    }
+    if (typeof value.name !== "string" || !value.name.trim() || STRICT_CONTROL_CHARS_RE.test(value.name)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `${fieldPath}.name must be a non-empty string without control characters.`
+      );
+    }
+    if (typeof value.version !== "string" || !value.version.trim() || STRICT_CONTROL_CHARS_RE.test(value.version)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `${fieldPath}.version must be a non-empty string without control characters.`
+      );
+    }
+    return { name: value.name.trim(), version: value.version.trim() };
+  };
+
   const defaultTimeoutMs = normalizeMcpTimeoutMs(options.timeoutMs);
   const defaultProtocolVersion =
-    typeof options.protocolVersion === "string" && options.protocolVersion.trim()
-      ? options.protocolVersion.trim()
+    options.protocolVersion !== undefined
+      ? validateProtocolVersion(options.protocolVersion, "MCP client protocolVersion")
       : SUPPORTED_MCP_PROTOCOL_VERSIONS[0];
   const defaultClientInfo =
-    options.clientInfo &&
-    typeof options.clientInfo.name === "string" &&
-    typeof options.clientInfo.version === "string"
-      ? { name: options.clientInfo.name, version: options.clientInfo.version }
+    options.clientInfo !== undefined
+      ? validateClientInfo(options.clientInfo, "MCP client clientInfo")
       : { name: "vibecode-anything", version: "0.5.0" };
 
   let resolvedCwd: string | undefined;
@@ -776,10 +801,21 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
       const tail = stdoutBuf;
       stdoutBuf = Buffer.alloc(0);
       const tailText = tail.toString("utf8").trim();
-      if (tailText.length > 0 && framing !== "content-length" && !/^(?:content-length|content-type)\s*:/i.test(tailText)) {
-        processPayloadBuffer(tail, true);
-      } else if (tailText.length > 0) {
-        recordGarbageLine(tail);
+      if (tailText.length > 0) {
+        if (
+          framing === "content-length" ||
+          detectedFraming === "content-length" ||
+          /^(?:content-length|content-type)\s*:/i.test(tailText)
+        ) {
+          failProtocol(
+            new VibecodeError(
+              "BRIDGE_FORMAT_ERROR",
+              "Truncated Content-Length frame before EOF."
+            )
+          );
+        } else {
+          processPayloadBuffer(tail, true);
+        }
       }
     }
 
@@ -888,18 +924,27 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
     resolveClose();
   });
 
-  const writeFrame = (payload: Record<string, unknown>): void => {
-    const json = JSON.stringify(payload);
+  const isStdinWritable = (): boolean =>
+    Boolean(child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded);
+
+  const writeSerializedFrame = (json: string): boolean => {
+    if (!isStdinWritable()) return false;
     const useContentLength =
       framing === "content-length" || (framing === "auto" && detectedFraming === "content-length");
     const wire = useContentLength
       ? `Content-Length: ${Buffer.byteLength(json, "utf8")}\r\n\r\n${json}`
       : `${json}\n`;
     try {
-      child.stdin?.write(wire);
+      child.stdin!.write(wire);
+      return true;
     } catch {
       // EPIPE handled via stdin error listener + exit/close termination.
+      return false;
     }
+  };
+
+  const writeFrame = (payload: Record<string, unknown>): boolean => {
+    return writeSerializedFrame(JSON.stringify(payload));
   };
 
   const request = (
@@ -910,7 +955,7 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
     if (protocolFatalError) {
       return Promise.reject(protocolFatalError);
     }
-    if (closing || closed || exited || stdoutEnded || spawnErr) {
+    if (closing || closed || exited || stdoutEnded || spawnErr || !isStdinWritable()) {
       return Promise.reject(
         new VibecodeError("EXEC_ERROR", `MCP server is not running (${redactedCmd}).`)
       );
@@ -922,6 +967,25 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
     const timeoutMs = normalizeMcpTimeoutMs(opts.timeoutMs ?? defaultTimeoutMs);
     const id = nextId++;
     const startedAt = Date.now();
+    const frame: Record<string, unknown> = {
+      jsonrpc: "2.0",
+      id,
+      method
+    };
+    if (params !== undefined) {
+      frame.params = params;
+    }
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(frame);
+    } catch (err: unknown) {
+      return Promise.reject(
+        new VibecodeError(
+          "CONFIG_INVALID",
+          `MCP request "${redactSensitiveText(method)}" params could not be serialized to JSON: ${redactSensitiveText(errorMessage(err))}`
+        )
+      );
+    }
 
     return new Promise<McpRpcResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -936,21 +1000,23 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
       timer.unref?.();
 
       pending.set(id, { resolve, reject, timer, startedAt });
-      const frame: Record<string, unknown> = {
-        jsonrpc: "2.0",
-        id,
-        method
-      };
-      if (params !== undefined) {
-        frame.params = params;
+      if (!writeSerializedFrame(serialized)) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(new VibecodeError("EXEC_ERROR", `MCP server stdin is not writable (${redactedCmd}).`));
       }
-      writeFrame(frame);
     });
   };
 
   const initialize: McpClient["initialize"] = async (params) => {
-    const protocolVersion = params?.protocolVersion ?? defaultProtocolVersion;
-    const clientInfo = params?.clientInfo ?? defaultClientInfo;
+    const protocolVersion =
+      params?.protocolVersion !== undefined
+        ? validateProtocolVersion(params.protocolVersion, "MCP initialize protocolVersion")
+        : defaultProtocolVersion;
+    const clientInfo =
+      params?.clientInfo !== undefined
+        ? validateClientInfo(params.clientInfo, "MCP initialize clientInfo")
+        : defaultClientInfo;
     const capabilities = params?.capabilities ?? {};
     const res = await request(
       "initialize",
@@ -1212,7 +1278,7 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
         durationMs: 0
       };
     }
-    if (closing || closed || exited || stdoutEnded || spawnErr) {
+    if (closing || closed || exited || stdoutEnded || spawnErr || !isStdinWritable()) {
       return {
         closedEarly: true,
         timedOut: false,
@@ -1220,6 +1286,12 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
         signal: exitSignal,
         durationMs: 0
       };
+    }
+    if (activeRawWaiter && !activeRawWaiter.settled) {
+      throw new VibecodeError(
+        "EXEC_ERROR",
+        "MCP sendRawFrame() cannot run concurrently while a previous raw frame is pending."
+      );
     }
 
     const timeoutMs = normalizeMcpTimeoutMs(opts.timeoutMs ?? Math.min(defaultTimeoutMs, 2000));
@@ -1260,9 +1332,15 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
       };
 
       try {
-        child.stdin?.write(wire);
+        child.stdin!.write(wire);
       } catch {
-        // Handled by stdout/child close or timeout
+        settleRawWaiter({
+          closedEarly: true,
+          timedOut: false,
+          exitCode,
+          signal: exitSignal,
+          durationMs: Date.now() - startedAt
+        });
       }
     });
   };
@@ -1378,24 +1456,4 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
     getStderrTail,
     close
   };
-}
-
-async function waitCloseBounded(
-  closePromise: Promise<void>,
-  isClosed: () => boolean,
-  ms: number
-): Promise<void> {
-  if (isClosed()) return;
-  let timer: NodeJS.Timeout | null = null;
-  try {
-    await Promise.race([
-      closePromise,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms);
-        timer.unref?.();
-      })
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }

@@ -5,6 +5,8 @@ import { splitCommand } from "./exec.js";
 import {
   HTTP_HEADER_NAME_RE,
   STRICT_CONTROL_CHARS_RE,
+  assertNoForbiddenObjectKeysDeep,
+  defineOwnProp,
   isForbiddenObjectKey,
   isInsideVaultDirectory,
   isPlainObjectSafe,
@@ -49,6 +51,37 @@ export interface LoadedProjectConfig {
   config: VibecodeConfig;
 }
 
+export function validateArgvSpec(
+  value: unknown,
+  fieldName: string,
+  options: { rejectControlChars?: boolean } = {}
+): string[] {
+  if (!Array.isArray(value)) {
+    throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" must be an argv string array.`);
+  }
+  if (value.length === 0) {
+    throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" argv array must not be empty.`);
+  }
+  const argv: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(value, i) || typeof value[i] !== "string") {
+      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}[${i}]" must be a string.`);
+    }
+    const arg = value[i] as string;
+    if (options.rejectControlChars && STRICT_CONTROL_CHARS_RE.test(arg)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Config field "${fieldName}[${i}]" must not contain control characters.`
+      );
+    }
+    argv.push(arg);
+  }
+  if (!argv[0].trim()) {
+    throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}[0]" (executable) must not be empty.`);
+  }
+  return argv;
+}
+
 function validateCommandSpec(value: unknown, fieldName: string): CommandSpec {
   if (typeof value === "string") {
     if (!value.trim()) {
@@ -57,20 +90,7 @@ function validateCommandSpec(value: unknown, fieldName: string): CommandSpec {
     return value;
   }
   if (Array.isArray(value)) {
-    if (value.length === 0) {
-      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" argv array must not be empty.`);
-    }
-    const argv: string[] = [];
-    for (let i = 0; i < value.length; i++) {
-      if (!Object.prototype.hasOwnProperty.call(value, i) || typeof value[i] !== "string") {
-        throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}[${i}]" must be a string.`);
-      }
-      argv.push(value[i] as string);
-    }
-    if (!argv[0].trim()) {
-      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}[0]" (executable) must not be empty.`);
-    }
-    return argv;
+    return validateArgvSpec(value, fieldName);
   }
   throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" must be a string or argv string array.`);
 }
@@ -104,34 +124,9 @@ function validateStringRecord(
         `Config field "${fieldName}.${k}" must not contain control characters.`
       );
     }
-    out[k] = desc.value;
+    defineOwnProp(out, k, desc.value);
   }
   return out;
-}
-
-function assertNoForbiddenObjectKeysDeep(value: unknown, fieldPath: string, depth = 0): void {
-  if (depth > 16 || value === null || typeof value !== "object") return;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        assertNoForbiddenObjectKeysDeep(value[i], `${fieldPath}[${i}]`, depth + 1);
-      }
-    }
-    return;
-  }
-  if (!isPlainObjectSafe(value)) {
-    throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldPath}" must be a plain JSON object.`);
-  }
-  for (const key of Object.getOwnPropertyNames(value)) {
-    if (isForbiddenObjectKey(key)) {
-      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldPath}" contains forbidden key "${key}".`);
-    }
-    const desc = Object.getOwnPropertyDescriptor(value, key);
-    if (!desc || !("value" in desc)) {
-      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldPath}.${key}" must be a plain data property.`);
-    }
-    assertNoForbiddenObjectKeysDeep(desc.value, `${fieldPath}.${key}`, depth + 1);
-  }
 }
 
 function validateProbes(value: unknown): Array<string | string[] | ProbeSpec> {
@@ -197,7 +192,9 @@ function validateProbes(value: unknown): Array<string | string[] | ProbeSpec> {
       out.push(item as unknown as CliProbeSpec);
     } else if (
       isPlainObjectSafe(item) &&
-      ("method" in item || "rawFrame" in item || item.op === "raw")
+      ("method" in item ||
+        "rawFrame" in item ||
+        (typeof item.op === "string" && VALID_MCP_PROBE_OPS.has(item.op)))
     ) {
       assertNoForbiddenObjectKeysDeep(item, `probes[${i}]`);
       if (item.name !== undefined) {
@@ -228,16 +225,6 @@ function validateProbes(value: unknown): Array<string | string[] | ProbeSpec> {
           );
         }
       } else {
-        if (
-          typeof item.method !== "string" ||
-          !item.method.trim() ||
-          STRICT_CONTROL_CHARS_RE.test(item.method)
-        ) {
-          throw new VibecodeError(
-            "CONFIG_INVALID",
-            `Config field "probes[${i}].method" must be a non-empty string without control characters.`
-          );
-        }
         if (item.op !== undefined) {
           if (
             typeof item.op !== "string" ||
@@ -250,12 +237,25 @@ function validateProbes(value: unknown): Array<string | string[] | ProbeSpec> {
             );
           }
         }
+        const requiresMethod = item.op === undefined || item.op === "rpc";
+        if (requiresMethod || item.method !== undefined) {
+          if (
+            typeof item.method !== "string" ||
+            !item.method.trim() ||
+            STRICT_CONTROL_CHARS_RE.test(item.method)
+          ) {
+            throw new VibecodeError(
+              "CONFIG_INVALID",
+              `Config field "probes[${i}].method" must be a non-empty string without control characters.`
+            );
+          }
+        }
       }
       out.push(item as unknown as McpProbeSpec);
     } else {
       throw new VibecodeError(
         "CONFIG_INVALID",
-        `Config field "probes[${i}]" must be a string, string[], CLI probe spec ({ args }), or MCP probe spec ({ method } or { op: "raw", rawFrame }).`
+        `Config field "probes[${i}]" must be a string, string[], CLI probe spec ({ args }), or MCP probe spec ({ method }, { op }, or { op: "raw", rawFrame }).`
       );
     }
   }

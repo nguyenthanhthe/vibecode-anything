@@ -509,7 +509,8 @@ test("adversarial serve: premature crash (SERVE_EXITED), startup timeout tree ki
       () =>
         startManagedServe({
           command: [process.execPath, "-e", "process.exit(3);"],
-          timeoutMs: 2500,
+          timeoutMs: 3000,
+          stabilityWindowMs: 2000,
           cwd: dir
         }),
       (err: unknown) => err instanceof VibecodeError && err.code === "SERVE_EXITED"
