@@ -63,4 +63,15 @@ Keep human-authored unit tests (`--domain test`, `--no-default-probes`) and focu
     junit: ".vibecode/parity-junit.xml"
 ```
 
+---
+
+## 4. When vibecode-anything Does Not Fit (Prerequisites)
+
+Differential contracts are not a replacement for every testing style. Keep standard workspace tools where they fit better:
+
+1. **Exploratory greenfield code with no baseline:** If no reference binary, OpenAPI/GraphQL/AsyncAPI/Protobuf spec, HAR recording, or stable prior release exists yet, write exploratory unit tests first until the interface stabilizes.
+2. **Component-level DOM micro-interactions & mocked unit tests:** Keep Vitest, Jest, or focused Playwright component specs for fine-grained UI state machines or mocked in-process units—optionally wrapping them under `vibecode-anything lock --domain test --no-default-probes` so an autonomous agent cannot weaken the gate.
+3. **Unbounded nondeterministic or subjective prose outputs:** Open-ended writing, tone grading, or brainstorming without deterministic schema or tolerance bounds belongs to an editorial rubric or prose judge (see [vs. LLM-as-Judge Evals](./vs-llm-as-judge.md)).
+4. **Runtime prerequisites:** Requires `Node.js >= 20`. Pure-Node `fetch` fallback and pure-Node `PNG` perceptual `SSIM`/`XY-Cut` checks run with `0` optional packages, while full rendered DOM/screenshot parity (`--domain web`) requires a local Chrome/Chromium or Playwright browser binary (and `--domain android` requires `adb`).
+
 See also: [Why Agent-Written Workspace Tests Fail](./vs-self-written-tests.md) · [vs. Single-Domain Tools](./vs-single-domain-tools.md) · [Benchmark Runner](../../benchmarks/run.ts).

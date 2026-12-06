@@ -81,6 +81,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
+    "live-compare-preview.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -97,6 +98,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
+    "live-compare-preview.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -113,6 +115,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
+    "live-compare-preview.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -147,6 +150,21 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
   assert.ok(
     redteamPreviewSvg.includes("feat/team-technical"),
     "assets/redteam-hardening-preview.svg must tag feat/team-technical"
+  );
+
+  const liveComparePreviewSvg = fs.readFileSync(path.join(ASSETS_DIR, "live-compare-preview.svg"), "utf8");
+  assert.match(
+    liveComparePreviewSvg,
+    /\bPreview\b/i,
+    "assets/live-compare-preview.svg must display Preview badge"
+  );
+  assert.ok(
+    liveComparePreviewSvg.includes("feat/team-technical"),
+    "assets/live-compare-preview.svg must tag feat/team-technical"
+  );
+  assert.ok(
+    liveComparePreviewSvg.includes("bf505cc"),
+    "assets/live-compare-preview.svg must cite bf505cc"
   );
 
   const ogPngPath = path.join(SITE_PUBLIC_DIR, "og-image.png");
@@ -234,6 +252,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "ci-vault-export-gate.svg",
       "redteam-hardening-preview.svg",
       "report-artifacts-anatomy.svg",
+      "live-compare-preview.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
@@ -265,6 +284,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "ci-vault-export-gate.svg",
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
+    "live-compare-preview.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -908,8 +928,8 @@ test("Cycle 7 CaseStudiesShowcase, #case= deep-linking, 3-up VisualArchitectureS
     "VisualArchitectureStrip.tsx must render redteam-hardening-preview.svg"
   );
   assert.ok(
-    stripSource.includes("lg:grid-cols-3"),
-    "VisualArchitectureStrip.tsx must render diagrams in a 3-up lg:grid-cols-3 grid"
+    stripSource.includes("lg:grid-cols-2"),
+    "VisualArchitectureStrip.tsx must render diagrams in a 2x2 lg:grid-cols-2 grid"
   );
   const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
   assert.ok(stripImgTags.length >= 6, `Expected >= 6 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
@@ -1030,8 +1050,8 @@ test("Cycle 8 ReportExplorerShowcase, #report= deep-linking, 2x2+3-up VisualArch
     "VisualArchitectureStrip.tsx must render Live on master diagrams in a 2x2 lg:grid-cols-2 grid"
   );
   assert.ok(
-    stripSource.includes("lg:grid-cols-3"),
-    "VisualArchitectureStrip.tsx must retain Preview diagrams in a 3-up lg:grid-cols-3 grid"
+    !stripSource.includes("lg:grid-cols-3"),
+    "VisualArchitectureStrip.tsx must use 2x2 lg:grid-cols-2 grids without lg:grid-cols-3"
   );
   const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
   assert.ok(stripImgTags.length >= 7, `Expected >= 7 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
@@ -1067,4 +1087,115 @@ test("Cycle 8 ReportExplorerShowcase, #report= deep-linking, 2x2+3-up VisualArch
     docsHtml.includes('data-copy-target="code-report-artifacts"'),
     'docs/index.html must expose data-copy-target="code-report-artifacts"'
   );
+});
+
+test("Cycle 9 VisualArchitectureStrip 2x2+2x2 live-compare-preview.svg and useSmoothScroll/App hash-click realignment contract", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const stripPath = path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx");
+  const smoothScrollPath = path.join(siteSrcDir, "hooks", "useSmoothScroll.ts");
+  const appPath = path.join(siteSrcDir, "App.tsx");
+
+  const stripSource = fs.readFileSync(stripPath, "utf8");
+  assert.ok(
+    stripSource.includes("live-compare-preview.svg"),
+    "VisualArchitectureStrip.tsx must render live-compare-preview.svg"
+  );
+  const grid2Matches = stripSource.match(/\blg:grid-cols-2\b/g) ?? [];
+  assert.equal(grid2Matches.length, 2, `Expected 2 lg:grid-cols-2 grids (2x2 Live + 2x2 Preview), got ${grid2Matches.length}`);
+  assert.equal(
+    /\blg:grid-cols-3\b/.test(stripSource),
+    false,
+    "VisualArchitectureStrip.tsx must not retain lg:grid-cols-3 after Cycle 9 2x2 Preview promotion"
+  );
+  const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.ok(stripImgTags.length >= 8, `Expected >= 8 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
+  for (const imgTag of stripImgTags) {
+    assert.match(imgTag, /\bwidth=\{?\d+\}?/, `Every <img> in VisualArchitectureStrip.tsx must declare width: ${imgTag}`);
+    assert.match(imgTag, /\bheight=\{?\d+\}?/, `Every <img> in VisualArchitectureStrip.tsx must declare height: ${imgTag}`);
+    assert.match(imgTag, /\baspectRatio\s*:/, `Every <img> in VisualArchitectureStrip.tsx must declare aspectRatio: ${imgTag}`);
+  }
+
+  const smoothSource = fs.readFileSync(smoothScrollPath, "utf8");
+  assert.match(
+    smoothSource,
+    /\bif\s*\(\s*!enabled\b/,
+    "useSmoothScroll.ts must gate dynamic lenis/gsap imports behind if (!enabled"
+  );
+  for (const dynImport of ['import("lenis")', 'import("gsap")', 'import("gsap/ScrollTrigger")']) {
+    assert.ok(smoothSource.includes(dynImport), `useSmoothScroll.ts must dynamically import ${dynImport}`);
+  }
+  assert.ok(
+    smoothSource.includes("lenisRef.current = null"),
+    "useSmoothScroll.ts must reset lenisRef.current = null on disabled/cleanup"
+  );
+  assert.ok(
+    smoothSource.includes("window.history.replaceState"),
+    "useSmoothScroll.ts must sync window.history.replaceState on hash clicks"
+  );
+  assert.ok(
+    smoothSource.includes('href === "#main-content"') && smoothSource.includes('href === "#"'),
+    "useSmoothScroll.ts must skip # and #main-content links"
+  );
+  assert.ok(
+    smoothSource.includes("- 72"),
+    "useSmoothScroll.ts must compute numeric top with - 72 offset"
+  );
+  assert.equal(
+    /lenis[^;]*\.scrollTo\(\s*(?:dest|target)\b/.test(smoothSource),
+    false,
+    "useSmoothScroll.ts must not pass HTMLElement directly to lenis.scrollTo (avoids scroll-mt-20 double-offset)"
+  );
+  assert.ok(
+    smoothSource.includes("onHashNavigate"),
+    "useSmoothScroll.ts must accept and invoke onHashNavigate"
+  );
+
+  const appSource = fs.readFileSync(appPath, "utf8");
+  assert.ok(
+    appSource.includes("onHashNavigate"),
+    "App.tsx must wire onHashNavigate into useSmoothScroll"
+  );
+  assert.match(
+    appSource,
+    /scrollWithLenis\([\s\S]*?window\.scrollTo\(\{\s*top:\s*Math\.max\(0,\s*targetTop\s*-\s*72\),\s*behavior\s*\}\)/,
+    "App.tsx must synchronize scrollWithLenis and fall through to window.scrollTo with - 72"
+  );
+  assert.ok(
+    appSource.includes("MutationObserver") && appSource.includes("ResizeObserver"),
+    "App.tsx must retain MutationObserver/ResizeObserver realignment across hydrating Suspense chunks"
+  );
+  assert.match(
+    appSource,
+    /if\s*\(\s*!effectiveReducedMotion\s*\)\s*return;[\s\S]*?window\.history\.replaceState[\s\S]*?scrollToSection\(/,
+    "App.tsx must handle reduced-motion hash clicks with history.replaceState + scrollToSection"
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const tag of preloads) {
+      assert.equal(
+        /(?:three|gsap)-/i.test(tag),
+        false,
+        `site/dist/index.html must not eagerly modulepreload three- or gsap- chunks: ${tag}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 46_080,
+      `Entry bundle ${entryFiles[0]} must be strictly < 46,080 bytes (45 KiB), got ${entrySize} bytes`
+    );
+
+    const distSvgPath = path.join(SITE_DIR, "dist", "live-compare-preview.svg");
+    assert.equal(fs.existsSync(distSvgPath), true, "site/dist/live-compare-preview.svg must exist");
+    assert.equal(
+      fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n"),
+      fs.readFileSync(path.join(ASSETS_DIR, "live-compare-preview.svg"), "utf8").replace(/\r\n/g, "\n"),
+      "site/dist/live-compare-preview.svg must match assets/live-compare-preview.svg"
+    );
+  }
 });

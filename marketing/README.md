@@ -8,7 +8,7 @@ node examples/14-caught-ai-cheating/run.ts --pretty
 node benchmarks/run.ts
 ```
 
-Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical`** drafts (`a9b6364` `record` live HTTP proxy, `7b87d2d` `--serve` managed server lifecycle & `flake --config`, and `6035893` `[SHIP-T2M-C3]` red-team SSRF/atomic-I/O hardening & offline dogfood, not yet merged to `master`).
+Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical`** drafts (`a9b6364` `record` live HTTP proxy, `7b87d2d` `--serve` managed server lifecycle & `flake --config`, `6035893` `[SHIP-T2M-C3]` red-team SSRF/atomic-I/O hardening & offline dogfood, and `bf505cc` `[SHIP-T2M-C4]` `compare` / `vibecode_compare`, not yet merged to `master`).
 
 ---
 
@@ -51,6 +51,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Record Proxy Preview Guide](guides/record-proxy-preview.md) | `Preview · feat/team-technical @ a9b6364` | Day-1 zero-spec API capture with `vibecode-anything record`, `record` <-> `mock` symmetry, SSRF/loop guards, and secret scrubbing (not yet merged to `master`) |
 | [Managed Serve Lifecycle Preview Guide](guides/managed-serve-preview.md) | `Preview · feat/team-technical @ 7b87d2d` | Zero-glue `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `inferWaitOnUrl()`, SSRF/DNS-rebinding guards, secret scrubbing, and process-tree teardown (not yet merged to `master`) |
 | [Red-Team Hardening & Dogfood Preview](guides/redteam-dogfood-preview.md) | `Preview · feat/team-technical @ 6035893` | `[SHIP-T2M-C3]` SSRF/redirect/DNS pinning, bounded HTTP/WS streams, `O_NOFOLLOW` atomic writes, SARIF/JUnit/URL scrubbing, `-214` net lines, `20/20` red-team locks, and offline dogfood (not yet merged to `master`) |
+| [Live A/B Compare Preview Guide](guides/live-compare-preview.md) | `Preview · feat/team-technical @ bf505cc` | `[SHIP-T2M-C4]` zero-residue `compare` CLI + `vibecode_compare` MCP (`11` tools, `10` SDK exports, `--normalize`, `--save`, `examples/tech-live-compare/run.ts`, `1222/1223` tests, not yet merged to `master`) |
 
 ---
 
@@ -72,3 +73,4 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 - [Record <-> Mock Symmetry Preview SVG](../assets/record-mock-symmetry.svg) (`Preview · feat/team-technical @ a9b6364`)
 - [Managed Serve Lifecycle Preview SVG](../assets/managed-serve-lifecycle.svg) (`Preview · feat/team-technical @ 7b87d2d`)
 - [Cycle 3 Red-Team Hardening & Dogfood Preview SVG](../assets/redteam-hardening-preview.svg) (`Preview · feat/team-technical @ 6035893`)
+- [Instant Live A/B Compare Preview SVG](../assets/live-compare-preview.svg) (`Preview · feat/team-technical @ bf505cc`)

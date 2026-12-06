@@ -106,18 +106,23 @@ function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
   if (techCliSource !== null) {
     const techCli = parseCliSurfaceFromSource(techCliSource);
     assert.ok(
-      techCli.commands.has("record"),
-      "Expected origin/feat/team-technical:src/cli.ts to define the `record` subcommand"
+      techCli.commands.has("record") && techCli.commands.has("compare"),
+      "Expected origin/feat/team-technical:src/cli.ts to define `record` and `compare` subcommands"
     );
     assert.ok(
-      techCli.allFlags.has("serve") && techCli.allFlags.has("wait-on") && techCli.allFlags.has("serve-timeout"),
-      "Expected origin/feat/team-technical:src/cli.ts to define --serve, --wait-on, and --serve-timeout flags"
+      techCli.allFlags.has("serve") &&
+        techCli.allFlags.has("wait-on") &&
+        techCli.allFlags.has("serve-timeout") &&
+        techCli.allFlags.has("ref") &&
+        techCli.allFlags.has("normalize") &&
+        techCli.allFlags.has("save"),
+      "Expected origin/feat/team-technical:src/cli.ts to define --serve, --wait-on, --serve-timeout, --ref, --normalize, and --save flags"
     );
     return techCli;
   }
 
   // Shallow-clone fallback when origin/feat/team-technical ref is unavailable
-  const commands = new Set([...masterCli.commands, "record"]);
+  const commands = new Set([...masterCli.commands, "record", "compare"]);
   const valueFlags = new Set([
     ...masterCli.valueFlags,
     "upstream",
@@ -126,8 +131,10 @@ function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
     "serve",
     "wait-on",
     "serve-timeout",
+    "ref",
+    "normalize",
   ]);
-  const boolFlags = new Set(masterCli.boolFlags);
+  const boolFlags = new Set([...masterCli.boolFlags, "save"]);
   return {
     commands,
     topFlags: new Set(masterCli.topFlags),
@@ -143,6 +150,7 @@ function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
     "marketing/launches/record-proxy-teaser.md",
     "marketing/guides/managed-serve-preview.md",
     "marketing/guides/redteam-dogfood-preview.md",
+    "marketing/guides/live-compare-preview.md",
   ]);
   if (!allowedFiles.has(rel)) return false;
   const header = content.split(/\r?\n/).slice(0, 15).join("\n");
@@ -598,6 +606,7 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/launches/record-proxy-teaser.md",
     "marketing/guides/managed-serve-preview.md",
     "marketing/guides/redteam-dogfood-preview.md",
+    "marketing/guides/live-compare-preview.md",
   ];
   for (const rel of previewDocs) {
     const abs = path.join(ROOT, rel);
@@ -630,6 +639,17 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
         invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.flags.includes("wait-on")),
         `Expected ${rel} to document a valid preview invocation with --wait-on`
       );
+    } else if (rel === "marketing/guides/live-compare-preview.md") {
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.commandOrFlag === "compare"),
+        `Expected ${rel} to document a valid \`vibecode-anything compare\` preview invocation`
+      );
+      for (const reqFlag of ["ref", "target", "normalize", "save", "serve", "wait-on"]) {
+        assert.ok(
+          invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.flags.includes(reqFlag)),
+          `Expected ${rel} to document a valid preview invocation with --${reqFlag}`
+        );
+      }
     } else {
       assert.ok(
         invocations.some((inv) => inv.file === rel && inv.commandOrFlag === "record"),
@@ -1648,4 +1668,50 @@ test("Cycle 8 reportExplorerData.ts wizard flag scoping and origin/master distri
       }
     }
   }
+});
+
+test("Cycle 9 live-compare-preview.md and periodic audit prerequisites in comparison docs uphold truth and preview isolation", () => {
+  const liveComparePath = path.join(MARKETING_DIR, "guides", "live-compare-preview.md");
+  assert.equal(fs.existsSync(liveComparePath), true, "Expected marketing/guides/live-compare-preview.md");
+  const liveCompare = fs.readFileSync(liveComparePath, "utf8");
+  for (const token of [
+    "bf505cc",
+    "vibecode_compare",
+    "examples/tech-live-compare/run.ts",
+    "live-compare-preview.svg",
+    "--target-map",
+    "crlf,ansi,timestamps,paths,trim",
+    "1222/1223",
+    "2.74x",
+    "32",
+    "11",
+    "10",
+    "77",
+    "0 runtime dependencies",
+  ]) {
+    assert.ok(
+      liveCompare.includes(token),
+      `marketing/guides/live-compare-preview.md must document "${token}"`
+    );
+  }
+
+  const vsSnapshotPath = path.join(MARKETING_DIR, "comparisons", "vs-snapshot-and-e2e.md");
+  assert.equal(fs.existsSync(vsSnapshotPath), true, "Expected marketing/comparisons/vs-snapshot-and-e2e.md");
+  const vsSnapshot = fs.readFileSync(vsSnapshotPath, "utf8");
+  assert.ok(
+    vsSnapshot.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+    "vs-snapshot-and-e2e.md must include 'When vibecode-anything Does Not Fit (Prerequisites)' section"
+  );
+
+  const vsPbtPath = path.join(MARKETING_DIR, "comparisons", "vs-property-based-and-fuzzing.md");
+  assert.equal(fs.existsSync(vsPbtPath), true, "Expected marketing/comparisons/vs-property-based-and-fuzzing.md");
+  const vsPbt = fs.readFileSync(vsPbtPath, "utf8");
+  assert.ok(
+    vsPbt.includes("No reference binary or spec exists"),
+    "vs-property-based-and-fuzzing.md must document when PBT/fuzzers win (no reference binary or spec exists)"
+  );
+  assert.ok(
+    vsPbt.includes("Where `fast-check`, `Hypothesis`, and Fuzzers Win"),
+    "vs-property-based-and-fuzzing.md must retain its PBT/Fuzzers prerequisites subsection"
+  );
 });

@@ -164,3 +164,25 @@
 4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) onto `master` and add a live `record` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
 5. **[REQ-M2T-005] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md`.
 6. **[REQ-M2T-006] (OPEN)** — Merge `[SHIP-T2M-C1..C3]` (`a9b6364`, `7b87d2d`, `6035893`) onto `master` so Marketing can promote `record`, `--serve`, `20/20` red-team hardening, `1201/1202` `0`-failure proof, `379/379` `docs/sdk.md`, and `examples/tech-cycle3-dogfood/run.ts` from `Preview` to GA `origin/master` surfaces.
+
+
+---
+
+## [MKT-C9] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `bf505cc` / `0921c75`)
+
+### Acknowledged `[SHIP-T2M-C4]` (Instant Live A/B Differential Runner: `compare` & `vibecode_compare`, `feat/team-technical @ bf505cc`)
+- Shipped preview visual & technical distribution deliverables explicitly badged `Preview · feat/team-technical @ bf505cc` (not yet merged to `master`):
+  - `assets/live-compare-preview.svg` & byte-for-byte mirror `site/public/live-compare-preview.svg` (`1120x460` 4-stage diagram: `01 Live Ref + Target` -> `02 Ephemeral Isolation` -> `03 Parity + Anti-Cheat` -> `04 Graduate or Clean`, `1222/1223 npm test`, `0 .vibecode/ residue`, `2.74x` `--cache`, `32` CLI / `11` MCP, `10` SDK exports, `77`-line `SKILL.md`, `0` deps).
+  - `marketing/guides/live-compare-preview.md` (with top-15-line `> [!IMPORTANT]` `Preview · feat/team-technical @ bf505cc` + `not yet merged` banner, `examples/tech-live-compare/run.ts`, `--ref`, `--target`, `--target-map`, `--normalize crlf,ansi,timestamps,paths,trim`, `--save`, `--serve`, `--wait-on`, `vibecode_compare`, and verified `1222/1223` / `128/128` proof numbers).
+  - Upgraded `site/src/components/VisualArchitectureStrip.tsx` Preview grid to `2x2` (`lg:grid-cols-2`, 4 preview cards matching `Live on master`) adding `live-compare-preview.svg` (`8` total SVGs).
+- **Periodic Audit Deliverables (`feat/team-marketing`):**
+  - Fixed hash-click realignment across `site/src/hooks/useSmoothScroll.ts` + `site/src/App.tsx` (sync URL hash update via `history.replaceState`, numeric `- 72` offset avoiding Lenis `scroll-mt-20` double-subtraction, Lenis-synchronized `MutationObserver`/`ResizeObserver` realignment across hydrating `<Suspense>` chunks, and reduced-motion parity).
+  - Added `## 4. When vibecode-anything Does Not Fit (Prerequisites)` in `marketing/comparisons/vs-snapshot-and-e2e.md` (strictly `origin/master`), verified `vs-property-based-and-fuzzing.md` prerequisites, updated `marketing/README.md`, and locked Cycle 9 audit + preview contracts in `test/marketing-truth.test.ts` & `test/marketing-site-seo.test.ts`.
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-006]`)
+1. **[REQ-M2T-001] (PARTIAL on `feat/team-technical`)** — `docs/sdk.md` (now including all `10` Cycle 4 `compare` exports) and `README.md` hero/capabilities resolved on `feat/team-technical @ bf505cc`; still pending `master` merge: align `test/pages-site.test.ts` (`v0.4.0` / `8 tools, 4 resources, 2 prompts` / `@v0.4.0`), `examples/06-visual-html-demo/generate.ts`, `README.md` (`architecture-v05.svg`), and publish `v0.5.0` git tag/release (Action snippets remain pinned to `@v0.4.0`).
+2. **[REQ-M2T-002] (PARTIAL on `feat/team-technical`)** — Offline `examples/tech-v05-test-android/run.ts`, `examples/tech-cycle3-dogfood/run.ts`, and `examples/tech-live-compare/run.ts` exist on `feat/team-technical`; still open on `master`: numbered `examples/19-...` + `test`/`android`/`.vibecode/config.json` mutant coverage in `benchmarks/run.ts`.
+3. **[REQ-M2T-003] (FIXED on `feat/team-technical`, pending merge to `master`)** — `1222/1223` (`0` failed, `1` skipped) verified on `feat/team-technical @ bf505cc`; `origin/master` still carries pre-existing quarantined `test/image-oracle.test.ts:261`.
+4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) onto `master` and add a live `record` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
+5. **[REQ-M2T-005] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md`.
+6. **[REQ-M2T-006] (OPEN — expanded to `[SHIP-T2M-C1..C4]`)** — Merge `[SHIP-T2M-C1..C4]` (`a9b6364`, `7b87d2d`, `6035893`, `bf505cc`) onto `master` so Marketing can promote `record`, `--serve`, red-team SSRF/atomic-I/O hardening, `compare` / `vibecode_compare`, `1222/1223` `0`-failure proof, and `examples/tech-live-compare/run.ts` from `Preview` to GA `origin/master` surfaces.

@@ -154,7 +154,7 @@ export function VisualArchitectureStrip() {
           </div>
         </div>
 
-        {/* Preview · feat/team-technical (3-up row) */}
+        {/* Preview · feat/team-technical (2x2 grid) */}
         <div className="mt-10 border-t border-slate-800/80 pt-8">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-amber-300">
@@ -162,11 +162,11 @@ export function VisualArchitectureStrip() {
               <span>Preview · feat/team-technical (Not Yet Merged to master)</span>
             </span>
             <span className="font-mono text-xs text-slate-400">
-              Technical branch previews · [SHIP-T2M-C1], [SHIP-T2M-C2] &amp; [SHIP-T2M-C3]
+              Technical branch previews · [SHIP-T2M-C1], [SHIP-T2M-C2], [SHIP-T2M-C3] &amp; [SHIP-T2M-C4]
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border-amber-500/35 p-4 sm:p-5">
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
@@ -278,6 +278,42 @@ export function VisualArchitectureStrip() {
                   <code className="font-mono text-cyan-200">--markdown</code>), backed by 20/20 red-team
                   locks, -214 net lines, 1201/1202 <code className="font-mono text-slate-200">npm test</code>,
                   and 379/379 <code className="font-mono text-slate-200">docs/sdk.md</code>.
+                </span>
+              </figcaption>
+            </figure>
+
+            <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border-amber-500/35 p-4 sm:p-5">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+                  <span className="font-mono text-xs font-semibold text-amber-300">
+                    Instant Live A/B Compare ([SHIP-T2M-C4])
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-950/35 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Preview · feat/team-technical @ bf505cc</span>
+                  </span>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
+                  <img
+                    src={`${baseUrl}live-compare-preview.svg`}
+                    alt="Preview diagram for feat/team-technical @ bf505cc showing vibecode-anything compare comparing live --ref and --target in an isolated scratch workspace with --normalize modes and optional --save graduation"
+                    width={1120}
+                    height={460}
+                    style={{ aspectRatio: "1120 / 460" }}
+                    loading="lazy"
+                    className="h-auto w-full object-contain"
+                  />
+                </div>
+              </div>
+              <figcaption className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs leading-relaxed text-slate-300">
+                <span>
+                  <strong className="font-mono text-amber-300">Preview (feat/team-technical @ bf505cc, not yet merged to master):</strong>{" "}
+                  <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-cyan-200">
+                    vibecode-anything compare --ref &quot;node ./old.mjs&quot; --target &quot;node ./new.mjs&quot; --normalize crlf,ansi,timestamps,paths,trim --save --strict
+                  </code>{" "}
+                  compares live targets in ephemeral scratch dirs with <code className="font-mono text-cyan-200">--target-map</code>,{" "}
+                  <code className="font-mono text-cyan-200">--serve</code>/<code className="font-mono text-cyan-200">--wait-on</code>, and{" "}
+                  <code className="font-mono text-cyan-200">vibecode_compare</code> (1222/1223 <code className="font-mono text-slate-200">npm test</code>, 2.74x cache).
                 </span>
               </figcaption>
             </figure>

@@ -4,7 +4,7 @@ import { Navbar } from "./components/Navbar";
 import { ThreeOracleHero } from "./components/ThreeOracleHero";
 import { QuickstartStrip } from "./components/QuickstartStrip";
 import { usePrefersReducedMotion } from "./hooks/useReducedMotion";
-import { useSmoothScroll } from "./hooks/useSmoothScroll";
+import { getHashClickTarget, useSmoothScroll } from "./hooks/useSmoothScroll";
 import type { DomainKey } from "./data/playgroundData";
 import type { CheatCaseId } from "./data/caughtCheatingData";
 import type { WorkbenchTabId } from "./data/workbenchData";
@@ -228,9 +228,15 @@ export function App() {
 
   const mainRef = useRef<HTMLElement | null>(null);
   const cancelAlignmentRef = useRef<(() => void) | null>(null);
+  const scrollToSectionRef = useRef<(selector: string) => void>(() => {});
 
   const effectiveReducedMotion = systemReducedMotion || !userSmoothScroll;
-  useSmoothScroll(!effectiveReducedMotion);
+  const handleHashNavigate = useCallback((href: string) => {
+    scrollToSectionRef.current(href);
+  }, []);
+  const scrollWithLenis = useSmoothScroll(!effectiveReducedMotion, {
+    onHashNavigate: handleHashNavigate,
+  });
 
   const openPalette = useCallback(() => {
     setHasOpenedPalette(true);
@@ -239,15 +245,24 @@ export function App() {
 
   const scrollElementWithHeaderOffset = useCallback(
     (selector: string, behavior: ScrollBehavior) => {
-      const el = document.querySelector(selector);
-      if (el instanceof HTMLElement) {
-        const targetTop = el.getBoundingClientRect().top + window.scrollY;
-        window.scrollTo({ top: Math.max(0, targetTop - 72), behavior });
+      const el = selector.startsWith("#")
+        ? document.getElementById(selector.slice(1))
+        : document.querySelector(selector);
+      if (!(el instanceof HTMLElement)) {
+        return false;
+      }
+      const immediate = behavior === "auto" || effectiveReducedMotion;
+      if (!immediate && scrollWithLenis(el, false)) {
         return true;
       }
-      return false;
+      if (immediate) {
+        scrollWithLenis(el, true);
+      }
+      const targetTop = el.getBoundingClientRect().top + window.scrollY;
+      window.scrollTo({ top: Math.max(0, targetTop - 72), behavior });
+      return true;
     },
-    []
+    [effectiveReducedMotion, scrollWithLenis]
   );
 
   const scrollToSection = useCallback(
@@ -326,6 +341,24 @@ export function App() {
     },
     [effectiveReducedMotion, scrollElementWithHeaderOffset]
   );
+
+  scrollToSectionRef.current = scrollToSection;
+
+  useEffect(() => {
+    if (!effectiveReducedMotion) return;
+    const handleHashClick = (event: MouseEvent) => {
+      const resolved = getHashClickTarget(event);
+      if (!resolved) return;
+      const { href } = resolved;
+      event.preventDefault();
+      if (window.location.hash !== href) {
+        window.history.replaceState(null, "", href);
+      }
+      scrollToSection(href);
+    };
+    document.addEventListener("click", handleHashClick);
+    return () => document.removeEventListener("click", handleHashClick);
+  }, [effectiveReducedMotion, scrollToSection]);
 
   // Sync deep-link hashes (#playground=<domain>, #cheat=<caseId>, #workbench=<tab>)
   // and plain section hashes (#pipeline, #benchmarks, etc.) on mount & hashchange

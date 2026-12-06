@@ -287,3 +287,37 @@
   - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`42 / 42` passed** (`0` failed, `0` skipped).
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - `1440x900`, `1024x768`, `375x812`, `65px` single-row `Navbar`, CLI Wizard flag scoping across all 8 domains & 4 actions, `/#report=ci-sarif` & `/#report=diagnose-flake` at `71.8px`, WAI-ARIA `ArrowLeft`/`ArrowRight`/`Home`/`End`, `Ctrl+K` `nav-report-sarif` jump, `7/7` `VisualArchitectureStrip` SVGs, and standalone `docs/index.html`: **PASS**.
+
+
+---
+
+## [MKT-C9] Cycle 9 — Periodic Audit, Hash-Click Realignment & `[SHIP-T2M-C4]` Live Compare Preview (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 8 `b2329df`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `bf505cc` / `0921c75` (`[SHIP-T2M-C4]` Instant Live A/B Differential Runner `compare` & `vibecode_compare`) alongside `[SHIP-T2M-C1..C3]` (`a9b6364`, `7b87d2d`, `6035893`)
+
+### Cycle 9 Deliverables (M1 + M2 + M3)
+
+#### M1 — Periodic Audit: Hash-Click Realignment & `2x2` Preview Strip (`site/src/**`)
+- **Hash-Click + Lazy-Hydration Realignment (`site/src/hooks/useSmoothScroll.ts`, `site/src/App.tsx`):** Registered `handleHashClick` synchronously behind `if (!enabled ...)` gating (preserving `0` `lenis`/`gsap` requests under `prefers-reduced-motion: reduce`), updated `window.history.replaceState` on `#section` clicks, computed numeric `top - 72` (avoiding Lenis `scroll-mt-20` double-offset), returned `SmoothScrollToFn` to synchronize `MutationObserver`/`ResizeObserver` realignment with `lenis.resize()` + `lenis.scrollTo(..., { immediate: true, force: true })`, and added reduced-motion hash-click realignment in `App.tsx`.
+- **`2x2` Preview Architecture Strip (`site/src/components/VisualArchitectureStrip.tsx`):** Promoted the `Preview · feat/team-technical` grid from `lg:grid-cols-3` to `lg:grid-cols-2` (`2x2`, matching `Live on master`) adding `live-compare-preview.svg` (`8` total `<img>` tags with `width`/`height`/`aspectRatio` and `Preview` + `feat/team-technical` within `±8` lines of preview commands).
+
+#### M2 — `[SHIP-T2M-C4]` Preview SVG/Guide, Prerequisites Audit & Sync (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Live Compare Preview SVG (`assets/live-compare-preview.svg` + byte-for-byte mirror `site/public/live-compare-preview.svg`):** Added `viewBox="0 0 1120 460"` diagram badged `PREVIEW · feat/team-technical @ bf505cc`, `1222/1223 npm test`, `0 .vibecode/ residue`, `Not yet on master` across 4 stages (`01 Live Ref + Target`, `02 Ephemeral Isolation`, `03 Parity + Anti-Cheat`, `04 Graduate or Clean`); `64` `<text>` nodes verified via headless Chrome `getBBox()` with `0` `viewBox-overflow` and `0` `rect-overflow`, zero `#475569`/`#64748b` fills, and zero XSS/external URLs.
+- **`[SHIP-T2M-C4]` Preview Guide (`marketing/guides/live-compare-preview.md`):** Documented `vibecode-anything compare`, `vibecode_compare`, `examples/tech-live-compare/run.ts` (`6.59s`), `--ref`, `--target`, `--target-map`, `--normalize crlf,ansi,timestamps,paths,trim`, `--save`, `--serve`, `--wait-on`, pre-WHATWG IPv4 SSRF guard, `skipWorkspaceHoldouts`, `1222/1223` `npm test`, `128/128` vs `0/128` (`2.74x` `--cache`), `32` CLI / `11` MCP, `10` SDK exports, `77`-line `SKILL.md`, and `0` runtime deps, with top-15-line `> [!IMPORTANT]` banner and inline backticks for branch-only files.
+- **Periodic Audit Prerequisites (`marketing/comparisons/vs-snapshot-and-e2e.md`):** Added `## 4. When vibecode-anything Does Not Fit (Prerequisites)` (strictly `origin/master`-only, zero puffery) covering exploratory greenfield without baseline, component unit tests (`--domain test --no-default-probes`), subjective prose (`vs-llm-as-judge.md`), and `Node.js >= 20` / Chrome/Playwright/ADB runtime prerequisites; verified `vs-property-based-and-fuzzing.md` prerequisites.
+- **Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Indexed `bf505cc`, `guides/live-compare-preview.md`, and `../assets/live-compare-preview.svg`, and appended `## [MKT-C9] -> Tech & Orca Sync` updating `[REQ-M2T-001]`..`[REQ-M2T-006]`.
+
+#### M3 — Cycle 9 Audit & Preview Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Updated `loadTechnicalPreviewSurface()`, `hasFileLevelPreviewBanner` / `previewDocs` (`live-compare-preview.md`), `vs-snapshot-and-e2e.md` & `vs-property-based-and-fuzzing.md` prerequisite checks, `live-compare-preview.svg` mirror/contrast/Preview checks, `VisualArchitectureStrip` `2x2` (`>= 8` `<img>` tags), and `useSmoothScroll.ts` + `App.tsx` hash-click realignment assertions.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS `site/dist/assets/index-B3o0auLR.js` = **`42,024` bytes** (`< 46,080` bytes / `45 KiB`), zero `three-`/`gsap-` `modulepreload` tags, **`0` `three-*.js` / `0` `gsap-*.js` / `0` `lenis-*.js` network requests** under `prefers-reduced-motion: reduce`.
+  - `docs/index.html`: untouched at **`86,745 / 90,500` bytes** (`3,755` bytes headroom, zero external requests/errors, `docs/demo/index.html` untouched).
+  - `assets/live-compare-preview.svg`: `15,419` bytes (`SHA-256 72e4b0a8...` identical across `assets/`, `site/public/`, `site/dist/`); headless Chrome `getBBox()` confirmed **`0` `viewBox-overflow`, `0` `rect-overflow`, `0` text overlaps, and `0` `#475569`/`#64748b` text fills** across all `9` Cycle 1–9 audited SVGs + `site/public/og-image.svg`.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`44 / 44` passed** (`0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - `1440x900`, `1024x768`, `375x812`, `65px` single-row `Navbar`, `8/8` `2x2 + 2x2` `VisualArchitectureStrip` SVGs, cold hash-clicks on `quickstart-report-explorer-link`, `#case-studies`, `#workbench`, and mobile drawer settling cleanly at `71.5px`–`72.4px` in both normal & `prefers-reduced-motion: reduce` modes: **PASS**.
