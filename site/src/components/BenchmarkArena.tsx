@@ -130,6 +130,7 @@ export function BenchmarkArena() {
                 type="button"
                 onClick={() => setFilter(f.id)}
                 data-testid={`benchmark-filter-${f.id}`}
+                aria-pressed={active}
                 className={`relative rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
                   active
                     ? "border-cyan-400/60 text-slate-950"

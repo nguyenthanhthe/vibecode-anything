@@ -455,7 +455,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
               {/* Command Input Prompt */}
               <form
                 onSubmit={handleSubmit}
-                className="flex items-center gap-2 border-t border-slate-800/90 bg-[#070B12] px-4 py-3"
+                className="flex items-center gap-2 border-t border-slate-800/90 bg-[#070B12] px-4 py-3 transition-[border-color,box-shadow] focus-within:border-cyan-400/60 focus-within:ring-1 focus-within:ring-cyan-400/40"
               >
                 <span className="font-mono text-sm font-bold text-emerald-400" aria-hidden="true">
                   $
@@ -473,7 +473,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
                   placeholder="Type vibecode discover, vibecode verify, vibecode export-schema, or help..."
                   autoComplete="off"
                   spellCheck={false}
-                  className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none sm:text-sm"
+                  className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-400 focus-visible:outline-none sm:text-sm"
                 />
                 <button
                   type="submit"

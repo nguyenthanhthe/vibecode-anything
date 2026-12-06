@@ -134,12 +134,12 @@ export function EcosystemHub() {
                     >
                       {copiedField === "install" ? (
                         <>
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                           <span>Copied</span>
                         </>
                       ) : (
                         <>
-                          <Copy className="h-3.5 w-3.5" />
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Copy</span>
                         </>
                       )}
@@ -166,16 +166,17 @@ export function EcosystemHub() {
                   <button
                     type="button"
                     onClick={() => handleCopy("code", activeTab.code)}
+                    aria-label={`Copy ${activeTab.configTitle} snippet`}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-cyan-200"
                   >
                     {copiedField === "code" ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                         <span>Copied</span>
                       </>
                     ) : (
                       <>
-                        <Copy className="h-3.5 w-3.5" />
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Copy snippet</span>
                       </>
                     )}

@@ -1,32 +1,97 @@
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { Navbar } from "./components/Navbar";
 import { ThreeOracleHero } from "./components/ThreeOracleHero";
 import { QuickstartStrip } from "./components/QuickstartStrip";
-import { PipelineShowcase } from "./components/PipelineShowcase";
-import { VisualArchitectureStrip } from "./components/VisualArchitectureStrip";
-import { CaughtCheatingShowcase } from "./components/CaughtCheatingShowcase";
-import { OraclePlayground } from "./components/OraclePlayground";
-import { BenchmarkArena } from "./components/BenchmarkArena";
-import { InteractiveTerminal } from "./components/InteractiveTerminal";
-import { ConfigExportWorkbench } from "./components/ConfigExportWorkbench";
-import { EcosystemHub } from "./components/EcosystemHub";
-import { CommandPalette } from "./components/CommandPalette";
-import { Footer } from "./components/Footer";
 import { usePrefersReducedMotion } from "./hooks/useReducedMotion";
 import { useSmoothScroll } from "./hooks/useSmoothScroll";
-import { DOMAIN_SCENARIOS, type DomainKey } from "./data/playgroundData";
-import { CAUGHT_CHEATING_CASES, type CheatCaseId } from "./data/caughtCheatingData";
-import { WORKBENCH_TABS, type WorkbenchTabId } from "./data/workbenchData";
+import type { DomainKey } from "./data/playgroundData";
+import type { CheatCaseId } from "./data/caughtCheatingData";
+import type { WorkbenchTabId } from "./data/workbenchData";
 
-const VALID_DOMAINS = new Set<DomainKey>(DOMAIN_SCENARIOS.map((d) => d.id));
-const VALID_CHEAT_CASES = new Set<CheatCaseId>(CAUGHT_CHEATING_CASES.map((c) => c.id));
-const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(WORKBENCH_TABS.map((t) => t.id));
+const PipelineShowcase = lazy(() =>
+  import("./components/PipelineShowcase").then((m) => ({ default: m.PipelineShowcase }))
+);
+const VisualArchitectureStrip = lazy(() =>
+  import("./components/VisualArchitectureStrip").then((m) => ({
+    default: m.VisualArchitectureStrip,
+  }))
+);
+const CaughtCheatingShowcase = lazy(() =>
+  import("./components/CaughtCheatingShowcase").then((m) => ({
+    default: m.CaughtCheatingShowcase,
+  }))
+);
+const OraclePlayground = lazy(() =>
+  import("./components/OraclePlayground").then((m) => ({ default: m.OraclePlayground }))
+);
+const BenchmarkArena = lazy(() =>
+  import("./components/BenchmarkArena").then((m) => ({ default: m.BenchmarkArena }))
+);
+const InteractiveTerminal = lazy(() =>
+  import("./components/InteractiveTerminal").then((m) => ({ default: m.InteractiveTerminal }))
+);
+const ConfigExportWorkbench = lazy(() =>
+  import("./components/ConfigExportWorkbench").then((m) => ({
+    default: m.ConfigExportWorkbench,
+  }))
+);
+const EcosystemHub = lazy(() =>
+  import("./components/EcosystemHub").then((m) => ({ default: m.EcosystemHub }))
+);
+const Footer = lazy(() =>
+  import("./components/Footer").then((m) => ({ default: m.Footer }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+
+export const VALID_DOMAIN_IDS = [
+  "cli",
+  "test",
+  "android",
+  "openapi",
+  "web",
+  "graphql",
+  "media",
+  "repo",
+] as const satisfies readonly DomainKey[];
+
+export const VALID_CHEAT_IDS = [
+  "cheat-stub",
+  "cheat-overfit",
+  "cheat-tamper",
+  "honest-cli",
+] as const satisfies readonly CheatCaseId[];
+
+export const VALID_WORKBENCH_IDS = [
+  "config",
+  "exporters",
+  "ci-gate",
+] as const satisfies readonly WorkbenchTabId[];
+
+const VALID_DOMAINS = new Set<DomainKey>(VALID_DOMAIN_IDS);
+const VALID_CHEAT_CASES = new Set<CheatCaseId>(VALID_CHEAT_IDS);
+const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(VALID_WORKBENCH_IDS);
+
+const PLAIN_SECTION_HASHES = new Set([
+  "hero",
+  "quickstart",
+  "pipeline",
+  "visual-architecture",
+  "caught-cheating",
+  "playground",
+  "benchmarks",
+  "terminal",
+  "workbench",
+  "ecosystem",
+]);
 
 type ParsedDeepLink =
   | { kind: "playground"; domain: DomainKey }
   | { kind: "cheat"; caseId: CheatCaseId }
   | { kind: "workbench"; tab: WorkbenchTabId }
+  | { kind: "section"; selector: string }
   | null;
 
 function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
@@ -44,6 +109,9 @@ function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
     const candidate = trimmed.slice("workbench=".length) as WorkbenchTabId;
     return VALID_WORKBENCH_TABS.has(candidate) ? { kind: "workbench", tab: candidate } : null;
   }
+  if (PLAIN_SECTION_HASHES.has(trimmed)) {
+    return { kind: "section", selector: `#${trimmed}` };
+  }
   return null;
 }
 
@@ -58,6 +126,28 @@ const INITIAL_DOMAIN_BUGS: Record<DomainKey, boolean> = {
   repo: false,
 };
 
+interface SectionFallbackProps {
+  id: string;
+  minHeight: string;
+  label: string;
+}
+
+function SectionFallback({ id, minHeight, label }: SectionFallbackProps) {
+  return (
+    <section
+      id={id}
+      aria-label={label}
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-16 sm:py-20"
+      style={{ minHeight }}
+    >
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="h-4 w-44 animate-pulse rounded bg-slate-800/70" />
+        <div className="mt-4 h-9 w-80 max-w-full animate-pulse rounded-lg bg-slate-800/50" />
+      </div>
+    </section>
+  );
+}
+
 export function App() {
   const systemReducedMotion = usePrefersReducedMotion();
   const [userSmoothScroll, setUserSmoothScroll] = useState(true);
@@ -65,6 +155,7 @@ export function App() {
 
   const [heroBugInjected, setHeroBugInjected] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [hasOpenedPalette, setHasOpenedPalette] = useState(false);
 
   const [activeDomain, setActiveDomain] = useState<DomainKey>(() => {
     if (typeof window === "undefined") return "cli";
@@ -84,51 +175,145 @@ export function App() {
   const [bugByDomain, setBugByDomain] = useState<Record<DomainKey, boolean>>(INITIAL_DOMAIN_BUGS);
   const [runSignal, setRunSignal] = useState(0);
 
+  const mainRef = useRef<HTMLElement | null>(null);
+  const cancelAlignmentRef = useRef<(() => void) | null>(null);
+
   const effectiveReducedMotion = systemReducedMotion || !userSmoothScroll;
   useSmoothScroll(!effectiveReducedMotion);
 
-  const scrollToSection = useCallback(
-    (selector: "#playground" | "#caught-cheating" | "#workbench") => {
+  const openPalette = useCallback(() => {
+    setHasOpenedPalette(true);
+    setPaletteOpen(true);
+  }, []);
+
+  const scrollElementWithHeaderOffset = useCallback(
+    (selector: string, behavior: ScrollBehavior) => {
       const el = document.querySelector(selector);
       if (el instanceof HTMLElement) {
-        el.scrollIntoView({ behavior: effectiveReducedMotion ? "auto" : "smooth", block: "start" });
+        const targetTop = el.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top: Math.max(0, targetTop - 72), behavior });
+        return true;
       }
+      return false;
     },
-    [effectiveReducedMotion]
+    []
   );
 
-  // Sync deep-link hashes (#playground=<domain>, #cheat=<caseId>, #workbench=<tab>) on mount & hashchange
-  // while leaving plain section anchors (#playground, #caught-cheating, #workbench, etc.) untouched
-  useEffect(() => {
-    const initial = parseDeepLinkHash(window.location.hash);
-    if (initial?.kind === "playground") {
-      setActiveDomain(initial.domain);
-      window.requestAnimationFrame(() => scrollToSection("#playground"));
-    } else if (initial?.kind === "cheat") {
-      setSelectedCheatId(initial.caseId);
-      window.requestAnimationFrame(() => scrollToSection("#caught-cheating"));
-    } else if (initial?.kind === "workbench") {
-      setActiveWorkbenchTab(initial.tab);
-      window.requestAnimationFrame(() => scrollToSection("#workbench"));
-    }
+  const scrollToSection = useCallback(
+    (selector: string) => {
+      cancelAlignmentRef.current?.();
+      cancelAlignmentRef.current = null;
 
-    const onHashChange = () => {
-      const parsed = parseDeepLinkHash(window.location.hash);
+      const behavior: ScrollBehavior = effectiveReducedMotion ? "auto" : "smooth";
+      scrollElementWithHeaderOffset(selector, behavior);
+
+      const mainEl = mainRef.current;
+      if (!mainEl) return;
+
+      let active = true;
+      let rafId = 0;
+      let keyTimerId = 0;
+      let lastMainHeight = mainEl.getBoundingClientRect().height;
+
+      const stop = () => {
+        if (!active) return;
+        active = false;
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(timeoutId);
+        window.clearTimeout(keyTimerId);
+        mutationObserver?.disconnect();
+        resizeObserver?.disconnect();
+        window.removeEventListener("wheel", stop);
+        window.removeEventListener("touchstart", stop);
+        window.removeEventListener("keydown", stop);
+        if (cancelAlignmentRef.current === stop) {
+          cancelAlignmentRef.current = null;
+        }
+      };
+
+      const realign = () => {
+        if (!active) return;
+        window.cancelAnimationFrame(rafId);
+        rafId = window.requestAnimationFrame(() => {
+          if (!active) return;
+          scrollElementWithHeaderOffset(selector, "auto");
+        });
+      };
+
+      const mutationObserver =
+        typeof MutationObserver !== "undefined"
+          ? new MutationObserver((mutations) => {
+              if (mutations.length > 0) {
+                realign();
+              }
+            })
+          : null;
+      mutationObserver?.observe(mainEl, { childList: true, subtree: true });
+
+      const resizeObserver =
+        typeof ResizeObserver !== "undefined"
+          ? new ResizeObserver(() => {
+              const nextHeight = mainEl.getBoundingClientRect().height;
+              if (Math.abs(nextHeight - lastMainHeight) > 1) {
+                lastMainHeight = nextHeight;
+                realign();
+              }
+            })
+          : null;
+      resizeObserver?.observe(mainEl);
+
+      window.addEventListener("wheel", stop, { passive: true, once: true });
+      window.addEventListener("touchstart", stop, { passive: true, once: true });
+      keyTimerId = window.setTimeout(() => {
+        if (active) {
+          window.addEventListener("keydown", stop, { passive: true, once: true });
+        }
+      }, 0);
+
+      const timeoutId = window.setTimeout(stop, 4000);
+      cancelAlignmentRef.current = stop;
+    },
+    [effectiveReducedMotion, scrollElementWithHeaderOffset]
+  );
+
+  // Sync deep-link hashes (#playground=<domain>, #cheat=<caseId>, #workbench=<tab>)
+  // and plain section hashes (#pipeline, #benchmarks, etc.) on mount & hashchange
+  useEffect(() => {
+    const applyParsedHash = (parsed: ParsedDeepLink, useRaf: boolean) => {
       if (!parsed) return;
+      const runScroll = (selector: string) => {
+        if (useRaf) {
+          window.requestAnimationFrame(() => scrollToSection(selector));
+        } else {
+          scrollToSection(selector);
+        }
+      };
       if (parsed.kind === "playground") {
         setActiveDomain(parsed.domain);
-        scrollToSection("#playground");
+        runScroll("#playground");
       } else if (parsed.kind === "cheat") {
         setSelectedCheatId(parsed.caseId);
-        scrollToSection("#caught-cheating");
+        runScroll("#caught-cheating");
       } else if (parsed.kind === "workbench") {
         setActiveWorkbenchTab(parsed.tab);
-        scrollToSection("#workbench");
+        runScroll("#workbench");
+      } else if (parsed.kind === "section") {
+        runScroll(parsed.selector);
       }
     };
 
+    applyParsedHash(parseDeepLinkHash(window.location.hash), true);
+
+    const onHashChange = () => {
+      applyParsedHash(parseDeepLinkHash(window.location.hash), false);
+    };
+
     window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      cancelAlignmentRef.current?.();
+      cancelAlignmentRef.current = null;
+    };
   }, [scrollToSection]);
 
   // Global Cmd+K / Ctrl+K shortcut for instant Command Palette toggle
@@ -136,6 +321,7 @@ export function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        setHasOpenedPalette(true);
         setPaletteOpen((prev) => !prev);
       }
     };
@@ -196,12 +382,19 @@ export function App() {
   return (
     <MotionConfig reducedMotion={effectiveReducedMotion ? "always" : "user"}>
       <div className="min-h-screen bg-[#05070B] text-slate-100">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border focus:border-cyan-400 focus:bg-[#0A0F18] focus:px-4 focus:py-2 focus:font-mono focus:text-xs focus:font-semibold focus:text-cyan-200"
+        >
+          Skip to main content
+        </a>
+
         <Navbar
-          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenPalette={openPalette}
           bugInjected={heroBugInjected}
         />
 
-        <main>
+        <main id="main-content" tabIndex={-1} ref={mainRef} className="focus:outline-none">
           <ThreeOracleHero
             bugInjected={heroBugInjected}
             onToggleBug={() => setHeroBugInjected((prev) => !prev)}
@@ -212,53 +405,147 @@ export function App() {
 
           <QuickstartStrip onSelectPresetDomain={handleSelectQuickstartDomain} />
 
-          <PipelineShowcase reducedMotion={effectiveReducedMotion} />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="pipeline"
+                minHeight="820px"
+                label="Loading 5-Stage Pipeline Showcase"
+              />
+            }
+          >
+            <PipelineShowcase reducedMotion={effectiveReducedMotion} />
+          </Suspense>
 
-          <VisualArchitectureStrip />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="visual-architecture"
+                minHeight="620px"
+                label="Loading Visual Proof Architecture Diagrams"
+              />
+            }
+          >
+            <VisualArchitectureStrip />
+          </Suspense>
 
-          <CaughtCheatingShowcase
-            selectedId={selectedCheatId}
-            onSelectCase={handleSelectCheatCase}
-          />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="caught-cheating"
+                minHeight="760px"
+                label="Loading Caught-AI-Cheating Showcase"
+              />
+            }
+          >
+            <CaughtCheatingShowcase
+              selectedId={selectedCheatId}
+              onSelectCase={handleSelectCheatCase}
+            />
+          </Suspense>
 
-          <OraclePlayground
-            activeDomain={activeDomain}
-            onSelectDomain={handleSelectDomain}
-            bugByDomain={bugByDomain}
-            onToggleDomainBug={handleToggleDomainBug}
-            runSignal={runSignal}
-            reducedMotion={effectiveReducedMotion}
-          />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="playground"
+                minHeight="860px"
+                label="Loading Live Differential Oracle Playground"
+              />
+            }
+          >
+            <OraclePlayground
+              activeDomain={activeDomain}
+              onSelectDomain={handleSelectDomain}
+              bugByDomain={bugByDomain}
+              onToggleDomainBug={handleToggleDomainBug}
+              runSignal={runSignal}
+              reducedMotion={effectiveReducedMotion}
+            />
+          </Suspense>
 
-          <BenchmarkArena />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="benchmarks"
+                minHeight="860px"
+                label="Loading Benchmark Arena"
+              />
+            }
+          >
+            <BenchmarkArena />
+          </Suspense>
 
-          <InteractiveTerminal
-            activeDomain={activeDomain}
-            bugActive={bugByDomain[activeDomain]}
-          />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="terminal"
+                minHeight="620px"
+                label="Loading Interactive CLI Sandbox"
+              />
+            }
+          >
+            <InteractiveTerminal
+              activeDomain={activeDomain}
+              bugActive={bugByDomain[activeDomain]}
+            />
+          </Suspense>
 
-          <ConfigExportWorkbench
-            activeTab={activeWorkbenchTab}
-            onSelectTab={handleSelectWorkbenchTab}
-          />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="workbench"
+                minHeight="760px"
+                label="Loading Config & Exporter Workbench"
+              />
+            }
+          >
+            <ConfigExportWorkbench
+              activeTab={activeWorkbenchTab}
+              onSelectTab={handleSelectWorkbenchTab}
+            />
+          </Suspense>
 
-          <EcosystemHub />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="ecosystem"
+                minHeight="720px"
+                label="Loading Ecosystem & MCP Hub"
+              />
+            }
+          >
+            <EcosystemHub />
+          </Suspense>
         </main>
 
-        <Footer onOpenPalette={() => setPaletteOpen(true)} />
+        <Suspense
+          fallback={
+            <div
+              className="border-t border-slate-800/80 bg-[#04060A] py-12"
+              style={{ minHeight: "140px" }}
+            />
+          }
+        >
+          <Footer onOpenPalette={openPalette} />
+        </Suspense>
 
-        <CommandPalette
-          open={paletteOpen}
-          onClose={() => setPaletteOpen(false)}
-          heroBugInjected={heroBugInjected}
-          onToggleHeroBug={() => setHeroBugInjected((prev) => !prev)}
-          forceSvgFallback={forceSvgFallback}
-          onToggleShaderFallback={() => setForceSvgFallback((prev) => !prev)}
-          smoothScrollEnabled={userSmoothScroll && !systemReducedMotion}
-          onToggleSmoothScroll={() => setUserSmoothScroll((prev) => !prev)}
-          onSelectPlaygroundDomain={handleSelectDomainFromPalette}
-          onSelectWorkbenchTab={handleSelectWorkbenchTabFromPalette}
-        />
+        {(hasOpenedPalette || paletteOpen) && (
+          <Suspense fallback={null}>
+            <CommandPalette
+              open={paletteOpen}
+              onClose={() => setPaletteOpen(false)}
+              onNavigateSection={scrollToSection}
+              heroBugInjected={heroBugInjected}
+              onToggleHeroBug={() => setHeroBugInjected((prev) => !prev)}
+              forceSvgFallback={forceSvgFallback}
+              onToggleShaderFallback={() => setForceSvgFallback((prev) => !prev)}
+              smoothScrollEnabled={userSmoothScroll && !systemReducedMotion}
+              onToggleSmoothScroll={() => setUserSmoothScroll((prev) => !prev)}
+              onSelectPlaygroundDomain={handleSelectDomainFromPalette}
+              onSelectWorkbenchTab={handleSelectWorkbenchTabFromPalette}
+            />
+          </Suspense>
+        )}
       </div>
     </MotionConfig>
   );

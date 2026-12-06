@@ -174,3 +174,40 @@
 - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): `33 / 33` passed (`0` failed, `0` skipped).
 - Full `npm test`: `1,158 / 1,159` non-quarantined pass (`6` parallel CPU contention suites passed `100%` in isolated/solo reruns; sole pre-existing quarantined `origin/master` failure `test/image-oracle.test.ts:261`, fixed on `feat/team-technical @ 7b87d2d`).
 - Gate 2 Cold-Start Reviewer + Headless Chromium/Playwright QA (`1440x900`, `1024x768`, `375x812`, all 9 interactive `#benchmarks` category toggles, `benchmark-copy-cmd`, cold `/#workbench=exporters` `0.0px` CLS, `managed-serve-lifecycle.svg` `getBBox()`, standalone `docs/index.html`): PASS.
+
+
+---
+
+## [MKT-C6] Cycle 6 — Periodic Audit, Bundle Split (`-86.5%`), A11y/Keyboard Hardening & SVG Visual QA (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 5 `5c0f69a`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `a9b6364` / `7b87d2d`
+
+### Cycle 6 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Showcase Bundle Split, A11y Hardening & `docs/index.html` Polish (`site/src/**`, `docs/index.html`)
+- **Bundle Splitting (`site/src/App.tsx`, `site/src/hooks/useSmoothScroll.ts`):** Converted all `10` below-the-fold/modal components (`PipelineShowcase`, `VisualArchitectureStrip`, `CaughtCheatingShowcase`, `OraclePlayground`, `BenchmarkArena`, `InteractiveTerminal`, `ConfigExportWorkbench`, `EcosystemHub`, `Footer`, `CommandPalette`) to `React.lazy` + `<Suspense>` with height-reserved `SectionFallback` shells, moved static data imports to `import type` + `VALID_DOMAIN_IDS` / `VALID_CHEAT_IDS` / `VALID_WORKBENCH_IDS`, and moved `lenis`, `gsap`, and `gsap/ScrollTrigger` to dynamic imports inside `useSmoothScroll.ts`. Cut entry JS from `284.56 kB` to **`38,324` bytes (`38.32 kB`, `11.86 kB` gzip, `-86.5%`)** across `23` async chunks with zero `three-` / `gsap-` `modulepreload` links.
+- **Deep-Link & Keyboard UX (`site/src/**`):** Added `#main-content` skip link + `id="main-content" tabIndex={-1}` in `App.tsx`, unified `-72px` header-offset `scrollToSection` across `App.tsx` and `CommandPalette` (with bounded `MutationObserver`/`ResizeObserver` realignment cancelled immediately on `wheel`/`touchstart`/`keydown`), `Navbar` mobile drawer `Escape` close + `menuButtonRef` focus restore + `aria-controls="mobile-navigation-drawer"`, `CommandPalette` `Tab`/`Shift+Tab` dialog focus trap + `previousFocusRef` restore (suppressed on section navigation) + `focus-within` input ring + `aria-hidden="true"` on `<Check>`, `InteractiveTerminal` `focus-within` prompt ring, descriptive `aria-label`s on all copy buttons (`CaughtCheatingShowcase`, `ConfigExportWorkbench`, `EcosystemHub`), and `aria-pressed={active}` on `BenchmarkArena` filter buttons.
+- **`docs/index.html` Polish:** Added `.skip-link` (`#main-content`, `z-index: 50`), preserved `id="top"` on `<body>`, added descriptive `aria-label`s to all `9` remaining `[data-copy-target]` buttons, and upgraded `#64748b` text fills in `.tok-com` and the inline `<svg>` to `#94a3b8` (`84,156 / 90,500` bytes, `6,344` bytes headroom).
+
+#### M2 — SVG `getBBox()` Visual QA Fix & Distribution Cross-Links (`assets/`, `site/public/`, `marketing/`)
+- **SVG Visual QA (`assets/architecture-v05.svg` + byte-for-byte mirror `site/public/architecture-v05.svg`):** Fixed all `6` headless Chrome `getBBox()` `rect-overflow` rows in `w=172` cards (`lines 101, 176, 219, 224, 228, 232`, `font-size` `6.9`–`7.8` keeping full CLI flags/terms intact) plus tightened `4` borderline tight labels (`0 Deps · Node 20+`, `OpenAPI · AsyncAPI · Proto · GQL`, `--max-iterations · --max-minutes`, `--concurrency 1-8 · --var redacted`) so every `<text>` clears its card by `>= 4px`. Headless Chrome `getBBox()` confirmed `0` `viewBox-overflow` and `0` `rect-overflow` across all `6` `assets/` SVGs + `site/public/og-image.svg`.
+- **Distribution Cross-Links (`marketing/`):** Added `v0.5.0` scope note, `../../assets/ci-vault-export-gate.svg` embed (below line 22 preserving top-15-line `actionableRe`), and `[MCP Agent Loop Playbook](mcp-agent-loop-playbook.md)` link in `marketing/guides/ci-parity-and-exporters-playbook.md`; added `v0.5.0` context, `128 / 128` vs `0 / 128` (`18` tasks / `80` invariants, `../../benchmarks/run.ts`), `../../assets/caught-cheating-ab.png`, and `../launches/devto-architecture-deepdive.md` in `marketing/comparisons/vs-self-written-tests.md`; added closing `[Marketing & Distribution Index](../README.md)` cross-links to `marketing/guides/record-proxy-preview.md` and `marketing/guides/managed-serve-preview.md`.
+
+#### M3 — Cycle 6 Enforcement Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Extended `test/marketing-site-seo.test.ts` with bundle-split (`lazy(`/`<Suspense`, `VALID_*_IDS` parity vs data modules, entry `index-*.js < 122,880` bytes, `>= 5` async chunks, zero `three-`/`gsap-` `modulepreload`), a11y (`#main-content` skip links, `Navbar` `Escape` + `aria-controls`, `CommandPalette` focus save/restore + `Tab` trap, descriptive copy button `aria-label`s, `docs/index.html` `id="top"` + zero `#64748b` + `< 90,500` bytes), and `architecture-v05.svg` 6-row `font-size < 8.5` + mirror parity checks.
+- Extended `test/marketing-truth.test.ts` with `subtlePufferyRe` across `marketing/**/*.md` and comment-stripped `site/src/**`, plus cross-link checks for `ci-parity-and-exporters-playbook.md` (`ci-vault-export-gate.svg`) and `vs-self-written-tests.md` (`128 / 128`, `0 / 128`, `benchmarks/run.ts`).
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm --prefix site run typecheck && npm --prefix site run build`: exit `0` (`dist/assets/index-BtcT0CIp.js` = **`38,324` bytes / `38.32 kB`**, `11.86 kB` gzip; `23` async chunks; zero `three-`/`gsap-` `modulepreload`).
+  - `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: exit `0` (`site/dist/demo/index.html` matches `docs/demo/index.html`).
+  - `docs/index.html`: **`84,156 / 90,500` bytes** (`6,344` bytes headroom).
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`38 / 38` passed** (`0` failed, `0` skipped).
+  - Full `npm test`: **`1,163 / 1,164` non-quarantined solo-verified** (sole pre-existing quarantined `origin/master` failure `test/image-oracle.test.ts:261`, fixed on `feat/team-technical @ 7b87d2d`).
+- **Gate 2 — Cold-Start Reviewer & Headless Chrome QA:**
+  - Cold-Start Reviewer: PASS.
+  - Headless Chrome `getBBox()` across all `7` active SVGs (`6` in `assets/` + `site/public/og-image.svg`): **`0` `viewBox-overflow`, `0` `rect-overflow`**.
+  - Reduced-motion (`prefers-reduced-motion: reduce`): **`0` `three-*.js` / `0` `gsap-*.js` / `0` `lenis-*.js` network requests**.
+  - Deep-link & Keyboard QA (`1440x900`, `1024x768`, `375x812`): `12` deep-link runs landing at `rectTop === 72` (clearing `64px` fixed `Navbar`), keyboard `#main-content` skip link, `CommandPalette` `Tab` trap + `Escape` focus restore + navigation focus suppression, `Navbar` mobile drawer `Escape` + focus restore, and standalone `docs/index.html`: **PASS**.

@@ -1306,3 +1306,52 @@ test("Cycle 5 BenchmarkArena 9-category drilldown and product-hunt.md launch kit
     `Product Hunt short description exceeds 260 chars (${shortDesc.length}): "${shortDesc}"`
   );
 });
+
+test("Cycle 6 subtle puffery zero-hype enforcement and marketing guide/comparison proof cross-links", () => {
+  const subtlePufferyRe =
+    /\b(?:magic(?:al(?:ly)?)?|zero-config|killer|ultimate|insane|mind-blowing|unrivaled|unmatched|world-class|state-of-the-art|bulletproof|foolproof|frictionless|10x|100x)\b/i;
+
+  const mdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md files");
+  for (const file of mdFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    const match = content.match(subtlePufferyRe);
+    assert.equal(match?.[0] ?? null, null, `Found banned subtle puffery term "${match?.[0]}" in ${rel}`);
+  }
+
+  const siteFiles = walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]));
+  assert.ok(siteFiles.length > 0, "Expected site/src/**/*.{ts,tsx} files");
+  for (const file of siteFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const stripped = stripTsAndJsxComments(fs.readFileSync(file, "utf8"));
+    const match = stripped.match(subtlePufferyRe);
+    assert.equal(match?.[0] ?? null, null, `Found banned subtle puffery term "${match?.[0]}" in ${rel}`);
+  }
+
+  const ciPlaybookPath = path.join(MARKETING_DIR, "guides", "ci-parity-and-exporters-playbook.md");
+  const ciPlaybook = fs.readFileSync(ciPlaybookPath, "utf8");
+  assert.ok(
+    ciPlaybook.includes("ci-vault-export-gate.svg"),
+    "marketing/guides/ci-parity-and-exporters-playbook.md must embed ci-vault-export-gate.svg"
+  );
+  assert.ok(
+    ciPlaybook.includes("mcp-agent-loop-playbook.md"),
+    "marketing/guides/ci-parity-and-exporters-playbook.md must cross-link mcp-agent-loop-playbook.md"
+  );
+
+  const vsSelfPath = path.join(MARKETING_DIR, "comparisons", "vs-self-written-tests.md");
+  const vsSelf = fs.readFileSync(vsSelfPath, "utf8");
+  assert.ok(
+    vsSelf.includes("128 / 128") && vsSelf.includes("0 / 128"),
+    "marketing/comparisons/vs-self-written-tests.md must cite 128 / 128 vs 0 / 128 benchmark proof"
+  );
+  assert.ok(
+    vsSelf.includes("benchmarks/run.ts"),
+    "marketing/comparisons/vs-self-written-tests.md must reference benchmarks/run.ts"
+  );
+  assert.ok(
+    vsSelf.includes("caught-cheating-ab.png"),
+    "marketing/comparisons/vs-self-written-tests.md must cross-link caught-cheating-ab.png"
+  );
+});

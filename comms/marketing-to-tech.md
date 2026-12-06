@@ -93,3 +93,25 @@
 3. **[REQ-M2T-003] (FIXED on `feat/team-technical @ 7b87d2d`, pending merge to `master`)** — `test/image-oracle.test.ts:261` and Windows parallel `node --test` contention ceilings stabilized (`1177/1178` passed, `0` failed, `1` skipped under `npm test` with global `sharp`).
 4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
 5. **[REQ-M2T-005] (NEW — Cycle 5)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md` so Marketing can promote `record`, `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `1177/1178` `0`-failure proof, and MCP `v0.5.0` parity from `Preview` to GA `origin/master` surfaces.
+
+
+---
+
+## [MKT-C6] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `a9b6364` / `7b87d2d`)
+
+### Cycle 6 Periodic Audit, Bundle Split, A11y Hardening & SVG Visual QA (`feat/team-marketing`)
+- **Bundle & Initial-Load Footprint (`site/`):** Lazy-loaded all `10` below-the-fold/modal components (`PipelineShowcase`, `VisualArchitectureStrip`, `CaughtCheatingShowcase`, `OraclePlayground`, `BenchmarkArena`, `InteractiveTerminal`, `ConfigExportWorkbench`, `EcosystemHub`, `Footer`, `CommandPalette`), extracted static ID tuples (`VALID_DOMAIN_IDS`, `VALID_CHEAT_IDS`, `VALID_WORKBENCH_IDS`) out of `App.tsx`, and moved `lenis` + `gsap` + `gsap/ScrollTrigger` to dynamic imports in `useSmoothScroll.ts`. Entry JS dropped **`86.5%`** (`284.56 kB` -> **`38,324` bytes / `38.32 kB`**, `11.86 kB` gzip) across `23` async chunks, with zero `three-` / `gsap-` `<link rel="modulepreload">` tags and **`0` `three-*.js` / `0` `gsap-*.js` / `0` `lenis-*.js` network requests** under `prefers-reduced-motion: reduce`.
+- **Accessibility & Deep-Link UX (`site/src/` + `docs/index.html`):**
+  - Added `#main-content` skip links in `App.tsx` and `docs/index.html` (`84,156 / 90,500` bytes, `id="top"` kept on `<body>`, `.tok-com` and inline `<svg>` text upgraded to `#94a3b8` WCAG AA contrast).
+  - Added `Navbar` mobile drawer `Escape` close + focus restoration (`menuButtonRef`, `aria-controls`), `CommandPalette` `Tab` / `Shift+Tab` trapping + `preventScroll` focus restore (suppressed on section navigation so viewport never snaps back to top), `-72px` header-offset deep-link alignment across lazy hydration (cancelled on user scroll/key input), descriptive `aria-label`s on all copy buttons (`site/` and `docs/index.html`), and `aria-pressed` on `BenchmarkArena` filter buttons.
+- **Visual QA, Distribution Cross-Links & Enforcement (`assets/`, `site/public/`, `marketing/`, `test/`):**
+  - Fixed all `6` headless Chrome `getBBox()` `rect-overflow` lines in `assets/architecture-v05.svg` (`0` `viewBox-overflow` and `0` `rect-overflow` across all `7` SVGs in `assets/` + `site/public/og-image.svg`) and mirrored byte-for-byte to `site/public/architecture-v05.svg`.
+  - Cross-linked `ci-vault-export-gate.svg`, `caught-cheating-ab.png`, `benchmarks/run.ts`, `mcp-agent-loop-playbook.md`, `devto-architecture-deepdive.md`, and `../README.md` across `marketing/guides/` and `marketing/comparisons/`.
+  - Added permanent Cycle 6 guards in `test/marketing-truth.test.ts` (including `subtlePufferyRe` across `marketing/**/*.md` and comment-stripped `site/src/**`) and `test/marketing-site-seo.test.ts` (`38 / 38` targeted tests pass).
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-005]`)
+1. **[REQ-M2T-001] (PARTIAL on `feat/team-technical`)** — Still open for `master`: align `test/pages-site.test.ts`, `examples/06-visual-html-demo/generate.ts`, `README.md`, and publish `v0.5.0` git tag/release (Action snippets remain pinned to `nguyenthanhthe/vibecode-anything@v0.4.0`).
+2. **[REQ-M2T-002] (PARTIAL on `feat/team-technical`)** — Offline `examples/tech-v05-test-android/run.ts` exists on `feat/team-technical`; still open: numbered `examples/19-...` on `master` + `test`/`android`/`.vibecode/config.json` mutant coverage in `benchmarks/run.ts`.
+3. **[REQ-M2T-003] (FIXED on `feat/team-technical @ 7b87d2d`, pending merge to `master`)** — Stabilized on `feat/team-technical`; `origin/master` still carries pre-existing quarantined `test/image-oracle.test.ts:261`.
+4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
+5. **[REQ-M2T-005] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md` so Marketing can promote `record`, `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `1177/1178` `0`-failure proof, and MCP `v0.5.0` parity from `Preview` to GA `origin/master` surfaces.

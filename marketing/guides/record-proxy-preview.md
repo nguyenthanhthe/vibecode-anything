@@ -78,4 +78,4 @@ Recording live HTTP traffic requires hard boundaries so proxies cannot become SS
   - `export-tests --format node-test` executes cleanly (`exit 0`)
   - Stdio MCP `vibecode_verify` returns `3 / 3` with holdouts redacted.
 
-See [Security & Redaction Policy](../../SECURITY.md) for the full vault isolation and redaction threat model.
+See [Security & Redaction Policy](../../SECURITY.md) for the full vault isolation and redaction threat model, or return to the [Marketing & Distribution Index](../README.md).

@@ -21,6 +21,10 @@ Use [`action.yml`](../../action.yml) in GitHub Actions to run `verify`, generate
     baseline: ".vibecode/baseline-report.json"
 ```
 
+> **Verified scope (`origin/master` `v0.5.0`):** `action.yml` (`nguyenthanhthe/vibecode-anything@v0.4.0`), `diff --baseline`, `report`, `lint --strength`, `flake`, and all `12` zero-dependency exporters run on `origin/master` (`v0.5.0`, `0` runtime dependencies).
+
+![CI gate, vault boundary, and 12 exporters](../../assets/ci-vault-export-gate.svg)
+
 ---
 
 ## 2. Generate CI Pipelines with `export-ci`
@@ -86,4 +90,4 @@ vibecode-anything flake --target "node ./dist/server.js" --runs 3 --pretty
 vibecode-anything diagnose --brief --pretty
 ```
 
-See [Example 18 (`export-ci`)](../../examples/18-proto-ci-export/README.md) and [Example 09 (`diff --baseline`)](../../examples/09-http-file-regression/README.md).
+See [Example 18 (`export-ci`)](../../examples/18-proto-ci-export/README.md), [Example 09 (`diff --baseline`)](../../examples/09-http-file-regression/README.md), and the [MCP Agent Loop Playbook](mcp-agent-loop-playbook.md).

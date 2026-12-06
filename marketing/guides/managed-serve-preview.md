@@ -105,4 +105,4 @@ vibecode-anything run --config .vibecode/config.json --agent claude --max-iterat
   - `examples/tech-v05-test-android/run.ts`: `exit 0` (`25.10s`) — exercises `--domain test`, `--domain android --device`, `--no-default-probes`, `.vibecode/config.json` argv arrays, and MCP `v0.5.0` parity (`10` tools, `4` resources, `2` prompts).
 - **Benchmark & Footprint:** `128 / 128` (`100.0%`) Oracle caught vs `0 / 128` (`0.0%`) naive baseline (`18` tasks, `80` invariants, `9` categories; `1.58x` `--cache` replay on `feat/team-technical`), `0` runtime dependencies (`"dependencies": {}`), `skills/vibecode-anything/SKILL.md` at `77` lines (`< 80`).
 
-See [Security & Redaction Policy](../../SECURITY.md) for the full vault isolation and redaction threat model.
+See [Security & Redaction Policy](../../SECURITY.md) for the full vault isolation and redaction threat model, or return to the [Marketing & Distribution Index](../README.md).

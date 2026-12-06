@@ -75,7 +75,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--sky); outline-o
 .code-title { font-weight: 700; font-size: 15px; color: var(--text); }
 .code-tag { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--emerald-soft); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.4); }
 .code-block { margin: 0; padding: 16px 18px; background: var(--surface-3); border: 1px solid var(--border); border-radius: 11px; font-family: var(--font-mono); font-size: 13px; line-height: 1.65; color: #e2e8f0; overflow-x: auto; tab-size: 2; }
-.tok-com { color: #64748b; }
+.tok-com { color: #94a3b8; }
 .tok-cmd { color: #38bdf8; font-weight: 600; }
 .tok-flag { color: #86efac; }
 .tok-str { color: #fde68a; }
@@ -127,6 +127,8 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--sky); outline-o
 .star-cta { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border-strong); color: #fde68a; font-weight: 600; font-size: 13px; }
 .star-cta:hover { text-decoration: none; border-color: var(--amber); background: #273449; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.skip-link { position: fixed; left: -9999px; top: 14px; z-index: 50; padding: 10px 16px; border-radius: 8px; background: var(--bg-slate); border: 2px solid var(--sky); color: var(--text); font-size: 13px; font-weight: 700; }
+.skip-link:focus { left: 16px; text-decoration: none; }
 @media (max-width: 960px) {
 .kpi-grid, .pillar-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .bench-summary { grid-template-columns: 1fr; }
@@ -141,7 +143,8 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--sky); outline-o
 }
 </style>
 </head>
-<body>
+<body id="top">
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <header class="navbar">
 <div class="container nav-inner">
 <a class="brand" href="#top" aria-label="vibecode-anything home">
@@ -162,7 +165,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--sky); outline-o
 </nav>
 </div>
 </header>
-<main id="top">
+<main id="main-content" tabindex="-1">
 <section class="hero">
 <div class="container">
 <div class="hero-eyebrow">
@@ -306,7 +309,7 @@ Every rebuild runs inside a tamper-checked loop with fresh agent context, isolat
 <rect x="34" y="82" width="24" height="17" rx="4" fill="#0c4a6e"/>
 <text x="46" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#7dd3fc">01</text>
 <text x="66" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Any Reference</text>
-<text x="34" y="112" class="fm" font-size="9.5" fill="#64748b">6 domains + HAR &amp; YAML</text>
+<text x="34" y="112" class="fm" font-size="9.5" fill="#94a3b8">6 domains + HAR &amp; YAML</text>
 <rect x="34" y="126" width="170" height="36" rx="7" fill="#0b1220" stroke="#1e293b"/>
 <text x="46" y="142" class="fs" font-size="11" font-weight="600" fill="#e2e8f0">CLI / Script</text>
 <text x="46" y="155" class="fm" font-size="9" fill="#94a3b8">--fs-diff · --from-commands</text>
@@ -328,15 +331,15 @@ Every rebuild runs inside a tamper-checked loop with fresh agent context, isolat
 <rect x="254" y="82" width="24" height="17" rx="4" fill="#1e1b4b"/>
 <text x="266" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#a5b4fc">02</text>
 <text x="286" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Deterministic Ingest</text>
-<text x="254" y="112" class="fm" font-size="9.5" fill="#64748b">Contract · Spec · Vault</text>
+<text x="254" y="112" class="fm" font-size="9.5" fill="#94a3b8">Contract · Spec · Vault</text>
 <rect x="254" y="130" width="170" height="58" rx="8" fill="#0b1220" stroke="#26334d"/>
 <text x="264" y="149" class="fm" font-size="10.5" font-weight="700" fill="#c7d2fe">.vibecode/contract.json</text>
 <text x="264" y="165" class="fs" font-size="10" fill="#94a3b8">Hard &amp; soft invariants</text>
-<text x="264" y="179" class="fm" font-size="9" fill="#64748b">v0.2 schema · vertical slices</text>
+<text x="264" y="179" class="fm" font-size="9" fill="#94a3b8">v0.2 schema · vertical slices</text>
 <rect x="254" y="198" width="170" height="58" rx="8" fill="#0b1220" stroke="#26334d"/>
 <text x="264" y="217" class="fm" font-size="10.5" font-weight="700" fill="#e2e8f0">.vibecode/SPEC.md</text>
 <text x="264" y="233" class="fs" font-size="10" fill="#94a3b8">Zero-assumption spec</text>
-<text x="264" y="247" class="fm" font-size="9" fill="#64748b">golden traces · deterministic</text>
+<text x="264" y="247" class="fm" font-size="9" fill="#94a3b8">golden traces · deterministic</text>
 <rect x="254" y="266" width="170" height="68" rx="8" fill="#0c192c" stroke="#38bdf8" stroke-width="1.2"/>
 <text x="264" y="286" class="fm" font-size="10.5" font-weight="700" fill="#7dd3fc">~/.vibecode-vault/</text>
 <text x="264" y="304" class="fs" font-size="10.5" font-weight="600" fill="#e0f2fe">Isolated Holdouts</text>
@@ -347,7 +350,7 @@ Every rebuild runs inside a tamper-checked loop with fresh agent context, isolat
 <rect x="474" y="82" width="24" height="17" rx="4" fill="#451a03"/>
 <text x="486" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#fbbf24">03</text>
 <text x="506" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Goldfish Run Loop</text>
-<text x="474" y="112" class="fm" font-size="9.5" fill="#64748b">Fresh context per slice</text>
+<text x="474" y="112" class="fm" font-size="9.5" fill="#94a3b8">Fresh context per slice</text>
 <rect x="474" y="130" width="170" height="58" rx="8" fill="#17140d" stroke="#78350f"/>
 <text x="484" y="149" class="fs" font-size="11" font-weight="700" fill="#fde68a">Stateless Repair Turn</text>
 <text x="484" y="165" class="fs" font-size="10" fill="#cbd5e1">Reads SPEC.md + failures</text>
@@ -367,14 +370,14 @@ Every rebuild runs inside a tamper-checked loop with fresh agent context, isolat
 <rect x="474" y="274" width="170" height="60" rx="8" fill="#0b1220" stroke="#334155"/>
 <text x="484" y="292" class="fs" font-size="11" font-weight="700" fill="#f1f5f9">Plateau &amp; Tamper Lock</text>
 <text x="484" y="308" class="fm" font-size="9" fill="#94a3b8">SHA-256 contract verify</text>
-<text x="484" y="322" class="fm" font-size="9" fill="#64748b">max-iterations · quota</text>
+<text x="484" y="322" class="fm" font-size="9" fill="#94a3b8">max-iterations · quota</text>
 <line x1="657" y1="206" x2="678" y2="206" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
 <rect x="682" y="68" width="194" height="276" rx="11" fill="#111827" stroke="#1e293b" stroke-width="1.2"/>
 <rect x="682" y="68" width="194" height="4" rx="2" fill="url(#cGreen)"/>
 <rect x="694" y="82" width="24" height="17" rx="4" fill="#064e3b"/>
 <text x="706" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#6ee7b7">04</text>
 <text x="726" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Differential Oracle</text>
-<text x="694" y="112" class="fm" font-size="9.5" fill="#64748b">Automated parity gate</text>
+<text x="694" y="112" class="fm" font-size="9.5" fill="#94a3b8">Automated parity gate</text>
 <rect x="694" y="128" width="170" height="46" rx="7" fill="#092119" stroke="#16a34a" stroke-width="1.2"/>
 <text x="704" y="146" class="fs" font-size="11" font-weight="700" fill="#ecfdf5">Hard Gate</text>
 <rect x="812" y="134" width="44" height="16" rx="4" fill="#16a34a"/>
@@ -395,7 +398,7 @@ Every rebuild runs inside a tamper-checked loop with fresh agent context, isolat
 <rect x="914" y="82" width="24" height="17" rx="4" fill="#134e4a"/>
 <text x="926" y="94" text-anchor="middle" class="fm" font-size="10" font-weight="700" fill="#5eead4">05</text>
 <text x="946" y="95" class="fs" font-size="13" font-weight="700" fill="#f1f5f9">Proof &amp; CI Outputs</text>
-<text x="914" y="112" class="fm" font-size="9.5" fill="#64748b">Human, CI &amp; MCP surfaces</text>
+<text x="914" y="112" class="fm" font-size="9.5" fill="#94a3b8">Human, CI &amp; MCP surfaces</text>
 <rect x="914" y="128" width="172" height="46" rx="7" fill="#0b1220" stroke="#26334d"/>
 <text x="924" y="146" class="fm" font-size="10.5" font-weight="700" fill="#5eead4">.vibecode/report.html</text>
 <text x="924" y="163" class="fm" font-size="9" fill="#94a3b8">offline split diff &amp; chart</text>
@@ -411,8 +414,8 @@ Every rebuild runs inside a tamper-checked loop with fresh agent context, isolat
 <path d="M779 345 V380 Q779 388 771 388 H567 Q559 388 559 380 V349" fill="none" stroke="url(#cLoop)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrAmber)"/>
 <rect x="579" y="376" width="180" height="24" rx="12" fill="#0f172a" stroke="#334155"/>
 <text x="669" y="391.5" text-anchor="middle" class="fm" font-size="10" font-weight="600" fill="#fde68a">Fail -&gt; Redacted Diff -&gt; Retry</text>
-<text x="24" y="394" class="fm" font-size="10" fill="#64748b">CLI · Programmatic TS SDK · GitHub Action · stdio MCP</text>
-<text x="1096" y="394" text-anchor="end" class="fm" font-size="10" fill="#64748b">Pass Gate -&gt; Exit 0 · Ship with Proof</text>
+<text x="24" y="394" class="fm" font-size="10" fill="#94a3b8">CLI · Programmatic TS SDK · GitHub Action · stdio MCP</text>
+<text x="1096" y="394" text-anchor="end" class="fm" font-size="10" fill="#94a3b8">Pass Gate -&gt; Exit 0 · Ship with Proof</text>
 </svg>
 </div>
 <div class="pillar-grid">
@@ -474,7 +477,7 @@ Switch tabs to inspect real, copy-ready commands using verified <code>vibecode-a
 <span class="code-title">CLI &amp; Script Differential Rebuild</span>
 <span class="code-tag">Node.js built-in sandbox</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-cli">Copy snippet</button>
+<button type="button" class="btn-copy" data-copy-target="code-cli" aria-label="Copy CLI &amp; Script differential rebuild commands">Copy snippet</button>
 </div>
 <pre class="code-block" id="code-cli"><span class="tok-com"># 1. Ingest --help tree, probes, fs side-effects, SPEC.md &amp; hidden vault holdouts</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--domain</span> cli <span class="tok-flag">--source</span> <span class="tok-str">"node ./ref-cli.ts"</span> <span class="tok-flag">--fs-diff</span> <span class="tok-flag">--force</span>
@@ -501,7 +504,7 @@ Switch tabs to inspect real, copy-ready commands using verified <code>vibecode-a
 <span class="code-title">Web Routes, Authenticated Sessions &amp; HAR Traces</span>
 <span class="code-tag">Playwright optional · native fetch fallback</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-web">Copy snippet</button>
+<button type="button" class="btn-copy" data-copy-target="code-web" aria-label="Copy Web &amp; HAR differential verification commands">Copy snippet</button>
 </div>
 <pre class="code-block" id="code-web"><span class="tok-com"># Crawl routes with hidden holdout route &amp; authenticated header</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--domain</span> web <span class="tok-flag">--source</span> <span class="tok-str">"http://localhost:3000"</span> \
@@ -527,7 +530,7 @@ Switch tabs to inspect real, copy-ready commands using verified <code>vibecode-a
 <span class="code-title">OpenAPI YAML, AsyncAPI 2.x/3.0, Protobuf .proto, Insomnia v4, Bruno .bru &amp; API Specs</span>
 <span class="code-tag">Built-in zero-dep YAML 1.2 + AsyncAPI + Protobuf + collection parsers</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-openapi">Copy snippet</button>
+<button type="button" class="btn-copy" data-copy-target="code-openapi" aria-label="Copy OpenAPI, AsyncAPI, Protobuf &amp; exporter commands">Copy snippet</button>
 </div>
 <pre class="code-block" id="code-openapi"><span class="tok-com"># Auto-detects OpenAPI YAML ($ref + allOf), AsyncAPI 2.x/3.0, Protobuf .proto, Insomnia v4, or Bruno .bru</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--source</span> ./petstore.yaml <span class="tok-flag">--base-url</span> <span class="tok-str">"http://127.0.0.1:3000"</span> <span class="tok-flag">--force</span>
@@ -566,7 +569,7 @@ Switch tabs to inspect real, copy-ready commands using verified <code>vibecode-a
 <span class="code-title">Pure-Node Visual PNG &amp; Video State Alignment</span>
 <span class="code-tag">Pure-Node PNG built-in · sharp &amp; ffmpeg optional</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-media">Copy snippet</button>
+<button type="button" class="btn-copy" data-copy-target="code-media" aria-label="Copy PNG Image &amp; Video oracle commands">Copy snippet</button>
 </div>
 <pre class="code-block" id="code-media"><span class="tok-com"># Image oracle: dimensions, palette, XY-cut regions, SSIM &amp; pixel-diff heatmap PNG</span>
 <span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--domain</span> image <span class="tok-flag">--source</span> ./mockup.png <span class="tok-flag">--force</span>
@@ -589,7 +592,7 @@ Switch tabs to inspect real, copy-ready commands using verified <code>vibecode-a
 <span class="code-title">Project Discovery, Refactor Safety Lock, Lint, Merge &amp; Export</span>
 <span class="code-tag">v0.4.0 lifecycle &amp; regression tooling</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-compose">Copy snippet</button>
+<button type="button" class="btn-copy" data-copy-target="code-compose" aria-label="Copy discover, lock, lint, merge &amp; export commands">Copy snippet</button>
 </div>
 <pre class="code-block" id="code-compose"><span class="tok-com"># 1. Zero-config project discovery &amp; refactor safety lock (tamper/drift check)</span>
 <span class="tok-cmd">vibecode-anything</span> discover <span class="tok-flag">--pretty</span>
@@ -629,7 +632,7 @@ Switch tabs to inspect real, copy-ready commands using verified <code>vibecode-a
 <span class="code-title">Drop-in GitHub Action CI Parity &amp; Baseline PR Gate</span>
 <span class="code-tag">Composite action · action.yml</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-action">Copy snippet</button>
+<button type="button" class="btn-copy" data-copy-target="code-action" aria-label="Copy GitHub Action parity.yml snippet">Copy snippet</button>
 </div>
 <pre class="code-block" id="code-action"><span class="tok-com"># .github/workflows/parity.yml — enforce behavioral, visual &amp; baseline regression parity on every PR</span>
 - <span class="tok-key">name</span>: <span class="tok-str">Vibecode Anything Parity Gate</span>
@@ -656,7 +659,7 @@ Switch tabs to inspect real, copy-ready commands using verified <code>vibecode-a
 <span class="code-title">Programmatic TypeScript / ESM SDK</span>
 <span class="code-tag">100% strict TypeScript · zero deps</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-sdk">Copy snippet</button>
+<button type="button" class="btn-copy" data-copy-target="code-sdk" aria-label="Copy TypeScript ESM SDK snippet">Copy snippet</button>
 </div>
 <pre class="code-block" id="code-sdk"><span class="tok-kw">import</span> {
   ingest,
@@ -879,7 +882,7 @@ Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, match
 <span class="code-title">Offline Proof Repro (Anti-Cheat A/B + 128-Mutant Suite)</span>
 <span class="code-tag">18 tasks · 9 categories · 0 runtime dependencies</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-repro-proof"><span>Copy snippet</span></button>
+<button type="button" class="btn-copy" data-copy-target="code-repro-proof" aria-label="Copy offline anti-cheat &amp; benchmark proof commands"><span>Copy snippet</span></button>
 </div>
 <p style="margin-bottom: 12px;">
 Verify locally with zero API keys: <code class="inline-code">examples/14-caught-ai-cheating/run.ts</code> pits 4 <code class="inline-code">rate-cli</code> builds that all pass <code class="inline-code">4/4</code> naive smoke tests against the oracle (<code class="inline-code">STUB_CONSTANT_OUTPUT</code>, <code class="inline-code">HOLDOUT_OVERFIT_SUSPECTED</code>, <code class="inline-code">CONTRACT_TAMPERED</code>, and <code class="inline-code">19/19</code> honest), while <code class="inline-code">benchmarks/run.ts</code> reproduces <code class="inline-code">128 / 128</code> vs <code class="inline-code">0 / 128</code> across <code class="inline-code">18</code> tasks and <code class="inline-code">9</code> categories.
@@ -942,7 +945,7 @@ Added <code class="inline-code">vibecode-anything --version</code> (<code class=
 <span class="code-title">.vibecode/config.json &amp; CI Remediation Loop</span>
 <span class="code-tag">Vault holdouts stripped on export · MCP resource vibecode://report</span>
 </div>
-<button type="button" class="btn-copy" data-copy-target="code-config-remediation"><span>Copy snippet</span></button>
+<button type="button" class="btn-copy" data-copy-target="code-config-remediation" aria-label="Copy .vibecode/config.json &amp; CI remediation commands"><span>Copy snippet</span></button>
 </div>
 <p style="margin-bottom: 12px;">
 Use shell-safe <code class="inline-code">CommandSpec</code> argv arrays in <code class="inline-code">.vibecode/config.json</code> (<code class="inline-code">domain</code>, <code class="inline-code">source</code>, <code class="inline-code">target</code>, <code class="inline-code">noDefaultProbes</code>, <code class="inline-code">strict</code>, <code class="inline-code">fsDiff</code>), then diagnose and harden failing PR gates via CLI or <code class="inline-code">vibecode://report</code>:

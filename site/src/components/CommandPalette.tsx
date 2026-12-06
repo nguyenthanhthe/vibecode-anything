@@ -28,6 +28,7 @@ interface CommandItem {
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  onNavigateSection: (selector: string) => void;
   heroBugInjected: boolean;
   onToggleHeroBug: () => void;
   forceSvgFallback: boolean;
@@ -41,6 +42,7 @@ interface CommandPaletteProps {
 export function CommandPalette({
   open,
   onClose,
+  onNavigateSection,
   heroBugInjected,
   onToggleHeroBug,
   forceSvgFallback,
@@ -54,12 +56,14 @@ export function CommandPalette({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const skipRestoreFocusRef = useRef(false);
 
-  const scrollToSection = (selector: string) => {
-    const el = document.querySelector(selector);
-    if (el instanceof HTMLElement) {
-      el.scrollIntoView({ behavior: smoothScrollEnabled ? "smooth" : "auto", block: "start" });
-    }
+  const navigateToSection = (selector: string) => {
+    skipRestoreFocusRef.current = true;
+    onNavigateSection(selector);
     onClose();
   };
 
@@ -82,7 +86,7 @@ export function CommandPalette({
         label: "Jump to Differential Oracle Hero",
         detail: "3D WebGL dual-lattice shader & live bug morph",
         keywords: "hero 3d webgl top home",
-        action: () => scrollToSection("#hero"),
+        action: () => navigateToSection("#hero"),
       },
       {
         id: "nav-quickstart",
@@ -90,7 +94,7 @@ export function CommandPalette({
         label: "Jump to 60-Second Role Quickstart",
         detail: "Brownfield Test, API + Mock, AI Holdout Gate, Android ADB",
         keywords: "quickstart preset copy brownfield test android adb mock",
-        action: () => scrollToSection("#quickstart"),
+        action: () => navigateToSection("#quickstart"),
       },
       {
         id: "nav-pipeline",
@@ -98,7 +102,7 @@ export function CommandPalette({
         label: "Jump to 5-Stage Pipeline & Node Graph",
         detail: "Ingest -> Contract -> Build -> Oracle -> Proof",
         keywords: "pipeline architecture ingestor reporter graph",
-        action: () => scrollToSection("#pipeline"),
+        action: () => navigateToSection("#pipeline"),
       },
       {
         id: "nav-visual-arch",
@@ -106,7 +110,7 @@ export function CommandPalette({
         label: "Jump to Visual Proof Architecture Diagrams",
         detail: "v0.5.0 architecture, capabilities & record-mock symmetry preview",
         keywords: "diagram svg architecture capabilities record mock preview",
-        action: () => scrollToSection("#visual-architecture"),
+        action: () => navigateToSection("#visual-architecture"),
       },
       {
         id: "nav-caught-cheating",
@@ -114,7 +118,7 @@ export function CommandPalette({
         label: "Jump to Caught-AI-Cheating A/B Proof",
         detail: "STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED & CONTRACT_TAMPERED",
         keywords: "caught cheating stub overfit tamper vault example 14",
-        action: () => scrollToSection("#caught-cheating"),
+        action: () => navigateToSection("#caught-cheating"),
       },
       {
         id: "nav-demo",
@@ -123,6 +127,7 @@ export function CommandPalette({
         detail: "Interactive Before/After PNG split slider & redacted holdouts",
         keywords: "demo report html visual proof slider before after",
         action: () => {
+          skipRestoreFocusRef.current = true;
           window.location.assign(`${import.meta.env.BASE_URL}demo/`);
           onClose();
         },
@@ -133,7 +138,7 @@ export function CommandPalette({
         label: "Jump to Live Differential Oracle Playground",
         detail: `${DOMAIN_SCENARIOS.length} domains, side-by-side diffs & visual parity slider`,
         keywords: "playground oracle diff slider live test android",
-        action: () => scrollToSection("#playground"),
+        action: () => navigateToSection("#playground"),
       },
       {
         id: "nav-benchmarks",
@@ -141,7 +146,7 @@ export function CommandPalette({
         label: `Jump to ${TOTAL_MUTANTS}/${TOTAL_MUTANTS} Benchmark Arena`,
         detail: `${TOTAL_MUTANTS}/${TOTAL_MUTANTS} subtle bugs caught vs 0/${TOTAL_MUTANTS} naive + ${CACHE_BENCHMARK.speedup.toFixed(2)}x cache`,
         keywords: `benchmark ${TOTAL_MUTANTS} cache speedup anticheat holdout`,
-        action: () => scrollToSection("#benchmarks"),
+        action: () => navigateToSection("#benchmarks"),
       },
       {
         id: "nav-terminal",
@@ -149,7 +154,7 @@ export function CommandPalette({
         label: "Jump to Interactive CLI Terminal",
         detail: "Run simulated vibecode ingest / verify / diff / doctor",
         keywords: "terminal cli shell sandbox",
-        action: () => scrollToSection("#terminal"),
+        action: () => navigateToSection("#terminal"),
       },
       {
         id: "nav-workbench-config",
@@ -159,10 +164,11 @@ export function CommandPalette({
         keywords: "workbench config json argv presets test android",
         action: () => {
           if (onSelectWorkbenchTab) {
+            skipRestoreFocusRef.current = true;
             onSelectWorkbenchTab("config");
             onClose();
           } else {
-            scrollToSection("#workbench");
+            navigateToSection("#workbench");
           }
         },
       },
@@ -174,10 +180,11 @@ export function CommandPalette({
         keywords: "workbench exporters openapi graphql k6 zod mcp server har",
         action: () => {
           if (onSelectWorkbenchTab) {
+            skipRestoreFocusRef.current = true;
             onSelectWorkbenchTab("exporters");
             onClose();
           } else {
-            scrollToSection("#workbench");
+            navigateToSection("#workbench");
           }
         },
       },
@@ -189,10 +196,11 @@ export function CommandPalette({
         keywords: "workbench ci action yml sarif junit diff diagnose flake lint",
         action: () => {
           if (onSelectWorkbenchTab) {
+            skipRestoreFocusRef.current = true;
             onSelectWorkbenchTab("ci-gate");
             onClose();
           } else {
-            scrollToSection("#workbench");
+            navigateToSection("#workbench");
           }
         },
       },
@@ -202,7 +210,7 @@ export function CommandPalette({
         label: "Jump to Ecosystem & MCP Integration Hub",
         detail: "Claude Code, Cursor, Antigravity, Codex, MCP, GitHub Action, SDK",
         keywords: "ecosystem mcp claude cursor antigravity codex windsurf sdk action",
-        action: () => scrollToSection("#ecosystem"),
+        action: () => navigateToSection("#ecosystem"),
       },
 
       // Oracle Simulation
@@ -225,7 +233,7 @@ export function CommandPalette({
         keywords: "cli bug inject run invoice",
         action: () => {
           onSelectPlaygroundDomain("cli", true, true);
-          scrollToSection("#playground");
+          navigateToSection("#playground");
         },
       },
       {
@@ -236,7 +244,7 @@ export function CommandPalette({
         keywords: "web ui visual slider ssim layout bug",
         action: () => {
           onSelectPlaygroundDomain("web", true, true);
-          scrollToSection("#playground");
+          navigateToSection("#playground");
         },
       },
       {
@@ -247,7 +255,7 @@ export function CommandPalette({
         keywords: "graphql http 200 errors schema bug",
         action: () => {
           onSelectPlaygroundDomain("graphql", true, true);
-          scrollToSection("#playground");
+          navigateToSection("#playground");
         },
       },
       {
@@ -258,7 +266,7 @@ export function CommandPalette({
         keywords: "media video frame slider desync",
         action: () => {
           onSelectPlaygroundDomain("media", true, true);
-          scrollToSection("#playground");
+          navigateToSection("#playground");
         },
       },
       {
@@ -269,7 +277,7 @@ export function CommandPalette({
         keywords: "test runner config argv no-default-probes",
         action: () => {
           onSelectPlaygroundDomain("test", true, true);
-          scrollToSection("#playground");
+          navigateToSection("#playground");
         },
       },
       {
@@ -280,7 +288,7 @@ export function CommandPalette({
         keywords: "android adb device uiautomator screencap",
         action: () => {
           onSelectPlaygroundDomain("android", true, true);
-          scrollToSection("#playground");
+          navigateToSection("#playground");
         },
       },
 
@@ -427,10 +435,23 @@ export function CommandPalette({
   }, [items, query]);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      skipRestoreFocusRef.current = false;
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setQuery("");
       setSelectedIdx(0);
       window.requestAnimationFrame(() => inputRef.current?.focus());
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const shouldRestore = !skipRestoreFocusRef.current;
+      skipRestoreFocusRef.current = false;
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (shouldRestore && prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
     }
   }, [open]);
 
@@ -444,6 +465,30 @@ export function CommandPalette({
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
+      } else if (event.key === "Tab") {
+        const container = dialogRef.current;
+        if (!container) return;
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (!active || active === first || !container.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !container.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
         setSelectedIdx((i) => (filtered.length === 0 ? 0 : (i + 1) % filtered.length));
@@ -490,10 +535,11 @@ export function CommandPalette({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-700/90 bg-[#0A0F18] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 border-b border-slate-800 px-4 py-3.5">
+        <div className="flex items-center gap-3 border-b border-slate-800 px-4 py-3.5 focus-within:ring-2 focus-within:ring-inset focus-within:ring-cyan-400/70">
           <Search className="h-4 w-4 text-cyan-400" aria-hidden="true" />
           <input
             ref={inputRef}
@@ -502,7 +548,7 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Navigate, inject subtle bugs, toggle 3D shader, or copy CLI commands..."
-            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none"
+            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus-visible:outline-none"
           />
           <button
             type="button"
@@ -510,7 +556,7 @@ export function CommandPalette({
             className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             aria-label="Close command palette"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -549,7 +595,7 @@ export function CommandPalette({
                     {item.copyText ? (
                       isCopied ? (
                         <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-400">
-                          <Check className="h-3.5 w-3.5" />
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
                           Copied
                         </span>
                       ) : (

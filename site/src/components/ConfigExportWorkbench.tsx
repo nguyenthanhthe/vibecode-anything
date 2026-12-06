@@ -259,6 +259,13 @@ export function ConfigExportWorkbench({
               type="button"
               onClick={() => handleCopyText("output", primaryOutputText)}
               data-testid="workbench-copy-output"
+              aria-label={
+                activeTab === "config"
+                  ? "Copy generated .vibecode/config.json"
+                  : activeTab === "exporters"
+                    ? `Copy ${selectedExporter.label} preview output`
+                    : "Copy GitHub Action parity.yml workflow"
+              }
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-emerald-300"
             >
               {copiedKey === "output" ? (
@@ -373,6 +380,7 @@ export function ConfigExportWorkbench({
                     <button
                       type="button"
                       onClick={() => handleCopyText("config-cmds", configRunCommands)}
+                      aria-label="Copy verify command with --config"
                       className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
                     >
                       {copiedKey === "config-cmds" ? (
@@ -535,6 +543,7 @@ export function ConfigExportWorkbench({
                     <button
                       type="button"
                       onClick={() => handleCopyText("exp-cmd", exporterCommand)}
+                      aria-label={`Copy ${selectedExporter.label} CLI command`}
                       className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
                     >
                       {copiedKey === "exp-cmd" ? (
@@ -647,6 +656,7 @@ export function ConfigExportWorkbench({
                       <button
                         type="button"
                         onClick={() => handleCopyText(`rem-${step.step}`, step.command)}
+                        aria-label={`Copy step ${step.step} ${step.label} command`}
                         className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
                       >
                         {copiedKey === `rem-${step.step}` ? (

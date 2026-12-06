@@ -320,6 +320,7 @@ export function CaughtCheatingShowcase({
                 <button
                   type="button"
                   onClick={handleCopyCommand}
+                  aria-label="Copy anti-cheat reproduction command"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-emerald-300"
                 >
                   {copiedCmd ? (

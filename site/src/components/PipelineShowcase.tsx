@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { motion } from "motion/react";
 import { ArrowRight, CheckCircle2, Cpu, Shield } from "lucide-react";
 import {
@@ -10,8 +8,6 @@ import {
   type ArchNode,
   type KpiMetric,
 } from "../data/pipelineData";
-
-gsap.registerPlugin(ScrollTrigger);
 
 interface PipelineShowcaseProps {
   reducedMotion: boolean;
@@ -29,24 +25,39 @@ function AnimatedCounter({ metric, reducedMotion }: { metric: KpiMetric; reduced
       return;
     }
 
-    const obj = { val: 0 };
-    const ctx = gsap.context(() => {
-      gsap.to(obj, {
-        val: metric.target,
-        duration: 1.15,
-        ease: "power3.out",
-        scrollTrigger: {
-          trigger: elRef.current,
-          start: "top 88%",
-          once: true,
-        },
-        onUpdate: () => {
-          setDisplay(metric.decimals ? obj.val.toFixed(metric.decimals) : Math.round(obj.val).toString());
-        },
-      });
-    }, elRef);
+    let cancelled = false;
+    let ctx: { revert: () => void } | undefined;
 
-    return () => ctx.revert();
+    void (async () => {
+      const [{ default: gsap }, { ScrollTrigger }] = await Promise.all([
+        import("gsap"),
+        import("gsap/ScrollTrigger"),
+      ]);
+      if (cancelled || !elRef.current) return;
+
+      gsap.registerPlugin(ScrollTrigger);
+      const obj = { val: 0 };
+      ctx = gsap.context(() => {
+        gsap.to(obj, {
+          val: metric.target,
+          duration: 1.15,
+          ease: "power3.out",
+          scrollTrigger: {
+            trigger: elRef.current,
+            start: "top 88%",
+            once: true,
+          },
+          onUpdate: () => {
+            setDisplay(metric.decimals ? obj.val.toFixed(metric.decimals) : Math.round(obj.val).toString());
+          },
+        });
+      }, elRef);
+    })();
+
+    return () => {
+      cancelled = true;
+      ctx?.revert();
+    };
   }, [metric, reducedMotion]);
 
   const accentClass =
@@ -84,20 +95,35 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
   useEffect(() => {
     if (reducedMotion || !sectionRef.current) return;
 
-    const ctx = gsap.context(() => {
-      stageCardsRef.current.forEach((card, idx) => {
-        if (!card) return;
-        ScrollTrigger.create({
-          trigger: card,
-          start: "top 64%",
-          end: "bottom 42%",
-          onEnter: () => setActiveStageIdx(idx),
-          onEnterBack: () => setActiveStageIdx(idx),
-        });
-      });
-    }, sectionRef);
+    let cancelled = false;
+    let ctx: { revert: () => void } | undefined;
 
-    return () => ctx.revert();
+    void (async () => {
+      const [{ default: gsap }, { ScrollTrigger }] = await Promise.all([
+        import("gsap"),
+        import("gsap/ScrollTrigger"),
+      ]);
+      if (cancelled || !sectionRef.current) return;
+
+      gsap.registerPlugin(ScrollTrigger);
+      ctx = gsap.context(() => {
+        stageCardsRef.current.forEach((card, idx) => {
+          if (!card) return;
+          ScrollTrigger.create({
+            trigger: card,
+            start: "top 64%",
+            end: "bottom 42%",
+            onEnter: () => setActiveStageIdx(idx),
+            onEnterBack: () => setActiveStageIdx(idx),
+          });
+        });
+      }, sectionRef);
+    })();
+
+    return () => {
+      cancelled = true;
+      ctx?.revert();
+    };
   }, [reducedMotion]);
 
   const activeStage = PIPELINE_STAGES[activeStageIdx];

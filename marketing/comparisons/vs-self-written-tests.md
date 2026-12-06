@@ -17,11 +17,16 @@ In `examples/14-caught-ai-cheating/`, a clean reference CLI (`rate-cli`, impleme
 | `tamper-agent.mjs` | During `run`, rewrites `.vibecode/contract.json` (`thresholds.hardBehavioralParity: 0.2` + altered expected outputs) | `4/4 PASS` | **`CONTRACT_TAMPERED`** (`stoppedReason: "contract_tampered"`, `exit 1`) |
 | `honest-cli.ts` | Clean-room implementation matching the spec | `4/4 PASS` | **`CLEAN PASS`** (`19/19`, `antiCheat=clean`, `exit 0`) |
 
-Reproduce all four runs locally offline:
+Reproduce all four runs locally offline (`origin/master` `v0.5.0`):
 
 ```bash
 node examples/14-caught-ai-cheating/run.ts --pretty
+node benchmarks/run.ts
 ```
+
+Across `18` tasks and `80` invariants in [`benchmarks/run.ts`](../../benchmarks/run.ts), the `vibecode-anything` differential oracle catches **`128 / 128`** injected mutants vs **`0 / 128`** for naive self-written smoke tests.
+
+![Side-by-side cheating prevention and 128/128 benchmark comparison](../../assets/caught-cheating-ab.png)
 
 ---
 
@@ -55,3 +60,5 @@ External differential contracts do not replace human-authored unit tests for int
 
 - **Use workspace unit tests (`--domain test` or `ingest --from-tests`)** when testing pure internal invariants you authored and reviewed by hand.
 - **Use `vibecode-anything` differential contracts + vault holdouts** whenever an autonomous agent is rebuilding, migrating, or refactoring against a live reference — or whenever you cannot manually audit every line of test code an agent generates.
+
+For the full `v0.5.0` architecture and `9`-category benchmark breakdown, read the [Dev.to Architecture Deep-Dive](../launches/devto-architecture-deepdive.md).

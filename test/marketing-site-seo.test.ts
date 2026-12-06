@@ -524,3 +524,292 @@ test("Cycle 5 docs/index.html exposes #code-repro-proof offline proof card and s
     'docs/index.html must expose data-copy-target="code-repro-proof" copy button'
   );
 });
+
+function extractJsxOpeningTags(source: string, tagName: string): string[] {
+  const tags: string[] = [];
+  const re = new RegExp(`<${tagName}\\b`, "g");
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source)) !== null) {
+    let i = match.index;
+    let braceDepth = 0;
+    let quote: string | null = null;
+    while (i < source.length) {
+      const ch = source[i];
+      if (quote) {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else {
+        if (ch === '"' || ch === "'" || ch === "`") {
+          quote = ch;
+        } else if (ch === "{") {
+          braceDepth++;
+        } else if (ch === "}") {
+          braceDepth = Math.max(0, braceDepth - 1);
+        } else if (ch === ">" && braceDepth === 0) {
+          tags.push(source.slice(match.index, i + 1));
+          break;
+        }
+      }
+      i++;
+    }
+  }
+  return tags;
+}
+
+test("Cycle 6 bundle split, preload budget, and deep-link ID parity in site/src/App.tsx and site/dist/", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+
+  const lazyComponents = [
+    "PipelineShowcase",
+    "VisualArchitectureStrip",
+    "CaughtCheatingShowcase",
+    "OraclePlayground",
+    "BenchmarkArena",
+    "InteractiveTerminal",
+    "ConfigExportWorkbench",
+    "EcosystemHub",
+    "Footer",
+    "CommandPalette",
+  ];
+  for (const name of lazyComponents) {
+    assert.match(
+      appSource,
+      new RegExp(`const\\s+${name}\\s*=\\s*lazy\\(`),
+      `site/src/App.tsx must lazy-load ${name} via React.lazy(`
+    );
+    assert.match(
+      appSource,
+      new RegExp(`<Suspense\\b[\\s\\S]*?<${name}\\b`),
+      `site/src/App.tsx must wrap ${name} in <Suspense>`
+    );
+  }
+
+  const parseAppIds = (constName: string): string[] => {
+    const m = appSource.match(new RegExp(`export const ${constName}\\s*=\\s*\\[([\\s\\S]*?)\\]`));
+    assert.ok(m, `Expected ${constName} in site/src/App.tsx`);
+    return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]).sort();
+  };
+
+  const playgroundSource = fs.readFileSync(path.join(siteSrcDir, "data", "playgroundData.ts"), "utf8");
+  const scenariosBlock = playgroundSource.match(/export const DOMAIN_SCENARIOS[\s\S]*$/);
+  assert.ok(scenariosBlock, "Expected DOMAIN_SCENARIOS in site/src/data/playgroundData.ts");
+  const playgroundIds = [...scenariosBlock[0].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.deepEqual(
+    parseAppIds("VALID_DOMAIN_IDS"),
+    playgroundIds,
+    "VALID_DOMAIN_IDS in App.tsx must match all IDs in playgroundData.ts"
+  );
+
+  const cheatSource = fs.readFileSync(path.join(siteSrcDir, "data", "caughtCheatingData.ts"), "utf8");
+  const cheatBlock = cheatSource.match(/export const CAUGHT_CHEATING_CASES[\s\S]*$/);
+  assert.ok(cheatBlock, "Expected CAUGHT_CHEATING_CASES in site/src/data/caughtCheatingData.ts");
+  const cheatIds = [...cheatBlock[0].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.deepEqual(
+    parseAppIds("VALID_CHEAT_IDS"),
+    cheatIds,
+    "VALID_CHEAT_IDS in App.tsx must match all IDs in caughtCheatingData.ts"
+  );
+
+  const workbenchSource = fs.readFileSync(path.join(siteSrcDir, "data", "workbenchData.ts"), "utf8");
+  const workbenchBlock = workbenchSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
+  assert.ok(workbenchBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
+  const workbenchIds = [...workbenchBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.deepEqual(
+    parseAppIds("VALID_WORKBENCH_IDS"),
+    workbenchIds,
+    "VALID_WORKBENCH_IDS in App.tsx must match all IDs in workbenchData.ts"
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const tag of preloads) {
+      assert.equal(
+        /(?:three|gsap)-/i.test(tag),
+        false,
+        `site/dist/index.html must not eagerly modulepreload three- or gsap- chunks: ${tag}`
+      );
+    }
+
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    assert.equal(fs.existsSync(distAssetsDir), true, "Expected site/dist/assets/ to exist");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 122_880,
+      `Entry bundle ${entryFiles[0]} must be strictly < 122,880 bytes (120 KiB), got ${entrySize} bytes`
+    );
+
+    const asyncChunks = jsFiles.filter((f) => !/^index-.*\.js$/i.test(f));
+    assert.ok(
+      asyncChunks.length >= 5,
+      `Expected >= 5 async .js chunks in site/dist/assets/, got ${asyncChunks.length}`
+    );
+    for (const prefix of ["three-", "gsap-", "OraclePlayground-", "ConfigExportWorkbench-"]) {
+      assert.equal(
+        asyncChunks.some((f) => f.startsWith(prefix)),
+        true,
+        `Expected async ${prefix}*.js chunk in site/dist/assets/`
+      );
+    }
+  }
+});
+
+test("Cycle 6 accessibility, focus management, aria-labels, and docs/index.html contrast & size", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+  assert.ok(appSource.includes('href="#main-content"'), 'site/src/App.tsx must include href="#main-content" skip link');
+  assert.ok(appSource.includes('id="main-content"'), 'site/src/App.tsx must include id="main-content" landmark');
+
+  const navbarSource = fs.readFileSync(path.join(siteSrcDir, "components", "Navbar.tsx"), "utf8");
+  assert.match(navbarSource, /event\.key\s*===\s*["']Escape["']/, "Navbar.tsx must handle Escape on mobile drawer");
+  assert.ok(
+    navbarSource.includes('aria-controls="mobile-navigation-drawer"'),
+    'Navbar.tsx must set aria-controls="mobile-navigation-drawer"'
+  );
+
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+  assert.ok(paletteSource.includes("previousFocusRef"), "CommandPalette.tsx must store previousFocusRef");
+  assert.match(
+    paletteSource,
+    /\.focus\(\s*\{\s*preventScroll:\s*true\s*\}\s*\)/,
+    "CommandPalette.tsx must restore focus with { preventScroll: true }"
+  );
+  assert.match(paletteSource, /event\.key\s*===\s*["']Tab["']/, "CommandPalette.tsx must handle Tab focus trapping");
+  assert.ok(paletteSource.includes("event.shiftKey"), "CommandPalette.tsx must handle Shift+Tab focus trapping");
+
+  const compFiles = walkFiles(path.join(siteSrcDir, "components"), new Set([".tsx"]));
+  for (const file of compFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const src = fs.readFileSync(file, "utf8");
+    for (const buttonTag of extractJsxOpeningTags(src, "button")) {
+      if (/\b(?:handleCopy\w*|copyCommand|copyText|copyLink)\b/.test(buttonTag)) {
+        assert.match(
+          buttonTag,
+          /\baria-label\s*=/,
+          `Copy button in ${rel} must declare aria-label: ${buttonTag.replace(/\s+/g, " ")}`
+        );
+      }
+    }
+  }
+
+  const arenaSource = fs.readFileSync(path.join(siteSrcDir, "components", "BenchmarkArena.tsx"), "utf8");
+  const filterButtons = extractJsxOpeningTags(arenaSource, "button").filter((tag) =>
+    tag.includes("benchmark-filter-")
+  );
+  assert.ok(filterButtons.length > 0, "Expected benchmark-filter- buttons in BenchmarkArena.tsx");
+  for (const btn of filterButtons) {
+    assert.match(btn, /\baria-pressed\s*=/, `BenchmarkArena.tsx filter button must declare aria-pressed: ${btn}`);
+  }
+
+  const stat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(stat.size > 0 && stat.size < 90_500, `docs/index.html must be < 90,500 bytes, got ${stat.size}`);
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.ok(docsHtml.includes('href="#main-content"'), 'docs/index.html must include href="#main-content" skip link');
+  assert.ok(docsHtml.includes('id="main-content"'), 'docs/index.html must include id="main-content"');
+  assert.match(docsHtml, /<body\b[^>]*\bid=["']top["']/i, 'docs/index.html must retain id="top" on <body>');
+
+  const tokComMatches = [...docsHtml.matchAll(/\.tok-com\s*\{[^}]*\}/g)].map((m) => m[0]);
+  assert.ok(tokComMatches.length > 0, "Expected .tok-com style rule in docs/index.html");
+  for (const rule of tokComMatches) {
+    assert.equal(/#64748b/i.test(rule), false, `docs/index.html .tok-com must not use low-contrast #64748b: ${rule}`);
+  }
+  const inlineSvgs = [...docsHtml.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)].map((m) => m[0]);
+  for (const svg of inlineSvgs) {
+    assert.equal(/#64748b/i.test(svg), false, "docs/index.html inline <svg> must not use #64748b");
+  }
+  const docsCopyButtons = [...docsHtml.matchAll(/<button\b[^>]*\bdata-copy-target=["'][^"']+["'][^>]*>/gi)].map(
+    (m) => m[0]
+  );
+  assert.ok(docsCopyButtons.length >= 9, `Expected >= 9 data-copy-target buttons in docs/index.html, got ${docsCopyButtons.length}`);
+  for (const btn of docsCopyButtons) {
+    assert.match(btn, /\baria-label\s*=/i, `docs/index.html copy button must declare aria-label: ${btn}`);
+  }
+});
+
+test("Cycle 6 SVG text-bounds guard on audited long rows in assets/architecture-v05.svg and site/public/ parity", () => {
+  const assetPath = path.join(ASSETS_DIR, "architecture-v05.svg");
+  const publicPath = path.join(SITE_PUBLIC_DIR, "architecture-v05.svg");
+  const assetNorm = fs.readFileSync(assetPath, "utf8").replace(/\r\n/g, "\n");
+  const publicNorm = fs.readFileSync(publicPath, "utf8").replace(/\r\n/g, "\n");
+  assert.equal(publicNorm, assetNorm, "site/public/architecture-v05.svg must match assets/architecture-v05.svg");
+
+  const auditedLongRows = [
+    "--no-default-probes · --from-tests",
+    "--slice · --affected · watch --smart",
+    "exit · JSON · DOM · UI-XML · logcat",
+    "SSIM · Layout IoU · Android screencap",
+    "stub · overfit · tamper · lint --strength",
+    "3x3 heatmap · --runs 2-10 normalize",
+  ];
+
+  const textElements = [...assetNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)];
+  for (const rowText of auditedLongRows) {
+    const found = textElements.find((m) => m[2].includes(rowText));
+    assert.ok(found, `Expected audited row "${rowText}" in assets/architecture-v05.svg`);
+    const attrs = found[1];
+    const fontSizeMatch = attrs.match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on <text> for "${rowText}"`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Audited long SVG row "${rowText}" must keep font-size < 8.5 to avoid right-border overflow, got ${fontSize}`
+    );
+  }
+});
+
+test("Cycle 6 Gate 2 regression guard: no static gsap imports in site/src/ (dynamic import gated behind !reducedMotion / enabled)", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const files = walkFiles(siteSrcDir, new Set([".ts", ".tsx"]));
+  assert.ok(files.length > 0, "Expected TypeScript files under site/src/");
+
+  const staticGsapRe = /^\s*import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']gsap(?:\/[^"']*)?["']/m;
+  const dynamicGsapRe = /\bimport\(\s*["']gsap(?:\/[^"']*)?["']\s*\)/;
+
+  for (const file of files) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const src = fs.readFileSync(file, "utf8");
+    assert.equal(
+      staticGsapRe.test(src),
+      false,
+      `${rel} must not contain a static top-level import from "gsap" or "gsap/*"`
+    );
+    if (dynamicGsapRe.test(src)) {
+      assert.match(
+        src,
+        /\b(?:if\s*\(\s*reducedMotion\b|if\s*\(\s*!enabled\b)/,
+        `${rel} dynamically imports gsap and must gate it behind !reducedMotion / enabled`
+      );
+    }
+  }
+
+  const pipelinePath = path.join(siteSrcDir, "components", "PipelineShowcase.tsx");
+  const pipelineSrc = fs.readFileSync(pipelinePath, "utf8");
+  assert.match(
+    pipelineSrc,
+    /\bimport\(\s*["']gsap["']\s*\)/,
+    "PipelineShowcase.tsx must dynamically import gsap"
+  );
+  assert.match(
+    pipelineSrc,
+    /\bimport\(\s*["']gsap\/ScrollTrigger["']\s*\)/,
+    "PipelineShowcase.tsx must dynamically import gsap/ScrollTrigger"
+  );
+  assert.match(
+    pipelineSrc,
+    /\bif\s*\(\s*reducedMotion\b/,
+    "PipelineShowcase.tsx must gate dynamic gsap loading behind reducedMotion"
+  );
+});
