@@ -430,3 +430,39 @@
   - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`50 / 50` passed** (`19/19` `marketing-truth` + `19/19` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Headless Chrome QA at `1440x900`, `1024x768`, `375x812` (`65px` single-row `Navbar`), cold deep-links (`#quickstart`, `#playground=test`, `#workbench=exporters`, `#loop=mcp-stdio-trace`, `#matrix=impact-plugins`) settling at `top=72px` (`snapDelta=0px`), `Ctrl+K` jump at `72px`, and standalone `docs/index.html`: **PASS**.
+
+
+---
+
+## [MKT-C13] Cycle 13 — `[SHIP-T2M-C5]` `--domain mcp` Preview Showcase, SVG, Guide, Teaser & `docs/index.html` SVG 4 Overhang Fix (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 12 `ee5a7f6`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `1c6bb6a` / `14ed859` (`[SHIP-T2M-C5]` Zero-Dep MCP Protocol Differential Engine)
+
+### Cycle 13 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Web Preview Wiring & `docs/index.html` SVG 4 Overhang Fix (`site/src/**`, `docs/index.html`)
+- **Cycle 5 MCP Preview Case Study (`site/src/data/caseStudiesData.ts`, `CaseStudiesShowcase.tsx`, `App.tsx`):** Added `"preview-cycle5-mcp"` (`Preview · Cycle 5 MCP Differential ([SHIP-T2M-C5])`, `examples/tech-mcp-differential/run.ts`, `Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)`) with 4 reproducible preview-scoped CLI steps (`compare --domain mcp`, self-dogfood `dist/cli.js mcp`, `ingest --domain mcp --probe`, `verify --strict`, `diagnose --brief`, `lint --strength`, `lock --domain mcp`), wired `"preview-cycle5-mcp"` into `VALID_CASE_IDS` (`site/src/App.tsx`), and fixed `CaseStudiesShowcase.tsx` to render `{selected.badgeLabel}` dynamically instead of hardcoding `6035893`.
+- **Command Palette & Visual Architecture Strip (`site/src/components/CommandPalette.tsx`, `VisualArchitectureStrip.tsx`):** Added `nav-case-preview-mcp` (`#case=preview-cycle5-mcp`) and `copy-compare-mcp` (preview-scoped) in `CommandPalette.tsx`, updated the Preview header to include `[SHIP-T2M-C5]`, and added the full-width `lg:col-span-2` card embedding `mcp-protocol-preview.svg` (`1120x460`, `aspectRatio: "1120 / 460"`, `loading="lazy"`) inside `VisualArchitectureStrip.tsx`.
+- **Surgical `docs/index.html` `svg 4` Overhang Fix:** Fixed the pre-existing `3.6px` monospace overhang on `stub · overfit · secrets · tamper` in `docs/index.html` `svg 4` while preserving strict `origin/master` `v0.5.0` purity (`docs/demo/index.html` untouched; `docs/index.html` **`85,287 / 86,000` bytes**, `+9.09px`/`+9.82px` right margin verified in Chrome).
+
+#### M2 — Preview SVG Diagram, Guide, Launch Teaser & Index (`assets/`, `site/public/`, `marketing/`, `comms/`, `docs/`)
+- **MCP Protocol Differential Preview SVG (`assets/mcp-protocol-preview.svg` + byte-for-byte mirror `site/public/mcp-protocol-preview.svg`):** Added `15,833`-byte `viewBox="0 0 1120 460"` 4-stage diagram (`01 Stdio Spawn & Framing` -> `02 Catalog & Probe Parity` -> `03 Vault Holdouts & Guards` -> `04 Compare, Lock & Dogfood`), badged `PREVIEW · feat/team-technical @ 1c6bb6a`, `1244/1245 npm test`, `0 .vibecode/ residue`, `Not yet on master`. Headless Chrome `getBBox()` confirmed **`64` `<text>` elements with `0` overflows** (`>= 4px` margin) and `0` `#475569`/`#64748b` fills.
+- **Preview Guide & Launch Teaser (`marketing/guides/mcp-differential-preview.md`, `marketing/launches/mcp-differential-teaser.md`):** Documented `compare --domain mcp`, self-dogfooding `dist/cli.js mcp`, NDJSON & UTF-8 `Content-Length` split headers, `requireCleanStdout`, HTTP/WS `CONFIG_INVALID`, `readOnlyHint` + `--probe`, `normalizeJsonLeaves`, `4` `~/.vibecode-vault/` holdouts (`-32601`, `-32602`, `-32700`, `__vibecode_unknown_tool__` + `mustSurviveAfter`), `sanitizeMcpJsonValue`, `diffContracts()`, `isSecretFreeText` + `--var`, SDK exports (`connectMcpClient`, `ingestMcp`, `verifyMcpProtocol`, `MAX_MCP_TIMEOUT_MS`, etc.), and verified `1c6bb6a` metrics (`1244/1245`, `16/16`, `128/128` vs `0/128`, `2.71x`, `6/6` Gate 2, `9` domains, `33` CLI, `11` MCP tools, `77`-line `SKILL.md`, `0 runtime dependencies`), with top-15-line `> [!IMPORTANT]` Preview banners and zero fluff/puffery.
+- **Marketing Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Updated `marketing/README.md` for `1c6bb6a` `[SHIP-T2M-C5]` and indexed `launches/mcp-differential-teaser.md`, `guides/mcp-differential-preview.md`, and `../assets/mcp-protocol-preview.svg`; appended `## [MKT-C13] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-008]`, expanding `[REQ-M2T-006]` (TOP PRIORITY) to `[SHIP-T2M-C1..C5]`, and adding `[REQ-M2T-009]`.
+
+#### M3 — Cycle 13 Truth, SEO/A11y & Bundle Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Scoped `marketing/guides/mcp-differential-preview.md` and `marketing/launches/mcp-differential-teaser.md` in `hasFileLevelPreviewBanner` + `previewDocs`, and added Cycle 13 truth assertions for `preview-cycle5-mcp`, `examples/tech-mcp-differential/run.ts`, `mcp-protocol-preview.svg`, `marketing/README.md`, and `docs/index.html` `v0.5.0` isolation.
+- **`test/marketing-site-seo.test.ts`:** Mirrored `mcp-protocol-preview.svg` across `assets/`, `site/public/`, and `site/dist/`, asserted `6` `CASE_STUDIES` IDs, dynamic `{selected.badgeLabel}` rendering in `CaseStudiesShowcase.tsx`, `lg:col-span-2` SVG card wiring, SVG bounds/contrast, `< 42,500`-byte entry JS, and `docs/index.html <= 86,000` bytes.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`38,736` bytes** default / **`38.81 kB`** (`/vibecode-anything/` base, `< 42,500`-byte ceiling), `0` `three-`/`gsap-`/`lenis-` requests under `prefers-reduced-motion: reduce`.
+  - `docs/index.html`: **`85,287 / 86,000` bytes** (`+9.09px`/`+9.82px` right margin on `svg 4` `stub · overfit · secrets · tamper` in headless Chrome; `docs/demo/index.html` untouched and byte-identical to `site/dist/demo/index.html`).
+  - `assets/mcp-protocol-preview.svg` (`15,833` bytes === `site/public/mcp-protocol-preview.svg` === `site/dist/mcp-protocol-preview.svg`): **`64` `<text>` elements, `0` Chrome `getBBox()` overflows**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`52 / 52` passed** (`20/20` `marketing-truth` + `20/20` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `375x812`, `prefers-reduced-motion: reduce`, `#case=preview-cycle5-mcp`, `Ctrl+K`, standalone `docs/index.html`): **PASS**.

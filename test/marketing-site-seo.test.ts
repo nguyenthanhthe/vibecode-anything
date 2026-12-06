@@ -84,6 +84,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
+    "mcp-protocol-preview.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -103,6 +104,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
+    "mcp-protocol-preview.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -122,6 +124,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
+    "mcp-protocol-preview.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -171,6 +174,17 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
   assert.ok(
     liveComparePreviewSvg.includes("bf505cc"),
     "assets/live-compare-preview.svg must cite bf505cc"
+  );
+
+  const mcpPreviewSvg = fs.readFileSync(path.join(ASSETS_DIR, "mcp-protocol-preview.svg"), "utf8");
+  assert.match(mcpPreviewSvg, /\bPreview\b/i, "assets/mcp-protocol-preview.svg must display Preview badge");
+  assert.ok(
+    mcpPreviewSvg.includes("feat/team-technical"),
+    "assets/mcp-protocol-preview.svg must tag feat/team-technical"
+  );
+  assert.ok(
+    mcpPreviewSvg.includes("1c6bb6a"),
+    "assets/mcp-protocol-preview.svg must cite 1c6bb6a"
   );
 
   const ogPngPath = path.join(SITE_PUBLIC_DIR, "og-image.png");
@@ -261,6 +275,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "live-compare-preview.svg",
       "goldfish-mcp-loop.svg",
       "multidomain-target-map.svg",
+      "mcp-protocol-preview.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
@@ -298,6 +313,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
     "multidomain-target-map.svg",
+    "mcp-protocol-preview.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -913,7 +929,7 @@ test("Cycle 7 CaseStudiesShowcase, #case= deep-linking, 3-up VisualArchitectureS
   const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
     .map((m) => m[1])
     .sort();
-  assert.equal(dataCaseIds.length, 5, `Expected 5 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.equal(dataCaseIds.length, 6, `Expected 6 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
   assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
 
   assert.ok(appSource.includes("#case="), "site/src/App.tsx must support #case= URL hash deep-linking");
@@ -1703,5 +1719,115 @@ test("Cycle 12 periodic audit: QuickstartStrip lazy split (< 42.5 KB entry), 13 
   );
   for (const btn of docsCopyButtons) {
     assert.match(btn, /\baria-label\s*=/i, `docs/index.html copy button must declare aria-label: ${btn}`);
+  }
+});
+
+test("Cycle 13 [SHIP-T2M-C5] MCP preview wiring, mcp-protocol-preview.svg a11y/bounds, docs/index.html svg 4 overhang fix, and bundle < 42.5 KB", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const caseCompSource = fs.readFileSync(path.join(siteSrcDir, "components", "CaseStudiesShowcase.tsx"), "utf8");
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+  const stripSource = fs.readFileSync(path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx"), "utf8");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+
+  assert.ok(
+    caseCompSource.includes("{selected.badgeLabel}"),
+    "CaseStudiesShowcase.tsx must render {selected.badgeLabel} dynamically"
+  );
+  assert.equal(
+    caseCompSource.includes("Preview · feat/team-technical @ 6035893"),
+    false,
+    "CaseStudiesShowcase.tsx must not hardcode Preview · feat/team-technical @ 6035893"
+  );
+
+  assert.ok(appSource.includes('"preview-cycle5-mcp"'), 'App.tsx VALID_CASE_IDS must include "preview-cycle5-mcp"');
+
+  assert.ok(paletteSource.includes("preview-cycle5-mcp"), "CommandPalette.tsx must wire preview-cycle5-mcp");
+  assert.ok(paletteSource.includes("copy-compare-mcp"), "CommandPalette.tsx must wire copy-compare-mcp");
+  assert.ok(paletteSource.includes("compare --domain mcp"), "CommandPalette.tsx must include compare --domain mcp");
+
+  assert.ok(
+    stripSource.includes("mcp-protocol-preview.svg"),
+    "VisualArchitectureStrip.tsx must render mcp-protocol-preview.svg"
+  );
+  const grid2Matches = stripSource.match(/\blg:grid-cols-2\b/g) ?? [];
+  assert.equal(
+    grid2Matches.length,
+    2,
+    `Expected exact 2 lg:grid-cols-2 grids in VisualArchitectureStrip.tsx, got ${grid2Matches.length}`
+  );
+  assert.equal(
+    /\blg:grid-cols-3\b/.test(stripSource),
+    false,
+    "VisualArchitectureStrip.tsx must keep 0 lg:grid-cols-3 grids"
+  );
+  const mcpImgMatch = stripSource.match(/<img\b[^>]*mcp-protocol-preview\.svg[\s\S]*?\/>/);
+  assert.ok(mcpImgMatch, "Expected <img> tag for mcp-protocol-preview.svg in VisualArchitectureStrip.tsx");
+  assert.match(mcpImgMatch[0], /\bwidth=\{?\d+\}?/, "mcp-protocol-preview.svg <img> must declare width");
+  assert.match(mcpImgMatch[0], /\bheight=\{?\d+\}?/, "mcp-protocol-preview.svg <img> must declare height");
+  assert.match(mcpImgMatch[0], /\baspectRatio\s*:/, "mcp-protocol-preview.svg <img> must declare aspectRatio");
+
+  const mcpSvgNorm = fs.readFileSync(path.join(ASSETS_DIR, "mcp-protocol-preview.svg"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(mcpSvgNorm, /\bPreview\b/i, "mcp-protocol-preview.svg must declare Preview");
+  assert.ok(mcpSvgNorm.includes("feat/team-technical"), "mcp-protocol-preview.svg must cite feat/team-technical");
+  assert.ok(mcpSvgNorm.includes("1c6bb6a"), "mcp-protocol-preview.svg must cite 1c6bb6a");
+  assert.match(mcpSvgNorm, /viewBox=["']0 0 1120 460["']/, 'mcp-protocol-preview.svg must declare viewBox="0 0 1120 460"');
+  assert.match(mcpSvgNorm, /\bwidth=["']1120["']/, 'mcp-protocol-preview.svg must declare width="1120"');
+  assert.match(mcpSvgNorm, /\bheight=["']460["']/, 'mcp-protocol-preview.svg must declare height="460"');
+  assert.match(mcpSvgNorm, /\brole=["']img["']/, 'mcp-protocol-preview.svg must declare role="img"');
+  assert.match(mcpSvgNorm, /<title\b/, "mcp-protocol-preview.svg must declare <title>");
+  assert.match(mcpSvgNorm, /<desc\b/, "mcp-protocol-preview.svg must declare <desc>");
+  assert.equal(
+    /#(?:475569|64748b)/i.test(mcpSvgNorm),
+    false,
+    "mcp-protocol-preview.svg must not use low-contrast #475569/#64748b"
+  );
+
+  const monoTexts = [...mcpSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    monoTexts.length >= 4,
+    `Expected >= 4 dense mono column rows in mcp-protocol-preview.svg, got ${monoTexts.length}`
+  );
+  for (const m of monoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense mono SVG row "${m[2].trim()}" must keep font-size < 8.5 to avoid column overflow, got ${fontSize}`
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 86_000,
+    `Cycle 13 docs/index.html must stay <= 86,000 bytes, got ${docsStat.size} bytes`
+  );
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  const stubTextMatch = docsHtml.match(/<text\b([^>]*)>stub · overfit · secrets · tamper<\/text>/);
+  assert.ok(stubTextMatch, 'Expected <text> for "stub · overfit · secrets · tamper" in docs/index.html');
+  const stubFontSizeMatch = stubTextMatch[1].match(/\bfont-size=["']([0-9.]+)["']/);
+  assert.ok(stubFontSizeMatch, 'Expected numeric font-size on "stub · overfit · secrets · tamper" <text>');
+  const stubFontSize = Number(stubFontSizeMatch[1]);
+  assert.ok(
+    Number.isFinite(stubFontSize) && stubFontSize < 9,
+    `docs/index.html svg 4 "stub · overfit · secrets · tamper" font-size must be < 9 to prevent 3.6px overhang, got ${stubFontSize}`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 42_500,
+      `Cycle 13 entry bundle ${entryFiles[0]} must be strictly < 42,500 bytes, got ${entrySize} bytes`
+    );
   }
 });

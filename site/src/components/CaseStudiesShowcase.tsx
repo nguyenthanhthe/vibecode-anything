@@ -88,9 +88,10 @@ export function CaseStudiesShowcase({
             <p className="mt-4 text-base leading-relaxed text-slate-300">
               Every walkthrough executes locally inside ephemeral temp directories with zero repo
               residue: four live <code className="font-mono text-cyan-300">origin/master</code>{" "}
-              <code className="font-mono text-slate-200">v0.5.0</code> examples plus one{" "}
-              <code className="font-mono text-amber-300">Preview · feat/team-technical @ 6035893</code>{" "}
-              red-team dogfood.
+              <code className="font-mono text-slate-200">v0.5.0</code> examples plus two{" "}
+              <code className="font-mono text-amber-300">Preview · feat/team-technical</code>{" "}
+              walkthroughs (Cycle 3 <code className="font-mono text-amber-200">@ 6035893</code> and
+              Cycle 5 MCP <code className="font-mono text-amber-200">@ 1c6bb6a</code>).
             </p>
           </div>
 
@@ -196,7 +197,7 @@ export function CaseStudiesShowcase({
                 {isPreview ? (
                   <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/50 bg-amber-950/40 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200">
                     <Sparkles className="h-3 w-3 text-amber-300" aria-hidden="true" />
-                    <span>Preview · feat/team-technical @ 6035893</span>
+                    <span>{selected.badgeLabel}</span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-950/35 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">

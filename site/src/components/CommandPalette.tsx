@@ -136,8 +136,8 @@ export function CommandPalette({
         id: "nav-case-studies",
         group: "Navigation",
         label: "Jump to Reproducible Case Studies",
-        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat & Cycle 3 Preview",
-        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood",
+        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, Cycle 3 & Cycle 5 MCP Previews",
+        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood mcp",
         action: () => navigateToSection("#case-studies"),
       },
       {
@@ -182,6 +182,22 @@ export function CommandPalette({
           if (onSelectCaseStudy) {
             skipRestoreFocusRef.current = true;
             onSelectCaseStudy("preview-cycle3-dogfood");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
+      },
+      {
+        id: "nav-case-preview-mcp",
+        group: "Navigation",
+        label: "Case Study: Preview Cycle 5 MCP (feat/team-technical @ 1c6bb6a)",
+        detail: "Preview · feat/team-technical @ 1c6bb6a (not yet merged to master) — --domain mcp differential engine",
+        keywords: "case study preview cycle5 mcp protocol compare feat/team-technical 1c6bb6a",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("preview-cycle5-mcp");
             onClose();
           } else {
             navigateToSection("#case-studies");
@@ -671,6 +687,21 @@ export function CommandPalette({
         keywords: "copy mcp stdio json-rpc server",
         copyText: "vibecode-anything mcp",
         action: () => copyCommand("copy-mcp", "vibecode-anything mcp"),
+      },
+      {
+        id: "copy-compare-mcp",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything compare --domain mcp ...",
+        detail: "Preview · feat/team-technical @ 1c6bb6a (not yet merged to master) — live stdio MCP diff",
+        keywords: "copy compare mcp domain protocol normalize preview 1c6bb6a",
+        // Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)
+        copyText:
+          'vibecode-anything compare --domain mcp --ref "node ./old-mcp.mjs" --target "node ./new-mcp.mjs" --normalize crlf,ansi,timestamps,paths,trim --pretty',
+        action: () =>
+          copyCommand(
+            "copy-compare-mcp",
+            'vibecode-anything compare --domain mcp --ref "node ./old-mcp.mjs" --target "node ./new-mcp.mjs" --normalize crlf,ansi,timestamps,paths,trim --pretty'
+          ),
       },
       {
         id: "copy-target-map-var",

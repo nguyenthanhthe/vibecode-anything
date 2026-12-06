@@ -162,7 +162,7 @@ export function VisualArchitectureStrip() {
               <span>Preview · feat/team-technical (Not Yet Merged to master)</span>
             </span>
             <span className="font-mono text-xs text-slate-400">
-              Technical branch previews · [SHIP-T2M-C1], [SHIP-T2M-C2], [SHIP-T2M-C3] &amp; [SHIP-T2M-C4]
+              Technical branch previews · [SHIP-T2M-C1] through [SHIP-T2M-C5]
             </span>
           </div>
 
@@ -314,6 +314,42 @@ export function VisualArchitectureStrip() {
                   compares live targets in ephemeral scratch dirs with <code className="font-mono text-cyan-200">--target-map</code>,{" "}
                   <code className="font-mono text-cyan-200">--serve</code>/<code className="font-mono text-cyan-200">--wait-on</code>, and{" "}
                   <code className="font-mono text-cyan-200">vibecode_compare</code> (1222/1223 <code className="font-mono text-slate-200">npm test</code>, 2.74x cache).
+                </span>
+              </figcaption>
+            </figure>
+
+            <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border-amber-500/35 p-4 sm:p-5 lg:col-span-2">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+                  <span className="font-mono text-xs font-semibold text-amber-300">
+                    Zero-Dep MCP Protocol Differential Engine ([SHIP-T2M-C5])
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-950/35 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Preview · feat/team-technical @ 1c6bb6a</span>
+                  </span>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
+                  <img
+                    src={`${baseUrl}mcp-protocol-preview.svg`}
+                    alt="Preview diagram for feat/team-technical @ 1c6bb6a showing --domain mcp NDJSON and Content-Length framing, initialize/tools/resources/prompts probes, 4 ~/.vibecode-vault/ holdouts, prototype-pollution guards, and compare --domain mcp"
+                    width={1120}
+                    height={460}
+                    style={{ aspectRatio: "1120 / 460" }}
+                    loading="lazy"
+                    className="h-auto w-full object-contain"
+                  />
+                </div>
+              </div>
+              <figcaption className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs leading-relaxed text-slate-300">
+                <span>
+                  <strong className="font-mono text-amber-300">Preview (feat/team-technical @ 1c6bb6a, not yet merged to master):</strong>{" "}
+                  {/* Preview · feat/team-technical @ 1c6bb6a (not yet merged to master) */}
+                  <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-cyan-200">
+                    vibecode-anything compare --domain mcp --ref &quot;node ./old-mcp.mjs&quot; --target &quot;node ./new-mcp.mjs&quot; --normalize crlf,ansi,timestamps,paths,trim --pretty
+                  </code>{" "}
+                  plus <code className="font-mono text-cyan-200">examples/tech-mcp-differential/run.ts</code> (16/16 red-team tests, 1244/1245{" "}
+                  <code className="font-mono text-slate-200">npm test</code>, 9 domains with <code className="font-mono text-cyan-200">+mcp</code>, 33 CLI, 11 MCP tools, 0 runtime deps).
                 </span>
               </figcaption>
             </figure>

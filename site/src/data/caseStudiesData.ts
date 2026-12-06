@@ -3,7 +3,8 @@ export type CaseStudyId =
   | "ex02-web-image"
   | "ex03-gron"
   | "ex14-caught-cheating"
-  | "preview-cycle3-dogfood";
+  | "preview-cycle3-dogfood"
+  | "preview-cycle5-mcp";
 
 export interface CaseStudyStep {
   title: string;
@@ -239,6 +240,57 @@ export const CASE_STUDIES: CaseStudyItem[] = [
           "vibecode-anything export-tests --format node-test --out reports/dogfood.test.mjs --target http://127.0.0.1:4000 && vibecode-anything report --sarif reports/report.sarif --junit reports/report.xml --badge reports/badge.svg --markdown reports/pr-summary.md --out reports/report.html && vibecode-anything mcp",
         expected:
           "Generated node --test suite passes with 0 holdout/secret leaks; emits 5 clean artifacts and JSON-RPC 2.0 MCP responses.",
+      },
+    ],
+  },
+  {
+    id: "preview-cycle5-mcp",
+    title: "Preview · Cycle 5 MCP Differential ([SHIP-T2M-C5])",
+    examplePath: "examples/tech-mcp-differential/run.ts",
+    branchScope: "preview",
+    badgeLabel: "Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)",
+    // Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)
+    runCommand: "node examples/tech-mcp-differential/run.ts",
+    summary:
+      "Preview · feat/team-technical @ 1c6bb6a (not yet merged to master): exercises --domain mcp zero-residue compare --domain mcp diffing plus self-dogfooding against dist/cli.js mcp, ingest --domain mcp --probe 'tool:sum={\"a\":4,\"b\":5}', verify --strict catching stdout pollution and inputSchema drift, diagnose --brief, lint --strength, and stdio vibecode_compare, backed by 16/16 red-team tests in test/adversarial-cycle5-mcp.test.ts, 1244/1245 npm test, and 128/128 (2.71x --cache).",
+    proofMetrics: [
+      "Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)",
+      "16/16 red-team MCP tests · 1244/1245 npm test · 6/6 Gate 2 shards",
+      "128/128 vs 0/128 (2.71x cache) · 9 domains · 33 CLI · 11 MCP tools · 0 deps",
+      "NDJSON + Content-Length framing · 4 vault holdouts (-32601/-32602/-32700)",
+    ],
+    steps: [
+      // Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)
+      {
+        title: "1. Zero-residue A/B diff across two stdio MCP servers",
+        command:
+          'vibecode-anything compare --domain mcp --ref "node ./ref-mcp.mjs" --target "node ./broken-mcp.mjs" --probe \'tool:sum={"a":4,"b":5}\' --normalize crlf,ansi,timestamps,paths,trim --pretty',
+        expected:
+          "Handshakes via initialize, compares tools/resources/prompts + probe parity in scratch storage, and catches stdout pollution and inputSchema drift with zero .vibecode/ residue.",
+      },
+      // Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)
+      {
+        title: "2. Self-dogfooding live dist/cli.js mcp parity",
+        command:
+          'vibecode-anything compare --domain mcp --ref "node dist/cli.js mcp" --target "node dist/cli.js mcp" --pretty',
+        expected:
+          "Verifies vibecode-anything's own 11-tool stdio MCP server end-to-end with gate=pass and zero workspace artifacts.",
+      },
+      // Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)
+      {
+        title: "3. Ingest contract, strict verify & root-cause diagnose",
+        command:
+          'vibecode-anything ingest --domain mcp --source "node ./ref-mcp.mjs" --probe \'tool:sum={"a":4,"b":5}\' --force && vibecode-anything verify --target "node ./broken-mcp.mjs" --strict && vibecode-anything diagnose --brief',
+        expected:
+          "Records visible probes plus 4 isolated ~/.vibecode-vault/ negative holdouts (-32601, -32602, -32700, unknown tool), fails broken server under --strict, and emits Repair Brief.",
+      },
+      // Preview · feat/team-technical @ 1c6bb6a (not yet merged to master)
+      {
+        title: "4. Verify fixed rebuild, lint --strength & lock contract",
+        command:
+          'vibecode-anything verify --target "node ./fixed-mcp.mjs" --strict && vibecode-anything lint --strength && vibecode-anything lock --domain mcp --source "node ./ref-mcp.mjs" --force',
+        expected:
+          "Clears all visible + vault invariants under --strict, checks contract strength, and locks deterministic MCP parity.",
       },
     ],
   },

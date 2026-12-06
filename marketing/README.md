@@ -8,7 +8,7 @@ node examples/14-caught-ai-cheating/run.ts --pretty
 node benchmarks/run.ts
 ```
 
-Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical`** drafts (`a9b6364` `record` live HTTP proxy, `7b87d2d` `--serve` managed server lifecycle & `flake --config`, `6035893` `[SHIP-T2M-C3]` red-team SSRF/atomic-I/O hardening & offline dogfood, and `bf505cc` `[SHIP-T2M-C4]` `compare` / `vibecode_compare`, not yet merged to `master`).
+Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical`** drafts (`a9b6364` `record` live HTTP proxy, `7b87d2d` `--serve` managed server lifecycle & `flake --config`, `6035893` `[SHIP-T2M-C3]` red-team SSRF/atomic-I/O hardening & offline dogfood, `bf505cc` `[SHIP-T2M-C4]` `compare` / `vibecode_compare`, and `1c6bb6a` `[SHIP-T2M-C5]` `--domain mcp` / `mcp_protocol` differential engine, not yet merged to `master`).
 
 ---
 
@@ -26,6 +26,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [GitHub Discussions & v0.5.0 Release Notes](launches/github-discussions-and-changelog.md) | `origin/master` `v0.5.0` | Copy-ready `v0.5.0` release notes digest + GitHub Discussions Show & Tell / RFC (`31` CLI, `10` MCP, `128/128`, `0 runtime dependencies`) |
 | [Discord & Developer Community Posts](launches/discord-and-dev-communities.md) | `origin/master` `v0.5.0` | Copy-ready Discord, Slack & engineering forum posts (`128/128` vs `0/128`, `0 runtime dependencies`, `--target-map`, `31` CLI, `10` MCP, `nguyenthanhthe/vibecode-anything@v0.4.0`) |
 | [Record Proxy Launch Teaser](launches/record-proxy-teaser.md) | `Preview · feat/team-technical @ a9b6364` | Changelog spotlight & social teaser for `[SHIP-T2M-C1]` `vibecode-anything record` (not yet merged to `master`) |
+| [MCP Differential Launch Teaser](launches/mcp-differential-teaser.md) | `Preview · feat/team-technical @ 1c6bb6a` | Changelog spotlight & social teaser for `[SHIP-T2M-C5]` `--domain mcp` / `mcp_protocol` differential engine (not yet merged to `master`) |
 
 ---
 
@@ -58,6 +59,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Managed Serve Lifecycle Preview Guide](guides/managed-serve-preview.md) | `Preview · feat/team-technical @ 7b87d2d` | Zero-glue `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `inferWaitOnUrl()`, SSRF/DNS-rebinding guards, secret scrubbing, and process-tree teardown (not yet merged to `master`) |
 | [Red-Team Hardening & Dogfood Preview](guides/redteam-dogfood-preview.md) | `Preview · feat/team-technical @ 6035893` | `[SHIP-T2M-C3]` SSRF/redirect/DNS pinning, bounded HTTP/WS streams, `O_NOFOLLOW` atomic writes, SARIF/JUnit/URL scrubbing, `-214` net lines, `20/20` red-team locks, and offline dogfood (not yet merged to `master`) |
 | [Live A/B Compare Preview Guide](guides/live-compare-preview.md) | `Preview · feat/team-technical @ bf505cc` | `[SHIP-T2M-C4]` zero-residue `compare` CLI + `vibecode_compare` MCP (`11` tools, `10` SDK exports, `--normalize`, `--save`, `examples/tech-live-compare/run.ts`, `1222/1223` tests, not yet merged to `master`) |
+| [MCP Protocol Differential Preview Guide](guides/mcp-differential-preview.md) | `Preview · feat/team-technical @ 1c6bb6a` | `[SHIP-T2M-C5]` zero-dep `--domain mcp` / `mcp_protocol` stdio MCP differential engine (NDJSON/`Content-Length`, `requireCleanStdout`, `4` vault holdouts, self-dogfood `dist/cli.js mcp`, `1244/1245` tests, not yet merged to `master`) |
 
 ---
 
@@ -82,3 +84,4 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 - [Managed Serve Lifecycle Preview SVG](../assets/managed-serve-lifecycle.svg) (`Preview · feat/team-technical @ 7b87d2d`)
 - [Cycle 3 Red-Team Hardening & Dogfood Preview SVG](../assets/redteam-hardening-preview.svg) (`Preview · feat/team-technical @ 6035893`)
 - [Instant Live A/B Compare Preview SVG](../assets/live-compare-preview.svg) (`Preview · feat/team-technical @ bf505cc`)
+- [MCP Protocol Differential Engine Preview SVG](../assets/mcp-protocol-preview.svg) (`Preview · feat/team-technical @ 1c6bb6a`)

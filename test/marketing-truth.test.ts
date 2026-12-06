@@ -151,6 +151,8 @@ function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
     "marketing/guides/managed-serve-preview.md",
     "marketing/guides/redteam-dogfood-preview.md",
     "marketing/guides/live-compare-preview.md",
+    "marketing/guides/mcp-differential-preview.md",
+    "marketing/launches/mcp-differential-teaser.md",
   ]);
   if (!allowedFiles.has(rel)) return false;
   const header = content.split(/\r?\n/).slice(0, 15).join("\n");
@@ -496,8 +498,17 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
   assert.ok(
     previewCli.allFlags.has("serve") &&
       previewCli.allFlags.has("wait-on") &&
-      previewCli.allFlags.has("serve-timeout"),
-    "Expected technical preview CLI surface to expose --serve, --wait-on, and --serve-timeout"
+      previewCli.allFlags.has("serve-timeout") &&
+      previewCli.allFlags.has("domain") &&
+      previewCli.allFlags.has("probe") &&
+      previewCli.allFlags.has("ref") &&
+      previewCli.allFlags.has("target") &&
+      previewCli.allFlags.has("normalize"),
+    "Expected technical preview CLI surface to expose --serve, --wait-on, --serve-timeout, --domain, --probe, --ref, --target, and --normalize"
+  );
+  assert.ok(
+    previewCli.commands.has("compare") && previewCli.commands.has("ingest"),
+    "Expected technical preview CLI surface to expose `compare` and `ingest` subcommands"
   );
   const invocations: ExtractedInvocation[] = [];
 
@@ -620,6 +631,8 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/managed-serve-preview.md",
     "marketing/guides/redteam-dogfood-preview.md",
     "marketing/guides/live-compare-preview.md",
+    "marketing/guides/mcp-differential-preview.md",
+    "marketing/launches/mcp-differential-teaser.md",
   ];
   for (const rel of previewDocs) {
     const abs = path.join(ROOT, rel);
@@ -663,6 +676,43 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
           `Expected ${rel} to document a valid preview invocation with --${reqFlag}`
         );
       }
+    } else if (rel === "marketing/guides/mcp-differential-preview.md") {
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "compare" &&
+            inv.flags.includes("domain") &&
+            inv.flags.includes("ref") &&
+            inv.flags.includes("target")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything compare --domain ... --ref ... --target ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "ingest" &&
+            inv.flags.includes("domain") &&
+            inv.flags.includes("probe")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything ingest --domain ... --probe ...\` invocation`
+      );
+    } else if (rel === "marketing/launches/mcp-differential-teaser.md") {
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "compare" &&
+            inv.flags.includes("domain") &&
+            inv.flags.includes("ref") &&
+            inv.flags.includes("target")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything compare --domain ... --ref ... --target ...\` invocation`
+      );
     } else {
       assert.ok(
         invocations.some((inv) => inv.file === rel && inv.commandOrFlag === "record"),
@@ -2458,5 +2508,93 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
     assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
     const pufferyMatch = content.match(subtlePufferyRe);
     assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+  }
+});
+
+test("Cycle 13 [SHIP-T2M-C5] MCP differential preview case study, guide, teaser, README index, and docs/index.html v0.5.0 isolation", () => {
+  const caseDataPath = path.join(SITE_SRC_DIR, "data", "caseStudiesData.ts");
+  assert.equal(fs.existsSync(caseDataPath), true, "Expected site/src/data/caseStudiesData.ts to exist");
+  const caseData = fs.readFileSync(caseDataPath, "utf8").replace(/\r\n/g, "\n");
+
+  const mcpIdx = caseData.indexOf('id: "preview-cycle5-mcp"');
+  assert.ok(mcpIdx !== -1, 'caseStudiesData.ts must define case ID "preview-cycle5-mcp"');
+  const mcpBlock = caseData.slice(mcpIdx);
+  assert.ok(
+    mcpBlock.includes("examples/tech-mcp-differential/run.ts"),
+    "preview-cycle5-mcp must reference examples/tech-mcp-differential/run.ts"
+  );
+  assert.match(mcpBlock, /\bPreview\b/, "preview-cycle5-mcp must be badged Preview");
+  assert.ok(mcpBlock.includes("feat/team-technical"), "preview-cycle5-mcp must cite feat/team-technical");
+  assert.ok(mcpBlock.includes("1c6bb6a"), "preview-cycle5-mcp must cite commit 1c6bb6a");
+  assert.match(
+    mcpBlock,
+    /not(?:[\s-]+yet)?[\s-]+merged/i,
+    "preview-cycle5-mcp must state not yet merged"
+  );
+  assert.ok(mcpBlock.includes("--domain mcp"), "preview-cycle5-mcp must demonstrate --domain mcp");
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  for (const indexToken of [
+    "guides/mcp-differential-preview.md",
+    "launches/mcp-differential-teaser.md",
+    "mcp-protocol-preview.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  const previewMcpDocs = [
+    "marketing/guides/mcp-differential-preview.md",
+    "marketing/launches/mcp-differential-teaser.md",
+  ];
+  for (const rel of previewMcpDocs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      hasFileLevelPreviewBanner(rel, content),
+      true,
+      `${rel} must declare Preview + feat/team-technical + not-yet-merged banner within its top 15 lines`
+    );
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${rel}`
+    );
+    assert.ok(content.includes("mcp-protocol-preview.svg"), `${rel} must link to mcp-protocol-preview.svg`);
+    for (const tok of ["1c6bb6a", "examples/tech-mcp-differential/run.ts", "--domain mcp", "1244/1245", "16/16", "2.71x"]) {
+      assert.ok(content.includes(tok), `${rel} must include "${tok}"`);
+    }
+    for (const numTok of ["33", "11", "9"]) {
+      assert.match(content, new RegExp(`\\b${numTok}\\b`), `${rel} must cite metric "${numTok}"`);
+    }
+    assert.match(
+      content,
+      /\b0\s+(?:runtime\s+)?(?:dependencies|deps)\b/i,
+      `${rel} must cite 0 runtime dependencies / 0 deps`
+    );
+  }
+
+  // docs/index.html must remain strictly origin/master v0.5.0 with zero preview-scoped invocations
+  const masterCli = loadCliSurface();
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.equal(docsHtml.includes("feat/team-technical"), false, "docs/index.html must not contain feat/team-technical");
+  assert.equal(docsHtml.includes("1c6bb6a"), false, "docs/index.html must not contain preview commit 1c6bb6a");
+  assert.equal(docsHtml.includes("--domain mcp"), false, "docs/index.html must not contain preview --domain mcp");
+  for (const seg of extractHtmlCodeSegments(docsHtml)) {
+    const extracted = extractInvocationsFromCommandText("docs/index.html", seg.text, seg.line, masterCli, () => false);
+    for (const inv of extracted) {
+      assert.equal(
+        inv.previewScoped,
+        false,
+        `docs/index.html:${inv.line} must not contain preview-scoped invocation (${inv.raw})`
+      );
+    }
   }
 });
