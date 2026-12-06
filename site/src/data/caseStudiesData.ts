@@ -7,7 +7,8 @@ export type CaseStudyId =
   | "preview-cycle3-dogfood"
   | "preview-cycle5-mcp"
   | "preview-cycle6-redteam"
-  | "preview-cycle7-stream";
+  | "preview-cycle7-stream"
+  | "preview-cycle8-webhook-poll";
 
 export interface CaseStudyStep {
   title: string;
@@ -441,6 +442,58 @@ export const CASE_STUDIES: CaseStudyItem[] = [
           'vibecode-anything discover --dir . --pretty && vibecode-anything mcp',
         expected:
           "Emits suggestedDomains: [\"stream\"], streamHints, and slice-stream, and executes stdio MCP vibecode_compare with domain=\"stream\" cleanly.",
+      },
+    ],
+  },
+  {
+    id: "preview-cycle8-webhook-poll",
+    title: "Preview · Cycle 8 Async Poll, Webhooks & HMAC ([SHIP-T2M-C8])",
+    examplePath: "examples/tech-async-webhook-poll/",
+    branchScope: "preview",
+    badgeLabel: "Preview · feat/team-technical @ 0b830f7 (not yet merged to master)",
+    // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+    runCommand: "node examples/tech-async-webhook-poll/run.ts",
+    // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+    summary:
+      "Preview · feat/team-technical @ 0b830f7 (not yet merged to master): exercises step.poll (POLL_TIMEOUT), ephemeral 127.0.0.1:0 step.callback + {{callback.url}} (1 MiB 413 / 64-queue 429 bounds), step.hmacSign + callback.hmac (raw/github/stripe), zero-source ingest --domain api --flow, poll-ready mock --port 0 --strict-query, standalone export-tests --format node-test, diff --with ([REQ-M2T-011]), and verify --fs-diff ([REQ-M2T-012]), backed by 15/15 adversarial-cycle8-webhook-poll.test.ts, 4/4 workflow-poll-callback.test.ts, 1324/1325 npm test (0 failed), 1.91x --cache, 9/9 examples/tech-*/run.ts, 128/128 vs 0/128, and 0 runtime dependencies.",
+    proofMetrics: [
+      "Preview · feat/team-technical @ 0b830f7 (not yet merged to master)",
+      "15/15 red-team + 4/4 workflow-poll-callback · 1324/1325 npm test (0 failed)",
+      "128/128 vs 0/128 (1.91x --cache) · 9/9 examples/tech-* · 0 runtime dependencies",
+      "step.poll + step.callback ({{callback.url}}, 413/429) + HMAC + diff --with + --fs-diff",
+    ],
+    steps: [
+      // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+      {
+        title: "1. Zero-source ingest --domain api --flow for poll, callback & HMAC",
+        command:
+          "vibecode-anything ingest --domain api --flow ./flow.json --base-url http://127.0.0.1:4000 --force",
+        expected:
+          "Compiles http_workflow invariants with [poll], [callback], and [hmacSign] summaries into .vibecode/contract.json + SPEC.md without requiring --source.",
+      },
+      // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+      {
+        title: "2. Verify async poll, loopback callback & HMAC secret redaction",
+        command:
+          "vibecode-anything verify --target http://127.0.0.1:4000 --var WEBHOOK_SECRET=demo-secret --strict && vibecode-anything verify --target \"node ./cli.mjs\" --fs-diff --strict",
+        expected:
+          "Drives step.poll to completion, validates constant-time raw/github/stripe callback.hmac signatures on 127.0.0.1:0, and catches stray writes via --fs-diff without --cache pollution.",
+      },
+      // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+      {
+        title: "3. Serve poll-ready mock --strict-query & export standalone tests",
+        command:
+          "vibecode-anything mock --port 0 --strict-query --pretty && vibecode-anything export-tests --format node-test --target http://127.0.0.1:4000",
+        expected:
+          "Replays stateful poll routes offline under --strict-query and emits zero-dep node --test checks with VIBECODE_VAR_* secret injection and callback teardown.",
+      },
+      // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+      {
+        title: "4. Run structural diff --with without last-report.json ([REQ-M2T-011])",
+        command:
+          "vibecode-anything diff --with ./candidate-contract.json --strict --pretty",
+        expected:
+          "Diffs contracts directly via --with, stripping vault holdouts and scrubbing secrets while guarding Windows junctions and symlinks.",
       },
     ],
   },

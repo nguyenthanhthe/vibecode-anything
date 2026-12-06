@@ -207,6 +207,8 @@ function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
     "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
     "marketing/guides/stream-ws-differential-preview.md",
     "marketing/launches/stream-ws-differential-teaser.md",
+    "marketing/guides/async-webhook-poll-preview.md",
+    "marketing/launches/async-webhook-poll-teaser.md",
   ]);
   if (!allowedFiles.has(rel)) return false;
   const header = content.split(/\r?\n/).slice(0, 15).join("\n");
@@ -726,6 +728,8 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
     "marketing/guides/stream-ws-differential-preview.md",
     "marketing/launches/stream-ws-differential-teaser.md",
+    "marketing/guides/async-webhook-poll-preview.md",
+    "marketing/launches/async-webhook-poll-teaser.md",
   ];
   for (const rel of previewDocs) {
     const abs = path.join(ROOT, rel);
@@ -934,6 +938,55 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
             inv.flags.includes("strict-query")
         ),
         `Expected ${rel} to document a valid preview \`vibecode-anything mock --strict-query\` invocation`
+      );
+    } else if (
+      rel === "marketing/guides/async-webhook-poll-preview.md" ||
+      rel === "marketing/launches/async-webhook-poll-teaser.md"
+    ) {
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "ingest" &&
+            inv.flags.includes("domain") &&
+            inv.flags.includes("flow")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything ingest --domain ... --flow ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "verify" &&
+            (inv.flags.includes("fs-diff") || inv.flags.includes("var"))
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything verify\` invocation with --fs-diff or --var`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "diff" &&
+            inv.flags.includes("with")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything diff --with ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "mock" &&
+            inv.flags.includes("strict-query")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything mock --strict-query\` invocation`
+      );
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.commandOrFlag === "export-tests"),
+        `Expected ${rel} to document a valid preview \`vibecode-anything export-tests\` invocation`
       );
     } else {
       assert.ok(
@@ -4231,7 +4284,7 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
   const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
 
-  // 1. 100% marketing/README.md indexing: 49 corpus .md + 50 total .md + 20 assets/*.svg
+  // 1. 100% marketing/README.md indexing: 51 corpus .md + 52 total .md + 21 assets/*.svg
   const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
   const corpusMdFiles: string[] = [];
   for (const sub of indexedSubdirs) {
@@ -4239,8 +4292,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   }
   assert.equal(
     corpusMdFiles.length,
-    49,
-    `Expected exact 49 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+    51,
+    `Expected exact 51 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
   );
   for (const abs of corpusMdFiles) {
     const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
@@ -4253,15 +4306,15 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.equal(
     allMarketingMdFiles.length,
-    50,
-    `Expected exact 50 total marketing/**/*.md files (49 corpus + README.md), got ${allMarketingMdFiles.length}`
+    52,
+    `Expected exact 52 total marketing/**/*.md files (51 corpus + README.md), got ${allMarketingMdFiles.length}`
   );
 
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.equal(assetSvgs.length, 20, `Expected exact 20 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.equal(assetSvgs.length, 21, `Expected exact 21 .svg files under assets/, got ${assetSvgs.length}`);
   for (const svgName of assetSvgs) {
     assert.ok(
       marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
@@ -4269,7 +4322,7 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
     );
   }
 
-  // 2. Zero broken relative links across ALL 50 marketing/**/*.md files (>= 69 resolved links in marketing/README.md)
+  // 2. Zero broken relative links across ALL 52 marketing/**/*.md files (>= 72 resolved links in marketing/README.md)
   let readmeResolvedLinks = 0;
   for (const abs of allMarketingMdFiles) {
     const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
@@ -4292,8 +4345,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
     }
   }
   assert.ok(
-    readmeResolvedLinks >= 69,
-    `Expected >= 69 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
+    readmeResolvedLinks >= 72,
+    `Expected >= 72 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
   );
 
   // 3. 11/11 comparisons enforce "When vibecode-anything Does Not Fit (Prerequisites)", Node.js >= 20, and runnable top-15 command
@@ -4385,6 +4438,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
     "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
     "marketing/guides/stream-ws-differential-preview.md",
     "marketing/launches/stream-ws-differential-teaser.md",
+    "marketing/guides/async-webhook-poll-preview.md",
+    "marketing/launches/async-webhook-poll-teaser.md",
   ];
   for (const rel of previewBadgedMdFiles) {
     const abs = path.join(ROOT, rel);
@@ -4848,7 +4903,7 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
   const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
   const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
 
-  // 1. 49 corpus .md + 1 README.md = 50 total .md, 100% indexed in marketing/README.md
+  // 1. 51 corpus .md + 1 README.md = 52 total .md, 100% indexed in marketing/README.md
   const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
   const corpusMdFiles: string[] = [];
   for (const sub of indexedSubdirs) {
@@ -4856,8 +4911,8 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
   }
   assert.equal(
     corpusMdFiles.length,
-    49,
-    `Expected exact 49 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+    51,
+    `Expected exact 51 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
   );
   for (const abs of corpusMdFiles) {
     const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
@@ -4870,11 +4925,11 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.equal(
     allMarketingMdFiles.length,
-    50,
-    `Expected exact 50 total marketing/**/*.md files (49 corpus + README.md), got ${allMarketingMdFiles.length}`
+    52,
+    `Expected exact 52 total marketing/**/*.md files (51 corpus + README.md), got ${allMarketingMdFiles.length}`
   );
 
-  // 2. 20 assets/*.svg + 20 site/public/*.svg (18 byte-identical mirrored), 100% indexed in marketing/README.md
+  // 2. 21 assets/*.svg + 21 site/public/*.svg (19 byte-identical mirrored), 100% indexed in marketing/README.md
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
@@ -4883,8 +4938,8 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
     .readdirSync(path.join(ROOT, "site", "public"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.equal(assetSvgs.length, 20, `Expected exact 20 .svg files under assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 20, `Expected exact 20 .svg files under site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 21, `Expected exact 21 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 21, `Expected exact 21 .svg files under site/public/, got ${publicSvgs.length}`);
   let mirroredCount = 0;
   for (const svgName of assetSvgs) {
     assert.ok(
@@ -4901,9 +4956,9 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
       );
     }
   }
-  assert.equal(mirroredCount, 18, `Expected 18 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 19, `Expected 19 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
-  // 3. 0 broken relative links across all 50 marketing/**/*.md (>= 69 in README) and docs/index.html
+  // 3. 0 broken relative links across all 52 marketing/**/*.md (>= 72 in README) and docs/index.html
   let readmeResolvedLinks = 0;
   for (const abs of allMarketingMdFiles) {
     const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
@@ -4926,8 +4981,8 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
     }
   }
   assert.ok(
-    readmeResolvedLinks >= 69,
-    `Expected >= 69 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
+    readmeResolvedLinks >= 72,
+    `Expected >= 72 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
   );
 
   const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
@@ -5000,7 +5055,7 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
     assert.equal(staleCountRe.test(stripped), false, `Found stale count reference in ${rel}`);
   }
 
-  // 6. STRICT_MASTER_ONLY_FILES purity & Preview banner integrity on all 10 Preview-badged .md files
+  // 6. STRICT_MASTER_ONLY_FILES purity & Preview banner integrity on all 12 Preview-badged .md files
   const previewOnlyTokens = [
     "feat/team-technical",
     "vibecode-anything record",
@@ -5010,6 +5065,11 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
     "--domain mcp",
     "--domain stream",
     "--strict-query",
+    "0b830f7",
+    "step.poll",
+    "step.callback",
+    "diff --with",
+    "async-webhook-poll-preview",
   ];
   for (const rel of STRICT_MASTER_ONLY_FILES) {
     const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -5033,6 +5093,8 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
     "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
     "marketing/guides/stream-ws-differential-preview.md",
     "marketing/launches/stream-ws-differential-teaser.md",
+    "marketing/guides/async-webhook-poll-preview.md",
+    "marketing/launches/async-webhook-poll-teaser.md",
   ];
   for (const rel of previewBadgedMdFiles) {
     const abs = path.join(ROOT, rel);
@@ -5042,6 +5104,192 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
       hasFileLevelPreviewBanner(rel, content),
       true,
       `${rel} must carry an explicit top-15-line Preview banner referencing feat/team-technical (not yet merged)`
+    );
+  }
+});
+
+test("Cycle 25 [SHIP-T2M-C8] async job polling, loopback webhooks, HMAC, ingest --flow, diff --with, verify --fs-diff, case study, README index, and docs/index.html v0.5.0 isolation", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+
+  const cycle25PreviewDocs = [
+    "marketing/guides/async-webhook-poll-preview.md",
+    "marketing/launches/async-webhook-poll-teaser.md",
+  ];
+
+  // 1. marketing/README.md indexes all 3 Cycle 25 Preview assets with 0 broken links
+  const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
+  const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
+  for (const indexToken of [
+    "guides/async-webhook-poll-preview.md",
+    "launches/async-webhook-poll-teaser.md",
+    "async-webhook-poll-preview.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+  for (const match of marketingReadme.replace(/```[\s\S]*?```/g, "").matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+    const rawTarget = match[1].trim().replace(/\s+["'][^"']*["']\s*$/, "");
+    if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+    const cleanPath = rawTarget.split("#")[0].split("?")[0];
+    if (!cleanPath) continue;
+    const resolved = path.resolve(MARKETING_DIR, cleanPath);
+    assert.equal(fs.existsSync(resolved), true, `Broken relative link in marketing/README.md: "${rawTarget}"`);
+  }
+
+  // 2. Both Cycle 25 Preview .md docs carry top-15-line Preview banner, runnable command, SVG, exact metrics & previewCli parity
+  for (const rel of cycle25PreviewDocs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      hasFileLevelPreviewBanner(rel, content),
+      true,
+      `${rel} must carry explicit top-15-line Preview banner referencing feat/team-technical (not yet merged)`
+    );
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(top15, actionableRe, `${rel} must include runnable command in top 15 non-empty lines`);
+    assert.ok(
+      top15.includes("examples/tech-async-webhook-poll/run.ts") ||
+        top15.includes("ingest --domain api --flow"),
+      `${rel} top 15 lines must include examples/tech-async-webhook-poll/run.ts or ingest --domain api --flow`
+    );
+    assert.ok(
+      content.includes("async-webhook-poll-preview.svg"),
+      `${rel} must embed async-webhook-poll-preview.svg`
+    );
+    for (const metricToken of ["0b830f7", "1324/1325", "15/15", "1.91x", "9/9"]) {
+      assert.ok(content.includes(metricToken), `${rel} must cite "${metricToken}"`);
+    }
+    assert.match(content, /128\s*\/\s*128/, `${rel} must cite 128/128 benchmark parity`);
+    assert.match(content, /\b0\s*\/\s*128\b/, `${rel} must cite 0/128 naive baseline`);
+    assert.match(content, /\b0\s+runtime\s+dependencies\b/i, `${rel} must cite 0 runtime dependencies`);
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    let previewCmdCount = 0;
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      for (const inv of extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine)) {
+        assert.equal(
+          inv.previewScoped,
+          true,
+          `${rel}:${inv.line} preview invocation must be preview-scoped (${inv.raw})`
+        );
+        previewCmdCount++;
+        if (inv.commandOrFlag.startsWith("-")) {
+          assert.ok(
+            previewCli.topFlags.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown preview top-level flag "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            previewCli.commands.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown preview CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        }
+        for (const fl of inv.flags) {
+          assert.ok(
+            previewCli.allFlags.has(fl),
+            `${rel}:${inv.line} unknown preview CLI flag "--${fl}" (${inv.raw})`
+          );
+        }
+      }
+    }
+    assert.ok(previewCmdCount >= 3, `Expected >= 3 preview CLI invocations in ${rel}, got ${previewCmdCount}`);
+  }
+
+  // 3. caseStudiesData.ts "preview-cycle8-webhook-poll" entry & preview scoping
+  const caseDataPath = path.join(SITE_SRC_DIR, "data", "caseStudiesData.ts");
+  const caseDataSource = fs.readFileSync(caseDataPath, "utf8");
+  const c8Start = caseDataSource.indexOf('id: "preview-cycle8-webhook-poll"');
+  assert.ok(c8Start !== -1, 'caseStudiesData.ts must define "preview-cycle8-webhook-poll"');
+  const c8Slice = caseDataSource.slice(c8Start);
+  for (const requiredToken of [
+    'branchScope: "preview"',
+    "0b830f7",
+    "feat/team-technical",
+    "not yet merged",
+    "examples/tech-async-webhook-poll/run.ts",
+    "step.poll",
+    "step.callback",
+    "step.hmacSign",
+    "ingest --domain api --flow",
+    "diff --with",
+    "--fs-diff",
+    "1324/1325",
+    "15/15",
+    "1.91x",
+    "9/9",
+    "128/128",
+    "0/128",
+  ]) {
+    assert.ok(
+      c8Slice.includes(requiredToken),
+      `caseStudiesData.ts preview-cycle8-webhook-poll must include "${requiredToken}"`
+    );
+  }
+  const caseDataLines = caseDataSource.split(/\r?\n/);
+  const c8StartLine = caseDataSource.slice(0, c8Start).split(/\r?\n/).length;
+  const isCasePreviewAtLine = (line: number) => hasSnippetPreviewContext(caseDataLines, line);
+  for (const seg of extractTsStringAndCodeSegments(c8Slice)) {
+    for (const inv of extractInvocationsFromCommandText(
+      "site/src/data/caseStudiesData.ts",
+      seg.text,
+      c8StartLine + seg.line - 1,
+      previewCli,
+      isCasePreviewAtLine
+    )) {
+      assert.equal(
+        inv.previewScoped,
+        true,
+        `caseStudiesData.ts:${inv.line} preview-cycle8-webhook-poll CLI invocation must carry Preview scope (${inv.raw})`
+      );
+      if (inv.commandOrFlag.startsWith("-")) {
+        assert.ok(
+          previewCli.topFlags.has(inv.commandOrFlag),
+          `caseStudiesData.ts:${inv.line} unknown preview top-level flag "${inv.commandOrFlag}" (${inv.raw})`
+        );
+      } else {
+        assert.ok(
+          previewCli.commands.has(inv.commandOrFlag),
+          `caseStudiesData.ts:${inv.line} unknown preview CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+        );
+      }
+      for (const fl of inv.flags) {
+        assert.ok(
+          previewCli.allFlags.has(fl),
+          `caseStudiesData.ts:${inv.line} unknown preview CLI flag "--${fl}" (${inv.raw})`
+        );
+      }
+    }
+  }
+
+  // 4. docs/index.html untouched (<= 85,500 B) and free of Cycle 8 Preview tokens
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 25 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const forbidden of [
+    "0b830f7",
+    "step.poll",
+    "step.callback",
+    "diff --with",
+    "async-webhook-poll-preview",
+    "1324/1325",
+    "feat/team-technical",
+  ]) {
+    assert.equal(
+      docsHtml.includes(forbidden),
+      false,
+      `docs/index.html must remain strictly origin/master without Preview token "${forbidden}"`
     );
   }
 });

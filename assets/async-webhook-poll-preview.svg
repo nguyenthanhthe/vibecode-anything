@@ -1,0 +1,208 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything Async Poll, Loopback Webhooks, HMAC &amp; Contract Diff (Preview · feat/team-technical @ 0b830f7)</title>
+  <desc id="desc">Preview architecture diagram for [SHIP-T2M-C8] on feat/team-technical @ 0b830f7 (not yet merged to master) showing the 4-stage async workflow and DX pipeline: 01 Zero-Source --flow (ingest --domain api --flow without --source, flow JSON object/array, .vibecode/contract.json + SPEC.md, stdio MCP vibecode_ingest); 02 Poll, Callback &amp; HMAC (step.poll + POLL_TIMEOUT, step.callback 127.0.0.1:0 ephemeral loopback + {{callback.url}} with 1 MiB 413 deferred flush and 64-queue 429 bounds, step.hmacSign + callback.hmac raw/github X-Hub-Signature-256/stripe via crypto.timingSafeEqual); 03 Mock, Export &amp; --fs-diff (mock --port 0 --strict-query poll-ready routes, export-tests --format node-test with VIBECODE_VAR_* env injection and 0 secret leaks, verify --fs-diff [REQ-M2T-012] + optional target with targets); and 04 diff --with &amp; Proof (diff --with + --baseline [REQ-M2T-011] with assertNoIntermediateSymlinks, 15/15 adversarial-cycle8-webhook-poll.test.ts, 1324/1325 npm test 0 failed, 128/128 vs 0/128 at 1.91x cache, 9/9 examples/tech-* 2.99s, 0 runtime dependencies).</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="cycleStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowCycle" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#F59E0B"/>
+  <text x="40" y="35" class="sans" font-size="15.0" font-weight="700" fill="#F8FAFC">Async Poll, Webhooks &amp; HMAC</text>
+
+  <!-- Preview Badge -->
+  <rect x="264" y="18" width="266" height="23" rx="11.5" fill="#451A03" stroke="#F59E0B" stroke-width="1"/>
+  <text x="397" y="33" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#FDE68A">PREVIEW · feat/team-technical @ 0b830f7</text>
+
+  <!-- Header Right Badges -->
+  <rect x="538" y="19" width="126" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="601" y="33.5" text-anchor="middle" class="mono" font-size="9.5" fill="#CBD5E1">0 Deps · Node 20+</text>
+
+  <rect x="672" y="19" width="140" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="742" y="33.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#A7F3D0">1324/1325 npm test</text>
+
+  <rect x="820" y="19" width="116" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="878" y="33.5" text-anchor="middle" class="mono" font-size="9.5" fill="#CBD5E1">15/15 red-team</text>
+
+  <rect x="944" y="19" width="152" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1020" y="33.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#E0F2FE">Not Merged to master</text>
+
+  <!-- STAGE 1: ZERO-SOURCE FLOW -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">01</text>
+  <text x="74" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Zero-Source --flow</text>
+  <text x="38" y="125" class="mono" font-size="7.8" fill="#94A3B8">ingest --domain api --flow</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="52" rx="8" fill="#070C16" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="46" y="161" class="mono" font-size="8.2" font-weight="700" fill="#FDE68A">Omitted --source Workflow</text>
+  <text x="46" y="176" class="mono" font-size="7.8" fill="#CBD5E1">ingest --domain api --flow f.json</text>
+  <text x="46" y="189" class="mono" font-size="7.8" fill="#94A3B8">single object or multi-flow array</text>
+
+  <rect x="36" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">SPEC.md &amp; Vault Scrubbing</text>
+  <text x="46" y="235" class="mono" font-size="7.8" fill="#7DD3FC">emits [poll] [callback] [hmacSign]</text>
+  <text x="46" y="247" class="mono" font-size="7.8" fill="#94A3B8">secrets redacted in contract.json</text>
+
+  <rect x="36" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Stdio MCP &amp; SDK Alias</text>
+  <text x="46" y="294" class="mono" font-size="7.8" fill="#6EE7B7">vibecode_ingest(flow) no source</text>
+  <text x="46" y="306" class="mono" font-size="7.8" fill="#94A3B8">IngestOptions.force + 11 API fmts</text>
+
+  <rect x="36" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="46" y="337" class="mono" font-size="7.8" fill="#CBD5E1">[REQ-M2T-011] SpecKind vs ingest</text>
+  <text x="46" y="350" class="mono" font-size="7.8" fill="#94A3B8">10 domains · 33 CLI · 11 MCP tools</text>
+
+  <!-- Connector 1 to 2 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 2: POLL, CALLBACK AND HMAC -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#1E1B4B"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#A5B4FC">02</text>
+  <text x="348" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Poll, Callback &amp; HMAC</text>
+  <text x="312" y="125" class="mono" font-size="7.8" fill="#94A3B8">step.poll · callback · hmacSign</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="52" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.1"/>
+  <text x="320" y="161" class="mono" font-size="8.2" font-weight="700" fill="#7DD3FC">Bounded Async Job Polling</text>
+  <text x="320" y="176" class="mono" font-size="7.8" fill="#E0F2FE">step.poll GET /jobs/{{jobId}} x3</text>
+  <text x="320" y="189" class="mono" font-size="7.8" fill="#94A3B8">transient retry + POLL_TIMEOUT</text>
+
+  <rect x="310" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Loopback Callback Receiver</text>
+  <text x="320" y="235" class="mono" font-size="7.8" fill="#CBD5E1">127.0.0.1:0 -&gt; {{callback.url}}</text>
+  <text x="320" y="247" class="mono" font-size="7.8" fill="#94A3B8">1 MiB 413 flush · 64-queue 429</text>
+
+  <rect x="310" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Constant-Time HMAC Parity</text>
+  <text x="320" y="294" class="mono" font-size="7.8" fill="#6EE7B7">raw · gh X-Hub-Sig-256 · stripe</text>
+  <text x="320" y="306" class="mono" font-size="7.8" fill="#94A3B8">step.hmacSign + timingSafeEqual</text>
+
+  <rect x="310" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="320" y="337" class="mono" font-size="7.8" fill="#CBD5E1">finallySteps guaranteed cleanup</text>
+  <text x="320" y="350" class="mono" font-size="7.8" fill="#94A3B8">verify --var WEBHOOK_SECRET=...</text>
+
+  <!-- Connector 2 to 3 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 3: MOCK, EXPORT AND FS-DIFF -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">03</text>
+  <text x="622" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Mock, Export &amp; --fs-diff</text>
+  <text x="586" y="125" class="mono" font-size="7.8" fill="#94A3B8">mock · export-tests · --fs-diff</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="52" rx="8" fill="#092119" stroke="#10B981" stroke-width="1.1"/>
+  <text x="594" y="161" class="mono" font-size="8.2" font-weight="700" fill="#A7F3D0">Poll-Ready Offline Mock</text>
+  <text x="594" y="176" class="mono" font-size="7.8" fill="#6EE7B7">mock --port 0 --strict-query</text>
+  <text x="594" y="189" class="mono" font-size="7.8" fill="#94A3B8">serves multi-step poll workflows</text>
+
+  <rect x="584" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Zero-Dep Test Export</text>
+  <text x="594" y="235" class="mono" font-size="7.8" fill="#CBD5E1">export-tests --format node-test</text>
+  <text x="594" y="247" class="mono" font-size="7.8" fill="#94A3B8">VIBECODE_VAR_* + 0 secret leaks</text>
+
+  <rect x="584" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">CLI --fs-diff &amp; Targets</text>
+  <text x="594" y="294" class="mono" font-size="7.8" fill="#FDE68A">verify --target "..." --fs-diff</text>
+  <text x="594" y="306" class="mono" font-size="7.8" fill="#94A3B8">[REQ-M2T-012] bypasses --cache</text>
+
+  <rect x="584" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="594" y="337" class="mono" font-size="7.8" fill="#5EEAD4">vibecode_verify(targets, fsDiff)</text>
+  <text x="594" y="350" class="mono" font-size="7.8" fill="#94A3B8">OracleContext.target? optional</text>
+
+  <!-- Connector 3 to 4 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 4: DIFF WITH AND PROOF -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">04</text>
+  <text x="896" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">diff --with &amp; Proof</text>
+  <text x="860" y="125" class="mono" font-size="7.8" fill="#94A3B8">15/15 locks · 1324/1325 tests</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="52" rx="8" fill="#070C16" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <text x="868" y="161" class="mono" font-size="8.2" font-weight="700" fill="#7DD3FC">Structural Contract Diff</text>
+  <text x="868" y="176" class="mono" font-size="7.8" fill="#CBD5E1">diff --with next.json --strict</text>
+  <text x="868" y="189" class="mono" font-size="7.8" fill="#94A3B8">--baseline + --with (no report)</text>
+
+  <rect x="858" y="203" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Holdout &amp; Junction Guards</text>
+  <text x="868" y="235" class="mono" font-size="7.8" fill="#6EE7B7">assertNoIntermediateSymlinks()</text>
+  <text x="868" y="247" class="mono" font-size="7.8" fill="#94A3B8">strips holdouts · scrubs --var</text>
+
+  <rect x="858" y="262" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Benchmarks &amp; Walkthrough</text>
+  <text x="868" y="294" class="mono" font-size="7.8" fill="#CBD5E1">128/128 vs 0/128 · 1.91x cache</text>
+  <text x="868" y="306" class="mono" font-size="7.8" fill="#94A3B8">9/9 examples/tech-* (2.99s)</text>
+
+  <rect x="858" y="321" width="226" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="868" y="337" class="mono" font-size="7.8" fill="#E2E8F0">SKILL.md 77 lines · 0 deps</text>
+  <text x="868" y="350" class="mono" font-size="7.8" fill="#7DD3FC">6/6 Gate 2 · 15/15 adversarial</text>
+
+  <!-- Lifecycle Loop Strip (Stage 4 to Stage 1) -->
+  <path d="M971 375 V412 Q971 420 963 420 H154 Q146 420 146 412 V379" fill="none" stroke="url(#cycleStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowCycle)"/>
+  <rect x="175" y="407" width="770" height="24" rx="12" fill="#0B1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="9.0" font-weight="600" fill="#E2E8F0">ingest --domain api --flow -&gt; verify (poll + callback + hmacSign + --fs-diff) -&gt; mock / export-tests -&gt; diff --with</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">vibecode-anything Preview · feat/team-technical @ 0b830f7 (not yet merged to master · 128/128 vs 0/128)</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>

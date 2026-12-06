@@ -135,8 +135,8 @@ export function CommandPalette({
         id: "nav-visual-arch",
         group: "Navigation",
         label: "Jump to Visual Proof Architecture Diagrams",
-        detail: "5 v0.5.0 GA diagrams + 7 feat/team-technical [SHIP-T2M-C1..C7] previews",
-        keywords: "diagram svg architecture capabilities reskin wcag spatial record mock mcp redteam config stream ws preview",
+        detail: "5 v0.5.0 GA diagrams + 8 feat/team-technical [SHIP-T2M-C1..C8] previews",
+        keywords: "diagram svg architecture capabilities reskin wcag spatial record mock mcp redteam config stream ws webhook poll hmac preview",
         action: () => navigateToSection("#visual-architecture"),
       },
       {
@@ -151,8 +151,8 @@ export function CommandPalette({
         id: "nav-case-studies",
         group: "Navigation",
         label: "Jump to Reproducible Case Studies",
-        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, 05 Reskin/WCAG, Cycle 3, Cycle 5 MCP, Cycle 6 & Cycle 7 Stream Previews",
-        keywords: "case studies walkthrough examples offline repro cli web image gron reskin wcag responsive dogfood mcp cycle6 cycle7 redteam config argv stream ws",
+        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, 05 Reskin/WCAG, Cycle 3, Cycle 5 MCP, Cycle 6, Cycle 7 Stream & Cycle 8 Async Poll Previews",
+        keywords: "case studies walkthrough examples offline repro cli web image gron reskin wcag responsive dogfood mcp cycle6 cycle7 cycle8 redteam config argv stream ws webhook poll hmac",
         action: () => navigateToSection("#case-studies"),
       },
       {
@@ -261,6 +261,22 @@ export function CommandPalette({
           if (onSelectCaseStudy) {
             skipRestoreFocusRef.current = true;
             onSelectCaseStudy("preview-cycle7-stream");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
+      },
+      {
+        id: "nav-case-preview-cycle8",
+        group: "Navigation",
+        label: "Case Study: Preview Cycle 8 Async Poll, Webhooks & HMAC (feat/team-technical @ 0b830f7)",
+        detail: "Preview · feat/team-technical @ 0b830f7 (not yet merged to master) — examples/tech-async-webhook-poll/run.ts (step.poll, step.callback & HMAC)",
+        keywords: "case study preview cycle8 async poll webhook callback hmac ingest flow diff with fs-diff feat/team-technical 0b830f7",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("preview-cycle8-webhook-poll");
             onClose();
           } else {
             navigateToSection("#case-studies");
@@ -873,6 +889,52 @@ export function CommandPalette({
           copyCommand(
             "copy-mock-strict-query-preview",
             "vibecode-anything mock --port 0 --strict-query --pretty"
+          ),
+      },
+      {
+        id: "copy-ingest-flow-preview",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything ingest --domain api --flow ./flow.json ...",
+        detail: "Preview · feat/team-technical @ 0b830f7 (not yet merged to master) — zero-source workflow ingest (poll/callback/HMAC)",
+        keywords: "copy ingest domain api flow poll callback hmac preview 0b830f7",
+        // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+        copyText:
+          "vibecode-anything ingest --domain api --flow ./flow.json --base-url http://127.0.0.1:4000 --force",
+        action: () =>
+          // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+          copyCommand(
+            "copy-ingest-flow-preview",
+            "vibecode-anything ingest --domain api --flow ./flow.json --base-url http://127.0.0.1:4000 --force"
+          ),
+      },
+      {
+        id: "copy-diff-with-preview",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything diff --with ./candidate-contract.json --strict",
+        detail: "Preview · feat/team-technical @ 0b830f7 (not yet merged to master) — structural contract diff without last-report.json",
+        keywords: "copy diff with contract baseline preview 0b830f7",
+        // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+        copyText: "vibecode-anything diff --with ./candidate-contract.json --strict --pretty",
+        action: () =>
+          // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+          copyCommand(
+            "copy-diff-with-preview",
+            "vibecode-anything diff --with ./candidate-contract.json --strict --pretty"
+          ),
+      },
+      {
+        id: "copy-verify-fsdiff-preview",
+        group: "Quick-Copy CLI",
+        label: 'Copy: vibecode-anything verify --target "node ./cli.mjs" --fs-diff --strict',
+        detail: "Preview · feat/team-technical @ 0b830f7 (not yet merged to master) — verify with sandbox filesystem diffing",
+        keywords: "copy verify fs-diff sandbox target strict preview 0b830f7",
+        // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+        copyText: 'vibecode-anything verify --target "node ./cli.mjs" --fs-diff --strict',
+        action: () =>
+          // Preview · feat/team-technical @ 0b830f7 (not yet merged to master)
+          copyCommand(
+            "copy-verify-fsdiff-preview",
+            'vibecode-anything verify --target "node ./cli.mjs" --fs-diff --strict'
           ),
       },
       {

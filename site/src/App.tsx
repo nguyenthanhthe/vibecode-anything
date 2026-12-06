@@ -108,6 +108,7 @@ export const VALID_CASE_IDS = [
   "preview-cycle5-mcp",
   "preview-cycle6-redteam",
   "preview-cycle7-stream",
+  "preview-cycle8-webhook-poll",
 ] as const satisfies readonly CaseStudyId[];
 
 export const VALID_REPORT_IDS = [

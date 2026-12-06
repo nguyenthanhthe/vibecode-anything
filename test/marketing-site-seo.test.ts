@@ -939,7 +939,7 @@ test("Cycle 7 CaseStudiesShowcase, #case= deep-linking, 3-up VisualArchitectureS
   const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
     .map((m) => m[1])
     .sort();
-  assert.equal(dataCaseIds.length, 9, `Expected 9 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.equal(dataCaseIds.length, 10, `Expected 10 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
   assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
 
   assert.ok(appSource.includes("#case="), "site/src/App.tsx must support #case= URL hash deep-linking");
@@ -2175,7 +2175,7 @@ test("Cycle 16 [SHIP-T2M-C6] red-team & config argv preview wiring, cycle6-redte
   const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
   assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS in App.tsx");
   const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(appCaseIds.length, 9, `Expected 9 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
+  assert.equal(appCaseIds.length, 10, `Expected 10 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
   assert.ok(
     appCaseIds.includes("preview-cycle6-redteam"),
     'App.tsx VALID_CASE_IDS must include "preview-cycle6-redteam"'
@@ -2528,8 +2528,8 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
   // 3. Dynamic all-16 SVG parity, XML comment safety, contrast & site/dist/ mirror check
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 20, `Expected 20 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 20, `Expected 20 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 21, `Expected 21 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 21, `Expected 21 SVGs in site/public/, got ${publicSvgs.length}`);
 
   let mirroredCount = 0;
   for (const assetPath of assetSvgs) {
@@ -2544,7 +2544,7 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
       );
     }
   }
-  assert.equal(mirroredCount, 18, `Expected 18 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 19, `Expected 19 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -3028,8 +3028,8 @@ test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferr
   // 3. Dynamic all-18 SVG parity (including site/public/og-image.svg + 16 mirrored SVGs), contrast, XML comments & XSS safety
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 20, `Expected 20 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 20, `Expected 20 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 21, `Expected 21 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 21, `Expected 21 SVGs in site/public/, got ${publicSvgs.length}`);
   assert.equal(
     fs.existsSync(path.join(SITE_PUBLIC_DIR, "og-image.svg")),
     true,
@@ -3049,7 +3049,7 @@ test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferr
       );
     }
   }
-  assert.equal(mirroredCount, 18, `Expected 18 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 19, `Expected 19 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -3133,7 +3133,7 @@ test("Cycle 22 [SHIP-T2M-C7] preview-cycle7-stream wiring, stream-ws-differentia
   const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
   assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS in App.tsx");
   const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(appCaseIds.length, 9, `Expected 9 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
+  assert.equal(appCaseIds.length, 10, `Expected 10 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
   assert.ok(appCaseIds.includes("preview-cycle7-stream"), 'App.tsx VALID_CASE_IDS must include "preview-cycle7-stream"');
 
   const caseDataBlock = caseDataSource.match(/export const CASE_STUDIES:\s*CaseStudyItem\[\]\s*=\s*\[([\s\S]*?)\n\];/);
@@ -3141,7 +3141,7 @@ test("Cycle 22 [SHIP-T2M-C7] preview-cycle7-stream wiring, stream-ws-differentia
   const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
     .map((m) => m[1])
     .sort();
-  assert.equal(dataCaseIds.length, 9, `Expected 9 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.equal(dataCaseIds.length, 10, `Expected 10 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
   assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
 
   assert.ok(caseCompSource.includes("3f9767f"), "CaseStudiesShowcase.tsx must reference 3f9767f");
@@ -3302,11 +3302,11 @@ test("Cycle 23 [MKT-C23] ex-reskin-wcag wiring, OraclePlayground 3x3 spatial hea
   const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
   const stripSource = fs.readFileSync(path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx"), "utf8");
 
-  // 1. VALID_CASE_IDS (9) === CASE_STUDIES IDs (9), including "ex-reskin-wcag"
+  // 1. VALID_CASE_IDS (10) === CASE_STUDIES IDs (10), including "ex-reskin-wcag"
   const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
   assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS in App.tsx");
   const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(appCaseIds.length, 9, `Expected 9 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
+  assert.equal(appCaseIds.length, 10, `Expected 10 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
   assert.ok(appCaseIds.includes("ex-reskin-wcag"), 'App.tsx VALID_CASE_IDS must include "ex-reskin-wcag"');
 
   const caseDataBlock = caseDataSource.match(/export const CASE_STUDIES:\s*CaseStudyItem\[\]\s*=\s*\[([\s\S]*?)\n\];/);
@@ -3314,7 +3314,7 @@ test("Cycle 23 [MKT-C23] ex-reskin-wcag wiring, OraclePlayground 3x3 spatial hea
   const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
     .map((m) => m[1])
     .sort();
-  assert.equal(dataCaseIds.length, 9, `Expected 9 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.equal(dataCaseIds.length, 10, `Expected 10 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
   assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
 
   assert.match(caseCompSource, /\bfive\s+live\b/i, "CaseStudiesShowcase.tsx must reference five live origin/master examples");
@@ -3373,8 +3373,8 @@ test("Cycle 23 [MKT-C23] ex-reskin-wcag wiring, OraclePlayground 3x3 spatial hea
   const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
   assert.equal(
     stripImgTags.length,
-    12,
-    `Expected exact 12 <img> tags (5 Live + 7 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
+    13,
+    `Expected exact 13 <img> tags (5 Live + 8 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
   );
   const c23ImgMatch = stripSource.match(/<img\b[^>]*reskin-wcag-spatial-proof\.svg[\s\S]*?\/>/);
   assert.ok(c23ImgMatch, "Expected <img> tag for reskin-wcag-spatial-proof.svg in VisualArchitectureStrip.tsx");
@@ -3582,6 +3582,197 @@ test("Cycle 24 periodic audit: all 8 tablists static aria-controls + tabIndex={0
     assert.ok(
       entrySize < 40_960,
       `Cycle 24 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 25 [SHIP-T2M-C8] preview-cycle8-webhook-poll wiring, async-webhook-poll-preview.svg a11y/bounds/parity, docs/index.html <= 85.5 KB, and entry JS < 40 KiB", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const caseDataSource = fs.readFileSync(path.join(siteSrcDir, "data", "caseStudiesData.ts"), "utf8");
+  const caseCompSource = fs.readFileSync(path.join(siteSrcDir, "components", "CaseStudiesShowcase.tsx"), "utf8");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+  const stripSource = fs.readFileSync(path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx"), "utf8");
+
+  // 1. VALID_CASE_IDS (10) === CASE_STUDIES IDs (10), including "preview-cycle8-webhook-poll"
+  const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS in App.tsx");
+  const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.equal(appCaseIds.length, 10, `Expected 10 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
+  assert.ok(
+    appCaseIds.includes("preview-cycle8-webhook-poll"),
+    'App.tsx VALID_CASE_IDS must include "preview-cycle8-webhook-poll"'
+  );
+
+  const caseDataBlock = caseDataSource.match(/export const CASE_STUDIES:\s*CaseStudyItem\[\]\s*=\s*\[([\s\S]*?)\n\];/);
+  assert.ok(caseDataBlock, "Expected CASE_STUDIES export in site/src/data/caseStudiesData.ts");
+  const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.equal(dataCaseIds.length, 10, `Expected 10 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
+
+  assert.match(
+    caseCompSource,
+    /five[\s\S]{0,80}Preview/i,
+    "CaseStudiesShowcase.tsx must reference five Preview walkthroughs"
+  );
+  assert.ok(caseCompSource.includes("Cycle 8"), "CaseStudiesShowcase.tsx must reference Cycle 8");
+  assert.ok(caseCompSource.includes("0b830f7"), "CaseStudiesShowcase.tsx must reference 0b830f7");
+  assert.ok(caseCompSource.includes("1324/1325"), "CaseStudiesShowcase.tsx must reference 1324/1325");
+  assert.ok(
+    caseCompSource.includes('id="case-panel"') && caseCompSource.includes("tabIndex={0}"),
+    "CaseStudiesShowcase.tsx must keep static id=\"case-panel\" and tabIndex={0}"
+  );
+
+  // 2. CommandPalette.tsx wiring
+  for (const paletteToken of [
+    "nav-case-preview-cycle8",
+    "preview-cycle8-webhook-poll",
+    "copy-ingest-flow-preview",
+    "copy-diff-with-preview",
+    "copy-verify-fsdiff-preview",
+  ]) {
+    assert.ok(paletteSource.includes(paletteToken), `CommandPalette.tsx must wire "${paletteToken}"`);
+  }
+
+  // 3. VisualArchitectureStrip.tsx renders async-webhook-poll-preview.svg + 13 <img> tags + 2 lg:grid-cols-2 + 0 lg:grid-cols-3 + removes lg:col-span-2 from stream-ws-differential-preview.svg
+  assert.ok(
+    stripSource.includes("async-webhook-poll-preview.svg"),
+    "VisualArchitectureStrip.tsx must render async-webhook-poll-preview.svg"
+  );
+  assert.ok(
+    stripSource.includes("[SHIP-T2M-C8]"),
+    "VisualArchitectureStrip.tsx must mention [SHIP-T2M-C8]"
+  );
+  const grid2Matches = stripSource.match(/\blg:grid-cols-2\b/g) ?? [];
+  assert.equal(grid2Matches.length, 2, `Expected exact 2 lg:grid-cols-2 grids in VisualArchitectureStrip.tsx, got ${grid2Matches.length}`);
+  assert.equal(/\blg:grid-cols-3\b/.test(stripSource), false, "VisualArchitectureStrip.tsx must keep 0 lg:grid-cols-3 grids");
+  const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.equal(
+    stripImgTags.length,
+    13,
+    `Expected exact 13 <img> tags (5 Live + 8 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
+  );
+  const c25ImgMatch = stripSource.match(/<img\b[^>]*async-webhook-poll-preview\.svg[\s\S]*?\/>/);
+  assert.ok(c25ImgMatch, "Expected <img> tag for async-webhook-poll-preview.svg in VisualArchitectureStrip.tsx");
+  assert.match(c25ImgMatch[0], /\bwidth=\{?1120\}?/, "async-webhook-poll-preview.svg <img> must declare width={1120}");
+  assert.match(c25ImgMatch[0], /\bheight=\{?460\}?/, "async-webhook-poll-preview.svg <img> must declare height={460}");
+  assert.match(c25ImgMatch[0], /\baspectRatio\s*:/, "async-webhook-poll-preview.svg <img> must declare aspectRatio");
+  assert.match(c25ImgMatch[0], /\bloading=["']lazy["']/, 'async-webhook-poll-preview.svg <img> must declare loading="lazy"');
+
+  const mcpFigureStart = stripSource.indexOf("Zero-Dep MCP Protocol Differential Engine ([SHIP-T2M-C5])");
+  const c6FigureStart = stripSource.indexOf("Cycle 6 Red-Team &amp; Config Argv ([SHIP-T2M-C6])");
+  assert.ok(mcpFigureStart !== -1 && c6FigureStart !== -1 && mcpFigureStart < c6FigureStart);
+  const mcpFigureSlice = stripSource.slice(Math.max(0, mcpFigureStart - 200), c6FigureStart);
+  assert.equal(
+    mcpFigureSlice.includes("lg:col-span-2"),
+    false,
+    "VisualArchitectureStrip.tsx must keep mcp-protocol-preview.svg figure without lg:col-span-2"
+  );
+
+  const c7FigureStart = stripSource.indexOf("Zero-Dep Streaming &amp; WebSocket Differential Engine ([SHIP-T2M-C7])");
+  const c8FigureStart = stripSource.indexOf("Async Job Polling, Webhook Callback &amp; HMAC Engine ([SHIP-T2M-C8])");
+  assert.ok(c7FigureStart !== -1 && c8FigureStart !== -1 && c7FigureStart < c8FigureStart);
+  const c7FigureSlice = stripSource.slice(Math.max(0, c7FigureStart - 200), c8FigureStart);
+  assert.equal(
+    c7FigureSlice.includes("lg:col-span-2"),
+    false,
+    "VisualArchitectureStrip.tsx must remove lg:col-span-2 from stream-ws-differential-preview.svg figure"
+  );
+
+  // 4. async-webhook-poll-preview.svg parity, metadata, contrast, XML--, and dense .mono font-size < 8.5
+  const assetSvgPath = path.join(ASSETS_DIR, "async-webhook-poll-preview.svg");
+  const publicSvgPath = path.join(SITE_PUBLIC_DIR, "async-webhook-poll-preview.svg");
+  assert.equal(fs.existsSync(assetSvgPath), true, "Expected assets/async-webhook-poll-preview.svg to exist");
+  assert.equal(fs.existsSync(publicSvgPath), true, "Expected site/public/async-webhook-poll-preview.svg to exist");
+  const assetSvgNorm = fs.readFileSync(assetSvgPath, "utf8").replace(/\r\n/g, "\n");
+  const publicSvgNorm = fs.readFileSync(publicSvgPath, "utf8").replace(/\r\n/g, "\n");
+  assert.equal(
+    publicSvgNorm,
+    assetSvgNorm,
+    "site/public/async-webhook-poll-preview.svg must be byte-identical (LF-normalized) to assets/async-webhook-poll-preview.svg"
+  );
+  const distSvgPath = path.join(SITE_DIR, "dist", "async-webhook-poll-preview.svg");
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    assert.equal(fs.existsSync(distSvgPath), true, "Expected site/dist/async-webhook-poll-preview.svg when built");
+    const distSvgNorm = fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n");
+    assert.equal(
+      distSvgNorm,
+      assetSvgNorm,
+      "site/dist/async-webhook-poll-preview.svg must be byte-identical (LF-normalized) to assets/async-webhook-poll-preview.svg"
+    );
+  }
+
+  assert.match(assetSvgNorm, /viewBox=["']0 0 1120 460["']/, 'async-webhook-poll-preview.svg must declare viewBox="0 0 1120 460"');
+  assert.match(assetSvgNorm, /\bwidth=["']1120["']/, 'async-webhook-poll-preview.svg must declare width="1120"');
+  assert.match(assetSvgNorm, /\bheight=["']460["']/, 'async-webhook-poll-preview.svg must declare height="460"');
+  assert.match(assetSvgNorm, /\brole=["']img["']/, 'async-webhook-poll-preview.svg must declare role="img"');
+  assert.match(assetSvgNorm, /<title\b/, "async-webhook-poll-preview.svg must declare <title>");
+  assert.match(assetSvgNorm, /<desc\b/, "async-webhook-poll-preview.svg must declare <desc>");
+  assert.match(assetSvgNorm, /\bPreview\b/i, "async-webhook-poll-preview.svg must declare Preview");
+  assert.ok(assetSvgNorm.includes("feat/team-technical"), "async-webhook-poll-preview.svg must reference feat/team-technical");
+  assert.ok(assetSvgNorm.includes("0b830f7"), "async-webhook-poll-preview.svg must reference 0b830f7");
+  assert.equal(
+    /#(?:475569|64748b)/i.test(assetSvgNorm),
+    false,
+    "async-webhook-poll-preview.svg must not use low-contrast #475569/#64748b"
+  );
+  for (const commentMatch of assetSvgNorm.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.equal(
+      commentMatch[1].includes("--"),
+      false,
+      `async-webhook-poll-preview.svg XML comment must not contain "--": <!--${commentMatch[1]}-->`
+    );
+  }
+
+  const c25MonoTexts = [...assetSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    c25MonoTexts.length >= 4,
+    `Expected >= 4 dense .mono rows in async-webhook-poll-preview.svg, got ${c25MonoTexts.length}`
+  );
+  for (const m of c25MonoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense .mono SVG row "${m[2].trim()}" in async-webhook-poll-preview.svg must keep font-size < 8.5, got ${fontSize}`
+    );
+  }
+
+  // 5. docs/index.html <= 85,500 B & entry JS < 40,960 B with 0 heavy modulepreloads
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 25 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 25 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 25 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
     );
   }
 });

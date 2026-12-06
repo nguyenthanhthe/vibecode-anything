@@ -102,16 +102,17 @@ export function CaseStudiesShowcase({
             <p className="mt-4 text-base leading-relaxed text-slate-300">
               Every walkthrough executes locally inside ephemeral temp directories with zero repo
               residue: five live <code className="font-mono text-cyan-300">origin/master</code>{" "}
-              <code className="font-mono text-slate-200">v0.5.0</code> examples plus four{" "}
+              <code className="font-mono text-slate-200">v0.5.0</code> examples plus five{" "}
               <code className="font-mono text-amber-300">Preview · feat/team-technical</code>{" "}
               walkthroughs (Cycle 3 <code className="font-mono text-amber-200">@ 6035893</code>,
               Cycle 5 MCP <code className="font-mono text-amber-200">@ 1c6bb6a</code>, Cycle 6
               Red-Team &amp; Config Argv{" "}
-              <code className="font-mono text-amber-200">@ 2a4951f</code>, and Cycle 7 Stream &amp;
-              WS <code className="font-mono text-amber-200">@ 3f9767f</code>{" "}
-              <code className="font-mono text-cyan-300">--domain stream</code>,{" "}
-              <code className="font-mono text-cyan-300">mock --strict-query</code>,{" "}
-              <code className="font-mono text-slate-200">1303/1304</code> 0-fail suite).
+              <code className="font-mono text-amber-200">@ 2a4951f</code>, Cycle 7 Stream &amp; WS{" "}
+              <code className="font-mono text-amber-200">@ 3f9767f</code>, and Cycle 8 Async Poll
+              &amp; Webhooks <code className="font-mono text-amber-200">@ 0b830f7</code>{" "}
+              <code className="font-mono text-cyan-300">step.poll</code>,{" "}
+              <code className="font-mono text-cyan-300">step.callback</code>,{" "}
+              <code className="font-mono text-slate-200">1324/1325</code> 0-fail suite).
             </p>
           </div>
 
