@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDownRight, Check, Copy, Terminal } from "lucide-react";
 import { QUICKSTART_PRESETS, type QuickstartPresetId } from "../data/quickstartData";
 import type { DomainKey } from "../data/playgroundData";
@@ -9,15 +9,28 @@ interface QuickstartStripProps {
 
 export function QuickstartStrip({ onSelectPresetDomain }: QuickstartStripProps) {
   const [copiedId, setCopiedId] = useState<QuickstartPresetId | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
-  const handleCopy = async (id: QuickstartPresetId, command: string) => {
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = (id: QuickstartPresetId, command: string) => {
+    setCopiedId(id);
     try {
-      await navigator.clipboard.writeText(command);
+      void navigator.clipboard?.writeText(command)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless browsers
     }
-    setCopiedId(id);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedId((current) => (current === id ? null : current));
     }, 1600);
   };

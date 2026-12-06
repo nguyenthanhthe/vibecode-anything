@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
 import { Check, CheckCircle2, Copy, Plug, Wrench } from "lucide-react";
 import {
@@ -10,7 +10,16 @@ import {
 export function EcosystemHub() {
   const [activeTabId, setActiveTabId] = useState<EcosystemTabId>("claude-code");
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeTab = ECOSYSTEM_TABS.find((t) => t.id === activeTabId) ?? ECOSYSTEM_TABS[0];
 
@@ -32,14 +41,20 @@ export function EcosystemHub() {
     }
   };
 
-  const handleCopy = async (key: string, text: string) => {
+  const handleCopy = (key: string, text: string) => {
+    setCopiedField(key);
     try {
-      await navigator.clipboard.writeText(text);
+      void navigator.clipboard?.writeText(text)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    setCopiedField(key);
-    window.setTimeout(() => setCopiedField(null), 1600);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedField(null);
+    }, 1600);
   };
 
   return (

@@ -26,7 +26,16 @@ export function MultiDomainMatrixShowcase({
 }: MultiDomainMatrixShowcaseProps) {
   const [checkIdx, setCheckIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<"cmd" | "link" | "output" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeScenario =
     MULTIDOMAIN_MATRIX_SCENARIOS.find((item) => item.id === activeId) ??
@@ -44,37 +53,41 @@ export function MultiDomainMatrixShowcase({
 
   const triggerCopied = (key: "cmd" | "link" | "output") => {
     setCopiedKey(key);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedKey((current) => (current === key ? null : current));
     }, 1600);
   };
 
-  const handleCopyCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(activeScenario.command);
-    } catch {
-      // Clipboard API may be unavailable in headless environments
-    }
+  const handleCopyCommand = () => {
     triggerCopied("cmd");
+    try {
+      void navigator.clipboard?.writeText(activeScenario.command)?.catch(() => {});
+    } catch {
+      // Clipboard API may be unavailable in headless environments
+    }
   };
 
-  const handleCopyDeepLink = async () => {
+  const handleCopyDeepLink = () => {
     window.history.replaceState(null, "", `#matrix=${activeScenario.id}`);
+    triggerCopied("link");
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    triggerCopied("link");
   };
 
-  const handleCopyOutput = async () => {
+  const handleCopyOutput = () => {
+    triggerCopied("output");
     try {
-      await navigator.clipboard.writeText(activeCheck?.output ?? "");
+      void navigator.clipboard?.writeText(activeCheck?.output ?? "")?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    triggerCopied("output");
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {

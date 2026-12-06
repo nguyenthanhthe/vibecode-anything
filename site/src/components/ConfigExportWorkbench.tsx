@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
 import {
   Check,
@@ -70,7 +70,20 @@ export function ConfigExportWorkbench({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
+  const keyTimerRef = useRef<number | null>(null);
+  const linkTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (keyTimerRef.current !== null) {
+        window.clearTimeout(keyTimerRef.current);
+      }
+      if (linkTimerRef.current !== null) {
+        window.clearTimeout(linkTimerRef.current);
+      }
+    };
+  }, []);
 
   const selectedPreset =
     CONFIG_PRESETS.find((p) => p.id === selectedPresetId) ?? CONFIG_PRESETS[0];
@@ -138,27 +151,37 @@ export function ConfigExportWorkbench({
             ? `${selectedSdkScenario.cliOutput}\n\n${selectedSdkScenario.sdkCode}`
             : actionYaml;
 
-  const handleCopyText = async (key: string, value: string) => {
+  const handleCopyText = (key: string, value: string) => {
+    setCopiedKey(key);
     try {
-      await navigator.clipboard.writeText(value);
+      void navigator.clipboard?.writeText(value)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    setCopiedKey(key);
-    window.setTimeout(() => {
+    if (keyTimerRef.current !== null) {
+      window.clearTimeout(keyTimerRef.current);
+    }
+    keyTimerRef.current = window.setTimeout(() => {
+      keyTimerRef.current = null;
       setCopiedKey((current) => (current === key ? null : current));
     }, 1600);
   };
 
-  const handleCopyLink = async () => {
+  const handleCopyLink = () => {
     window.history.replaceState(null, "", `#workbench=${activeTab}`);
+    setCopiedLink(true);
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless browsers
     }
-    setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 1600);
+    if (linkTimerRef.current !== null) {
+      window.clearTimeout(linkTimerRef.current);
+    }
+    linkTimerRef.current = window.setTimeout(() => {
+      linkTimerRef.current = null;
+      setCopiedLink(false);
+    }, 1600);
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {

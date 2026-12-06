@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { ArrowDownRight, Bug, Check, Copy, ShieldCheck, Terminal } from "lucide-react";
 import { OracleFallbackSvg, WebGLErrorBoundary } from "./WebGLErrorBoundary";
@@ -40,18 +40,27 @@ export function ThreeOracleHero({
 }: ThreeOracleHeroProps) {
   const [webglReady, setWebglReady] = useState<boolean>(() => detectWebGLSupport());
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   const showWebGL = webglReady && !reducedMotion && !forceSvgFallback;
 
-  const handleCopyInstall = async () => {
+  const handleCopyInstall = () => {
     const cmd = "npx vibecode-anything setup";
+    setCopied(true);
     try {
-      await navigator.clipboard.writeText(cmd);
+      void navigator.clipboard?.writeText(cmd)?.catch(() => {});
     } catch {
       // Clipboard API may be blocked in headless contexts; still provide visual feedback
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+    }, 1800);
   };
 
   return (

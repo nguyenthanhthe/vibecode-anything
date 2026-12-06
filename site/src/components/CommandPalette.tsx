@@ -72,6 +72,15 @@ export function CommandPalette({
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const skipRestoreFocusRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const navigateToSection = (selector: string) => {
     skipRestoreFocusRef.current = true;
@@ -79,14 +88,20 @@ export function CommandPalette({
     onClose();
   };
 
-  const copyCommand = async (id: string, cmd: string) => {
+  const copyCommand = (id: string, cmd: string) => {
+    setCopiedId(id);
     try {
-      await navigator.clipboard.writeText(cmd);
+      void navigator.clipboard?.writeText(cmd)?.catch(() => {});
     } catch {
       // Clipboard may be unavailable in headless mode
     }
-    setCopiedId(id);
-    window.setTimeout(() => setCopiedId(null), 1400);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedId(null);
+    }, 1400);
   };
 
   const items = useMemo<CommandItem[]>(
@@ -1040,6 +1055,7 @@ export function CommandPalette({
             ref={inputRef}
             data-testid="command-palette-input"
             type="text"
+            aria-label="Filter commands"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Navigate, inject subtle bugs, toggle 3D shader, or copy CLI commands..."
@@ -1070,6 +1086,7 @@ export function CommandPalette({
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={item.action}
+                  aria-current={active ? "true" : undefined}
                   data-testid={`palette-item-${item.id}`}
                   className={`flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors ${
                     active ? "bg-slate-800/90 text-white" : "text-slate-300 hover:bg-slate-900"

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   Check,
   CheckCircle2,
@@ -21,34 +21,48 @@ export function CaseStudiesShowcase({
   onSelectCase,
 }: CaseStudiesShowcaseProps) {
   const [copiedKey, setCopiedKey] = useState<"link" | "cmd" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const selected = CASE_STUDIES.find((c) => c.id === selectedId) ?? CASE_STUDIES[0];
   const isPreview = selected.branchScope === "preview";
 
-  const handleCopyLink = async () => {
-    window.history.replaceState(null, "", `#case=${selected.id}`);
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-    } catch {
-      // Clipboard API may be unavailable in headless environments
+  const triggerCopied = (key: "link" | "cmd") => {
+    setCopiedKey(key);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
     }
-    setCopiedKey("link");
-    window.setTimeout(() => {
-      setCopiedKey((current) => (current === "link" ? null : current));
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedKey((current) => (current === key ? null : current));
     }, 1600);
   };
 
-  const handleCopyCmd = async () => {
+  const handleCopyLink = () => {
+    window.history.replaceState(null, "", `#case=${selected.id}`);
+    triggerCopied("link");
     try {
-      await navigator.clipboard.writeText(selected.runCommand);
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    setCopiedKey("cmd");
-    window.setTimeout(() => {
-      setCopiedKey((current) => (current === "cmd" ? null : current));
-    }, 1600);
+  };
+
+  const handleCopyCmd = () => {
+    triggerCopied("cmd");
+    try {
+      void navigator.clipboard?.writeText(selected.runCommand)?.catch(() => {});
+    } catch {
+      // Clipboard API may be unavailable in headless environments
+    }
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {

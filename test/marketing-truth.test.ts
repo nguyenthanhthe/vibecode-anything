@@ -3350,3 +3350,112 @@ test("Cycle 17 origin/master v0.5.0 discover/lock/merge/plugin SDK workbench, do
     "ecosystemData.ts must call writeHtmlReport(process.cwd(), { contract, report })"
   );
 });
+
+test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed with 0 broken links, 8/8 comparison prerequisites, and zero fluff/stale claims", () => {
+  const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
+  const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
+
+  const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
+  const corpusMdFiles: string[] = [];
+  for (const sub of indexedSubdirs) {
+    corpusMdFiles.push(...walkFiles(path.join(MARKETING_DIR, sub), new Set([".md"])));
+  }
+  assert.ok(
+    corpusMdFiles.length >= 38,
+    `Expected >= 38 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+  );
+  for (const abs of corpusMdFiles) {
+    const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
+    assert.ok(
+      marketingReadme.includes(relFromMarketing),
+      `marketing/README.md must index "${relFromMarketing}"`
+    );
+  }
+
+  const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.ok(
+    allMarketingMdFiles.length >= 39,
+    `Expected >= 39 total marketing/**/*.md files (corpus + README.md), got ${allMarketingMdFiles.length}`
+  );
+
+  const assetsDir = path.join(ROOT, "assets");
+  const assetSvgs = fs
+    .readdirSync(assetsDir)
+    .filter((f) => f.toLowerCase().endsWith(".svg"))
+    .sort();
+  assert.ok(assetSvgs.length >= 16, `Expected >= 16 .svg files under assets/, got ${assetSvgs.length}`);
+  for (const svgName of assetSvgs) {
+    assert.ok(
+      marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
+      `marketing/README.md must index assets/${svgName}`
+    );
+  }
+
+  // Resolve every relative [...](...) markdown link in marketing/README.md on disk
+  let resolvedRelativeLinks = 0;
+  for (const match of marketingReadme.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+    const rawTarget = match[1].trim().replace(/\s+["'][^"']*["']\s*$/, "");
+    if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+    const cleanPath = rawTarget.split("#")[0].split("?")[0];
+    if (!cleanPath) continue;
+    const resolved = path.resolve(MARKETING_DIR, cleanPath);
+    assert.equal(
+      fs.existsSync(resolved),
+      true,
+      `Broken relative link in marketing/README.md: "${rawTarget}" -> ${resolved}`
+    );
+    resolvedRelativeLinks++;
+  }
+  assert.ok(
+    resolvedRelativeLinks >= 54,
+    `Expected >= 54 resolved relative links in marketing/README.md, got ${resolvedRelativeLinks}`
+  );
+
+  const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
+  assert.equal(
+    comparisonFiles.length,
+    8,
+    `Expected 8 files under marketing/comparisons/, got ${comparisonFiles.length}`
+  );
+  const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
+  for (const abs of comparisonFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    assert.ok(
+      content.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+      `${rel} must include "When vibecode-anything Does Not Fit (Prerequisites)"`
+    );
+    assert.match(content, nodeReqRe, `${rel} must document Node.js >= 20 runtime prerequisite`);
+  }
+
+  const fluffRe =
+    /\b(?:game-changer|revolutionary|unlocks?|supercharges?|seamless(?:ly)?|blazing(?:ly)?|next-gen|empowers?|effortless(?:ly)?|cutting-edge|paradigm|silver\s+bullet|best-in-class|enterprise-grade)\b/i;
+  const subtlePufferyRe =
+    /\b(?:magic(?:al(?:ly)?)?|zero-config|killer|ultimate|insane|mind-blowing|unrivaled|unmatched|world-class|state-of-the-art|bulletproof|foolproof|frictionless|10x|100x)\b/i;
+  const staleVersionRe = /(?<!@)\bv0\.4\.0\b/i;
+  const staleCountRe = /\b(?:8\s+(?:MCP\s+)?tools|29\s+CLI|74\s+suites|712\s+passing)\b/i;
+
+  for (const abs of allMarketingMdFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const fluffMatch = content.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = content.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    if (rel !== "marketing/readme-proposals/README-hero-v05.md") {
+      assert.equal(staleVersionRe.test(content), false, `Found stale v0.4.0 reference in ${rel}`);
+    }
+    assert.equal(staleCountRe.test(content), false, `Found stale count reference in ${rel}`);
+  }
+
+  for (const abs of walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]))) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const stripped = stripTsAndJsxComments(fs.readFileSync(abs, "utf8"));
+    const fluffMatch = stripped.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = stripped.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    assert.equal(staleVersionRe.test(stripped), false, `Found stale v0.4.0 reference in ${rel}`);
+    assert.equal(staleCountRe.test(stripped), false, `Found stale count reference in ${rel}`);
+  }
+});

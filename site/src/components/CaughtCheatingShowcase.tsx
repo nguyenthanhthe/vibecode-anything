@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -29,29 +29,54 @@ export function CaughtCheatingShowcase({
   const [showVaultExplainer, setShowVaultExplainer] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const cmdTimerRef = useRef<number | null>(null);
+  const linkTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cmdTimerRef.current !== null) {
+        window.clearTimeout(cmdTimerRef.current);
+      }
+      if (linkTimerRef.current !== null) {
+        window.clearTimeout(linkTimerRef.current);
+      }
+    };
+  }, []);
 
   const selected =
     CAUGHT_CHEATING_CASES.find((c) => c.id === selectedId) ?? CAUGHT_CHEATING_CASES[0];
 
-  const handleCopyCommand = async () => {
+  const handleCopyCommand = () => {
+    setCopiedCmd(true);
     try {
-      await navigator.clipboard.writeText(CAUGHT_CHEATING_META.command);
+      void navigator.clipboard?.writeText(CAUGHT_CHEATING_META.command)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    setCopiedCmd(true);
-    window.setTimeout(() => setCopiedCmd(false), 1600);
+    if (cmdTimerRef.current !== null) {
+      window.clearTimeout(cmdTimerRef.current);
+    }
+    cmdTimerRef.current = window.setTimeout(() => {
+      cmdTimerRef.current = null;
+      setCopiedCmd(false);
+    }, 1600);
   };
 
-  const handleCopyLink = async () => {
+  const handleCopyLink = () => {
     window.history.replaceState(null, "", `#cheat=${selected.id}`);
+    setCopiedLink(true);
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 1600);
+    if (linkTimerRef.current !== null) {
+      window.clearTimeout(linkTimerRef.current);
+    }
+    linkTimerRef.current = window.setTimeout(() => {
+      linkTimerRef.current = null;
+      setCopiedLink(false);
+    }, 1600);
   };
 
   return (

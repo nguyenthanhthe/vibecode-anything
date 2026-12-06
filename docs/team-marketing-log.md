@@ -613,3 +613,35 @@
   - **Gate 2 Repairs Applied:** Removed illegal `--` inside Stage 4 XML comment in `assets/discover-lock-plugin-pipeline.svg` & `site/public/discover-lock-plugin-pipeline.svg` (locked via permanent XML-comment guard); fixed `lockProject`, `suggestedLock`, `ingest({ force })` removal, and `merge --dry-run` JSON output in `workbenchData.ts`/`ecosystemData.ts`; aligned `10` `SpecKind`s vs `11` `ingest` (`+curl`) in `vs-handrolled-rewrite-scripts.md` & `legacy-rewrite-migration-kit.md`; clarified `lock --check` hashes `.vibecode/contract.json` (`lockedContractSha256`) in `discover-lock-merge-and-plugins.md`.
   - `tsc --strict` compile across all `4` SDK snippets (`ecosystemData.ts` + `SDK_PLUGIN_SCENARIOS`): exit `0`.
   - Cold-Start Reviewer, Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=sdk-plugins`, `Ctrl+K`, standalone XML parse of `discover-lock-plugin-pipeline.svg` `64` `<text>` / `0` `getBBox()` overflows), and Skeptical-HN Critic: **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C18] Cycle 18 — 3rd-Cycle Periodic Audit: Non-Blocking Clipboard, Stale-Timer Cleanup, Form/CommandPalette A11y, All-16-SVG `getBBox()` & 100% Corpus Link Verification (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `2a4951f` / sync `f53edf7`
+
+### Cycle 18 Deliverables (M1 + M2 + M3)
+
+#### M1 — Non-Blocking Clipboard, Stale-Timer Cleanup & `CommandPalette` WCAG A11y (`12` `site/src/components/*.tsx`)
+- **Non-Blocking Clipboard & `useRef` Timer Cleanup (`12` Components):** Replaced blocking `await navigator.clipboard.writeText(...)` calls across all `12` copy-enabled components (`ThreeOracleHero.tsx`, `QuickstartStrip.tsx`, `CaughtCheatingShowcase.tsx`, `CaseStudiesShowcase.tsx`, `OraclePlayground.tsx`, `BenchmarkArena.tsx`, `ConfigExportWorkbench.tsx`, `ReportExplorerShowcase.tsx`, `EcosystemHub.tsx`, `GoldfishMcpShowcase.tsx`, `MultiDomainMatrixShowcase.tsx`, `CommandPalette.tsx`) with non-blocking writes (`void navigator.clipboard?.writeText(...)?.catch(() => {})` + synchronous `aria-live="polite"` feedback), `useRef` timer tracking, `clearTimeout` before scheduling, and unmount `clearTimeout` cleanup. Preserved independent `cmdTimerRef`/`linkTimerRef` (`QuickstartStrip.tsx`) and `keyTimerRef`/`linkTimerRef` (`EcosystemHub.tsx`), and added a dedicated `copyTimerRef` separate from `timersRef` in `OraclePlayground.tsx`.
+- **`CommandPalette.tsx` A11y (`site/src/components/CommandPalette.tsx`):** Added `aria-label="Filter commands"` to `command-palette-input` and `aria-current={active ? "true" : undefined}` to active command item buttons.
+
+#### M2 — Tech Sync & Cycle Audit Logging (`comms/marketing-to-tech.md`, `docs/team-marketing-log.md`)
+- **Tech Sync (`comms/marketing-to-tech.md`):** Appended `## [MKT-C18] -> Tech & Orca Sync` summarizing Cycle 18 periodic audit evidence (`12/12` non-blocking clipboard + timer cleanup, `CommandPalette` a11y, `996`+ `<text>` across `16/16` `assets/*.svg` + `og-image.svg` + `11/11` `docs/index.html` SVGs with `0` `getBBox()` overflows, `54/54` links `0` broken across all `39` `marketing/**/*.md`, `63/63` targeted tests) and carrying forward `[REQ-M2T-001]`..`[REQ-M2T-011]` (`[REQ-M2T-006]` TOP PRIORITY: merge `[SHIP-T2M-C1..C6]` onto `master`).
+
+#### M3 — Permanent Cycle 18 Periodic Audit Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Enforced `100%` corpus indexing in `marketing/README.md` (`38/38` `.md` + `16/16` `assets/*.svg` + `54/54` resolved links), `8/8` comparison prerequisites, and zero fluff/puffery/stale claims across `marketing/**/*.md` and `site/src/**/*.{ts,tsx}`.
+- **`test/marketing-site-seo.test.ts`:** Added permanent Cycle 18 periodic audit checks verifying form-control labels (`aria-label`/`<label>`), non-blocking clipboard writes and `useRef` + `clearTimeout` unmount cleanup across all `12` copy-enabled components, all-16-SVG parity/contrast/XML-comment `--`/XSS safety, `docs/index.html <= 85,500` bytes, and `< 40,960`-byte entry JS.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run typecheck`, `npm run typecheck:all`, `npm run build`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`39,101` bytes** `/` and **`39,173` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` `three-`/`gsap-`/`lenis-` preloads or reduced-motion requests.
+  - `docs/index.html`: untouched at **`85,287 / 85,500` bytes** (`docs/demo/index.html` untouched and byte-identical to `site/dist/demo/index.html`).
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`63 / 63` passed** (`26/26` `marketing-truth` + `25/25` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, non-blocking clipboard with never-resolving Promise stub, `996`+ `<text>` nodes across `16/16` `assets/*.svg` + `og-image.svg` + `11/11` `docs/index.html` SVGs with **`0` `getBBox()` overflows**, and `54/54` links with `0` broken across all `39` `marketing/**/*.md`): **PASS** (`0` blocking issues).

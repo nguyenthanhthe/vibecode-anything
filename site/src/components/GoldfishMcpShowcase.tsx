@@ -29,7 +29,16 @@ export function GoldfishMcpShowcase({
 }: GoldfishMcpShowcaseProps) {
   const [stepIdx, setStepIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<"cmd" | "link" | "payload" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeScenario =
     GOLDFISH_LOOP_SCENARIOS.find((item) => item.id === activeId) ??
@@ -50,40 +59,44 @@ export function GoldfishMcpShowcase({
 
   const triggerCopied = (key: "cmd" | "link" | "payload") => {
     setCopiedKey(key);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedKey((current) => (current === key ? null : current));
     }, 1600);
   };
 
-  const handleCopyCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(activeScenario.command);
-    } catch {
-      // Clipboard API may be unavailable in headless environments
-    }
+  const handleCopyCommand = () => {
     triggerCopied("cmd");
-  };
-
-  const handleCopyDeepLink = async () => {
-    window.history.replaceState(null, "", `#loop=${activeScenario.id}`);
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      void navigator.clipboard?.writeText(activeScenario.command)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    triggerCopied("link");
   };
 
-  const handleCopyPayload = async () => {
+  const handleCopyDeepLink = () => {
+    window.history.replaceState(null, "", `#loop=${activeScenario.id}`);
+    triggerCopied("link");
+    try {
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
+    } catch {
+      // Clipboard API may be unavailable in headless environments
+    }
+  };
+
+  const handleCopyPayload = () => {
     const text = isMcpTrace
       ? (activeFrame?.payload ?? "")
       : (activeIter?.promptPreview ?? "");
+    triggerCopied("payload");
     try {
-      await navigator.clipboard.writeText(text);
+      void navigator.clipboard?.writeText(text)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    triggerCopied("payload");
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {

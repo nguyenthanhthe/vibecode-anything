@@ -512,8 +512,17 @@ export function OraclePlayground({
   const [isStreaming, setIsStreaming] = useState(false);
   const [runCount, setRunCount] = useState(1);
   const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const timersRef = useRef<number[]>([]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     let nextIndex = -1;
@@ -533,15 +542,21 @@ export function OraclePlayground({
     }
   };
 
-  const handleCopyLink = async () => {
+  const handleCopyLink = () => {
     window.history.replaceState(null, "", `#playground=${activeDomain}`);
+    setCopiedLink(true);
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless browsers
     }
-    setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 1600);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedLink(false);
+    }, 1600);
   };
 
   const targetLogs = bugActive ? scenario.logsBuggy : scenario.logsClean;

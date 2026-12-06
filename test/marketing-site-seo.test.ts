@@ -2433,3 +2433,171 @@ test("Cycle 17 sdk-plugins workbench wiring, discover-lock-plugin-pipeline.svg a
     );
   }
 });
+
+test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer cleanup across 12 components, all-16 SVG/dist parity, and < 40 KiB bundle", () => {
+  const componentsDir = path.join(SITE_DIR, "src", "components");
+  const componentFiles = walkFiles(componentsDir, new Set([".tsx"]));
+  assert.ok(componentFiles.length >= 12, `Expected >= 12 TSX components, got ${componentFiles.length}`);
+
+  // 1. Accessible form controls across all site/src/components/*.tsx + CommandPalette a11y
+  let formControlCount = 0;
+  for (const abs of componentFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const src = fs.readFileSync(abs, "utf8");
+    const controls = [
+      ...extractJsxOpeningTags(src, "input"),
+      ...extractJsxOpeningTags(src, "select"),
+      ...extractJsxOpeningTags(src, "textarea"),
+    ];
+    for (const tag of controls) {
+      formControlCount++;
+      const hasAriaLabel = /\baria-label(?:ledby)?\s*=/.test(tag);
+      const idMatch = tag.match(/\bid=["']([^"']+)["']/);
+      const hasMatchingLabel =
+        idMatch !== null && new RegExp(`<label\\b[^>]*\\bhtmlFor=["']${idMatch[1]}["']`).test(src);
+      assert.ok(
+        hasAriaLabel || hasMatchingLabel,
+        `${rel} form control must declare aria-label/aria-labelledby or matching <label htmlFor>: ${tag}`
+      );
+    }
+  }
+  assert.ok(formControlCount >= 3, `Expected >= 3 form controls audited across components, got ${formControlCount}`);
+
+  const paletteSrc = fs.readFileSync(path.join(componentsDir, "CommandPalette.tsx"), "utf8");
+  assert.match(
+    paletteSrc,
+    /<input\b[\s\S]*?data-testid="command-palette-input"[\s\S]*?aria-label="Filter commands"/,
+    'CommandPalette.tsx command-palette-input must declare aria-label="Filter commands"'
+  );
+  assert.match(
+    paletteSrc,
+    /aria-current=\{active\s*\?\s*["']true["']\s*:\s*undefined\}/,
+    'CommandPalette.tsx item buttons must declare aria-current={active ? "true" : undefined}'
+  );
+
+  // 2. Non-blocking clipboard + clearTimeout + useEffect unmount cleanup across all 12 copy-enabled components
+  for (const abs of componentFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const src = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      /\bawait\s+navigator\.clipboard\b/.test(src),
+      false,
+      `${rel} must never await navigator.clipboard (blocking copy UI/aria-live feedback)`
+    );
+  }
+
+  const copyComponents: Array<{ file: string; timerRefs: string[] }> = [
+    { file: "BenchmarkArena.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "CaseStudiesShowcase.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "CaughtCheatingShowcase.tsx", timerRefs: ["cmdTimerRef", "linkTimerRef"] },
+    { file: "CommandPalette.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "ConfigExportWorkbench.tsx", timerRefs: ["keyTimerRef", "linkTimerRef"] },
+    { file: "EcosystemHub.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "GoldfishMcpShowcase.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "MultiDomainMatrixShowcase.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "OraclePlayground.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "QuickstartStrip.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "ReportExplorerShowcase.tsx", timerRefs: ["copyTimerRef"] },
+    { file: "ThreeOracleHero.tsx", timerRefs: ["copyTimerRef"] },
+  ];
+  assert.equal(copyComponents.length, 12, "Expected exact 12 copy-enabled components");
+  for (const { file, timerRefs } of copyComponents) {
+    const src = fs.readFileSync(path.join(componentsDir, file), "utf8");
+    assert.ok(src.includes("navigator.clipboard"), `${file} must wire navigator.clipboard`);
+    assert.ok(src.includes("clearTimeout"), `${file} must cancel stale timers via clearTimeout`);
+    assert.ok(src.includes("useEffect("), `${file} must clean up pending copy timers on unmount via useEffect`);
+    for (const refName of timerRefs) {
+      assert.ok(src.includes(refName), `${file} must store copy timer in ${refName}`);
+      assert.match(
+        src,
+        new RegExp(`clearTimeout\\(\\s*${refName}\\.current\\s*\\)`),
+        `${file} must call clearTimeout(${refName}.current)`
+      );
+    }
+  }
+  const playgroundSrc = fs.readFileSync(path.join(componentsDir, "OraclePlayground.tsx"), "utf8");
+  assert.ok(
+    playgroundSrc.includes("copyTimerRef") && playgroundSrc.includes("timersRef"),
+    "OraclePlayground.tsx must keep copyTimerRef separate from simulation timersRef"
+  );
+
+  // 3. Dynamic all-16 SVG parity, XML comment safety, contrast & site/dist/ mirror check
+  const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
+  const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
+  assert.equal(assetSvgs.length, 16, `Expected 16 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 16, `Expected 16 SVGs in site/public/, got ${publicSvgs.length}`);
+
+  let mirroredCount = 0;
+  for (const assetPath of assetSvgs) {
+    const name = path.basename(assetPath);
+    const pubPath = path.join(SITE_PUBLIC_DIR, name);
+    if (fs.existsSync(pubPath)) {
+      mirroredCount++;
+      assert.equal(
+        fs.readFileSync(pubPath, "utf8").replace(/\r\n/g, "\n"),
+        fs.readFileSync(assetPath, "utf8").replace(/\r\n/g, "\n"),
+        `site/public/${name} must match assets/${name} byte-for-byte (LF-normalized)`
+      );
+    }
+  }
+  assert.equal(mirroredCount, 14, `Expected 14 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+
+  const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
+  for (const svgPath of [...assetSvgs, ...publicSvgs]) {
+    const rel = path.relative(ROOT, svgPath).replace(/\\/g, "/");
+    const svg = fs.readFileSync(svgPath, "utf8");
+    for (const commentMatch of svg.matchAll(/<!--([\s\S]*?)-->/g)) {
+      assert.equal(
+        commentMatch[1].includes("--"),
+        false,
+        `${rel} XML comment must not contain "--": <!--${commentMatch[1]}-->`
+      );
+    }
+    const lowContrastText = svg.match(/<text\b[^>]*\bfill=["']#(?:475569|64748b)["'][^>]*>/i);
+    assert.equal(
+      lowContrastText?.[0] ?? null,
+      null,
+      `${rel} must not use low-contrast #475569/#64748b on <text>: ${lowContrastText?.[0] ?? ""}`
+    );
+  }
+  if (distBuilt) {
+    for (const pubPath of publicSvgs) {
+      const name = path.basename(pubPath);
+      const distSvgPath = path.join(SITE_DIR, "dist", name);
+      assert.equal(fs.existsSync(distSvgPath), true, `Expected site/dist/${name} when built`);
+      assert.equal(
+        fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n"),
+        fs.readFileSync(pubPath, "utf8").replace(/\r\n/g, "\n"),
+        `site/dist/${name} must match site/public/${name} byte-for-byte (LF-normalized)`
+      );
+    }
+  }
+
+  // 4. Frozen docs/index.html <= 85,500 B & entry JS < 40,960 B (40 KiB) with 0 heavy modulepreloads
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 18 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+  if (distBuilt) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 18 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 18 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});

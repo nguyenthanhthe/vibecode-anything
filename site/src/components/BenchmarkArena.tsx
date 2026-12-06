@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { Check, ChevronDown, Copy, ShieldAlert, Terminal, Zap } from "lucide-react";
 import {
@@ -31,15 +31,28 @@ export function BenchmarkArena() {
   const [expandedCategoryId, setExpandedCategoryId] = useState<string>("api");
   const [expandedBugId, setExpandedBugId] = useState<string>(BUG_CLASS_CARDS[0].id);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
-  const handleCopyBenchmarkCmd = async () => {
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyBenchmarkCmd = () => {
+    setCopiedCmd(true);
     try {
-      await navigator.clipboard.writeText(BENCHMARK_CMD);
+      void navigator.clipboard?.writeText(BENCHMARK_CMD)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless browsers
     }
-    setCopiedCmd(true);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedCmd(false);
     }, 1600);
   };

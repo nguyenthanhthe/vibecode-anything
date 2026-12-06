@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   Activity,
   Check,
@@ -55,7 +55,16 @@ export function ReportExplorerShowcase({
   const [selectedAction, setSelectedAction] = useState<WizardActionId>("verify");
   const [flags, setFlags] = useState<WizardFlagState>(DEFAULT_WIZARD_FLAGS);
   const [copiedKey, setCopiedKey] = useState<"wizard" | "link" | "output" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeDomainPreset =
     WIZARD_DOMAINS.find((d) => d.id === selectedDomain) ?? WIZARD_DOMAINS[0];
@@ -72,37 +81,41 @@ export function ReportExplorerShowcase({
 
   const triggerCopied = (key: "wizard" | "link" | "output") => {
     setCopiedKey(key);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedKey((current) => (current === key ? null : current));
     }, 1600);
   };
 
-  const handleCopyWizardCmd = async () => {
-    try {
-      await navigator.clipboard.writeText(wizardResult.command);
-    } catch {
-      // Clipboard API may be unavailable in headless environments
-    }
+  const handleCopyWizardCmd = () => {
     triggerCopied("wizard");
+    try {
+      void navigator.clipboard?.writeText(wizardResult.command)?.catch(() => {});
+    } catch {
+      // Clipboard API may be unavailable in headless environments
+    }
   };
 
-  const handleCopyReportLink = async () => {
+  const handleCopyReportLink = () => {
     window.history.replaceState(null, "", `#report=${selectedReport.id}`);
+    triggerCopied("link");
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    triggerCopied("link");
   };
 
-  const handleCopyReportOutput = async () => {
+  const handleCopyReportOutput = () => {
+    triggerCopied("output");
     try {
-      await navigator.clipboard.writeText(selectedReport.previewCode);
+      void navigator.clipboard?.writeText(selectedReport.previewCode)?.catch(() => {});
     } catch {
       // Clipboard API may be unavailable in headless environments
     }
-    triggerCopied("output");
   };
 
   const toggleFlag = (key: keyof WizardFlagState) => {
