@@ -321,6 +321,22 @@ export function CommandPalette({
         },
       },
       {
+        id: "nav-workbench-sdk-plugins",
+        group: "Navigation",
+        label: "Workbench: Legacy Lock, Merge & Plugin SDK",
+        detail: "discover, lock --check, merge --dry-run, --slice, --plugin & TypeScript SDK",
+        keywords: "workbench sdk plugins discover lock check merge slice concurrency",
+        action: () => {
+          if (onSelectWorkbenchTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectWorkbenchTab("sdk-plugins");
+            onClose();
+          } else {
+            navigateToSection("#workbench");
+          }
+        },
+      },
+      {
         id: "nav-report-explorer",
         group: "Navigation",
         label: "Jump to CLI Wizard & Report Explorer",
@@ -871,6 +887,29 @@ export function CommandPalette({
           copyCommand(
             "copy-android-domain",
             "vibecode-anything ingest --domain android --source com.example.app/.MainActivity --device emulator-5554 --force"
+          ),
+      },
+      {
+        id: "copy-lock-check",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything lock --check --pretty",
+        detail: "Verify .vibecode/lock.json SHA-256 parity during legacy refactors",
+        keywords: "copy lock check refactor sha256 tamper",
+        copyText: "vibecode-anything lock --check --pretty",
+        action: () => copyCommand("copy-lock-check", "vibecode-anything lock --check --pretty"),
+      },
+      {
+        id: "copy-verify-plugin",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything verify --plugin ./plugins/custom-check.mjs --concurrency 4",
+        detail: "Run workspace-confined ESM plugin oracle in deterministic parallel order",
+        keywords: "copy verify plugin concurrency strict sdk",
+        copyText:
+          'vibecode-anything verify --target "node ./dist/app.js" --concurrency 4 --plugin ./plugins/custom-check.mjs --strict',
+        action: () =>
+          copyCommand(
+            "copy-verify-plugin",
+            'vibecode-anything verify --target "node ./dist/app.js" --concurrency 4 --plugin ./plugins/custom-check.mjs --strict'
           ),
       },
     ],

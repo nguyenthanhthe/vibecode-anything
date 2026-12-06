@@ -575,3 +575,41 @@
 - **Gate 2 — Repair, Cold-Start Review & Empirical Challenger Chrome QA + Skeptical-HN Critic:**
   - **Gate 2 Repair Applied:** Updated `marketing/guides/cycle6-redteam-and-config-argv-preview.md` line 68 from `export-mcp --out ./reports/mcp-tools.json` to `export-mcp --format node-mjs --out ./reports/mcp-server.mjs` and locked it with the permanent `export-* --format` enum guard in `test/marketing-truth.test.ts`.
   - Cold-Start Reviewer, Empirical Challenger Chrome QA (`1440x900`, `375x812`, `prefers-reduced-motion: reduce`, `#case=preview-cycle6-redteam`, `Ctrl+K`, `cycle6-redteam-config-preview.svg` `64` `<text>` / `0` `getBBox()` overflows), and Skeptical-HN Critic: **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C17] Cycle 17 — Strictly `origin/master` `v0.5.0` Legacy Lock, Merge/Diff & Custom `--plugin` SDK Showcase + Permanent XML/SDK Guards (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Truth Scope:** **Strictly `origin/master` (`v0.5.0` GA)** — zero Preview-only `feat/team-technical` commands/flags/domains/metrics (`record`, `compare`, `--serve`, `--wait-on`, `--domain mcp`, `32`/`33` CLI, `11` MCP tools, `9` domains).
+
+### Cycle 17 Deliverables (M1 + M2 + M3)
+
+#### M1 — Workbench `"sdk-plugins"` Tab, CommandPalette & Real SDK Signature Fixes (`site/src/**`)
+- **Workbench Data & Tab (`site/src/data/workbenchData.ts`, `ConfigExportWorkbench.tsx`, `App.tsx`):** Extended `WorkbenchTabId` with `"sdk-plugins"` (`#workbench=sdk-plugins`, `5` entries in `WORKBENCH_TABS` and `VALID_WORKBENCH_IDS`), added `SDK_PLUGIN_SCENARIOS` (`discover-lock`, `merge-diff`, `plugin-sdk`), wired `workbench-sdk-scenario-*` buttons (`aria-pressed`), explicit `"Copy SDK & CLI"` / `aria-label` branches on `workbench-copy-output`, copyable TypeScript SDK snippets, and embedded `discover-lock-plugin-pipeline.svg` (`1120x460`, `aspectRatio: "1120 / 460"`, `loading="lazy"`).
+- **Command Palette & `ecosystemData.ts` Fixes (`site/src/components/CommandPalette.tsx`, `site/src/data/ecosystemData.ts`):** Added `nav-workbench-sdk-plugins`, `copy-lock-check`, and `copy-verify-plugin` in `CommandPalette.tsx`, and fixed `ecosystemData.ts:266,275` (`ingest({ source, cwd })` removing invalid `force` property and `writeHtmlReport(process.cwd(), { contract, report })` two-arg call).
+
+#### M2 — Visual Proof SVG, Guide, 8th Comparison, Launch Kit & Marketing Index (`assets/`, `site/public/`, `marketing/`, `comms/`, `docs/`)
+- **Pipeline Diagram (`assets/discover-lock-plugin-pipeline.svg` & byte-for-byte mirror `site/public/discover-lock-plugin-pipeline.svg`):** Created `15,826`-byte `viewBox="0 0 1120 460"` 4-stage diagram (`01 Discover & Slice` -> `02 Lock & Tamper Check` -> `03 Merge & Diff` -> `04 Custom --plugin SDK`), badged `v0.5.0 · origin/master`, `0 Deps · Node 20+`, `128/128 Caught`, `31 CLI · 10 MCP`. Direct Chrome XML parse + `getBBox()` confirmed **`64` `<text>` elements, `0` parser errors, `0` overflows**, `20` dense `.mono` rows strictly `< 8.5` px (`7.8`–`8.0`), and zero `#475569`/`#64748b` fills.
+- **Guide, 8th Comparison & Launch Kit (`marketing/`):**
+  - `marketing/guides/discover-lock-merge-and-plugins.md`: Documents `discover`, DAG `--slice`, `lock --strict`/`--check` (`.vibecode/contract.json` `lockedContractSha256` + canonical parity; `~/.vibecode-vault/` evaluated by `verify --strict`), `merge --with --dry-run`, `diffContracts`/`renderContractDiffMarkdown`, `--plugin` + `--concurrency 1-8`, and `writeHtmlReport(process.cwd(), { contract, report })`.
+  - `marketing/comparisons/vs-handrolled-rewrite-scripts.md`: 8th comparison (`10` `SpecKind` vs `11` `ingest` including `curl`, `128 / 128` vs `0 / 128`, `0 runtime dependencies`, `31` CLI, `10` MCP, `12` exporters) with `## When vibecode-anything Does Not Fit (Prerequisites)` (`Node.js >= 20.0.0` + optional adapter caveats).
+  - `marketing/launches/legacy-rewrite-migration-kit.md`: Six-step legacy rewrite workflow (`discover` -> `lock --strict` -> `--slice`/`--plugin` -> `lock --check` -> `merge --with` -> `export-tests`/`export-ci`/GitHub Action `nguyenthanhthe/vibecode-anything@v0.4.0`).
+- **Marketing Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Indexed all 3 new markdown files + `../assets/discover-lock-plugin-pipeline.svg` (`54/54` resolving links: `16/16` `assets/*.svg` + `38/38` `marketing/**/*.md`), and appended `## [MKT-C17] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-010]` (`[REQ-M2T-006]` TOP PRIORITY, `[REQ-M2T-007]` & `[REQ-M2T-008]` closed/verified on `2a4951f`) and adding `[REQ-M2T-011]`.
+
+#### M3 — Permanent Truth, XML-Comment & SDK Signature Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Added Cycle 17 docs and `ecosystemData.ts` to `strictMasterOnlyFiles`, updated comparison count (`7 -> 8`), added Cycle 17 truth checks, and added permanent `writeHtmlReport` two-arg, `lockProject`, `suggestedLock`, and `ingest` SDK signature guards.
+- **`test/marketing-site-seo.test.ts`:** Updated `WORKBENCH_TABS` count (`4 -> 5`), added `discover-lock-plugin-pipeline.svg` to required/mirrored/dist SVGs, added permanent XML-comment `--` check across all `assets/*.svg` and `site/public/*.svg`, and added Cycle 17 checks for `"sdk-plugins"`, `CommandPalette.tsx`, `< 40,960`-byte entry JS, and `docs/index.html <= 85,500` bytes.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`38,927` bytes** `/` and **`38,999` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` `three-`/`gsap-`/`lenis-` preloads or reduced-motion requests.
+  - `docs/index.html`: untouched at **`85,287 / 85,500` bytes** (`docs/demo/index.html` untouched and byte-identical to `site/dist/demo/index.html`).
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`61 / 61` passed** (`25/25` `marketing-truth` + `24/24` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Repairs, SDK `tsc --strict`, Chrome QA & Skeptical-HN Critic:**
+  - **Gate 2 Repairs Applied:** Removed illegal `--` inside Stage 4 XML comment in `assets/discover-lock-plugin-pipeline.svg` & `site/public/discover-lock-plugin-pipeline.svg` (locked via permanent XML-comment guard); fixed `lockProject`, `suggestedLock`, `ingest({ force })` removal, and `merge --dry-run` JSON output in `workbenchData.ts`/`ecosystemData.ts`; aligned `10` `SpecKind`s vs `11` `ingest` (`+curl`) in `vs-handrolled-rewrite-scripts.md` & `legacy-rewrite-migration-kit.md`; clarified `lock --check` hashes `.vibecode/contract.json` (`lockedContractSha256`) in `discover-lock-merge-and-plugins.md`.
+  - `tsc --strict` compile across all `4` SDK snippets (`ecosystemData.ts` + `SDK_PLUGIN_SCENARIOS`): exit `0`.
+  - Cold-Start Reviewer, Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=sdk-plugins`, `Ctrl+K`, standalone XML parse of `discover-lock-plugin-pipeline.svg` `64` `<text>` / `0` `getBBox()` overflows), and Skeptical-HN Critic: **PASS** (`0` blocking issues).

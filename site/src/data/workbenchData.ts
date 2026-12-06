@@ -1,4 +1,4 @@
-export type WorkbenchTabId = "config" | "exporters" | "ci-gate" | "mock-lint";
+export type WorkbenchTabId = "config" | "exporters" | "ci-gate" | "mock-lint" | "sdk-plugins";
 
 export interface WorkbenchTabMeta {
   id: WorkbenchTabId;
@@ -32,6 +32,13 @@ export const WORKBENCH_TABS: WorkbenchTabMeta[] = [
     shortLabel: "Mock & Lint",
     subtitle:
       "Ingest 11 API spec/trace formats, preview holdout-safe mock --dry-run routes, and run lint --strength + doctor",
+  },
+  {
+    id: "sdk-plugins",
+    label: "Legacy Lock, Merge & Plugin SDK",
+    shortLabel: "Lock & Plugins",
+    subtitle:
+      "Auto-discover entrypoints, lock & tamper-check baselines, merge multi-domain contracts, and run confined --plugin oracles",
   },
 ];
 
@@ -876,5 +883,176 @@ export const LINT_STRENGTH_SCENARIOS: LintStrengthScenario[] = [
   "mcpClients": ["claude-code", "cursor", "antigravity", "codex", "opencode", "windsurf", "cline"],
   "agentClis": ["claude", "codex", "agy", "opencode"]
 }`,
+  },
+];
+
+export type SdkPluginScenarioId = "discover-lock" | "merge-diff" | "plugin-sdk";
+
+export interface SdkPluginScenario {
+  id: SdkPluginScenarioId;
+  label: string;
+  badge: string;
+  summary: string;
+  examplePath: string;
+  cliCommands: Array<{ id: string; label: string; command: string }>;
+  cliOutputTitle: string;
+  cliOutput: string;
+  sdkTitle: string;
+  sdkCode: string;
+}
+
+export const SDK_PLUGIN_SCENARIOS: SdkPluginScenario[] = [
+  {
+    id: "discover-lock",
+    label: "Discover & Refactor Lock",
+    badge: "discover -> lock --check",
+    summary:
+      "Bounded workspace scan (6 depth, 500 files, 1 MiB) snapshots .vibecode/lock.json SHA-256 + ~/.vibecode-vault/ holdouts (with --no-spec / --no-verify flags), keeping clean source refactors exit 0 (sourceChanged: true) while catching tampering at exit 1 ([TAMPERED]).",
+    examplePath: "examples/10-discover-refactor-lock/run.ts",
+    cliCommands: [
+      {
+        id: "disc-scan",
+        label: "Bounded project discovery",
+        command: "vibecode-anything discover --dir . --pretty",
+      },
+      {
+        id: "disc-lock",
+        label: "Snapshot contract, SPEC.md & lock.json",
+        command: "vibecode-anything lock --strict --pretty",
+      },
+      {
+        id: "disc-check",
+        label: "Verify lock integrity during refactor",
+        command: "vibecode-anything lock --check --pretty",
+      },
+    ],
+    cliOutputTitle: "lock --check --pretty (clean refactor vs tampering)",
+    cliOutput: `{
+  "ok": true,
+  "exists": true,
+  "valid": true,
+  "contractTampered": false,
+  "sourceChanged": true,
+  "lockedContractSha256": "8f3c...a91d",
+  "currentContractSha256": "8f3c...a91d",
+  "note": "Clean refactors exit 0; contract tampering exits 1 ([TAMPERED]), missing lock exits 2."
+}`,
+    sdkTitle: "discover-and-lock.ts",
+    sdkCode: `import { discoverProject, lockProject, checkLockStatus } from "vibecode-anything";
+
+const discovery = discoverProject(process.cwd());
+const lock = await lockProject({
+  cwd: process.cwd(),
+  source: discovery.entrypoints[0]?.command ?? "node ./bin/ledger.mjs",
+  strict: true,
+});
+const check = checkLockStatus(process.cwd());
+if (!check.valid || check.contractTampered) process.exitCode = 1;`,
+  },
+  {
+    id: "merge-diff",
+    label: "Merge, Diff & Slices",
+    badge: "merge --dry-run -> --slice",
+    summary:
+      "Composes multi-domain contracts with merge --with --prefix --on-conflict, previews structural drift via merge --dry-run --pretty (or SDK diffContracts / renderContractDiffMarkdown), and isolates checks with verify --slice.",
+    examplePath: "examples/10-export-tests-bruno-merge/run.ts",
+    cliCommands: [
+      {
+        id: "merge-dry",
+        label: "Preview structural diff without writing",
+        command:
+          "vibecode-anything merge --with ./insomnia-contract.json --prefix insomnia --on-conflict prefix --dry-run --pretty",
+      },
+      {
+        id: "merge-apply",
+        label: "Merge incoming contract with prefix",
+        command: "vibecode-anything merge --with ./insomnia-contract.json --prefix insomnia --pretty",
+      },
+      {
+        id: "merge-slice",
+        label: "Verify a single derived contract slice",
+        command: 'vibecode-anything verify --slice auth-core --target "node ./dist/app.js" --strict',
+      },
+    ],
+    cliOutputTitle: "merge --with ./insomnia/.vibecode/contract.json --prefix insomnia --dry-run (JSON)",
+    cliOutput: `{
+  "ok": true,
+  "command": "merge",
+  "dryRun": true,
+  "addedInvariants": 1,
+  "skippedInvariants": 0,
+  "renamedIds": [
+    { "from": "inv-api-get-invoices", "to": "insomnia.inv-api-get-invoices" }
+  ],
+  "excludedHoldouts": 1,
+  "mergedDomains": ["cli", "api"],
+  "diff": {
+    "breaking": false,
+    "addedInvariants": ["insomnia.inv-api-get-invoices"],
+    "removedInvariants": [],
+    "modifiedInvariants": []
+  }
+}`,
+    sdkTitle: "merge-and-diff.ts",
+    sdkCode: `import {
+  diffContracts,
+  formatPrettyContractDiff,
+  mergeContracts,
+  readContract,
+  renderContractDiffMarkdown,
+} from "vibecode-anything";
+
+const base = readContract(process.cwd());
+const incoming = readContract("./services/insomnia");
+const { contract: merged } = mergeContracts(base, incoming, { prefix: "insomnia", onConflict: "prefix" });
+const diff = diffContracts(base, merged);
+process.stdout.write(formatPrettyContractDiff(diff) + "\\n" + renderContractDiffMarkdown(diff));`,
+  },
+  {
+    id: "plugin-sdk",
+    label: "Confined --plugin & SDK",
+    badge: "--plugin + --concurrency 4",
+    summary:
+      "Runs built-in plugin_svg_a11y, plugin_state_file, and ndjson-summary alongside workspace-confined ESM plugins (10s timeout, deterministic order across --concurrency 1..8, exit 2 CONFIG_INVALID on ../../ path escapes).",
+    examplePath: "examples/plugins-parallel-gauntlet/run.ts",
+    cliCommands: [
+      {
+        id: "plug-run",
+        label: "Run confined plugin with bounded concurrency",
+        command:
+          'vibecode-anything verify --target "node cli.mjs" --concurrency 4 --plugin ./plugins/custom-header-check.mjs --strict --cache',
+      },
+      {
+        id: "plug-guard",
+        label: "Path-traversal plugins fail closed (exit 2)",
+        command: 'vibecode-anything verify --target "node cli.mjs" --plugin ../../evil.mjs',
+      },
+    ],
+    cliOutputTitle: "verify --concurrency 4 --plugin ... --strict",
+    cliOutput: `{
+  "ok": true,
+  "gate": { "passed": true, "status": "pass", "exitCode": 0 },
+  "concurrency": 4,
+  "plugins": ["plugin_svg_a11y", "plugin_state_file", "ndjson-summary", "./plugins/custom-header-check.mjs"],
+  "traversalGuard": { "path": "../../evil.mjs", "errorCode": "CONFIG_INVALID", "exitCode": 2 }
+}`,
+    sdkTitle: "plugin-verify.ts",
+    sdkCode: `import {
+  createDefaultPluginRegistry,
+  loadLocalPlugins,
+  readContract,
+  verifyContract,
+  writeHtmlReport,
+} from "vibecode-anything";
+
+const registry = createDefaultPluginRegistry();
+await loadLocalPlugins(process.cwd(), ["./plugins/semver-check.mjs"], { registry });
+const contract = readContract(process.cwd());
+const report = await verifyContract(contract, {
+  target: "node ./cli.mjs",
+  cwd: process.cwd(),
+  pluginRegistry: registry,
+});
+writeHtmlReport(process.cwd(), { contract, report });`,
   },
 ];

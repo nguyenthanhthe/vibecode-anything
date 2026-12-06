@@ -263,7 +263,7 @@ jobs:
   renderParityBadgeSvg,
 } from "vibecode-anything";
 
-await ingest({ source: "./petstore.yaml", cwd: process.cwd(), force: true });
+await ingest({ source: "./petstore.yaml", cwd: process.cwd() });
 const contract = readContract(process.cwd());
 const report = await verifyContract(contract, {
   target: "http://127.0.0.1:3000",
@@ -272,7 +272,7 @@ const report = await verifyContract(contract, {
   cwd: process.cwd(),
 });
 
-writeHtmlReport({ contract, report, workspaceDir: process.cwd() });
+writeHtmlReport(process.cwd(), { contract, report });
 const badgeSvg = renderParityBadgeSvg(report);`,
     highlights: [
       "100% strict TypeScript with full declaration types (./dist/index.d.ts)",

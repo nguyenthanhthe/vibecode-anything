@@ -20,12 +20,14 @@ import {
   EXPORTER_SPECS,
   LINT_STRENGTH_SCENARIOS,
   MOCK_SDK_NOTE,
+  SDK_PLUGIN_SCENARIOS,
   WORKBENCH_TABS,
   type ApiIngestPresetId,
   type CiGateToggles,
   type ConfigPresetId,
   type ExporterCommandId,
   type LintStrengthModeId,
+  type SdkPluginScenarioId,
   type ValidVibecodeConfigFields,
   type WorkbenchTabId,
 } from "../data/workbenchData";
@@ -62,6 +64,8 @@ export function ConfigExportWorkbench({
 
   const [selectedApiPresetId, setSelectedApiPresetId] = useState<ApiIngestPresetId>("openapi");
   const [selectedLintModeId, setSelectedLintModeId] = useState<LintStrengthModeId>("weak-contract");
+  const [selectedSdkScenarioId, setSelectedSdkScenarioId] =
+    useState<SdkPluginScenarioId>("discover-lock");
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -120,6 +124,8 @@ export function ConfigExportWorkbench({
     API_INGEST_PRESETS.find((p) => p.id === selectedApiPresetId) ?? API_INGEST_PRESETS[0];
   const selectedLintMode =
     LINT_STRENGTH_SCENARIOS.find((m) => m.id === selectedLintModeId) ?? LINT_STRENGTH_SCENARIOS[0];
+  const selectedSdkScenario =
+    SDK_PLUGIN_SCENARIOS.find((s) => s.id === selectedSdkScenarioId) ?? SDK_PLUGIN_SCENARIOS[0];
 
   const primaryOutputText =
     activeTab === "config"
@@ -128,7 +134,9 @@ export function ConfigExportWorkbench({
         ? exporterPreview.code
         : activeTab === "mock-lint"
           ? `${selectedApiPreset.mockDryRunJson}\n\n${selectedLintMode.lintOutputJson}`
-          : actionYaml;
+          : activeTab === "sdk-plugins"
+            ? `${selectedSdkScenario.cliOutput}\n\n${selectedSdkScenario.sdkCode}`
+            : actionYaml;
 
   const handleCopyText = async (key: string, value: string) => {
     try {
@@ -281,7 +289,9 @@ export function ConfigExportWorkbench({
                     ? `Copy ${selectedExporter.label} preview output`
                     : activeTab === "mock-lint"
                       ? `Copy ${selectedApiPreset.label} mock --dry-run and lint --strength output`
-                      : "Copy GitHub Action parity.yml workflow"
+                      : activeTab === "sdk-plugins"
+                        ? `Copy ${selectedSdkScenario.label} CLI and SDK output`
+                        : "Copy GitHub Action parity.yml workflow"
               }
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-emerald-300"
             >
@@ -300,7 +310,9 @@ export function ConfigExportWorkbench({
                         ? "Copy preview"
                         : activeTab === "mock-lint"
                           ? "Copy mock & lint"
-                          : "Copy YAML"}
+                          : activeTab === "sdk-plugins"
+                            ? "Copy SDK & CLI"
+                            : "Copy YAML"}
                   </span>
                 </>
               )}
@@ -933,6 +945,186 @@ export function ConfigExportWorkbench({
                   <img
                     src={`${import.meta.env.BASE_URL}api-mock-and-lint-strength.svg`}
                     alt="vibecode-anything v0.5.0 diagram illustrating 11 API spec and trace ingestors, holdout-excluding mock --port 0 --dry-run sandbox, 12-code lint --strength mutation scoring, and 7-check doctor auditor"
+                    width={1120}
+                    height={460}
+                    style={{ aspectRatio: "1120 / 460" }}
+                    loading="lazy"
+                    className="h-auto w-full object-contain"
+                  />
+                </div>
+              </figure>
+            </div>
+          )}
+
+          {activeTab === "sdk-plugins" && (
+            <div className="mt-6 space-y-6">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                {/* Left: Scenario Selector + Copyable CLI Commands */}
+                <div className="space-y-5 lg:col-span-5">
+                  <div>
+                    <div className="font-mono text-xs font-semibold text-cyan-300">
+                      1. Select v0.5.0 Lifecycle Stage
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
+                      {SDK_PLUGIN_SCENARIOS.map((scenario) => {
+                        const active = scenario.id === selectedSdkScenario.id;
+                        return (
+                          <button
+                            key={scenario.id}
+                            type="button"
+                            onClick={() => setSelectedSdkScenarioId(scenario.id)}
+                            data-testid={`workbench-sdk-scenario-${scenario.id}`}
+                            aria-pressed={active}
+                            className={`rounded-xl border p-3 text-left transition-colors ${
+                              active
+                                ? "border-cyan-400/60 bg-cyan-950/30 text-slate-50"
+                                : "border-slate-800 bg-[#05070B] text-slate-300 hover:border-slate-700"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold sm:text-sm">
+                                {scenario.label}
+                              </span>
+                              <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                                {scenario.badge}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-400">{scenario.summary}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-800 bg-[#05070B] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-300">
+                        <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>CLI Commands &amp; Offline Walkthrough</span>
+                      </span>
+                    </div>
+                    <div className="mt-2.5 space-y-2">
+                      {selectedSdkScenario.cliCommands.map((cmdItem) => (
+                        <div
+                          key={cmdItem.id}
+                          className="rounded-lg border border-slate-800 bg-[#070B12] p-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] text-slate-400">
+                              {cmdItem.label}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(cmdItem.id, cmdItem.command)}
+                              aria-label={`Copy ${cmdItem.command}`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
+                            >
+                              {copiedKey === cmdItem.id ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" aria-hidden="true" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <pre className="precision-scroll mt-1.5 overflow-x-auto font-mono text-xs text-cyan-200">
+                            <code>{cmdItem.command}</code>
+                          </pre>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="mt-2.5 font-mono text-[11px] text-slate-400">
+                      Repro:{" "}
+                      <code className="text-emerald-300">
+                        node {selectedSdkScenario.examplePath}
+                      </code>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right: CLI Output Preview + Copyable TypeScript SDK */}
+                <div className="space-y-4 lg:col-span-7">
+                  <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                    <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-2.5">
+                      <span className="font-mono text-xs font-semibold text-slate-200">
+                        {selectedSdkScenario.cliOutputTitle}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText("sdk-cli-out", selectedSdkScenario.cliOutput)
+                        }
+                        aria-label={`Copy ${selectedSdkScenario.cliOutputTitle} output`}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
+                      >
+                        {copiedKey === "sdk-cli-out" ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-cyan-200">
+                      <code>{selectedSdkScenario.cliOutput}</code>
+                    </pre>
+                  </div>
+
+                  <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                    <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-2.5">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-200">
+                        <FileCode2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                        <span>{selectedSdkScenario.sdkTitle} (TypeScript SDK)</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText("sdk-ts-code", selectedSdkScenario.sdkCode)}
+                        aria-label={`Copy ${selectedSdkScenario.sdkTitle} TypeScript snippet`}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-200 hover:border-emerald-400/50"
+                      >
+                        {copiedKey === "sdk-ts-code" ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                            <span>Copy SDK</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-emerald-200">
+                      <code>{selectedSdkScenario.sdkCode}</code>
+                    </pre>
+                  </div>
+                </div>
+              </div>
+
+              <figure className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-semibold text-cyan-300">
+                    v0.5.0 Discover, Refactor Lock, Contract Merge &amp; Confined Plugin SDK Flow
+                  </span>
+                  <span className="rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                    Live on origin/master · v0.5.0
+                  </span>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
+                  <img
+                    src={`${import.meta.env.BASE_URL}discover-lock-plugin-pipeline.svg`}
+                    alt="vibecode-anything v0.5.0 diagram illustrating discover bounded scanning, lock --check SHA-256 tamper protection, merge --with --dry-run structural diffing, and confined --plugin verification with --concurrency 4"
                     width={1120}
                     height={460}
                     style={{ aspectRatio: "1120 / 460" }}

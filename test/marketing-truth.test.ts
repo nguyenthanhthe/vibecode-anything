@@ -807,6 +807,10 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/api-ingestors-mock-and-lint.md",
     "marketing/comparisons/vs-wiremock-and-prism.md",
     "marketing/launches/engineering-blog-release-digest.md",
+    "marketing/guides/discover-lock-merge-and-plugins.md",
+    "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
+    "marketing/launches/legacy-rewrite-migration-kit.md",
+    "site/src/data/ecosystemData.ts",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
     "site/src/data/benchmarkData.ts",
@@ -2560,6 +2564,7 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
 
   const expectedComparisons = [
+    "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
     "marketing/comparisons/vs-llm-as-judge.md",
     "marketing/comparisons/vs-postman-pact-and-openapi.md",
     "marketing/comparisons/vs-property-based-and-fuzzing.md",
@@ -2572,7 +2577,7 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
   const actualComparisons = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]))
     .map((f) => path.relative(ROOT, f).replace(/\\/g, "/"))
     .sort();
-  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 7 marketing/comparisons/*.md files");
+  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 8 marketing/comparisons/*.md files");
 
   for (const rel of expectedComparisons) {
     const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -2878,8 +2883,8 @@ test("Cycle 15 periodic audit: 100% marketing/**/*.md + assets/*.svg indexed in 
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
     comparisonFiles.length,
-    7,
-    `Expected 7 files under marketing/comparisons/, got ${comparisonFiles.length}`
+    8,
+    `Expected 8 files under marketing/comparisons/, got ${comparisonFiles.length}`
   );
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   for (const abs of comparisonFiles) {
@@ -3157,5 +3162,191 @@ test("Permanent guard: every vibecode-anything export-* --format value across si
   assert.ok(
     checkedFormatCount >= 10,
     `Expected >= 10 concrete \`export-* --format <val>\` invocations checked across site/src/ and marketing/, got ${checkedFormatCount}`
+  );
+});
+
+test("Cycle 17 origin/master v0.5.0 discover/lock/merge/plugin SDK workbench, docs, comparison prerequisites, and writeHtmlReport signature guard", () => {
+  const masterCli = loadCliSurface();
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+
+  const cycle17Docs = [
+    "marketing/guides/discover-lock-merge-and-plugins.md",
+    "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
+    "marketing/launches/legacy-rewrite-migration-kit.md",
+  ];
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  for (const indexToken of [
+    "guides/discover-lock-merge-and-plugins.md",
+    "comparisons/vs-handrolled-rewrite-scripts.md",
+    "launches/legacy-rewrite-migration-kit.md",
+    "discover-lock-plugin-pipeline.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  for (const rel of cycle17Docs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${rel}`
+    );
+    assert.ok(
+      content.includes("discover-lock-plugin-pipeline.svg"),
+      `${rel} must embed discover-lock-plugin-pipeline.svg`
+    );
+    assert.match(content, /128\s*\/\s*128/, `${rel} must cite 128 / 128 benchmark parity`);
+    assert.match(content, /\b0\s*\/\s*128\b/, `${rel} must cite 0 / 128 naive baseline`);
+    assert.match(content, /\b0\s+runtime\s+dependencies\b/i, `${rel} must cite 0 runtime dependencies`);
+    for (const numTok of ["31", "10", "12"]) {
+      assert.match(content, new RegExp(`\\b${numTok}\\b`), `${rel} must cite origin/master count "${numTok}"`);
+    }
+    for (const exTok of [
+      "examples/10-discover-refactor-lock/run.ts",
+      "examples/plugins-parallel-gauntlet/run.ts",
+    ]) {
+      assert.ok(content.includes(exTok), `${rel} must reference ${exTok}`);
+    }
+    assert.equal(
+      /\bcontract-diff\b/.test(content),
+      false,
+      `${rel} must not claim non-existent contract-diff CLI subcommand`
+    );
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, masterCli, isPreviewAtLine);
+      for (const inv of extracted) {
+        assert.equal(
+          inv.previewScoped,
+          false,
+          `${rel}:${inv.line} must remain strictly origin/master without preview-scoped invocation (${inv.raw})`
+        );
+        if (inv.commandOrFlag.startsWith("-")) {
+          assert.ok(
+            masterCli.topFlags.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown top-level CLI flag "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            masterCli.commands.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        }
+        for (const fl of inv.flags) {
+          assert.ok(
+            masterCli.allFlags.has(fl),
+            `${rel}:${inv.line} unknown origin/master CLI flag "--${fl}" (${inv.raw})`
+          );
+        }
+      }
+    }
+  }
+
+  const handrolledComp = fs.readFileSync(
+    path.join(MARKETING_DIR, "comparisons", "vs-handrolled-rewrite-scripts.md"),
+    "utf8"
+  );
+  assert.ok(
+    handrolledComp.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+    'vs-handrolled-rewrite-scripts.md must include "When vibecode-anything Does Not Fit (Prerequisites)"'
+  );
+  assert.match(
+    handrolledComp,
+    /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i,
+    "vs-handrolled-rewrite-scripts.md must document Node.js >= 20"
+  );
+  for (const adapter of ["playwright", "ffmpeg", "sharp"]) {
+    assert.ok(
+      handrolledComp.toLowerCase().includes(adapter),
+      `vs-handrolled-rewrite-scripts.md must document optional adapter caveat for "${adapter}"`
+    );
+  }
+
+  // Validate workbenchData.ts "sdk-plugins" tab & SDK_PLUGIN_SCENARIOS strictly on origin/master
+  const workbenchPath = path.join(SITE_SRC_DIR, "data", "workbenchData.ts");
+  const workbenchSource = fs.readFileSync(workbenchPath, "utf8");
+  assert.ok(workbenchSource.includes('"sdk-plugins"'), 'workbenchData.ts must define "sdk-plugins" in WORKBENCH_TABS');
+  assert.ok(workbenchSource.includes("SDK_PLUGIN_SCENARIOS"), "workbenchData.ts must export SDK_PLUGIN_SCENARIOS");
+  for (const scenarioId of ["discover-lock", "merge-diff", "plugin-sdk"]) {
+    assert.ok(
+      workbenchSource.includes(`id: "${scenarioId}"`),
+      `workbenchData.ts SDK_PLUGIN_SCENARIOS must include "${scenarioId}"`
+    );
+  }
+  assert.equal(
+    /\bcontract-diff\b/.test(workbenchSource),
+    false,
+    "workbenchData.ts must not claim non-existent contract-diff CLI subcommand"
+  );
+  assert.match(
+    workbenchSource,
+    /renderContractDiffMarkdown\(\s*diff\s*\)/,
+    "workbenchData.ts must call renderContractDiffMarkdown(diff) with 1 argument"
+  );
+  assert.match(
+    workbenchSource,
+    /verifyContract\(\s*contract\s*,\s*\{[\s\S]*?pluginRegistry\s*:\s*registry/,
+    "workbenchData.ts must pass pluginRegistry: registry inside verifyContract(contract, ctx)"
+  );
+  assert.match(
+    workbenchSource,
+    /writeHtmlReport\(\s*process\.cwd\(\)\s*,/,
+    "workbenchData.ts must call writeHtmlReport(process.cwd(), ...)"
+  );
+  assert.ok(
+    workbenchSource.includes("merge --with ./insomnia/.vibecode/contract.json --prefix insomnia --dry-run (JSON)"),
+    "workbenchData.ts merge-diff scenario must use exact cliOutputTitle for merge --with ... --dry-run"
+  );
+
+  // Permanent SDK signature & property guards across site/src/ and marketing/
+  const singleArgHtmlReportRe = /\bwriteHtmlReport\s*\(\s*\{/;
+  const badLockProjectRe = /\blockProject\s*\(\s*(?!\{)/;
+  const badSuggestedLockRe = /\bsuggestedLock\b/;
+  const badIngestForceRe = /\bingest\s*\(\s*\{[^}]*\bforce\s*:/;
+  for (const abs of [
+    ...walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"])),
+    ...walkFiles(MARKETING_DIR, new Set([".md"])),
+  ]) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      singleArgHtmlReportRe.test(content),
+      false,
+      `${rel} must not call writeHtmlReport({...}); signature is writeHtmlReport(workspaceDir, options)`
+    );
+    assert.equal(
+      badLockProjectRe.test(content),
+      false,
+      `${rel} must not call lockProject(...) without an options object { ... }`
+    );
+    assert.equal(
+      badSuggestedLockRe.test(content),
+      false,
+      `${rel} must not reference non-existent ProjectDiscoveryReport.suggestedLock`
+    );
+    assert.equal(
+      badIngestForceRe.test(content),
+      false,
+      `${rel} must not pass force: in ingest({...}); IngestOptions uses forceManifest`
+    );
+  }
+
+  const ecosystemSource = fs.readFileSync(path.join(SITE_SRC_DIR, "data", "ecosystemData.ts"), "utf8");
+  assert.match(
+    ecosystemSource,
+    /writeHtmlReport\(\s*process\.cwd\(\)\s*,\s*\{\s*contract\s*,\s*report\s*\}\s*\)/,
+    "ecosystemData.ts must call writeHtmlReport(process.cwd(), { contract, report })"
   );
 });

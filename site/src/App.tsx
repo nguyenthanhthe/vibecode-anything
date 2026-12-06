@@ -93,6 +93,7 @@ export const VALID_WORKBENCH_IDS = [
   "exporters",
   "ci-gate",
   "mock-lint",
+  "sdk-plugins",
 ] as const satisfies readonly WorkbenchTabId[];
 
 export const VALID_CASE_IDS = [
