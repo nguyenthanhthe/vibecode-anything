@@ -8,7 +8,7 @@ node examples/14-caught-ai-cheating/run.ts --pretty
 node benchmarks/run.ts
 ```
 
-Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical @ a9b6364`** drafts (`record` live HTTP proxy, not yet merged to `master`).
+Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical`** drafts (`a9b6364` `record` live HTTP proxy and `7b87d2d` `--serve` managed server lifecycle & `flake --config`, not yet merged to `master`).
 
 ---
 
@@ -20,6 +20,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Reddit Launch Posts](launches/reddit-launches.md) | `origin/master` `v0.5.0` | Targeted posts for `r/typescript`, `r/node`, and `r/LocalLLaMA` |
 | [Social Launch Thread](launches/social-thread.md) | `origin/master` `v0.5.0` | 5-part X/Mastodon/Bluesky thread referencing `caught-cheating-ab.png`, `architecture-v05.svg`, and `v05-capabilities-card.svg` |
 | [Dev.to Architecture Deep-Dive](launches/devto-architecture-deepdive.md) | `origin/master` `v0.5.0` | Offline repros (`examples/14-caught-ai-cheating`, `examples/03-gron-cli-rebuild`, `benchmarks/run.ts`), vault split, anti-cheat gates, and `2.20x` `--cache` replay |
+| [Product Hunt Launch Kit](launches/product-hunt.md) | `origin/master` `v0.5.0` | Taglines (`<= 60` chars), short description (`<= 260` chars), maker first comment (`128/128` across `9` categories), 4 gallery briefs, and skeptical-engineer FAQ |
 | [Record Proxy Launch Teaser](launches/record-proxy-teaser.md) | `Preview · feat/team-technical @ a9b6364` | Changelog spotlight & social teaser for `[SHIP-T2M-C1]` `vibecode-anything record` (not yet merged to `master`) |
 
 ---
@@ -42,6 +43,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [CI Parity Gates & Exporters Playbook](guides/ci-parity-and-exporters-playbook.md) | `origin/master` `v0.5.0` | `action.yml` PR gates, `diff --baseline`, `report`, `lint --strength`, `flake`, and all `12` zero-dep exporters |
 | [MCP Agent Loop Playbook](guides/mcp-agent-loop-playbook.md) | `origin/master` `v0.5.0` | All `10` stdio MCP tools, `4` resources, `2` prompts, `vars?`/`skipFixtures?` schema bounds, CLI-only guardrails, and fresh-context remediation loop |
 | [Record Proxy Preview Guide](guides/record-proxy-preview.md) | `Preview · feat/team-technical @ a9b6364` | Day-1 zero-spec API capture with `vibecode-anything record`, `record` <-> `mock` symmetry, SSRF/loop guards, and secret scrubbing (not yet merged to `master`) |
+| [Managed Serve Lifecycle Preview Guide](guides/managed-serve-preview.md) | `Preview · feat/team-technical @ 7b87d2d` | Zero-glue `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `inferWaitOnUrl()`, SSRF/DNS-rebinding guards, secret scrubbing, and process-tree teardown (not yet merged to `master`) |
 
 ---
 
@@ -60,3 +62,4 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 - [v0.5.0 Capabilities Comparison Card SVG](../assets/v05-capabilities-card.svg)
 - [Visual Proof Report Preview SVG](../assets/report-preview.svg)
 - [Record <-> Mock Symmetry Preview SVG](../assets/record-mock-symmetry.svg) (`Preview · feat/team-technical @ a9b6364`)
+- [Managed Serve Lifecycle Preview SVG](../assets/managed-serve-lifecycle.svg) (`Preview · feat/team-technical @ 7b87d2d`)

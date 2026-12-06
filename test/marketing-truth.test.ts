@@ -109,12 +109,24 @@ function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
       techCli.commands.has("record"),
       "Expected origin/feat/team-technical:src/cli.ts to define the `record` subcommand"
     );
+    assert.ok(
+      techCli.allFlags.has("serve") && techCli.allFlags.has("wait-on") && techCli.allFlags.has("serve-timeout"),
+      "Expected origin/feat/team-technical:src/cli.ts to define --serve, --wait-on, and --serve-timeout flags"
+    );
     return techCli;
   }
 
   // Shallow-clone fallback when origin/feat/team-technical ref is unavailable
   const commands = new Set([...masterCli.commands, "record"]);
-  const valueFlags = new Set([...masterCli.valueFlags, "upstream", "max-requests", "redact-header"]);
+  const valueFlags = new Set([
+    ...masterCli.valueFlags,
+    "upstream",
+    "max-requests",
+    "redact-header",
+    "serve",
+    "wait-on",
+    "serve-timeout",
+  ]);
   const boolFlags = new Set(masterCli.boolFlags);
   return {
     commands,
@@ -129,6 +141,7 @@ function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
   const allowedFiles = new Set([
     "marketing/guides/record-proxy-preview.md",
     "marketing/launches/record-proxy-teaser.md",
+    "marketing/guides/managed-serve-preview.md",
   ]);
   if (!allowedFiles.has(rel)) return false;
   const header = content.split(/\r?\n/).slice(0, 15).join("\n");
@@ -419,22 +432,26 @@ function extractMarkdownCodeSegments(markdown: string): Array<{ text: string; li
   const segments: Array<{ text: string; line: number }> = [];
   const lines = markdown.split(/\r?\n/);
   let inFence = false;
+  let fenceLang = "";
   let fenceLines: string[] = [];
   let fenceStartLine = 1;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^\s*```/.test(line)) {
+    const fenceMatch = line.match(/^\s*```([A-Za-z0-9_-]*)/);
+    if (fenceMatch) {
       if (!inFence) {
         inFence = true;
+        fenceLang = fenceMatch[1].toLowerCase();
         fenceLines = [];
         fenceStartLine = i + 2;
       } else {
         inFence = false;
         const block = fenceLines.join("\n");
-        if (block.includes("vibecode")) {
+        if (fenceLang !== "text" && fenceLang !== "txt" && fenceLang !== "plaintext" && block.includes("vibecode")) {
           segments.push({ text: block, line: fenceStartLine });
         }
+        fenceLang = "";
       }
       continue;
     }
@@ -467,6 +484,12 @@ function extractHtmlCodeSegments(html: string): Array<{ text: string; line: numb
 test("CLI commands and flags across site/src/, docs/index.html, and marketing/ match origin/master src/cli.ts (with strict Preview scoping for feat/team-technical)", () => {
   const masterCli = loadCliSurface();
   const previewCli = loadTechnicalPreviewSurface(masterCli);
+  assert.ok(
+    previewCli.allFlags.has("serve") &&
+      previewCli.allFlags.has("wait-on") &&
+      previewCli.allFlags.has("serve-timeout"),
+    "Expected technical preview CLI surface to expose --serve, --wait-on, and --serve-timeout"
+  );
   const invocations: ExtractedInvocation[] = [];
 
   // 1. Scan site/src/**/*.{ts,tsx}
@@ -550,44 +573,66 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
         inv.raw === "vibecode flake" &&
         inv.flags.length === 0;
       if (!isInteractiveTerminalDispatcherOrLabel) {
-        assert.ok(
-          inv.flags.includes("target") || inv.flags.includes("target-map"),
-          `\`flake\` CLI invocation must include --target or --target-map at ${inv.file}:${inv.line} (${inv.raw}); cmdFlake in src/cli.ts does not call loadCliConfig`
-        );
+        if (inv.previewScoped) {
+          assert.ok(
+            inv.flags.includes("target") || inv.flags.includes("target-map") || inv.flags.includes("config"),
+            `Preview \`flake\` CLI invocation must include --target, --target-map, or --config at ${inv.file}:${inv.line} (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            inv.flags.includes("target") || inv.flags.includes("target-map"),
+            `\`flake\` CLI invocation must include --target or --target-map at ${inv.file}:${inv.line} (${inv.raw}); cmdFlake in src/cli.ts does not call loadCliConfig`
+          );
+        }
       }
     }
   }
 
   assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md launch/comparison/guide files to exist");
 
-  // Explicit Cycle 2 surface checks: preview docs must carry explicit top-15-line Preview banners,
-  // while vs-llm-as-judge.md, quickstartData.ts, and docs/index.html must remain strictly origin/master.
+  // Explicit Cycle 2 & Cycle 5 surface checks: preview docs must carry explicit top-15-line Preview banners,
+  // while vs-llm-as-judge.md, quickstartData.ts, product-hunt.md, benchmarkData.ts, BenchmarkArena.tsx, and docs/index.html must remain strictly origin/master.
   const previewDocs = [
     "marketing/guides/record-proxy-preview.md",
     "marketing/launches/record-proxy-teaser.md",
+    "marketing/guides/managed-serve-preview.md",
   ];
   for (const rel of previewDocs) {
     const abs = path.join(ROOT, rel);
-    assert.equal(fs.existsSync(abs), true, `Expected Cycle 2 preview doc ${rel} to exist`);
+    assert.equal(fs.existsSync(abs), true, `Expected preview doc ${rel} to exist`);
     const content = fs.readFileSync(abs, "utf8");
     assert.equal(
       hasFileLevelPreviewBanner(rel, content),
       true,
       `${rel} must declare Preview + feat/team-technical + not-yet-merged banner within its top 15 lines`
     );
-    assert.ok(
-      invocations.some((inv) => inv.file === rel && inv.commandOrFlag === "record"),
-      `Expected ${rel} to document a valid \`vibecode-anything record\` preview invocation`
-    );
+    if (rel === "marketing/guides/managed-serve-preview.md") {
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.flags.includes("serve")),
+        `Expected ${rel} to document a valid preview invocation with --serve`
+      );
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.flags.includes("wait-on")),
+        `Expected ${rel} to document a valid preview invocation with --wait-on`
+      );
+    } else {
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.commandOrFlag === "record"),
+        `Expected ${rel} to document a valid \`vibecode-anything record\` preview invocation`
+      );
+    }
   }
 
   const strictMasterOnlyFiles = [
     "marketing/comparisons/vs-llm-as-judge.md",
     "marketing/launches/devto-architecture-deepdive.md",
+    "marketing/launches/product-hunt.md",
     "marketing/guides/mcp-agent-loop-playbook.md",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
+    "site/src/data/benchmarkData.ts",
     "site/src/components/ConfigExportWorkbench.tsx",
+    "site/src/components/BenchmarkArena.tsx",
     "docs/index.html",
   ];
   for (const rel of strictMasterOnlyFiles) {
@@ -1165,4 +1210,99 @@ test("Cycle 4 mcp-agent-loop-playbook.md documents all 10 MCP tools, 2 prompts, 
     }
   }
   assert.equal(/\binit\s+(?:[^\n]*\s+)?--config\b/.test(playbook), false, "mcp-agent-loop-playbook.md must not claim `init --config`");
+});
+
+test("Cycle 5 BenchmarkArena 9-category drilldown and product-hunt.md launch kit match origin/master ground truth and character limits", () => {
+  const expectedCategoryIds = [
+    "api",
+    "anticheat",
+    "web",
+    "cli",
+    "holdout",
+    "image",
+    "video",
+    "repo",
+    "sandbox",
+  ];
+
+  // 1. Validate BENCHMARK_CATEGORIES in site/src/data/benchmarkData.ts
+  const benchDataPath = path.join(SITE_SRC_DIR, "data", "benchmarkData.ts");
+  const benchDataSource = fs.readFileSync(benchDataPath, "utf8").replace(/\r\n/g, "\n");
+  const categoriesMatch = benchDataSource.match(
+    /export const BENCHMARK_CATEGORIES:\s*BenchmarkCategory\[\]\s*=\s*\[([\s\S]*?)\n\];/
+  );
+  assert.ok(categoriesMatch, "Expected BENCHMARK_CATEGORIES in site/src/data/benchmarkData.ts");
+
+  const catChunks = categoriesMatch[1].split(/\n\s*\{\s*\n\s*id:\s*"/).slice(1);
+  assert.equal(catChunks.length, 9, `Expected 9 BENCHMARK_CATEGORIES entries, got ${catChunks.length}`);
+
+  const seenIds = new Set<string>();
+  let totalMutants = 0;
+  for (const chunk of catChunks) {
+    const idMatch = chunk.match(/^([a-z0-9-]+)"/);
+    assert.ok(idMatch, `Expected category id in chunk: ${chunk.slice(0, 60)}`);
+    const id = idMatch[1];
+    assert.equal(seenIds.has(id), false, `Duplicate BENCHMARK_CATEGORIES id "${id}"`);
+    seenIds.add(id);
+
+    const mutantsMatch = chunk.match(/\bmutants:\s*(\d+)\b/);
+    assert.ok(mutantsMatch, `Expected numeric mutants count for category "${id}"`);
+    totalMutants += Number(mutantsMatch[1]);
+
+    const tasksMatch = chunk.match(/\btasks:\s*\[([\s\S]*?)\]/);
+    assert.ok(tasksMatch, `Expected tasks array for category "${id}"`);
+    const tasks = [...tasksMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(tasks.length > 0, `Category "${id}" in benchmarkData.ts must include non-empty tasks`);
+
+    const mutantsListMatch = chunk.match(/\bsampleMutants:\s*\[([\s\S]*?)\]/);
+    assert.ok(mutantsListMatch, `Expected sampleMutants array for category "${id}"`);
+    const sampleMutants = [...mutantsListMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(sampleMutants.length > 0, `Category "${id}" in benchmarkData.ts must include non-empty sampleMutants`);
+  }
+
+  for (const expectedId of expectedCategoryIds) {
+    assert.ok(seenIds.has(expectedId), `BENCHMARK_CATEGORIES missing expected category "${expectedId}"`);
+  }
+  assert.equal(totalMutants, 128, `BENCHMARK_CATEGORIES mutants must sum to 128, got ${totalMutants}`);
+
+  // 2. Validate BenchmarkArena.tsx interactive hooks
+  const arenaPath = path.join(SITE_SRC_DIR, "components", "BenchmarkArena.tsx");
+  const arenaSource = fs.readFileSync(arenaPath, "utf8");
+  assert.ok(
+    arenaSource.includes("benchmark-copy-cmd"),
+    "BenchmarkArena.tsx must expose data-testid=\"benchmark-copy-cmd\""
+  );
+  assert.ok(
+    arenaSource.includes("benchmark-category-"),
+    "BenchmarkArena.tsx must expose data-testid=\"benchmark-category-...\" hooks"
+  );
+
+  // 3. Validate marketing/launches/product-hunt.md budgets and runnable commands
+  const phPath = path.join(MARKETING_DIR, "launches", "product-hunt.md");
+  assert.equal(fs.existsSync(phPath), true, "Expected marketing/launches/product-hunt.md to exist");
+  const ph = fs.readFileSync(phPath, "utf8").replace(/\r\n/g, "\n");
+
+  assert.ok(ph.includes("npx vibecode-anything setup"), "product-hunt.md must include `npx vibecode-anything setup`");
+  assert.ok(ph.includes("node benchmarks/run.ts"), "product-hunt.md must include `node benchmarks/run.ts`");
+
+  const taglinesSectionMatch = ph.match(/## 1\. Taglines[\s\S]*?\n(## 2\.|$)/);
+  assert.ok(taglinesSectionMatch, "Expected `## 1. Taglines` section in product-hunt.md");
+  const taglineRows = [...taglinesSectionMatch[0].matchAll(/^\|\s*\*\*[^|]+\*\*\s*\|\s*`([^`]+)`\s*\|/gm)].map(
+    (m) => m[1]
+  );
+  assert.ok(taglineRows.length >= 3, `Expected >= 3 taglines in product-hunt.md, got ${taglineRows.length}`);
+  for (const tagline of taglineRows) {
+    assert.ok(
+      tagline.length > 0 && tagline.length <= 60,
+      `Product Hunt tagline exceeds 60 chars (${tagline.length}): "${tagline}"`
+    );
+  }
+
+  const shortDescMatch = ph.match(/## 2\. Short Description[\s\S]*?```(?:text)?\n([\s\S]*?)\n```/);
+  assert.ok(shortDescMatch, "Expected `## 2. Short Description` fenced block in product-hunt.md");
+  const shortDesc = shortDescMatch[1].trim();
+  assert.ok(
+    shortDesc.length > 0 && shortDesc.length <= 260,
+    `Product Hunt short description exceeds 260 chars (${shortDesc.length}): "${shortDesc}"`
+  );
 });

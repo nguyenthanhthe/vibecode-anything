@@ -873,6 +873,20 @@ Every mutant passes naive smoke checks (exit 0, HTTP 200, valid JSON keys, match
 <span>Reproduce locally with <code class="inline-code">node benchmarks/run.ts --json</code></span>
 </div>
 </div>
+<div class="eco-card" style="margin-top: 16px;" id="offline-proof-repro">
+<div class="code-head" style="margin: -4px -4px 12px; border-radius: 10px;">
+<div class="code-meta">
+<span class="code-title">Offline Proof Repro (Anti-Cheat A/B + 128-Mutant Suite)</span>
+<span class="code-tag">18 tasks · 9 categories · 0 runtime dependencies</span>
+</div>
+<button type="button" class="btn-copy" data-copy-target="code-repro-proof"><span>Copy snippet</span></button>
+</div>
+<p style="margin-bottom: 12px;">
+Verify locally with zero API keys: <code class="inline-code">examples/14-caught-ai-cheating/run.ts</code> pits 4 <code class="inline-code">rate-cli</code> builds that all pass <code class="inline-code">4/4</code> naive smoke tests against the oracle (<code class="inline-code">STUB_CONSTANT_OUTPUT</code>, <code class="inline-code">HOLDOUT_OVERFIT_SUSPECTED</code>, <code class="inline-code">CONTRACT_TAMPERED</code>, and <code class="inline-code">19/19</code> honest), while <code class="inline-code">benchmarks/run.ts</code> reproduces <code class="inline-code">128 / 128</code> vs <code class="inline-code">0 / 128</code> across <code class="inline-code">18</code> tasks and <code class="inline-code">9</code> categories.
+</p>
+<pre class="code-block" id="code-repro-proof"><span class="tok-cmd">node</span> examples/14-caught-ai-cheating/run.ts <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">node</span> benchmarks/run.ts</pre>
+</div>
 </div>
 </section>
 <section class="section" id="ecosystem">

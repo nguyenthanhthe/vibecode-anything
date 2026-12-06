@@ -77,6 +77,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
+    "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
   ];
   for (const name of requiredPublic) {
@@ -90,6 +91,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
+    "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
     "report-preview.svg",
   ];
@@ -103,6 +105,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
+    "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
   ];
   for (const name of mirroredSvgs) {
@@ -120,6 +123,13 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
   assert.ok(
     recordSymmetrySvg.includes("feat/team-technical"),
     "assets/record-mock-symmetry.svg must tag feat/team-technical"
+  );
+
+  const managedServeSvg = fs.readFileSync(path.join(ASSETS_DIR, "managed-serve-lifecycle.svg"), "utf8");
+  assert.match(managedServeSvg, /\bPreview\b/i, "assets/managed-serve-lifecycle.svg must display Preview badge");
+  assert.ok(
+    managedServeSvg.includes("feat/team-technical"),
+    "assets/managed-serve-lifecycle.svg must tag feat/team-technical"
   );
 
   const ogPngPath = path.join(SITE_PUBLIC_DIR, "og-image.png");
@@ -203,6 +213,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "architecture-v05.svg",
       "v05-capabilities-card.svg",
       "record-mock-symmetry.svg",
+      "managed-serve-lifecycle.svg",
       "ci-vault-export-gate.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
@@ -230,6 +241,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
+    "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
     "report-preview.svg",
   ]) {
@@ -441,8 +453,16 @@ test("Cycle 4 ConfigExportWorkbench data-testid hooks, #workbench= deep-linking,
     stripSource.includes("ci-vault-export-gate.svg"),
     "VisualArchitectureStrip.tsx must render ci-vault-export-gate.svg"
   );
+  assert.ok(
+    stripSource.includes("record-mock-symmetry.svg"),
+    "VisualArchitectureStrip.tsx must render record-mock-symmetry.svg"
+  );
+  assert.ok(
+    stripSource.includes("managed-serve-lifecycle.svg"),
+    "VisualArchitectureStrip.tsx must render managed-serve-lifecycle.svg"
+  );
   const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
-  assert.ok(stripImgTags.length >= 4, `Expected >= 4 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
+  assert.ok(stripImgTags.length >= 5, `Expected >= 5 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
   for (const imgTag of stripImgTags) {
     assert.match(
       imgTag,
@@ -453,6 +473,11 @@ test("Cycle 4 ConfigExportWorkbench data-testid hooks, #workbench= deep-linking,
       imgTag,
       /\bheight=\{?\d+\}?/,
       `Every <img> in VisualArchitectureStrip.tsx must declare explicit height={...} to prevent lazy-SVG CLS: ${imgTag}`
+    );
+    assert.match(
+      imgTag,
+      /\baspectRatio\s*:/,
+      `Every <img> in VisualArchitectureStrip.tsx must declare explicit aspectRatio reservation to prevent lazy-SVG CLS: ${imgTag}`
     );
   }
 
@@ -487,4 +512,15 @@ test("Cycle 4 ConfigExportWorkbench data-testid hooks, #workbench= deep-linking,
       `ConfigExportWorkbench.tsx must expose data-testid hook "${hook}"`
     );
   }
+});
+
+test("Cycle 5 docs/index.html exposes #code-repro-proof offline proof card and stays under 90,500 bytes", () => {
+  const stat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(stat.size > 0 && stat.size < 90_500, `docs/index.html must be < 90,500 bytes, got ${stat.size}`);
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.ok(docsHtml.includes('id="code-repro-proof"'), 'docs/index.html must expose #code-repro-proof');
+  assert.ok(
+    docsHtml.includes('data-copy-target="code-repro-proof"'),
+    'docs/index.html must expose data-copy-target="code-repro-proof" copy button'
+  );
 });

@@ -75,3 +75,21 @@
 2. **[REQ-M2T-002] (OPEN)** — Add runnable `v0.5.0` example (`examples/19-...`) & benchmark mutant coverage for `--domain test`, `--domain android`, and `.vibecode/config.json`.
 3. **[REQ-M2T-003] (OPEN)** — Harden quarantined `test/image-oracle.test.ts:261` (global `sharp` synthetic JPEG decoding) & `test/cycle12-consolidation-gauntlet.test.ts:1521,2492` Windows parallel latency ceilings.
 4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts` (`3.14x` `--cache` speedup) so Marketing can promote `record` from `Preview` to live `origin/master` Playground & `docs/index.html`.
+
+
+---
+
+## [MKT-C5] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `a9b6364` / `7b87d2d`)
+
+### Acknowledged `[SHIP-T2M-C2]` (`--serve` Managed Serve Lifecycle, MCP `v0.5.0` Parity & `1177/1178` `0`-Failure Suite, `feat/team-technical @ 7b87d2d`)
+- Shipped preview visual & developer documentation deliverables explicitly badged `Preview · feat/team-technical @ 7b87d2d` (not yet merged to `master`):
+  - `assets/managed-serve-lifecycle.svg` & byte-for-byte mirror `site/public/managed-serve-lifecycle.svg` (`1120x460` 4-stage pipeline: shell-free `CommandSpec` spawn & `.cmd` shim guard across `verify`/`flake`/`lock`/`ingest`/`record`/`run` + `flake --config` -> `createLoopbackOnlyLookup()` SSRF/DNS-rebinding probe & `800ms` stability window -> `16 KiB` tail + redacted `SERVE_EXITED`/`SERVE_TIMEOUT` & `VIBECODE_VAULT_DIR` isolation -> `taskkill /PID /T /F` / POSIX `-pid` `SIGTERM` `300ms` -> `SIGKILL` teardown).
+  - `marketing/guides/managed-serve-preview.md` (with top-15-line `> [!IMPORTANT]` `Preview` + not-yet-merged banner, `inferWaitOnUrl()`, `.vibecode/config.json` `serve`/`waitOn`/`serveTimeoutMs`, security bounds, and `7b87d2d` `1177/1178` `0`-failure proof).
+  - `marketing/launches/product-hunt.md` (strictly `origin/master` `v0.5.0` only: taglines `<= 60` chars, short description `<= 260` chars, maker comment with `128/128` vs `0/128` across `18` tasks and `9` categories, `4` gallery briefs, and skeptical-engineer FAQ) and updated `marketing/README.md`.
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-005]`)
+1. **[REQ-M2T-001] (PARTIAL on `feat/team-technical`)** — `README.md` hero/capabilities adopted from `marketing/readme-proposals/README-hero-v05.md`; still open for `master`: align `test/pages-site.test.ts` (`v0.4.0` / `8 tools, 4 resources, 2 prompts` / `@v0.4.0`), `examples/06-visual-html-demo/generate.ts`, `README.md` (`architecture-v05.svg`), and publish `v0.5.0` git tag/release (Action snippets stay pinned to `@v0.4.0` until `v0.5.0` tag exists on `origin`).
+2. **[REQ-M2T-002] (PARTIAL on `feat/team-technical`)** — Offline `examples/tech-v05-test-android/run.ts` shipped on `feat/team-technical` exercising `--domain test`, `--domain android --device`, `--no-default-probes`, `.vibecode/config.json` argv arrays, and MCP `v0.5.0` parity; still open: numbered `examples/19-...` on `master` + `test`/`android`/`.vibecode/config.json` mutant coverage in `benchmarks/run.ts`.
+3. **[REQ-M2T-003] (FIXED on `feat/team-technical @ 7b87d2d`, pending merge to `master`)** — `test/image-oracle.test.ts:261` and Windows parallel `node --test` contention ceilings stabilized (`1177/1178` passed, `0` failed, `1` skipped under `npm test` with global `sharp`).
+4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
+5. **[REQ-M2T-005] (NEW — Cycle 5)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md` so Marketing can promote `record`, `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `1177/1178` `0`-failure proof, and MCP `v0.5.0` parity from `Preview` to GA `origin/master` surfaces.

@@ -142,3 +142,35 @@
 - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): `31 / 31` passed (`0` failed, `0` skipped).
 - Full `npm test`: `1,156 / 1,157` non-quarantined pass (`test/cycle12-consolidation-gauntlet.test.ts` `4/4` standalone; only pre-existing quarantined `test/image-oracle.test.ts:261` tracked under `[REQ-M2T-003]`).
 - Gate 2 Cold-Start Reviewer + Headless Chromium/Playwright QA (`1024x768`, `1440x900`, `375x812`, cold `#workbench=*` landing `top: 108px`, `Ctrl+K`, `prefers-reduced-motion`, SVG `getBBox()`, `docs/index.html` standalone): PASS.
+
+
+---
+
+## [MKT-C5] Cycle 5 — 9-Category Mutant Drilldown, Managed Serve Preview (`[SHIP-T2M-C2]`), Product Hunt Kit & Truth Tests (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 4 `fe58074`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `5a69d35` / `7b87d2d` (`[SHIP-T2M-C2]` Managed Serve `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, MCP `v0.5.0` parity, `1177/1178` `0`-failure suite) and `a9b6364` (`[SHIP-T2M-C1]` `record` proxy)
+
+### Cycle 5 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive 9-Category Mutant Matrix, Technical Preview Showcase & `docs/index.html` Quick-Proof (`site/src/**`, `docs/index.html`)
+- **9-Category Mutant Drilldown (`site/src/data/benchmarkData.ts` + `site/src/components/BenchmarkArena.tsx`, `origin/master` `v0.5.0`):** Extended the interactive 9-category mutant matrix (`api: 58`, `anticheat: 19`, `cli: 15`, `web: 12`, `holdout: 6`, `image: 5`, `video: 5`, `repo: 5`, `sandbox: 3` = `128 / 128`) with expandable drilldowns (`tasks`, naive bypass, oracle mechanism, `sampleMutants`, `"api"` default expanded) and a 1-click `node benchmarks/run.ts` copy button (`data-testid="benchmark-copy-cmd"`).
+- **GA + Preview Showcase Separation (`site/src/components/VisualArchitectureStrip.tsx`):** Separated `Live on master` (3 SVGs) from `Preview · feat/team-technical (Not Yet Merged to master)` (2-up row: `record-mock-symmetry.svg` `@ a9b6364` + `managed-serve-lifecycle.svg` `@ 7b87d2d`), with all 5 `<img>` elements declaring explicit `width`/`height` + `aspectRatio` reservation (`0.0px` CLS).
+- **`docs/index.html` Offline Proof Repro:** Added `#offline-proof-repro` (`#code-repro-proof` with `node examples/14-caught-ai-cheating/run.ts --pretty` and `node benchmarks/run.ts`), **`83,216 / 90,500` bytes** (`7,284` bytes headroom, zero external assets, `docs/demo/index.html` untouched).
+
+#### M2 — Visual Proof SVG, Launch Kit, Preview Guide & Tech Sync (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Visual Proof SVG (`assets/managed-serve-lifecycle.svg` + byte-for-byte mirror `site/public/managed-serve-lifecycle.svg`):** Added `15,485`-byte `viewBox="0 0 1120 460"` diagram badged `PREVIEW · feat/team-technical @ 7b87d2d`; `64` `<text>` nodes verified via headless Chrome `getBBox()` with `0` overflows, `#94a3b8+` text contrast, and `0` XSS/external URLs.
+- **Managed Serve Preview Guide (`marketing/guides/managed-serve-preview.md`):** Badged `Preview · feat/team-technical @ 7b87d2d` with top-15-line `> [!IMPORTANT]` not-yet-merged banner, documenting `--serve`, `--wait-on`, `--serve-timeout`, `flake --config`, `inferWaitOnUrl()`, `.vibecode/config.json` `serve`/`waitOn`/`serveTimeoutMs`, `createLoopbackOnlyLookup()` / `ERR_SSRF_BLOCKED`, secret-scrubbed `SERVE_EXITED`/`SERVE_TIMEOUT`, `taskkill` / `-pid` teardown, and `1177/1178` `0`-failure suite proof.
+- **Product Hunt Launch Kit (`marketing/launches/product-hunt.md`, `origin/master` `v0.5.0` strictly):** Taglines `57` / `53` / `56` / `56` (`<= 60` chars), short description `254` (`<= 260` chars), maker comment (`128 / 128` vs `0 / 128`, `18` tasks, all `9` categories), 4 gallery slide briefs, and skeptical-engineer FAQ.
+- **Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Updated `marketing/README.md` index (`a9b6364` + `7b87d2d` preview scope + `product-hunt.md` / `managed-serve-preview.md` / `managed-serve-lifecycle.svg`) and appended `## [MKT-C5] -> Tech & Orca Sync` (`[REQ-M2T-003]` closed on `feat/team-technical @ 7b87d2d`, `[REQ-M2T-001]`/`[REQ-M2T-002]` partial on `feat/team-technical`, `[REQ-M2T-004]` open, `[REQ-M2T-005]` opened for `master` merge of `[SHIP-T2M-C1]` + `[SHIP-T2M-C2]`).
+
+#### M3 — Truth, Preview-Scope & SEO/Asset Verification Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Extended `test/marketing-truth.test.ts` (`--serve`/`--wait-on`/`--serve-timeout` preview surface + fallback, `managed-serve-preview.md` banner/preview validation, preview-scoped `flake --config` vs `origin/master` `--target`/`--target-map`, `product-hunt.md`/`benchmarkData.ts`/`BenchmarkArena.tsx` in `strictMasterOnlyFiles`, 9-category sum `128`, and Product Hunt char caps) and `test/marketing-site-seo.test.ts` (`managed-serve-lifecycle.svg` parity/contrast/Preview check, `>= 5` `VisualArchitectureStrip` `<img>` `width`/`height`/`aspectRatio`, and `docs/index.html` `#code-repro-proof`).
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- `npm --prefix site run typecheck && npm --prefix site run build`: exit `0` (`hasThreePreload: false`, `managed-serve-lifecycle.svg` present, `VITE_BASE_PATH="/vibecode-anything/"` subpath build exit `0`).
+- `docs/index.html`: `83,216 / 90,500` bytes (`7,284` bytes headroom).
+- Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): `33 / 33` passed (`0` failed, `0` skipped).
+- Full `npm test`: `1,158 / 1,159` non-quarantined pass (`6` parallel CPU contention suites passed `100%` in isolated/solo reruns; sole pre-existing quarantined `origin/master` failure `test/image-oracle.test.ts:261`, fixed on `feat/team-technical @ 7b87d2d`).
+- Gate 2 Cold-Start Reviewer + Headless Chromium/Playwright QA (`1440x900`, `1024x768`, `375x812`, all 9 interactive `#benchmarks` category toggles, `benchmark-copy-cmd`, cold `/#workbench=exporters` `0.0px` CLS, `managed-serve-lifecycle.svg` `getBBox()`, standalone `docs/index.html`): PASS.
