@@ -11,7 +11,7 @@ import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
 
 export type { ContractFixtures, FixtureRunSummary, VerifyMode, WcagLevel };
 
-export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo" | "test" | "android";
+export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo" | "test" | "android" | "mcp";
 
 export type CommandSpec = string | string[];
 
@@ -63,6 +63,7 @@ export type InvariantType =
   | "repo_exports"
   | "android_app"
   | "android_visual"
+  | "mcp_protocol"
   | "plugin_svg_a11y"
   | "plugin_state_file"
   | `plugin_${string}`;
@@ -490,6 +491,73 @@ export interface ImageDimensionsExpected {
   aspectRatioTolerance?: number;
 }
 
+export type McpProtocolOp =
+  | "handshake"
+  | "list_tools"
+  | "list_resources"
+  | "list_prompts"
+  | "rpc"
+  | "raw";
+
+export type McpFramingMode = "ndjson" | "content-length" | "auto";
+
+export interface McpToolExpectation {
+  name: string;
+  requiredArgs?: string[];
+  inputSchema?: JsonSchema;
+  inputSchemaSubset?: unknown;
+}
+
+export interface McpResourceExpectation {
+  uri: string;
+  name?: string;
+  mimeType?: string;
+}
+
+export interface McpPromptExpectation {
+  name: string;
+  requiredArgs?: string[];
+}
+
+export interface McpProtocolInput {
+  op?: McpProtocolOp;
+  method?: string;
+  params?: unknown;
+  rawFrame?: string;
+  framing?: McpFramingMode;
+  protocolVersion?: string;
+  clientInfo?: { name: string; version: string };
+  env?: Record<string, string | undefined>;
+  cwd?: string;
+  timeoutMs?: number;
+  vars?: Record<string, string>;
+}
+
+export interface McpProtocolExpected {
+  requireCleanStdout?: boolean;
+  protocolVersion?: string | string[];
+  capabilities?: string[];
+  serverInfo?: { name?: string; version?: string };
+  tools?: McpToolExpectation[];
+  exactToolNames?: string[];
+  resources?: McpResourceExpectation[];
+  exactResourceUris?: string[];
+  prompts?: McpPromptExpectation[];
+  exactPromptNames?: string[];
+  expectRpcError?: boolean;
+  rpcErrorCode?: number | number[];
+  expectToolIsError?: boolean;
+  allowToolOrRpcError?: boolean;
+  jsonSchema?: JsonSchema;
+  jsonSubset?: unknown;
+  jsonPaths?: JsonPathAssertion[];
+  textExact?: string;
+  textContains?: string[];
+  normalize?: NormalizeMode[];
+  maxLatencyMs?: number;
+  mustSurviveAfter?: boolean;
+}
+
 export interface InvariantInput {
   kind?: "http" | "command";
   runs?: number;
@@ -531,6 +599,12 @@ export interface InvariantInput {
   activity?: string;
   apkPath?: string;
   device?: string;
+  op?: McpProtocolOp;
+  params?: unknown;
+  rawFrame?: string;
+  framing?: McpFramingMode;
+  protocolVersion?: string;
+  clientInfo?: { name: string; version: string };
   [key: string]: unknown;
 }
 
@@ -604,6 +678,23 @@ export interface InvariantExpected {
   noFatalCrash?: boolean;
   uiTexts?: string[];
   uiResourceIds?: string[];
+  requireCleanStdout?: boolean;
+  protocolVersion?: string | string[];
+  capabilities?: string[];
+  serverInfo?: { name?: string; version?: string };
+  tools?: McpToolExpectation[];
+  exactToolNames?: string[];
+  resources?: McpResourceExpectation[];
+  exactResourceUris?: string[];
+  prompts?: McpPromptExpectation[];
+  exactPromptNames?: string[];
+  expectRpcError?: boolean;
+  rpcErrorCode?: number | number[];
+  expectToolIsError?: boolean;
+  allowToolOrRpcError?: boolean;
+  textExact?: string;
+  textContains?: string[];
+  mustSurviveAfter?: boolean;
   [key: string]: unknown;
 }
 
@@ -753,6 +844,159 @@ export interface CliProbeSpec {
   expected?: InvariantExpected;
 }
 
+export type McpProbeSpec =
+  | {
+      name?: string;
+      op?: McpProtocolOp;
+      method: string;
+      params?: unknown;
+      expected?: InvariantExpected;
+    }
+  | {
+      name?: string;
+      op: "raw";
+      rawFrame: string;
+      expected?: InvariantExpected;
+    };
+
+export type ProbeSpec = CliProbeSpec | McpProbeSpec;
+
+export interface McpClientOptions {
+  command: CommandSpec;
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+  framing?: McpFramingMode;
+  protocolVersion?: string;
+  clientInfo?: { name: string; version: string };
+  platform?: NodeJS.Platform;
+}
+
+export interface McpStdoutHygiene {
+  clean: boolean;
+  garbageLines: number;
+  garbageBytes: number;
+  samples: string[];
+  prototypePollutionAttempted: boolean;
+}
+
+export interface McpJsonRpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+export interface McpJsonRpcResponse {
+  jsonrpc: "2.0";
+  id: string | number | null;
+  result?: unknown;
+  error?: McpJsonRpcError;
+}
+
+export interface McpRpcResponse {
+  id: string | number;
+  result?: unknown;
+  error?: McpJsonRpcError;
+  durationMs: number;
+}
+
+export interface McpRawFrameResult {
+  response?: McpJsonRpcResponse;
+  error?: McpJsonRpcError;
+  result?: unknown;
+  closedEarly: boolean;
+  timedOut: boolean;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  durationMs: number;
+}
+
+export interface McpToolDescriptor {
+  name: string;
+  description?: string;
+  inputSchema?: JsonSchema;
+  annotations?: Record<string, unknown>;
+}
+
+export interface McpResourceDescriptor {
+  uri: string;
+  name?: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpPromptDescriptor {
+  name: string;
+  description?: string;
+  arguments?: Array<{ name: string; description?: string; required?: boolean }>;
+}
+
+export interface McpInitializeResult {
+  protocolVersion: string;
+  capabilities: Record<string, unknown>;
+  serverInfo?: { name?: string; version?: string };
+  instructions?: string;
+  raw: unknown;
+  durationMs: number;
+}
+
+export interface McpPingResult {
+  ok: boolean;
+  durationMs: number;
+  result?: unknown;
+  error?: McpJsonRpcError;
+}
+
+export interface McpListToolsResult {
+  supported: boolean;
+  tools: McpToolDescriptor[];
+  pages: number;
+  truncated: boolean;
+  durationMs: number;
+}
+
+export interface McpListResourcesResult {
+  supported: boolean;
+  resources: McpResourceDescriptor[];
+  pages: number;
+  truncated: boolean;
+  durationMs: number;
+}
+
+export interface McpListPromptsResult {
+  supported: boolean;
+  prompts: McpPromptDescriptor[];
+  pages: number;
+  truncated: boolean;
+  durationMs: number;
+}
+
+export interface McpClient {
+  readonly framing: McpFramingMode;
+  readonly detectedFraming: "ndjson" | "content-length" | null;
+  readonly pid: number | undefined;
+  initialize(params?: {
+    protocolVersion?: string;
+    capabilities?: Record<string, unknown>;
+    clientInfo?: { name: string; version: string };
+    timeoutMs?: number;
+  }): Promise<McpInitializeResult>;
+  ping(opts?: { timeoutMs?: number }): Promise<McpPingResult>;
+  listTools(opts?: { timeoutMs?: number }): Promise<McpListToolsResult>;
+  listResources(opts?: { timeoutMs?: number }): Promise<McpListResourcesResult>;
+  listPrompts(opts?: { timeoutMs?: number }): Promise<McpListPromptsResult>;
+  callTool(name: string, args?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<McpRpcResponse>;
+  readResource(uri: string, opts?: { timeoutMs?: number }): Promise<McpRpcResponse>;
+  getPrompt(name: string, args?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<McpRpcResponse>;
+  request(method: string, params?: unknown, opts?: { timeoutMs?: number }): Promise<McpRpcResponse>;
+  sendRawFrame(rawText: string, opts?: { timeoutMs?: number }): Promise<McpRawFrameResult>;
+  getStdoutHygiene(): McpStdoutHygiene;
+  getStderrTail(): string;
+  close(): Promise<void>;
+}
+
+export type McpClientFactory = (options: McpClientOptions) => Promise<McpClient> | McpClient;
+
 export interface WebRouteOption {
   path?: string;
   viewport?: Viewport;
@@ -790,7 +1034,7 @@ export interface IngestOptions {
   sourceArgv?: string[];
   name?: string;
   cwd?: string;
-  probes?: Array<string | string[] | CliProbeSpec> | string | CliProbeSpec;
+  probes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
   noDefaultProbes?: boolean;
   device?: string;
   routes?: Array<string | WebRouteOption>;
@@ -809,6 +1053,7 @@ export interface IngestOptions {
   holdoutRoutes?: string[];
   crop?: string;
   env?: Record<string, string>;
+  vars?: Record<string, string>;
   fsDiff?: boolean;
   headers?: Record<string, string>;
   storageState?: string;
@@ -933,6 +1178,7 @@ export interface IngestDeps {
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
   adbExec?: AdbExecFn;
+  mcpClientFactory?: McpClientFactory;
   fetchRoute?: (
     url: string,
     viewport?: Viewport,
@@ -999,6 +1245,7 @@ export interface VerifyDeps {
   playwright?: PlaywrightLike | null;
   ffmpegAdapter?: FfmpegAdapter | null;
   adbExec?: AdbExecFn;
+  mcpClientFactory?: McpClientFactory;
   fetchImpl?: typeof fetch;
   fetchRoute?: (
     url: string,

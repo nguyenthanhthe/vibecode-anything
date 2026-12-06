@@ -37,7 +37,6 @@ import type { ImpactAnalysisReport } from "./core/impact.js";
 import type { PluginRegistry } from "./plugins/registry.js";
 import type {
   ApiEndpointOption,
-  CliProbeSpec,
   CommandSpec,
   ContractV02,
   Domain,
@@ -46,6 +45,7 @@ import type {
   InvariantResult,
   OracleContext,
   ParityReport,
+  ProbeSpec,
   VerifyDeps,
   VerifyMode,
   WebFlowOption,
@@ -761,12 +761,13 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
       ? flags.domain.trim()
       : cfg?.domain;
 
-  const probes: Array<string | string[] | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
+  const probes: Array<string | string[] | ProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
   if (typeof flags.probes === "string") {
     const file = path.resolve(process.cwd(), flags.probes);
     const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    assertNoForbiddenObjectKeysDeep(parsed, "--probes");
     if (!Array.isArray(parsed)) throw new VibecodeError("CONTRACT_INVALID", "--probes file must contain a JSON array");
-    for (const p of parsed) probes.push(p as string | string[] | CliProbeSpec);
+    for (const p of parsed) probes.push(p as string | string[] | ProbeSpec);
   }
   if (probes.length === 0 && Array.isArray(cfg?.probes)) {
     for (const p of cfg.probes) probes.push(p);
@@ -2040,7 +2041,7 @@ async function cmdCompare(flags: FlagsMap): Promise<void> {
   const normalizeModes =
     rawNormalizeList.length > 0 ? parseNormalizeModes(rawNormalizeList as string[]) : [];
 
-  const probes: Array<string | string[] | CliProbeSpec> = [];
+  const probes: Array<string | string[] | ProbeSpec> = [];
   for (const entry of flagList(flags, "probe")) {
     if (typeof entry !== "string" || !entry.trim()) {
       throw new VibecodeError("CONFIG_INVALID", "--probe requires a non-empty argument string.");
@@ -2062,7 +2063,7 @@ async function cmdCompare(flags: FlagsMap): Promise<void> {
     if (!Array.isArray(parsed)) {
       throw new VibecodeError("CONFIG_INVALID", "--probes file must contain a JSON array");
     }
-    for (const p of parsed) probes.push(p as string | string[] | CliProbeSpec);
+    for (const p of parsed) probes.push(p as string | string[] | ProbeSpec);
   }
   if (probes.length === 0 && Array.isArray(cfg?.probes)) {
     for (const p of cfg.probes) probes.push(p);
@@ -2500,7 +2501,7 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
   const fsDiff = flags["fs-diff"] === true || cfg?.fsDiff === true;
   const noDefaultProbes = flags["no-default-probes"] === true || cfg?.noDefaultProbes === true;
 
-  const probes: Array<string | string[] | CliProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
+  const probes: Array<string | string[] | ProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
   if (flags.probes !== undefined) {
     const probesFile = parseFileFlag(flags, "probes")!;
     let parsed: unknown;
@@ -2509,8 +2510,9 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
     } catch (err: unknown) {
       throw new VibecodeError("CONTRACT_INVALID", `Invalid JSON in --probes file: ${(err as Error)?.message ?? String(err)}`);
     }
+    assertNoForbiddenObjectKeysDeep(parsed, "--probes");
     if (!Array.isArray(parsed)) throw new VibecodeError("CONTRACT_INVALID", "--probes file must contain a JSON array");
-    for (const p of parsed) probes.push(p as string | string[] | CliProbeSpec);
+    for (const p of parsed) probes.push(p as string | string[] | ProbeSpec);
   }
   if (probes.length === 0 && Array.isArray(cfg?.probes)) {
     for (const p of cfg.probes) probes.push(p);
@@ -3426,7 +3428,7 @@ Commands:
        [--env <KEY=VAL>] [--fs-diff] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|test|android|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
+  ingest --domain <cli|test|android|web|image|video|api|repo|mcp|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,

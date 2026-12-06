@@ -627,7 +627,7 @@ function buildHeaderLines(
   if (includeSkippedComments && skippedIds.length > 0) {
     const safeSkipped = skippedIds.map((id) => sanitizeComment(id, 64)).join(", ");
     lines.push(`${commentPrefix} Skipped ${skippedIds.length} unsupported invariant(s): ${safeSkipped}`);
-    lines.push(`${commentPrefix} Run "vibecode-anything verify" for visual/video/browser-flow invariants.`);
+    lines.push(`${commentPrefix} Run "vibecode-anything verify" for visual/video/browser-flow/mcp_protocol invariants.`);
   }
   return lines;
 }

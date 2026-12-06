@@ -45,7 +45,6 @@ import type { PluginRegistry } from "../plugins/registry.js";
 import type {
   AntiCheatReport,
   ApiEndpointOption,
-  CliProbeSpec,
   ContractV02,
   Diagnostic,
   Domain,
@@ -58,6 +57,7 @@ import type {
   NormalizeMode,
   OracleContext,
   ParityReport,
+  ProbeSpec,
   VerifyDeps,
   VerifyMode,
   WebFlowOption,
@@ -81,7 +81,7 @@ export interface CompareOptions {
   domain?: IngestDomain | string;
   name?: string;
   cwd?: string;
-  probes?: Array<string | string[] | CliProbeSpec> | string | CliProbeSpec;
+  probes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
   noDefaultProbes?: boolean;
   device?: string;
   routes?: Array<string | WebRouteOption>;
@@ -414,6 +414,31 @@ export function applyNormalizeModesToInvariants(
         expected.jsonSubset = pruned;
       }
       inv.expected = expected;
+    }
+
+    if (inv.type === "mcp_protocol") {
+      const hasMcpTextOrSubset =
+        expected.textExact !== undefined ||
+        (Array.isArray(expected.textContains) && expected.textContains.length > 0) ||
+        expected.jsonSubset !== undefined ||
+        (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0);
+      if (hasMcpTextOrSubset) {
+        expected.normalize = mergeNormalizeModeList(expected.normalize, modes);
+        inv.expected = expected;
+      }
+      if (hasTimestamps && isPlainObjectSafe(expected.jsonSubset)) {
+        if (expected.jsonSchema === undefined || expected.jsonSchema === null) {
+          const required = Object.keys(expected.jsonSubset).filter((k) => !isForbiddenObjectKey(k));
+          expected.jsonSchema = { type: "object", required };
+        }
+        const pruned = pruneTimestampsInObject(expected.jsonSubset, 0);
+        if (Object.keys(pruned).length === 0) {
+          delete expected.jsonSubset;
+        } else {
+          expected.jsonSubset = pruned;
+        }
+        inv.expected = expected;
+      }
     }
   }
 
@@ -902,6 +927,19 @@ export async function compareLiveTargets(
         : detectDomain(rawRef));
     const lowerDomain = requestedDomain.toLowerCase();
 
+    if (lowerDomain === "mcp") {
+      const mcpHttpOrWsRe = /^(?:https?|wss?):\/\//i;
+      if (mcpHttpOrWsRe.test(rawRef) || (refArgv && mcpHttpOrWsRe.test(refArgv[0].trim()))) {
+        throw new VibecodeError("CONFIG_INVALID", "MCP domain requires a local stdio command, not an HTTP/WS URL.");
+      }
+      if (
+        (rawTarget && mcpHttpOrWsRe.test(rawTarget)) ||
+        (targetArgv && mcpHttpOrWsRe.test(targetArgv[0].trim()))
+      ) {
+        throw new VibecodeError("CONFIG_INVALID", "MCP domain requires a local stdio command, not an HTTP/WS URL.");
+      }
+    }
+
     validateUrlCandidate(rawRef, "ref", {
       requireHttpOrWs: lowerDomain === "web" || lowerDomain === "url",
       allowWs: lowerDomain === "api" || API_SUB_DOMAINS.has(lowerDomain)
@@ -921,6 +959,9 @@ export async function compareLiveTargets(
     if (validatedTargets) {
       for (const [dom, tgt] of Object.entries(validatedTargets)) {
         if (typeof tgt !== "string") continue;
+        if (dom === "mcp" && /^(?:https?|wss?):\/\//i.test(tgt.trim())) {
+          throw new VibecodeError("CONFIG_INVALID", "MCP domain requires a local stdio command, not an HTTP/WS URL.");
+        }
         validateUrlCandidate(tgt, `targets.${dom}`, {
           requireHttpOrWs: dom === "web" || dom === "api",
           allowWs: dom === "api"
@@ -969,6 +1010,7 @@ export async function compareLiveTargets(
           ...(options.fsDiff ? { fsDiff: true } : {}),
           ...(cleanHeaders ? { headers: cleanHeaders } : {}),
           ...(resolvedStorageState ? { storageState: resolvedStorageState } : {}),
+          ...(vars ? { vars } : {}),
           noSpec: true,
           cwd: ingestCwd
         },

@@ -912,14 +912,75 @@ console.log({ ok: cmpResult.ok, parity: cmpSummary.parity, saved: cmpResult.save
 
 ---
 
+### Stdio MCP Protocol Differential (`connectMcpClient`, `ingestMcp`, `verifyMcpProtocol`)
+
+Ingest, inspect, and differentially verify stdio JSON-RPC 2.0 MCP servers using pure Node.js built-ins (dual NDJSON & `Content-Length` framing, stdout pollution detection, prototype-safe depth-bounded JSON parsing, non-destructive read-only auto-probing, and isolated negative protocol holdouts):
+
+```ts
+import {
+  DEFAULT_MCP_TIMEOUT_MS,
+  SUPPORTED_MCP_PROTOCOL_VERSIONS,
+  connectMcpClient,
+  ingestMcp,
+  sanitizeMcpJsonValue,
+  validateMcpCmdShimTokens,
+  verifyMcpProtocol,
+  type IngestResult,
+  type McpClient,
+  type McpClientOptions,
+  type McpInitializeResult,
+  type McpProtocolExpected,
+  type McpProtocolInput,
+  type McpStdoutHygiene
+} from "vibecode-anything";
+
+// 1. Validate Windows .cmd/.bat tokens and open a stdio MCP session
+const clientOpts: McpClientOptions = {
+  command: ["node", "./dist/mcp-server.js"],
+  cwd: process.cwd(),
+  timeoutMs: DEFAULT_MCP_TIMEOUT_MS,
+  framing: "auto",
+  protocolVersion: SUPPORTED_MCP_PROTOCOL_VERSIONS[0]
+};
+validateMcpCmdShimTokens(["node", "./dist/mcp-server.js"]);
+
+const client: McpClient = await connectMcpClient(clientOpts);
+try {
+  const init: McpInitializeResult = await client.initialize();
+  const tools = await client.listTools();
+  const hygiene: McpStdoutHygiene = client.getStdoutHygiene();
+  const safeSanitized = sanitizeMcpJsonValue(init.raw);
+  console.log({ protocolVersion: init.protocolVersion, tools: tools.tools.length, cleanStdout: hygiene.clean, polluted: safeSanitized.prototypePollutionAttempted });
+} finally {
+  await client.close();
+}
+
+// 2. Or ingest & verify mcp_protocol invariants directly
+const ingested: IngestResult = await ingestMcp({
+  domain: "mcp",
+  source: "node ./reference-mcp.js",
+  cwd: process.cwd(),
+  probes: ["tool:ping", { method: "tools/call", params: { name: "status", arguments: {} } }]
+});
+const input: McpProtocolInput = { op: "handshake" };
+const expected: McpProtocolExpected = { protocolVersion: SUPPORTED_MCP_PROTOCOL_VERSIONS[0], requireCleanStdout: true };
+const outcome = await verifyMcpProtocol(
+  { id: "mcp-hs", domain: "mcp", type: "mcp_protocol", severity: "hard", description: "Handshake", tags: ["mcp"], input, expected, tolerance: {} },
+  { target: "node ./candidate-mcp.js", cwd: process.cwd() }
+);
+console.log({ ingestedInvariants: ingested.invariants.length, status: outcome.status });
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 All symbols below are exported from the public `"vibecode-anything"` entry point (`src/index.ts`). Internal core modules (such as `src/core/net-security.ts` and `src/core/http-client.ts`) are internal engine primitives and are not exported from `"vibecode-anything"`.
 
 | Category | Exported Functions & Constants | Key Exported Types |
 | --- | --- | --- |
-| **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything`, `ingestCurl`, `isCurlCommandText`, `parseCurlCommands`, `ingestGraphql`, `isGraphqlIntrospectionDoc`, `isGraphqlSchemaText`, `parseGraphqlSchema`, `ingestHttpFile`, `isHttpFileText`, `parseHttpFile`, `importInsomniaExport`, `ingestBrunoCollection`, `ingestAsyncApi`, `ingestProto`, `ingestOpenRpc`, `ingestTestRunner`, `extractTestSummary`, `ingestAndroid`, `isInsomniaExportDoc`, `isBrunoFileText`, `isBrunoCollectionDir`, `parseBrunoFile`, `isAsyncApiDoc`, `isAsyncApiText`, `parseAsyncApiSpec`, `isProtoSchemaText`, `parseProtoSpec`, `isOpenRpcDoc`, `isOpenRpcText`, `parseOpenRpcSpec` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn`, `ParsedCurlRequest`, `GraphqlArgSpec`, `GraphqlFieldSpec`, `GraphqlInputFieldSpec`, `GraphqlTypeDef`, `GraphqlTypeRef`, `ParsedGraphqlSchema`, `ParsedHttpFileRequest`, `ParsedBrunoRequest`, `ParsedAsyncApiChannel`, `ParsedAsyncApiSpec`, `ParsedProtoField`, `ParsedProtoMessage`, `ParsedProtoRpc`, `ParsedProtoSpec`, `ParsedOpenRpcParam`, `ParsedOpenRpcMethod`, `ParsedOpenRpcSpec`, `TestSummaryExtraction` |
-| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `redactRuntimeVarsDeep`, `verifyUiStates`, `evaluateStaticUiStates`, `CookieJar`, `interpolateWorkflowValue`, `verifyHttpWorkflow`, `decodeWsFrames`, `encodeWsClientFrame`, `parseNdjsonText`, `parseSseText`, `verifyHttpStream`, `verifyWsProtocol`, `verifyAndroidApp`, `verifyAndroidVisual`, `verifyAndroidInvariant`, `DEFAULT_PERF_RUNS`, `MAX_PERF_RUNS`, `DEFAULT_PERF_WARMUP`, `MAX_PERF_WARMUP`, `DEFAULT_PERF_TIMEOUT_MS`, `MAX_PERF_TIMEOUT_MS`, `MAX_PERF_BODY_BYTES`, `computeLatencyPercentiles`, `evaluatePerfBudget`, `verifyPerfBudget`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult`, `UiStateCheck`, `UiStateCheckKind`, `UiStateCheckOutcome`, `UiStateTrigger`, `StaticUiStatesResult`, `HttpWorkflowInput`, `HttpWorkflowStep`, `HttpWorkflowStepExpected`, `WorkflowScope`, `WorkflowStepRecord`, `WorkflowStepSummary`, `DecodeWsFramesResult`, `HttpStreamExpected`, `HttpStreamInput`, `NdjsonParseError`, `NdjsonParseResult`, `SseEvent`, `StreamEventExpectation`, `WsFrame`, `WsProtocolExpected`, `WsProtocolInput`, `WsProtocolStep`, `PerfBudgetKind`, `PerfSample`, `LatencyPercentiles`, `PerfBudgetSpec`, `PerfBudgetEvaluation`, `PerfBudgetInput` |
+| **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything`, `ingestCurl`, `isCurlCommandText`, `parseCurlCommands`, `ingestGraphql`, `isGraphqlIntrospectionDoc`, `isGraphqlSchemaText`, `parseGraphqlSchema`, `ingestHttpFile`, `isHttpFileText`, `parseHttpFile`, `importInsomniaExport`, `ingestBrunoCollection`, `ingestAsyncApi`, `ingestProto`, `ingestOpenRpc`, `ingestTestRunner`, `extractTestSummary`, `ingestAndroid`, `ingestMcp`, `parseMcpProbeSpec`, `isInsomniaExportDoc`, `isBrunoFileText`, `isBrunoCollectionDir`, `parseBrunoFile`, `isAsyncApiDoc`, `isAsyncApiText`, `parseAsyncApiSpec`, `isProtoSchemaText`, `parseProtoSpec`, `isOpenRpcDoc`, `isOpenRpcText`, `parseOpenRpcSpec` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn`, `ProbeSpec`, `McpProbeSpec`, `ParsedMcpProbeSpec`, `ParsedCurlRequest`, `GraphqlArgSpec`, `GraphqlFieldSpec`, `GraphqlInputFieldSpec`, `GraphqlTypeDef`, `GraphqlTypeRef`, `ParsedGraphqlSchema`, `ParsedHttpFileRequest`, `ParsedBrunoRequest`, `ParsedAsyncApiChannel`, `ParsedAsyncApiSpec`, `ParsedProtoField`, `ParsedProtoMessage`, `ParsedProtoRpc`, `ParsedProtoSpec`, `ParsedOpenRpcParam`, `ParsedOpenRpcMethod`, `ParsedOpenRpcSpec`, `TestSummaryExtraction` |
+| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `redactRuntimeVarsDeep`, `verifyUiStates`, `evaluateStaticUiStates`, `CookieJar`, `interpolateWorkflowValue`, `verifyHttpWorkflow`, `decodeWsFrames`, `encodeWsClientFrame`, `parseNdjsonText`, `parseSseText`, `verifyHttpStream`, `verifyWsProtocol`, `verifyAndroidApp`, `verifyAndroidVisual`, `verifyAndroidInvariant`, `verifyMcpProtocol`, `verifyMcpInvariant`, `DEFAULT_PERF_RUNS`, `MAX_PERF_RUNS`, `DEFAULT_PERF_WARMUP`, `MAX_PERF_WARMUP`, `DEFAULT_PERF_TIMEOUT_MS`, `MAX_PERF_TIMEOUT_MS`, `MAX_PERF_BODY_BYTES`, `computeLatencyPercentiles`, `evaluatePerfBudget`, `verifyPerfBudget`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult`, `UiStateCheck`, `UiStateCheckKind`, `UiStateCheckOutcome`, `UiStateTrigger`, `StaticUiStatesResult`, `HttpWorkflowInput`, `HttpWorkflowStep`, `HttpWorkflowStepExpected`, `WorkflowScope`, `WorkflowStepRecord`, `WorkflowStepSummary`, `DecodeWsFramesResult`, `HttpStreamExpected`, `HttpStreamInput`, `NdjsonParseError`, `NdjsonParseResult`, `SseEvent`, `StreamEventExpectation`, `WsFrame`, `WsProtocolExpected`, `WsProtocolInput`, `WsProtocolStep`, `PerfBudgetKind`, `PerfSample`, `LatencyPercentiles`, `PerfBudgetSpec`, `PerfBudgetEvaluation`, `PerfBudgetInput`, `McpProtocolOp`, `McpFramingMode`, `McpToolExpectation`, `McpResourceExpectation`, `McpPromptExpectation`, `McpProtocolInput`, `McpProtocolExpected` |
 | **Multi-Domain Targets & Runtime Vars** | `MAX_RUNTIME_VARS`, `MAX_RUNTIME_VAR_VALUE_CHARS`, `RUNTIME_VAR_ENV_PREFIX`, `inferDomainForInvariant`, `validateTargetMapObject`, `parseTargetMapEntries`, `resolveTargetForInvariant`, `validateRuntimeVarsObject`, `parseRuntimeVarEntries`, `mergeRuntimeVars`, `collectRuntimeSecretValues`, `redactRuntimeVars` | `TargetMap` |
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |
@@ -938,6 +999,7 @@ All symbols below are exported from the public `"vibecode-anything"` entry point
 | **Recording Proxy (`record-proxy`)** | `DEFAULT_RECORD_OUT_PATH`, `DEFAULT_RECORD_HOST`, `DEFAULT_RECORD_UPSTREAM_TIMEOUT_MS`, `MAX_RECORD_BODY_BYTES`, `MAX_RECORD_REQUESTS`, `RECORD_LOOP_GUARD_HEADER`, `isBlockedUpstreamIp`, `validateUpstreamUrl`, `resolveSafeRecordOutPath`, `normalizeRoutePrefixes`, `createRecordingProxy`, `startRecordingProxy`, `buildHarFromRecorded`, `formatPrettyRecordProxy` | `RecordProxyStopReason`, `RecordProxyOptions`, `RecordedExchange`, `RecordProxySummary`, `CreatedRecordingProxy`, `RunningRecordingProxy`, `BuildRecordedHarOptions`, `BuildRecordedHarResult`, `FormatPrettyRecordProxyOptions` |
 | **Managed Candidate Server (`serve`) & Project Config** | `DEFAULT_SERVE_TIMEOUT_MS`, `MIN_SERVE_TIMEOUT_MS`, `MAX_SERVE_TIMEOUT_MS`, `DEFAULT_SERVE_POLL_INTERVAL_MS`, `MAX_SERVE_OUTPUT_TAIL_BYTES`, `validateServeCommand`, `validateWaitOnTarget`, `startManagedServe`, `withManagedServe`, `DEFAULT_CONFIG_FILE`, `loadProjectConfig`, `resolveCommandTokens`, `formatCommandSpecForDisplay` | `ManagedServeOptions`, `ManagedServeHandle`, `WaitOnTarget`, `VibecodeConfig`, `LoadedProjectConfig` |
 | **Live A/B Comparison (`compare`)** | `VALID_COMPARE_NORMALIZE_MODES`, `parseNormalizeModes`, `applyNormalizeModesToInvariants`, `compareLiveTargets`, `formatPrettyCompare` | `CompareOptions`, `CompareSummary`, `CompareResult`, `CompareDeps`, `FormatPrettyCompareOptions` |
+| **MCP Differential Client (`mcp-client`)** | `DEFAULT_MCP_TIMEOUT_MS`, `MIN_MCP_TIMEOUT_MS`, `MAX_MCP_TIMEOUT_MS`, `MAX_MCP_FRAME_BYTES`, `MAX_MCP_STDOUT_BUFFER_BYTES`, `MAX_MCP_HEADER_BYTES`, `MAX_MCP_STDERR_BYTES`, `MAX_MCP_GARBAGE_BYTES`, `MAX_MCP_PAGINATION_PAGES`, `MAX_MCP_CATALOG_ITEMS`, `MAX_MCP_JSON_DEPTH`, `SUPPORTED_MCP_PROTOCOL_VERSIONS`, `validateMcpCmdShimTokens`, `sanitizeMcpJsonValue`, `connectMcpClient` | `McpClientOptions`, `McpStdoutHygiene`, `McpJsonRpcError`, `McpJsonRpcResponse`, `McpRpcResponse`, `McpRawFrameResult`, `McpToolDescriptor`, `McpResourceDescriptor`, `McpPromptDescriptor`, `McpInitializeResult`, `McpPingResult`, `McpListToolsResult`, `McpListResourcesResult`, `McpListPromptsResult`, `McpClient`, `McpClientFactory` |
 | **Android ADB Helpers** | `ANDROID_REMOTE_SCREENCAP`, `ANDROID_REMOTE_UI_XML`, `captureAndroidScreenshot`, `captureAndroidUiXml`, `createDefaultAdbExec`, `hasFatalAndroidCrash`, `parseAdbDevices`, `parseAndroidSourceSpec`, `parseUiAutomatorXml`, `resolveAndroidDevice` | `AdbDeviceEntry`, `AndroidCrashCheckResult`, `AndroidSourceSpec`, `UiAutomatorSummary` |
 | **Security Helpers** | `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower`, `stripTerminalEscapes`, `redactSensitiveText`, `hasCrossPlatformPathEscape` | — |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |

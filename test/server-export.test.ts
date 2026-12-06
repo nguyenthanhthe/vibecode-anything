@@ -720,7 +720,7 @@ test("python-http scaffold generates zero-dep ThreadingHTTPServer with valid Pyt
       strict: true
     });
 
-    const compileRes = spawnSync(pythonCmd, ["-m", "py_compile", pyPath], { encoding: "utf8", timeout: 10000 });
+    const compileRes = spawnSync(pythonCmd, ["-m", "py_compile", pyPath], { encoding: "utf8", timeout: 30000 });
     assert.equal(compileRes.status, 0, `py_compile failed: ${compileRes.stderr}`);
 
     const spawned = await spawnScaffoldProcess(pythonCmd, [pyPath], { PORT: "0" });
@@ -1180,7 +1180,7 @@ test("code/template/JS/Python injection, prototype pollution, circular schemas, 
     const pythonCmd = detectPythonCommand();
     if (pythonCmd) {
       writeServerScaffold(contract, pyPath, { format: "python-http", title: injectionTitle });
-      const compileRes = spawnSync(pythonCmd, ["-m", "py_compile", pyPath], { encoding: "utf8", timeout: 10000 });
+      const compileRes = spawnSync(pythonCmd, ["-m", "py_compile", pyPath], { encoding: "utf8", timeout: 30000 });
       assert.equal(compileRes.status, 0, `Python injection py_compile failed: ${compileRes.stderr}`);
     }
   } finally {

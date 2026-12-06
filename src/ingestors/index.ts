@@ -77,7 +77,8 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
   openrpc: async () => (await import("./openrpc.js")).ingestOpenRpc,
   proto: async () => (await import("./proto.js")).ingestProto,
   test: async () => (await import("./test-runner.js")).ingest,
-  android: async () => (await import("./android.js")).ingest
+  android: async () => (await import("./android.js")).ingest,
+  mcp: async () => (await import("./mcp.js")).ingest
 };
 
 export function listDomains(): string[] {

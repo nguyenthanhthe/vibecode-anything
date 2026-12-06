@@ -237,7 +237,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   for (const p of probeList) {
     if (typeof p === "string") addProbe(splitCommand(p), { name: "custom", explicit: true });
     else if (Array.isArray(p)) addProbe([...p], { name: "custom", explicit: true });
-    else if (p && Array.isArray(p.args)) {
+    else if (p && typeof p === "object" && "args" in p && Array.isArray(p.args)) {
       addProbe(p.args, { name: p.name || "custom", stdin: p.stdin, env: p.env, expected: p.expected, explicit: true });
     }
   }

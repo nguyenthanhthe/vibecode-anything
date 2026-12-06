@@ -1107,6 +1107,142 @@ function renderGenericPluginInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderMcpProtocolInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  const op =
+    typeof input.op === "string" && input.op.trim().length > 0
+      ? input.op.trim()
+      : typeof input.method === "string" && input.method.trim().length > 0
+        ? "rpc"
+        : typeof input.rawFrame === "string"
+          ? "raw"
+          : "handshake";
+  lines.push(`- **MCP Operation:** ${inlineCode(redactSensitiveText(op))}`);
+  if (typeof input.method === "string" && input.method.trim().length > 0) {
+    lines.push(`- **Method:** ${inlineCode(redactSensitiveText(input.method.trim()))}`);
+  }
+  if (typeof input.framing === "string" && input.framing.trim().length > 0) {
+    lines.push(`- **Framing:** ${inlineCode(redactSensitiveText(input.framing.trim()))}`);
+  }
+  if (typeof input.protocolVersion === "string" && input.protocolVersion.trim().length > 0) {
+    lines.push(`- **Client Protocol Version:** ${inlineCode(redactSensitiveText(input.protocolVersion.trim()))}`);
+  }
+  if (input.clientInfo && typeof input.clientInfo === "object" && !Array.isArray(input.clientInfo)) {
+    lines.push(`- **Client Info:** ${inlineCode(stableJson(redactPluginSpecValue(input.clientInfo), 0))}`);
+  }
+  if (input.params !== undefined) {
+    lines.push("- **Params:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(input.params), true));
+  }
+  if (typeof input.rawFrame === "string") {
+    pushTextAssertionBlock(lines, "Raw Frame", redactSensitiveText(input.rawFrame));
+  }
+  if (hasNonEmptyRecord(input.env)) {
+    lines.push("- **Env:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(input.env)));
+  }
+  if (hasNonEmptyRecord(input.vars)) {
+    const safeVars: Record<string, string> = {};
+    for (const [k, v] of Object.entries(redactSpecVars(input.vars as Record<string, string>))) {
+      safeVars[k] = redactSensitiveText(v);
+    }
+    lines.push("- **Variables:**");
+    lines.push(renderJsonBlock(safeVars));
+  }
+  if (typeof input.cwd === "string" && input.cwd.length > 0) {
+    lines.push(`- **Working Directory:** ${inlineCode(redactSensitiveText(input.cwd))}`);
+  }
+  if (typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)) {
+    lines.push(`- **Timeout (ms):** \`${input.timeoutMs}\``);
+  }
+
+  if (typeof expected.protocolVersion === "string") {
+    lines.push(`- **Expected Protocol Version:** ${inlineCode(redactSensitiveText(expected.protocolVersion))}`);
+  } else if (Array.isArray(expected.protocolVersion) && expected.protocolVersion.length > 0) {
+    lines.push(
+      `- **Expected Protocol Version:** ${expected.protocolVersion.map((v) => inlineCode(redactSensitiveText(String(v)))).join(" or ")}`
+    );
+  }
+  if (Array.isArray(expected.capabilities) && expected.capabilities.length > 0) {
+    lines.push(
+      `- **Expected Capabilities:** ${expected.capabilities.map((c) => inlineCode(redactSensitiveText(String(c)))).join(", ")}`
+    );
+  }
+  if (expected.serverInfo && typeof expected.serverInfo === "object" && !Array.isArray(expected.serverInfo)) {
+    lines.push(`- **Expected Server Info:** ${inlineCode(stableJson(redactPluginSpecValue(expected.serverInfo), 0))}`);
+  }
+  if (Array.isArray(expected.exactToolNames) && expected.exactToolNames.length > 0) {
+    lines.push(
+      `- **Exact Tool Names:** ${expected.exactToolNames.map((n) => inlineCode(redactSensitiveText(String(n)))).join(", ")}`
+    );
+  }
+  if (Array.isArray(expected.tools) && expected.tools.length > 0) {
+    lines.push("- **Expected Tools:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.tools), true));
+  }
+  if (Array.isArray(expected.exactResourceUris) && expected.exactResourceUris.length > 0) {
+    lines.push(
+      `- **Exact Resource URIs:** ${expected.exactResourceUris.map((u) => inlineCode(redactSensitiveText(String(u)))).join(", ")}`
+    );
+  }
+  if (Array.isArray(expected.resources) && expected.resources.length > 0) {
+    lines.push("- **Expected Resources:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.resources), true));
+  }
+  if (Array.isArray(expected.exactPromptNames) && expected.exactPromptNames.length > 0) {
+    lines.push(
+      `- **Exact Prompt Names:** ${expected.exactPromptNames.map((n) => inlineCode(redactSensitiveText(String(n)))).join(", ")}`
+    );
+  }
+  if (Array.isArray(expected.prompts) && expected.prompts.length > 0) {
+    lines.push("- **Expected Prompts:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.prompts), true));
+  }
+  if (typeof expected.expectRpcError === "boolean") {
+    lines.push(`- **Expect RPC Error:** \`${String(expected.expectRpcError)}\``);
+  }
+  if (expected.rpcErrorCode !== undefined) {
+    lines.push(`- **Expected RPC Error Code:** ${formatNumberOrArray(expected.rpcErrorCode)}`);
+  }
+  if (typeof expected.expectToolIsError === "boolean") {
+    lines.push(`- **Expect Tool isError:** \`${String(expected.expectToolIsError)}\``);
+  }
+  if (typeof expected.allowToolOrRpcError === "boolean") {
+    lines.push(`- **Allow Tool or RPC Error:** \`${String(expected.allowToolOrRpcError)}\``);
+  }
+  if (expected.jsonSchema !== undefined) {
+    lines.push("- **JSON Schema:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSchema), true));
+  }
+  if (expected.jsonSubset !== undefined) {
+    lines.push("- **JSON Subset:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSubset), true));
+  }
+  if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
+    renderJsonPaths(lines, expected.jsonPaths);
+  }
+  if (Array.isArray(expected.normalize) && expected.normalize.length > 0) {
+    lines.push(`- **Normalizers:** ${expected.normalize.map(inlineCode).join(", ")}`);
+  }
+  if (typeof expected.textExact === "string") {
+    pushTextAssertionBlock(lines, "Expected Text Exact", redactSensitiveText(expected.textExact));
+  }
+  if (Array.isArray(expected.textContains) && expected.textContains.length > 0) {
+    lines.push(
+      `- **Expected Text Contains:** ${expected.textContains.map((t) => inlineCode(redactSensitiveText(String(t)))).join(", ")}`
+    );
+  }
+  if (typeof expected.maxLatencyMs === "number" && Number.isFinite(expected.maxLatencyMs)) {
+    lines.push(`- **Max Latency (ms):** \`${expected.maxLatencyMs}\``);
+  }
+  if (typeof expected.requireCleanStdout === "boolean") {
+    lines.push(`- **Require Clean Stdout:** \`${String(expected.requireCleanStdout)}\``);
+  }
+  if (typeof expected.mustSurviveAfter === "boolean") {
+    lines.push(`- **Must Survive After:** \`${String(expected.mustSurviveAfter)}\``);
+  }
+}
+
 function renderInvariantSection(inv: Invariant): string {
   const lines: string[] = [`### ${escapeFence(normalizeNewlines(redactSensitiveText(inv.id)))} (${inv.type}, ${inv.severity})`];
 
@@ -1153,6 +1289,9 @@ function renderInvariantSection(inv: Invariant): string {
       break;
     case "repo_exports":
       renderRepoExportsInvariant(lines, inv);
+      break;
+    case "mcp_protocol":
+      renderMcpProtocolInvariant(lines, inv);
       break;
     case "plugin_svg_a11y":
       renderPluginSvgA11yInvariant(lines, inv);

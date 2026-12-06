@@ -63,6 +63,11 @@ const SLICE_RULES: SliceRule[] = [
     id: "video-timeline",
     title: "Video State Timeline & Motion",
     match: (domain, type) => domain === "video" && type === "video_timeline"
+  },
+  {
+    id: "mcp-protocol",
+    title: "MCP Protocol & Capabilities",
+    match: (domain, type) => domain === "mcp" && type === "mcp_protocol"
   }
 ];
 

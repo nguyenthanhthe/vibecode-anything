@@ -88,6 +88,11 @@ export type {
   ParsedOpenRpcParam,
   ParsedOpenRpcSpec
 } from "./ingestors/openrpc.js";
+export {
+  ingest as ingestMcp,
+  parseMcpProbeSpec
+} from "./ingestors/mcp.js";
+export type { ParsedMcpProbeSpec } from "./ingestors/mcp.js";
 
 // Oracles
 export {
@@ -96,6 +101,10 @@ export {
   verifyContract,
   verifyInvariant
 } from "./oracles/index.js";
+export {
+  verifyInvariant as verifyMcpInvariant,
+  verifyMcpProtocol
+} from "./oracles/mcp.js";
 export {
   evaluateStaticUiStates,
   verifyUiStates
@@ -991,5 +1000,24 @@ export type {
   CompareSummary,
   FormatPrettyCompareOptions
 } from "./core/compare.js";
+
+// Stdio JSON-RPC 2.0 MCP differential client
+export {
+  DEFAULT_MCP_TIMEOUT_MS,
+  MAX_MCP_CATALOG_ITEMS,
+  MAX_MCP_FRAME_BYTES,
+  MAX_MCP_GARBAGE_BYTES,
+  MAX_MCP_HEADER_BYTES,
+  MAX_MCP_JSON_DEPTH,
+  MAX_MCP_PAGINATION_PAGES,
+  MAX_MCP_STDERR_BYTES,
+  MAX_MCP_STDOUT_BUFFER_BYTES,
+  MAX_MCP_TIMEOUT_MS,
+  MIN_MCP_TIMEOUT_MS,
+  SUPPORTED_MCP_PROTOCOL_VERSIONS,
+  connectMcpClient,
+  sanitizeMcpJsonValue,
+  validateMcpCmdShimTokens
+} from "./core/mcp-client.js";
 
 

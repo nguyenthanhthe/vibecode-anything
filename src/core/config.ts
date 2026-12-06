@@ -11,10 +11,18 @@ import {
   readBoundedFileUtf8,
   resolvePathViaExistingAncestor
 } from "./security.js";
-import type { CliProbeSpec, CommandSpec, IngestDomain } from "./types.js";
+import type { CliProbeSpec, CommandSpec, IngestDomain, McpProbeSpec, ProbeSpec } from "./types.js";
 
 export const DEFAULT_CONFIG_FILE = path.join(".vibecode", "config.json");
 const MAX_CONFIG_BYTES = 256 * 1024;
+const VALID_MCP_PROBE_OPS: ReadonlySet<string> = new Set([
+  "handshake",
+  "list_tools",
+  "list_resources",
+  "list_prompts",
+  "rpc",
+  "raw"
+]);
 
 export interface VibecodeConfig {
   domain?: IngestDomain | string;
@@ -22,7 +30,7 @@ export interface VibecodeConfig {
   source?: CommandSpec;
   target?: CommandSpec;
   targets?: Record<string, string>;
-  probes?: Array<string | string[] | CliProbeSpec>;
+  probes?: Array<string | string[] | ProbeSpec>;
   noDefaultProbes?: boolean;
   device?: string;
   env?: Record<string, string>;
@@ -126,11 +134,11 @@ function assertNoForbiddenObjectKeysDeep(value: unknown, fieldPath: string, dept
   }
 }
 
-function validateProbes(value: unknown): Array<string | string[] | CliProbeSpec> {
+function validateProbes(value: unknown): Array<string | string[] | ProbeSpec> {
   if (!Array.isArray(value)) {
     throw new VibecodeError("CONFIG_INVALID", 'Config field "probes" must be an array.');
   }
-  const out: Array<string | string[] | CliProbeSpec> = [];
+  const out: Array<string | string[] | ProbeSpec> = [];
   for (let i = 0; i < value.length; i++) {
     if (!Object.prototype.hasOwnProperty.call(value, i)) {
       throw new VibecodeError("CONFIG_INVALID", `Config field "probes[${i}]" must not be sparse.`);
@@ -187,10 +195,67 @@ function validateProbes(value: unknown): Array<string | string[] | CliProbeSpec>
         validateStringRecord(item.env, `probes[${i}].env`);
       }
       out.push(item as unknown as CliProbeSpec);
+    } else if (
+      isPlainObjectSafe(item) &&
+      ("method" in item || "rawFrame" in item || item.op === "raw")
+    ) {
+      assertNoForbiddenObjectKeysDeep(item, `probes[${i}]`);
+      if (item.name !== undefined) {
+        if (typeof item.name !== "string" || STRICT_CONTROL_CHARS_RE.test(item.name)) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Config field "probes[${i}].name" must be a string without control characters.`
+          );
+        }
+      }
+      if (item.expected !== undefined && !isPlainObjectSafe(item.expected)) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          `Config field "probes[${i}].expected" must be a plain JSON object.`
+        );
+      }
+      if (item.op === "raw") {
+        if (typeof item.rawFrame !== "string" || item.rawFrame.includes("\0")) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Config field "probes[${i}].rawFrame" must be a string without NUL bytes.`
+          );
+        }
+        if (item.method !== undefined && (typeof item.method !== "string" || STRICT_CONTROL_CHARS_RE.test(item.method))) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Config field "probes[${i}].method" must be a string without control characters.`
+          );
+        }
+      } else {
+        if (
+          typeof item.method !== "string" ||
+          !item.method.trim() ||
+          STRICT_CONTROL_CHARS_RE.test(item.method)
+        ) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Config field "probes[${i}].method" must be a non-empty string without control characters.`
+          );
+        }
+        if (item.op !== undefined) {
+          if (
+            typeof item.op !== "string" ||
+            STRICT_CONTROL_CHARS_RE.test(item.op) ||
+            !VALID_MCP_PROBE_OPS.has(item.op)
+          ) {
+            throw new VibecodeError(
+              "CONFIG_INVALID",
+              `Config field "probes[${i}].op" must be one of ${[...VALID_MCP_PROBE_OPS].join(", ")}.`
+            );
+          }
+        }
+      }
+      out.push(item as unknown as McpProbeSpec);
     } else {
       throw new VibecodeError(
         "CONFIG_INVALID",
-        `Config field "probes[${i}]" must be a string, string[], or probe spec object with string[] args.`
+        `Config field "probes[${i}]" must be a string, string[], CLI probe spec ({ args }), or MCP probe spec ({ method } or { op: "raw", rawFrame }).`
       );
     }
   }

@@ -614,6 +614,31 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
         typeof expected.durationMs === "number"
       );
 
+    case "mcp_protocol":
+      return (
+        isNonEmptyString(expected.protocolVersion) ||
+        isNonEmptyArray(expected.protocolVersion) ||
+        isNonEmptyArray(expected.capabilities) ||
+        isNonEmptyObject(expected.serverInfo) ||
+        isNonEmptyArray(expected.tools) ||
+        isNonEmptyArray(expected.exactToolNames) ||
+        isNonEmptyArray(expected.resources) ||
+        isNonEmptyArray(expected.exactResourceUris) ||
+        isNonEmptyArray(expected.prompts) ||
+        isNonEmptyArray(expected.exactPromptNames) ||
+        expected.expectRpcError === true ||
+        typeof expected.rpcErrorCode === "number" ||
+        isNonEmptyArray(expected.rpcErrorCode) ||
+        expected.expectToolIsError === true ||
+        expected.allowToolOrRpcError === true ||
+        isNonEmptyObject(expected.jsonSchema) ||
+        expected.jsonSubset !== undefined ||
+        isNonEmptyArray(expected.jsonPaths) ||
+        typeof expected.textExact === "string" ||
+        isNonEmptyArray(expected.textContains) ||
+        expected.mustSurviveAfter === true
+      );
+
     case "plugin_svg_a11y":
     case "plugin_state_file":
       return isNonEmptyObject(expected) || isNonEmptyObject(input);

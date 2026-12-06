@@ -130,7 +130,12 @@ const BOOLEAN_STRICT_EXPECTED_FIELDS = [
   "noUncaughtExceptions",
   "noPageErrors",
   "noServerErrors",
-  "nonBlank"
+  "nonBlank",
+  "requireCleanStdout",
+  "mustSurviveAfter",
+  "expectRpcError",
+  "expectToolIsError",
+  "allowToolOrRpcError"
 ] as const;
 
 const SCALAR_OR_OBJECT_EXPECTED_FIELDS = [
@@ -143,7 +148,10 @@ const SCALAR_OR_OBJECT_EXPECTED_FIELDS = [
   "jsonSchema",
   "jsonSubset",
   "referenceHash",
-  "dimensions"
+  "dimensions",
+  "protocolVersion",
+  "serverInfo",
+  "textExact"
 ] as const;
 
 const ARRAY_EXPECTED_FIELDS = [
@@ -164,7 +172,15 @@ const ARRAY_EXPECTED_FIELDS = [
   "fsEffects",
   "interactiveLandmarks",
   "states",
-  "transitions"
+  "transitions",
+  "capabilities",
+  "tools",
+  "exactToolNames",
+  "resources",
+  "exactResourceUris",
+  "prompts",
+  "exactPromptNames",
+  "textContains"
 ] as const;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -861,9 +877,10 @@ function isToleranceLoosened(
   const prevExp = isPlainObject(beforeInv.expected) ? beforeInv.expected : {};
   const nextExp = isPlainObject(afterInv.expected) ? afterInv.expected : {};
 
-  // Widening allowed exitCode or HTTP status (e.g. 0 -> [0, 1], [200] -> [200, 500]) or removing them
+  // Widening allowed exitCode, HTTP status, or JSON-RPC error code (e.g. 0 -> [0, 1], [200] -> [200, 500]) or removing them
   if (isCodeSetWidened(prevExp.exitCode, nextExp.exitCode)) return true;
   if (isCodeSetWidened(prevExp.status, nextExp.status)) return true;
+  if (isCodeSetWidened(prevExp.rpcErrorCode, nextExp.rpcErrorCode)) return true;
 
   // Loosening or removing expected.maxLatencyMs
   if (typeof prevExp.maxLatencyMs === "number" && Number.isFinite(prevExp.maxLatencyMs)) {
@@ -924,6 +941,91 @@ function isToleranceLoosened(
   for (const field of ARRAY_EXPECTED_FIELDS) {
     if (isAssertionListShrunk(toCanonicalArray(prevExp[field]), toCanonicalArray(nextExp[field]))) {
       return true;
+    }
+  }
+
+  // Tool-level weakening inside MCP expected.tools[]
+  if (isMcpToolListLoosened(prevExp.tools, nextExp.tools)) {
+    return true;
+  }
+
+  return false;
+}
+
+function isMcpSchemaWeakened(prevSchema: unknown, nextSchema: unknown, depth = 0): boolean {
+  if (depth > 12 || !isPlainObject(prevSchema)) return false;
+  if (!isPlainObject(nextSchema)) return true;
+
+  if (prevSchema.type !== undefined && nextSchema.type === undefined) {
+    return true;
+  }
+  if (typeof prevSchema.type === "string" && Array.isArray(nextSchema.type)) {
+    return true;
+  }
+  if (prevSchema.additionalProperties === false && nextSchema.additionalProperties !== false) {
+    return true;
+  }
+
+  if (Array.isArray(prevSchema.required) && prevSchema.required.length > 0) {
+    if (!Array.isArray(nextSchema.required)) return true;
+    const prevReq = toCanonicalArray(prevSchema.required);
+    const nextReq = toCanonicalArray(nextSchema.required);
+    if (isAssertionListShrunk(prevReq, nextReq)) return true;
+    const nextReqSet = new Set(nextReq);
+    if (prevReq.some((r) => !nextReqSet.has(r))) return true;
+  }
+
+  if (isPlainObject(prevSchema.properties)) {
+    const prevPropKeys = Object.keys(prevSchema.properties);
+    if (prevPropKeys.length > 0) {
+      if (!isPlainObject(nextSchema.properties)) return true;
+      const nextProps = nextSchema.properties as Record<string, unknown>;
+      const prevProps = prevSchema.properties as Record<string, unknown>;
+      for (const k of prevPropKeys) {
+        if (!hasOwn(nextProps, k)) return true;
+        if (isMcpSchemaWeakened(prevProps[k], nextProps[k], depth + 1)) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function isMcpToolListLoosened(prevTools: unknown, nextTools: unknown): boolean {
+  if (!Array.isArray(prevTools) || prevTools.length === 0) return false;
+  if (!Array.isArray(nextTools) || nextTools.length === 0) return true;
+
+  const nextByName = new Map<string, Record<string, unknown>>();
+  for (const item of nextTools) {
+    if (isPlainObject(item) && typeof item.name === "string" && item.name.length > 0) {
+      nextByName.set(item.name, item);
+    }
+  }
+
+  for (const prevTool of prevTools) {
+    if (!isPlainObject(prevTool) || typeof prevTool.name !== "string" || prevTool.name.length === 0) continue;
+    const nextTool = nextByName.get(prevTool.name);
+    if (!nextTool) return true;
+
+    if (Array.isArray(prevTool.requiredArgs) && prevTool.requiredArgs.length > 0) {
+      if (!Array.isArray(nextTool.requiredArgs)) return true;
+      const prevArgs = toCanonicalArray(prevTool.requiredArgs);
+      const nextArgs = toCanonicalArray(nextTool.requiredArgs);
+      if (isAssertionListShrunk(prevArgs, nextArgs)) return true;
+      const nextArgsSet = new Set(nextArgs);
+      if (prevArgs.some((a) => !nextArgsSet.has(a))) return true;
+    }
+
+    if (isPresentAssertion(prevTool.inputSchema)) {
+      if (!isPresentAssertion(nextTool.inputSchema)) return true;
+      if (isMcpSchemaWeakened(prevTool.inputSchema, nextTool.inputSchema)) return true;
+    }
+
+    if (isPresentAssertion(prevTool.inputSchemaSubset)) {
+      if (!isPresentAssertion(nextTool.inputSchemaSubset)) return true;
+      if (isPlainObject(prevTool.inputSchemaSubset) && isMcpSchemaWeakened(prevTool.inputSchemaSubset, nextTool.inputSchemaSubset)) {
+        return true;
+      }
     }
   }
 

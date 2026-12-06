@@ -41,7 +41,6 @@ import { isSensitiveHeader } from "../ingestors/trace.js";
 import { verifyContract } from "../oracles/index.js";
 import type {
   ApiEndpointOption,
-  CliProbeSpec,
   ContractSlice,
   Domain,
   GateStatus,
@@ -51,6 +50,7 @@ import type {
   Invariant,
   OracleContext,
   ParityReport,
+  ProbeSpec,
   VerifyDeps,
   WebRouteOption
 } from "../core/types.js";
@@ -101,7 +101,7 @@ export interface LockProjectOptions {
   noVerify?: boolean;
   noDefaultProbes?: boolean;
   device?: string;
-  probes?: Array<string | string[] | CliProbeSpec> | string | CliProbeSpec;
+  probes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
   routes?: Array<string | WebRouteOption>;
   endpoints?: Array<string | ApiEndpointOption> | null;
   baseUrl?: string;
@@ -632,7 +632,13 @@ function inferDefaultTarget(
   const trimmedSource = source.trim();
   const trimmedBaseUrl = typeof baseUrl === "string" && baseUrl.trim() ? baseUrl.trim() : undefined;
 
-  if (normalized === "cli" || normalized === "script" || normalized === "test" || normalized === "android") {
+  if (
+    normalized === "cli" ||
+    normalized === "script" ||
+    normalized === "test" ||
+    normalized === "android" ||
+    normalized === "mcp"
+  ) {
     return trimmedSource || undefined;
   }
   if (normalized === "repo") {

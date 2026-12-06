@@ -96,6 +96,7 @@ const KNOWN_INVARIANT_TYPES: ReadonlySet<string> = new Set([
   "image_perceptual",
   "video_timeline",
   "repo_exports",
+  "mcp_protocol",
   "plugin_svg_a11y",
   "plugin_state_file"
 ]);
@@ -517,6 +518,37 @@ function auditSvg(expected: unknown, input: unknown, codes: Set<string>): void {
   }
 }
 
+const MCP_ASSERT_KEYS = [
+  "protocolVersion",
+  "capabilities",
+  "serverInfo",
+  "tools",
+  "exactToolNames",
+  "resources",
+  "exactResourceUris",
+  "prompts",
+  "exactPromptNames",
+  "jsonSchema",
+  "jsonSubset",
+  "jsonPaths",
+  "jsonPath",
+  "textContains",
+  "rpcErrorCode"
+] as const;
+
+function auditMcpProtocol(expected: unknown, _input: unknown, codes: Set<string>): void {
+  const hasAssert =
+    hasAny(expected, MCP_ASSERT_KEYS) ||
+    typeof own(expected, "textExact") === "string" ||
+    own(expected, "expectRpcError") === true ||
+    own(expected, "expectToolIsError") === true ||
+    own(expected, "allowToolOrRpcError") === true ||
+    own(expected, "mustSurviveAfter") === true;
+  if (!hasAssert) {
+    codes.add("NO_ASSERTIONS");
+  }
+}
+
 function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
   const fallbackId = `invariant-${index + 1}`;
   if (!isObj(raw)) {
@@ -557,7 +589,8 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     else if (t === "video_timeline") auditVideo(expected, tolerance, codes);
     else if (t === "repo_exports") {
       if (!hasAny(expected, ["exports", "files", "filesPresent"])) codes.add("REPO_EMPTY_EXPORTS");
-    } else if (t === "plugin_state_file") auditStateFile(expected, input, codes);
+    } else if (t === "mcp_protocol") auditMcpProtocol(expected, input, codes);
+    else if (t === "plugin_state_file") auditStateFile(expected, input, codes);
     else if (t === "plugin_svg_a11y") auditSvg(expected, input, codes);
     else if (!t) codes.add("MALFORMED_INVARIANT");
     else if (!isObj(expected) || Object.keys(expected).filter((k) => !isForbiddenObjectKey(k)).length === 0) {

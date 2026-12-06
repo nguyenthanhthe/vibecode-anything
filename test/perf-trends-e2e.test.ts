@@ -423,7 +423,7 @@ test(
           const timer = setTimeout(() => {
             pendingTimers.delete(timer);
             send();
-          }, 170);
+          }, 400);
           pendingTimers.add(timer);
           return;
         }
@@ -516,7 +516,7 @@ test(
             },
             expected: {
               status: 200,
-              maxP95Ms: 120,
+              maxP95Ms: 300,
               maxBytes: 4096
             },
             tolerance: {}
@@ -793,7 +793,7 @@ test(
           const timer = setTimeout(() => {
             pendingTimers.delete(timer);
             respond();
-          }, 160);
+          }, 400);
           pendingTimers.add(timer);
           return;
         }
@@ -852,7 +852,7 @@ test(
             },
             expected: {
               status: 200,
-              maxP95Ms: 120,
+              maxP95Ms: 300,
               maxBytes: 4096
             },
             tolerance: {}

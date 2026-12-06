@@ -691,6 +691,37 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-mcp-differential/run.ts executes MCP domain compare, self-dogfood, ingest, verify, diagnose, lint, and mcp stdio cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-mcp-differential");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-mcp-differential failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. compare --domain mcp \(broken candidate vs ref\) -> exit 1 \(/);
+    assert.match(res.stdout, /2\. compare --domain mcp self-dogfood \(dist\/cli\.js mcp\) -> exit 0 \(/);
+    assert.match(res.stdout, /3\. ingest --domain mcp \+ verify broken --strict -> exit 1 \(/);
+    assert.match(res.stdout, /4\. diagnose --brief -> ok \(/);
+    assert.match(res.stdout, /5\. verify fixed --strict \+ lint --strength -> exit 0 \(/);
+    assert.match(res.stdout, /6\. mcp stdio vibecode_compare -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -723,7 +754,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "tech-managed-serve", "README.md"),
     path.join(ROOT, "examples", "tech-v05-test-android", "README.md"),
     path.join(ROOT, "examples", "tech-cycle3-dogfood", "README.md"),
-    path.join(ROOT, "examples", "tech-live-compare", "README.md")
+    path.join(ROOT, "examples", "tech-live-compare", "README.md"),
+    path.join(ROOT, "examples", "tech-mcp-differential", "README.md")
   ];
 
   for (const file of docPaths) {

@@ -29,6 +29,15 @@ const VALID_FS_EFFECT_STATUSES: Set<string> = new Set(["created", "modified", "d
 const VALID_STREAM_FORMATS: Set<string> = new Set(["sse", "ndjson", "auto"]);
 const VALID_WS_STEP_ACTIONS: Set<string> = new Set(["send", "expect", "close"]);
 const VALID_UI_STATE_CHECK_KINDS: Set<string> = new Set(["hover", "focus", "keyboard_tab", "disabled", "empty_state", "error_state", "storage"]);
+export const VALID_MCP_OPS: ReadonlySet<string> = new Set([
+  "handshake",
+  "list_tools",
+  "list_resources",
+  "list_prompts",
+  "rpc",
+  "raw"
+]);
+export const VALID_MCP_FRAMINGS: ReadonlySet<string> = new Set(["ndjson", "content-length", "auto"]);
 const VALID_TYPES: Set<string> = new Set([
   "command",
   "web_route",
@@ -45,7 +54,8 @@ const VALID_TYPES: Set<string> = new Set([
   "perf_budget",
   "repo_exports",
   "android_app",
-  "android_visual"
+  "android_visual",
+  "mcp_protocol"
 ]);
 const VALID_PERF_BUDGET_KINDS: Set<string> = new Set(["http", "command"]);
 const PERF_BUDGET_NONNEG_KEYS = [
@@ -160,7 +170,9 @@ function normalizeV01(raw: Record<string, unknown>): ContractV02 {
           ? "command"
           : domain === "api"
             ? "http"
-            : "command"
+            : domain === "mcp"
+              ? "mcp_protocol"
+              : "command"
     ) as InvariantType;
     const v2: Invariant = {
       id: typeof inv.id === "string" && inv.id ? inv.id : `inv-${i + 1}`,
@@ -257,7 +269,8 @@ export function normalizeContract(raw: unknown): ContractV02 {
     image: "image_layout",
     video: "video_timeline",
     api: "http",
-    repo: "repo_exports"
+    repo: "repo_exports",
+    mcp: "mcp_protocol"
   };
 
   const rawInvs = Array.isArray(c.invariants) ? c.invariants : [];
@@ -462,11 +475,71 @@ export function validateContract(contract: unknown): ValidationResult {
           ) {
             errors.push({ path: `${p}.input.timeoutMs`, message: "perf_budget timeoutMs must be a positive finite number" });
           }
+        } else if (inv.type === "mcp_protocol") {
+          if (
+            inv.input.op !== undefined &&
+            (typeof inv.input.op !== "string" || !VALID_MCP_OPS.has(inv.input.op))
+          ) {
+            errors.push({
+              path: `${p}.input.op`,
+              message: `mcp_protocol op must be one of ${[...VALID_MCP_OPS].join(", ")}`
+            });
+          }
+          if (
+            inv.input.framing !== undefined &&
+            (typeof inv.input.framing !== "string" || !VALID_MCP_FRAMINGS.has(inv.input.framing))
+          ) {
+            errors.push({
+              path: `${p}.input.framing`,
+              message: `mcp_protocol framing must be one of ${[...VALID_MCP_FRAMINGS].join(", ")}`
+            });
+          }
+          if (inv.input.op === "rpc" || (inv.input.op === undefined && inv.input.method !== undefined)) {
+            if (typeof inv.input.method !== "string" || !inv.input.method.trim()) {
+              errors.push({ path: `${p}.input.method`, message: "mcp_protocol requires a non-empty method string" });
+            }
+          }
+          if (inv.input.op === "raw" && typeof inv.input.rawFrame !== "string") {
+            errors.push({ path: `${p}.input.rawFrame`, message: "mcp_protocol raw op requires a string rawFrame" });
+          }
+          if (
+            inv.input.timeoutMs !== undefined &&
+            (typeof inv.input.timeoutMs !== "number" || !Number.isFinite(inv.input.timeoutMs) || inv.input.timeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.timeoutMs`, message: "mcp_protocol timeoutMs must be a positive finite number" });
+          }
         }
       }
       if (!isObject(inv.expected)) {
         errors.push({ path: `${p}.expected`, message: "expected must be an object" });
       } else {
+        if (inv.type === "mcp_protocol") {
+          if (inv.expected.rpcErrorCode !== undefined) {
+            const codeVal = inv.expected.rpcErrorCode;
+            const validSingle = typeof codeVal === "number" && Number.isFinite(codeVal);
+            const validArr =
+              Array.isArray(codeVal) &&
+              codeVal.length > 0 &&
+              codeVal.every((c) => typeof c === "number" && Number.isFinite(c));
+            if (!validSingle && !validArr) {
+              errors.push({
+                path: `${p}.expected.rpcErrorCode`,
+                message: "mcp_protocol rpcErrorCode must be a finite number or non-empty array of finite numbers"
+              });
+            }
+          }
+          if (
+            inv.expected.maxLatencyMs !== undefined &&
+            (typeof inv.expected.maxLatencyMs !== "number" ||
+              !Number.isFinite(inv.expected.maxLatencyMs) ||
+              inv.expected.maxLatencyMs < 0)
+          ) {
+            errors.push({
+              path: `${p}.expected.maxLatencyMs`,
+              message: "mcp_protocol maxLatencyMs must be a finite number >= 0"
+            });
+          }
+        }
         if (inv.type === "perf_budget") {
           for (const key of PERF_BUDGET_NONNEG_KEYS) {
             const v = inv.expected[key];

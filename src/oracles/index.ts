@@ -47,7 +47,8 @@ const LAZY: Record<string, () => Promise<OracleFn>> = {
   repo_exports: async () => (await import("./api-repo.js")).verifyInvariant,
   video_timeline: async () => (await import("./video.js")).verifyInvariant,
   android_app: async () => (await import("./android.js")).verifyAndroidApp,
-  android_visual: async () => (await import("./android.js")).verifyAndroidVisual
+  android_visual: async () => (await import("./android.js")).verifyAndroidVisual,
+  mcp_protocol: async () => (await import("./mcp.js")).verifyInvariant
 };
 
 let defaultPluginRegistry: PluginRegistry | null = null;

@@ -58,7 +58,6 @@ import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/sche
 import { PACKAGE_VERSION } from "../core/version.js";
 import type {
   ApiEndpointOption,
-  CliProbeSpec,
   ContractV02,
   Diagnostic,
   Domain,
@@ -70,6 +69,7 @@ import type {
   McpToolResult,
   NormalizeMode,
   ParityReport,
+  ProbeSpec,
   VerifyMode,
   WebFlowOption,
   WebRouteOption
@@ -96,7 +96,8 @@ const INSTRUCTIONS = [
 
 const PROBES_SCHEMA = {
   type: "array",
-  description: "Extra CLI probes: a command string, or {name?, args, stdin?, env?}.",
+  description:
+    "Extra CLI or MCP probes: a command/probe string, {name?, args, stdin?, env?, expected?}, {name?, op?, method, params?, expected?}, or {name?, op: 'raw', rawFrame, expected?}.",
   items: {
     anyOf: [
       { type: "string" },
@@ -108,6 +109,27 @@ const PROBES_SCHEMA = {
           args: { type: "array", items: { type: "string" } },
           stdin: { type: "string" },
           env: { type: "object", additionalProperties: { type: "string" } },
+          expected: { type: "object" }
+        }
+      },
+      {
+        type: "object",
+        required: ["method"],
+        properties: {
+          name: { type: "string" },
+          op: { type: "string" },
+          method: { type: "string" },
+          params: {},
+          expected: { type: "object" }
+        }
+      },
+      {
+        type: "object",
+        required: ["op", "rawFrame"],
+        properties: {
+          name: { type: "string" },
+          op: { type: "string", enum: ["raw"] },
+          rawFrame: { type: "string" },
           expected: { type: "object" }
         }
       }
@@ -124,6 +146,7 @@ const DOMAIN_ENUM = [
   "url",
   "api",
   "repo",
+  "mcp",
   "image",
   "video",
   "rea",
@@ -1877,6 +1900,18 @@ function validateMcpHttpUrl(
   });
 }
 
+function validateMcpStdioCommand(rootDir: string, rawValue: string, fieldName: string): void {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return;
+  if (isPureHttpUrlToken(trimmed, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmed)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} for domain "mcp" must be a local stdio command, not an HTTP/WS URL.`
+    );
+  }
+  validateMcpTestCommand(rootDir, trimmed, fieldName);
+}
+
 function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: string | undefined, fieldName: string): void {
   const trimmed = rawSource.trim();
   if (!trimmed) return;
@@ -1889,6 +1924,10 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
   }
   if (domain === "test") {
     validateMcpTestCommand(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (domain === "mcp") {
+    validateMcpStdioCommand(rootDir, trimmed, fieldName);
     return;
   }
   if (
@@ -2032,6 +2071,38 @@ function assertNoForbiddenMcpKeysDeep(value: unknown, fieldPath: string, depth =
   }
 }
 
+function validateMcpProbeNestedStrings(rootDir: string, value: unknown, fieldPath: string, depth = 0): void {
+  if (depth > 16 || value === null || value === undefined) return;
+  if (typeof value === "string") {
+    if (value.includes("\0")) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} must not contain NUL bytes.`);
+    }
+    assertNoVaultAccessInText(rootDir, value, fieldPath);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        validateMcpProbeNestedStrings(rootDir, value[i], `${fieldPath}[${i}]`, depth + 1);
+      }
+    }
+    return;
+  }
+  if (isPlainObjectSafe(value)) {
+    for (const k of Object.getOwnPropertyNames(value)) {
+      if (isForbiddenObjectKey(k)) continue;
+      if (STRICT_CONTROL_CHARS_RE.test(k)) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} key must not contain control characters.`);
+      }
+      assertNoVaultAccessInText(rootDir, k, `${fieldPath}.${k}`);
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      if (desc && "value" in desc) {
+        validateMcpProbeNestedStrings(rootDir, desc.value, `${fieldPath}.${k}`, depth + 1);
+      }
+    }
+  }
+}
+
 function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
   if (!Array.isArray(rawProbes)) return;
   for (let i = 0; i < rawProbes.length; i++) {
@@ -2052,6 +2123,45 @@ function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
         if (STRICT_CONTROL_CHARS_RE.test(item.name)) {
           throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].name must not contain control characters.`);
         }
+      }
+      if (item.op !== undefined) {
+        if (typeof item.op !== "string" || !item.op.trim()) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].op must be a non-empty string.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.op, `probes[${i}].op`);
+        if (STRICT_CONTROL_CHARS_RE.test(item.op)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].op must not contain control characters.`);
+        }
+      }
+      if (item.method !== undefined) {
+        if (typeof item.method !== "string" || !item.method.trim()) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].method must be a non-empty string.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.method, `probes[${i}].method`);
+        if (STRICT_CONTROL_CHARS_RE.test(item.method)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].method must not contain control characters.`);
+        }
+      }
+      if (item.rawFrame !== undefined) {
+        if (typeof item.rawFrame !== "string") {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].rawFrame must be a string.`);
+        }
+        if (item.rawFrame.includes("\0")) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].rawFrame must not contain NUL bytes.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.rawFrame, `probes[${i}].rawFrame`);
+      }
+      if (item.op === "raw" && typeof item.rawFrame !== "string") {
+        throw new VibecodeError("CONTRACT_INVALID", `probes[${i}] with op "raw" requires a string rawFrame.`);
+      }
+      if (item.params !== undefined) {
+        validateMcpProbeNestedStrings(rootDir, item.params, `probes[${i}].params`);
+      }
+      if (item.expected !== undefined) {
+        if (!isPlainObjectSafe(item.expected)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].expected must be an object.`);
+        }
+        validateMcpProbeNestedStrings(rootDir, item.expected, `probes[${i}].expected`);
       }
       if (Array.isArray(item.args)) {
         for (let j = 0; j < item.args.length; j++) {
@@ -2128,6 +2238,8 @@ function collectTargetConsumingDomains(
       targetDomains.add("video");
     } else if (t === "android_app" || t === "android_visual") {
       targetDomains.add("android");
+    } else if (t === "mcp_protocol") {
+      targetDomains.add("mcp");
     } else if (t === "command") {
       targetDomains.add(dom === "test" ? "test" : "cli");
     } else if (t.startsWith("web_")) {
@@ -2138,7 +2250,7 @@ function collectTargetConsumingDomains(
       // Plugin invariants consume input.path/workspace rather than treating fallback target as a repo directory.
       continue;
     }
-    if (dom === "rea" || dom === "cli-anything" || dom === "android" || dom === "test") {
+    if (dom === "rea" || dom === "cli-anything" || dom === "android" || dom === "test" || dom === "mcp") {
       targetDomains.add(dom);
     }
   }
@@ -2172,6 +2284,10 @@ function validateMcpTargetForDomain(
   }
   if (lowerDomain === "test") {
     validateMcpTestCommand(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (lowerDomain === "mcp") {
+    validateMcpStdioCommand(rootDir, trimmed, fieldName);
     return;
   }
   if (STRICT_PATH_DOMAINS.has(lowerDomain)) {
@@ -2214,6 +2330,8 @@ function validateMcpFallbackTargetForContract(
     validateMcpTargetForDomain(rootDir, "android", trimmed, fieldName);
   } else if (targetDomains.has("test") && !isOverridden("test")) {
     validateMcpTargetForDomain(rootDir, "test", trimmed, fieldName);
+  } else if (targetDomains.has("mcp") && !isOverridden("mcp")) {
+    validateMcpTargetForDomain(rootDir, "mcp", trimmed, fieldName);
   } else if (
     ((targetDomains.has("image") && !isOverridden("image")) ||
       (targetDomains.has("video") && !isOverridden("video")) ||
@@ -2232,6 +2350,7 @@ function validateMcpFallbackTargetForContract(
     !targetDomains.has("cli") &&
     !targetDomains.has("script") &&
     !targetDomains.has("test") &&
+    !targetDomains.has("mcp") &&
     (isPureHttpUrlToken(trimmed, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmed))
   ) {
     try {
@@ -3070,7 +3189,7 @@ export function createMcpServer({
         ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomainInWorkspace(rootDir, rawSource) } : {})),
         ...(rawSource ? { source: rawSource } : {}),
         name,
-        probes: Array.isArray(args.probes) ? (args.probes as Array<string | CliProbeSpec>) : [],
+        probes: Array.isArray(args.probes) ? (args.probes as Array<string | ProbeSpec>) : [],
         routes: Array.isArray(args.routes) ? (args.routes as Array<string | WebRouteOption>) : [],
         flow: isPlainObjectSafe(args.flow) ? (args.flow as WebFlowOption) : undefined,
         endpoints: Array.isArray(args.endpoints) && args.endpoints.length ? (args.endpoints as Array<string | ApiEndpointOption>) : null,
@@ -3640,8 +3759,12 @@ export function createMcpServer({
         "target"
       );
       if (
-        isPureHttpUrlToken(trimmedTarget, { allowWs: true }) ||
-        /^(?:https?|wss?):\/\//i.test(trimmedTarget)
+        effectiveDomain !== "mcp" &&
+        effectiveDomain !== "cli" &&
+        effectiveDomain !== "script" &&
+        effectiveDomain !== "test" &&
+        (isPureHttpUrlToken(trimmedTarget, { allowWs: true }) ||
+          /^(?:https?|wss?):\/\//i.test(trimmedTarget))
       ) {
         try {
           validateMcpHttpUrl(trimmedTarget, "target", { allowWs: true, errorCode: "CONFIG_INVALID" });
@@ -3659,7 +3782,7 @@ export function createMcpServer({
         ...(explicitDomain ? { domain: explicitDomain } : {}),
         ...(name ? { name } : {}),
         cwd: rootDir,
-        ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | CliProbeSpec> } : {}),
+        ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | ProbeSpec> } : {}),
         ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
         ...(device !== undefined ? { device } : {}),
         ...(Array.isArray(args.routes) ? { routes: args.routes as Array<string | WebRouteOption> } : {}),
@@ -3948,7 +4071,7 @@ export function createMcpServer({
     if (target) {
       if (effectiveDomain === "repo") {
         resolveMcpContainedDir(rootDir, target, "target");
-      } else if (effectiveDomain === "android" || effectiveDomain === "test") {
+      } else if (effectiveDomain === "android" || effectiveDomain === "test" || effectiveDomain === "mcp") {
         validateMcpTargetForDomain(rootDir, effectiveDomain, target, "target");
       } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !isPureHttpUrlToken(target, { allowWs: true })) {
         if (/^file:\/\//i.test(target)) {
@@ -3962,6 +4085,7 @@ export function createMcpServer({
         (effectiveDomain !== "cli" &&
           effectiveDomain !== "script" &&
           effectiveDomain !== "test" &&
+          effectiveDomain !== "mcp" &&
           (isPureHttpUrlToken(target, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(target)))
       ) {
         validateMcpTargetForDomain(rootDir, effectiveDomain || "web", target, "target");
@@ -3980,7 +4104,7 @@ export function createMcpServer({
       noVerify,
       ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
       ...(device !== undefined ? { device } : {}),
-      ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | CliProbeSpec> } : {}),
+      ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | ProbeSpec> } : {}),
       ...(Array.isArray(args.routes) ? { routes: args.routes as Array<string | WebRouteOption> } : {}),
       ...(Array.isArray(args.endpoints) ? { endpoints: args.endpoints as Array<string | ApiEndpointOption> } : {}),
       ...(baseUrl ? { baseUrl } : {}),

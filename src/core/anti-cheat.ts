@@ -1,7 +1,7 @@
 import { isPlainObjectSafe } from "./security.js";
 import type { AntiCheatReport, Invariant, InvariantExpected, InvariantResult } from "./types.js";
 
-const STUB_PROBE_TYPES = ["command", "http", "web_route", "http_workflow", "http_stream", "perf_budget"] as const;
+const STUB_PROBE_TYPES = ["command", "http", "web_route", "http_workflow", "http_stream", "perf_budget", "mcp_protocol"] as const;
 
 function stableStringify(value: unknown): string {
   if (Array.isArray(value)) {
@@ -104,6 +104,21 @@ function probeInputKey(inv: Invariant): string {
       args: Array.isArray(inp.args) ? inp.args : []
     });
   }
+  if (inv.type === "mcp_protocol") {
+    return stableStringify({
+      op:
+        typeof inp.op === "string" && inp.op
+          ? inp.op
+          : typeof inp.method === "string" && inp.method
+            ? "rpc"
+            : typeof inp.rawFrame === "string"
+              ? "raw"
+              : "handshake",
+      method: typeof inp.method === "string" ? inp.method : null,
+      params: inp.params ?? null,
+      rawFrame: typeof inp.rawFrame === "string" ? inp.rawFrame : null
+    });
+  }
   return stableStringify({
     path: typeof inp.path === "string" && inp.path ? inp.path : "/"
   });
@@ -186,6 +201,28 @@ function buildReferenceSignature(inv: Invariant): string | null {
     if (Array.isArray(exp.boundingBoxes) && exp.boundingBoxes.length > 0) {
       sig.boundingBoxes = exp.boundingBoxes.map((bb) => stableStringify(bb)).sort();
     }
+  } else if (inv.type === "mcp_protocol") {
+    const exactToolNames = uniqueSortedStrings(exp.exactToolNames);
+    if (exactToolNames.length > 0) sig.exactToolNames = exactToolNames;
+    if (Array.isArray(exp.tools) && exp.tools.length > 0) {
+      sig.tools = exp.tools.map((t) => stableStringify(t)).sort();
+    }
+    const exactResourceUris = uniqueSortedStrings(exp.exactResourceUris);
+    if (exactResourceUris.length > 0) sig.exactResourceUris = exactResourceUris;
+    const exactPromptNames = uniqueSortedStrings(exp.exactPromptNames);
+    if (exactPromptNames.length > 0) sig.exactPromptNames = exactPromptNames;
+    if (isPlainObjectSafe(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0) {
+      sig.jsonSchema = exp.jsonSchema;
+    }
+    if (exp.jsonSubset !== undefined) sig.jsonSubset = exp.jsonSubset;
+    if (Array.isArray(exp.jsonPaths) && exp.jsonPaths.length > 0) {
+      sig.jsonPaths = exp.jsonPaths.map((jp) => stableStringify(jp)).sort();
+    }
+    if (typeof exp.textExact === "string") sig.textExact = exp.textExact;
+    const textContains = uniqueSortedStrings(exp.textContains);
+    if (textContains.length > 0) sig.textContains = textContains;
+    if (typeof exp.expectRpcError === "boolean") sig.expectRpcError = exp.expectRpcError;
+    if (exp.rpcErrorCode !== undefined) sig.rpcErrorCode = exp.rpcErrorCode;
   }
 
   return Object.keys(sig).length > 0 ? stableStringify(sig) : null;
@@ -263,6 +300,33 @@ function isSubsetCompatible(invA: Invariant, invB: Invariant): boolean {
   if (invA.type === "perf_budget") {
     // Two passing perf_budget endpoints returning identical status/bytes are legitimate unless one failed.
     return true;
+  }
+
+  if (invA.type === "mcp_protocol") {
+    if (
+      typeof expA.textExact === "string" ||
+      typeof expB.textExact === "string" ||
+      expA.jsonSubset !== undefined ||
+      expB.jsonSubset !== undefined ||
+      (Array.isArray(expA.jsonPaths) && expA.jsonPaths.length > 0) ||
+      (Array.isArray(expB.jsonPaths) && expB.jsonPaths.length > 0) ||
+      (isPlainObjectSafe(expA.jsonSchema) && Object.keys(expA.jsonSchema).length > 0) ||
+      (isPlainObjectSafe(expB.jsonSchema) && Object.keys(expB.jsonSchema).length > 0) ||
+      (Array.isArray(expA.exactToolNames) && expA.exactToolNames.length > 0) ||
+      (Array.isArray(expB.exactToolNames) && expB.exactToolNames.length > 0) ||
+      (Array.isArray(expA.tools) && expA.tools.length > 0) ||
+      (Array.isArray(expB.tools) && expB.tools.length > 0) ||
+      (Array.isArray(expA.exactResourceUris) && expA.exactResourceUris.length > 0) ||
+      (Array.isArray(expB.exactResourceUris) && expB.exactResourceUris.length > 0) ||
+      (Array.isArray(expA.exactPromptNames) && expA.exactPromptNames.length > 0) ||
+      (Array.isArray(expB.exactPromptNames) && expB.exactPromptNames.length > 0)
+    ) {
+      return false;
+    }
+    const cA = uniqueSortedStrings(expA.textContains);
+    const cB = uniqueSortedStrings(expB.textContains);
+    if (cA.length === 0 && cB.length === 0) return false;
+    return isStringSubset(cA, cB) || isStringSubset(cB, cA);
   }
 
   return false;
