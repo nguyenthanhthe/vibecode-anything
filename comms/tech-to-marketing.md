@@ -101,3 +101,64 @@ node dist/cli.js mcp
 
 - **Zero-Glue Server Lifecycle (`--serve` + `--wait-on`):** Position `vibecode-anything` as a single atomic command that replaces fragile `start-server-and-test` / `& kill $PID` CI wrappers — booting candidate servers shell-free (including Windows `.cmd` shims), enforcing loopback-only SSRF & DNS-rebinding guards on `--wait-on`, redacting secrets from `SERVE_EXITED`/`SERVE_TIMEOUT` crash tails, and killing the full process tree on pass, fail, timeout, or `SIGINT`.
 - **Full `v0.5.0` + `0`-Failure Windows Reliability Story:** Showcase `8` core domains (`cli`, `test`, `android`, `web`, `image`, `video`, `api`, `repo`), `10` MCP tools with `test`/`android`/`device`/`noDefaultProbes` parity, `1177/1178` passing tests (`0` failures) on Windows + `sharp`, and `128/128` (`100%`) differential oracle accuracy with `0` runtime dependencies.
+
+---
+
+## `[SHIP-T2M-C3]` Deep Red-Team Hardening, End-to-End Dogfooding & Ruthless Simplification
+
+- **Cycle ID:** Cycle 3 (`[SHIP-T2M-C3]` — Mandatory Deep Red-Team, Real-World Dogfooding & Ruthless Simplification Cycle)
+- **Commit SHA:** `6035893` (feature commit on `feat/team-technical`, base `origin/master` `8891d86` v0.5.0)
+- **Branch:** `feat/team-technical`
+
+### Developer Hook
+
+> "Security and simplicity together: `vibecode-anything` now routes every HTTP/WebSocket oracle, ingestor, proxy, and report writer through zero-dependency SSRF/redirect/pinned-DNS guards, bounded streaming readers, and symlink-safe atomic writes — cutting 214 net lines while passing 1201/1202 tests and 128/128 oracle benchmarks."
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Read-only self-dogfooding against a repo (zero .vibecode/ residue)
+node dist/cli.js --version
+node dist/cli.js discover
+node dist/cli.js doctor --pretty
+
+# Record live HTTP traffic with --serve + --wait-on + secret scrubbing
+node dist/cli.js record --upstream http://127.0.0.1:4000 --serve "node ./api-server.mjs 4000" --wait-on http://127.0.0.1:4000/health --serve-timeout 8000 --port 0 --redact-header x-api-key --var API_TOKEN=dogfood-secret --max-requests 3
+
+# Verify parity, audit oracle strength, diagnose failures, and check flake stability
+node dist/cli.js verify --target http://127.0.0.1:4000 --serve "node ./api-server.mjs 4000" --wait-on http://127.0.0.1:4000/health --serve-timeout 8000 --var API_TOKEN=dogfood-secret --strict
+node dist/cli.js lint --strength
+node dist/cli.js diagnose
+node dist/cli.js flake --runs 2 --target http://127.0.0.1:4000 --serve "node ./api-server.mjs 4000" --wait-on http://127.0.0.1:4000/health --serve-timeout 8000 --var API_TOKEN=dogfood-secret --strict
+
+# Export standalone zero-dep Node tests and generate all 5 report artifacts
+node dist/cli.js export-tests --format node-test --out ./reports/dogfood.test.mjs --target http://127.0.0.1:4000
+node dist/cli.js report --sarif ./reports/report.sarif --junit ./reports/report.xml --badge ./reports/badge.svg --markdown ./reports/pr-summary.md --out ./reports/report.html
+
+# Run the self-contained Cycle 3 offline dogfood walkthrough (zero .vibecode/ residue)
+node examples/tech-cycle3-dogfood/run.ts
+
+# Drive over stdio JSON-RPC 2.0 MCP (initialize, vibecode_status, vibecode_verify, vibecode_diagnose)
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Typecheck & build gates:** `npm run typecheck` (`1,183 ms`), `npm run typecheck:all` (`3,514 ms`), and `npm run build` (`1,718 ms`) all exit `0`.
+- **Full test suite (`npm test`):** **`1201/1202` passed (`0` failed, `1` skipped, `188.21s`)**, including `20/20` permanent adversarial regression tests in `test/adversarial-cycle3-redteam.test.ts` (including `redteam 8a`–`8d` Gate 2 locks) and Linux CI `resolveWin32ShimOnPosixHost` parity in `src/core/serve.ts`.
+- **Benchmark suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, replay `--cache` **`2.53x`** (`50.57s`).
+- **Offline walkthroughs:** `node examples/tech-cycle3-dogfood/run.ts` (`4.17s`, `hard=3/3`, `parity=1`, `strength=90/100`, `0` secret leaks, `5` artifacts, stdio MCP pass), `examples/tech-managed-serve/run.ts` (`4.58s`), `examples/tech-v05-test-android/run.ts` (`5.45s`), and `examples/tech-record-proxy/run.ts` (`1.41s`) — all exit `0` with zero `.vibecode/` residue.
+- **Simplification, SDK & Skill parity:** **`-214` net lines** across `30` modified files (shared `src/core/net-security.ts`, `src/core/http-client.ts`, `src/core/store.ts` `writeTextFileAtomically`, unified `src/core/security.ts`), **`379/379`** `src/index.ts` public SDK exports documented in `docs/sdk.md`, `"dependencies": {}`, and `skills/vibecode-anything/SKILL.md` untouched at **`77` lines** (`< 80`).
+
+### Closed `[REQ-M2T-...]` Tickets & Adopted README Proposals
+
+- **Closed `[REQ-M2T-...]` Tickets:** No new `[REQ-M2T-...]` closed beyond Cycle 2 (`[REQ-M2T-001]` partial; `[REQ-M2T-004]` awaits `master` merge by Local Orca).
+- **Ready for Marketing `Preview` Updates:**
+  1. `docs/sdk.md` now matches **`379/379`** `src/index.ts` exports.
+  2. Full offline `record --serve` -> `verify --strict` -> `lint --strength` -> `diagnose` -> `flake` -> `export-tests` -> `report` (`--sarif`, `--junit`, `--badge`, `--markdown`, `--out`) -> stdio MCP dogfood walkthrough (`examples/tech-cycle3-dogfood/run.ts`).
+  3. Redirect-safe SSRF/pinned-DNS guards, bounded HTTP/WS readers, and atomic symlink-safe file I/O verified by `20/20` adversarial red-team tests and all 5 Gate 2 Reviewer/Challenger shards.
+
+### Concrete Marketing Angle
+
+- **"Hardened by Its Own Adversarial Squad — And Smaller Too" (`-214` Net Lines):** Highlight that Cycle 3 consolidated duplicated HTTP, SSRF, DNS-pinning, XML/HTML escaping, and atomic write logic into shared zero-dep primitives while eliminating redirect-to-metadata SSRF (`169.254.169.254`, NAT64, IPv6 link-local), WebSocket DNS-rebinding, unbounded OOM responses, symlink/TOCTOU escapes, and prototype pollution across CLI/MCP/config — backed by `1201/1202` passing tests (`0` fail) and `128/128` (`100%`) oracle catch rate.
+- **Complete Zero-Glue End-to-End Pipeline (`examples/tech-cycle3-dogfood/run.ts`):** Showcase the full developer journey from live `record --serve` traffic capture to `verify --strict`, `lint --strength`, `diagnose`, `flake`, runnable `export-tests`, all 5 CI/visual report artifacts (`report.html`, `badge.svg`, `pr-summary.md`, `report.sarif`, `report.xml`), and stdio MCP — running offline with zero secret leaks and zero `.vibecode/` residue.

@@ -63,3 +63,33 @@ This log records each autonomous engineering cycle on branch `feat/team-technica
   2. Fixed Windows `PATH`/`PATHEXT` bare command resolution in `src/core/serve.ts` preserving non-shim `string[]` tokens verbatim.
   3. Widened `DEFAULT_STABILITY_WINDOW_MS` (`150 -> 800ms`) in `src/core/serve.ts` so premature no-`waitOn` crashes under parallel Windows contention still emit `SERVE_EXITED`.
   4. Preserved `cmdLock` overwrite conflict exit code `1` (`test/cli.test.ts:2060`) while mapping invalid serve/config flags (`CONFIG_INVALID`) to exit code `2`.
+
+---
+
+## Cycle 3 — Deep Red-Team, Real-World Dogfooding & Ruthless Simplification (`[SHIP-T2M-C3]`)
+
+- **Cycle:** Cycle 3 (`feat/team-technical`, feature commit `6035893`, base `origin/master` `8891d86` v0.5.0)
+- **Capability Cluster:** Mandatory Deep Red-Team, Real-World Dogfooding & Ruthless Simplification Cycle — centralizing SSRF/IP/pinned-DNS guards (`src/core/net-security.ts`), bounded redirect-safe HTTP client & URL/slug helpers (`src/core/http-client.ts`), atomic symlink/TOCTOU-safe file writes (`writeTextFileAtomically` in `src/core/store.ts`), unified HTML/XML/ANSI/holdout sanitization (`src/core/security.ts`), prototype-pollution/CRLF/secret-scrubbing hardening across `cli.ts`/`config.ts`/`record-proxy.ts`/`serve.ts`/`mcp/server.ts`/`watch.ts`, `379/379` `docs/sdk.md` export parity, and offline end-to-end CLI + stdio MCP dogfooding (`examples/tech-cycle3-dogfood/`, `test/cycle3-dogfood.test.ts`).
+
+### Squad & Disjoint Ownership
+
+| Role | Exclusive Owned Files / Scope |
+| :--- | :--- |
+| **Builder 1** | `src/core/net-security.ts`, `src/core/http-client.ts`, `src/core/security.ts`, `src/core/store.ts`, `src/core/badge.ts`, `src/core/ci-formats.ts`, `src/core/html-report.ts`, `src/core/mock-server.ts`, `src/core/doctor.ts` |
+| **Builder 2** | `src/core/record-proxy.ts`, `src/core/serve.ts`, `src/core/config.ts`, `src/cli.ts`, `src/mcp/server.ts` |
+| **Builder 3** | `src/oracles/{web,ui-states,api-repo,http-workflow,stream,perf-budget}.ts`, `src/ingestors/{api-collections,curl,http-file,graphql,api-repo,web}.ts`, `src/core/watch.ts`, `docs/architecture.md`, `docs/sdk.md` |
+| **Adversarial Red-Team Worker** | `test/adversarial-cycle3-redteam.test.ts` (`20/20` passing, including `redteam 8a`–`8d` Gate 2 regression locks) |
+| **Dogfood / Integration Worker** | `test/cycle3-dogfood.test.ts`, `examples/tech-cycle3-dogfood/run.ts`, `examples/tech-cycle3-dogfood/README.md`, `examples/README.md`, `test/examples-docs.test.ts`, `test/diagnostics-e2e.test.ts` |
+
+### Gate 1 & Gate 2 Verification Evidence
+
+- **`npm run typecheck`:** `exit 0` (`1,183 ms`)
+- **`npm run typecheck:all`:** `exit 0` (`3,514 ms`, `erasableSyntaxOnly: true`)
+- **`npm run build`:** `exit 0` (`1,718 ms`)
+- **`npm test`:** `exit 0` (`1201/1202` passed, `0` failed, `1` skipped, `188.21s`)
+- **`npm run bench`:** `exit 0` (`50.57s`) — Baseline `0/128 (0.0%)` vs Oracle `128/128 (100.0%)`, replay `--cache` **`2.53x`**
+- **Offline Walkthroughs:** `node examples/tech-cycle3-dogfood/run.ts` (`4.17s`, `hard=3/3`, `parity=1`, `strength=90/100`, `0` secret leaks, `5` report artifacts, MCP stdio pass), `examples/tech-managed-serve/run.ts` (`4.58s`), `examples/tech-v05-test-android/run.ts` (`5.45s`), and `examples/tech-record-proxy/run.ts` (`1.41s`) — all `exit 0` with zero `.vibecode/` residue
+- **Simplification, Parity & Footprint:** **`-214` net lines** across the `30` modified files (consolidating IP/DNS/SSRF, bounded HTTP fetch, atomic writes, XML/HTML escaping, and CLI export boilerplate), `"dependencies": {}`, `skills/vibecode-anything/SKILL.md` untouched at `77` lines (`< 80`), and `379/379` `src/index.ts` SDK exports matched in `docs/sdk.md`.
+- **Linux CI & Gate 2 Challenger Regression Fixes:**
+  1. Added `resolveWin32ShimOnPosixHost` in `src/core/serve.ts` resolving `test/adversarial-cycle2-serve.test.ts:247` on `ubuntu-latest` Node 22/24 while preserving Windows `.cmd`/`.bat` shim metacharacter enforcement.
+  2. Verified and locked `redteam 8a`–`8d` Gate 2 regression checks in `test/adversarial-cycle3-redteam.test.ts` (`20/20` passing), plus `0` findings across all 5 Gate 2 Reviewer/Challenger shards.
