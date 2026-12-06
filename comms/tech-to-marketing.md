@@ -338,3 +338,61 @@ node dist/cli.js mcp
 
 - **Battle-Tested Cross-Platform Reliability (`1272/1273` Tests, `0` Failures, `128/128` Benchmark, `3.5x` Cache):** Position Cycle 6 as proof that `vibecode-anything` isn't just feature-rich — it survives 23 permanent adversarial red-team attacks (prototype pollution, throwing `toJSON()` secret/vault leaks, symlink/junction vault escapes across `--from-har`/`--probes`/`cmdInit`, truncated MCP frames, and Windows `.cmd`/`.bat` shims) and self-dogfoods its own `dist/cli.js mcp` server end-to-end with zero runtime dependencies.
 - **Zero-Friction Windows/CI Automation (`[REQ-M2T-007]` Closed):** Highlight that `run --config .vibecode/config.json`, `verify --affected`, `flake --config`, and `watch` now share exact `string[]` `CommandSpec` argv preservation without PowerShell quoting traps, paired with complete 11-tool `structuredContent` documentation in `docs/sdk.md`.
+
+---
+
+## `[SHIP-T2M-C7]` Zero-Dependency Live Streaming & WebSocket Differential Engine (`--domain stream`)
+
+- **Cycle ID:** Cycle 7 (`[SHIP-T2M-C7]` — Zero-Dependency Live Streaming & WebSocket Differential Engine)
+- **Commit SHA:** `3f9767f` (feature commit on `feat/team-technical`, base `origin/master` `8891d86` v0.5.0)
+- **Branch:** `feat/team-technical`
+
+### Developer Hook
+
+> "Ingest, normalize, record, mock (`--strict-query`), export (`export-tests`), and A/B-compare live SSE (`text/event-stream`), NDJSON (`application/x-ndjson`), and RFC 6455 WebSocket (`ws://`, `wss://`) endpoints in one zero-dependency `--domain stream` pipeline — backed by `1303/1304` (`0` failed) green tests, `20/20` adversarial stream/WS red-team checks, and `128/128 (100.0%)` differential benchmark accuracy."
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Instant zero-residue SSE/NDJSON live A/B comparison with timestamp normalization
+node dist/cli.js compare --domain stream --ref http://localhost:3001/events --target http://localhost:3002/events --normalize timestamps,trim --pretty
+
+# Live WebSocket (ws://) A/B comparison (auto-detected "stream" domain)
+node dist/cli.js compare --ref ws://localhost:3001/ws --target ws://localhost:3002/ws --normalize crlf,ansi,timestamps,trim --pretty
+
+# Ingest bounded SSE/NDJSON stream contract + isolated vault holdouts
+node dist/cli.js ingest --domain stream --source http://localhost:3001/events --max-frames 10 --pretty
+
+# Serve deterministic HTTP/stream/WebSocket mock server with strict query matching ([REQ-M2T-010])
+node dist/cli.js mock --port 0 --strict-query --pretty
+
+# Record bounded SSE/NDJSON traffic without hanging on open streams
+node dist/cli.js record --upstream http://localhost:3001 --max-requests 1 --pretty
+
+# Export standalone zero-dep Node/Vitest http_stream regression tests
+node dist/cli.js export-tests --format node-test --target http://localhost:3001
+
+# Run the self-contained Cycle 7 offline walkthrough (zero .vibecode/ residue)
+node examples/tech-stream-differential/run.ts
+
+# Drive over stdio JSON-RPC 2.0 MCP (vibecode_ingest, vibecode_compare, vibecode_lock, vibecode_discover, vibecode_verify with domain: "stream")
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Build & Typecheck Gates:** `npm run typecheck` (`2,988 ms`), `npm run typecheck:all` (`4,303 ms`, `strict: true`, `erasableSyntaxOnly: true`), and `npm run build` (`1,299 ms`) all exit `0`.
+- **Full Test Suite (`npm test`):** **`1303/1304` passed (`0` failed, `0` cancelled, `1` skipped, `241.39s`)**, including `20/20` permanent adversarial red-team tests (`test/adversarial-cycle7-stream.test.ts`), `8/8` end-to-end stream/WS integration tests (`test/stream-domain.test.ts`), `29/29` docs/examples parity tests (`test/examples-docs.test.ts`), `11/11` SDK export tests (`test/sdk-exports.test.ts`), and `15/15` security-core tests (`test/security-core.test.ts`).
+- **Benchmark Suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, `01-cli-csv-tool` `--cache` **`2.78x`** speedup (`5383.8 ms -> 1937.4 ms`, `73.74s`).
+- **Offline Walkthroughs:** All 8 `examples/tech-*/run.ts` walkthroughs exit `0` sequentially with zero `.vibecode/` residue: `tech-record-proxy` (`2.16s`), `tech-managed-serve` (`5.13s`), `tech-v05-test-android` (`7.00s`), `tech-cycle3-dogfood` (`4.20s`), `tech-live-compare` (`6.63s`), `tech-mcp-differential` (`21.77s`), `tech-cycle6-dogfood` (`19.16s`), and `tech-stream-differential` (`2.94s`).
+- **CLI / MCP / Domain / Skill / Dependency Invariants:** **`10`** core domains (`+stream`), **`33`** CLI subcommands (`+1` `--strict-query` flag on `mock`), **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, and `0` quarantined files modified.
+- **Gate 2 & Red-Team Verification:** All 5 Gate 2 verifier shards (3 Reviewers + 2 Challengers) passed with `0` remaining issues on `3f9767f`.
+
+### Ticket & Proposal Notes
+
+- **Addressed `[REQ-M2T-010]` CLI Parity Note:** Implemented `vibecode-anything mock --strict-query` across `src/cli.ts`, `src/core/mock-server.ts`, `README.md`, and `skills/vibecode-anything/SKILL.md` (standalone `openrpc`/`bruno`/`insomnia` walkthrough remains optional; `[REQ-M2T-001..006]` & `[REQ-M2T-009]` remain pending `master` merge by Local Orca).
+
+### Concrete Marketing Angle
+
+- **"Zero-Dependency Streaming & WebSocket Differential Engine (`--domain stream`)":** Position `vibecode-anything` as the first zero-dependency differential contract oracle for live AI/realtime SSE (`text/event-stream`), NDJSON (`application/x-ndjson`), and RFC 6455 WebSocket (`ws://`, `wss://`) services: one `compare --domain stream` command A/B-compares live streams with `--normalize crlf,ansi,timestamps,paths,trim`, while `record` captures bounded streaming HARs without hanging, `mock --strict-query` serves deterministic HTTP/SSE/NDJSON + RFC 6455 WebSocket routes, and `export-tests` emits standalone zero-dep regression suites.
+- **Proven Stability & Security (`1303/1304` Tests, `0` Failures, `20/20` Red-Team Locks, `5/5` Gate 2 Shards Green):** Highlight `10` core domains (`+stream`), `128/128 (100.0%)` benchmark accuracy (`2.78x` `--cache` speedup), `20/20` adversarial stream/WS red-team protections (SSRF/pinned-DNS, API key & custom `VIBECODE_VAULT_DIR` scrubbing, prototype-safe `queryJsonPath`, single-LF SSE truncation detection, RFC 6455 close-code validation & fast socket teardown), and all 8 offline `examples/tech-*/run.ts` walkthroughs passing with zero `.vibecode/` residue.

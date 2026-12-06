@@ -191,3 +191,35 @@ This log records each autonomous engineering cycle on branch `feat/team-technica
   4. Hardened `src/core/compare.ts`, `src/core/config.ts`, `src/core/run.ts`, `src/cli.ts`, `src/mcp/server.ts`, `src/core/serve.ts`: `options.env` validation & `extraSecrets` capture (`skipVarPlaceholders: true`) + vault `cwd` block (`compare.ts`), non-`rpc` MCP probe validation in `config.ts`, atomic `writeRunHistory` (`run.ts`) & `cmdInit` (`cli.ts`), symlink/binary/vault containment in `readJsonFlagFile` & `parseFileFlag` (`--probes`/`--flow`/`--endpoints`/`--from-har`/`--from-commands`/`--storage-state`/`--from-tests`), `vibecode_verify` nested prototype-key check preserving `CONTRACT_INVALID` on `headers.__proto__` (`mcp/server.ts`), and `stabilityWindowMs` on `ManagedServeOptions` (`serve.ts`).
   5. Closed `[REQ-M2T-007]` (`cmdRun`/`cmdWatch`/`cmdFlake` `targetArgv`/`sourceArgv`/`ingestTimeoutMs` + 11-tool `structuredContent` schemas in `docs/sdk.md`) and verified `[REQ-M2T-008]` (`verify --affected --config .vibecode/config.json`).
   6. Verified all Gate 2 shards (3 Reviewers + 2 Challengers) passed with `0` blocking issues on the final tree (`2a4951f`).
+
+---
+
+## Cycle 7 — Zero-Dependency Live Streaming & WebSocket Differential Engine (`[SHIP-T2M-C7]`)
+
+- **Cycle:** Cycle 7 (`feat/team-technical`, feature commit `3f9767f`, base `origin/master` `8891d86` v0.5.0)
+- **Capability Cluster:** Zero-Dependency Live Streaming & WebSocket Differential Engine — `10`th top-level domain `"stream"` (`Domain`, `VALID_DOMAINS`, `schema.ts`, `slices.ts`, `impact.ts`, `anti-cheat.ts`, `compose.ts`, `registry.ts`, `lock.ts` `ws(s)://` support, `detectDomain("ws(s)://")` -> `"stream"`), zero-dep `src/ingestors/stream.ts` (`ingestStream`, `parseStreamProbeSpec`, bounded SSE/NDJSON + RFC 6455 WebSocket probing with SSRF/pinned-DNS guards, `{{vars.*}}` preservation + secret/header/query scrubbing, cap-truncation guards, and live-verified vault holdouts), `ingestApi`/`ingestFromHar` auto-detecting `text/event-stream` and `ndjson`/`jsonl`/`json-seq` into `http_stream`, `src/oracles/stream.ts` (`expected.normalize` + `normalizeJsonLeaves`), `src/core/compare.ts` (`compare --domain stream` + `ws(s)://` + `--normalize crlf,ansi,timestamps,paths,trim` + ephemeral zero-residue), `src/core/record-proxy.ts` (non-hanging bounded SSE/NDJSON streaming tee + `flushActiveStreams()` on cap/shutdown), `src/core/mock-server.ts` (`http_stream` SSE/NDJSON serving with `orderedEvents`/`terminalEvent` deduplication + RFC 6455 `ws_protocol` HTTP `101` upgrade handler, unmasked `encodeWsServerFrame`, RFC 6455 §7.4.1 `normalizeWireCloseCode`, fast `activeWsSockets` teardown in `mock.close()`), `src/cli.ts` (`mock --strict-query` closing `[REQ-M2T-010]` CLI parity note, `wsRoutes`/`wsRouteCount` JSON output, `ws(s)://` lock hint), `src/mcp/server.ts` (`"stream"` domain + `ws(s)://` validation across `vibecode_ingest`/`vibecode_lock`/`vibecode_compare`/`vibecode_verify`), `src/core/test-exporter.ts` (`http_stream` export for `node-test`/`vitest` with `pytest`/`shell` skip + strict `tsc` headers + single-LF SSE truncation & prototype-safe `queryJsonPath`), `src/discovery/{routes,discover}.ts` (`extractStreamHintsFromSource` linear-time tokenizer with zero `REPO_ROOT` false positives), `src/index.ts` + `docs/sdk.md` + `docs/architecture.md` + `skills/vibecode-anything/SKILL.md` (`77` lines, `+0` net lines) + `README.md` (`## CLI Reference` & `## Examples`).
+
+### Squad & Disjoint Ownership
+
+| Role | Exclusive Owned Files / Scope |
+| :--- | :--- |
+| **Builder 1** | `src/core/{types,security,schema,target-map,slices,impact,anti-cheat,compose}.ts`, `src/plugins/registry.ts`, `src/discovery/lock.ts`, `src/ingestors/{stream,index,api-repo,trace}.ts`, `test/security-core.test.ts` (`15/15` passing) |
+| **Builder 2** | `src/oracles/stream.ts`, `src/core/{compare,record-proxy,mock-server}.ts` |
+| **Builder 3** | `src/cli.ts`, `src/mcp/server.ts`, `src/core/test-exporter.ts`, `src/discovery/{routes,discover}.ts`, `src/index.ts`, `docs/{sdk,architecture}.md`, `skills/vibecode-anything/SKILL.md` (`77` lines, `+0` net lines) |
+| **Adversarial Red-Team Worker** | `test/adversarial-cycle7-stream.test.ts` (`20/20` passing) |
+| **Dogfood / Integration Worker** | `test/stream-domain.test.ts` (`8/8` passing), `examples/tech-stream-differential/{run.ts,README.md}`, `examples/README.md`, `README.md` (`## CLI Reference` & `## Examples`), `test/examples-docs.test.ts` (`29/29` passing) |
+
+### Gate 1 & Gate 2 Verification Evidence
+
+- **`npm run typecheck`:** `exit 0` (`2,988 ms`)
+- **`npm run typecheck:all`:** `exit 0` (`4,303 ms`, `strict: true`, `erasableSyntaxOnly: true`)
+- **`npm run build`:** `exit 0` (`1,299 ms`)
+- **`npm test`:** `exit 0` (`1303/1304` passed, `0` failed, `0` cancelled, `1` skipped, `241.39s`), including `20/20` `test/adversarial-cycle7-stream.test.ts`, `8/8` `test/stream-domain.test.ts`, `29/29` `test/examples-docs.test.ts`, `11/11` `test/sdk-exports.test.ts`, and `15/15` `test/security-core.test.ts`
+- **`npm run bench`:** `exit 0` (`73.74s`) — Oracle **`128/128 (100.0%)`** vs Naive Baseline **`0/128 (0.0%)`**, `01-cli-csv-tool` `--cache` **`2.78x`** speedup (`5383.8 ms -> 1937.4 ms`)
+- **Offline Walkthroughs:** All 8 `examples/tech-*/run.ts` exit `0` sequentially with zero `.vibecode/` residue: `tech-record-proxy` (`2.16s`), `tech-managed-serve` (`5.13s`), `tech-v05-test-android` (`7.00s`), `tech-cycle3-dogfood` (`4.20s`), `tech-live-compare` (`6.63s`), `tech-mcp-differential` (`21.77s`), `tech-cycle6-dogfood` (`19.16s`), and `tech-stream-differential` (`2.94s`)
+- **CLI / MCP / Domain / Skill / Dependency Invariants:** **`10`** core domains (`+stream`), **`33`** CLI subcommands (`+1` `--strict-query` flag on `mock`), **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, `0` quarantined files modified.
+- **Gate 2 & Red-Team Fixes Locked:**
+  1. `src/core/test-exporter.ts`: added `redactSensitiveTextWithOptions` & custom `VIBECODE_VAULT_DIR` path scrubbing (`sanitizeFreeText`, `redactVaultPaths`, `isVaultPathLike`), `vitest` `headers: Record<string, string>` strict `tsc` annotation across `http`/`http_stream`/`web_route`, single-LF trailing incomplete SSE event truncation detection (`parseSseText`), and prototype-safe `queryJsonPath`/`diffJsonSubset`/`validateJsonSchema`.
+  2. `src/core/mock-server.ts`: RFC 6455 §7.4.1 `normalizeWireCloseCode` and fast `activeWsSockets` teardown in `mock.close()`.
+  3. Addressed `[REQ-M2T-010]`'s optional `--strict-query` CLI parity on `vibecode-anything mock` (standalone `openrpc`/`bruno`/`insomnia` walkthrough remains optional; `[REQ-M2T-001..006]` & `[REQ-M2T-009]` remain pending `master` merge by Local Orca).
+  4. Verified all 5 Gate 2 shards (3 Reviewers + 2 Challengers) passed with `0` remaining issues on `3f9767f`.
