@@ -4843,3 +4843,205 @@ test("Cycle 23 [MKT-C23] origin/master v0.5.0 --mode reskin, WCAG 2.1 AA/AAA, re
     );
   }
 });
+
+test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 100% README index, 0 broken links across 50 .md + docs/index.html, 11/11 comparison prereqs, 0 fluff/stale claims, and STRICT_MASTER_ONLY_FILES purity", () => {
+  const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
+  const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
+
+  // 1. 49 corpus .md + 1 README.md = 50 total .md, 100% indexed in marketing/README.md
+  const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
+  const corpusMdFiles: string[] = [];
+  for (const sub of indexedSubdirs) {
+    corpusMdFiles.push(...walkFiles(path.join(MARKETING_DIR, sub), new Set([".md"])));
+  }
+  assert.equal(
+    corpusMdFiles.length,
+    49,
+    `Expected exact 49 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+  );
+  for (const abs of corpusMdFiles) {
+    const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
+    assert.ok(
+      marketingReadme.includes(relFromMarketing),
+      `marketing/README.md must index "${relFromMarketing}"`
+    );
+  }
+
+  const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.equal(
+    allMarketingMdFiles.length,
+    50,
+    `Expected exact 50 total marketing/**/*.md files (49 corpus + README.md), got ${allMarketingMdFiles.length}`
+  );
+
+  // 2. 20 assets/*.svg + 20 site/public/*.svg (18 byte-identical mirrored), 100% indexed in marketing/README.md
+  const assetSvgs = fs
+    .readdirSync(path.join(ROOT, "assets"))
+    .filter((f) => f.toLowerCase().endsWith(".svg"))
+    .sort();
+  const publicSvgs = fs
+    .readdirSync(path.join(ROOT, "site", "public"))
+    .filter((f) => f.toLowerCase().endsWith(".svg"))
+    .sort();
+  assert.equal(assetSvgs.length, 20, `Expected exact 20 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 20, `Expected exact 20 .svg files under site/public/, got ${publicSvgs.length}`);
+  let mirroredCount = 0;
+  for (const svgName of assetSvgs) {
+    assert.ok(
+      marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
+      `marketing/README.md must index assets/${svgName}`
+    );
+    const pubPath = path.join(ROOT, "site", "public", svgName);
+    if (fs.existsSync(pubPath)) {
+      mirroredCount++;
+      assert.equal(
+        fs.readFileSync(pubPath, "utf8").replace(/\r\n/g, "\n"),
+        fs.readFileSync(path.join(ROOT, "assets", svgName), "utf8").replace(/\r\n/g, "\n"),
+        `site/public/${svgName} must match assets/${svgName} byte-for-byte (LF-normalized)`
+      );
+    }
+  }
+  assert.equal(mirroredCount, 18, `Expected 18 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+
+  // 3. 0 broken relative links across all 50 marketing/**/*.md (>= 69 in README) and docs/index.html
+  let readmeResolvedLinks = 0;
+  for (const abs of allMarketingMdFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const proseWithoutFences = content.replace(/```[\s\S]*?```/g, "");
+    for (const match of proseWithoutFences.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+      const rawTarget = match[1].trim().replace(/\s+["'][^"']*["']\s*$/, "");
+      if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+      const cleanPath = rawTarget.split("#")[0].split("?")[0];
+      if (!cleanPath) continue;
+      const resolved = path.resolve(path.dirname(abs), cleanPath);
+      assert.equal(
+        fs.existsSync(resolved),
+        true,
+        `Broken relative link in ${rel}: "${rawTarget}" -> ${resolved}`
+      );
+      if (abs === marketingReadmePath) {
+        readmeResolvedLinks++;
+      }
+    }
+  }
+  assert.ok(
+    readmeResolvedLinks >= 69,
+    `Expected >= 69 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
+  );
+
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const match of docsHtml.matchAll(/\b(?:href|src)=["']([^"']+)["']/gi)) {
+    const rawTarget = match[1].trim();
+    if (!rawTarget || rawTarget.startsWith("#") || /^(?:https?:|mailto:|data:|javascript:|tel:)/i.test(rawTarget)) {
+      continue;
+    }
+    const cleanPath = rawTarget.split("#")[0].split("?")[0];
+    if (!cleanPath) continue;
+    const resolved = path.resolve(path.dirname(DOCS_INDEX_PATH), cleanPath);
+    assert.equal(fs.existsSync(resolved), true, `Broken relative link in docs/index.html: "${rawTarget}" -> ${resolved}`);
+  }
+
+  // 4. 11/11 marketing/comparisons/*.md enforce prerequisites, Node >= 20, and top-15 runnable command
+  const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
+  assert.equal(comparisonFiles.length, 11, `Expected 11 files under marketing/comparisons/, got ${comparisonFiles.length}`);
+  const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  for (const abs of comparisonFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    assert.ok(
+      content.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+      `${rel} must include "When vibecode-anything Does Not Fit (Prerequisites)"`
+    );
+    assert.match(content, nodeReqRe, `${rel} must document Node.js >= 20 runtime prerequisite`);
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `${rel} must include a runnable command or repo verification path in first 15 non-empty lines`
+    );
+  }
+
+  // 5. Zero banned fluff/puffery, zero un-scoped v0.4.0, zero stale counts across marketing/ and site/src/
+  const fluffRe =
+    /\b(?:game-changer|revolutionary|unlocks?|supercharges?|seamless(?:ly)?|blazing(?:ly)?|next-gen|empowers?|effortless(?:ly)?|cutting-edge|paradigm|silver\s+bullet|best-in-class|enterprise-grade)\b/i;
+  const subtlePufferyRe =
+    /\b(?:magic(?:al(?:ly)?)?|zero-config|killer|ultimate|insane|mind-blowing|unrivaled|unmatched|world-class|state-of-the-art|bulletproof|foolproof|frictionless|10x|100x)\b/i;
+  const staleVersionRe = /(?<!@)\bv0\.4\.0\b/i;
+  const staleCountRe = /\b(?:8\s+(?:MCP\s+)?tools|29\s+CLI|74\s+suites|712\s+passing)\b/i;
+
+  for (const abs of allMarketingMdFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const fluffMatch = content.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = content.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    if (rel !== "marketing/readme-proposals/README-hero-v05.md") {
+      assert.equal(staleVersionRe.test(content), false, `Found stale v0.4.0 reference in ${rel}`);
+    }
+    assert.equal(staleCountRe.test(content), false, `Found stale count reference in ${rel}`);
+  }
+
+  for (const abs of walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]))) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const stripped = stripTsAndJsxComments(fs.readFileSync(abs, "utf8"));
+    const fluffMatch = stripped.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = stripped.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    assert.equal(staleVersionRe.test(stripped), false, `Found stale v0.4.0 reference in ${rel}`);
+    assert.equal(staleCountRe.test(stripped), false, `Found stale count reference in ${rel}`);
+  }
+
+  // 6. STRICT_MASTER_ONLY_FILES purity & Preview banner integrity on all 10 Preview-badged .md files
+  const previewOnlyTokens = [
+    "feat/team-technical",
+    "vibecode-anything record",
+    "vibecode-anything compare",
+    "--serve",
+    "--wait-on",
+    "--domain mcp",
+    "--domain stream",
+    "--strict-query",
+  ];
+  for (const rel of STRICT_MASTER_ONLY_FILES) {
+    const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    for (const token of previewOnlyTokens) {
+      assert.equal(
+        content.includes(token),
+        false,
+        `${rel} must remain strictly origin/master without Preview token "${token}"`
+      );
+    }
+  }
+
+  const previewBadgedMdFiles = [
+    "marketing/guides/record-proxy-preview.md",
+    "marketing/launches/record-proxy-teaser.md",
+    "marketing/guides/managed-serve-preview.md",
+    "marketing/guides/redteam-dogfood-preview.md",
+    "marketing/guides/live-compare-preview.md",
+    "marketing/guides/mcp-differential-preview.md",
+    "marketing/launches/mcp-differential-teaser.md",
+    "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
+    "marketing/guides/stream-ws-differential-preview.md",
+    "marketing/launches/stream-ws-differential-teaser.md",
+  ];
+  for (const rel of previewBadgedMdFiles) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected Preview-badged file ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      hasFileLevelPreviewBanner(rel, content),
+      true,
+      `${rel} must carry an explicit top-15-line Preview banner referencing feat/team-technical (not yet merged)`
+    );
+  }
+});

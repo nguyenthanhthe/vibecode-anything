@@ -177,7 +177,7 @@ export function CaseStudiesShowcase({
                 role="tab"
                 id={`case-tab-${item.id}`}
                 aria-selected={active}
-                aria-controls={`case-panel-${item.id}`}
+                aria-controls="case-panel"
                 tabIndex={active ? 0 : -1}
                 data-testid={`case-study-tab-${item.id}`}
                 onClick={() => onSelectCase(item.id)}
@@ -204,8 +204,9 @@ export function CaseStudiesShowcase({
         {/* Active Tabpanel */}
         <div
           role="tabpanel"
-          id={`case-panel-${selected.id}`}
+          id="case-panel"
           aria-labelledby={`case-tab-${selected.id}`}
+          tabIndex={0}
           className={`glass-panel mt-6 overflow-hidden rounded-2xl border ${
             isPreview ? "border-amber-500/40" : "border-slate-800/90"
           }`}

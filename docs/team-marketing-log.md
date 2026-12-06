@@ -825,3 +825,33 @@
   - **Gate 2 Repair Applied:** Fixed `marketing/guides/reskin-wcag-and-spatial-triage.md:51` `theme` luminance polarity (`"dark"` when `luminance < 0.35` else `"light"`, matching `src/core/visual-semantic.ts:267`) and locked it with a permanent regression guard in `test/marketing-truth.test.ts`.
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#case=ex-reskin-wcag`, `#playground=web` `3x3` grid + WCAG pill, `Ctrl+K`, `reskin-wcag-spatial-proof.svg` `64` `<text>` / `0` `getBBox()` overflows / `minRightMarginPx=8`, and `278` relative links `0` broken): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C24] Cycle 24 — Scheduled 3rd-Cycle Periodic Audit: 8-Tablist WAI-ARIA Parity, `WebGLErrorBoundary` ARIA Separation & 50-Doc / 20-SVG Corpus Hardening (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Truth Scope:** Strictly `origin/master` (`v0.5.0` GA) assertions intact with clean Preview boundary separation (`docs/index.html` untouched at `85,287` bytes).
+
+### Cycle 24 Deliverables (M1 + M2 + M3)
+
+#### M1 — 8-Tablist WAI-ARIA DOM Parity & `WebGLErrorBoundary` ARIA Separation (`site/src/components/`)
+- **`CaughtCheatingShowcase.tsx`, `CaseStudiesShowcase.tsx` & `ReportExplorerShowcase.tsx`:** Fixed all `14` dangling `aria-controls` references and added `tabIndex={0}` on `role="tabpanel"` (`cheat-panel`, `case-panel`, `report-panel`), bringing all `8 / 8` tabbed sections (`49` tabs, `8` panels) to `100%` live DOM parity with zero dangling references.
+- **`site/src/components/WebGLErrorBoundary.tsx`:** Separated `role="img"` + `aria-label` onto `<div data-testid="hero-svg-fallback">` from the decorative `<svg aria-hidden="true">`.
+
+#### M2 — Tech Sync & Cycle 24 Periodic Audit Logging (`comms/marketing-to-tech.md`, `docs/team-marketing-log.md`)
+- **`comms/marketing-to-tech.md`:** Appended `## [MKT-C24] -> Tech & Orca Sync` summarizing Cycle 24 periodic audit hardening and Gate 1 / Gate 2 results, keeping `[REQ-M2T-006]` (TOP PRIORITY — merge `[SHIP-T2M-C1..C7]` onto `master`) and carrying forward open `[REQ-M2T-001..005, 009..015]`.
+
+#### M3 — Permanent Cycle 24 Audit Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts` & `test/marketing-site-seo.test.ts`:** Added permanent Cycle 24 guards enforcing `0` dangling `aria-controls` and `tabIndex={0}` on `role="tabpanel"` across all `8` tablists (`49` tabs, `8` panels), `WebGLErrorBoundary.tsx` ARIA role separation, `50` `marketing/**/*.md` (`49` corpus + `1` `README.md`), `20` `assets/*.svg` + `20` `site/public/*.svg` (`18` byte-identical mirrors), `11/11` comparisons with prerequisites, `0` broken links, `0` fluff/puffery/stale claims, `docs/index.html <= 85,500` B, and `< 40,960`-B entry JS.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`39,182` bytes** `/` and **`39,254` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` heavy `modulepreload`s; `docs/index.html` untouched at **`85,287` bytes**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`76 / 76` passed** (`0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `49/49` tabs with `0` dangling `aria-controls`, `8/8` `tabIndex=0`, `0` console/page/asset errors): **PASS** (`0` blocking issues).

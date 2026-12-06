@@ -183,7 +183,7 @@ export function CaughtCheatingShowcase({
                   role="tab"
                   id={`cheat-tab-${item.id}`}
                   aria-selected={active}
-                  aria-controls={`cheat-panel-${item.id}`}
+                  aria-controls="cheat-panel"
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelectCase(item.id)}
                   onKeyDown={(e) => handleTabKeyDown(e, idx)}
@@ -268,9 +268,10 @@ export function CaughtCheatingShowcase({
 
         {/* Interactive Selected Candidate Inspector */}
         <div
-          id={`cheat-panel-${selected.id}`}
+          id="cheat-panel"
           role="tabpanel"
           aria-labelledby={`cheat-tab-${selected.id}`}
+          tabIndex={0}
           className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12"
         >
           <div className="glass-panel min-w-0 rounded-2xl p-5 sm:p-6 lg:col-span-5">

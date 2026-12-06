@@ -2992,8 +2992,10 @@ test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferr
     'role="tablist"',
     'role="tab"',
     'role="tabpanel"',
+    'id="cheat-panel"',
+    "tabIndex={0}",
     "aria-selected={active}",
-    "aria-controls={`cheat-panel-${item.id}`}",
+    'aria-controls="cheat-panel"',
     "aria-labelledby={`cheat-tab-${selected.id}`}",
   ]) {
     assert.ok(
@@ -3473,6 +3475,113 @@ test("Cycle 23 [MKT-C23] ex-reskin-wcag wiring, OraclePlayground 3x3 spatial hea
     assert.ok(
       entrySize < 40_960,
       `Cycle 23 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 24 periodic audit: all 8 tablists static aria-controls + tabIndex={0}, WebGLErrorBoundary ARIA role separation, docs/index.html <= 85.5 KB, and entry JS < 40 KiB", () => {
+  const componentsDir = path.join(SITE_DIR, "src", "components");
+
+  // 1. All 8 tabbed showcase components use static aria-controls matching role="tabpanel" id + tabIndex={0}
+  const tabbedComponents: Array<{ file: string; panelId: string }> = [
+    { file: "CaughtCheatingShowcase.tsx", panelId: "cheat-panel" },
+    { file: "CaseStudiesShowcase.tsx", panelId: "case-panel" },
+    { file: "ReportExplorerShowcase.tsx", panelId: "report-panel" },
+    { file: "OraclePlayground.tsx", panelId: "playground-panel" },
+    { file: "ConfigExportWorkbench.tsx", panelId: "workbench-panel" },
+    { file: "EcosystemHub.tsx", panelId: "ecosystem-panel" },
+    { file: "GoldfishMcpShowcase.tsx", panelId: "goldfish-loop-panel" },
+    { file: "MultiDomainMatrixShowcase.tsx", panelId: "multidomain-matrix-panel" },
+  ];
+
+  for (const { file, panelId } of tabbedComponents) {
+    const src = fs.readFileSync(path.join(componentsDir, file), "utf8");
+    assert.ok(src.includes('role="tablist"'), `${file} must declare role="tablist"`);
+    assert.ok(src.includes('role="tab"'), `${file} must declare role="tab"`);
+    assert.ok(src.includes('role="tabpanel"'), `${file} must declare role="tabpanel"`);
+    assert.equal(
+      /\baria-controls=\{/.test(src),
+      false,
+      `${file} must not use dynamic template aria-controls={...}`
+    );
+
+    const tabButtons = extractJsxOpeningTags(src, "button").filter((tag) =>
+      /\brole=["']tab["']/.test(tag)
+    );
+    assert.ok(tabButtons.length >= 1, `${file} must contain >= 1 role="tab" button`);
+    for (const btnTag of tabButtons) {
+      assert.match(
+        btnTag,
+        new RegExp(`\\baria-controls=["']${panelId}["']`),
+        `${file} role="tab" button must declare static aria-controls="${panelId}": ${btnTag}`
+      );
+    }
+
+    const tabPanels = extractJsxOpeningTags(src, "div").filter((tag) =>
+      /\brole=["']tabpanel["']/.test(tag)
+    );
+    assert.equal(tabPanels.length, 1, `${file} must contain exactly 1 role="tabpanel" div, got ${tabPanels.length}`);
+    assert.match(
+      tabPanels[0],
+      new RegExp(`\\bid=["']${panelId}["']`),
+      `${file} role="tabpanel" must declare static id="${panelId}": ${tabPanels[0]}`
+    );
+    assert.match(
+      tabPanels[0],
+      /\btabIndex=\{0\}/,
+      `${file} role="tabpanel" must declare tabIndex={0}: ${tabPanels[0]}`
+    );
+  }
+
+  // 2. WebGLErrorBoundary.tsx ARIA role separation (no role="img" + aria-hidden="true" on same <svg>)
+  const boundarySrc = fs.readFileSync(path.join(componentsDir, "WebGLErrorBoundary.tsx"), "utf8");
+  const boundarySvgs = extractJsxOpeningTags(boundarySrc, "svg");
+  assert.ok(boundarySvgs.length >= 1, "Expected >= 1 <svg> in WebGLErrorBoundary.tsx");
+  for (const svgTag of boundarySvgs) {
+    assert.equal(
+      /\brole=["']img["']/.test(svgTag) && /\baria-hidden=["']true["']/.test(svgTag),
+      false,
+      `WebGLErrorBoundary.tsx <svg> must not combine role="img" with aria-hidden="true": ${svgTag}`
+    );
+  }
+  const fallbackSvg = boundarySvgs.find((tag) => tag.includes('viewBox="0 0 1200 760"'));
+  assert.ok(fallbackSvg, 'Expected <svg viewBox="0 0 1200 760"> in WebGLErrorBoundary.tsx');
+  assert.match(fallbackSvg, /\baria-hidden=["']true["']/, "Fallback <svg> must declare aria-hidden=\"true\"");
+  assert.equal(/\brole=["']img["']/.test(fallbackSvg), false, "Fallback <svg> must not declare role=\"img\"");
+
+  const fallbackDiv = extractJsxOpeningTags(boundarySrc, "div").find((tag) =>
+    tag.includes('data-testid="hero-svg-fallback"')
+  );
+  assert.ok(fallbackDiv, 'Expected <div data-testid="hero-svg-fallback"> in WebGLErrorBoundary.tsx');
+  assert.match(fallbackDiv, /\brole=["']img["']/, 'hero-svg-fallback <div> must declare role="img"');
+  assert.match(fallbackDiv, /\baria-label\s*=/, "hero-svg-fallback <div> must declare aria-label");
+
+  // 3. docs/index.html <= 85,500 B & entry JS < 40,960 B with 0 heavy modulepreloads
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 24 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 24 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 24 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
     );
   }
 });

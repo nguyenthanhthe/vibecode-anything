@@ -420,7 +420,7 @@ export function ReportExplorerShowcase({
                   role="tab"
                   id={`report-tab-${item.id}`}
                   aria-selected={active}
-                  aria-controls={`report-panel-${item.id}`}
+                  aria-controls="report-panel"
                   tabIndex={active ? 0 : -1}
                   data-testid={`report-explorer-tab-${item.id}`}
                   onClick={() => onSelectTab(item.id)}
@@ -444,8 +444,9 @@ export function ReportExplorerShowcase({
 
           <div
             role="tabpanel"
-            id={`report-panel-${selectedReport.id}`}
+            id="report-panel"
             aria-labelledby={`report-tab-${selectedReport.id}`}
+            tabIndex={0}
             className="glass-panel mt-5 overflow-hidden rounded-2xl border border-slate-800/90"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 bg-[#080D16] px-5 py-4">
