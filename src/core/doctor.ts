@@ -13,6 +13,7 @@ import { probeAdapters } from "./adapters.js";
 import { CLI_AGENT_ORDER, findExecutableInPath, type CliAgentKind } from "./agent-adapter.js";
 import { VibecodeError, errorMessage } from "./errors.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
+import { ANSI, styleAnsi } from "./security.js";
 import { PACKAGE_VERSION } from "./version.js";
 import type { AdapterProbeEntry, AdapterProbeResults, SetupScope } from "./types.js";
 
@@ -125,20 +126,6 @@ const AGENT_INSTALL_HINTS: Record<CliAgentKind, string> = {
   agy: "Install Antigravity CLI (agy)",
   opencode: "npm install -g opencode-ai"
 };
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
 
 function describeType(value: unknown): string {
   if (value === null) return "null";
@@ -650,11 +637,11 @@ export async function runDoctor(options: DoctorOptions = {}, deps: DoctorDeps = 
 function checkStatusBadge(status: DoctorCheckStatus, useColor: boolean): string {
   switch (status) {
     case "ok":
-      return `${style("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)}  `;
+      return `${styleAnsi("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)}  `;
     case "warn":
-      return style("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
+      return styleAnsi("[WARN]", `${ANSI.bold}${ANSI.yellow}`, useColor);
     case "fail":
-      return style("[FAIL]", `${ANSI.bold}${ANSI.red}`, useColor);
+      return styleAnsi("[FAIL]", `${ANSI.bold}${ANSI.red}`, useColor);
   }
 }
 
@@ -671,12 +658,12 @@ export function formatPrettyDoctor(report: DoctorReport, options: FormatPrettyDo
         : { label: "HEALTHY", color: `${ANSI.bold}${ANSI.green}` };
 
   lines.push(
-    `${style("vibecode-anything doctor", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${style(`[${overallStatus.label}]`, overallStatus.color, useColor)}`
+    `${styleAnsi("vibecode-anything doctor", `${ANSI.bold}${ANSI.cyan}`, useColor)} ${styleAnsi(`[${overallStatus.label}]`, overallStatus.color, useColor)}`
   );
   lines.push(`Scope: ${report.scope} | Strict: ${report.strict ? "on" : "off"}`);
   lines.push("");
 
-  lines.push(style("Environment Checks:", ANSI.bold, useColor));
+  lines.push(styleAnsi("Environment Checks:", ANSI.bold, useColor));
   for (const check of report.checks) {
     const badge = checkStatusBadge(check.status, useColor);
     let detail = check.message.trim();
@@ -695,14 +682,14 @@ export function formatPrettyDoctor(report: DoctorReport, options: FormatPrettyDo
         .map((c) => c.client as string);
       const registeredSuffix = registeredNames.length > 0 ? ` (${registeredNames.join(", ")})` : "";
       lines.push(
-        `         ${style("clients:", ANSI.dim, useColor)} ${registeredNames.length}/${clients.length} registered${registeredSuffix}`
+        `         ${styleAnsi("clients:", ANSI.dim, useColor)} ${registeredNames.length}/${clients.length} registered${registeredSuffix}`
       );
     }
 
     if (check.status === "warn" || check.status === "fail") {
       const hint = check.installHint || check.fallbackHint;
       if (hint) {
-        lines.push(`         ${style("hint:", ANSI.dim, useColor)} ${hint}`);
+        lines.push(`         ${styleAnsi("hint:", ANSI.dim, useColor)} ${hint}`);
       }
     }
   }
@@ -711,25 +698,25 @@ export function formatPrettyDoctor(report: DoctorReport, options: FormatPrettyDo
   const agentEntries = report.agents?.entries ?? [];
   const detectedAgents = report.agents?.detected ?? [];
   lines.push(
-    `${style("Autonomous Coding Agents (vibecode-anything run):", ANSI.bold, useColor)} ${detectedAgents.length}/${agentEntries.length} detected`
+    `${styleAnsi("Autonomous Coding Agents (vibecode-anything run):", ANSI.bold, useColor)} ${detectedAgents.length}/${agentEntries.length} detected`
   );
   for (const entry of agentEntries) {
     if (entry.available) {
       lines.push(
-        `  ${style("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)}   ${entry.agent.padEnd(10)} ${entry.path ?? "available"}`
+        `  ${styleAnsi("[OK]", `${ANSI.bold}${ANSI.green}`, useColor)}   ${entry.agent.padEnd(10)} ${entry.path ?? "available"}`
       );
     } else {
       const hintSuffix = entry.installHint ? ` (${entry.installHint})` : "";
       lines.push(
-        `  ${style("[--]", ANSI.dim, useColor)}   ${entry.agent.padEnd(10)} ${style("not found", ANSI.dim, useColor)}${hintSuffix}`
+        `  ${styleAnsi("[--]", ANSI.dim, useColor)}   ${entry.agent.padEnd(10)} ${styleAnsi("not found", ANSI.dim, useColor)}${hintSuffix}`
       );
     }
   }
   lines.push("");
 
-  const okPart = style(`${report.summary.ok} ok`, ANSI.green, useColor);
-  const warnPart = style(`${report.summary.warn} warn`, report.summary.warn > 0 ? ANSI.yellow : ANSI.dim, useColor);
-  const failPart = style(`${report.summary.fail} fail`, report.summary.fail > 0 ? ANSI.red : ANSI.dim, useColor);
+  const okPart = styleAnsi(`${report.summary.ok} ok`, ANSI.green, useColor);
+  const warnPart = styleAnsi(`${report.summary.warn} warn`, report.summary.warn > 0 ? ANSI.yellow : ANSI.dim, useColor);
+  const failPart = styleAnsi(`${report.summary.fail} fail`, report.summary.fail > 0 ? ANSI.red : ANSI.dim, useColor);
   lines.push(`Summary: ${okPart}, ${warnPart}, ${failPart} (${report.summary.total} checks, exit ${report.exitCode})`);
 
   return lines.join("\n");

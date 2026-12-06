@@ -1,11 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
-import { VibecodeError, errorMessage } from "./errors.js";
+import { VibecodeError, errorCode, errorMessage } from "./errors.js";
 import { splitCommand } from "./exec.js";
-import { STRICT_CONTROL_CHARS_RE, isForbiddenObjectKey, isInsideVaultDirectory, isPlainObjectSafe } from "./security.js";
+import {
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  isForbiddenObjectKey,
+  isInsideVaultDirectory,
+  isPlainObjectSafe,
+  readBoundedFileUtf8,
+  resolvePathViaExistingAncestor
+} from "./security.js";
 import type { CliProbeSpec, CommandSpec, IngestDomain } from "./types.js";
 
 export const DEFAULT_CONFIG_FILE = path.join(".vibecode", "config.json");
+const MAX_CONFIG_BYTES = 256 * 1024;
 
 export interface VibecodeConfig {
   domain?: IngestDomain | string;
@@ -58,21 +67,63 @@ function validateCommandSpec(value: unknown, fieldName: string): CommandSpec {
   throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" must be a string or argv string array.`);
 }
 
-function validateStringRecord(value: unknown, fieldName: string): Record<string, string> {
+function validateStringRecord(
+  value: unknown,
+  fieldName: string,
+  options: { headerNames?: boolean } = {}
+): Record<string, string> {
   if (!isPlainObjectSafe(value)) {
     throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" must be a JSON object of string values.`);
   }
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value)) {
+  for (const k of Object.getOwnPropertyNames(value)) {
     if (isForbiddenObjectKey(k)) {
       throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" contains forbidden key "${k}".`);
     }
-    if (typeof v !== "string") {
+    if (STRICT_CONTROL_CHARS_RE.test(k)) {
+      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" key must not contain control characters.`);
+    }
+    if (options.headerNames && (!k.trim() || !HTTP_HEADER_NAME_RE.test(k))) {
+      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}" contains invalid HTTP header name "${k}".`);
+    }
+    const desc = Object.getOwnPropertyDescriptor(value, k);
+    if (!desc || !("value" in desc) || typeof desc.value !== "string") {
       throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}.${k}" must be a string.`);
     }
-    out[k] = v;
+    if (STRICT_CONTROL_CHARS_RE.test(desc.value)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Config field "${fieldName}.${k}" must not contain control characters.`
+      );
+    }
+    out[k] = desc.value;
   }
   return out;
+}
+
+function assertNoForbiddenObjectKeysDeep(value: unknown, fieldPath: string, depth = 0): void {
+  if (depth > 16 || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        assertNoForbiddenObjectKeysDeep(value[i], `${fieldPath}[${i}]`, depth + 1);
+      }
+    }
+    return;
+  }
+  if (!isPlainObjectSafe(value)) {
+    throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldPath}" must be a plain JSON object.`);
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (isForbiddenObjectKey(key)) {
+      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldPath}" contains forbidden key "${key}".`);
+    }
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc || !("value" in desc)) {
+      throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldPath}.${key}" must be a plain data property.`);
+    }
+    assertNoForbiddenObjectKeysDeep(desc.value, `${fieldPath}.${key}`, depth + 1);
+  }
 }
 
 function validateProbes(value: unknown): Array<string | string[] | CliProbeSpec> {
@@ -81,19 +132,60 @@ function validateProbes(value: unknown): Array<string | string[] | CliProbeSpec>
   }
   const out: Array<string | string[] | CliProbeSpec> = [];
   for (let i = 0; i < value.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(value, i)) {
+      throw new VibecodeError("CONFIG_INVALID", `Config field "probes[${i}]" must not be sparse.`);
+    }
     const item = value[i];
     if (typeof item === "string") {
+      if (STRICT_CONTROL_CHARS_RE.test(item)) {
+        throw new VibecodeError("CONFIG_INVALID", `Config field "probes[${i}]" must not contain control characters.`);
+      }
       out.push(item);
     } else if (Array.isArray(item)) {
       const argv: string[] = [];
       for (let j = 0; j < item.length; j++) {
-        if (typeof item[j] !== "string") {
+        if (!Object.prototype.hasOwnProperty.call(item, j) || typeof item[j] !== "string") {
           throw new VibecodeError("CONFIG_INVALID", `Config field "probes[${i}][${j}]" must be a string.`);
         }
-        argv.push(item[j] as string);
+        const arg = item[j] as string;
+        if (STRICT_CONTROL_CHARS_RE.test(arg)) {
+          throw new VibecodeError("CONFIG_INVALID", `Config field "probes[${i}][${j}]" must not contain control characters.`);
+        }
+        argv.push(arg);
       }
       out.push(argv);
-    } else if (isPlainObjectSafe(item) && Array.isArray(item.args) && item.args.every((a) => typeof a === "string")) {
+    } else if (isPlainObjectSafe(item) && Array.isArray(item.args)) {
+      assertNoForbiddenObjectKeysDeep(item, `probes[${i}]`);
+      for (let j = 0; j < item.args.length; j++) {
+        if (!Object.prototype.hasOwnProperty.call(item.args, j) || typeof item.args[j] !== "string") {
+          throw new VibecodeError("CONFIG_INVALID", `Config field "probes[${i}].args[${j}]" must be a string.`);
+        }
+        if (STRICT_CONTROL_CHARS_RE.test(item.args[j] as string)) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Config field "probes[${i}].args[${j}]" must not contain control characters.`
+          );
+        }
+      }
+      if (item.name !== undefined) {
+        if (typeof item.name !== "string" || STRICT_CONTROL_CHARS_RE.test(item.name)) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Config field "probes[${i}].name" must be a string without control characters.`
+          );
+        }
+      }
+      if (item.stdin !== undefined) {
+        if (typeof item.stdin !== "string" || item.stdin.includes("\0")) {
+          throw new VibecodeError(
+            "CONFIG_INVALID",
+            `Config field "probes[${i}].stdin" must be a string without NUL bytes.`
+          );
+        }
+      }
+      if (item.env !== undefined) {
+        validateStringRecord(item.env, `probes[${i}].env`);
+      }
       out.push(item as unknown as CliProbeSpec);
     } else {
       throw new VibecodeError(
@@ -134,26 +226,74 @@ export function formatCommandSpecForDisplay(cmd: CommandSpec): string {
  */
 export function loadProjectConfig(cwd = process.cwd(), explicitPath?: string): LoadedProjectConfig | null {
   const root = path.resolve(cwd);
+  if (explicitPath !== undefined && STRICT_CONTROL_CHARS_RE.test(explicitPath)) {
+    throw new VibecodeError("CONFIG_INVALID", "Config path must not contain control characters.");
+  }
   const resolvedPath = explicitPath ? path.resolve(root, explicitPath) : path.join(root, DEFAULT_CONFIG_FILE);
 
   if (isInsideVaultDirectory(resolvedPath)) {
     throw new VibecodeError("CONFIG_INVALID", "Config path must not point inside a holdout vault directory.");
   }
-
-  if (!fs.existsSync(resolvedPath)) {
-    if (explicitPath) {
-      throw new VibecodeError("CONFIG_INVALID", `Config file not found: ${explicitPath}`);
-    }
-    return null;
+  const ancestorReal = resolvePathViaExistingAncestor(resolvedPath);
+  if (ancestorReal && isInsideVaultDirectory(ancestorReal)) {
+    throw new VibecodeError("CONFIG_INVALID", "Config path must not resolve inside a holdout vault directory.");
   }
 
-  if (fs.statSync(resolvedPath).isDirectory()) {
+  if (!explicitPath) {
+    const configDir = path.dirname(resolvedPath);
+    try {
+      const dirStat = fs.lstatSync(configDir);
+      if (dirStat.isSymbolicLink()) {
+        throw new VibecodeError("CONFIG_INVALID", "Config directory .vibecode must not be a symbolic link.");
+      }
+      if (!dirStat.isDirectory()) {
+        throw new VibecodeError("CONFIG_INVALID", `Config parent path is not a directory: ${configDir}`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof VibecodeError) throw err;
+      if (errorCode(err) !== "ENOENT") {
+        throw new VibecodeError("CONFIG_INVALID", `Failed to inspect config directory: ${errorMessage(err)}`);
+      }
+    }
+  }
+
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(resolvedPath);
+  } catch (err: unknown) {
+    if (errorCode(err) === "ENOENT") {
+      if (explicitPath) {
+        throw new VibecodeError("CONFIG_INVALID", `Config file not found: ${explicitPath}`);
+      }
+      return null;
+    }
+    throw new VibecodeError("CONFIG_INVALID", `Failed to inspect config file ${resolvedPath}: ${errorMessage(err)}`);
+  }
+
+  if (lstat.isSymbolicLink()) {
+    throw new VibecodeError("CONFIG_INVALID", `Refusing to load symlinked config file: ${resolvedPath}`);
+  }
+  if (lstat.isDirectory()) {
     throw new VibecodeError("CONFIG_INVALID", `Config path is a directory, expected a JSON file: ${resolvedPath}`);
+  }
+  if (!lstat.isFile()) {
+    throw new VibecodeError("CONFIG_INVALID", `Config path must be a regular file: ${resolvedPath}`);
+  }
+
+  const read = readBoundedFileUtf8(resolvedPath, MAX_CONFIG_BYTES, { noFollow: true, rejectBinary: true });
+  if (!read.ok) {
+    if (read.reason === "oversized") {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Config file ${resolvedPath} exceeds maximum size (${MAX_CONFIG_BYTES} bytes).`
+      );
+    }
+    throw new VibecodeError("CONFIG_INVALID", `Failed to read config file ${resolvedPath}: ${read.reason}`);
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(resolvedPath, "utf8"));
+    parsed = JSON.parse(read.text);
   } catch (err: unknown) {
     throw new VibecodeError("CONFIG_INVALID", `Failed to parse config file ${resolvedPath}: ${errorMessage(err)}`);
   }
@@ -162,7 +302,7 @@ export function loadProjectConfig(cwd = process.cwd(), explicitPath?: string): L
     throw new VibecodeError("CONFIG_INVALID", `Config file ${resolvedPath} must contain a top-level JSON object.`);
   }
 
-  for (const key of Object.keys(parsed)) {
+  for (const key of Object.getOwnPropertyNames(parsed)) {
     if (isForbiddenObjectKey(key)) {
       throw new VibecodeError("CONFIG_INVALID", `Config file contains forbidden key "${key}".`);
     }
@@ -173,11 +313,17 @@ export function loadProjectConfig(cwd = process.cwd(), explicitPath?: string): L
     if (typeof parsed.domain !== "string" || !parsed.domain.trim()) {
       throw new VibecodeError("CONFIG_INVALID", 'Config field "domain" must be a non-empty string.');
     }
+    if (STRICT_CONTROL_CHARS_RE.test(parsed.domain)) {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "domain" must not contain control characters.');
+    }
     config.domain = parsed.domain.trim();
   }
   if (parsed.name !== undefined) {
     if (typeof parsed.name !== "string" || !parsed.name.trim()) {
       throw new VibecodeError("CONFIG_INVALID", 'Config field "name" must be a non-empty string.');
+    }
+    if (STRICT_CONTROL_CHARS_RE.test(parsed.name)) {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "name" must not contain control characters.');
     }
     config.name = parsed.name.trim();
   }
@@ -203,17 +349,23 @@ export function loadProjectConfig(cwd = process.cwd(), explicitPath?: string): L
     if (typeof parsed.device !== "string" || !parsed.device.trim()) {
       throw new VibecodeError("CONFIG_INVALID", 'Config field "device" must be a non-empty string.');
     }
+    if (STRICT_CONTROL_CHARS_RE.test(parsed.device)) {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "device" must not contain control characters.');
+    }
     config.device = parsed.device.trim();
   }
   if (parsed.env !== undefined) {
     config.env = validateStringRecord(parsed.env, "env");
   }
   if (parsed.headers !== undefined) {
-    config.headers = validateStringRecord(parsed.headers, "headers");
+    config.headers = validateStringRecord(parsed.headers, "headers", { headerNames: true });
   }
   if (parsed.baseUrl !== undefined) {
     if (typeof parsed.baseUrl !== "string" || !parsed.baseUrl.trim()) {
       throw new VibecodeError("CONFIG_INVALID", 'Config field "baseUrl" must be a non-empty string.');
+    }
+    if (STRICT_CONTROL_CHARS_RE.test(parsed.baseUrl)) {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "baseUrl" must not contain control characters.');
     }
     config.baseUrl = parsed.baseUrl.trim();
   }

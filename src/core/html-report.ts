@@ -1,11 +1,19 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { artifactPath, ensureDir } from "./store.js";
+import { artifactPath, writeTextFileAtomically } from "./store.js";
 import {
+  STRICT_CONTROL_CHARS_RE,
+  escapeHtml,
+  hasCrossPlatformPathEscape,
   isForbiddenObjectKey,
+  isInsideVaultDirectory,
+  isPathWithinDir,
   isSensitiveHeaderName,
   isSensitiveKeyName,
-  redactSensitiveTextWithOptions
+  redactDeepValue,
+  redactSensitiveTextWithOptions,
+  resolvePathViaExistingAncestor
 } from "./security.js";
 import { redactHeaders } from "../ingestors/trace.js";
 import type {
@@ -17,6 +25,8 @@ import type {
   InvariantResult,
   ParityReport
 } from "./types.js";
+
+export { escapeHtml };
 
 const MAX_PNG_BYTES = 2 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -73,15 +83,6 @@ interface PreparedInvariantView {
   visuals: VisualBundle;
 }
 
-export function escapeHtml(value: string): string {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 function safeJsonForScript(value: unknown): string {
   return JSON.stringify(value)
     .replace(/</g, "\\u003c")
@@ -112,36 +113,6 @@ function redactHeaderRecord(headers: Record<string, string> | undefined): Record
     } else {
       out[safeKey] = redactSensitiveText(val);
     }
-  }
-  return out;
-}
-
-function sanitizeValue(value: unknown, depth = 0): unknown {
-  if (depth > 8) return "[TRUNCATED]";
-  if (typeof value === "string") return redactSensitiveText(value);
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValue(item, depth + 1));
-  }
-  const obj = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(obj)) {
-    if (entry === undefined || isForbiddenObjectKey(key)) continue;
-    const safeKey = redactSensitiveText(key);
-    if (isForbiddenObjectKey(safeKey)) continue;
-    if (key.toLowerCase() === "headers" && isRecord(entry)) {
-      const strHeaders: Record<string, string> = {};
-      for (const [hk, hv] of Object.entries(entry)) {
-        if (hv !== undefined && hv !== null && !isForbiddenObjectKey(hk)) strHeaders[hk] = String(hv);
-      }
-      out[safeKey] = redactHeaderRecord(strHeaders);
-      continue;
-    }
-    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key)) {
-      out[safeKey] = "[REDACTED]";
-      continue;
-    }
-    out[safeKey] = sanitizeValue(entry, depth + 1);
   }
   return out;
 }
@@ -194,45 +165,116 @@ function statusBadgeClass(status: string): string {
   }
 }
 
-function readPngDataUri(filePath: string): { uri: string | null; note?: string } {
+interface PngCandidate {
+  filePath: string;
+  allowOsTmp: boolean;
+}
+
+function resolveRealBaseDir(dir: string): string {
+  const resolved = path.resolve(dir);
   try {
-    if (!filePath || !fs.existsSync(filePath)) return { uri: null };
-    const stat = fs.statSync(filePath);
+    if (fs.existsSync(resolved)) {
+      return fs.realpathSync(resolved);
+    }
+  } catch {
+    // ignore realpath error
+  }
+  return resolvePathViaExistingAncestor(resolved) ?? resolved;
+}
+
+function readPngDataUri(
+  filePath: string,
+  options: { workspaceDir?: string; allowOsTmp?: boolean } = {}
+): { uri: string | null; note?: string } {
+  let fd: number | null = null;
+  try {
+    if (!filePath || STRICT_CONTROL_CHARS_RE.test(filePath)) return { uri: null };
+    if (isInsideVaultDirectory(filePath)) return { uri: null };
+
+    const lstat = fs.lstatSync(filePath);
+    if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.size <= 0) return { uri: null };
+
+    const viaAncestor = resolvePathViaExistingAncestor(filePath);
+    if (!viaAncestor || isInsideVaultDirectory(viaAncestor)) return { uri: null };
+    const realFile = fs.realpathSync(filePath);
+    if (isInsideVaultDirectory(realFile)) return { uri: null };
+
+    const realWorkspace = resolveRealBaseDir(options.workspaceDir ?? process.cwd());
+    let allowed = isPathWithinDir(realFile, realWorkspace, { allowEqual: false });
+    if (!allowed && options.allowOsTmp) {
+      const realTmp = resolveRealBaseDir(os.tmpdir());
+      allowed = isPathWithinDir(realFile, realTmp, { allowEqual: false });
+    }
+    if (!allowed) return { uri: null };
+
+    const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
+    const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size <= 0) return { uri: null };
     if (stat.size > MAX_PNG_BYTES) {
       return { uri: null, note: `Skipped PNG larger than 2 MB (${(stat.size / (1024 * 1024)).toFixed(2)} MB)` };
     }
-    const buf = fs.readFileSync(filePath);
-    if (buf.length < PNG_SIGNATURE.length || !buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+    const buf = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const n = fs.readSync(fd, buf, offset, stat.size - offset, null);
+      if (n <= 0) break;
+      offset += n;
+    }
+    if (offset < PNG_SIGNATURE.length || !buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
       return { uri: null };
     }
-    return { uri: `data:image/png;base64,${buf.toString("base64")}` };
+    return { uri: `data:image/png;base64,${buf.subarray(0, offset).toString("base64")}` };
   } catch {
     return { uri: null };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
   }
 }
 
-function resolveCandidateFilePaths(rawPath: string, workspaceDir?: string): string[] {
-  const candidates: string[] = [];
+function resolveArtifactPaths(rawPath: string, workspaceDir?: string): PngCandidate[] {
+  if (typeof rawPath !== "string" || STRICT_CONTROL_CHARS_RE.test(rawPath)) return [];
   const trimmed = rawPath.trim();
-  if (!trimmed) return candidates;
-  if (path.isAbsolute(trimmed)) {
-    candidates.push(trimmed);
-  } else if (workspaceDir) {
-    candidates.push(path.resolve(workspaceDir, trimmed));
-    candidates.push(artifactPath(trimmed, workspaceDir));
-  } else {
-    candidates.push(path.resolve(trimmed));
+  if (!trimmed || path.isAbsolute(trimmed) || hasCrossPlatformPathEscape(trimmed) || isInsideVaultDirectory(trimmed)) {
+    return [];
   }
-  return candidates;
+  const baseDir = workspaceDir ? path.resolve(workspaceDir) : process.cwd();
+  return [
+    { filePath: artifactPath(trimmed, baseDir), allowOsTmp: false },
+    { filePath: path.resolve(baseDir, trimmed), allowOsTmp: false }
+  ];
 }
 
-function firstExistingPng(pathsToTry: string[]): { uri: string | null; note?: string } {
+function resolveCandidateFilePaths(rawPath: string, workspaceDir?: string): PngCandidate[] {
+  if (typeof rawPath !== "string" || STRICT_CONTROL_CHARS_RE.test(rawPath)) return [];
+  const trimmed = rawPath.trim();
+  if (!trimmed || isInsideVaultDirectory(trimmed)) return [];
+  if (path.isAbsolute(trimmed)) {
+    return [{ filePath: trimmed, allowOsTmp: true }];
+  }
+  if (hasCrossPlatformPathEscape(trimmed)) return [];
+  const baseDir = workspaceDir ? path.resolve(workspaceDir) : process.cwd();
+  return [
+    { filePath: path.resolve(baseDir, trimmed), allowOsTmp: false },
+    { filePath: artifactPath(trimmed, baseDir), allowOsTmp: false }
+  ];
+}
+
+function firstExistingPng(pathsToTry: PngCandidate[], workspaceDir?: string): { uri: string | null; note?: string } {
   const seen = new Set<string>();
   for (const candidate of pathsToTry) {
-    if (!candidate || seen.has(candidate)) continue;
-    seen.add(candidate);
-    const loaded = readPngDataUri(candidate);
+    if (!candidate.filePath || seen.has(candidate.filePath)) continue;
+    seen.add(candidate.filePath);
+    const loaded = readPngDataUri(candidate.filePath, {
+      workspaceDir,
+      allowOsTmp: candidate.allowOsTmp
+    });
     if (loaded.uri || loaded.note) return loaded;
   }
   return { uri: null };
@@ -247,25 +289,14 @@ function resolveVisualBundle(
   const omittedNotes: string[] = [];
 
   // Reference PNG candidates
-  const refPaths: string[] = [];
+  const refPaths: PngCandidate[] = [];
   const refKey = invariant?.input?.referenceArtifact;
   if (typeof refKey === "string" && refKey.trim()) {
     const mapped = contract.artifacts?.files?.[refKey];
     if (typeof mapped === "string" && mapped.trim()) {
-      if (workspaceDir) {
-        refPaths.push(artifactPath(mapped, workspaceDir));
-        refPaths.push(path.resolve(workspaceDir, mapped));
-      } else {
-        refPaths.push(artifactPath(mapped));
-      }
+      refPaths.push(...resolveArtifactPaths(mapped, workspaceDir));
     }
-    if (workspaceDir) {
-      refPaths.push(artifactPath(refKey, workspaceDir));
-      refPaths.push(path.resolve(workspaceDir, refKey));
-    } else {
-      refPaths.push(artifactPath(refKey));
-      refPaths.push(path.resolve(refKey));
-    }
+    refPaths.push(...resolveArtifactPaths(refKey, workspaceDir));
   }
   const refFromMetrics =
     (typeof result.metrics?.referencePath === "string" && result.metrics.referencePath) ||
@@ -277,7 +308,7 @@ function resolveVisualBundle(
   }
 
   // Candidate PNG candidates
-  const candPaths: string[] = [];
+  const candPaths: PngCandidate[] = [];
   const candRaw = [
     result.metrics?.candidatePath,
     result.metrics?.candidatePngPath,
@@ -293,7 +324,7 @@ function resolveVisualBundle(
   }
 
   // Diff Heatmap PNG candidates
-  const diffPaths: string[] = [];
+  const diffPaths: PngCandidate[] = [];
   const diffRaw = [
     result.metrics?.diffPngPath,
     result.metrics?.diffPng,
@@ -307,9 +338,9 @@ function resolveVisualBundle(
     }
   }
 
-  const refLoaded = firstExistingPng(refPaths);
-  const candLoaded = firstExistingPng(candPaths);
-  const diffLoaded = firstExistingPng(diffPaths);
+  const refLoaded = firstExistingPng(refPaths, workspaceDir);
+  const candLoaded = firstExistingPng(candPaths, workspaceDir);
+  const diffLoaded = firstExistingPng(diffPaths, workspaceDir);
 
   if (refLoaded.note) omittedNotes.push(`Reference: ${refLoaded.note}`);
   if (candLoaded.note) omittedNotes.push(`Candidate: ${candLoaded.note}`);
@@ -344,14 +375,26 @@ function extractDiffViews(diff: Record<string, unknown> | undefined): {
     }
   }
 
-  const rest: Record<string, unknown> = {};
+  const restRaw: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(diff)) {
+    if (isForbiddenObjectKey(key) || val === undefined) continue;
     if (key === "diffPng" || key === "diffPath" || key === "diffPngPath" || key === "candidatePath" || key === "referencePath") {
       continue;
     }
     if (unifiedDiff && (key === "goldenStdout" || key === "unified")) continue;
-    rest[key] = sanitizeValue(val);
+    restRaw[key] = val;
   }
+
+  const rest =
+    Object.keys(restRaw).length > 0
+      ? (redactDeepValue(restRaw, {
+          maxDepth: 8,
+          redactText: redactSensitiveText,
+          sensitiveKeyMode: "value",
+          sanitizeNonFiniteNumbers: true,
+          truncatedToken: "[TRUNCATED]"
+        }) as Record<string, unknown>)
+      : {};
 
   const jsonDiff = Object.keys(rest).length > 0 ? JSON.stringify(rest, null, 2) : null;
   return { unifiedDiff, jsonDiff };
@@ -531,7 +574,7 @@ function renderVisualCompareHtml(invId: string, visuals: VisualBundle): string {
       ? `<button type="button" class="btn-ghost diff-toggle-btn" data-diff-toggle aria-pressed="false">Diff Heatmap</button>`
       : "";
     const diffLayer = hasDiff
-      ? `<img class="compare-img compare-diff-layer" src="${visuals.diffUri}" alt="Pixel diff heatmap for ${safeId}" hidden>`
+      ? `<img class="compare-img compare-diff-layer" src="${escapeHtml(visuals.diffUri!)}" alt="Pixel diff heatmap for ${safeId}" hidden>`
       : "";
 
     return `
@@ -544,9 +587,9 @@ function renderVisualCompareHtml(invId: string, visuals: VisualBundle): string {
           </div>
         </div>
         <div class="compare-stage" style="--pos: 50%;" data-compare-stage>
-          <img class="compare-img compare-base" src="${visuals.candidateUri}" alt="Candidate image for ${safeId}">
+          <img class="compare-img compare-base" src="${escapeHtml(visuals.candidateUri!)}" alt="Candidate image for ${safeId}">
           <div class="compare-overlay" data-compare-overlay>
-            <img class="compare-img compare-ref" src="${visuals.referenceUri}" alt="Reference image for ${safeId}">
+            <img class="compare-img compare-ref" src="${escapeHtml(visuals.referenceUri!)}" alt="Reference image for ${safeId}">
           </div>
           ${diffLayer}
           <div class="compare-divider" data-compare-divider aria-hidden="true">
@@ -572,17 +615,17 @@ function renderVisualCompareHtml(invId: string, visuals: VisualBundle): string {
   const singleCards: string[] = [];
   if (hasRef) {
     singleCards.push(
-      `<figure class="single-img-card"><figcaption>Reference</figcaption><img src="${visuals.referenceUri}" alt="Reference image for ${safeId}"></figure>`
+      `<figure class="single-img-card"><figcaption>Reference</figcaption><img src="${escapeHtml(visuals.referenceUri!)}" alt="Reference image for ${safeId}"></figure>`
     );
   }
   if (hasCand) {
     singleCards.push(
-      `<figure class="single-img-card"><figcaption>Candidate</figcaption><img src="${visuals.candidateUri}" alt="Candidate image for ${safeId}"></figure>`
+      `<figure class="single-img-card"><figcaption>Candidate</figcaption><img src="${escapeHtml(visuals.candidateUri!)}" alt="Candidate image for ${safeId}"></figure>`
     );
   }
   if (hasDiff) {
     singleCards.push(
-      `<figure class="single-img-card"><figcaption>Diff Heatmap</figcaption><img src="${visuals.diffUri}" alt="Diff heatmap for ${safeId}"></figure>`
+      `<figure class="single-img-card"><figcaption>Diff Heatmap</figcaption><img src="${escapeHtml(visuals.diffUri!)}" alt="Diff heatmap for ${safeId}"></figure>`
     );
   }
 
@@ -1678,9 +1721,5 @@ export function writeHtmlReport(workspaceDir: string, options: WriteHtmlReportOp
     ...options,
     workspaceDir: options.workspaceDir ?? resolvedWorkspace
   });
-  ensureDir(path.dirname(outPath));
-  const tmpPath = `${outPath}.tmp`;
-  fs.writeFileSync(tmpPath, html, "utf8");
-  fs.renameSync(tmpPath, outPath);
-  return outPath;
+  return writeTextFileAtomically(outPath, html);
 }

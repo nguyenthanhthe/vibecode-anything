@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import {
+  allocateUniqueId,
+  buildSafeProbeUrl,
+  safeFetchBounded,
+  sanitizeHttpBaseUrl,
+  slugifyId
+} from "../core/http-client.js";
 import { validateContract } from "../core/schema.js";
 import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders, redactHeaders } from "./trace.js";
 import type {
@@ -816,86 +823,14 @@ async function fetchJson(
     timeoutMs?: number;
   } = {}
 ): Promise<HttpResponseObservation> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  const upperMethod = method.toUpperCase();
-  const canHaveBody = upperMethod !== "GET" && upperMethod !== "HEAD";
-  const serializedBody =
-    !canHaveBody || body === undefined || body === null
-      ? undefined
-      : typeof body === "string"
-        ? body
-        : JSON.stringify(body);
-  try {
-    const res = await fetch(url, {
-      method: upperMethod,
-      headers,
-      body: serializedBody,
-      signal: ctrl.signal
-    });
-    const text = await res.text();
-    let json: unknown = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      // ignore non-JSON body
-    }
-    const headersObj: Record<string, string> = {};
-    for (const [k, v] of res.headers.entries()) headersObj[k.toLowerCase()] = v;
-    return { status: res.status, headers: headersObj, text, json };
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-function buildProbeUrl(baseUrl: string, pathname: string, query: Record<string, string>): string {
-  const normalizedBase = /^https?:\/\//i.test(baseUrl) ? baseUrl : `http://${baseUrl}`;
-  const baseObj = new URL(normalizedBase);
-  baseObj.username = "";
-  baseObj.password = "";
-  const basePath = baseObj.pathname.replace(/\/$/, "");
-  const cleanPath = pathname.startsWith("/") ? pathname : `/${pathname}`;
-  const url = new URL(baseObj.origin);
-  url.pathname = `${basePath}${cleanPath}` || "/";
-  for (const [k, v] of Object.entries(query)) {
-    url.searchParams.set(k, v);
-  }
-  return url.toString();
-}
-
-function sanitizeBaseUrl(rawBase: string): string {
-  try {
-    const normalized = /^https?:\/\//i.test(rawBase) ? rawBase : `http://${rawBase}`;
-    const u = new URL(normalized);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
-    const basePath = u.pathname.replace(/\/+$/, "");
-    return `${u.origin}${basePath}`;
-  } catch {
-    return "";
-  }
-}
-
-function slugify(text: string, fallback = "root"): string {
-  const s = String(text || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  return s || fallback;
-}
-
-function uniqueId(base: string, used: Set<string>): string {
-  let id = slugify(base, "inv");
-  if (!id.startsWith("inv-")) id = `inv-${id}`;
-  if (!used.has(id)) {
-    used.add(id);
-    return id;
-  }
-  let n = 2;
-  while (used.has(`${id}-${n}`)) n += 1;
-  const out = `${id}-${n}`;
-  used.add(out);
-  return out;
+  const res = await safeFetchBounded(url, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  return { status: res.status, headers: res.headers, text: res.text, json: res.json };
 }
 
 function validateInvariantsOrThrow(invariants: Invariant[]): void {
@@ -1007,13 +942,13 @@ export async function ingestCurl(options: IngestOptions = {}, deps: IngestDeps =
     const req = entry.request;
     const probeHeaders = mergeHeaders(entry.runtimeHeaders, globalHeaders);
     const persistedHeaders = stripSensitiveHeaders(mergeHeaders(req.headers, globalHeaders)).safe;
-    const probeUrl = baseUrlOverride ? buildProbeUrl(baseUrlOverride, req.pathname, req.query) : req.url;
 
     let observed: HttpResponseObservation | null = null;
     let probeFailed: unknown = null;
 
     if (!offline) {
       try {
+        const probeUrl = baseUrlOverride ? buildSafeProbeUrl(baseUrlOverride, req.pathname, req.query) : req.url;
         observed = await doFetch(probeUrl, {
           method: req.method,
           headers: probeHeaders,
@@ -1058,7 +993,7 @@ export async function ingestCurl(options: IngestOptions = {}, deps: IngestDeps =
     };
 
     invariants.push({
-      id: uniqueId(`inv-curl-${req.method.toLowerCase()}-${slugify(req.pathname)}`, usedIds),
+      id: allocateUniqueId(`inv-curl-${req.method.toLowerCase()}-${slugifyId(req.pathname)}`, usedIds),
       domain: "api",
       type: "http",
       severity: "hard",
@@ -1073,7 +1008,7 @@ export async function ingestCurl(options: IngestOptions = {}, deps: IngestDeps =
 
   validateInvariantsOrThrow(invariants);
 
-  const safeBaseUrl = (baseUrlOverride ? sanitizeBaseUrl(baseUrlOverride) : "") || firstOrigin || undefined;
+  const safeBaseUrl = (baseUrlOverride ? sanitizeHttpBaseUrl(baseUrlOverride) : "") || firstOrigin || undefined;
 
   return {
     domain: "api",

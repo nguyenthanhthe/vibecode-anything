@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchBounded } from "../core/http-client.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
 import {
@@ -448,25 +449,15 @@ async function nativeFetchWithCookies(
   url: string,
   { method = "GET", headers = {}, body, timeoutMs = DEFAULT_TIMEOUT_MS }: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number } = {}
 ): Promise<HttpWorkflowObservation> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const payload = body === undefined || body === null ? undefined : typeof body === "string" ? body : JSON.stringify(body);
-    const res = await fetch(url, { method, headers, body: payload, signal: ctrl.signal });
-    const text = await res.text();
-    let json: unknown = null;
-    try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
-    const headersObj: Record<string, string> = {};
-    for (const [k, v] of res.headers.entries()) headersObj[k.toLowerCase()] = v;
-    const getSetCookie = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
-    const rawSetCookies = typeof getSetCookie === "function"
-      ? getSetCookie.call(res.headers)
-      : headersObj["set-cookie"] ? [headersObj["set-cookie"]] : [];
-    const setCookies = rawSetCookies.flatMap((h) => splitSetCookieHeader(h));
-    return { status: res.status, headers: headersObj, text, json, setCookies };
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await safeFetchBounded(url, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  const setCookies = res.setCookies.flatMap((h) => splitSetCookieHeader(h));
+  return { status: res.status, headers: res.headers, text: res.text, json: res.json, setCookies };
 }
 
 function parseSteps(raw: unknown): HttpWorkflowStep[] | null {

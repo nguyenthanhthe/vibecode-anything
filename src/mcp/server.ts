@@ -30,6 +30,7 @@ import { auditContractStrength, type MutationAuditReport } from "../diagnostics/
 import { analyzeTrends, appendTrendEntry, MAX_TREND_ENTRIES, readTrendEntries, type TrendReport } from "../diagnostics/trends.js";
 import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
+import { validateHttpUrlNoSsrf } from "../core/net-security.js";
 import {
   STRICT_CONTROL_CHARS_RE,
   defineOwnProp,
@@ -746,9 +747,10 @@ function expandLeadingTildeCandidates(rawPath: string, rootDir?: string): string
   return [primary];
 }
 
-function isPureHttpUrlToken(raw: string): boolean {
+function isPureHttpUrlToken(raw: string, options: { allowWs?: boolean } = {}): boolean {
   const s = raw.trim();
-  if (!/^https?:\/\/[^\s"'`;|<>()\r\n\\]+$/i.test(s)) return false;
+  const schemePrefix = options.allowWs ? "(?:https?|wss?)" : "https?";
+  if (!new RegExp(`^${schemePrefix}:\\/\\/[^\\s"'\`;|<>\\r\\n\\\\]+$`, "i").test(s)) return false;
   if (s.includes("&&") || s.includes("$(") || s.includes("${") || /\$[A-Za-z_]/.test(s)) return false;
   if (s.includes("&")) {
     if (/[{}]/.test(s)) return false;
@@ -759,7 +761,11 @@ function isPureHttpUrlToken(raw: string): boolean {
   }
   try {
     const u = new URL(s);
-    return u.protocol === "http:" || u.protocol === "https:";
+    return (
+      u.protocol === "http:" ||
+      u.protocol === "https:" ||
+      (options.allowWs === true && (u.protocol === "ws:" || u.protocol === "wss:"))
+    );
   } catch {
     return false;
   }
@@ -1439,7 +1445,7 @@ function assertNoVaultAccessInText(rootDir: string, rawText: string, fieldName: 
       `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(rawText, true)}`
     );
   }
-  if (isPureHttpUrlToken(rawText)) return;
+  if (isPureHttpUrlToken(rawText, { allowWs: true })) return;
   if (commandTokensTargetVaultOrHoldout(rawText, rootDir)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
@@ -1531,6 +1537,15 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
     }
   };
 
+  const checkInlineUrlCandidate = (rawUrl: string | undefined): void => {
+    if (!rawUrl) return;
+    const val = rawUrl.trim();
+    if (!val) return;
+    if (/^(?:https?|wss?):\/\//i.test(val)) {
+      validateMcpHttpUrl(val, fieldName, { allowWs: true, allowUserinfo: true, errorCode: "CONTRACT_INVALID" });
+    }
+  };
+
   for (const line of lines) {
     const trimmedLine = line.trim();
     if (!trimmedLine || trimmedLine.startsWith("#")) continue;
@@ -1557,6 +1572,10 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
           checkFileCandidate(consumeVal());
         } else if (flag === "--cookie") {
           checkCookieValue(consumeVal());
+        } else if (flag === "--url") {
+          checkInlineUrlCandidate(consumeVal());
+        } else if (inlineVal !== undefined) {
+          checkInlineUrlCandidate(inlineVal);
         }
         continue;
       }
@@ -1581,7 +1600,10 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
           }
           break;
         }
+        continue;
       }
+
+      checkInlineUrlCandidate(tok);
     }
   }
 }
@@ -1711,6 +1733,20 @@ function validateMcpTestCommand(rootDir: string, rawValue: string, fieldName: st
   }
 }
 
+function validateMcpHttpUrl(
+  rawUrl: string,
+  fieldName: string,
+  options: { allowWs?: boolean; allowUserinfo?: boolean; errorCode?: string } = {}
+): URL {
+  const parsed = parseSafeHttpBaseUrl(rawUrl, { allowWs: options.allowWs });
+  return validateHttpUrlNoSsrf(parsed.toString(), {
+    allowWs: options.allowWs,
+    allowUserinfo: options.allowUserinfo === true,
+    errorCode: options.errorCode ?? "CONTRACT_INVALID",
+    label: fieldName
+  });
+}
+
 function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: string | undefined, fieldName: string): void {
   const trimmed = rawSource.trim();
   if (!trimmed) return;
@@ -1725,9 +1761,17 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
     validateMcpTestCommand(rootDir, trimmed, fieldName);
     return;
   }
-  if (domain !== "cli" && domain !== "script" && isPureHttpUrlToken(trimmed)) {
+  if (
+    domain !== "cli" &&
+    domain !== "script" &&
+    (isPureHttpUrlToken(trimmed, { allowWs: true }) ||
+      ((domain === "web" || domain === "url" || domain === "api") && /^(?:https?|wss?):\/\//i.test(trimmed)))
+  ) {
     try {
-      parseSafeHttpBaseUrl(trimmed, { allowWs: domain === "api" });
+      validateMcpHttpUrl(trimmed, fieldName, {
+        allowWs: domain === "api" || !domain,
+        errorCode: "CONTRACT_INVALID"
+      });
     } catch (err: unknown) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
     }
@@ -1833,17 +1877,60 @@ function validateMcpEnv(rootDir: string, env: Record<string, string> | undefined
   }
 }
 
+function assertNoForbiddenMcpKeysDeep(value: unknown, fieldPath: string, depth = 0): void {
+  if (depth > 16 || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        assertNoForbiddenMcpKeysDeep(value[i], `${fieldPath}[${i}]`, depth + 1);
+      }
+    }
+    return;
+  }
+  if (!isPlainObjectSafe(value)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} must be a plain object.`);
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (isForbiddenObjectKey(key)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} contains forbidden key: ${redactMcpText(key)}`);
+    }
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc || !("value" in desc)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldPath}.${redactMcpText(key)} must be a plain data property.`);
+    }
+    assertNoForbiddenMcpKeysDeep(desc.value, `${fieldPath}.${key}`, depth + 1);
+  }
+}
+
 function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
   if (!Array.isArray(rawProbes)) return;
   for (let i = 0; i < rawProbes.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(rawProbes, i)) continue;
     const item = rawProbes[i];
     if (typeof item === "string") {
       assertNoVaultAccessInText(rootDir, item, `probes[${i}]`);
+      if (STRICT_CONTROL_CHARS_RE.test(item)) {
+        throw new VibecodeError("CONTRACT_INVALID", `probes[${i}] must not contain control characters.`);
+      }
     } else if (isPlainObjectSafe(item)) {
+      assertNoForbiddenMcpKeysDeep(item, `probes[${i}]`);
+      if (item.name !== undefined) {
+        if (typeof item.name !== "string") {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].name must be a string.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.name, `probes[${i}].name`);
+        if (STRICT_CONTROL_CHARS_RE.test(item.name)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].name must not contain control characters.`);
+        }
+      }
       if (Array.isArray(item.args)) {
         for (let j = 0; j < item.args.length; j++) {
           if (typeof item.args[j] === "string") {
-            assertNoVaultAccessInText(rootDir, item.args[j] as string, `probes[${i}].args[${j}]`);
+            const argStr = item.args[j] as string;
+            assertNoVaultAccessInText(rootDir, argStr, `probes[${i}].args[${j}]`);
+            if (STRICT_CONTROL_CHARS_RE.test(argStr)) {
+              throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].args[${j}] must not contain control characters.`);
+            }
           }
         }
       }
@@ -1851,12 +1938,22 @@ function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
         assertNoVaultAccessInText(rootDir, item.stdin, `probes[${i}].stdin`);
       }
       if (isPlainObjectSafe(item.env)) {
-        for (const [k, v] of Object.entries(item.env)) {
+        for (const k of Object.getOwnPropertyNames(item.env)) {
+          if (isForbiddenObjectKey(k)) {
+            throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env contains forbidden key: ${redactMcpText(k)}`);
+          }
+          if (STRICT_CONTROL_CHARS_RE.test(k)) {
+            throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env key must not contain control characters.`);
+          }
           if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
             throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env cannot override VIBECODE_VAULT_DIR.`);
           }
-          if (typeof v === "string") {
-            assertNoVaultAccessInText(rootDir, v, `probes[${i}].env.${k}`);
+          const desc = Object.getOwnPropertyDescriptor(item.env, k);
+          if (desc && "value" in desc && typeof desc.value === "string") {
+            assertNoVaultAccessInText(rootDir, desc.value, `probes[${i}].env.${k}`);
+            if (STRICT_CONTROL_CHARS_RE.test(desc.value)) {
+              throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env.${redactMcpText(k)} must not contain control characters.`);
+            }
           }
         }
       }
@@ -1947,13 +2044,21 @@ function validateMcpTargetForDomain(
     validateMcpTestCommand(rootDir, trimmed, fieldName);
     return;
   }
-  if (STRICT_PATH_DOMAINS.has(lowerDomain) && !isPureHttpUrlToken(trimmed)) {
-    assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+  if (STRICT_PATH_DOMAINS.has(lowerDomain)) {
+    if (!isPureHttpUrlToken(trimmed, { allowWs: true })) {
+      assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+      return;
+    }
+    try {
+      validateMcpHttpUrl(trimmed, fieldName, { allowWs: false, errorCode: "CONTRACT_INVALID" });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
     return;
   }
   if (lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api") {
     try {
-      parseSafeHttpBaseUrl(trimmed, { allowWs: lowerDomain === "api" });
+      validateMcpHttpUrl(trimmed, fieldName, { allowWs: lowerDomain === "api", errorCode: "CONFIG_INVALID" });
     } catch (err: unknown) {
       throw new VibecodeError("CONFIG_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
     }
@@ -1984,9 +2089,26 @@ function validateMcpFallbackTargetForContract(
       (targetDomains.has("video") && !isOverridden("video")) ||
       (targetDomains.has("rea") && !isOverridden("rea")) ||
       (targetDomains.has("cli-anything") && !isOverridden("cli-anything"))) &&
-    !isPureHttpUrlToken(trimmed)
+    !isPureHttpUrlToken(trimmed, { allowWs: true })
   ) {
     assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+  } else if (
+    (targetDomains.has("web") && !isOverridden("web")) ||
+    (targetDomains.has("url") && !isOverridden("url")) ||
+    (targetDomains.has("api") && !isOverridden("api"))
+  ) {
+    validateMcpTargetForDomain(rootDir, targetDomains.has("api") ? "api" : "web", trimmed, fieldName);
+  } else if (
+    !targetDomains.has("cli") &&
+    !targetDomains.has("script") &&
+    !targetDomains.has("test") &&
+    (isPureHttpUrlToken(trimmed, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmed))
+  ) {
+    try {
+      validateMcpHttpUrl(trimmed, fieldName, { allowWs: true, errorCode: "CONFIG_INVALID" });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONFIG_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
   }
 }
 
@@ -2544,12 +2666,12 @@ export function createMcpServer({
   };
 
   async function statusPayload(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_status arguments must be an object.");
     }
     const allowedKeys = new Set(["includeTrends", "trendWindow"]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_status argument: ${redactMcpText(key)}`);
       }
     }
@@ -2701,8 +2823,26 @@ export function createMcpServer({
     if (trimmedTarget) {
       assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
       assertNotDisallowedUrlScheme(trimmedTarget, "target");
-      if (explicitDomain) {
+      if (fromTests) {
+        if (isPureHttpUrlToken(trimmedTarget, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmedTarget)) {
+          try {
+            validateMcpHttpUrl(trimmedTarget, "target", {
+              allowWs: true,
+              allowUserinfo: true,
+              errorCode: "CONTRACT_INVALID"
+            });
+          } catch (err: unknown) {
+            throw new VibecodeError("CONTRACT_INVALID", `target: ${redactMcpText(errorMessage(err))}`);
+          }
+        }
+      } else if (explicitDomain) {
         validateMcpTargetForDomain(rootDir, explicitDomain, trimmedTarget, "target");
+      } else if (isPureHttpUrlToken(trimmedTarget, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmedTarget)) {
+        try {
+          validateMcpHttpUrl(trimmedTarget, "target", { allowWs: true, errorCode: "CONTRACT_INVALID" });
+        } catch (err: unknown) {
+          throw new VibecodeError("CONTRACT_INVALID", `target: ${redactMcpText(errorMessage(err))}`);
+        }
       }
     }
     const baseUrl = typeof args.baseUrl === "string" && args.baseUrl.trim() ? args.baseUrl.trim() : undefined;
@@ -2710,7 +2850,7 @@ export function createMcpServer({
       assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
       assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
       try {
-        parseSafeHttpBaseUrl(baseUrl, { allowWs: explicitDomain === "api" });
+        validateMcpHttpUrl(baseUrl, "baseUrl", { allowWs: explicitDomain === "api", errorCode: "CONTRACT_INVALID" });
       } catch (err: unknown) {
         throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
       }
@@ -3170,12 +3310,12 @@ export function createMcpServer({
   }
 
   function toolDiscover(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_discover arguments must be an object.");
     }
     const allowedKeys = new Set(["dir", "maxDepth", "maxFiles"]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_discover argument: ${redactMcpText(key)}`);
       }
     }
@@ -3206,7 +3346,7 @@ export function createMcpServer({
   }
 
   async function toolLock(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_lock arguments must be an object.");
     }
     const allowedKeys = new Set([
@@ -3232,7 +3372,7 @@ export function createMcpServer({
       "holdoutRoutes"
     ]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_lock argument: ${redactMcpText(key)}`);
       }
     }
@@ -3266,7 +3406,10 @@ export function createMcpServer({
       assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
       assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
       try {
-        parseSafeHttpBaseUrl(baseUrl, { allowWs: domain?.toLowerCase() === "api" });
+        validateMcpHttpUrl(baseUrl, "baseUrl", {
+          allowWs: domain?.toLowerCase() === "api",
+          errorCode: "CONTRACT_INVALID"
+        });
       } catch (err: unknown) {
         throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
       }
@@ -3350,11 +3493,21 @@ export function createMcpServer({
         resolveMcpContainedDir(rootDir, target, "target");
       } else if (effectiveDomain === "android" || effectiveDomain === "test") {
         validateMcpTargetForDomain(rootDir, effectiveDomain, target, "target");
-      } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !isPureHttpUrlToken(target)) {
+      } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !isPureHttpUrlToken(target, { allowWs: true })) {
         if (/^file:\/\//i.test(target)) {
           throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
         }
         assertMcpPathContainedInWorkspace(rootDir, target, "target");
+      } else if (
+        effectiveDomain === "web" ||
+        effectiveDomain === "url" ||
+        effectiveDomain === "api" ||
+        (effectiveDomain !== "cli" &&
+          effectiveDomain !== "script" &&
+          effectiveDomain !== "test" &&
+          (isPureHttpUrlToken(target, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(target)))
+      ) {
+        validateMcpTargetForDomain(rootDir, effectiveDomain || "web", target, "target");
       }
     }
 
@@ -3606,12 +3759,12 @@ export function createMcpServer({
   }
 
   async function toolDiagnose(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_diagnose arguments must be an object.");
     }
     const allowedKeys = new Set(["includeVisualHeatmap", "maxBriefChars", "briefOnly", "includeStrength"]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diagnose argument: ${redactMcpText(key)}`);
       }
     }
@@ -3963,8 +4116,16 @@ export function createMcpServer({
     promptName: string,
     args: Record<string, unknown>
   ): { ok: true; text: string } | { ok: false; message: string } {
+    if (!isPlainObjectSafe(args)) {
+      return { ok: false, message: "prompts/get arguments must be a plain object" };
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (isForbiddenObjectKey(key)) {
+        return { ok: false, message: `prompts/get argument "${redactMcpText(key)}" is not allowed` };
+      }
+    }
     const parseOptString = (key: string): { ok: true; value?: string } | { ok: false; message: string } => {
-      const val = args[key];
+      const val = Object.prototype.hasOwnProperty.call(args, key) ? args[key] : undefined;
       if (val === undefined) return { ok: true };
       if (typeof val !== "string") {
         return { ok: false, message: `prompts/get argument "${key}" must be a string` };
@@ -4287,7 +4448,7 @@ export function createMcpServer({
   }
 
   async function handleSingle(msg: unknown): Promise<JsonRpcResponse | null> {
-    const isObject = msg !== null && typeof msg === "object" && !Array.isArray(msg);
+    const isObject = isPlainObjectSafe(msg);
     const rec = isObject ? (msg as Record<string, unknown>) : null;
     const rawId = rec && Object.prototype.hasOwnProperty.call(rec, "id") ? rec.id : undefined;
     const hasId = rawId !== undefined;
@@ -4305,13 +4466,18 @@ export function createMcpServer({
     if (!rec || typeof rec.method !== "string" || rec.method.length === 0) {
       return invalidRequest("Invalid Request: expected a JSON-RPC 2.0 object with a method");
     }
+    for (const key of Object.getOwnPropertyNames(rec)) {
+      if (isForbiddenObjectKey(key)) {
+        return invalidRequest(`Invalid Request: forbidden property "${redactMcpText(key)}"`);
+      }
+    }
     if (rec.jsonrpc !== undefined && rec.jsonrpc !== "2.0") {
       return invalidRequest('Invalid Request: jsonrpc must be "2.0"');
     }
 
     switch (rec.method) {
       case "initialize": {
-        const params = rec.params && typeof rec.params === "object" && !Array.isArray(rec.params)
+        const params = isPlainObjectSafe(rec.params)
           ? (rec.params as Record<string, unknown>)
           : null;
         const requested = params && typeof params.protocolVersion === "string" ? params.protocolVersion : null;
@@ -4336,14 +4502,19 @@ export function createMcpServer({
         return reply({ tools: TOOLS });
       case "tools/call": {
         const params = rec.params;
-        if (params !== undefined && (params === null || typeof params !== "object" || Array.isArray(params))) {
+        if (params !== undefined && !isPlainObjectSafe(params)) {
           return fail(INVALID_PARAMS, "tools/call params must be an object");
         }
         const paramsObj = (params as Record<string, unknown> | undefined) || {};
+        for (const key of Object.getOwnPropertyNames(paramsObj)) {
+          if (isForbiddenObjectKey(key)) {
+            return fail(INVALID_PARAMS, `tools/call params contains forbidden key: ${redactMcpText(key)}`);
+          }
+        }
         const name = paramsObj.name;
         if (typeof name !== "string" || !name) return fail(INVALID_PARAMS, "tools/call requires params.name");
         const rawArgs = paramsObj.arguments;
-        if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+        if (rawArgs !== undefined && !isPlainObjectSafe(rawArgs)) {
           return fail(INVALID_PARAMS, "tools/call params.arguments must be a plain object");
         }
         const args = (rawArgs as Record<string, unknown> | undefined) || {};
@@ -4360,8 +4531,11 @@ export function createMcpServer({
         return reply({ resources: RESOURCES });
       case "resources/read": {
         const params = rec.params;
-        const uri = params && typeof params === "object" && !Array.isArray(params)
-          ? (params as Record<string, unknown>).uri
+        if (params !== undefined && !isPlainObjectSafe(params)) {
+          return fail(INVALID_PARAMS, "resources/read params must be an object");
+        }
+        const uri = isPlainObjectSafe(params) && Object.prototype.hasOwnProperty.call(params, "uri")
+          ? params.uri
           : undefined;
         if (typeof uri !== "string" || !uri) return fail(INVALID_PARAMS, "resources/read requires params.uri");
         try {
@@ -4375,16 +4549,21 @@ export function createMcpServer({
         return reply({ prompts: PROMPTS });
       case "prompts/get": {
         const params = rec.params;
-        if (params === null || typeof params !== "object" || Array.isArray(params)) {
+        if (!isPlainObjectSafe(params)) {
           return fail(INVALID_PARAMS, "prompts/get params must be an object");
         }
         const paramsObj = params as Record<string, unknown>;
+        for (const key of Object.getOwnPropertyNames(paramsObj)) {
+          if (isForbiddenObjectKey(key)) {
+            return fail(INVALID_PARAMS, `prompts/get params contains forbidden key: ${redactMcpText(key)}`);
+          }
+        }
         const name = paramsObj.name;
         if (typeof name !== "string" || !name) {
           return fail(INVALID_PARAMS, "prompts/get requires params.name");
         }
         const rawArgs = paramsObj.arguments;
-        if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+        if (rawArgs !== undefined && !isPlainObjectSafe(rawArgs)) {
           return fail(INVALID_PARAMS, "prompts/get params.arguments must be a plain object");
         }
         const promptDef = PROMPTS.find((p) => p.name === name);
@@ -4392,6 +4571,11 @@ export function createMcpServer({
           return fail(INVALID_PARAMS, `Unknown prompt: ${redactMcpText(name)}`);
         }
         const promptArgs = (rawArgs as Record<string, unknown> | undefined) || {};
+        for (const key of Object.getOwnPropertyNames(promptArgs)) {
+          if (isForbiddenObjectKey(key)) {
+            return fail(INVALID_PARAMS, `prompts/get arguments contains forbidden key: ${redactMcpText(key)}`);
+          }
+        }
         try {
           const rendered = buildPromptText(promptDef.name, promptArgs);
           if (!rendered.ok) {
@@ -4448,7 +4632,7 @@ export function createMcpServer({
       if (response) write(response);
     } catch (err: unknown) {
       const id =
-        msg && typeof msg === "object" && !Array.isArray(msg) &&
+        isPlainObjectSafe(msg) &&
         (typeof (msg as Record<string, unknown>).id === "string" || typeof (msg as Record<string, unknown>).id === "number")
           ? (msg as Record<string, unknown>).id
           : null;

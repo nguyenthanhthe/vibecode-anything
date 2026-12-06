@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { allocateUniqueId, buildSafeProbeUrl, safeFetchBounded, slugifyId } from "../core/http-client.js";
+import { validateHttpUrlNoSsrf } from "../core/net-security.js";
 import { parseYaml } from "../core/yaml.js";
 import { mergeHeaders, redactHeaders } from "./trace.js";
 import type {
@@ -62,24 +64,14 @@ async function fetchJson(
     timeoutMs?: number;
   } = {}
 ): Promise<HttpResponseObservation> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body === undefined || body === null ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
-      signal: ctrl.signal
-    });
-    const text = await res.text();
-    let json: unknown = null;
-    try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
-    const headersObj: Record<string, string> = {};
-    for (const [k, v] of res.headers.entries()) headersObj[k.toLowerCase()] = v;
-    return { status: res.status, headers: headersObj, text, json };
-  } finally {
-    clearTimeout(t);
-  }
+  const res = await safeFetchBounded(url, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  return { status: res.status, headers: res.headers, text: res.text, json: res.json };
 }
 
 function normalizeEndpoint(ep: string | ApiEndpointOption): NormalizedEndpoint | null {
@@ -108,45 +100,21 @@ function normalizeEndpoint(ep: string | ApiEndpointOption): NormalizedEndpoint |
 }
 
 function buildApiUrl(base: string, p: string, query?: Record<string, string | number | boolean>): string {
-  const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
-  const baseObj = new URL(baseUrl);
-  let url: URL;
+  const queryRecord: Record<string, string> | undefined = isObject(query)
+    ? Object.fromEntries(
+        Object.entries(query)
+          .filter(([, v]) => v !== undefined && v !== null)
+          .map(([k, v]) => [k, String(v)])
+      )
+    : undefined;
   if (/^https?:\/\//i.test(p)) {
-    url = new URL(p);
-  } else {
-    const pathPart = String(p || "/");
-    if (pathPart.startsWith("/")) {
-      const basePath = baseObj.pathname.replace(/\/$/, "");
-      const merged = `${basePath}${pathPart}` || "/";
-      url = new URL(baseObj.origin);
-      url.pathname = merged.startsWith("/") ? merged : `/${merged}`;
-    } else {
-      url = new URL(pathPart, baseObj);
+    const url = validateHttpUrlNoSsrf(p, { label: "API URL" });
+    if (queryRecord) {
+      for (const [k, v] of Object.entries(queryRecord)) url.searchParams.set(k, v);
     }
+    return url.toString();
   }
-  if (isObject(query)) {
-    for (const [k, v] of Object.entries(query)) {
-      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-    }
-  }
-  return url.toString();
-}
-
-function slugify(text: string, fallback = "root"): string {
-  const s = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
-  return s || fallback;
-}
-
-function uniqueId(base: string, used: Set<string>): string {
-  let id = base.startsWith("inv-") ? base : `inv-${base}`;
-  id = slugify(id.replace(/^inv-/, ""), "api");
-  id = `inv-${id}`;
-  if (!used.has(id)) { used.add(id); return id; }
-  let n = 2;
-  while (used.has(`${id}-${n}`)) n++;
-  const out = `${id}-${n}`;
-  used.add(out);
-  return out;
+  return buildSafeProbeUrl(base, p, queryRecord);
 }
 
 function decodeJsonPointerSegment(seg: string): string {
@@ -379,7 +347,7 @@ function endpointsFromOpenApiDoc(doc: Record<string, unknown>, options: { includ
         headers["content-type"] = String(ct);
       }
       eps.push({
-        id: `openapi-${method.toLowerCase()}-${slugify(rawPath)}`,
+        id: `openapi-${method.toLowerCase()}-${slugifyId(rawPath)}`,
         method,
         path: resolvedPath.startsWith("/") ? resolvedPath : `/${resolvedPath}`,
         query: Object.keys(query).length ? query : undefined,
@@ -1031,12 +999,12 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
   for (const ep of endpoints.slice(0, 25)) {
     const method = String(ep.method || "GET").toUpperCase();
     const probeHeaders = mergeHeaders(ep.headers, globalHeaders);
-    const url = buildApiUrl(baseUrl, ep.path, ep.query);
     let observed: HttpResponseObservation | null = null;
     let probeFailed: unknown = null;
     const shouldProbe = !(options.offline === true && specMode);
     if (shouldProbe) {
       try {
+        const url = buildApiUrl(baseUrl, ep.path, ep.query);
         observed = await (deps.fetchJson || fetchJson)(url, {
           method,
           headers: probeHeaders,
@@ -1081,8 +1049,8 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
       if (ep.expectedContentType) expected.headers = redactHeaders({ "content-type": ep.expectedContentType }, "strip");
     }
 
-    const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugify(ep.path)}`;
-    const id = uniqueId(baseId, usedIds);
+    const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugifyId(ep.path)}`;
+    const id = allocateUniqueId(baseId || "api", usedIds);
     const tags = ["api", "http", ep.fromSpec ? "openapi" : "auto-probe", observed ? "observed" : "spec-only"];
     invariants.push({
       id,

@@ -11,6 +11,13 @@ import { VibecodeError, errorMessage } from "./errors.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim, splitCommand } from "./exec.js";
 import { resolveCommandForSandbox } from "./fs-snapshot.js";
 import {
+  createPinnedDnsLookup,
+  isBlockedMetadataHostname,
+  isIpv6Unspecified,
+  isLoopbackIp,
+  isNonCanonicalNumericIpv4Host
+} from "./net-security.js";
+import {
   STRICT_CONTROL_CHARS_RE,
   asciiLower,
   isForbiddenObjectKey,
@@ -33,12 +40,8 @@ const POSIX_SIGTERM_GRACE_MS = 300;
 const STOP_CLOSE_TIMEOUT_MS = 1000;
 const WINDOWS_CMD_UNSAFE_TOKEN_RE = /[\r\n%!&|<>^]/;
 const ALLOWED_WAIT_ON_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "tcp:"]);
-const BLOCKED_METADATA_HOSTNAMES: ReadonlySet<string> = new Set([
-  "metadata",
-  "metadata.google.internal",
-  "metadata.goog",
-  "instance-data"
-]);
+
+export { isLoopbackIp };
 
 export interface WaitOnTarget {
   raw: string;
@@ -133,6 +136,83 @@ function validateCmdShimTokens(tokens: readonly string[], platform: NodeJS.Platf
   }
 }
 
+function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, targetKey: string): string | undefined {
+  const direct = env[targetKey];
+  if (typeof direct === "string") return direct;
+  const lower = targetKey.toLowerCase();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === lower && typeof env[key] === "string") {
+      return env[key];
+    }
+  }
+  return undefined;
+}
+
+function resolveWin32ShimOnPosixHost(commandName: string, env: NodeJS.ProcessEnv): string | null {
+  const pathVal = readEnvCaseInsensitive(env, "PATH");
+  if (!pathVal || !pathVal.trim()) return null;
+
+  const rawPathext = readEnvCaseInsensitive(env, "PATHEXT");
+  const parsedExts = (rawPathext ?? ".com;.exe;.bat;.cmd")
+    .split(";")
+    .map((e) => e.trim())
+    .filter(Boolean)
+    .map((e) => (e.startsWith(".") ? e : `.${e}`));
+  const exts = parsedExts.length > 0 ? parsedExts : [".com", ".exe", ".bat", ".cmd"];
+
+  const pathSep = !pathVal.includes(";") && pathVal.startsWith("/") ? ":" : ";";
+  const dirs = pathVal
+    .split(pathSep)
+    .map((d) => d.trim().replace(/^"+|"+$/g, ""))
+    .filter((d) => d.length > 0 && !/^[A-Za-z]:/.test(d));
+
+  for (const dir of dirs) {
+    let dirEntriesLower: Map<string, string> | null = null;
+    for (const ext of exts) {
+      const variants = [
+        `${commandName}${ext}`,
+        `${commandName}${ext.toLowerCase()}`,
+        `${commandName}${ext.toUpperCase()}`
+      ];
+      for (const name of variants) {
+        const candidate = path.posix.join(dir, name);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            return candidate;
+          }
+        } catch {
+          // try next variant
+        }
+      }
+      if (dirEntriesLower === null) {
+        dirEntriesLower = new Map<string, string>();
+        try {
+          for (const entry of fs.readdirSync(dir)) {
+            const lowerEntry = entry.toLowerCase();
+            if (!dirEntriesLower.has(lowerEntry)) {
+              dirEntriesLower.set(lowerEntry, entry);
+            }
+          }
+        } catch {
+          // ignore unreadable dir
+        }
+      }
+      const matchedName = dirEntriesLower.get(`${commandName}${ext}`.toLowerCase());
+      if (matchedName) {
+        const candidate = path.posix.join(dir, matchedName);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            return candidate;
+          }
+        } catch {
+          // ignore stat error
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function validateServeCommand(
   command: CommandSpec,
   options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {}
@@ -180,7 +260,9 @@ export function validateServeCommand(
   }
 
   if (platform === "win32" && isBareCommandName(tokens[0], platform)) {
-    const resolved = findExecutableInPath(tokens[0], env, "win32");
+    const resolved =
+      findExecutableInPath(tokens[0], env, "win32") ??
+      (process.platform !== "win32" ? resolveWin32ShimOnPosixHost(tokens[0], env) : null);
     if (resolved && isWindowsCmdShim(resolved, platform)) {
       tokens = [resolved, ...tokens.slice(1)];
     }
@@ -188,59 +270,6 @@ export function validateServeCommand(
 
   validateCmdShimTokens(tokens, platform);
   return tokens;
-}
-
-function parseDottedIpv4(host: string): [number, number, number, number] | null {
-  const parts = host.split(".");
-  if (parts.length !== 4) return null;
-  const octets: number[] = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    if (part.length > 1 && part.startsWith("0")) return null;
-    const n = Number.parseInt(part, 10);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-    octets.push(n);
-  }
-  return [octets[0], octets[1], octets[2], octets[3]];
-}
-
-function parseIpv6Words(raw: string): number[] | null {
-  if (!raw || !raw.includes(":")) return null;
-  const dblIdx = raw.indexOf("::");
-  if (dblIdx !== -1 && raw.indexOf("::", dblIdx + 2) !== -1) return null;
-
-  const parseSide = (side: string, allowTrailingIpv4: boolean): number[] | null => {
-    if (!side) return [];
-    const tokens = side.split(":");
-    const words: number[] = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i];
-      if (!tok) return null;
-      if (allowTrailingIpv4 && i === tokens.length - 1 && tok.includes(".")) {
-        const ipv4 = parseDottedIpv4(tok);
-        if (!ipv4) return null;
-        words.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
-      } else {
-        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
-        words.push(Number.parseInt(tok, 16));
-      }
-    }
-    return words;
-  };
-
-  if (dblIdx === -1) {
-    const words = parseSide(raw, true);
-    return words && words.length === 8 ? words : null;
-  }
-
-  const leftStr = raw.slice(0, dblIdx);
-  const rightStr = raw.slice(dblIdx + 2);
-  const left = parseSide(leftStr, rightStr.length === 0);
-  const right = parseSide(rightStr, true);
-  if (!left || !right) return null;
-  const fillCount = 8 - (left.length + right.length);
-  if (fillCount < 1) return null;
-  return [...left, ...new Array<number>(fillCount).fill(0), ...right];
 }
 
 function stripIpv6Brackets(host: string): string {
@@ -251,125 +280,10 @@ function stripIpv6Brackets(host: string): string {
   return trimmed;
 }
 
-function isIpv6Unspecified(host: string): boolean {
-  const cleaned = asciiLower(stripIpv6Brackets(host));
-  if (!cleaned.includes(":")) return false;
-  const words = parseIpv6Words(cleaned);
-  return words !== null && words.every((w) => w === 0);
-}
-
-function isNonCanonicalNumericIpv4Host(host: string): boolean {
-  const cleaned = stripIpv6Brackets(host);
-  if (!cleaned || cleaned.includes(":")) return false;
-  const withoutTrailingDot = cleaned.endsWith(".") ? cleaned.slice(0, -1) : cleaned;
-  if (!withoutTrailingDot) return false;
-  const parts = withoutTrailingDot.split(".");
-  if (parts.length < 1 || parts.length > 4) return false;
-  const allNumericParts = parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/i.test(p));
-  if (!allNumericParts) return false;
-  // Valid only if strictly canonical 4-part dotted decimal without trailing dot or leading zeros.
-  return parseDottedIpv4(cleaned) === null;
-}
-
-export function isLoopbackIp(rawIp: string): boolean {
-  if (typeof rawIp !== "string") return false;
-  const cleaned = asciiLower(stripIpv6Brackets(rawIp));
-  if (!cleaned || cleaned.includes("%")) return false;
-
-  const ipKind = net.isIP(cleaned);
-  if (ipKind === 4) {
-    const octets = parseDottedIpv4(cleaned);
-    return octets !== null && octets[0] === 127;
-  }
-  if (ipKind === 6) {
-    const words = parseIpv6Words(cleaned);
-    if (!words) return false;
-    // ::1
-    if (
-      words[0] === 0 &&
-      words[1] === 0 &&
-      words[2] === 0 &&
-      words[3] === 0 &&
-      words[4] === 0 &&
-      words[5] === 0 &&
-      words[6] === 0 &&
-      words[7] === 1
-    ) {
-      return true;
-    }
-    // IPv4-mapped ::ffff:127.0.0.0/8
-    const isV4Mapped =
-      words[0] === 0 &&
-      words[1] === 0 &&
-      words[2] === 0 &&
-      words[3] === 0 &&
-      words[4] === 0 &&
-      words[5] === 0xffff;
-    if (isV4Mapped) {
-      const a = (words[6] >> 8) & 0xff;
-      return a === 127;
-    }
-    return false;
-  }
-  return false;
-}
-
-function isBlockedMetadataHost(host: string): boolean {
-  const cleaned = asciiLower(stripIpv6Brackets(host)).replace(/\.+$/, "");
-  return BLOCKED_METADATA_HOSTNAMES.has(cleaned) || cleaned.endsWith(".metadata.google.internal");
-}
-
-function createLoopbackOnlyLookup(): net.LookupFunction {
-  return (hostname, lookupOptions, callback) => {
-    const opts: dns.LookupOptions =
-      typeof lookupOptions === "number"
-        ? { family: lookupOptions }
-        : (lookupOptions && typeof lookupOptions === "object" ? lookupOptions : {});
-
-    dns.lookup(hostname, opts, (err, address, family) => {
-      if (err) {
-        if (opts.all) {
-          callback(err, []);
-        } else {
-          callback(err, "", 0);
-        }
-        return;
-      }
-
-      if (Array.isArray(address)) {
-        if (address.length === 0) {
-          const emptyErr = new Error("waitOn DNS lookup returned no addresses.") as NodeJS.ErrnoException;
-          emptyErr.code = "ERR_SSRF_BLOCKED";
-          callback(emptyErr, []);
-          return;
-        }
-        for (const entry of address) {
-          if (!entry || typeof entry.address !== "string" || !isLoopbackIp(entry.address)) {
-            const blockedErr = new Error(
-              "waitOn DNS lookup resolved to a non-loopback IP address."
-            ) as NodeJS.ErrnoException;
-            blockedErr.code = "ERR_SSRF_BLOCKED";
-            callback(blockedErr, []);
-            return;
-          }
-        }
-        callback(null, address, family);
-        return;
-      }
-
-      if (typeof address !== "string" || !isLoopbackIp(address)) {
-        const blockedErr = new Error(
-          "waitOn DNS lookup resolved to a non-loopback IP address."
-        ) as NodeJS.ErrnoException;
-        blockedErr.code = "ERR_SSRF_BLOCKED";
-        callback(blockedErr, "", 0);
-        return;
-      }
-
-      callback(null, address, family);
-    });
-  };
-}
+const LOOPBACK_ONLY_DNS_LOOKUP = createPinnedDnsLookup({
+  mode: "loopback-only",
+  errorMessage: "waitOn DNS lookup resolved to a non-loopback IP address."
+});
 
 export function parseWaitOnTargetSyntax(raw: string): WaitOnTarget {
   if (typeof raw !== "string") {
@@ -428,7 +342,7 @@ export function parseWaitOnTargetSyntax(raw: string): WaitOnTarget {
   if (!rawHost || rawHost.includes("%")) {
     throw new VibecodeError("CONFIG_INVALID", "waitOn target has an invalid hostname.");
   }
-  if (isBlockedMetadataHost(rawHost)) {
+  if (isBlockedMetadataHostname(rawHost)) {
     throw new VibecodeError("CONFIG_INVALID", "waitOn target points to a blocked cloud metadata hostname.");
   }
 
@@ -626,7 +540,7 @@ function probeTcpTarget(
     const socket = net.createConnection({
       host: target.host,
       port: target.port,
-      lookup: createLoopbackOnlyLookup()
+      lookup: LOOPBACK_ONLY_DNS_LOOKUP
     });
 
     const done = (ok: boolean): void => {
@@ -701,12 +615,13 @@ function probeHttpTarget(
         port: target.port,
         path: reqPath,
         method: "GET",
+        agent: false,
         headers: {
           Host: url.host,
           Connection: "close",
           "User-Agent": "vibecode-serve-probe"
         },
-        lookup: createLoopbackOnlyLookup()
+        lookup: LOOPBACK_ONLY_DNS_LOOKUP
       });
     } catch {
       done(false);

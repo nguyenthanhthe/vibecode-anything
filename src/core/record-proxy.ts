@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import dns from "node:dns";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -7,6 +6,11 @@ import net from "node:net";
 import path from "node:path";
 import zlib from "node:zlib";
 import { VibecodeError, errorMessage } from "./errors.js";
+import {
+  createPinnedDnsLookup,
+  isBlockedMetadataOrLinkLocalIp,
+  validateHttpUrlNoSsrf
+} from "./net-security.js";
 import { makeDefaultContract } from "./schema.js";
 import {
   ANSI,
@@ -24,6 +28,7 @@ import {
   isSecretRelativePath,
   isSensitiveHeaderName,
   isSensitiveQueryParamName,
+  normalizeReportSingleLine,
   redactSensitiveText,
   resolvePathViaExistingAncestor,
   sanitizeSingleLine,
@@ -53,13 +58,6 @@ const MAX_PRETTY_ROUTES = 20;
 const MAX_PRETTY_WARNINGS = 10;
 const MAX_DECOMPRESSED_HARD_CAP = 8 * 1024 * 1024;
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
-
-const BLOCKED_METADATA_HOSTNAMES: ReadonlySet<string> = new Set([
-  "metadata",
-  "metadata.google.internal",
-  "metadata.goog",
-  "instance-data"
-]);
 
 const HOP_BY_HOP_HEADERS: ReadonlySet<string> = new Set([
   "connection",
@@ -225,224 +223,18 @@ interface ValidatedRecordProxyConfig {
   maxBodyBytes: number;
 }
 
-function isBlockedIpv4Octets(a: number, b: number, c: number, d: number): boolean {
-  if (a === 169 && b === 254) return true;
-  if (a === 100 && b === 100 && c === 100 && d === 200) return true;
-  return false;
-}
-
-function parseDottedIpv4(host: string): [number, number, number, number] | null {
-  const parts = host.split(".");
-  if (parts.length !== 4) return null;
-  const octets: number[] = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    if (part.length > 1 && part.startsWith("0")) return null;
-    const n = Number.parseInt(part, 10);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-    octets.push(n);
-  }
-  return [octets[0], octets[1], octets[2], octets[3]];
-}
-
-function parseIpv6Words(raw: string): number[] | null {
-  if (!raw || !raw.includes(":")) return null;
-  const dblIdx = raw.indexOf("::");
-  if (dblIdx !== -1 && raw.indexOf("::", dblIdx + 2) !== -1) return null;
-
-  const parseSide = (side: string, allowTrailingIpv4: boolean): number[] | null => {
-    if (!side) return [];
-    const tokens = side.split(":");
-    const words: number[] = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i];
-      if (!tok) return null;
-      if (allowTrailingIpv4 && i === tokens.length - 1 && tok.includes(".")) {
-        const ipv4 = parseDottedIpv4(tok);
-        if (!ipv4) return null;
-        words.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
-      } else {
-        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
-        words.push(Number.parseInt(tok, 16));
-      }
-    }
-    return words;
-  };
-
-  if (dblIdx === -1) {
-    const words = parseSide(raw, true);
-    return words && words.length === 8 ? words : null;
-  }
-
-  const leftStr = raw.slice(0, dblIdx);
-  const rightStr = raw.slice(dblIdx + 2);
-  const left = parseSide(leftStr, rightStr.length === 0);
-  const right = parseSide(rightStr, true);
-  if (!left || !right) return null;
-  const fillCount = 8 - (left.length + right.length);
-  if (fillCount < 1) return null;
-  return [...left, ...new Array<number>(fillCount).fill(0), ...right];
-}
-
-function stripIpZoneAndBrackets(raw: string): string {
-  let s = asciiLower(raw.trim());
-  if (s.startsWith("[") && s.endsWith("]")) {
-    s = s.slice(1, -1);
-  }
-  const pctIdx = s.indexOf("%");
-  if (pctIdx >= 0) {
-    s = s.slice(0, pctIdx);
-  }
-  return s.replace(/\.+$/, "");
-}
-
 export function isBlockedUpstreamIp(rawIp: string): boolean {
-  if (typeof rawIp !== "string") return false;
-  const cleaned = stripIpZoneAndBrackets(rawIp);
-  if (!cleaned) return false;
-
-  if (cleaned.includes(":")) {
-    const words = parseIpv6Words(cleaned);
-    if (!words) return false;
-    // fe80::/10 link-local (fe80..febf)
-    if ((words[0] & 0xffc0) === 0xfe80) return true;
-    // AWS EC2 IPv6 metadata fd00:ec2::254
-    if (
-      words[0] === 0xfd00 &&
-      words[1] === 0x0ec2 &&
-      words[2] === 0 &&
-      words[3] === 0 &&
-      words[4] === 0 &&
-      words[5] === 0 &&
-      words[6] === 0 &&
-      words[7] === 0x0254
-    ) {
-      return true;
-    }
-    // IPv4-mapped (::ffff:a.b.c.d) or IPv4-translated (::ffff:0:a.b.c.d)
-    const isV4Mapped =
-      words[0] === 0 &&
-      words[1] === 0 &&
-      words[2] === 0 &&
-      words[3] === 0 &&
-      words[4] === 0 &&
-      words[5] === 0xffff;
-    const isV4Translated =
-      words[0] === 0 &&
-      words[1] === 0 &&
-      words[2] === 0 &&
-      words[3] === 0 &&
-      words[4] === 0xffff &&
-      words[5] === 0;
-    const isV4Compat =
-      words[0] === 0 &&
-      words[1] === 0 &&
-      words[2] === 0 &&
-      words[3] === 0 &&
-      words[4] === 0 &&
-      words[5] === 0 &&
-      (words[6] !== 0 || words[7] > 1);
-    if (isV4Mapped || isV4Translated || isV4Compat) {
-      const a = (words[6] >> 8) & 0xff;
-      const b = words[6] & 0xff;
-      const c = (words[7] >> 8) & 0xff;
-      const d = words[7] & 0xff;
-      return isBlockedIpv4Octets(a, b, c, d);
-    }
-    return false;
-  }
-
-  const direct = parseDottedIpv4(cleaned);
-  if (direct) {
-    return isBlockedIpv4Octets(direct[0], direct[1], direct[2], direct[3]);
-  }
-
-  if (!/[\s/?#@\\]/.test(cleaned)) {
-    try {
-      const normalized = new URL(`http://${cleaned}`).hostname.replace(/\.+$/, "");
-      const normOctets = parseDottedIpv4(normalized);
-      if (normOctets) {
-        return isBlockedIpv4Octets(normOctets[0], normOctets[1], normOctets[2], normOctets[3]);
-      }
-    } catch {
-      // ignore non-URL host forms
-    }
-  }
-
-  return false;
+  return isBlockedMetadataOrLinkLocalIp(rawIp);
 }
 
 export function validateUpstreamUrl(rawUrl: string): URL {
-  if (typeof rawUrl !== "string") {
-    throw new VibecodeError("CONTRACT_INVALID", "Upstream URL must be a non-empty string.");
-  }
-  if (STRICT_CONTROL_CHARS_RE.test(rawUrl)) {
-    throw new VibecodeError("CONTRACT_INVALID", "Upstream URL must not contain control characters.");
-  }
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new VibecodeError("CONTRACT_INVALID", "Upstream URL must not be empty.");
-  }
-  if (
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("\\") ||
-    /^https?:\/\/\//i.test(trimmed) ||
-    /^https?:\\/i.test(trimmed)
-  ) {
-    throw new VibecodeError("CONTRACT_INVALID", "Malformed upstream URL.");
-  }
-  const schemeIdx = trimmed.indexOf("://");
-  if (schemeIdx >= 0) {
-    const after = trimmed.slice(schemeIdx + 3);
-    const pathStart = after.search(/[/?#]/);
-    const authority = pathStart === -1 ? after : after.slice(0, pathStart);
-    if (authority.includes("\\")) {
-      throw new VibecodeError("CONTRACT_INVALID", "Upstream URL authority must not contain backslashes.");
-    }
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new VibecodeError("CONTRACT_INVALID", "Invalid upstream URL.");
-  }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `Unsupported upstream protocol "${parsed.protocol}" (only http: and https: are allowed).`
-    );
-  }
-  if (!parsed.hostname) {
-    throw new VibecodeError("CONTRACT_INVALID", "Upstream URL is missing a hostname.");
-  }
-  if (parsed.username !== "" || parsed.password !== "") {
-    throw new VibecodeError("CONTRACT_INVALID", "Upstream URL must not embed userinfo credentials.");
-  }
-
-  const hostClean = stripIpZoneAndBrackets(parsed.hostname);
-  if (
-    BLOCKED_METADATA_HOSTNAMES.has(hostClean) ||
-    hostClean.endsWith(".metadata.google.internal")
-  ) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "Upstream URL points to a blocked cloud metadata hostname."
-    );
-  }
-  if (isBlockedUpstreamIp(parsed.hostname)) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "Upstream URL points to a blocked metadata or link-local IP address."
-    );
-  }
-
-  parsed.username = "";
-  parsed.password = "";
-  parsed.search = "";
-  parsed.hash = "";
-  return parsed;
+  return validateHttpUrlNoSsrf(rawUrl, {
+    allowWs: false,
+    allowUserinfo: false,
+    stripSearchAndHash: true,
+    errorCode: "CONTRACT_INVALID",
+    label: "Upstream URL"
+  });
 }
 
 function buildSanitizedUpstream(upstreamUrl: URL): { origin: string; basePath: string; full: string } {
@@ -549,6 +341,31 @@ export function resolveSafeRecordOutPath(rawOut: string | undefined, cwd: string
       "CONTRACT_INVALID",
       "Record output path resolves to a protected or vault location."
     );
+  }
+
+  const relSegments = rel.split(path.sep).filter(Boolean);
+  let ancestorCursor = workspaceRoot;
+  for (let i = 0; i < relSegments.length - 1; i++) {
+    ancestorCursor = path.join(ancestorCursor, relSegments[i]);
+    try {
+      const ancestorStat = fs.lstatSync(ancestorCursor);
+      if (ancestorStat.isSymbolicLink()) {
+        throw new VibecodeError("CONTRACT_INVALID", "Record output path must not traverse a symlinked directory.");
+      }
+      if (!ancestorStat.isDirectory()) {
+        throw new VibecodeError("CONTRACT_INVALID", "Record output path ancestor must be a directory.");
+      }
+    } catch (err: unknown) {
+      if (err instanceof VibecodeError) throw err;
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT") {
+        break;
+      }
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Record output ancestor path could not be inspected (${code ?? "error"}).`
+      );
+    }
   }
 
   try {
@@ -822,17 +639,19 @@ function sanitizeHeadersForRecord(
   const out: Record<string, string> = {};
   for (const key of Object.keys(rawHeaders)) {
     if (isForbiddenObjectKey(key)) continue;
-    const lower = asciiLower(key.trim());
+    const cleanKey = normalizeReportSingleLine(scrubText(key, vars));
+    if (!cleanKey || isForbiddenObjectKey(cleanKey)) continue;
+    const lower = asciiLower(cleanKey);
     if (!lower || hopByHop.has(lower)) continue;
     if (stripLoopGuard && lower === RECORD_LOOP_GUARD_HEADER) continue;
     const rawVal = rawHeaders[key];
     if (rawVal === undefined) continue;
-    if (isSensitiveHeaderAny(key, customRedactHeaders)) {
-      defineOwnProp(out, key, "[REDACTED]");
+    if (isSensitiveHeaderAny(key, customRedactHeaders) || isSensitiveHeaderAny(cleanKey, customRedactHeaders)) {
+      defineOwnProp(out, cleanKey, "[REDACTED]");
       continue;
     }
     const joined = Array.isArray(rawVal) ? rawVal.map(String).join(", ") : String(rawVal);
-    defineOwnProp(out, key, scrubText(joined, vars));
+    defineOwnProp(out, cleanKey, normalizeReportSingleLine(scrubText(joined, vars)));
   }
   return out;
 }
@@ -869,7 +688,7 @@ function parseAndRedactQuery(
   const params = new URLSearchParams(rawSearch.startsWith("?") ? rawSearch.slice(1) : rawSearch);
   for (const [rawKey, rawVal] of params.entries()) {
     if (isForbiddenObjectKey(rawKey)) continue;
-    const cleanKey = scrubText(rawKey, vars);
+    const cleanKey = normalizeReportSingleLine(scrubText(rawKey, vars));
     if (!cleanKey || isForbiddenObjectKey(cleanKey)) continue;
     if (isSensitiveQueryAny(rawKey) || isSensitiveQueryAny(cleanKey)) {
       defineOwnProp(query, cleanKey, "[REDACTED]");
@@ -979,52 +798,6 @@ function decodeCapturedPayload(
   }
 }
 
-function createSafeDnsLookup(): net.LookupFunction {
-  return (hostname, lookupOptions, callback) => {
-    const opts: dns.LookupOptions =
-      typeof lookupOptions === "number"
-        ? { family: lookupOptions }
-        : (lookupOptions && typeof lookupOptions === "object" ? lookupOptions : {});
-
-    dns.lookup(hostname, opts, (err, address, family) => {
-      if (err) {
-        if (opts.all) {
-          callback(err, []);
-        } else {
-          callback(err, "", 0);
-        }
-        return;
-      }
-
-      if (Array.isArray(address)) {
-        for (const entry of address) {
-          if (entry && typeof entry.address === "string" && isBlockedUpstreamIp(entry.address)) {
-            const blockedErr = new Error(
-              "Upstream DNS lookup resolved to a blocked metadata or link-local IP address."
-            ) as NodeJS.ErrnoException;
-            blockedErr.code = "ERR_SSRF_BLOCKED";
-            callback(blockedErr, []);
-            return;
-          }
-        }
-        callback(null, address, family);
-        return;
-      }
-
-      if (typeof address === "string" && isBlockedUpstreamIp(address)) {
-        const blockedErr = new Error(
-          "Upstream DNS lookup resolved to a blocked metadata or link-local IP address."
-        ) as NodeJS.ErrnoException;
-        blockedErr.code = "ERR_SSRF_BLOCKED";
-        callback(blockedErr, "", 0);
-        return;
-      }
-
-      callback(null, address, family);
-    });
-  };
-}
-
 function sendJsonError(
   res: http.ServerResponse,
   status: number,
@@ -1054,6 +827,7 @@ interface InternalProxyHooks {
   onProxyReqStart?: (proxyReq: http.ClientRequest) => void;
   onProxyReqEnd?: (proxyReq: http.ClientRequest) => void;
   onExchangeRecorded?: (count: number) => void;
+  onAgentCreated?: (agent: http.Agent) => void;
 }
 
 function createRecordingProxyCore(
@@ -1063,12 +837,20 @@ function createRecordingProxyCore(
   const exchanges: RecordedExchange[] = [];
   let proxiedCount = 0;
   let seq = 0;
-  const safeLookup = createSafeDnsLookup();
-  const transport = cfg.upstreamUrl.protocol === "https:" ? https : http;
+  const safeLookup = createPinnedDnsLookup({
+    mode: "block-metadata",
+    errorMessage: "Upstream DNS lookup resolved to a blocked metadata or link-local IP address."
+  });
+  const isHttps = cfg.upstreamUrl.protocol === "https:";
+  const transport = isHttps ? https : http;
+  const upstreamAgent = isHttps
+    ? new https.Agent({ keepAlive: false })
+    : new http.Agent({ keepAlive: false });
+  hooks.onAgentCreated?.(upstreamAgent);
   const upstreamHostname = cfg.upstreamUrl.hostname.replace(/^\[|\]$/g, "");
   const upstreamPort = cfg.upstreamUrl.port
     ? Number.parseInt(cfg.upstreamUrl.port, 10)
-    : (cfg.upstreamUrl.protocol === "https:" ? 443 : 80);
+    : (isHttps ? 443 : 80);
 
   const server = http.createServer((req, res) => {
     req.on("error", () => {
@@ -1120,6 +902,7 @@ function createRecordingProxyCore(
       path: forwardedPathWithQuery,
       method,
       headers: outgoingHeaders,
+      agent: upstreamAgent,
       lookup: safeLookup
     });
 
@@ -1277,7 +1060,7 @@ function createRecordingProxyCore(
             ...(requestBodyTruncated ? { requestBodyTruncated: true } : {}),
             requestBodySize,
             status: statusCode,
-            statusText: statusMessage,
+            statusText: normalizeReportSingleLine(scrubText(statusMessage, cfg.vars)),
             responseHeaders: resHeadersSanitized,
             responseBody: responseBodyStr,
             responseBodyEncoding: decodedRes.encoding,
@@ -1348,6 +1131,14 @@ function createRecordingProxyCore(
         proxyReq.destroy();
       }
     });
+  });
+
+  server.once("close", () => {
+    try {
+      upstreamAgent.destroy();
+    } catch {
+      // ignore agent destroy error
+    }
   });
 
   server.on("clientError", (err, socket) => {
@@ -1443,7 +1234,7 @@ export function buildHarFromRecorded(
         if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
         const rawVal = String(desc.value);
         if (isSensitiveQueryAny(rawKey) || isRedactedPlaceholder(rawVal)) continue;
-        const cleanKey = scrubText(rawKey, vars).trim();
+        const cleanKey = normalizeReportSingleLine(scrubText(rawKey, vars));
         if (!cleanKey || isForbiddenObjectKey(cleanKey) || isSensitiveQueryAny(cleanKey)) continue;
         const cleanVal = scrubText(rawVal, vars);
         if (isRedactedPlaceholder(cleanVal)) continue;
@@ -1459,16 +1250,18 @@ export function buildHarFromRecorded(
     if (exchange.requestHeaders && typeof exchange.requestHeaders === "object") {
       for (const rawKey of Object.keys(exchange.requestHeaders)) {
         if (isForbiddenObjectKey(rawKey)) continue;
-        const lower = asciiLower(rawKey.trim());
+        const cleanKey = normalizeReportSingleLine(scrubText(rawKey, vars));
+        if (!cleanKey || isForbiddenObjectKey(cleanKey)) continue;
+        const lower = asciiLower(cleanKey);
         if (!lower || HAR_TRANSPORT_SKIP_HEADERS.has(lower)) continue;
-        if (isSensitiveHeaderAny(rawKey, customRedactHeaders)) continue;
+        if (isSensitiveHeaderAny(rawKey, customRedactHeaders) || isSensitiveHeaderAny(cleanKey, customRedactHeaders)) continue;
         const desc = Object.getOwnPropertyDescriptor(exchange.requestHeaders, rawKey);
         if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
         const rawVal = String(desc.value);
         if (isRedactedPlaceholder(rawVal)) continue;
-        const cleanVal = scrubText(rawVal, vars);
+        const cleanVal = normalizeReportSingleLine(scrubText(rawVal, vars));
         if (isRedactedPlaceholder(cleanVal)) continue;
-        reqHeaders.push({ name: rawKey.trim(), value: cleanVal });
+        reqHeaders.push({ name: cleanKey, value: cleanVal });
       }
     }
 
@@ -1476,16 +1269,18 @@ export function buildHarFromRecorded(
     if (exchange.responseHeaders && typeof exchange.responseHeaders === "object") {
       for (const rawKey of Object.keys(exchange.responseHeaders)) {
         if (isForbiddenObjectKey(rawKey)) continue;
-        const lower = asciiLower(rawKey.trim());
+        const cleanKey = normalizeReportSingleLine(scrubText(rawKey, vars));
+        if (!cleanKey || isForbiddenObjectKey(cleanKey)) continue;
+        const lower = asciiLower(cleanKey);
         if (!lower || HAR_TRANSPORT_SKIP_HEADERS.has(lower)) continue;
-        if (isSensitiveHeaderAny(rawKey, customRedactHeaders)) continue;
+        if (isSensitiveHeaderAny(rawKey, customRedactHeaders) || isSensitiveHeaderAny(cleanKey, customRedactHeaders)) continue;
         const desc = Object.getOwnPropertyDescriptor(exchange.responseHeaders, rawKey);
         if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
         const rawVal = String(desc.value);
         if (isRedactedPlaceholder(rawVal)) continue;
-        const cleanVal = scrubText(rawVal, vars);
+        const cleanVal = normalizeReportSingleLine(scrubText(rawVal, vars));
         if (isRedactedPlaceholder(cleanVal)) continue;
-        respHeaders.push({ name: rawKey.trim(), value: cleanVal });
+        respHeaders.push({ name: cleanKey, value: cleanVal });
       }
     }
 
@@ -1536,7 +1331,9 @@ export function buildHarFromRecorded(
       },
       response: {
         status: exchange.status,
-        statusText: exchange.statusText || http.STATUS_CODES[exchange.status] || "",
+        statusText: normalizeReportSingleLine(
+          scrubText(exchange.statusText || http.STATUS_CODES[exchange.status] || "", vars)
+        ),
         httpVersion: "HTTP/1.1",
         cookies: [],
         headers: respHeaders,
@@ -1685,6 +1482,7 @@ export async function startRecordingProxy(
 
   let closed = false;
   const activeProxyReqs = new Set<http.ClientRequest>();
+  let proxyAgent: http.Agent | null = null;
   let maxMinutesTimer: ReturnType<typeof setTimeout> | null = null;
   let finalizePromise: Promise<RecordProxySummary> | null = null;
 
@@ -1718,6 +1516,13 @@ export async function startRecordingProxy(
       }
     }
     activeProxyReqs.clear();
+    if (proxyAgent) {
+      try {
+        proxyAgent.destroy();
+      } catch {
+        // ignore
+      }
+    }
 
     await new Promise<void>((resolve) => {
       if (!created.server.listening) {
@@ -1862,6 +1667,9 @@ export async function startRecordingProxy(
 
   created = createRecordingProxyCore(cfg, {
     isClosed: () => closed,
+    onAgentCreated: (agent) => {
+      proxyAgent = agent;
+    },
     onProxyReqStart: (proxyReq) => {
       activeProxyReqs.add(proxyReq);
     },

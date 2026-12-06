@@ -148,7 +148,14 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
   const updateSlices =
     options.updateSlices ?? Boolean(sliceIds.length > 0 || (contract.slices && contract.slices.length > 0));
   const ignore = options.ignore ?? DEFAULT_IGNORE;
-  const debounceMs = options.debounceMs ?? 300;
+  const rawDebounce = options.debounceMs;
+  if (
+    rawDebounce !== undefined &&
+    (typeof rawDebounce !== "number" || !Number.isFinite(rawDebounce) || rawDebounce < 0)
+  ) {
+    throw new VibecodeError("CONTRACT_INVALID", "debounceMs must be a non-negative finite number.");
+  }
+  const debounceMs = rawDebounce !== undefined ? Math.min(Math.floor(rawDebounce), 2_147_483_647) : 300;
   const watchPaths = (options.watchPaths && options.watchPaths.length > 0 ? options.watchPaths : [rootDir]).map(
     (entry) => path.resolve(rootDir, entry)
   );
@@ -229,6 +236,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
       return;
     }
     timer = setTimeout(launch, debounceMs);
+    timer.unref?.();
   };
 
   const executeRun = async (reason: WatchRunReason, files: string[]): Promise<void> => {

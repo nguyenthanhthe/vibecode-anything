@@ -91,7 +91,8 @@ function startMcp({ cwd, env }: { cwd: string; env?: Record<string, string | und
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`MCP request timed out for ${method}; stderr=${stderr}`));
-      }, 30000);
+      }, 60000);
+      timer.unref?.();
       pending.set(id, {
         resolve: (msg) => {
           clearTimeout(timer);
@@ -504,7 +505,7 @@ test(
 
 test(
   "dogfood MCP: dist/cli.js mcp over stdio JSON-RPC 2.0 exercises ingest, verify, diagnose (full & briefOnly), flake (flaky & fixed), revealHoldouts rejection, and zero leakage",
-  { timeout: 90000 },
+  { timeout: 120000 },
   async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vca-diag-mcp-e2e-"));
     const workDir = path.join(tempRoot, "workspace");

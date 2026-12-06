@@ -1,4 +1,7 @@
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchBounded, slugifyId } from "../core/http-client.js";
+import { validateHttpUrlNoSsrf } from "../core/net-security.js";
+import { resolveSafeTargetUrl } from "../core/security.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { artifactPath, saveArtifact, ensureDir, resolveWorkspace } from "../core/store.js";
 import { decodeImage, extractPalette } from "../core/visual.js";
@@ -132,9 +135,8 @@ function normalizeRoute(route: string | WebRouteInput): NormalizedRoute {
 }
 
 function buildUrl(base: string, routePath: string): string {
-  if (/^https?:\/\//i.test(routePath)) return routePath;
-  const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
-  return new URL(routePath, baseUrl).toString();
+  const resolved = resolveSafeTargetUrl(routePath || "/", base, { allowCrossOrigin: true });
+  return validateHttpUrlNoSsrf(resolved.toString(), { label: "Web URL" }).toString();
 }
 
 async function fetchRoute(
@@ -143,30 +145,20 @@ async function fetchRoute(
   timeoutMs = 15000,
   headers?: Record<string, string>
 ): Promise<FetchRouteObservation> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
   const cleanHeaders = filterRuntimeHeaders(headers);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      redirect: "follow",
-      ...(Object.keys(cleanHeaders).length > 0 ? { headers: cleanHeaders } : {})
-    });
-    const html = await res.text();
-    return {
-      status: res.status,
-      title: extractTitle(html),
-      landmarks: extractLandmarks(html),
-      html,
-      headers: Object.fromEntries([...res.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]))
-    };
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-function slugify(text: string): string {
-  return String(text).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "route";
+  const res = await safeFetchBounded(url, {
+    headers: cleanHeaders,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  const html = res.text;
+  return {
+    status: res.status,
+    title: extractTitle(html),
+    landmarks: extractLandmarks(html),
+    html,
+    headers: res.headers
+  };
 }
 
 function dedupeId(baseId: string, usedIds: Set<string>): string {
@@ -182,7 +174,7 @@ function dedupeId(baseId: string, usedIds: Set<string>): string {
 }
 
 function allocateSlug(routePath: string, usedSlugs: Set<string>): string {
-  return dedupeId(slugify(routePath), usedSlugs);
+  return dedupeId(slugifyId(routePath, "route"), usedSlugs);
 }
 
 export function normalizeSameOriginHref(href: string, baseUrl: string): string | null {
@@ -719,7 +711,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
       seenHoldouts.add(routePath);
 
       const url = buildUrl(source, routePath);
-      const holdoutId = dedupeId(`inv-web-holdout-${slugify(routePath)}`, usedIds);
+      const holdoutId = dedupeId(`inv-web-holdout-${slugifyId(routePath, "route")}`, usedIds);
       const holdoutHint = `Holdout route ${routePath}`;
 
       if (browser) {

@@ -2,6 +2,18 @@ import http from "node:http";
 import net from "node:net";
 import { VibecodeError } from "./errors.js";
 import { queryJsonPath, validateJsonSchema } from "./schema.js";
+import {
+  ANSI,
+  escapeHtml as escapeHtmlAttr,
+  escapeHtmlText,
+  isForbiddenObjectKey,
+  isSensitiveHeaderName as isCoreSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactDeepValue,
+  redactSensitiveText,
+  styleAnsi
+} from "./security.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type {
   ContractV02,
@@ -62,43 +74,13 @@ const MAX_JSON_PATH_INDEX = 64;
 const MAX_PRETTY_ROUTES = 20;
 const MAX_PRETTY_SKIPPED = 12;
 
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
-
-const EXTRA_SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
-
-const EXTRA_SENSITIVE_QUERY_RE =
-  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?id|sig|signature|private[_-]?key|authorization|cookie|credential|credentials)$/i;
-
-const SENSITIVE_OBJECT_KEY_RE =
-  /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credentials?|bearer)/i;
-
 const HEADER_AUTH_VALUE_RE = /\b(?:bearer|basic|token|digest|apikey)\s+\S+/i;
 const SAFE_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const TRANSPORT_SKIP_HEADERS = new Set<string>(["content-length", "transfer-encoding", "connection"]);
 
-const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
-const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
-const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
-const INLINE_BEARER_RE = /\b(Bearer)\s+\S+/gi;
-const INLINE_BASIC_RE = /\b(Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
-const INLINE_SCHEME_TOKEN_RE = /\b(Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{6,}/gi;
-const INLINE_DIGEST_TOKEN_RE =
-  /\b(Digest)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*)/gi;
-
 const SAFE_HTML_TAG_RE = /^[a-z][a-z0-9-]*$/;
 const DISALLOWED_LANDMARK_TAGS = new Set<string>(["html", "head", "body", "title", "script", "style", "iframe", "object", "embed"]);
 const LANDMARK_EXTRACTOR_TAGS = new Set<string>(["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"]);
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -109,56 +91,25 @@ function hasOwn(obj: Record<string, unknown>, key: string): boolean {
 }
 
 function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
+  return isForbiddenObjectKey(key);
 }
 
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
+  return isCoreSensitiveHeaderName(trimmed) || isSensitiveHeader(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
   const trimmed = String(name).trim();
   return (
+    isSensitiveQueryParamName(trimmed) ||
     isSensitiveQueryParam(trimmed) ||
-    EXTRA_SENSITIVE_QUERY_RE.test(trimmed) ||
     isSensitiveHeaderName(trimmed)
   );
 }
 
-function sanitizeUrlInText(rawUrl: string): string {
-  const withoutVault = rawUrl.replace(VAULT_PATH_RE, "[REDACTED_VAULT]");
-  const withoutAuth = withoutVault.replace(URL_CREDENTIALS_RE, "$1[REDACTED]@");
-  try {
-    const parsed = new URL(withoutAuth);
-    parsed.username = "";
-    parsed.password = "";
-    const safeParams = new URLSearchParams();
-    for (const [k, v] of parsed.searchParams.entries()) {
-      const trimmedKey = k.trim();
-      if (!trimmedKey || isForbiddenKey(trimmedKey) || isSensitiveQueryName(trimmedKey)) continue;
-      if (HEADER_AUTH_VALUE_RE.test(v)) continue;
-      safeParams.append(k, v.replace(VAULT_PATH_RE, "[REDACTED_VAULT]"));
-    }
-    const serialized = safeParams.toString();
-    parsed.search = serialized ? `?${serialized}` : "";
-    parsed.hash = "";
-    return parsed.toString();
-  } catch {
-    return withoutAuth.replace(/#.*$/, "");
-  }
-}
-
 function sanitizeText(raw: string): string {
-  return raw
-    .replace(/\0/g, "")
-    .replace(VAULT_PATH_RE, "[REDACTED_VAULT]")
-    .replace(URL_IN_TEXT_RE, (match) => sanitizeUrlInText(match))
-    .replace(URL_CREDENTIALS_RE, "$1[REDACTED]@")
-    .replace(INLINE_BEARER_RE, "$1 [REDACTED]")
-    .replace(INLINE_BASIC_RE, "$1 [REDACTED]")
-    .replace(INLINE_SCHEME_TOKEN_RE, "$1 [REDACTED]")
-    .replace(INLINE_DIGEST_TOKEN_RE, "$1 [REDACTED]");
+  return redactSensitiveText(String(raw ?? "").replace(/\0/g, ""));
 }
 
 function sanitizeSingleLine(raw: string): string {
@@ -175,45 +126,16 @@ function sanitizeHeaderValue(raw: string): string {
     .trim();
 }
 
-function sanitizeJsonValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
-  if (depth > MAX_SYNTH_DEPTH) return null;
-  if (typeof value === "string") return sanitizeText(value);
-  if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
-  if (typeof value !== "object") return null;
-
-  if (seen.has(value)) return null;
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.slice(0, MAX_ARRAY_ITEMS).map((item) => sanitizeJsonValue(item, depth + 1, seen));
-    }
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (isForbiddenKey(k) || v === undefined) continue;
-      if (SENSITIVE_OBJECT_KEY_RE.test(k) && typeof v === "string") {
-        out[k] = "[REDACTED]";
-        continue;
-      }
-      out[k] = sanitizeJsonValue(v, depth + 1, seen);
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
-}
-
-function escapeHtmlText(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function escapeHtmlAttr(raw: string): string {
-  return escapeHtmlText(raw)
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+function sanitizeJsonValue(value: unknown): unknown {
+  return redactDeepValue(value, {
+    maxDepth: MAX_SYNTH_DEPTH,
+    maxArrayItems: MAX_ARRAY_ITEMS,
+    redactText: sanitizeText,
+    sensitiveKeyMode: "strings",
+    sanitizeNonFiniteNumbers: true,
+    unwrapError: false,
+    circularReplacement: null
+  });
 }
 
 function parsePathAndQuery(
@@ -240,9 +162,7 @@ function parsePathAndQuery(
       }
     } catch {
       const sanitizedRaw = sanitizeText(
-        trimmed
-          .replace(URL_CREDENTIALS_RE, "$1")
-          .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/i, "")
+        trimmed.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/i, "")
       );
       const noHash = sanitizedRaw.split("#")[0] || "/";
       const qIdx = noHash.indexOf("?");
@@ -1155,7 +1075,7 @@ function applyJsonPathAssertions(root: unknown, assertions: readonly JsonPathAss
       const lastTok = tokens[tokens.length - 1];
       const rawVal = assertion.equals;
       const sanitizedVal =
-        typeof lastTok === "string" && SENSITIVE_OBJECT_KEY_RE.test(lastTok) && typeof rawVal === "string"
+        typeof lastTok === "string" && (isSensitiveKeyName(lastTok) || isSensitiveHeaderName(lastTok)) && typeof rawVal === "string"
           ? "[REDACTED]"
           : sanitizeJsonValue(rawVal);
       current = setJsonPathValue(current, tokens, sanitizedVal);
@@ -1721,10 +1641,6 @@ export async function startContractMockServer(
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
-
 function methodColor(method: string): string {
   switch (method.toUpperCase()) {
     case "GET":
@@ -1770,8 +1686,8 @@ export function formatPrettyMockServer(
   const useColor = options.color === true;
   const lines: string[] = [];
 
-  const banner = style("[MOCK SERVER]", `${ANSI.bold}${ANSI.cyan}`, useColor);
-  const urlText = style(sanitizeSingleLine(handle.url), ANSI.bold, useColor);
+  const banner = styleAnsi("[MOCK SERVER]", `${ANSI.bold}${ANSI.cyan}`, useColor);
+  const urlText = styleAnsi(sanitizeSingleLine(handle.url), ANSI.bold, useColor);
   lines.push(`${banner} ${urlText}`);
 
   const routeCount = handle.routes.length;
@@ -1789,18 +1705,18 @@ export function formatPrettyMockServer(
     const shown = handle.routes.slice(0, MAX_PRETTY_ROUTES);
     for (const route of shown) {
       const safeMethod = sanitizeSingleLine(route.method).replace(/[^A-Z0-9-]/gi, "") || "GET";
-      const m = style(safeMethod.padEnd(6), `${ANSI.bold}${methodColor(safeMethod)}`, useColor);
+      const m = styleAnsi(safeMethod.padEnd(6), `${ANSI.bold}${methodColor(safeMethod)}`, useColor);
       const fullPath = sanitizeSingleLine(`${route.path}${formatQuerySuffix(route.query)}`);
-      const st = style(String(route.status), statusColor(route.status), useColor);
-      const ct = style(sanitizeSingleLine(route.contentType), ANSI.dim, useColor);
-      const id = style(`[${sanitizeSingleLine(route.invariantId)}]`, ANSI.dim, useColor);
+      const st = styleAnsi(String(route.status), statusColor(route.status), useColor);
+      const ct = styleAnsi(sanitizeSingleLine(route.contentType), ANSI.dim, useColor);
+      const id = styleAnsi(`[${sanitizeSingleLine(route.invariantId)}]`, ANSI.dim, useColor);
       lines.push(`  - ${m} ${fullPath} -> ${st} (${ct}) ${id}`);
     }
     if (handle.routes.length > MAX_PRETTY_ROUTES) {
-      lines.push(`  ${style(`... and ${handle.routes.length - MAX_PRETTY_ROUTES} more`, ANSI.dim, useColor)}`);
+      lines.push(`  ${styleAnsi(`... and ${handle.routes.length - MAX_PRETTY_ROUTES} more`, ANSI.dim, useColor)}`);
     }
   } else {
-    lines.push(`Routes:          ${style("none", ANSI.dim, useColor)}`);
+    lines.push(`Routes:          ${styleAnsi("none", ANSI.dim, useColor)}`);
   }
 
   if (handle.skippedIds.length > 0) {

@@ -5,10 +5,16 @@
  * Strictly preserves holdout redaction and strips secrets/vault paths.
  */
 
-import fs from "node:fs";
-import path from "node:path";
-import { redactSensitiveText as redactCoreSensitiveText } from "./security.js";
-import { ensureDir } from "./store.js";
+import {
+  escapeXml,
+  getSafeHoldoutHint,
+  isHoldoutResultRecord,
+  normalizeReportSingleLine,
+  redactSensitiveTextWithOptions,
+  stripXmlControlChars,
+  summarizeVisibleIssue
+} from "./security.js";
+import { writeTextFileAtomically } from "./store.js";
 import type { InvariantResult, ParityReport } from "./types.js";
 
 export interface SarifReportOptions {
@@ -89,82 +95,19 @@ const DEFAULT_SPEC_URI = ".vibecode/contract.json";
 const DEFAULT_HOLDOUT_MESSAGE = "Holdout invariant failed (expected details redacted)";
 const DEFAULT_HOLDOUT_SKIPPED_MESSAGE = "Holdout invariant skipped (details redacted)";
 const DEFAULT_ANTICHEAT_REASON = "Anti-cheat check suspected bypass or tampering";
-const INVALID_XML_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
-const VAULT_PATH_RE = /\.vibecode-vault\b|holdouts?(?:-[a-f0-9]+)?\.json/i;
 
 function finiteNumber(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-function stripControlChars(text: string): string {
-  return String(text).replace(INVALID_XML_CONTROL_RE, "");
-}
-
-function normalizeSingleLine(text: string): string {
-  return stripControlChars(text)
-    .replace(/\r?\n/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function normalizeMultiLine(text: string): string {
-  return stripControlChars(text)
+  return stripXmlControlChars(text)
     .replace(/\r\n?/g, "\n")
     .trim();
 }
 
-function escapeXml(value: string): string {
-  return stripControlChars(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
 function redactSensitiveText(input: string): string {
-  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
-}
-
-function isHoldoutResult(item: InvariantResult): boolean {
-  const raw = item as unknown as Record<string, unknown>;
-  return (
-    item.metrics?.redacted === true ||
-    item.metrics?.holdout === true ||
-    raw.holdout === true
-  );
-}
-
-function getSafeHoldoutHint(item: InvariantResult): string {
-  const raw = item as unknown as Record<string, unknown>;
-  if (typeof raw.holdoutHint === "string" && raw.holdoutHint.trim().length > 0) {
-    const hint = normalizeSingleLine(redactSensitiveText(raw.holdoutHint));
-    if (hint && !hint.includes("[REDACTED_VAULT_PATH]")) {
-      return hint;
-    }
-  }
-  if (
-    item.metrics?.redacted === true &&
-    Array.isArray(item.failures) &&
-    typeof item.failures[0] === "string" &&
-    item.failures[0].trim().length > 0 &&
-    !VAULT_PATH_RE.test(item.failures[0])
-  ) {
-    const candidate = normalizeSingleLine(redactSensitiveText(item.failures[0]));
-    if (candidate && !candidate.includes("[REDACTED_VAULT_PATH]")) {
-      return candidate;
-    }
-  }
-  return DEFAULT_HOLDOUT_MESSAGE;
-}
-
-function summarizeVisibleIssue(item: InvariantResult): string {
-  const raw =
-    (Array.isArray(item.failures) && typeof item.failures[0] === "string" && item.failures[0].trim()) ||
-    (typeof item.reason === "string" && item.reason.trim()) ||
-    (typeof item.diagnostic?.message === "string" && item.diagnostic.message.trim()) ||
-    `status=${item.status}`;
-  return normalizeSingleLine(redactSensitiveText(raw));
+  return redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
 }
 
 function collectVisibleDetails(item: InvariantResult): string {
@@ -191,7 +134,7 @@ function collectVisibleDetails(item: InvariantResult): string {
     parts.push(`status=${item.status}`);
   }
   if (typeof item.repro === "string" && item.repro.trim().length > 0) {
-    const cleanRepro = normalizeSingleLine(redactSensitiveText(item.repro));
+    const cleanRepro = normalizeReportSingleLine(redactSensitiveText(item.repro));
     if (cleanRepro) {
       parts.push(`Repro: ${cleanRepro}`);
     }
@@ -200,7 +143,7 @@ function collectVisibleDetails(item: InvariantResult): string {
 }
 
 function sanitizeId(raw: string): string {
-  const clean = normalizeSingleLine(redactSensitiveText(raw))
+  const clean = normalizeReportSingleLine(redactSensitiveText(raw))
     .replace(/\.{2,}/g, "-")
     .replace(/[^A-Za-z0-9._-]+/g, "-")
     .replace(/-+/g, "-")
@@ -212,7 +155,7 @@ function sanitizeArtifactUri(target?: string): string {
   if (typeof target !== "string" || target.trim().length === 0) {
     return DEFAULT_SPEC_URI;
   }
-  const clean = normalizeSingleLine(redactSensitiveText(target));
+  const clean = normalizeReportSingleLine(redactSensitiveText(target));
   if (!clean || clean.includes("[REDACTED_VAULT_PATH]")) {
     return DEFAULT_SPEC_URI;
   }
@@ -223,7 +166,7 @@ function sanitizeArtifactUri(target?: string): string {
 function sanitizeAntiCheatReasonText(report: ParityReport): string {
   const reasons = (report.antiCheat?.reasons ?? [])
     .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
-    .map((r) => normalizeSingleLine(redactSensitiveText(r)))
+    .map((r) => normalizeReportSingleLine(redactSensitiveText(r)))
     .filter((r) => r.length > 0);
   return reasons.length > 0 ? reasons.join("; ") : DEFAULT_ANTICHEAT_REASON;
 }
@@ -235,19 +178,10 @@ function formatDurationSeconds(durationMs: unknown): string {
   return (durationMs / 1000).toFixed(3);
 }
 
-function writeFileAtomically(outPath: string, content: string): string {
-  const resolved = path.resolve(outPath);
-  ensureDir(path.dirname(resolved));
-  const tmpPath = `${resolved}.tmp`;
-  fs.writeFileSync(tmpPath, content, "utf8");
-  fs.renameSync(tmpPath, resolved);
-  return resolved;
-}
-
 export function renderSarifReport(report: ParityReport, options: SarifReportOptions = {}): string {
-  const toolVersion = normalizeSingleLine(redactSensitiveText(options.toolVersion ?? "")) || DEFAULT_TOOL_VERSION;
+  const toolVersion = normalizeReportSingleLine(redactSensitiveText(options.toolVersion ?? "")) || DEFAULT_TOOL_VERSION;
   const cleanContractName = options.contractName?.trim()
-    ? normalizeSingleLine(redactSensitiveText(options.contractName))
+    ? normalizeReportSingleLine(redactSensitiveText(options.contractName))
     : "";
   const cleanUriBaseId = options.uriBaseId?.trim()
     ? sanitizeId(options.uriBaseId)
@@ -267,11 +201,11 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
       continue;
     }
 
-    const holdout = isHoldoutResult(item);
-    const cleanId = normalizeSingleLine(redactSensitiveText(item.id)) || "unknown";
-    const cleanType = normalizeSingleLine(redactSensitiveText(String(item.type))) || "unknown";
-    const cleanSeverity = normalizeSingleLine(redactSensitiveText(String(item.severity))) || "hard";
-    const cleanStatus = normalizeSingleLine(redactSensitiveText(String(item.status))) || "fail";
+    const holdout = isHoldoutResultRecord(item);
+    const cleanId = normalizeReportSingleLine(redactSensitiveText(item.id)) || "unknown";
+    const cleanType = normalizeReportSingleLine(redactSensitiveText(String(item.type))) || "unknown";
+    const cleanSeverity = normalizeReportSingleLine(redactSensitiveText(String(item.severity))) || "hard";
+    const cleanStatus = normalizeReportSingleLine(redactSensitiveText(String(item.status))) || "fail";
     const ruleId = `vibecode/${sanitizeId(item.id)}`;
     const typeTag = `vibecode/${sanitizeId(String(item.type))}`;
     const level: "error" | "warning" =
@@ -355,7 +289,7 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
     });
   }
 
-  const cleanTimestamp = typeof report.timestamp === "string" ? normalizeSingleLine(redactSensitiveText(report.timestamp)) : "";
+  const cleanTimestamp = typeof report.timestamp === "string" ? normalizeReportSingleLine(redactSensitiveText(report.timestamp)) : "";
   const invocation: SarifInvocation = {
     executionSuccessful: Boolean(report.gate?.passed),
     ...(cleanTimestamp ? { endTimeUtc: cleanTimestamp } : {})
@@ -374,7 +308,7 @@ export function renderSarifReport(report: ParityReport, options: SarifReportOpti
     results: sarifResults,
     properties: {
       ...(cleanContractName ? { contractName: cleanContractName } : {}),
-      gateStatus: normalizeSingleLine(redactSensitiveText(String(report.gate?.status ?? "fail"))) || "fail",
+      gateStatus: normalizeReportSingleLine(redactSensitiveText(String(report.gate?.status ?? "fail"))) || "fail",
       compositeScore: finiteNumber(report.compositeScore, 0),
       hardParity: finiteNumber(report.hard?.parity, 0),
       softMeanScore: finiteNumber(report.soft?.meanScore, 0)
@@ -396,18 +330,18 @@ export function writeSarifReport(
   options: SarifReportOptions = {}
 ): string {
   const sarif = renderSarifReport(report, options);
-  return writeFileAtomically(outPath, sarif);
+  return writeTextFileAtomically(outPath, sarif);
 }
 
 export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = {}): string {
   const suiteName = options.suiteName?.trim()
-    ? normalizeSingleLine(redactSensitiveText(options.suiteName))
+    ? normalizeReportSingleLine(redactSensitiveText(options.suiteName))
     : TOOL_NAME;
   const cleanTarget = options.target?.trim()
-    ? normalizeSingleLine(redactSensitiveText(options.target))
+    ? normalizeReportSingleLine(redactSensitiveText(options.target))
     : "";
   const timestamp =
-    (typeof report.timestamp === "string" && normalizeSingleLine(redactSensitiveText(report.timestamp))) ||
+    (typeof report.timestamp === "string" && normalizeReportSingleLine(redactSensitiveText(report.timestamp))) ||
     new Date().toISOString();
 
   const items = Array.isArray(report.results) ? report.results : [];
@@ -421,10 +355,10 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
   const testcaseLines: string[] = [];
 
   for (const item of items) {
-    const holdout = isHoldoutResult(item);
+    const holdout = isHoldoutResultRecord(item);
     const cleanType = sanitizeId(String(item.type));
     const classname = `vibecode.${cleanType}`;
-    const name = normalizeSingleLine(redactSensitiveText(item.id)) || "unknown";
+    const name = normalizeReportSingleLine(redactSensitiveText(item.id)) || "unknown";
     const durationMs =
       typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0
         ? item.durationMs
@@ -440,7 +374,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
       skippedCount += 1;
       const skipMsg = holdout
         ? DEFAULT_HOLDOUT_SKIPPED_MESSAGE
-        : normalizeSingleLine(
+        : normalizeReportSingleLine(
             redactSensitiveText(
               (typeof item.reason === "string" && item.reason.trim()) ||
                 (typeof item.diagnostic?.message === "string" && item.diagnostic.message.trim()) ||
@@ -459,7 +393,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
       errorsCount += 1;
       const errMsg = holdout ? getSafeHoldoutHint(item) : summarizeVisibleIssue(item);
       const errBody = holdout ? getSafeHoldoutHint(item) : collectVisibleDetails(item);
-      const errType = `${normalizeSingleLine(redactSensitiveText(String(item.severity))) || "hard"}:${cleanType}`;
+      const errType = `${normalizeReportSingleLine(redactSensitiveText(String(item.severity))) || "hard"}:${cleanType}`;
       testcaseLines.push(`    <testcase ${openAttrs}>`);
       testcaseLines.push(
         `      <error message="${escapeXml(errMsg)}" type="${escapeXml(errType)}">${escapeXml(errBody)}</error>`
@@ -469,7 +403,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
       failuresCount += 1;
       const failMsg = holdout ? getSafeHoldoutHint(item) : summarizeVisibleIssue(item);
       const failBody = holdout ? getSafeHoldoutHint(item) : collectVisibleDetails(item);
-      const failType = `${normalizeSingleLine(redactSensitiveText(String(item.severity))) || "hard"}:${cleanType}`;
+      const failType = `${normalizeReportSingleLine(redactSensitiveText(String(item.severity))) || "hard"}:${cleanType}`;
       testcaseLines.push(`    <testcase ${openAttrs}>`);
       testcaseLines.push(
         `      <failure message="${escapeXml(failMsg)}" type="${escapeXml(failType)}">${escapeXml(failBody)}</failure>`
@@ -500,7 +434,7 @@ export function renderJunitXml(report: ParityReport, options: JunitXmlOptions = 
   if (cleanTarget) {
     lines.push(`    <properties>`);
     lines.push(`      <property name="target" value="${escapeXml(cleanTarget)}"/>`);
-    lines.push(`      <property name="gateStatus" value="${escapeXml(normalizeSingleLine(redactSensitiveText(String(report.gate?.status ?? "fail"))) || "fail")}"/>`);
+    lines.push(`      <property name="gateStatus" value="${escapeXml(normalizeReportSingleLine(redactSensitiveText(String(report.gate?.status ?? "fail"))) || "fail")}"/>`);
     lines.push(`    </properties>`);
   }
 
@@ -520,5 +454,5 @@ export function writeJunitXml(
   options: JunitXmlOptions = {}
 ): string {
   const xml = renderJunitXml(report, options);
-  return writeFileAtomically(outPath, xml);
+  return writeTextFileAtomically(outPath, xml);
 }

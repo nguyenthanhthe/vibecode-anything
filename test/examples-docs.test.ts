@@ -631,6 +631,36 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-cycle3-dogfood/run.ts executes full Cycle 1+2+3 record, verify, lint, diagnose, flake, export-tests, report, and mcp stdio cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-cycle3-dogfood");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-cycle3-dogfood failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. record \(--serve \+ --wait-on \+ redaction\) -> ok \(/);
+    assert.match(res.stdout, /2\. verify --strict \(--serve \+ --wait-on\) -> ok \(/);
+    assert.match(res.stdout, /3\. lint --strength \+ diagnose \+ flake \(--runs 2\) -> ok \(/);
+    assert.match(res.stdout, /4\. export-tests \(node --test\) \+ report \(sarif, junit, badge, markdown, html\) -> ok \(/);
+    assert.match(res.stdout, /5\. mcp stdio \(status, verify, diagnose\) -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -661,7 +691,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "18-proto-ci-export", "README.md"),
     path.join(ROOT, "examples", "tech-record-proxy", "README.md"),
     path.join(ROOT, "examples", "tech-managed-serve", "README.md"),
-    path.join(ROOT, "examples", "tech-v05-test-android", "README.md")
+    path.join(ROOT, "examples", "tech-v05-test-android", "README.md"),
+    path.join(ROOT, "examples", "tech-cycle3-dogfood", "README.md")
   ];
 
   for (const file of docPaths) {

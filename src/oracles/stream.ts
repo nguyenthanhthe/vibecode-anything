@@ -3,6 +3,8 @@ import net from "node:net";
 import tls from "node:tls";
 import { diffJsonSubset } from "../core/diff.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchResponse, type SafeFetchResponseResult } from "../core/http-client.js";
+import { createPinnedDnsLookup, validateHttpUrlNoSsrf } from "../core/net-security.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import {
   HTTP_HEADER_NAME_RE,
@@ -601,6 +603,7 @@ async function verifyHttpStreamImpl(
   let status = 0, totalBytes = 0, exceededMaxBytes = false, hitEventCap = false;
   const resHeaders: Record<string, string> = {};
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let fetchResult: SafeFetchResponseResult | null = null;
   let format: "sse" | "ndjson" | null = null;
   let parser: StreamParser | null = null;
   let sniffBuf = "";
@@ -612,14 +615,17 @@ async function verifyHttpStreamImpl(
   };
 
   try {
-    const res = await fetch(url, {
+    fetchResult = await safeFetchResponse(url, {
       method,
       headers,
-      body: input.body === undefined || input.body === null ? undefined : typeof input.body === "string" ? input.body : JSON.stringify(input.body),
+      body: input.body,
+      timeoutMs: timeoutMs + 50,
+      redirectPolicy: "same-origin",
       signal: ctrl.signal
     });
+    const res = fetchResult.response;
     status = res.status;
-    for (const [k, v] of res.headers.entries()) {
+    for (const [k, v] of Object.entries(fetchResult.headers)) {
       const lk = k.toLowerCase();
       resHeaders[lk] = v;
       if (isSensKey(lk) || redactSensitiveText(v) !== v) collectSecretValue(secrets, v, STREAM_SECRET_OPTS);
@@ -682,6 +688,7 @@ async function verifyHttpStreamImpl(
       await reader.cancel().catch(() => {});
       try { reader.releaseLock(); } catch { /* ignore */ }
     }
+    fetchResult?.cleanup();
   }
 
   const durationMs = Date.now() - started;
@@ -852,7 +859,6 @@ function connectWsClient(
 ): Promise<WsSession> {
   return new Promise((resolve, reject) => {
     const isTls = url.protocol === "wss:";
-    const host = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
     const port = url.port ? Number(url.port) : isTls ? 443 : 80;
     const hostHeader = url.port ? `${url.hostname}:${url.port}` : url.hostname;
     const reqTarget = `${url.pathname || "/"}${url.search}`;
@@ -876,9 +882,20 @@ function connectWsClient(
       reqLines.push(`${k}: ${v}`);
     }
     const handshakeReq = `${reqLines.join("\r\n")}\r\n\r\n`;
+    let validatedUrl: URL;
+    try {
+      validatedUrl = validateHttpUrlNoSsrf(url.toString(), { allowWs: true, label: "WebSocket URL" });
+    } catch (err: unknown) {
+      reject(err instanceof Error ? err : new Error(errorMessage(err)));
+      return;
+    }
+    const pinnedLookup = createPinnedDnsLookup({ mode: "block-metadata" });
+    const connectHost = validatedUrl.hostname.startsWith("[") && validatedUrl.hostname.endsWith("]")
+      ? validatedUrl.hostname.slice(1, -1)
+      : validatedUrl.hostname;
     const socket: net.Socket = isTls
-      ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host })
-      : net.connect({ host, port });
+      ? tls.connect({ host: connectHost, port, lookup: pinnedLookup, servername: net.isIP(connectHost) ? undefined : connectHost })
+      : net.connect({ host: connectHost, port, lookup: pinnedLookup });
 
     let handshakeDone = false, closeSent = false, closed = false, pongsSent = 0, fragBytes = 0, fragCount = 0, queuedBytes = 0;
     const maxQueueBytes = Math.max(maxMsgBytes * 4, 4 * 1024 * 1024);
@@ -1093,6 +1110,15 @@ async function verifyWsProtocolImpl(
     };
   }
   collectUrlSecrets(secrets, url.toString(), STREAM_SECRET_OPTS);
+  try {
+    url = validateHttpUrlNoSsrf(url.toString(), { allowWs: true, label: "WebSocket URL" });
+  } catch (err: unknown) {
+    return {
+      status: "fail", score: 0,
+      failures: [redactText(`invalid WebSocket URL: ${errorMessage(err)}`, secrets)],
+      metrics: { url: redactText(url.toString(), secrets), durationMs: Date.now() - started, messagesSent: 0, messagesReceived: 0, pongsSent: 0 }
+    };
+  }
   const safeUrl = redactText(url.toString(), secrets);
 
   const headerErr = validateHeaderMap(isObj(input.headers) ? input.headers : undefined, "WebSocket", secrets) ?? validateHeaderMap(ctx.headers, "WebSocket", secrets);

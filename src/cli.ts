@@ -5,11 +5,17 @@ import path from "node:path";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import {
   ANSI,
+  HEADER_VALUE_UNSAFE_RE,
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
   VALID_DOMAINS,
+  isForbiddenObjectKey,
   isHoldoutResultRecord,
   isInsideVaultDirectory,
   isPlainObjectSafe,
   redactDeepValue,
+  redactSensitiveText,
+  resolvePathViaExistingAncestor,
   styleAnsi
 } from "./core/security.js";
 import { parseRuntimeVarEntries, parseTargetMapEntries, redactRuntimeVars, type TargetMap } from "./core/target-map.js";
@@ -148,7 +154,7 @@ const BOOL_FLAGS = new Set([
 
 function parseArgs(argv: string[]): { command: string; flags: FlagsMap; positionals: string[] } {
   const [command = "help", ...rest] = argv;
-  const flags: FlagsMap = {};
+  const flags = Object.create(null) as FlagsMap;
   const positionals: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
@@ -169,6 +175,7 @@ function parseArgs(argv: string[]): { command: string; flags: FlagsMap; position
         if (next !== undefined && !next.startsWith("--")) { value = next; i++; }
         else value = true;
       }
+      if (isForbiddenObjectKey(key)) continue;
       if (Object.prototype.hasOwnProperty.call(flags, key)) {
         const existing = flags[key];
         if (Array.isArray(existing)) existing.push(value);
@@ -255,7 +262,7 @@ function parseCropArg(flags: FlagsMap): string | undefined {
 function parseEnvFlags(flags: FlagsMap): Record<string, string> | undefined {
   const raw = flagList(flags, "env");
   if (raw.length === 0) return undefined;
-  const env: Record<string, string> = {};
+  const env = Object.create(null) as Record<string, string>;
   for (const entry of raw) {
     if (typeof entry !== "string") {
       throw new VibecodeError("CONTRACT_INVALID", "--env requires a \"KEY=VALUE\" string.");
@@ -268,6 +275,9 @@ function parseEnvFlags(flags: FlagsMap): Record<string, string> | undefined {
     if (!key) {
       throw new VibecodeError("CONTRACT_INVALID", "--env key cannot be empty.");
     }
+    if (isForbiddenObjectKey(key)) {
+      throw new VibecodeError("CONTRACT_INVALID", `--env key "${key}" is not allowed.`);
+    }
     env[key] = entry.slice(eq + 1);
   }
   return env;
@@ -276,7 +286,7 @@ function parseEnvFlags(flags: FlagsMap): Record<string, string> | undefined {
 function parseHeaderFlags(flags: FlagsMap): Record<string, string> | undefined {
   const raw = flagList(flags, "header");
   if (raw.length === 0) return undefined;
-  const headers: Record<string, string> = {};
+  const headers = Object.create(null) as Record<string, string>;
   for (const entry of raw) {
     if (typeof entry !== "string") {
       throw new VibecodeError("CONTRACT_INVALID", "--header requires a \"Name: Value\" string.");
@@ -289,7 +299,14 @@ function parseHeaderFlags(flags: FlagsMap): Record<string, string> | undefined {
     if (!name) {
       throw new VibecodeError("CONTRACT_INVALID", "--header name cannot be empty.");
     }
-    headers[name] = entry.slice(colon + 1).trim();
+    if (isForbiddenObjectKey(name) || !HTTP_HEADER_NAME_RE.test(name)) {
+      throw new VibecodeError("CONTRACT_INVALID", "--header name is invalid.");
+    }
+    const value = entry.slice(colon + 1).trim();
+    if (HEADER_VALUE_UNSAFE_RE.test(value)) {
+      throw new VibecodeError("CONTRACT_INVALID", "--header value contains unsafe control or newline characters.");
+    }
+    headers[name] = value;
   }
   return headers;
 }
@@ -484,7 +501,11 @@ function fail(err: unknown, fallbackCode = 1): void {
     diag.code === "NOT_FOUND"
       ? 2
       : fallbackCode;
-  process.stderr.write(JSON.stringify(scrubJsonValue({ error: diag }), null, 2) + "\n");
+  const scrubbedDiag = redactDeepValue(scrubJsonValue(diag), {
+    maxDepth: 16,
+    redactText: (s) => redactSensitiveText(s)
+  });
+  process.stderr.write(JSON.stringify({ error: scrubbedDiag }, null, 2) + "\n");
   process.exitCode = code;
 }
 
@@ -1187,15 +1208,103 @@ async function cmdReport(flags: FlagsMap): Promise<void> {
   if (!last) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run 'vibecode-anything verify' first.");
   }
+  const protectedReportRelPaths = new Set([
+    ".vibecode/contract.json",
+    ".vibecode/holdouts.json",
+    ".vibecode/config.json",
+    ".vibecode/last-report.json",
+    ".vibecode/spec.md",
+    ".vibecode/lock.json",
+    ".vibecode/history.json",
+    ".vibecode/trends.ndjson"
+  ]);
   const resolveSafeReportOut = (flagName: string): string | undefined => {
     const raw = flags[flagName];
     if (raw === undefined) return undefined;
     if (typeof raw !== "string" || !raw.trim()) {
       throw new VibecodeError("CONTRACT_INVALID", `--${flagName} requires a non-empty file path.`);
     }
-    const resolved = path.resolve(process.cwd(), raw.trim());
+    if (STRICT_CONTROL_CHARS_RE.test(raw)) {
+      throw new VibecodeError("CONTRACT_INVALID", `--${flagName} path must not contain control characters.`);
+    }
+    const rawTrimmed = raw.trim();
+    const rawWithoutDrive =
+      process.platform === "win32" ? rawTrimmed.replace(/^[A-Za-z]:[\\/]+/, "") : rawTrimmed;
+    for (const seg of rawWithoutDrive.split(/[\\/]+/)) {
+      if (!seg || seg === "." || seg === "..") continue;
+      if (/[.\s]$/.test(seg)) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `--${flagName} path segments must not end with dots or spaces.`
+        );
+      }
+    }
+    const cwd = process.cwd();
+    const resolved = path.resolve(cwd, rawTrimmed);
     if (isInsideVaultDirectory(resolved)) {
       throw new VibecodeError("CONTRACT_INVALID", `--${flagName} path must not point inside a holdout vault directory.`);
+    }
+    const viaAncestor = resolvePathViaExistingAncestor(resolved);
+    if (!viaAncestor || isInsideVaultDirectory(viaAncestor)) {
+      throw new VibecodeError("CONTRACT_INVALID", `--${flagName} path must not resolve inside a holdout vault directory.`);
+    }
+    const checkProtectedRel = (relPath: string): void => {
+      const norm = relPath
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .split("/")
+        .map((seg) => seg.replace(/[. ]+$/, ""))
+        .join("/")
+        .toLowerCase();
+      if (protectedReportRelPaths.has(norm)) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `--${flagName} cannot overwrite protected state file "${relPath.replace(/\\/g, "/")}".`
+        );
+      }
+    };
+    checkProtectedRel(path.relative(cwd, resolved));
+    const realCwd = resolvePathViaExistingAncestor(cwd);
+    if (realCwd) {
+      const realParent = resolvePathViaExistingAncestor(path.dirname(resolved));
+      const resolvedViaRealParent = realParent ? path.join(realParent, path.basename(resolved)) : viaAncestor;
+      checkProtectedRel(path.relative(realCwd, resolvedViaRealParent));
+    }
+    const relFromCwd = path.relative(cwd, resolved);
+    if (relFromCwd && !relFromCwd.startsWith("..") && !path.isAbsolute(relFromCwd)) {
+      const segs = relFromCwd.split(path.sep).filter(Boolean);
+      let cursor = cwd;
+      for (let i = 0; i < segs.length - 1; i++) {
+        cursor = path.join(cursor, segs[i]);
+        try {
+          const st = fs.lstatSync(cursor);
+          if (st.isSymbolicLink()) {
+            throw new VibecodeError("CONTRACT_INVALID", `--${flagName} path must not traverse a symbolic link.`);
+          }
+          if (!st.isDirectory()) {
+            throw new VibecodeError("CONTRACT_INVALID", `--${flagName} parent path must be a directory.`);
+          }
+        } catch (err: unknown) {
+          if (err instanceof VibecodeError) throw err;
+          if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") break;
+          throw new VibecodeError("CONTRACT_INVALID", `--${flagName} parent path could not be inspected.`);
+        }
+      }
+    }
+    try {
+      const lstat = fs.lstatSync(resolved);
+      if (lstat.isSymbolicLink()) {
+        throw new VibecodeError("CONTRACT_INVALID", `--${flagName} path must not be a symbolic link.`);
+      }
+      if (lstat.isDirectory()) {
+        throw new VibecodeError("CONTRACT_INVALID", `--${flagName} path must point to a file, not a directory.`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof VibecodeError) throw err;
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== undefined && code !== "ENOENT") {
+        throw new VibecodeError("CONTRACT_INVALID", `--${flagName} path could not be inspected (${code}).`);
+      }
     }
     return resolved;
   };
@@ -2245,138 +2354,7 @@ async function cmdExportTests(flags: FlagsMap): Promise<void> {
   emit({ ok: true, command: "export-tests", ...result });
 }
 
-async function cmdExportOpenApi(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportOpenApiSpec, writeOpenApiSpec }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/openapi-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: OpenApiExportFormat = "yaml";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_OPENAPI_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `Invalid --format value; expected yaml or json`
-      );
-    }
-    format = flags.format.trim() as OpenApiExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const serverUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
-  if (flags.out !== undefined) {
-    if (typeof flags.out !== "string" || !flags.out.trim()) {
-      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
-    }
-    const result = writeOpenApiSpec(contract, {
-      format,
-      title,
-      serverUrl,
-      outPath: path.resolve(process.cwd(), flags.out.trim())
-    });
-    emit({ ok: true, command: "export-openapi", ...result });
-    return;
-  }
-  const result = exportOpenApiSpec(contract, { format, title, serverUrl });
-  emit({ ok: true, command: "export-openapi", ...result });
-}
-
-async function cmdExportHttp(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportHttpCollection, writeHttpCollection }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/http-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: HttpExportFormat = "http-file";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_HTTP_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        `Invalid --format value; expected http-file, curl, or postman`
-      );
-    }
-    format = flags.format.trim() as HttpExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
-  if (flags.out !== undefined) {
-    if (typeof flags.out !== "string" || !flags.out.trim()) {
-      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
-    }
-    const result = writeHttpCollection(contract, {
-      format,
-      title,
-      baseUrl,
-      outPath: path.resolve(process.cwd(), flags.out.trim())
-    });
-    emit({ ok: true, command: "export-http", ...result });
-    return;
-  }
-  const result = exportHttpCollection(contract, { format, title, baseUrl });
-  emit({ ok: true, command: "export-http", ...result });
-}
-
 const VALID_CLIENT_EXPORT_FORMATS = new Set(["ts-fetch", "python", "go"]);
-
-async function cmdExportClient(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportClientCode, writeClientCode, formatPrettyClientExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/client-codegen.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: ClientExportFormat = "ts-fetch";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_CLIENT_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected ts-fetch, python, or go"
-      );
-    }
-    format = flags.format.trim() as ClientExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
-  let outPath: string | undefined;
-  if (flags.out !== undefined) {
-    if (typeof flags.out !== "string" || !flags.out.trim()) {
-      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
-    }
-    outPath = path.resolve(process.cwd(), flags.out.trim());
-  }
-  const result = outPath
-    ? writeClientCode(contract, outPath, { format, title, baseUrl })
-    : exportClientCode(contract, { format, title, baseUrl });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyClientExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-client", ...(outPath ? { outPath } : {}), ...result });
-}
-
-async function cmdExportHar(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportHarArchive, writeHarArchive, formatPrettyHarExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/har-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
-  let outPath: string | undefined;
-  if (flags.out !== undefined) {
-    if (typeof flags.out !== "string" || !flags.out.trim()) {
-      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
-    }
-    outPath = path.resolve(process.cwd(), flags.out.trim());
-  }
-  const result = outPath
-    ? writeHarArchive(contract, outPath, { title, baseUrl, pretty: true })
-    : exportHarArchive(contract, { title, baseUrl });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyHarExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-har", ...(outPath ? { outPath } : {}), ...result });
-}
-
 const VALID_GRAPHQL_EXPORT_FORMATS = new Set(["sdl", "introspection"]);
 const VALID_MCP_EXPORT_FORMATS = new Set(["node-mjs", "ts"]);
 const VALID_SCHEMA_EXPORT_FORMATS = new Set(["zod", "json-schema", "typescript"]);
@@ -2393,199 +2371,196 @@ function resolveOptionalOutFlag(flags: FlagsMap): string | undefined {
   return path.resolve(process.cwd(), flags.out.trim());
 }
 
-async function cmdExportGraphql(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportGraphqlSchema, writeGraphqlSchema, formatPrettyGraphqlExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/graphql-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: GraphqlExportFormat = "sdl";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_GRAPHQL_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected sdl or introspection"
-      );
-    }
-    format = flags.format.trim() as GraphqlExportFormat;
+function parseExportFormat<T extends string>(
+  flags: FlagsMap,
+  validFormats: ReadonlySet<string>,
+  defaultFormat: T,
+  expectedDesc: string
+): T {
+  if (flags.format === undefined) return defaultFormat;
+  if (typeof flags.format !== "string" || !validFormats.has(flags.format.trim())) {
+    throw new VibecodeError("CONTRACT_INVALID", `Invalid --format value; expected ${expectedDesc}`);
   }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+  return flags.format.trim() as T;
+}
+
+function parseOptionalExportString(flags: FlagsMap, key: string): string | undefined {
+  const val = flags[key];
+  return typeof val === "string" && val.trim() ? val.trim() : undefined;
+}
+
+async function runStandardContractExport<TResult extends object>(
+  command: string,
+  flags: FlagsMap,
+  handler: (ctx: {
+    contract: ContractV02;
+    title?: string;
+    baseUrl?: string;
+    strict: boolean;
+    outPath?: string;
+  }) => Promise<{ result: TResult; prettyText?: string }>
+): Promise<void> {
+  const { readContract } = await import("./core/store.js");
+  const contract = readContract(process.cwd());
+  const title = parseOptionalExportString(flags, "name");
+  const baseUrl = parseOptionalExportString(flags, "base-url");
+  const strict = flags.strict === true;
   const outPath = resolveOptionalOutFlag(flags);
-  const result = outPath
-    ? writeGraphqlSchema(contract, outPath, { format, title })
-    : exportGraphqlSchema(contract, { format, title });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyGraphqlExport(result, outPath, process.stdout.isTTY) + "\n");
+  const { result, prettyText } = await handler({ contract, title, baseUrl, strict, outPath });
+  if (flags.pretty === true && prettyText !== undefined) {
+    process.stdout.write(prettyText + "\n");
     return;
   }
-  emit({ ok: true, command: "export-graphql", ...(outPath ? { outPath } : {}), ...result });
+  emit({ ok: true, command, ...(outPath ? { outPath } : {}), ...result });
+}
+
+async function cmdExportOpenApi(flags: FlagsMap): Promise<void> {
+  const [{ readContract }, { exportOpenApiSpec, writeOpenApiSpec }] = await Promise.all([
+    import("./core/store.js"),
+    import("./core/openapi-export.js")
+  ]);
+  const contract = readContract(process.cwd());
+  const format = parseExportFormat<OpenApiExportFormat>(flags, VALID_OPENAPI_FORMATS, "yaml", "yaml or json");
+  const title = parseOptionalExportString(flags, "name");
+  const serverUrl = parseOptionalExportString(flags, "base-url");
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeOpenApiSpec(contract, { format, title, serverUrl, outPath })
+    : exportOpenApiSpec(contract, { format, title, serverUrl });
+  emit({ ok: true, command: "export-openapi", ...result });
+}
+
+async function cmdExportHttp(flags: FlagsMap): Promise<void> {
+  const [{ readContract }, { exportHttpCollection, writeHttpCollection }] = await Promise.all([
+    import("./core/store.js"),
+    import("./core/http-export.js")
+  ]);
+  const contract = readContract(process.cwd());
+  const format = parseExportFormat<HttpExportFormat>(flags, VALID_HTTP_EXPORT_FORMATS, "http-file", "http-file, curl, or postman");
+  const title = parseOptionalExportString(flags, "name");
+  const baseUrl = parseOptionalExportString(flags, "base-url");
+  const outPath = resolveOptionalOutFlag(flags);
+  const result = outPath
+    ? writeHttpCollection(contract, { format, title, baseUrl, outPath })
+    : exportHttpCollection(contract, { format, title, baseUrl });
+  emit({ ok: true, command: "export-http", ...result });
+}
+
+async function cmdExportClient(flags: FlagsMap): Promise<void> {
+  const format = parseExportFormat<ClientExportFormat>(flags, VALID_CLIENT_EXPORT_FORMATS, "ts-fetch", "ts-fetch, python, or go");
+  await runStandardContractExport("export-client", flags, async ({ contract, title, baseUrl, outPath }) => {
+    const { exportClientCode, writeClientCode, formatPrettyClientExport } = await import("./core/client-codegen.js");
+    const result = outPath
+      ? writeClientCode(contract, outPath, { format, title, baseUrl })
+      : exportClientCode(contract, { format, title, baseUrl });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyClientExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
+}
+
+async function cmdExportHar(flags: FlagsMap): Promise<void> {
+  await runStandardContractExport("export-har", flags, async ({ contract, title, baseUrl, outPath }) => {
+    const { exportHarArchive, writeHarArchive, formatPrettyHarExport } = await import("./core/har-export.js");
+    const result = outPath
+      ? writeHarArchive(contract, outPath, { title, baseUrl, pretty: true })
+      : exportHarArchive(contract, { title, baseUrl });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyHarExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
+}
+
+async function cmdExportGraphql(flags: FlagsMap): Promise<void> {
+  const format = parseExportFormat<GraphqlExportFormat>(flags, VALID_GRAPHQL_EXPORT_FORMATS, "sdl", "sdl or introspection");
+  await runStandardContractExport("export-graphql", flags, async ({ contract, title, outPath }) => {
+    const { exportGraphqlSchema, writeGraphqlSchema, formatPrettyGraphqlExport } = await import("./core/graphql-export.js");
+    const result = outPath
+      ? writeGraphqlSchema(contract, outPath, { format, title })
+      : exportGraphqlSchema(contract, { format, title });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyGraphqlExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
 }
 
 async function cmdExportMcp(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportMcpServer, writeMcpServer, formatPrettyMcpExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/mcp-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: McpExportFormat = "node-mjs";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_MCP_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected node-mjs or ts"
-      );
-    }
-    format = flags.format.trim() as McpExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
-  const outPath = resolveOptionalOutFlag(flags);
-  const result = outPath
-    ? writeMcpServer(contract, outPath, { format, title, baseUrl })
-    : exportMcpServer(contract, { format, title, baseUrl });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyMcpExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-mcp", ...(outPath ? { outPath } : {}), ...result });
+  const format = parseExportFormat<McpExportFormat>(flags, VALID_MCP_EXPORT_FORMATS, "node-mjs", "node-mjs or ts");
+  await runStandardContractExport("export-mcp", flags, async ({ contract, title, baseUrl, outPath }) => {
+    const { exportMcpServer, writeMcpServer, formatPrettyMcpExport } = await import("./core/mcp-export.js");
+    const result = outPath
+      ? writeMcpServer(contract, outPath, { format, title, baseUrl })
+      : exportMcpServer(contract, { format, title, baseUrl });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyMcpExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
 }
 
 async function cmdExportSchema(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportContractSchemas, writeContractSchemas, formatPrettySchemaExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/schema-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: SchemaExportFormat = "zod";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_SCHEMA_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected zod, json-schema, or typescript"
-      );
-    }
-    format = flags.format.trim() as SchemaExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const strict = flags.strict === true;
-  const outPath = resolveOptionalOutFlag(flags);
-  const result = outPath
-    ? writeContractSchemas(contract, outPath, { format, title, strict })
-    : exportContractSchemas(contract, { format, title, strict });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettySchemaExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-schema", ...(outPath ? { outPath } : {}), ...result });
+  const format = parseExportFormat<SchemaExportFormat>(flags, VALID_SCHEMA_EXPORT_FORMATS, "zod", "zod, json-schema, or typescript");
+  await runStandardContractExport("export-schema", flags, async ({ contract, title, strict, outPath }) => {
+    const { exportContractSchemas, writeContractSchemas, formatPrettySchemaExport } = await import("./core/schema-export.js");
+    const result = outPath
+      ? writeContractSchemas(contract, outPath, { format, title, strict })
+      : exportContractSchemas(contract, { format, title, strict });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettySchemaExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
 }
 
 async function cmdExportLoad(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportLoadSuite, writeLoadSuite, formatPrettyLoadExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/load-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: LoadExportFormat = "k6";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_LOAD_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected k6, artillery, or node-bench"
-      );
-    }
-    format = flags.format.trim() as LoadExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
-  const strict = flags.strict === true;
-  const outPath = resolveOptionalOutFlag(flags);
-  const result = outPath
-    ? writeLoadSuite(contract, outPath, { format, title, baseUrl, strict })
-    : exportLoadSuite(contract, { format, title, baseUrl, strict });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyLoadExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-load", ...(outPath ? { outPath } : {}), ...result });
+  const format = parseExportFormat<LoadExportFormat>(flags, VALID_LOAD_EXPORT_FORMATS, "k6", "k6, artillery, or node-bench");
+  await runStandardContractExport("export-load", flags, async ({ contract, title, baseUrl, strict, outPath }) => {
+    const { exportLoadSuite, writeLoadSuite, formatPrettyLoadExport } = await import("./core/load-export.js");
+    const result = outPath
+      ? writeLoadSuite(contract, outPath, { format, title, baseUrl, strict })
+      : exportLoadSuite(contract, { format, title, baseUrl, strict });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyLoadExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
 }
 
 async function cmdExportDocs(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportContractDocs, writeContractDocs, formatPrettyDocsExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/docs-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: DocsExportFormat = "markdown";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_DOCS_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected markdown, html, or llms-txt"
-      );
-    }
-    format = flags.format.trim() as DocsExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const baseUrl = typeof flags["base-url"] === "string" && flags["base-url"].trim() ? flags["base-url"].trim() : undefined;
-  const strict = flags.strict === true;
-  const outPath = resolveOptionalOutFlag(flags);
-  const result = outPath
-    ? writeContractDocs(contract, outPath, { format, title, baseUrl, strict })
-    : exportContractDocs(contract, { format, title, baseUrl, strict });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyDocsExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-docs", ...(outPath ? { outPath } : {}), ...result });
+  const format = parseExportFormat<DocsExportFormat>(flags, VALID_DOCS_EXPORT_FORMATS, "markdown", "markdown, html, or llms-txt");
+  await runStandardContractExport("export-docs", flags, async ({ contract, title, baseUrl, strict, outPath }) => {
+    const { exportContractDocs, writeContractDocs, formatPrettyDocsExport } = await import("./core/docs-export.js");
+    const result = outPath
+      ? writeContractDocs(contract, outPath, { format, title, baseUrl, strict })
+      : exportContractDocs(contract, { format, title, baseUrl, strict });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyDocsExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
 }
 
 async function cmdExportCi(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportCiPipeline, writeCiPipeline, formatPrettyCiExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/ci-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: CiExportFormat = "github-actions";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_CI_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected github-actions, gitlab-ci, or makefile"
-      );
-    }
-    format = flags.format.trim() as CiExportFormat;
-  }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const target = typeof flags.target === "string" && flags.target.trim() ? flags.target.trim() : undefined;
-  const strict = flags.strict === true;
+  const format = parseExportFormat<CiExportFormat>(flags, VALID_CI_EXPORT_FORMATS, "github-actions", "github-actions, gitlab-ci, or makefile");
+  const target = parseOptionalExportString(flags, "target");
   const cache = flags.cache === true;
-  const outPath = resolveOptionalOutFlag(flags);
-  const result = outPath
-    ? writeCiPipeline(contract, outPath, { format, title, target, strict, cache })
-    : exportCiPipeline(contract, { format, title, target, strict, cache });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyCiExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-ci", ...(outPath ? { outPath } : {}), ...result });
+  await runStandardContractExport("export-ci", flags, async ({ contract, title, strict, outPath }) => {
+    const { exportCiPipeline, writeCiPipeline, formatPrettyCiExport } = await import("./core/ci-export.js");
+    const result = outPath
+      ? writeCiPipeline(contract, outPath, { format, title, target, strict, cache })
+      : exportCiPipeline(contract, { format, title, target, strict, cache });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyCiExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
 }
 
 async function cmdExportServer(flags: FlagsMap): Promise<void> {
-  const [{ readContract }, { exportServerScaffold, writeServerScaffold, formatPrettyServerExport }] = await Promise.all([
-    import("./core/store.js"),
-    import("./core/server-export.js")
-  ]);
-  const contract = readContract(process.cwd());
-  let format: ServerExportFormat = "node-http";
-  if (flags.format !== undefined) {
-    if (typeof flags.format !== "string" || !VALID_SERVER_EXPORT_FORMATS.has(flags.format.trim())) {
-      throw new VibecodeError(
-        "CONTRACT_INVALID",
-        "Invalid --format value; expected node-http, express-ts, or python-http"
-      );
-    }
-    format = flags.format.trim() as ServerExportFormat;
-  }
+  const format = parseExportFormat<ServerExportFormat>(flags, VALID_SERVER_EXPORT_FORMATS, "node-http", "node-http, express-ts, or python-http");
   let port: number | undefined;
   if (flags.port !== undefined) {
     if (typeof flags.port !== "string" || !/^\d+$/.test(flags.port.trim())) {
@@ -2596,17 +2571,16 @@ async function cmdExportServer(flags: FlagsMap): Promise<void> {
       throw new VibecodeError("CONTRACT_INVALID", "--port must be between 0 and 65535");
     }
   }
-  const title = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
-  const strict = flags.strict === true;
-  const outPath = resolveOptionalOutFlag(flags);
-  const result = outPath
-    ? writeServerScaffold(contract, outPath, { format, title, port, strict })
-    : exportServerScaffold(contract, { format, title, port, strict });
-  if (flags.pretty === true) {
-    process.stdout.write(formatPrettyServerExport(result, outPath, process.stdout.isTTY) + "\n");
-    return;
-  }
-  emit({ ok: true, command: "export-server", ...(outPath ? { outPath } : {}), ...result });
+  await runStandardContractExport("export-server", flags, async ({ contract, title, strict, outPath }) => {
+    const { exportServerScaffold, writeServerScaffold, formatPrettyServerExport } = await import("./core/server-export.js");
+    const result = outPath
+      ? writeServerScaffold(contract, outPath, { format, title, port, strict })
+      : exportServerScaffold(contract, { format, title, port, strict });
+    return {
+      result,
+      ...(flags.pretty === true ? { prettyText: formatPrettyServerExport(result, outPath, process.stdout.isTTY) } : {})
+    };
+  });
 }
 
 async function cmdMock(flags: FlagsMap): Promise<void> {
@@ -2808,11 +2782,11 @@ async function cmdRecord(flags: FlagsMap): Promise<void> {
   }
 
   const cwd = process.cwd();
-  validateUpstreamUrl(rawUpstream);
+  const sanitizedUpstreamUrl = validateUpstreamUrl(rawUpstream).toString();
   resolveSafeRecordOutPath(outPath, cwd);
 
   const serveOpts = await resolveCliServeOptions(flags, cfg, {
-    inferredWaitOn: inferWaitOnUrl(undefined, [rawUpstream])
+    inferredWaitOn: inferWaitOnUrl(undefined, [sanitizedUpstreamUrl])
   });
 
   const dryRun = flags["dry-run"] === true;

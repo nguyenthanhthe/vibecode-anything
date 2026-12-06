@@ -101,7 +101,7 @@ const HOLDOUT_TOKEN_RE =
 const SENSITIVE_HEADER_NAME_RE =
   /(?:authorization|proxy[-_]?authorization|www[-_]?authenticate|proxy[-_]?authenticate|authentication|cookie|set[-_]?cookie|api[-_]?key|apikey|token(?!s(?:$|[a-z0-9_.\-\[\]])|iz(?:e|ed|es|ing|er|ers|ation)|[_.\-]?(?:counts?|limits?|usage|budget|rate)(?:$|[_.\-\[\]0-9]))|(?:^tokens$|(?:auth|access|refresh|id|session|bearer|api|csrf|xsrf|secret|oauth|jwt)[-_.]?tokens(?=$|[-_.]))|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session(?:[-_]?id)?|jwt|hmac|signature|signing[-_]?key|webhook[-_]?secret|(?:^|[-_])auth(?:[-_](?:tokens?|key|secret|header|code|ticket|credential))?$|(?:^|[-_])sig(?:$|[-_]))/i;
 const SENSITIVE_QUERY_PARAM_NAME_RE =
-  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?(?:id|token)|sig|signature|private[_-]?key|csrf[_-]?token|xsrf[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|credential|x-[a-z0-9-]{0,32}(?:key|token|secret|auth|csrf|xsrf))$/i;
+  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?(?:id|token)|sig|signature|private[_-]?key|csrf[_-]?token|xsrf[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|credentials?|x-[a-z0-9-]{0,32}(?:key|token|secret|auth|csrf|xsrf))$/i;
 export const SENSITIVE_KEY_NAME_RE =
   /(?:secret|token(?!s(?:$|[a-z0-9_.\-\[\]])|iz(?:e|ed|es|ing|er|ers|ation)|[_.\-]?(?:counts?|limits?|usage|budget|rate)(?:$|[_.\-\[\]0-9]))|(?:^tokens$|(?:auth|access|refresh|id|session|bearer|api|csrf|xsrf|secret|oauth|jwt)[_.\-]?tokens(?=$|[_.\-\[\]]))|password|passwd|passphrase|authorization|authentication|cookie|session|jwt|api[_-]?key|apikey|private[_-]?key|signing[_-]?key|webhook[_-]?secret|csrf|xsrf|cred(?:ential)?|auth[_-]?(?:header|key|code|ticket|user|pass))|(?:^|[_.\-[\]])(?:auth|sid|sig|signature)$|(?:^|[_.\-[\]])(?:sid|sig|signature)[_.\-[\]]|^x-[a-z0-9-]{0,24}(?:key|tokens?|secret|auth)$/i;
 
@@ -132,7 +132,7 @@ const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^@\s"'`<>/?#]{1,512})(
 const BARE_USERPASS_RE =
   /(^|[\s"'`(<\[=])([A-Za-z0-9._~%-]{1,64}:[^@\s"'`<>\/()[\]{}=,;]{1,128})(@[A-Za-z0-9.-]+)/g;
 const SENSITIVE_QUERY_PARAM_RE =
-  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
+  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?(?:id|token)|sig|signature|private[_-]?key|csrf[_-]?token|xsrf[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|credentials?|x-[a-z0-9-]{0,32}(?:key|token|secret|auth|csrf|xsrf))=)([^&#\s"'`<>]+)/gi;
 const SENSITIVE_JSON_FIELD_RE =
   /(["']\b(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["'][ \t]*[:=][ \t]*["'])((?:\\[^\r\n]|[^"'\\\r\n])+)(["'])/gi;
 const SENSITIVE_COOKIE_RE =
@@ -154,7 +154,7 @@ const STANDALONE_API_KEY_RE =
 const ENCODED_URL_USERINFO_RE =
   /(\b[a-z][a-z0-9+.-]{0,24}%3[aA]%2[fF]%2[fF])([^\s"'`<>/?#@]{1,512})(%40)/gi;
 const ENCODED_QUERY_PARAM_RE =
-  /((?:%3[fF]|%26|[?&])(?:access(?:[_-]|%5[fF])?token|id(?:[_-]|%5[fF])?token|refresh(?:[_-]|%5[fF])?token|auth(?:[_-]|%5[fF])?token|token|api(?:[_-]|%5[fF])?key|apikey|key|x(?:[-_]|%5[fF])api(?:[-_]|%5[fF])key|x(?:[-_]|%5[fF])auth(?:[-_]|%5[fF])token|secret|client(?:[_-]|%5[fF])?secret|password|passwd|auth|jwt|session(?:[_-]|%5[fF])?id|sig|signature|private(?:[_-]|%5[fF])?key)%3[dD])([^\s"'`<>&#]+)/gi;
+  /((?:%3[fF]|%26|[?&])(?:access(?:[_-]|%5[fF])?token|id(?:[_-]|%5[fF])?token|refresh(?:[_-]|%5[fF])?token|auth(?:[_-]|%5[fF])?token|token|api(?:[_-]|%5[fF])?key|apikey|key|x(?:[-_]|%5[fF])api(?:[-_]|%5[fF])key|x(?:[-_]|%5[fF])auth(?:[-_]|%5[fF])token|secret|client(?:[_-]|%5[fF])?secret|password|passwd|passphrase|auth|jwt|session(?:[_-]|%5[fF])?(?:id|token)|sig|signature|private(?:[_-]|%5[fF])?key|csrf(?:[_-]|%5[fF])?token|xsrf(?:[_-]|%5[fF])?token|secret(?:[_-]|%5[fF])?key|access(?:[_-]|%5[fF])?key|set(?:[-_]|%5[fF])?cookie|cookie|authorization|bearer|credentials?)%3[dD])([^\s"'`<>&#]+)/gi;
 const ENCODED_AUTH_SCHEME_RE = /(\b(?:Bearer|Basic|Token|ApiKey)%20)([^\s"'`<>&#]+)/gi;
 const ENCODED_DELIM_RE = /%(?:26|23|20|0[ad]|22|27|3b|2c)/i;
 const ENCODED_QUERY_DELIM_RE = /%(?:26|23|20|0[ad]|22|27)/i;
@@ -1713,6 +1713,7 @@ export interface RedactDeepValueOptions {
   stringifyNonJsonPrimitives?: boolean;
   truncatedToken?: string;
   circularToken?: string;
+  circularReplacement?: unknown;
 }
 
 /**
@@ -1730,7 +1731,8 @@ export function redactDeepValue(value: unknown, options: RedactDeepValueOptions 
   const sanitizeNonFiniteNumbers = options.sanitizeNonFiniteNumbers === true;
   const stringifyNonJsonPrimitives = options.stringifyNonJsonPrimitives === true;
   const truncatedToken = options.truncatedToken ?? "[Truncated]";
-  const circularToken = options.circularToken ?? "[Circular]";
+  const circularToken =
+    "circularReplacement" in options ? options.circularReplacement : (options.circularToken ?? "[Circular]");
 
   const seen = new WeakSet<object>();
   const cache = maxNodes !== undefined ? new Map<string, string>() : null;
@@ -1956,4 +1958,91 @@ export function readBoundedFileUtf8(
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// HTML / XML escaping, report single-line normalization & holdout summaries
+// ---------------------------------------------------------------------------
+
+// XML 1.0 valid character filter: strips C0 controls except HT/LF/CR, DEL, lone UTF-16 surrogates, and U+FFFE/U+FFFF.
+// eslint-disable-next-line no-control-regex
+const INVALID_XML_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const REPORT_VAULT_PATH_RE = /\.vibecode-vault\b|holdouts?(?:-[a-f0-9]+)?\.json/i;
+
+export function escapeHtmlText(value: string): string {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+export function escapeHtml(value: string): string {
+  return escapeHtmlText(value)
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function stripXmlControlChars(value: string): string {
+  return String(value).replace(INVALID_XML_CONTROL_RE, "");
+}
+
+export function escapeXml(value: string): string {
+  return stripXmlControlChars(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+export function normalizeReportSingleLine(value: string): string {
+  return stripXmlControlChars(value)
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function getSafeHoldoutHint(item: unknown): string {
+  if (!isRecordSafe(item)) return "Holdout invariant failed (expected details redacted)";
+  const redact = (input: string): string =>
+    redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
+  const rawHint = safeOwnProp(item, "holdoutHint");
+  if (typeof rawHint === "string" && rawHint.trim().length > 0) {
+    const hint = normalizeReportSingleLine(redact(rawHint));
+    if (hint && !hint.includes("[REDACTED_VAULT_PATH]")) {
+      return hint;
+    }
+  }
+  const metrics = safeOwnProp(item, "metrics");
+  const failures = safeOwnProp(item, "failures");
+  if (
+    safeOwnProp(metrics, "redacted") === true &&
+    safeIsArray(failures) &&
+    typeof failures[0] === "string" &&
+    failures[0].trim().length > 0 &&
+    !REPORT_VAULT_PATH_RE.test(failures[0])
+  ) {
+    const candidate = normalizeReportSingleLine(redact(failures[0]));
+    if (candidate && !candidate.includes("[REDACTED_VAULT_PATH]")) {
+      return candidate;
+    }
+  }
+  return "Holdout invariant failed (expected details redacted)";
+}
+
+export function summarizeVisibleIssue(item: unknown): string {
+  if (!isRecordSafe(item)) return "status=fail";
+  const redact = (input: string): string =>
+    redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
+  const failures = safeOwnProp(item, "failures");
+  const reason = safeOwnProp(item, "reason");
+  const diagnostic = safeOwnProp(item, "diagnostic");
+  const diagMsg = safeOwnProp(diagnostic, "message");
+  const status = safeOwnProp(item, "status");
+  const raw =
+    (safeIsArray(failures) && typeof failures[0] === "string" && failures[0].trim()) ||
+    (typeof reason === "string" && reason.trim()) ||
+    (typeof diagMsg === "string" && diagMsg.trim()) ||
+    `status=${typeof status === "string" ? status : "fail"}`;
+  return normalizeReportSingleLine(redact(raw));
 }
