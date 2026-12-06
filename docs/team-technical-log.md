@@ -125,3 +125,36 @@ This log records each autonomous engineering cycle on branch `feat/team-technica
   2. Ephemeral `compare` isolates `web`/`image`/`video`/`android` artifacts and `cacheDir` into `os.tmpdir()` (`src/oracles/{image,video,android}.ts`, `src/ingestors/video.ts`) and adds `skipWorkspaceHoldouts` (`src/core/types.ts`, `src/oracles/index.ts`) so pre-existing workspace `.vibecode/` & vault holdouts are never touched or leaked while preserving pre-redaction anti-cheat `candidateOutputHash`.
   3. Stabilized Windows parallel `node --test` CLI spawn contention (`DEFAULT_TIMEOUT` `5s -> 15s` in `src/ingestors/cli.ts`, `10s -> 20s` in `src/oracles/cli.ts`, plus `startMcp` `30s -> 90s` in `test/mcp.test.ts` & `test/compare.test.ts`), bringing full `npm test` to **`1222/1223` (`0` failed)**.
   4. Verified `0` blocking findings across all Gate 2 verifiers on feature commit `bf505cc`.
+
+---
+
+## Cycle 5 — Zero-Dep MCP Protocol Differential Engine (`--domain mcp`, `[SHIP-T2M-C5]`)
+
+- **Cycle:** Cycle 5 (`feat/team-technical`, feature commit `1c6bb6a`, base `origin/master` `8891d86` v0.5.0)
+- **Capability Cluster:** Zero-Dep MCP Protocol Differential Engine (`--domain mcp` / `mcp_protocol` across `connectMcpClient`, `ingestMcp`, `verifyMcpProtocol`, `compare`, `lock`, `lint --strength`, `compose`, `diagnose`, `impact`, `test-exporter`, `cli.ts`, `mcp/server.ts`, and `src/index.ts` + `docs/sdk.md` + `docs/architecture.md`).
+
+### Squad & Disjoint Ownership
+
+| Role | Exclusive Owned Files / Scope |
+| :--- | :--- |
+| **Builder 1** | `src/core/mcp-client.ts`, `src/core/types.ts`, `src/core/config.ts`, `src/core/schema.ts`, `src/core/security.ts`, `src/core/target-map.ts`, `src/core/slices.ts`, `src/core/spec-writer.ts`, `src/plugins/registry.ts`, `test/security-core.test.ts` |
+| **Builder 2** | `src/ingestors/mcp.ts`, `src/ingestors/index.ts`, `src/ingestors/cli.ts`, `src/oracles/mcp.ts`, `src/oracles/index.ts`, `src/discovery/lock.ts`, `src/core/compare.ts`, `src/core/anti-cheat.ts` |
+| **Builder 3** | `src/core/lint.ts`, `src/core/compose.ts`, `src/diagnostics/mutation-audit.ts`, `src/diagnostics/diagnose.ts`, `src/core/impact.ts`, `src/core/test-exporter.ts`, `src/cli.ts`, `src/mcp/server.ts`, `src/index.ts`, `README.md`, `skills/vibecode-anything/SKILL.md` (`77` content lines / `78` split lines, `+0` net lines), `docs/sdk.md`, `docs/architecture.md` |
+| **Adversarial Red-Team Worker** | `test/adversarial-cycle5-mcp.test.ts` (`16/16` passing) |
+| **Dogfood / Integration Worker** | `test/mcp-domain.test.ts` (`5/5` passing, incl. self-dogfooding against `node dist/cli.js mcp`), `examples/tech-mcp-differential/{run.ts,README.md}`, `examples/README.md`, `test/examples-docs.test.ts` (`27/27` passing) |
+
+### Gate 1 & Gate 2 Verification Evidence
+
+- **`npm run typecheck`:** `exit 0` (`1,835 ms`)
+- **`npm run typecheck:all`:** `exit 0` (`5,921 ms`, `strict: true`, `erasableSyntaxOnly: true`)
+- **`npm run build`:** `exit 0` (`2,670 ms`)
+- **`npm test`:** `exit 0` (`1244/1245` passed, `0` failed, `1` skipped, `357.41s`), including `16/16` permanent adversarial red-team tests (`test/adversarial-cycle5-mcp.test.ts`), `5/5` integration/self-dogfooding tests (`test/mcp-domain.test.ts`), `27/27` docs/examples parity tests (`test/examples-docs.test.ts`), and `13/13` security-core tests (`test/security-core.test.ts`)
+- **`npm run bench`:** `exit 0` (`73.67s`) — Oracle **`128/128 (100.0%)`** vs Naive Baseline **`0/128 (0.0%)`**, `--cache` **`2.71x`** speedup
+- **Offline Walkthroughs:** All 6 `examples/tech-*/run.ts` exit `0` with zero `.vibecode/` residue: `tech-record-proxy` (`2.69s`), `tech-managed-serve` (`6.56s`), `tech-v05-test-android` (`16.36s`), `tech-cycle3-dogfood` (`9.76s`), `tech-live-compare` (`11.96s`), and `tech-mcp-differential` (`24.01s`)
+- **CLI / MCP / Domain / Skill / Dependency Invariants:** **`9`** core domains (`+mcp`), **`33`** CLI subcommands (`+0` new flags), **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` content lines** (`78` split lines, `< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, `0` quarantined files modified
+- **Gate 2 & Red-Team Stability Fixes Locked:**
+  1. Fixed split `Content-Type` + `Content-Length` header framing across chunk boundaries (`src/core/mcp-client.ts`).
+  2. Enforced HTTP/WS URL rejection (`CONFIG_INVALID`, exit `2`) across `ingest`/`verify`/`compare` for `--domain mcp` (`src/ingestors/mcp.ts`, `src/oracles/mcp.ts`, `src/core/compare.ts`).
+  3. Preserved ANSI-containing MCP reference output (`isSecretFreeText` in `src/ingestors/mcp.ts`), added `--var` interpolation during `compare --domain mcp` ingestion, and applied `normalizeJsonLeaves` on `jsonSubset`/`jsonPaths`.
+  4. Added `MAX_MCP_TIMEOUT_MS` SDK re-export parity (`src/index.ts`), deep `expected.tools[]` tampering detection in `diffContracts()` (`src/core/compose.ts`), and Windows parallel CPU-contention margin stabilization in `test/perf-trends-e2e.test.ts` and `test/server-export.test.ts`.
+  5. Verified all 6 Gate 2 shards (4 Reviewers + 2 Challengers) passed with `0` blocking issues on feature commit `1c6bb6a`.

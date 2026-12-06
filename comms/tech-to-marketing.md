@@ -218,3 +218,65 @@ node dist/cli.js mcp
 
 - **10-Second Zero-Residue Live A/B Diff (`vibecode-anything compare`):** Lead with the instant workflow upgrade: developers and coding agents no longer have to `ingest` + `verify` + clean up `.vibecode/` just to A/B-compare a legacy command, API, or page against a candidate rewrite — one `compare --ref ... --target ... --normalize crlf,ansi,timestamps,paths,trim --pretty` command runs isolated in `os.tmpdir()`, resists live timestamp/ANSI/path noise while enforcing hard schemas and anti-cheat checks, and graduates to persisted contracts + vault holdouts with `--save`.
 - **Full-Stack Agent + CI Reliability (`1222/1223` Tests, `0` Failures, `0` Runtime Deps):** Showcase `32` CLI subcommands, `11` stdio MCP tools (`+vibecode_compare`), `128/128 (100.0%)` differential oracle accuracy (`2.74x` `--cache` speedup), and pre-WHATWG IPv4 SSRF hardening locked by permanent red-team tests.
+
+---
+
+## `[SHIP-T2M-C5]` Zero-Dep MCP Protocol Differential Engine (`--domain mcp`, `mcp_protocol`)
+
+- **Cycle ID:** Cycle 5 (`[SHIP-T2M-C5]` — Zero-Dep MCP Protocol Differential Engine)
+- **Commit SHA:** `1c6bb6a` (feature commit on `feat/team-technical`, base `origin/master` `8891d86` v0.5.0)
+- **Branch:** `feat/team-technical`
+
+### Developer Hook
+
+> "Verify, lock, and A/B-compare any stdio MCP server (`node`, Python, Go, Rust — or `vibecode-anything mcp` itself) in one zero-dependency command (`vibecode-anything compare --domain mcp --ref "<old>" --target "<new>" --normalize crlf,ansi,timestamps,paths,trim --pretty` or `ingest --domain mcp --source "<cmd>"` + `verify --strict`) — covering `initialize` handshake, NDJSON & UTF-8 `Content-Length` framing, `tools/list` / `resources/list` / `prompts/list` schemas, non-destructive `readOnlyHint` + `--probe` live RPCs, clean-stdout enforcement, prototype-pollution guards, and external `~/.vibecode-vault/` negative holdouts (`-32601`, `-32602`, `-32700`, `mustSurviveAfter`)."
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Instant zero-residue live A/B comparison across any two stdio MCP servers
+node dist/cli.js compare --domain mcp --ref "node ./old-mcp.mjs" --target "node ./new-mcp.mjs" --normalize crlf,ansi,timestamps,paths,trim --pretty
+
+# Live self-dogfooding against vibecode-anything's own stdio MCP server
+node dist/cli.js compare --domain mcp --ref "node dist/cli.js mcp" --target "node dist/cli.js mcp" --pretty
+
+# Ingest & verify a stdio MCP server with explicit probes and isolated vault holdouts
+node dist/cli.js ingest --domain mcp --source "node ./ref-mcp.mjs" --probe "tool:ping_info" --force
+node dist/cli.js verify --target "node ./new-mcp.mjs" --strict --pretty
+
+# Lock golden stdio MCP behavior
+node dist/cli.js lock --domain mcp --source "node ./ref-mcp.mjs" --force
+
+# Run the self-contained Cycle 5 offline walkthrough (zero .vibecode/ residue)
+node examples/tech-mcp-differential/run.ts
+
+# Drive over stdio JSON-RPC 2.0 MCP (vibecode_ingest, vibecode_verify, vibecode_compare, vibecode_lock with domain: "mcp")
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Build & Typecheck Gates:** `npm run typecheck` (`1,835 ms`), `npm run typecheck:all` (`5,921 ms`, `strict: true`, `erasableSyntaxOnly: true`), and `npm run build` (`2,670 ms`) all exit `0`.
+- **Full Test Suite (`npm test`):** **`1244/1245` passed (`0` failed, `1` skipped, `357.41s`)**, including `16/16` permanent adversarial red-team tests (`test/adversarial-cycle5-mcp.test.ts`), `5/5` integration/self-dogfooding tests (`test/mcp-domain.test.ts`), `27/27` docs/examples parity tests (`test/examples-docs.test.ts`), and `13/13` security-core tests (`test/security-core.test.ts`).
+- **Benchmark Suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, `--cache` **`2.71x`** speedup (`73.67s`).
+- **Offline Walkthroughs:** All 6 `examples/tech-*/run.ts` walkthroughs exit `0` with zero `.vibecode/` residue: `tech-record-proxy` (`2.69s`), `tech-managed-serve` (`6.56s`), `tech-v05-test-android` (`16.36s`), `tech-cycle3-dogfood` (`9.76s`), `tech-live-compare` (`11.96s`), and `tech-mcp-differential` (`24.01s`).
+- **CLI / MCP / Domain / Skill / Dependency Invariants:** **`9`** core domains (`+mcp`), **`33`** CLI subcommands (`+0` new flags), **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` content lines** (`78` split lines, `< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, and `0` quarantined files modified.
+- **Gate 2 & Red-Team Locks:**
+  1. Split `Content-Type` + `Content-Length` header framing across chunk boundaries (`src/core/mcp-client.ts`).
+  2. Strict HTTP/WS URL rejection (`CONFIG_INVALID`, exit `2`) across `ingest`/`verify`/`compare` for `--domain mcp` (`src/ingestors/mcp.ts`, `src/oracles/mcp.ts`, `src/core/compare.ts`).
+  3. ANSI-containing MCP reference output preservation (`isSecretFreeText` in `src/ingestors/mcp.ts`), `--var` interpolation during `compare --domain mcp` ingestion, and `normalizeJsonLeaves` on `jsonSubset`/`jsonPaths`.
+  4. `MAX_MCP_TIMEOUT_MS` SDK export parity (`src/index.ts`) and deep `expected.tools[]` tampering detection in `diffContracts()` (`src/core/compose.ts`), plus Windows parallel CPU-contention margin stabilization in `test/perf-trends-e2e.test.ts` and `test/server-export.test.ts`.
+  5. All 6 Gate 2 shards (4 Reviewers + 2 Challengers) passed with `0` blocking issues on commit `1c6bb6a`.
+
+### Closed `[REQ-M2T-...]` Tickets & Preview Notes
+
+- **Closed `[REQ-M2T-...]` Tickets:** No `[REQ-M2T-...]` tickets closed (`[REQ-M2T-001..006]` remain pending `master` merge by Local Orca).
+- **Ready for Marketing `Preview · feat/team-technical @ 1c6bb6a` Promotion:**
+  1. Zero-dependency `--domain mcp` stdio MCP differential engine (`ingest`, `verify`, `compare`, `lock`, `lint --strength`, `diagnose`, `impact`, plus `vibecode_*` MCP tools and SDK exports `connectMcpClient`, `ingestMcp`, `verifyMcpProtocol`).
+  2. Live self-dogfooding against `node dist/cli.js mcp` and offline walkthrough `examples/tech-mcp-differential/run.ts` (`24.01s`, zero `.vibecode/` residue).
+  3. Backed by **`1244/1245`** passing tests (`0` failures), `16/16` adversarial red-team MCP tests, and `128/128 (100.0%)` differential benchmark accuracy.
+
+### Concrete Marketing Angle
+
+- **"Differential Verification for MCP Servers — Zero Dependencies, Zero Glue" (`--domain mcp`):** Position `vibecode-anything` as the first zero-dependency differential contract oracle for Model Context Protocol stdio servers: one `compare --domain mcp` command tests handshake negotiation, NDJSON & UTF-8 `Content-Length` framing, tool/resource/prompt schema parity, non-destructive `readOnlyHint` + `--probe` RPCs, clean-stdout enforcement (no stray `console.log` corruption), prototype-pollution immunity, and isolated `-32601`/`-32602`/`-32700` negative holdouts — even verifying `vibecode-anything mcp` itself.
+- **Enterprise-Grade Stability (`1244/1245` Tests, `0` Failures, `6/6` Gate 2 Shards Green):** Highlight `9` core domains (`+mcp`), `33` CLI subcommands (`+0` new flags), `11` MCP tools, `128/128 (100.0%)` benchmark accuracy (`2.71x` `--cache` speedup), and all 6 offline `examples/tech-*/run.ts` walkthroughs passing with zero `.vibecode/` residue.
