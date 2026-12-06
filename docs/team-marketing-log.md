@@ -35,3 +35,43 @@
 - `site/public/og-image.png`: decoded cleanly via `decodePng()` (`dist/core/png.js`) at `1200x630`, `302,203` bytes (`295.1 KB < 500 KB`).
 - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-*.test.ts`): `23 / 23` passed (`0` failed, `0` skipped).
 - Territory check (`git status --short` / `git diff --name-only origin/master`): zero edits to any Technical (`src/`, `README.md`, `skills/`, `examples/`, non-marketing `test/`) or Local Orca (`package.json`, `package-lock.json`, `benchmarks/`, `CHANGELOG.md`) quarantined files; zero tracked `site/dist/` or `.vibecode/` residue.
+
+---
+
+## [MKT-C2] Cycle 2 — Conversion Upgrades, `[SHIP-T2M-C1]` Preview Assets & Dual-Branch Truth Audit (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 1 `d1a26e9`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `16954f3` / feature commit `a9b6364` (`[SHIP-T2M-C1]` `vibecode-anything record`)
+
+### Cycle 2 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Web & GitHub Pages (`site/src/**`, `docs/index.html`)
+- **URL Hash Deep-Linking (`site/src/App.tsx`, `site/src/components/OraclePlayground.tsx`, `site/src/components/CaughtCheatingShowcase.tsx`):** Added shareable `#playground=<domain>` and `#cheat=<caseId>` URL hash sync with strict allowlist validation, `hashchange` handling honoring `prefers-reduced-motion`, `history.replaceState` on selection, and 1-click `"Copy link"` buttons (`data-testid="playground-copy-link"` and `data-testid="cheat-copy-link"`) with `try/catch` clipboard fallbacks.
+- **60-Second Role-Based Quickstart Strip (`site/src/data/quickstartData.ts`, `site/src/components/QuickstartStrip.tsx`, `site/src/App.tsx`, `site/src/components/CommandPalette.tsx`):** Added `#quickstart` (`data-testid="quickstart-section"`) below the hero with 4 verified `origin/master` presets (`brownfield-test`, `api-contract-mock`, `ai-holdout-gate`, `android-adb`), copy buttons (`quickstart-copy-<id>`), playground deep-link triggers, and `#quickstart` command-palette navigation.
+- **Visual Proof Architecture Strip (`site/src/components/VisualArchitectureStrip.tsx`, `site/src/App.tsx`):** Added `data-testid="visual-architecture-strip"` rendering `${import.meta.env.BASE_URL}architecture-v05.svg`, `v05-capabilities-card.svg`, and `record-mock-symmetry.svg` (explicitly badged `Preview · feat/team-technical @ a9b6364`).
+- **`docs/index.html` Minimal Polish:** Updated showcase link copy to highlight deep-linkable interactive tabs while staying strictly within the `< 92,160` byte budget (`91,192 / 92,160` bytes) with `docs/demo/index.html` untouched.
+
+#### M2 — Visual Assets, Public SVG Copies, Distribution & Tech Comms (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Visual Proof & `site/public/` SVG Sync:** Created `assets/record-mock-symmetry.svg` (`viewBox="0 0 1120 460"`, zero external assets/scripts/events/`<foreignObject>`) badged `PREVIEW · feat/team-technical @ a9b6364` depicting `record` <-> `verify --strict` <-> `mock` symmetry, SSRF/DNS-rebinding guard, `x-vibecode-record-hop` loop guard, and secret scrubbing; copied `architecture-v05.svg`, `v05-capabilities-card.svg`, and `record-mock-symmetry.svg` into `site/public/`; preserved `favicon.svg`, `og-image.svg`, `og-image.png`, `_headers`, `_redirects`, and existing `assets/*`.
+- **Developer Distribution Kit (`marketing/`):**
+  - `marketing/guides/record-proxy-preview.md`: `[SHIP-T2M-C1]` guide explicitly badged `Preview — feat/team-technical @ a9b6364` with top not-yet-merged-to-`master` notice, full `vibecode-anything record ...` invocations matching `origin/feat/team-technical:src/cli.ts`, SSRF/loop/secret-scrubbing guards, and verified `22/22` test + `3/3` walkthrough metrics.
+  - `marketing/launches/record-proxy-teaser.md`: Ready-to-post launch teaser / changelog spotlight + social snippet explicitly badged `Preview — feat/team-technical @ a9b6364` with top not-yet-merged notice.
+  - `marketing/comparisons/vs-llm-as-judge.md`: Honest engineering teardown comparing deterministic differential contracts + external vault holdouts (`128 / 128` caught vs `0 / 128` naive baseline across `18` tasks / `80` invariants) against LLM-as-judge / self-eval loops, validated 100% against `origin/master`.
+- **Tech & Orca Sync (`comms/marketing-to-tech.md`):** Appended `## [MKT-C2] -> Tech & Orca Sync` acknowledging `[SHIP-T2M-C1]`, keeping `[REQ-M2T-001]`..`[REQ-M2T-003]` `OPEN`, and adding `[REQ-M2T-004]`.
+
+#### M3 — Dual-Branch Truth, Preview-Scope, Assets & Deep-Link Tests (`test/marketing-*.test.ts`)
+- **`test/marketing-truth.test.ts`:** Added `loadTechnicalPreviewSurface()` (`git show origin/feat/team-technical:src/cli.ts` with fallback), strict file-level (`record-proxy-preview.md`, `record-proxy-teaser.md`) and `±8`-line snippet-level preview allowlisting while validating all untagged CLI commands/flags strictly against `origin/master:src/cli.ts`, plus checks on `vs-llm-as-judge.md`, `quickstartData.ts`, `docs/index.html`, and Cycle 2 UI hooks.
+- **`test/marketing-site-seo.test.ts`:** Extended `requiredPublic` & `requiredAssets` for `architecture-v05.svg`, `v05-capabilities-card.svg`, and `record-mock-symmetry.svg` (including `site/dist/` verification), and asserted Cycle 2 `data-testid` hooks (`quickstart-section`, `quickstart-preset-`, `quickstart-copy-`, `visual-architecture-strip`, `playground-copy-link`, `cheat-copy-link`) plus `#playground=` / `#cheat=` hash handling.
+
+### Preview Tagging & Territory Confirmation (Cycle 2)
+
+- Every CLI command/flag exclusive to `origin/feat/team-technical` (`record`, `--upstream`, `--max-requests`, `--redact-header`) is confined to explicitly badged `Preview` / `feat/team-technical @ a9b6364` artifacts (`assets/record-mock-symmetry.svg`, `site/src/components/VisualArchitectureStrip.tsx`, `marketing/guides/record-proxy-preview.md`, `marketing/launches/record-proxy-teaser.md`).
+- **Territory check (`git status --short` / `git diff --name-only origin/master`):** Zero quarantined Technical (`src/`, `skills/`, `README.md`, `examples/`, non-marketing `test/*.test.ts`) or Local Orca (`package.json`, `package-lock.json`, `benchmarks/`, `CHANGELOG.md`) files modified; `docs/demo/index.html` untouched (`test/demo-report.test.ts` passing); zero tracked `site/dist/` or `.vibecode/` residue.
+
+### Verification Evidence (Cycle 2 — Gate 1 & Gate 2)
+
+- `npm --prefix site run typecheck && npm --prefix site run build`: exit `0` (`dist/index.html 4.41 kB`, `index.css 54.82 kB`, `index.js 237.04 kB`, plus `site/public/{architecture-v05,v05-capabilities-card,record-mock-symmetry}.svg` bundled cleanly into `site/dist/`).
+- `docs/index.html` byte-size gate: `91,192 / 92,160` bytes (`968` bytes headroom under `90 KiB`).
+- Targeted test gate (`npm run build && tsc -p tsconfig.check.json --noEmit && node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-*.test.ts`): `25 / 25` passed (`0` failed, `0` skipped).
+- Full test suite (`node --test --test-concurrency=4 ./test/*.test.ts`): `1,149 / 1,151` passed (`1` skipped, `1` pre-existing quarantined baseline failure in `test/image-oracle.test.ts:261` tracked under `[REQ-M2T-003]`, `0` marketing/pages/demo/v0.5.0 failures).
+- Visual & deployment QA: Verified headless Chromium at `1440x900` desktop and `375x812` mobile viewports plus `VITE_BASE_PATH="/vibecode-anything/"` Pages build (`#quickstart`, `#playground=test`, `#cheat=cheat-stub`, `visual-architecture-strip`, zero console/page errors, zero broken SVGs).

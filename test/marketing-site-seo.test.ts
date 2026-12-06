@@ -68,7 +68,16 @@ function cleanRelativeTarget(raw: string): string {
 }
 
 test("site/public/ and assets/ required files exist, og-image.png decodes to 1200x630, and all SVGs are XSS-safe", () => {
-  const requiredPublic = ["favicon.svg", "og-image.svg", "og-image.png", "_headers", "_redirects"];
+  const requiredPublic = [
+    "favicon.svg",
+    "og-image.svg",
+    "og-image.png",
+    "_headers",
+    "_redirects",
+    "architecture-v05.svg",
+    "v05-capabilities-card.svg",
+    "record-mock-symmetry.svg",
+  ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
     assert.equal(fs.existsSync(filePath), true, `Expected site/public/${name} to exist`);
@@ -79,6 +88,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "architecture-v04.svg",
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
+    "record-mock-symmetry.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -86,6 +96,24 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     assert.equal(fs.existsSync(filePath), true, `Expected assets/${name} to exist`);
     assert.ok(fs.statSync(filePath).size > 0, `Expected assets/${name} to be non-empty`);
   }
+
+  const mirroredSvgs = ["architecture-v05.svg", "v05-capabilities-card.svg", "record-mock-symmetry.svg"];
+  for (const name of mirroredSvgs) {
+    const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
+    const publicNorm = fs.readFileSync(path.join(SITE_PUBLIC_DIR, name), "utf8").replace(/\r\n/g, "\n");
+    assert.equal(
+      publicNorm,
+      assetNorm,
+      `site/public/${name} must match assets/${name} byte-for-byte (after CRLF normalization)`
+    );
+  }
+
+  const recordSymmetrySvg = fs.readFileSync(path.join(ASSETS_DIR, "record-mock-symmetry.svg"), "utf8");
+  assert.match(recordSymmetrySvg, /\bPreview\b/i, "assets/record-mock-symmetry.svg must display Preview badge");
+  assert.ok(
+    recordSymmetrySvg.includes("feat/team-technical"),
+    "assets/record-mock-symmetry.svg must tag feat/team-technical"
+  );
 
   const ogPngPath = path.join(SITE_PUBLIC_DIR, "og-image.png");
   const ogPngBytes = fs.readFileSync(ogPngPath);
@@ -164,6 +192,15 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       fs.readFileSync(docsDemoPath, "utf8"),
       "site/dist/demo/index.html must match docs/demo/index.html byte-for-byte"
     );
+    for (const svgName of ["architecture-v05.svg", "v05-capabilities-card.svg", "record-mock-symmetry.svg"]) {
+      const distSvgPath = path.join(SITE_DIR, "dist", svgName);
+      assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
+      assert.equal(
+        fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n"),
+        fs.readFileSync(path.join(ASSETS_DIR, svgName), "utf8").replace(/\r\n/g, "\n"),
+        `site/dist/${svgName} must match assets/${svgName}`
+      );
+    }
   }
 
   for (const v05Svg of ["architecture-v05.svg", "v05-capabilities-card.svg", "report-preview.svg"]) {
@@ -270,4 +307,24 @@ test("Git hygiene: site/dist is untracked and .vibecode/ residue does not exist 
   const trackedDist = execFileSync("git", ["ls-files", "site/dist"], { cwd: ROOT, encoding: "utf8" }).trim();
   assert.equal(trackedDist, "", `site/dist must not be tracked in git, found:\n${trackedDist}`);
   assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), false, ".vibecode/ residue must not exist at repo root");
+});
+
+test("site/src/ includes Cycle 2 data-testid attributes and URL hash deep-linking (#playground= and #cheat=)", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const combinedSiteSource = walkFiles(siteSrcDir, new Set([".ts", ".tsx"]))
+    .map((f) => fs.readFileSync(f, "utf8"))
+    .join("\n");
+
+  for (const token of [
+    "quickstart-section",
+    "quickstart-preset-",
+    "quickstart-copy-",
+    "visual-architecture-strip",
+    "playground-copy-link",
+    "cheat-copy-link",
+    "#playground=",
+    "#cheat=",
+  ]) {
+    assert.ok(combinedSiteSource.includes(token), `Expected "${token}" in site/src/`);
+  }
 });

@@ -3,9 +3,11 @@ import { motion } from "motion/react";
 import {
   AlertTriangle,
   Bug,
+  Check,
   CheckCircle2,
   Eye,
   FileJson,
+  Link2,
   Play,
   SlidersHorizontal,
   XCircle,
@@ -508,7 +510,19 @@ export function OraclePlayground({
   const [visibleLines, setVisibleLines] = useState<number>(99);
   const [isStreaming, setIsStreaming] = useState(false);
   const [runCount, setRunCount] = useState(1);
+  const [copiedLink, setCopiedLink] = useState(false);
   const timersRef = useRef<number[]>([]);
+
+  const handleCopyLink = async () => {
+    window.history.replaceState(null, "", `#playground=${activeDomain}`);
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+    } catch {
+      // Clipboard API may be unavailable in headless browsers
+    }
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 1600);
+  };
 
   const targetLogs = bugActive ? scenario.logsBuggy : scenario.logsClean;
 
@@ -572,7 +586,26 @@ export function OraclePlayground({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 font-mono text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-slate-400">
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              data-testid="playground-copy-link"
+              aria-label={`Copy deep link to ${scenario.label} playground`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0A0F18] px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-cyan-200"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  <span>Copy link</span>
+                </>
+              )}
+            </button>
             <span>Zero-backend simulation</span>
             <span>·</span>
             <span className="tabular-nums text-cyan-300">Run #{runCount}</span>

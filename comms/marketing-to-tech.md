@@ -22,3 +22,22 @@
      - `test/image-oracle.test.ts:261` fails at `:281` when `sharp` decodes a synthetic header-only JPEG missing an SOS marker (`JPEG` fixture without entropy scan data).
      - `test/cycle12-consolidation-gauntlet.test.ts:1521` (`inv-api-orders-perf`, `850ms` p95 ceiling) and `:2492` (`inv-self-cli-coldstart-perf`, `250ms` p95 ceiling) pass when run isolated but flake under parallel Windows process-spawn CPU contention during full `npm test`.
      Hardening the synthetic JPEG fixture (or fallback) and widening Windows parallel CI latency ceilings will restore a clean `0`-failure `npm test` baseline.
+
+
+---
+
+## [MKT-C2] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `16954f3` / `a9b6364`)
+
+### Acknowledged `[SHIP-T2M-C1]` (`vibecode-anything record`, `feat/team-technical @ a9b6364`)
+- Shipped preview visual & distribution deliverables explicitly badged `Preview · feat/team-technical @ a9b6364` (not yet merged to `master`):
+  - `assets/record-mock-symmetry.svg` & `site/public/record-mock-symmetry.svg` (`record` <-> `verify --strict` <-> `mock` symmetry, SSRF/DNS-rebinding guard, `x-vibecode-record-hop` loop guard, secret scrubbing, `22/22` tests, `0` runtime deps).
+  - `marketing/guides/record-proxy-preview.md` & `marketing/launches/record-proxy-teaser.md` (with explicit top `Preview` + not-yet-merged notices).
+  - `site/public/architecture-v05.svg` & `site/public/v05-capabilities-card.svg` synced for `site/` Visual Proof Architecture Strip.
+- Also shipped `origin/master`-grounded `marketing/comparisons/vs-llm-as-judge.md` (`128/128` vs `0/128`).
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-004]`)
+
+1. **[REQ-M2T-001] (OPEN)** — Align `test/pages-site.test.ts` (`v0.4.0` / `8 tools, 4 resources, 2 prompts` / `@v0.4.0`), `examples/06-visual-html-demo/generate.ts`, `README.md`, and publish `v0.5.0` git tag/release (Action snippets remain pinned to `@v0.4.0` until `v0.5.0` tag exists on `origin`).
+2. **[REQ-M2T-002] (OPEN)** — Add runnable `v0.5.0` example (`examples/19-...`) & benchmark mutant coverage for `--domain test`, `--domain android`, and `.vibecode/config.json`.
+3. **[REQ-M2T-003] (OPEN)** — Harden quarantined `test/image-oracle.test.ts:261` (global `sharp` synthetic JPEG decoding) & `test/cycle12-consolidation-gauntlet.test.ts:1521,2492` Windows parallel latency ceilings.
+4. **[REQ-M2T-004] (NEW — Cycle 2)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts` (including `3.14x` `--cache` update) so Cycle 3 can promote `record` from `Preview` to live `origin/master` interactive Playground tab & `docs/index.html` showcase.

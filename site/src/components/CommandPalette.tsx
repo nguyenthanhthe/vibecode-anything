@@ -82,12 +82,28 @@ export function CommandPalette({
         action: () => scrollToSection("#hero"),
       },
       {
+        id: "nav-quickstart",
+        group: "Navigation",
+        label: "Jump to 60-Second Role Quickstart",
+        detail: "Brownfield Test, API + Mock, AI Holdout Gate, Android ADB",
+        keywords: "quickstart preset copy brownfield test android adb mock",
+        action: () => scrollToSection("#quickstart"),
+      },
+      {
         id: "nav-pipeline",
         group: "Navigation",
         label: "Jump to 5-Stage Pipeline & Node Graph",
         detail: "Ingest -> Contract -> Build -> Oracle -> Proof",
         keywords: "pipeline architecture ingestor reporter graph",
         action: () => scrollToSection("#pipeline"),
+      },
+      {
+        id: "nav-visual-arch",
+        group: "Navigation",
+        label: "Jump to Visual Proof Architecture Diagrams",
+        detail: "v0.5.0 architecture, capabilities & record-mock symmetry preview",
+        keywords: "diagram svg architecture capabilities record mock preview",
+        action: () => scrollToSection("#visual-architecture"),
       },
       {
         id: "nav-caught-cheating",

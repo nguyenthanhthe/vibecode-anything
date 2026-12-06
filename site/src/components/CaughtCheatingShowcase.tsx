@@ -5,6 +5,7 @@ import {
   Copy,
   ExternalLink,
   EyeOff,
+  Link2,
   Lock,
   ShieldAlert,
   ShieldCheck,
@@ -16,10 +17,18 @@ import {
   type CheatCaseId,
 } from "../data/caughtCheatingData";
 
-export function CaughtCheatingShowcase() {
-  const [selectedId, setSelectedId] = useState<CheatCaseId>("cheat-overfit");
+interface CaughtCheatingShowcaseProps {
+  selectedId: CheatCaseId;
+  onSelectCase: (id: CheatCaseId) => void;
+}
+
+export function CaughtCheatingShowcase({
+  selectedId,
+  onSelectCase,
+}: CaughtCheatingShowcaseProps) {
   const [showVaultExplainer, setShowVaultExplainer] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const selected =
     CAUGHT_CHEATING_CASES.find((c) => c.id === selectedId) ?? CAUGHT_CHEATING_CASES[0];
@@ -32,6 +41,17 @@ export function CaughtCheatingShowcase() {
     }
     setCopiedCmd(true);
     window.setTimeout(() => setCopiedCmd(false), 1600);
+  };
+
+  const handleCopyLink = async () => {
+    window.history.replaceState(null, "", `#cheat=${selected.id}`);
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+    } catch {
+      // Clipboard API may be unavailable in headless environments
+    }
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 1600);
   };
 
   return (
@@ -61,13 +81,34 @@ export function CaughtCheatingShowcase() {
             </p>
           </div>
 
-          <a
-            href={`${import.meta.env.BASE_URL}demo/`}
-            className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-500/12 px-4 py-2.5 text-sm font-semibold text-emerald-200 transition-colors hover:border-emerald-300/70 hover:bg-emerald-500/20"
-          >
-            <span>Open Visual Proof Report (/demo/)</span>
-            <ExternalLink className="h-4 w-4" aria-hidden="true" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              data-testid="cheat-copy-link"
+              aria-label={`Copy deep link to ${selected.label}`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0A0F18] px-3.5 py-2.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-cyan-200"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  <span>Copy link</span>
+                </>
+              )}
+            </button>
+            <a
+              href={`${import.meta.env.BASE_URL}demo/`}
+              className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-500/12 px-4 py-2.5 text-sm font-semibold text-emerald-200 transition-colors hover:border-emerald-300/70 hover:bg-emerald-500/20"
+            >
+              <span>Open Visual Proof Report (/demo/)</span>
+              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+            </a>
+          </div>
         </div>
 
         {/* Summary A/B Comparison Matrix (always visibly renders all 3 anti-cheat codes) */}
@@ -92,7 +133,7 @@ export function CaughtCheatingShowcase() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setSelectedId(item.id)}
+                  onClick={() => onSelectCase(item.id)}
                   data-testid={`cheat-case-${item.id}`}
                   aria-pressed={active}
                   className={`grid w-full grid-cols-1 items-center gap-4 px-5 py-4 text-left transition-colors lg:grid-cols-12 ${

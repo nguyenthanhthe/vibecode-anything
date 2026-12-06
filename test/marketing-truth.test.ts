@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +38,7 @@ interface ExtractedInvocation {
   raw: string;
   commandOrFlag: string;
   flags: string[];
+  previewScoped: boolean;
 }
 
 function walkFiles(dir: string, exts: Set<string>): string[] {
@@ -55,8 +57,7 @@ function walkFiles(dir: string, exts: Set<string>): string[] {
   return results.sort();
 }
 
-function loadCliSurface(): CliSurface {
-  const cliSource = fs.readFileSync(CLI_TS_PATH, "utf8");
+function parseCliSurfaceFromSource(cliSource: string): CliSurface {
   const valueFlagsMatch = cliSource.match(/const VALUE_FLAGS = new Set\(\[([\s\S]*?)\]\)/);
   const boolFlagsMatch = cliSource.match(/const BOOL_FLAGS = new Set\(\[([\s\S]*?)\]\)/);
   assert.ok(valueFlagsMatch && boolFlagsMatch, "Expected VALUE_FLAGS and BOOL_FLAGS in src/cli.ts");
@@ -82,6 +83,66 @@ function loadCliSurface(): CliSurface {
 
   assert.ok(commands.size >= 30, `Expected >= 30 CLI subcommands in src/cli.ts, got ${commands.size}`);
   return { commands, topFlags, valueFlags, boolFlags, allFlags };
+}
+
+function loadCliSurface(): CliSurface {
+  const cliSource = fs.readFileSync(CLI_TS_PATH, "utf8");
+  return parseCliSurfaceFromSource(cliSource);
+}
+
+function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
+  let techCliSource: string | null = null;
+  try {
+    techCliSource = execFileSync("git", ["show", "origin/feat/team-technical:src/cli.ts"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    techCliSource = null;
+  }
+
+  if (techCliSource !== null) {
+    const techCli = parseCliSurfaceFromSource(techCliSource);
+    assert.ok(
+      techCli.commands.has("record"),
+      "Expected origin/feat/team-technical:src/cli.ts to define the `record` subcommand"
+    );
+    return techCli;
+  }
+
+  // Shallow-clone fallback when origin/feat/team-technical ref is unavailable
+  const commands = new Set([...masterCli.commands, "record"]);
+  const valueFlags = new Set([...masterCli.valueFlags, "upstream", "max-requests", "redact-header"]);
+  const boolFlags = new Set(masterCli.boolFlags);
+  return {
+    commands,
+    topFlags: new Set(masterCli.topFlags),
+    valueFlags,
+    boolFlags,
+    allFlags: new Set([...valueFlags, ...boolFlags]),
+  };
+}
+
+function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
+  const allowedFiles = new Set([
+    "marketing/guides/record-proxy-preview.md",
+    "marketing/launches/record-proxy-teaser.md",
+  ]);
+  if (!allowedFiles.has(rel)) return false;
+  const header = content.split(/\r?\n/).slice(0, 15).join("\n");
+  return (
+    /\bPreview\b/i.test(header) &&
+    header.includes("feat/team-technical") &&
+    /not(?:[\s-]+yet)?[\s-]+merged/i.test(header)
+  );
+}
+
+function hasSnippetPreviewContext(sourceLines: string[], line: number): boolean {
+  const start = Math.max(0, line - 1 - 8);
+  const end = Math.min(sourceLines.length - 1, line - 1 + 8);
+  const windowText = sourceLines.slice(start, end + 1).join("\n");
+  return /\bPreview\b/i.test(windowText) && windowText.includes("feat/team-technical");
 }
 
 function loadMcpSurface(): McpSurface {
@@ -220,6 +281,7 @@ function extractInvocationsFromCommandText(
   text: string,
   baseLine: number,
   cli: CliSurface,
+  isPreviewAtLine: (line: number) => boolean = () => false,
 ): ExtractedInvocation[] {
   const joined = text.replace(/\\\r?\n\s*/g, " ");
   const lines = joined.split(/\r?\n/);
@@ -227,6 +289,8 @@ function extractInvocationsFromCommandText(
 
   for (let idx = 0; idx < lines.length; idx++) {
     const rawLine = lines[idx];
+    const lineNum = baseLine + idx;
+    const previewScoped = isPreviewAtLine(lineNum);
     for (const part of splitOutsideQuotes(rawLine)) {
       const trimmed = part
         .trim()
@@ -263,10 +327,11 @@ function extractInvocationsFromCommandText(
 
       found.push({
         file,
-        line: baseLine + idx,
+        line: lineNum,
         raw: trimmed,
         commandOrFlag,
         flags,
+        previewScoped,
       });
     }
   }
@@ -398,8 +463,9 @@ function extractHtmlCodeSegments(html: string): Array<{ text: string; line: numb
   return segments;
 }
 
-test("CLI commands and flags across site/src/, docs/index.html, and marketing/ match src/cli.ts", () => {
-  const cli = loadCliSurface();
+test("CLI commands and flags across site/src/, docs/index.html, and marketing/ match origin/master src/cli.ts (with strict Preview scoping for feat/team-technical)", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
   const invocations: ExtractedInvocation[] = [];
 
   // 1. Scan site/src/**/*.{ts,tsx}
@@ -408,37 +474,42 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
   for (const file of siteFiles) {
     const rel = path.relative(ROOT, file).replace(/\\/g, "/");
     const content = fs.readFileSync(file, "utf8");
+    const contentLines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) => hasSnippetPreviewContext(contentLines, line);
     for (const seg of extractTsStringAndCodeSegments(content)) {
       // Handle single-quoted command lists inside strings like: Try 'vibecode discover', 'vibecode lock --check'
       const singleQuotedCmds = [...seg.text.matchAll(/'(vibecode(?:-anything)?\s+[^']+)'/g)];
       if (singleQuotedCmds.length > 0) {
         for (const sq of singleQuotedCmds) {
-          invocations.push(...extractInvocationsFromCommandText(rel, sq[1], seg.line, cli));
+          invocations.push(...extractInvocationsFromCommandText(rel, sq[1], seg.line, previewCli, isPreviewAtLine));
         }
       } else {
-        invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, cli));
+        invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine));
       }
     }
   }
 
-  // 2. Scan docs/index.html (<span class="tok-flag"> and <pre>/<code> blocks)
+  // 2. Scan docs/index.html (<span class="tok-flag"> and <pre>/<code> blocks) — strictly origin/master only
   const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
   const tokFlags = [...docsHtml.matchAll(/<span class="tok-flag">--([a-z0-9-]+)<\/span>/g)].map((m) => m[1]);
   assert.ok(tokFlags.length >= 15, `Expected >= 15 tok-flag spans in docs/index.html, got ${tokFlags.length}`);
   for (const flag of tokFlags) {
-    assert.ok(cli.allFlags.has(flag), `docs/index.html tok-flag "--${flag}" is not declared in src/cli.ts`);
+    assert.ok(masterCli.allFlags.has(flag), `docs/index.html tok-flag "--${flag}" is not declared in origin/master src/cli.ts`);
   }
   for (const seg of extractHtmlCodeSegments(docsHtml)) {
-    invocations.push(...extractInvocationsFromCommandText("docs/index.html", seg.text, seg.line, cli));
+    invocations.push(...extractInvocationsFromCommandText("docs/index.html", seg.text, seg.line, masterCli, () => false));
   }
 
-  // 3. Scan marketing/**/*.md
+  // 3. Scan marketing/**/*.md (file-level preview only for explicit top-banner preview files)
   const mdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   for (const file of mdFiles) {
     const rel = path.relative(ROOT, file).replace(/\\/g, "/");
     const content = fs.readFileSync(file, "utf8");
+    const fileLevelPreview = hasFileLevelPreviewBanner(rel, content);
+    const contentLines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) => fileLevelPreview || hasSnippetPreviewContext(contentLines, line);
     for (const seg of extractMarkdownCodeSegments(content)) {
-      invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, cli));
+      invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine));
     }
   }
 
@@ -448,26 +519,65 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
   );
 
   for (const inv of invocations) {
+    const allowedCli = inv.previewScoped ? previewCli : masterCli;
+    const branchLabel = inv.previewScoped ? "origin/feat/team-technical preview" : "origin/master";
     if (inv.commandOrFlag.startsWith("-")) {
       assert.ok(
-        cli.topFlags.has(inv.commandOrFlag),
-        `Unknown top-level CLI flag "${inv.commandOrFlag}" at ${inv.file}:${inv.line} (${inv.raw})`
+        allowedCli.topFlags.has(inv.commandOrFlag),
+        `Unknown top-level CLI flag "${inv.commandOrFlag}" (${branchLabel}) at ${inv.file}:${inv.line} (${inv.raw})`
       );
     } else {
       assert.ok(
-        cli.commands.has(inv.commandOrFlag),
-        `Unknown CLI subcommand "${inv.commandOrFlag}" at ${inv.file}:${inv.line} (${inv.raw})`
+        allowedCli.commands.has(inv.commandOrFlag),
+        `Unknown or untagged preview CLI subcommand "${inv.commandOrFlag}" (${branchLabel}) at ${inv.file}:${inv.line} (${inv.raw})`
       );
     }
     for (const flag of inv.flags) {
       assert.ok(
-        cli.allFlags.has(flag),
-        `Unknown CLI flag "--${flag}" at ${inv.file}:${inv.line} (${inv.raw})`
+        allowedCli.allFlags.has(flag),
+        `Unknown or untagged preview CLI flag "--${flag}" (${branchLabel}) at ${inv.file}:${inv.line} (${inv.raw})`
       );
     }
   }
 
   assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md launch/comparison/guide files to exist");
+
+  // Explicit Cycle 2 surface checks: preview docs must carry explicit top-15-line Preview banners,
+  // while vs-llm-as-judge.md, quickstartData.ts, and docs/index.html must remain strictly origin/master.
+  const previewDocs = [
+    "marketing/guides/record-proxy-preview.md",
+    "marketing/launches/record-proxy-teaser.md",
+  ];
+  for (const rel of previewDocs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected Cycle 2 preview doc ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      hasFileLevelPreviewBanner(rel, content),
+      true,
+      `${rel} must declare Preview + feat/team-technical + not-yet-merged banner within its top 15 lines`
+    );
+    assert.ok(
+      invocations.some((inv) => inv.file === rel && inv.commandOrFlag === "record"),
+      `Expected ${rel} to document a valid \`vibecode-anything record\` preview invocation`
+    );
+  }
+
+  const strictMasterOnlyFiles = [
+    "marketing/comparisons/vs-llm-as-judge.md",
+    "site/src/data/quickstartData.ts",
+    "docs/index.html",
+  ];
+  for (const rel of strictMasterOnlyFiles) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const fileInvocations = invocations.filter((inv) => inv.file === rel);
+    assert.equal(
+      fileInvocations.some((inv) => inv.previewScoped),
+      false,
+      `${rel} must remain strictly validated against origin/master without preview-scoped commands`
+    );
+  }
 });
 
 test("MCP tools, package version, and zero runtime dependencies match src/mcp/server.ts and package.json", () => {
@@ -661,5 +771,40 @@ test("site/src/ and marketing/ contain zero stale v0.4.0, 8-tool MCP, 29-CLI, or
       const strippedActionPins = content.replace(/nguyenthanhthe\/vibecode-anything@v0\.4\.0/g, "");
       assert.equal(/\bv0\.4\.0\b/.test(strippedActionPins), false, `Found stale v0.4.0 reference in ${rel}`);
     }
+  }
+});
+
+test("Cycle 2 site/src/ exposes QuickstartStrip, VisualArchitectureStrip, deep-linking hashes (#playground= / #cheat=), and required data-testid hooks", () => {
+  const siteFiles = walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]));
+  const combinedSiteSource = siteFiles.map((f) => fs.readFileSync(f, "utf8")).join("\n");
+
+  const quickstartDataPath = path.join(SITE_SRC_DIR, "data", "quickstartData.ts");
+  const quickstartCompPath = path.join(SITE_SRC_DIR, "components", "QuickstartStrip.tsx");
+  const visualArchCompPath = path.join(SITE_SRC_DIR, "components", "VisualArchitectureStrip.tsx");
+  const appPath = path.join(SITE_SRC_DIR, "App.tsx");
+
+  assert.equal(fs.existsSync(quickstartDataPath), true, "Expected site/src/data/quickstartData.ts to exist");
+  assert.equal(fs.existsSync(quickstartCompPath), true, "Expected site/src/components/QuickstartStrip.tsx to exist");
+  assert.equal(fs.existsSync(visualArchCompPath), true, "Expected site/src/components/VisualArchitectureStrip.tsx to exist");
+
+  const appSource = fs.readFileSync(appPath, "utf8");
+  assert.match(appSource, /\bQuickstartStrip\b/, "site/src/App.tsx must wire QuickstartStrip");
+  assert.match(combinedSiteSource, /\bVisualArchitectureStrip\b/, "site/src/ must wire VisualArchitectureStrip");
+
+  const requiredHooks = [
+    "quickstart-section",
+    "quickstart-preset-",
+    "quickstart-copy-",
+    "visual-architecture-strip",
+    "playground-copy-link",
+    "cheat-copy-link",
+    "#playground=",
+    "#cheat=",
+  ];
+  for (const hook of requiredHooks) {
+    assert.ok(
+      combinedSiteSource.includes(hook),
+      `Expected Cycle 2 conversion/deep-link hook "${hook}" in site/src/`
+    );
   }
 });
