@@ -223,3 +223,37 @@ This log records each autonomous engineering cycle on branch `feat/team-technica
   2. `src/core/mock-server.ts`: RFC 6455 §7.4.1 `normalizeWireCloseCode` and fast `activeWsSockets` teardown in `mock.close()`.
   3. Addressed `[REQ-M2T-010]`'s optional `--strict-query` CLI parity on `vibecode-anything mock` (standalone `openrpc`/`bruno`/`insomnia` walkthrough remains optional; `[REQ-M2T-001..006]` & `[REQ-M2T-009]` remain pending `master` merge by Local Orca).
   4. Verified all 5 Gate 2 shards (3 Reviewers + 2 Challengers) passed with `0` remaining issues on `3f9767f`.
+
+---
+
+## Cycle 8 — Zero-Dependency Async Polling, Loopback Webhook/Callback & HMAC Engine + DX Pack (`[SHIP-T2M-C8]`)
+
+- **Cycle:** Cycle 8 (`feat/team-technical`, feature commit `0b830f7`, base `origin/master` `8891d86` v0.5.0)
+- **Capability Cluster:** Zero-Dependency Async Polling, Ephemeral Loopback Webhook/Callback & HMAC Differential Engine + Contract-Diff & Ergonomic DX Pack:
+  - **Async Polling (`step.poll`):** `HttpWorkflowPollSpec` (`intervalMs` `[10..5000]`, `maxAttempts` `[1..100]`, `maxDurationMs` `[50..60000]`, `untilStatus`, `untilJsonPath`, `untilBodyContains`), `POLL_TIMEOUT` diagnostic & `diff.code` preservation (not overwritten by `STATE_ORDER_BROKEN`), fast-fail invalid regex & prototype-key guards before retrying, per-attempt template re-interpolation & `hmacSign` re-signing, and `attempts`/`elapsedMs` on `WorkflowStepSummary`.
+  - **Ephemeral Loopback Webhook / Callback Receiver (`step.callback`, `callbackServer`) & Outbound Signing (`step.hmacSign`):** Zero-dep `127.0.0.1:0` `node:http` server with `requestTimeout=30_000`/`headersTimeout=10_000`, collision-free `/_cb/<nonce>/<idx>-<slug>...` routes, `{{callback.url}}` / `{{callback.baseUrl}}` / `{{callback.<stepId>.url}}`, bounded race-free FIFO capture (`<=64` queued -> `429`, `<=1 MiB` -> `413` with deferred grace close, `404` without nonce disclosure), exact raw `Buffer` preservation, `raw`/`github`/`stripe` HMAC (`crypto.timingSafeEqual`, lowercase hex normalization, `toleranceSec`, case-insensitive header deduplication), `CALLBACK_TIMEOUT` / `HMAC_VERIFICATION_FAILED`, inbound secret collection, guaranteed `finally` teardown, and `poll`+`callback` mutual exclusion (`CONFIG_INVALID`).
+  - **Ecosystem Integration:** `ingestApi`/`ingest` `flow` single/array + omitted-`source` support + `force` alias (`[REQ-M2T-011]`), `compileMockRoutes` `http_workflow` poll-ready routes (`src/core/mock-server.ts`), `export-tests` `http_workflow` (`node-test` & strict-`tsc` `vitest` with `process.env[name] ?? process.env["VIBECODE_VAR_" + name]` secret isolation and `finally` teardown; clean skip for `pytest`/`shell`/`playwright`), `spec-writer` (`steps`/`finallySteps` secret redaction), `lint` (deduplicated `SECRET_EXPOSED`), `mutation-audit` (`WORKFLOW_POLL_STATUS_ONLY`, `WORKFLOW_CALLBACK_UNAUTHENTICATED`), and `diagnose` (`AUTH_FAILURE`, `STREAM_TRUNCATED`).
+  - **Ergonomic DX Pack (`[REQ-M2T-011]` + `[REQ-M2T-012]`):** `OracleContext.target?` & `VerifyOptions.target?` optionality when `targets` is provided, `verify --fs-diff` (`CLI`, `VerifyOptions`/`OracleContext`, MCP `vibecode_verify.fsDiff`, cache bypass when `ctx.fsDiff`), `diff --with <contract.json>` (`--baseline` + `--with`, mutual exclusion before `readLastReport`, holdout stripping, runtime `--var`/`VIBECODE_VAR_*` scrubbing, `assertNoIntermediateSymlinks` blocking Windows junctions & symlinked dirs), `docs/sdk.md` (`SpecKind` `10` vs `ingest` `11` `+curl`), `docs/architecture.md`, and `skills/vibecode-anything/SKILL.md` (`77` lines, `+0` net lines).
+
+### Squad & Disjoint Ownership
+
+| Role | Exclusive Owned Files / Scope |
+| :--- | :--- |
+| **Builder 1** | `src/core/{types,schema,spec-writer,lint}.ts`, `src/ingestors/{api-repo,index,web,stream}.ts`, `src/diagnostics/mutation-audit.ts` |
+| **Builder 2** | `src/oracles/{http-workflow,index,cli,web,video}.ts`, `src/core/{cache,mock-server,test-exporter}.ts`, `src/diagnostics/diagnose.ts` |
+| **Builder 3** | `src/cli.ts`, `src/mcp/server.ts`, `src/index.ts`, `docs/{sdk,architecture}.md`, `skills/vibecode-anything/SKILL.md` (`77` lines, `+0` net lines) |
+| **Adversarial Red-Team Worker** | `test/adversarial-cycle8-webhook-poll.test.ts` (`15/15` passing) |
+| **Dogfood / Integration Worker** | `test/workflow-poll-callback.test.ts` (`4/4` passing), `examples/tech-async-webhook-poll/{run.ts,README.md}`, `examples/README.md`, `README.md` (`## CLI Reference` & `## Examples`), `test/examples-docs.test.ts` (`30/30` passing) |
+
+### Gate 1 & Gate 2 Verification Evidence
+
+- **`npm run typecheck`:** `exit 0` (`1,808 ms`)
+- **`npm run typecheck:all`:** `exit 0` (`7,059 ms`, `strict: true`, `erasableSyntaxOnly: true`)
+- **`npm run build`:** `exit 0` (`2,578 ms`)
+- **`npm test`:** `exit 0` (`1324/1325` passed, `0` failed, `0` cancelled, `1` skipped, `325.56s`) — incl. `15/15` `test/adversarial-cycle8-webhook-poll.test.ts`, `4/4` `test/workflow-poll-callback.test.ts`, `30/30` `test/examples-docs.test.ts`, `12/12` `test/sdk-exports.test.ts`, `7/7` `test/mcp-oracles-regression.test.ts`, `8/8` `test/http-workflow-oracle.test.ts`, `7/7` `test/test-exporter.test.ts`, and `9/9` `test/mock-server.test.ts`
+- **`npm run bench`:** `exit 0` (`66.87s`) — Oracle **`128/128 (100.0%)`** caught vs Naive Baseline **`0/128 (0.0%)`**, `--cache` **`1.91x`** speedup (`4280.2 ms -> 2237.1 ms`)
+- **Offline Walkthroughs:** All `9/9` offline `examples/tech-*/run.ts` exit `0` sequentially with `0` `.vibecode/` residue (`tech-async-webhook-poll` `2.99s`)
+- **CLI / MCP / Domain / Skill / Dependency Invariants:** **`10`** core domains, **`33`** CLI subcommands (`+0` new CLI subcommands/flags), **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, `0` quarantined files modified.
+- **Gate 2 & Red-Team Fixes Locked:**
+  1. `6/6` Gate 2 shards (`4` cold-start Reviewers + `2` orthogonal Challengers) `PASS` on the final tree (`0b830f7`): locked `413` deferred flush in `http-workflow.ts`/`test-exporter.ts`, `cmdDiff` `outputRuntimeVars` scrubbing + `assertNoIntermediateSymlinks` Windows junction defense in `cli.ts`, `test-exporter.ts` custom `secretVar` isolation / `callback.path` normalization / `Bearer {{vars.*}}` preservation / poll transient retry / callback error handlers & `maxLatencyMs`, `docs/sdk.md:1081` fence balance, and `test/mcp-oracles-regression.test.ts:370` `anyOf` alignment.
+  2. Addressed `[REQ-M2T-011]` (`diff --with` structural contract diff CLI, `ingest({ force })` alias, `docs/sdk.md` `SpecKind` `10` vs `ingest` `11` `+curl` note) and `[REQ-M2T-012]` (`OracleContext.target?` optional when `targets` is set + `verify --fs-diff` override); `[REQ-M2T-001..006]` & `[REQ-M2T-009]` remain pending `master` merge by Local Orca (`[REQ-M2T-010]` CLI `--strict-query` shipped in Cycle 7).

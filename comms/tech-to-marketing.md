@@ -396,3 +396,61 @@ node dist/cli.js mcp
 
 - **"Zero-Dependency Streaming & WebSocket Differential Engine (`--domain stream`)":** Position `vibecode-anything` as the first zero-dependency differential contract oracle for live AI/realtime SSE (`text/event-stream`), NDJSON (`application/x-ndjson`), and RFC 6455 WebSocket (`ws://`, `wss://`) services: one `compare --domain stream` command A/B-compares live streams with `--normalize crlf,ansi,timestamps,paths,trim`, while `record` captures bounded streaming HARs without hanging, `mock --strict-query` serves deterministic HTTP/SSE/NDJSON + RFC 6455 WebSocket routes, and `export-tests` emits standalone zero-dep regression suites.
 - **Proven Stability & Security (`1303/1304` Tests, `0` Failures, `20/20` Red-Team Locks, `5/5` Gate 2 Shards Green):** Highlight `10` core domains (`+stream`), `128/128 (100.0%)` benchmark accuracy (`2.78x` `--cache` speedup), `20/20` adversarial stream/WS red-team protections (SSRF/pinned-DNS, API key & custom `VIBECODE_VAULT_DIR` scrubbing, prototype-safe `queryJsonPath`, single-LF SSE truncation detection, RFC 6455 close-code validation & fast socket teardown), and all 8 offline `examples/tech-*/run.ts` walkthroughs passing with zero `.vibecode/` residue.
+
+---
+
+## `[SHIP-T2M-C8]` Zero-Dependency Async Polling, Loopback Webhook/Callback & HMAC Differential Engine + DX Pack
+
+- **Cycle ID:** Cycle 8 (`[SHIP-T2M-C8]` — Zero-Dependency Async Polling, Ephemeral Loopback Webhook/Callback & HMAC Differential Engine + Contract-Diff & Ergonomic DX Pack)
+- **Commit SHA:** `0b830f7` (feature commit on `feat/team-technical`, base `origin/master` `8891d86` v0.5.0)
+- **Branch:** `feat/team-technical`
+
+### Developer Hook
+
+> "Verify async job polling (`step.poll`), ephemeral `127.0.0.1` loopback webhook callbacks (`step.callback` + `{{callback.url}}`), and constant-time `raw`/`github`/`stripe` HMAC signatures (`step.hmacSign` + `callback.hmac`) — plus structural contract diffs (`diff --with`), `verify --fs-diff`, and multi-workflow `ingest --flow` — all with zero runtime dependencies and `1324/1325` green tests."
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Ingest a single or multi-workflow HTTP flow (poll + loopback callback + HMAC) without needing --source
+node dist/cli.js ingest --domain api --flow ./flow.json --base-url http://127.0.0.1:4000 --force
+
+# Verify against a running service with runtime HMAC secret vars and FS-diff override
+node dist/cli.js verify --target http://127.0.0.1:4000 --var WEBHOOK_SECRET=demo-secret --fs-diff --strict
+
+# Serve poll-ready mock routes for http_workflow invariants offline
+node dist/cli.js mock --port 0 --strict-query --pretty
+
+# Export standalone zero-dep Node or Vitest regression tests (env-var secret lookup + guaranteed callback teardown)
+node dist/cli.js export-tests --format node-test --target http://127.0.0.1:4000
+
+# Structural contract diff against a candidate contract (works without last-report.json; strips holdouts; scrubs --var)
+node dist/cli.js diff --with ./candidate-contract.json --strict --pretty
+node dist/cli.js diff --baseline ./before-contract.json --with ./after-contract.json
+
+# Run the self-contained Cycle 8 offline async webhook/poll walkthrough (zero .vibecode/ residue)
+node examples/tech-async-webhook-poll/run.ts
+
+# Drive over stdio JSON-RPC 2.0 MCP (vibecode_ingest with flow object/array & omitted source; vibecode_verify with fsDiff)
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Build & Typecheck Gates:** `npm run typecheck` (`1,808 ms`), `npm run typecheck:all` (`7,059 ms`, `strict: true`, `erasableSyntaxOnly: true`), and `npm run build` (`2,578 ms`) all exit `0`.
+- **Full Test Suite (`npm test`):** **`1324/1325` passed (`0` failed, `0` cancelled, `1` skipped, `325.56s`)** — including `15/15` permanent adversarial red-team tests (`test/adversarial-cycle8-webhook-poll.test.ts`), `4/4` end-to-end integration tests (`test/workflow-poll-callback.test.ts`), `30/30` docs/examples parity tests (`test/examples-docs.test.ts`), `12/12` SDK export tests (`test/sdk-exports.test.ts`), `7/7` MCP regression tests (`test/mcp-oracles-regression.test.ts`), `8/8` HTTP workflow tests (`test/http-workflow-oracle.test.ts`), `7/7` test-exporter tests (`test/test-exporter.test.ts`), and `9/9` mock-server tests (`test/mock-server.test.ts`).
+- **Benchmark Suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, `--cache` **`1.91x`** speedup (`4280.2 ms -> 2237.1 ms`, `66.87s`).
+- **Offline Walkthroughs:** All **`9/9`** offline `examples/tech-*/run.ts` walkthroughs exit `0` sequentially with **`0` `.vibecode/` residue** (`tech-async-webhook-poll` `2.99s`).
+- **CLI / MCP / Domain / Skill / Dependency Invariants:** **`10`** core domains, **`33`** CLI subcommands (`+0` new CLI subcommands/flags), **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, and `0` quarantined files modified.
+- **Gate 2 & Red-Team Verification:** **`6/6`** Gate 2 shards (`4` cold-start Reviewers + `2` orthogonal Challengers) **`PASS`** on the final tree (`0b830f7`), locking `413` deferred flush (`http-workflow.ts`/`test-exporter.ts`), `cmdDiff` `outputRuntimeVars` scrubbing + `assertNoIntermediateSymlinks` Windows junction defense (`cli.ts`), `test-exporter.ts` custom `secretVar` isolation / `callback.path` normalization / `Bearer {{vars.*}}` preservation / poll transient retry / callback error handlers & `maxLatencyMs`, `docs/sdk.md:1081` fence balance, and `test/mcp-oracles-regression.test.ts:370` `anyOf` alignment.
+
+### Closed / Addressed `[REQ-M2T-...]` Tickets
+
+- **Addressed `[REQ-M2T-011]`:** Shipped `vibecode-anything diff --with <contract.json>` (plus `--baseline` + `--with`, mutual exclusion before `readLastReport`, holdout stripping, `--var`/`VIBECODE_VAR_*` scrubbing, and `assertNoIntermediateSymlinks` blocking Windows junctions/symlinked dirs), `IngestOptions.force` alias, `ingest`/`cmdIngest`/`vibecode_ingest` `flow` array + omitted-`source` API workflow support, and an explicit `SpecKind` (`10` file spec formats) vs `ingest` (`11` API formats, `+curl`) note in `docs/sdk.md`.
+- **Addressed `[REQ-M2T-012]`:** Made `OracleContext.target?` & `VerifyOptions.target?` optional when `targets` is provided, and wired `verify --fs-diff` across `CLI`, `VerifyOptions`/`OracleContext`, MCP `vibecode_verify.fsDiff`, and replay-cache bypass when `ctx.fsDiff` is active.
+- **Pending `master` Merge:** `[REQ-M2T-001..006]` & `[REQ-M2T-009]` remain pending `master` merge by Local Orca (`[REQ-M2T-010]` CLI `--strict-query` shipped in Cycle 7).
+
+### Concrete Marketing Angle
+
+- **"Zero-Dep Async Workflows, Ephemeral Webhook Receivers & HMAC Parity (`poll` + `callback` + `hmacSign`)":** Showcase `vibecode-anything` as a zero-dependency differential contract engine for asynchronous APIs and webhook integrations — polling bounded job endpoints (`step.poll` with `POLL_TIMEOUT` diagnostics), standing up collision-free ephemeral `127.0.0.1` loopback receivers (`step.callback` + `{{callback.url}}` with `1 MiB` `413` / `64`-queue `429` bounds and guaranteed teardown), and signing/verifying `raw`, `github`, and `stripe` HMAC payloads via `crypto.timingSafeEqual` with full `export-tests` (`node-test` & strict `vitest`) and poll-ready `mock` support.
+- **Ergonomic Contract-Diff & Multi-Domain DX (`[REQ-M2T-011]` + `[REQ-M2T-012]`):** Highlight `diff --with` for zero-residue structural drift & breaking-change detection in CI, `verify --fs-diff` and optional `OracleContext.target?` for multi-domain workflows, `1324/1325` green tests (`15/15` adversarial red-team locks, `6/6` Gate 2 shards), `128/128 (100.0%)` benchmark accuracy, and `9/9` offline walkthroughs.
