@@ -4,7 +4,8 @@ export type WorkbenchTabId =
   | "ci-gate"
   | "mock-lint"
   | "sdk-plugins"
-  | "watch-import";
+  | "watch-import"
+  | "codegen-stack";
 
 export interface WorkbenchTabMeta {
   id: WorkbenchTabId;
@@ -52,6 +53,13 @@ export const WORKBENCH_TABS: WorkbenchTabMeta[] = [
     shortLabel: "Import & Watch",
     subtitle:
       "Static --from-tests import, declarative fixture rollback, --fs-diff sandboxes, --affected / watch --smart, and diagnose --brief / flake",
+  },
+  {
+    id: "codegen-stack",
+    label: "Contract-to-Stack Codegen & Load",
+    shortLabel: "Codegen & Load",
+    subtitle:
+      "Compile contracts into typed clients, Zod/TS guards, runnable servers, k6/node-bench load suites, llms.txt docs & CI pipelines",
   },
 ];
 
@@ -1321,5 +1329,247 @@ const flake = await analyzeFlakes(contract, {
   runs: 3,
 });
 console.log(diagnosis.categoryCounts, flake.suggestedNormalizeModes);`,
+  },
+];
+
+export type CodegenStackScenarioId =
+  | "clients-har-mcp"
+  | "schemas-servers"
+  | "docs-load-ci";
+
+export interface CodegenStackScenario {
+  id: CodegenStackScenarioId;
+  label: string;
+  badge: string;
+  summary: string;
+  examplePath: string;
+  cliCommands: Array<{
+    id: string;
+    label: string;
+    command: string;
+  }>;
+  cliOutputTitle: string;
+  cliOutput: string;
+  sdkTitle: string;
+  sdkCode: string;
+}
+
+export const CODEGEN_STACK_SCENARIOS: CodegenStackScenario[] = [
+  {
+    id: "clients-har-mcp",
+    label: "Typed Clients, HAR, GraphQL & MCP",
+    badge: "ts/py/go · HAR 1.2 · JSON-RPC",
+    summary:
+      "Compiles OpenAPI & merged web/CLI contracts into zero-dep ts-fetch, python, and go clients (ApiClientError on drift), lossless W3C HAR 1.2 archives (5/5 ingest roundtrip), GraphQL SDL/introspection (3 queries, 1 mutation, 8 types), and runnable stdio JSON-RPC 2.0 MCP servers (13 tools, 0 shell:true).",
+    examplePath: "examples/13-client-codegen-har-replay/run.ts",
+    cliCommands: [
+      {
+        id: "cg-client",
+        label: "Emit zero-dep typed API client (ts-fetch | python | go)",
+        command:
+          "vibecode-anything export-client --format ts-fetch --name TaskLedgerClient --base-url http://127.0.0.1:4010 --out ./clients/task-ledger.ts --pretty",
+      },
+      {
+        id: "cg-har",
+        label: "Export W3C HAR 1.2 replay archive (no --format flag)",
+        command:
+          "vibecode-anything export-har --name task-ledger-har --base-url http://127.0.0.1:4010 --out ./exports/contract.har --pretty",
+      },
+      {
+        id: "cg-graphql",
+        label: "Export GraphQL SDL or Introspection JSON",
+        command:
+          "vibecode-anything export-graphql --format sdl --name ReleaseHub --out ./exports/schema.graphql --pretty",
+      },
+      {
+        id: "cg-mcp",
+        label: "Compile runnable stdio JSON-RPC 2.0 MCP server",
+        command:
+          "vibecode-anything export-mcp --format node-mjs --name release-hub-mcp --base-url http://127.0.0.1:4010 --out ./exports/mcp-server.mjs --pretty",
+      },
+    ],
+    cliOutputTitle: "export-client + export-har + export-graphql + export-mcp (examples/13 & 15)",
+    cliOutput: `{
+  "exportClient": { "format": "ts-fetch", "exportedCount": 4, "skippedCount": 1, "methodNames": ["getHealth", "getV1Tasks", "getV1Tasks42", "postV1Tasks"] },
+  "exportHar": { "version": "1.2", "entries": 5, "skippedCount": 0, "roundtripParity": "5/5 (100%)" },
+  "exportGraphql": { "format": "sdl", "queryFields": 3, "mutationFields": 1, "typeNames": 8, "roundtrip": "4/4" },
+  "exportMcp": { "format": "node-mjs", "tools": 13, "http": 4, "cli": 9, "holdoutsLeaked": 0, "secretsLeaked": 0 }
+}`,
+    sdkTitle: "clients-har-graphql-mcp.ts",
+    sdkCode: `import {
+  exportClientCode,
+  exportGraphqlSchema,
+  exportHarArchive,
+  exportMcpServer,
+  readContract,
+  verifyContract,
+  writeClientCode,
+  writeHarArchive,
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+const client = exportClientCode(contract, {
+  format: "ts-fetch",
+  className: "TaskLedgerClient",
+  baseUrl: "http://127.0.0.1:4010",
+});
+writeClientCode(contract, "./clients/task-ledger.ts", { format: "ts-fetch" });
+const har = exportHarArchive(contract, { baseUrl: "http://127.0.0.1:4010", pretty: true });
+writeHarArchive(contract, "./exports/contract.har", { baseUrl: "http://127.0.0.1:4010" });
+const gql = exportGraphqlSchema(contract, { format: "sdl", title: "ReleaseHub" });
+const mcp = exportMcpServer(contract, { format: "node-mjs", serverName: "release-hub-mcp" });
+const report = await verifyContract(contract, { target: "http://127.0.0.1:4010", cwd: process.cwd() });
+console.log(client.exportedCount, har.exportedCount, gql.typeNames.length, mcp.toolNames.length, report.hard.passed);`,
+  },
+  {
+    id: "schemas-servers",
+    label: "Zod/TS Guards & Runnable Servers",
+    badge: "zod · Draft 2020-12 · node-http",
+    summary:
+      "Emits runtime Zod validators, Draft 2020-12 JSON Schemas, and strict TypeScript is<Name>() guards (rejecting drifted keys and own __proto__ keys), plus runnable node-http, express-ts, and python-http server scaffolds on 127.0.0.1 with holdouts stripped.",
+    examplePath: "examples/16-schema-load-export/run.ts",
+    cliCommands: [
+      {
+        id: "cg-schema-zod",
+        label: "Emit strict Zod runtime validators (no --base-url)",
+        command:
+          "vibecode-anything export-schema --format zod --strict --out ./exports/schemas.ts --pretty",
+      },
+      {
+        id: "cg-schema-ts",
+        label: "Emit zero-dep TypeScript is<Name>() guards",
+        command:
+          "vibecode-anything export-schema --format typescript --strict --out ./exports/guards.ts --pretty",
+      },
+      {
+        id: "cg-server",
+        label: "Generate runnable node-http server on port 4010",
+        command:
+          "vibecode-anything export-server --format node-http --port 4010 --strict --out ./exports/server.mjs --pretty",
+      },
+    ],
+    cliOutputTitle: "export-schema (zod / typescript --strict) + export-server (node-http)",
+    cliOutput: `{
+  "exportSchema": {
+    "formats": ["zod", "json-schema", "typescript"],
+    "schemaCount": 8,
+    "strict": true,
+    "validPayloadsPassed": 4,
+    "driftedAndProtoRejected": 4
+  },
+  "exportServer": {
+    "format": "node-http",
+    "port": 4010,
+    "routeCount": 4,
+    "skippedInvariants": 9,
+    "secretsLeaked": 0
+  }
+}`,
+    sdkTitle: "schemas-and-servers.ts",
+    sdkCode: `import {
+  exportContractSchemas,
+  exportServerScaffold,
+  readContract,
+  validateJsonSchema,
+  writeContractSchemas,
+  writeServerScaffold,
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+const tsGuards = exportContractSchemas(contract, {
+  format: "typescript",
+  strict: true,
+});
+writeContractSchemas(contract, "./exports/schemas.zod.ts", {
+  format: "zod",
+  strict: true,
+});
+const server = exportServerScaffold(contract, {
+  format: "node-http",
+  port: 4010,
+  strict: true,
+});
+writeServerScaffold(contract, "./exports/server.mjs", {
+  format: "node-http",
+  port: 4010,
+  strict: true,
+});
+const errors = validateJsonSchema({ ok: true }, { type: "object", required: ["ok"] });
+console.log(tsGuards.schemaCount, server.routeCount, errors.length === 0);`,
+  },
+  {
+    id: "docs-load-ci",
+    label: "Load Suites, llms.txt Docs & CI",
+    badge: "k6/node-bench · llms.txt · CI",
+    summary:
+      "Ingests OpenAPI, AsyncAPI 3.0, GraphQL, and zero-flag .proto specs, then compiles k6/Artillery/node-bench load suites (20/20 pass vs 8/8 drift failures), zero-CDN HTML & llms.txt docs (0 secrets/holdouts), and GitHub Actions, GitLab CI & TAB-indented Makefile pipelines.",
+    examplePath: "examples/18-proto-ci-export/run.ts",
+    cliCommands: [
+      {
+        id: "cg-ingest-proto",
+        label: "Zero-flag .proto ingest (auto-detects domain=api)",
+        command:
+          "vibecode-anything ingest --source ./orders.proto --name orders-svc --force",
+      },
+      {
+        id: "cg-load",
+        label: "Export zero-dep node-bench load suite (k6 | artillery | node-bench)",
+        command:
+          "vibecode-anything export-load --format node-bench --base-url http://127.0.0.1:4010 --strict --out ./exports/load.mjs --pretty",
+      },
+      {
+        id: "cg-docs",
+        label: "Export llms.txt contract docs (markdown | html | llms-txt)",
+        command:
+          "vibecode-anything export-docs --format llms-txt --base-url http://127.0.0.1:4010 --strict --out ./exports/llms.txt --pretty",
+      },
+      {
+        id: "cg-ci",
+        label: "Export cached GitHub Actions CI parity gate",
+        command:
+          'vibecode-anything export-ci --format github-actions --target "node ./dist/app.js" --strict --cache --out ./.github/workflows/parity.yml --pretty',
+      },
+    ],
+    cliOutputTitle: "export-load (node-bench) + export-docs (llms-txt) + export-ci (github-actions)",
+    cliOutput: `{
+  "exportLoad": { "format": "node-bench", "scenarios": 4, "honestMock": "20/20 pass (exit 0)", "driftedServer": "8/8 fail (exit 1)" },
+  "exportDocs": { "format": "llms-txt", "documentedCount": 12, "httpCount": 3, "cliCount": 9, "xssEscaped": true, "holdoutsLeaked": 0 },
+  "exportCi": { "format": "github-actions", "invariantCount": 12, "sliceIds": ["cli-core", "api-endpoints"], "parseYamlRoundtrip": "2/2" }
+}`,
+    sdkTitle: "load-docs-ci.ts",
+    sdkCode: `import {
+  exportCiPipeline,
+  exportContractDocs,
+  exportLoadSuite,
+  readContract,
+  writeCiPipeline,
+  writeContractDocs,
+  writeLoadSuite,
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+const load = exportLoadSuite(contract, {
+  format: "node-bench",
+  baseUrl: "http://127.0.0.1:4010",
+  strict: true,
+  vus: 4,
+  iterations: 5,
+});
+writeLoadSuite(contract, "./exports/load-bench.mjs", { format: "node-bench", strict: true });
+const docs = exportContractDocs(contract, { format: "llms-txt", strict: true });
+writeContractDocs(contract, "./exports/llms.txt", { format: "llms-txt", strict: true });
+const ci = exportCiPipeline(contract, {
+  format: "github-actions",
+  target: "node ./dist/app.js",
+  strict: true,
+  cache: true,
+});
+writeCiPipeline(contract, "./.github/workflows/parity.yml", {
+  format: "github-actions",
+  target: "node ./dist/app.js",
+  strict: true,
+  cache: true,
+});
+console.log(load.scenarioCount, docs.documentedCount, ci.invariantCount);`,
   },
 ];

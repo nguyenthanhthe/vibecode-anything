@@ -30,6 +30,9 @@ const SUGGESTED_COMMANDS = [
   "vibecode mock --port 0 --dry-run --pretty",
   "vibecode export-client --format ts-fetch",
   "vibecode export-schema --format zod",
+  "vibecode export-load --format node-bench --strict",
+  "vibecode export-docs --format llms-txt --strict",
+  "vibecode export-server --format node-http --port 4010",
   "vibecode export-ci --format github-actions",
   "vibecode setup --update --dry-run",
   "vibecode doctor --strict",
@@ -219,19 +222,24 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
 
     if (normalized.startsWith("vibecode export-")) {
       const sub = normalized.split(/\s+/)[1] ?? "export-tests";
+      const fmtMatch = normalized.match(/--format\s+([a-z0-9-]+)/);
+      const portMatch = normalized.match(/--port\s+(\d+)/);
+      const strictMode = normalized.includes("--strict");
+      const fmt = fmtMatch?.[1];
+      const port = portMatch?.[1] ?? "4010";
       const summaryMap: Record<string, string> = {
         "export-tests": "Generated standalone zero-dep regression suite (node-test / vitest / pytest / shell / playwright)",
         "export-openapi": "Compiled visible HTTP invariants -> OpenAPI 3.0.3 YAML/JSON (secrets & holdouts stripped)",
         "export-http": "Exported visible HTTP probes -> .http, Copy-as-cURL, or Postman v2.1 collection",
-        "export-client": "Compiled zero-dep typed API client (ts-fetch / python / go) with runtime checks",
-        "export-har": "Exported visible HTTP & web route invariants -> W3C HAR 1.2 archive",
-        "export-graphql": "Compiled GraphQL SDL & Introspection JSON lossless roundtrip schema",
-        "export-mcp": "Generated standalone zero-dep runnable stdio JSON-RPC 2.0 MCP server (node-mjs / ts)",
-        "export-schema": "Compiled Zod validators, Draft 2020-12 JSON Schema & strict TypeScript is<Name>() guards",
-        "export-load": "Generated zero-secret k6, Artillery YAML & zero-dep Node load benchmark suite",
-        "export-docs": "Generated Markdown reference, zero-CDN interactive HTML explorer & llms.txt",
-        "export-ci": "Generated GitHub Actions, GitLab CI & TAB-indented Makefile parity pipelines",
-        "export-server": "Generated runnable zero-dep Node HTTP, Express TS or Python HTTP server scaffold",
+        "export-client": `Compiled zero-dep typed API client (${fmt ?? "ts-fetch"} | python | go) with ApiClientError drift checks`,
+        "export-har": "Exported visible HTTP & web route invariants -> W3C HAR 1.2 archive (lossless ingest roundtrip)",
+        "export-graphql": `Compiled GraphQL ${fmt ?? "sdl"} (sdl | introspection) lossless roundtrip schema`,
+        "export-mcp": `Generated standalone zero-dep runnable stdio JSON-RPC 2.0 MCP server (${fmt ?? "node-mjs"} | ts, 0 shell:true)`,
+        "export-schema": `Compiled ${fmt ?? "zod"} validators (zod | json-schema | typescript)${strictMode ? " [--strict: rejects extra keys & __proto__]" : ""}`,
+        "export-load": `Generated zero-secret ${fmt ?? "k6"} load suite (k6 | artillery | node-bench)${strictMode ? " [--strict threshold & schema checks]" : ""}`,
+        "export-docs": `Generated ${fmt ?? "markdown"} contract docs (markdown | html | llms-txt, zero-CDN, XSS-escaped)${strictMode ? " [--strict]" : ""}`,
+        "export-ci": `Generated ${fmt ?? "github-actions"} CI pipeline (github-actions | gitlab-ci | makefile)${strictMode ? " [--strict]" : ""}`,
+        "export-server": `Generated runnable ${fmt ?? "node-http"} server scaffold on 127.0.0.1:${port}${strictMode ? " [--strict validation]" : ""}`,
       };
       return [
         { text: `[${sub}] Reading .vibecode/contract.json (visible invariants only)...`, tone: "cyan" },

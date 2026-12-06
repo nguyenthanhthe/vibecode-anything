@@ -682,3 +682,41 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=watch-import`, non-blocking clipboard stub, `Ctrl+K`, `getBBox()` across `assets/test-import-watch-smart.svg` `64` `<text>` / `0` overflows, and `228` relative links `0` broken): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C20] Cycle 20 — Strictly `origin/master` `v0.5.0` Contract-to-Stack Codegen, Runtime Validators, Load & `llms.txt` Docs Showcase (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `2a4951f` / sync `f53edf7`
+
+### Cycle 20 Deliverables (M1 + M2 + M3)
+
+#### M1 — 7th Interactive Workbench Tab (`"codegen-stack"`), `CommandPalette` & `InteractiveTerminal` (`site/src/`)
+- **`site/src/data/workbenchData.ts` & `site/src/App.tsx`:** Added 7th Workbench tab `"codegen-stack"` (`#workbench=codegen-stack`, `VALID_WORKBENCH_IDS` parity in `App.tsx`) and exported `CodegenStackScenarioId`, `CodegenStackScenario`, and `CODEGEN_STACK_SCENARIOS` (`clients-har-mcp`, `schemas-servers`, `docs-load-ci`) grounded in `examples/13,15..18` and exact `origin/master` SDK signatures (`writeClientCode`, `writeHarArchive`, `writeGraphqlSchema`, `writeMcpServer`, `writeContractSchemas`, `writeServerScaffold`, `writeLoadSuite`, `writeContractDocs`, `writeCiPipeline`).
+- **`site/src/components/ConfigExportWorkbench.tsx`:** Wired `activeTab === "codegen-stack"`, scenario selector buttons (`workbench-codegen-scenario-*`, `aria-pressed`), `"Copy Codegen & Load"` header button (`aria-label="Copy ${selectedCodegenScenario.label} CLI and SDK output"`), and lazy `<img src="...codegen-stack-pipeline.svg" width={1120} height={460}>` while preserving WAI-ARIA `tablist`/`tabpanel` keyboard navigation and non-blocking clipboard + timer cleanup.
+- **`site/src/components/CommandPalette.tsx` & `site/src/components/InteractiveTerminal.tsx`:** Added `nav-workbench-codegen-stack` and exporter quick-copy entries (`copy-export-client`, `copy-export-schema`, `copy-export-load`, `copy-export-docs`, `copy-export-server`); added `export-load`, `export-docs`, and `export-server` suggested chips plus format-aware output details for `export-client`, `export-schema`, `export-server`, `export-load`, `export-docs`, `export-mcp`, `export-har`, and `export-ci` in `InteractiveTerminal.tsx`.
+
+#### M2 — Visual Architecture SVG, Guide, 10th Comparison, Launch Kit & Sync (`assets/`, `site/public/`, `marketing/`, `comms/`, `docs/`)
+- **`assets/codegen-stack-pipeline.svg` & `site/public/codegen-stack-pipeline.svg`:** Created byte-for-byte identical LF-normalized `15,547`-byte `1120x460` 4-stage pipeline SVGs (`01 Spec & Trace Ingest` -> `02 Clients, HAR & MCP` -> `03 Schemas, Servers & Load` -> `04 Docs, llms.txt & CI`), badged `v0.5.0 · origin/master`, `0 Deps · Node 20+`, `128/128 Caught`, `31 CLI · 10 MCP`, with `64` `<text>` nodes, `0` Chrome `getBBox()` overflows, `0` XML `--` comments, `>= #94a3b8` text contrast, and `16` dense `.mono` rows strictly `< 8.5` (`7.8`).
+- **`marketing/guides/contract-to-stack-codegen-and-load.md`:** End-to-end `origin/master` `v0.5.0` guide covering `ingest` (`openapi`, `asyncapi`, `proto`, `graphql`) + all `9` Cycle 20 exporters (`export-client`, `export-har`, `export-graphql`, `export-mcp`, `export-schema`, `export-server`, `export-load`, `export-docs`, `export-ci`), exact CLI flags/defaults, `4` `tsc --strict`-verified SDK snippets, and verified metrics from `examples/13,15..18` and `benchmarks/run.ts`.
+- **`marketing/comparisons/vs-openapi-generator-and-codegen.md`:** 10th comparison under `marketing/comparisons/` contrasting `vibecode-anything` `v0.5.0` against OpenAPI Generator, Swagger Codegen, Orval, Quicktype & hand-rolled stubs, including `## When vibecode-anything Does Not Fit (Prerequisites)` (`Node.js >= 20`, `0 runtime dependencies`, optional `playwright`/`ffmpeg`/`sharp`/`adb` adapters, and exotic target-language / React Query caveats).
+- **`marketing/launches/contract-to-stack-codegen-kit.md` & `marketing/README.md`:** Added 6-step contract-to-stack launch kit + `@v0.4.0` GitHub Actions workflow (`128 / 128` vs `0 / 128`, `0 runtime dependencies`, `31` CLI, `10` MCP, `12` exporters) and indexed all `3` docs + `../assets/codegen-stack-pipeline.svg` in `marketing/README.md` (`62` resolved links, `0` broken across `45` `.md` files and `18` `assets/*.svg`).
+- **`comms/marketing-to-tech.md`:** Appended `## [MKT-C20] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-012]` (`[REQ-M2T-006]` TOP PRIORITY) and adding `[REQ-M2T-013]` (`outPath?: string` on `ExportLoadResult`/`ExportHarResult` and `--pretty` help clarity on `ingest`).
+
+#### M3 — Permanent Cycle 20 Truth, SDK Signature & Disallowed-Flag Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Updated comparison counts (`9 -> 10`), registered the `3` new Cycle 20 docs in `strictMasterOnlyFiles`, added permanent 9-exporter `(contract, outPath, options?)` & `exportHarArchive` SDK signature guards, extended parsed `export-*` invocation checks to reject disallowed CLI flags (`export-har` vs `--format`, `export-client`/`export-mcp`/`export-graphql` vs `--strict`, `export-schema`/`export-server`/`export-ci`/`export-graphql` vs `--base-url`), and added Cycle 20 truth + `CODEGEN_STACK_SCENARIOS` checks.
+- **`test/marketing-site-seo.test.ts`:** Updated `WORKBENCH_TABS` (`6 -> 7`), `assets/` (`17 -> 18`), `site/public/` (`17 -> 18`), and mirrored SVG (`15 -> 16`) counts, and added Cycle 20 checks for `"codegen-stack"`, `ConfigExportWorkbench.tsx`, `CommandPalette.tsx`, `InteractiveTerminal.tsx`, `codegen-stack-pipeline.svg`, `docs/index.html`, and `< 40,960`-byte entry JS.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck, Tests & Offline Examples:**
+  - `npm run typecheck`, `npm run typecheck:all`, `npm run build`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`39,132` bytes** `/` and **`39,204` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` heavy `modulepreload`s; `docs/index.html` untouched at **`85,287` bytes**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`68 / 68` passed** (`0` failed, `0` skipped).
+  - Offline example repros (`examples/13-client-codegen-har-replay/run.ts`, `examples/15-graphql-mcp-export/run.ts`, `examples/16-schema-load-export/run.ts`, `examples/17-docs-asyncapi-export/run.ts`, `examples/18-proto-ci-export/run.ts`): **`5 / 5` exit `0`** with `0` `.vibecode/` residue.
+  - `tsc --strict` compile across all `7` TypeScript SDK snippets (`3` in `CODEGEN_STACK_SCENARIOS` + `4` in `contract-to-stack-codegen-and-load.md`): **`7 / 7` exit `0`**.
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=codegen-stack`, `Ctrl+K`, `getBBox()` across `assets/codegen-stack-pipeline.svg` `64` `<text>` / `0` overflows, and `77` relative links `0` broken): **PASS** (`0` blocking issues).

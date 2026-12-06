@@ -1851,7 +1851,7 @@ test("Cycle 14 WORKBENCH_TABS mock-lint wiring, api-mock-and-lint-strength.svg a
   const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
   assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
   const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(tabIds.length, 6, `Expected 6 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.equal(tabIds.length, 7, `Expected 7 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
   assert.ok(tabIds.includes("mock-lint"), 'WORKBENCH_TABS must include "mock-lint"');
 
   const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
@@ -1860,7 +1860,7 @@ test("Cycle 14 WORKBENCH_TABS mock-lint wiring, api-mock-and-lint-strength.svg a
   assert.deepEqual(
     appWorkbenchIds,
     tabIds,
-    "VALID_WORKBENCH_IDS in App.tsx must match 6 WORKBENCH_TABS IDs in workbenchData.ts"
+    "VALID_WORKBENCH_IDS in App.tsx must match 7 WORKBENCH_TABS IDs in workbenchData.ts"
   );
 
   for (const hook of [
@@ -2316,7 +2316,7 @@ test("Cycle 17 sdk-plugins workbench wiring, discover-lock-plugin-pipeline.svg a
   const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
   assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
   const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(tabIds.length, 6, `Expected 6 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.equal(tabIds.length, 7, `Expected 7 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
   assert.ok(tabIds.includes("sdk-plugins"), 'WORKBENCH_TABS must include "sdk-plugins"');
 
   const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
@@ -2325,7 +2325,7 @@ test("Cycle 17 sdk-plugins workbench wiring, discover-lock-plugin-pipeline.svg a
   assert.deepEqual(
     appWorkbenchIds,
     tabIds,
-    "VALID_WORKBENCH_IDS in App.tsx must match 6 WORKBENCH_TABS IDs in workbenchData.ts"
+    "VALID_WORKBENCH_IDS in App.tsx must match 7 WORKBENCH_TABS IDs in workbenchData.ts"
   );
   assert.ok(appWorkbenchIds.includes("sdk-plugins"), 'App.tsx VALID_WORKBENCH_IDS must include "sdk-plugins"');
 
@@ -2527,8 +2527,8 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
   // 3. Dynamic all-16 SVG parity, XML comment safety, contrast & site/dist/ mirror check
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 17, `Expected 17 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 17, `Expected 17 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 18, `Expected 18 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 18, `Expected 18 SVGs in site/public/, got ${publicSvgs.length}`);
 
   let mirroredCount = 0;
   for (const assetPath of assetSvgs) {
@@ -2543,7 +2543,7 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
       );
     }
   }
-  assert.equal(mirroredCount, 15, `Expected 15 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 16, `Expected 16 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -2616,7 +2616,7 @@ test("Cycle 19 watch-import workbench wiring, test-import-watch-smart.svg a11y/b
   const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
   assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
   const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(tabIds.length, 6, `Expected 6 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.equal(tabIds.length, 7, `Expected 7 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
   assert.ok(tabIds.includes("watch-import"), 'WORKBENCH_TABS must include "watch-import"');
 
   const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
@@ -2625,7 +2625,7 @@ test("Cycle 19 watch-import workbench wiring, test-import-watch-smart.svg a11y/b
   assert.deepEqual(
     appWorkbenchIds,
     tabIds,
-    "VALID_WORKBENCH_IDS in App.tsx must match 6 WORKBENCH_TABS IDs in workbenchData.ts"
+    "VALID_WORKBENCH_IDS in App.tsx must match 7 WORKBENCH_TABS IDs in workbenchData.ts"
   );
   assert.ok(appWorkbenchIds.includes("watch-import"), 'App.tsx VALID_WORKBENCH_IDS must include "watch-import"');
 
@@ -2753,6 +2753,172 @@ test("Cycle 19 watch-import workbench wiring, test-import-watch-smart.svg a11y/b
     assert.ok(
       entrySize < 40_960,
       `Cycle 19 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 20 codegen-stack workbench wiring, codegen-stack-pipeline.svg a11y/bounds/parity, docs/index.html <= 85.5 KB, and entry JS < 40 KiB", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const workbenchDataSource = fs.readFileSync(path.join(siteSrcDir, "data", "workbenchData.ts"), "utf8");
+  const workbenchCompSource = fs.readFileSync(path.join(siteSrcDir, "components", "ConfigExportWorkbench.tsx"), "utf8");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+  const terminalSource = fs.readFileSync(path.join(siteSrcDir, "components", "InteractiveTerminal.tsx"), "utf8");
+
+  const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
+  assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
+  const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.equal(tabIds.length, 7, `Expected 7 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.ok(tabIds.includes("codegen-stack"), 'WORKBENCH_TABS must include "codegen-stack"');
+
+  const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validWorkbenchMatch, "Expected VALID_WORKBENCH_IDS export in site/src/App.tsx");
+  const appWorkbenchIds = [...validWorkbenchMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.deepEqual(
+    appWorkbenchIds,
+    tabIds,
+    "VALID_WORKBENCH_IDS in App.tsx must match 7 WORKBENCH_TABS IDs in workbenchData.ts"
+  );
+  assert.ok(appWorkbenchIds.includes("codegen-stack"), 'App.tsx VALID_WORKBENCH_IDS must include "codegen-stack"');
+
+  for (const hook of [
+    "workbench-codegen-scenario-",
+    'activeTab === "codegen-stack"',
+    "Copy Codegen & Load",
+    "codegen-stack-pipeline.svg",
+  ]) {
+    assert.ok(
+      workbenchCompSource.includes(hook),
+      `ConfigExportWorkbench.tsx must expose/wire "${hook}"`
+    );
+  }
+  assert.match(
+    workbenchCompSource,
+    /activeTab === "codegen-stack"[\s\S]{0,160}Copy \$\{selectedCodegenScenario\.label\} CLI and SDK output/,
+    'ConfigExportWorkbench.tsx copy output aria-label must explicitly handle activeTab === "codegen-stack"'
+  );
+  const svgImgMatch = workbenchCompSource.match(/<img\b[^>]*codegen-stack-pipeline\.svg[\s\S]*?\/>/);
+  assert.ok(svgImgMatch, "ConfigExportWorkbench.tsx must embed codegen-stack-pipeline.svg <img>");
+  assert.match(svgImgMatch[0], /\bwidth=\{?1120\}?/, "codegen-stack-pipeline.svg <img> must declare width={1120}");
+  assert.match(svgImgMatch[0], /\bheight=\{?460\}?/, "codegen-stack-pipeline.svg <img> must declare height={460}");
+  assert.match(svgImgMatch[0], /\baspectRatio\s*:/, "codegen-stack-pipeline.svg <img> must declare aspectRatio");
+  assert.match(svgImgMatch[0], /\bloading=["']lazy["']/, 'codegen-stack-pipeline.svg <img> must declare loading="lazy"');
+
+  for (const paletteId of [
+    "nav-workbench-codegen-stack",
+    "copy-export-client",
+    "copy-export-schema",
+    "copy-export-load",
+    "copy-export-docs",
+    "copy-export-server",
+  ]) {
+    assert.ok(paletteSource.includes(paletteId), `CommandPalette.tsx must wire ${paletteId}`);
+  }
+
+  for (const termCmd of [
+    "export-client",
+    "export-schema",
+    "export-server",
+    "export-load",
+    "export-docs",
+  ]) {
+    assert.ok(terminalSource.includes(termCmd), `InteractiveTerminal.tsx must handle ${termCmd}`);
+  }
+
+  const assetSvgPath = path.join(ASSETS_DIR, "codegen-stack-pipeline.svg");
+  const publicSvgPath = path.join(SITE_PUBLIC_DIR, "codegen-stack-pipeline.svg");
+  assert.equal(fs.existsSync(assetSvgPath), true, "Expected assets/codegen-stack-pipeline.svg to exist");
+  assert.equal(fs.existsSync(publicSvgPath), true, "Expected site/public/codegen-stack-pipeline.svg to exist");
+  const assetSvgNorm = fs.readFileSync(assetSvgPath, "utf8").replace(/\r\n/g, "\n");
+  const publicSvgNorm = fs.readFileSync(publicSvgPath, "utf8").replace(/\r\n/g, "\n");
+  assert.equal(
+    publicSvgNorm,
+    assetSvgNorm,
+    "site/public/codegen-stack-pipeline.svg must be byte-identical (LF-normalized) to assets/codegen-stack-pipeline.svg"
+  );
+  const distSvgPath = path.join(SITE_DIR, "dist", "codegen-stack-pipeline.svg");
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    assert.equal(fs.existsSync(distSvgPath), true, "Expected site/dist/codegen-stack-pipeline.svg when built");
+    const distSvgNorm = fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n");
+    assert.equal(
+      distSvgNorm,
+      assetSvgNorm,
+      "site/dist/codegen-stack-pipeline.svg must be byte-identical (LF-normalized) to assets/codegen-stack-pipeline.svg"
+    );
+  }
+
+  assert.match(assetSvgNorm, /viewBox=["']0 0 1120 460["']/, 'codegen-stack-pipeline.svg must declare viewBox="0 0 1120 460"');
+  assert.match(assetSvgNorm, /\bwidth=["']1120["']/, 'codegen-stack-pipeline.svg must declare width="1120"');
+  assert.match(assetSvgNorm, /\bheight=["']460["']/, 'codegen-stack-pipeline.svg must declare height="460"');
+  assert.match(assetSvgNorm, /\brole=["']img["']/, 'codegen-stack-pipeline.svg must declare role="img"');
+  assert.match(assetSvgNorm, /<title\b/, "codegen-stack-pipeline.svg must declare <title>");
+  assert.match(assetSvgNorm, /<desc\b/, "codegen-stack-pipeline.svg must declare <desc>");
+  assert.ok(assetSvgNorm.includes("v0.5.0"), "codegen-stack-pipeline.svg must declare v0.5.0");
+  assert.equal(/\bPreview\b/i.test(assetSvgNorm), false, "codegen-stack-pipeline.svg must not claim Preview");
+  assert.equal(
+    assetSvgNorm.includes("feat/team-technical"),
+    false,
+    "codegen-stack-pipeline.svg must not reference feat/team-technical"
+  );
+  assert.equal(
+    /#(?:475569|64748b)/i.test(assetSvgNorm),
+    false,
+    "codegen-stack-pipeline.svg must not use low-contrast #475569/#64748b"
+  );
+  for (const commentMatch of assetSvgNorm.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.equal(
+      commentMatch[1].includes("--"),
+      false,
+      `codegen-stack-pipeline.svg XML comment must not contain "--": <!--${commentMatch[1]}-->`
+    );
+  }
+
+  const c20MonoTexts = [...assetSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    c20MonoTexts.length >= 4,
+    `Expected >= 4 dense .mono rows in codegen-stack-pipeline.svg, got ${c20MonoTexts.length}`
+  );
+  for (const m of c20MonoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense .mono SVG row "${m[2].trim()}" in codegen-stack-pipeline.svg must keep font-size < 8.5, got ${fontSize}`
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 20 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 20 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 20 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
     );
   }
 });

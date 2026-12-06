@@ -849,6 +849,9 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/test-import-fixtures-and-smart-watch.md",
     "marketing/comparisons/vs-ai-eval-harnesses.md",
     "marketing/launches/brownfield-watch-and-test-import-kit.md",
+    "marketing/guides/contract-to-stack-codegen-and-load.md",
+    "marketing/comparisons/vs-openapi-generator-and-codegen.md",
+    "marketing/launches/contract-to-stack-codegen-kit.md",
     "site/src/data/ecosystemData.ts",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
@@ -2606,6 +2609,7 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
     "marketing/comparisons/vs-ai-eval-harnesses.md",
     "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
     "marketing/comparisons/vs-llm-as-judge.md",
+    "marketing/comparisons/vs-openapi-generator-and-codegen.md",
     "marketing/comparisons/vs-postman-pact-and-openapi.md",
     "marketing/comparisons/vs-property-based-and-fuzzing.md",
     "marketing/comparisons/vs-self-written-tests.md",
@@ -2617,7 +2621,7 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
   const actualComparisons = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]))
     .map((f) => path.relative(ROOT, f).replace(/\\/g, "/"))
     .sort();
-  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 9 marketing/comparisons/*.md files");
+  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 10 marketing/comparisons/*.md files");
 
   for (const rel of expectedComparisons) {
     const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -2923,8 +2927,8 @@ test("Cycle 15 periodic audit: 100% marketing/**/*.md + assets/*.svg indexed in 
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
     comparisonFiles.length,
-    9,
-    `Expected 9 files under marketing/comparisons/, got ${comparisonFiles.length}`
+    10,
+    `Expected 10 files under marketing/comparisons/, got ${comparisonFiles.length}`
   );
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   for (const abs of comparisonFiles) {
@@ -3154,6 +3158,18 @@ test("Permanent guard: every vibecode-anything export-* --format value across si
     }
   }
 
+  const disallowedExportFlags: Record<string, Set<string>> = {
+    "export-client": new Set(["strict", "port", "target", "cache"]),
+    "export-schema": new Set(["base-url", "port", "target", "cache"]),
+    "export-server": new Set(["base-url", "target", "cache"]),
+    "export-load": new Set(["port", "target", "cache"]),
+    "export-docs": new Set(["port", "target", "cache"]),
+    "export-mcp": new Set(["strict", "port", "target", "cache"]),
+    "export-har": new Set(["format", "strict", "port", "target"]),
+    "export-graphql": new Set(["strict", "base-url", "port", "target", "cache"]),
+    "export-ci": new Set(["base-url", "port"]),
+  };
+
   let checkedFormatCount = 0;
   for (const inv of invocations) {
     if (!inv.commandOrFlag.startsWith("export-")) continue;
@@ -3161,6 +3177,16 @@ test("Permanent guard: every vibecode-anything export-* --format value across si
       cliExporters.has(inv.commandOrFlag),
       `${inv.file}:${inv.line} references unknown exporter "${inv.commandOrFlag}" (${inv.raw})`
     );
+    const disallowed = disallowedExportFlags[inv.commandOrFlag];
+    if (disallowed) {
+      for (const fl of inv.flags) {
+        assert.equal(
+          disallowed.has(fl),
+          false,
+          `${inv.file}:${inv.line} \`${inv.commandOrFlag}\` must not pass unsupported flag \`--${fl}\` (${inv.raw})`
+        );
+      }
+    }
     const allowedFormats = cliExporters.get(inv.commandOrFlag) ?? null;
 
     const tokens = tokenizeShellSegment(inv.raw);
@@ -3203,6 +3229,131 @@ test("Permanent guard: every vibecode-anything export-* --format value across si
     checkedFormatCount >= 10,
     `Expected >= 10 concrete \`export-* --format <val>\` invocations checked across site/src/ and marketing/, got ${checkedFormatCount}`
   );
+});
+
+test("Permanent guard: Cycle 20 exporter SDK signatures (write*(contract, outPath, options?) and exportHarArchive without format)", () => {
+  const writeExportFns = [
+    "writeClientCode",
+    "writeContractSchemas",
+    "writeServerScaffold",
+    "writeLoadSuite",
+    "writeContractDocs",
+    "writeMcpServer",
+    "writeHarArchive",
+    "writeGraphqlSchema",
+    "writeCiPipeline",
+  ];
+  const writeCallRe = new RegExp(`\\b(${writeExportFns.join("|")})\\s*\\(`, "g");
+
+  const skipQuoted = (src: string, idx: number): number => {
+    const q = src[idx];
+    let i = idx + 1;
+    while (i < src.length) {
+      if (src[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (src[i] === q) return i + 1;
+      if ((q === '"' || q === "'") && src[i] === "\n") return i;
+      i++;
+    }
+    return i;
+  };
+
+  const findSecondArgObjects = (
+    src: string,
+    callPattern: RegExp
+  ): Array<{ fnName: string; line: number; topLevelKeys: string[] }> => {
+    const out: Array<{ fnName: string; line: number; topLevelKeys: string[] }> = [];
+    callPattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = callPattern.exec(src)) !== null) {
+      const fnName = m[1] || "exportHarArchive";
+      let i = m.index + m[0].length;
+      let paren = 1;
+      let brace = 0;
+      let bracket = 0;
+      let objStart = -1;
+      while (i < src.length && paren > 0) {
+        const ch = src[i];
+        if (ch === '"' || ch === "'" || ch === "`") {
+          i = skipQuoted(src, i);
+          continue;
+        }
+        if (ch === "(") paren++;
+        else if (ch === ")") paren--;
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket--;
+        else if (ch === "{") brace++;
+        else if (ch === "}") brace--;
+        else if (ch === "," && paren === 1 && brace === 0 && bracket === 0) {
+          let j = i + 1;
+          while (j < src.length && /\s/.test(src[j])) j++;
+          if (src[j] === "{") objStart = j;
+          break;
+        }
+        i++;
+      }
+      if (objStart === -1) continue;
+      let k = objStart + 1;
+      let innerBrace = 1;
+      let innerParen = 0;
+      let innerBracket = 0;
+      let topLevelText = "";
+      while (k < src.length && innerBrace > 0) {
+        const ch = src[k];
+        if (ch === '"' || ch === "'" || ch === "`") {
+          k = skipQuoted(src, k);
+          continue;
+        }
+        if (ch === "{") innerBrace++;
+        else if (ch === "}") {
+          innerBrace--;
+          if (innerBrace === 0) break;
+        } else if (ch === "(") innerParen++;
+        else if (ch === ")") innerParen--;
+        else if (ch === "[") innerBracket++;
+        else if (ch === "]") innerBracket--;
+        else if (innerBrace === 1 && innerParen === 0 && innerBracket === 0) {
+          topLevelText += ch;
+        }
+        k++;
+      }
+      const line = src.slice(0, objStart).split(/\r?\n/).length;
+      const topLevelKeys = topLevelText
+        .split(",")
+        .map((part) => part.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "").trim())
+        .filter((part) => part.length > 0)
+        .map((part) => {
+          const keyMatch = part.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::|$)/);
+          return keyMatch ? keyMatch[1] : "";
+        })
+        .filter((kName) => kName.length > 0);
+      out.push({ fnName, line, topLevelKeys });
+    }
+    return out;
+  };
+
+  const exportHarRe = /\b(exportHarArchive)\s*\(/g;
+  for (const abs of [
+    ...walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"])),
+    ...walkFiles(MARKETING_DIR, new Set([".md"])),
+  ]) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    for (const badWrite of findSecondArgObjects(content, writeCallRe)) {
+      assert.fail(
+        `${rel}:${badWrite.line} must not pass options {...} as 2nd arg to ${badWrite.fnName}; signature is ${badWrite.fnName}(contract, outPath, options?)`
+      );
+    }
+    for (const harCall of findSecondArgObjects(content, exportHarRe)) {
+      assert.equal(
+        harCall.topLevelKeys.includes("format"),
+        false,
+        `${rel}:${harCall.line} must not pass \`format\` option to exportHarArchive(contract, options)`
+      );
+    }
+  }
 });
 
 test("Cycle 17 origin/master v0.5.0 discover/lock/merge/plugin SDK workbench, docs, comparison prerequisites, and writeHtmlReport signature guard", () => {
@@ -3555,8 +3706,8 @@ test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed 
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
     comparisonFiles.length,
-    9,
-    `Expected 9 files under marketing/comparisons/, got ${comparisonFiles.length}`
+    10,
+    `Expected 10 files under marketing/comparisons/, got ${comparisonFiles.length}`
   );
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   for (const abs of comparisonFiles) {
@@ -3788,6 +3939,177 @@ test("Cycle 19 origin/master v0.5.0 --from-tests, fixtures, --fs-diff, --affecte
     assert.ok(
       workbenchSource.includes(token),
       `workbenchData.ts WATCH_IMPORT_SCENARIOS must cover "${token}"`
+    );
+  }
+});
+
+test("Cycle 20 origin/master v0.5.0 contract-to-stack codegen, validators, load, llms.txt docs & CI truth guards", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+
+  const cycle20Docs = [
+    "marketing/guides/contract-to-stack-codegen-and-load.md",
+    "marketing/comparisons/vs-openapi-generator-and-codegen.md",
+    "marketing/launches/contract-to-stack-codegen-kit.md",
+  ];
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  for (const indexToken of [
+    "guides/contract-to-stack-codegen-and-load.md",
+    "comparisons/vs-openapi-generator-and-codegen.md",
+    "launches/contract-to-stack-codegen-kit.md",
+    "codegen-stack-pipeline.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.equal(
+    allMarketingMdFiles.length,
+    45,
+    `Expected 45 total marketing/**/*.md files in Cycle 20, got ${allMarketingMdFiles.length}`
+  );
+  const assetSvgs = fs
+    .readdirSync(path.join(ROOT, "assets"))
+    .filter((f) => f.toLowerCase().endsWith(".svg"))
+    .sort();
+  assert.equal(
+    assetSvgs.length,
+    18,
+    `Expected 18 .svg files under assets/ in Cycle 20, got ${assetSvgs.length}`
+  );
+  const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
+  assert.equal(
+    comparisonFiles.length,
+    10,
+    `Expected 10 files under marketing/comparisons/ in Cycle 20, got ${comparisonFiles.length}`
+  );
+
+  for (const rel of cycle20Docs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${rel}`
+    );
+    assert.ok(
+      content.includes("codegen-stack-pipeline.svg"),
+      `${rel} must embed codegen-stack-pipeline.svg`
+    );
+    assert.match(content, /128\s*\/\s*128/, `${rel} must cite 128 / 128 benchmark parity`);
+    assert.match(content, /\b0\s*\/\s*128\b/, `${rel} must cite 0 / 128 naive baseline`);
+    assert.match(content, /\b0\s+runtime\s+dependencies\b/i, `${rel} must cite 0 runtime dependencies`);
+    assert.ok(content.includes("v0.5.0"), `${rel} must cite v0.5.0`);
+
+    for (const previewToken of [
+      "feat/team-technical",
+      "--serve",
+      "--wait-on",
+      "--serve-timeout",
+      "--ref",
+      "--normalize",
+      "--save",
+      "--domain mcp",
+      "vibecode-anything compare",
+      "vibecode-anything record",
+    ]) {
+      assert.equal(
+        content.includes(previewToken),
+        false,
+        `${rel} must remain strictly origin/master without Preview marker "${previewToken}"`
+      );
+    }
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine);
+      for (const inv of extracted) {
+        assert.equal(
+          inv.previewScoped,
+          false,
+          `${rel}:${inv.line} must remain strictly origin/master without preview-scoped invocation (${inv.raw})`
+        );
+        if (inv.commandOrFlag.startsWith("-")) {
+          assert.ok(
+            masterCli.topFlags.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown top-level CLI flag "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            masterCli.commands.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        }
+        for (const fl of inv.flags) {
+          assert.ok(
+            masterCli.allFlags.has(fl),
+            `${rel}:${inv.line} unknown origin/master CLI flag "--${fl}" (${inv.raw})`
+          );
+        }
+      }
+    }
+  }
+
+  const openapiComp = fs.readFileSync(
+    path.join(MARKETING_DIR, "comparisons", "vs-openapi-generator-and-codegen.md"),
+    "utf8"
+  );
+  assert.ok(
+    openapiComp.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+    'vs-openapi-generator-and-codegen.md must include "When vibecode-anything Does Not Fit (Prerequisites)"'
+  );
+  assert.match(
+    openapiComp,
+    /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i,
+    "vs-openapi-generator-and-codegen.md must document Node.js >= 20"
+  );
+  for (const adapter of ["playwright", "ffmpeg", "sharp", "adb"]) {
+    assert.ok(
+      openapiComp.toLowerCase().includes(adapter),
+      `vs-openapi-generator-and-codegen.md must document optional adapter caveat for "${adapter}"`
+    );
+  }
+
+  // Validate workbenchData.ts "codegen-stack" tab & CODEGEN_STACK_SCENARIOS strictly on origin/master
+  const workbenchSource = fs.readFileSync(path.join(SITE_SRC_DIR, "data", "workbenchData.ts"), "utf8");
+  assert.ok(workbenchSource.includes('"codegen-stack"'), 'workbenchData.ts must define "codegen-stack" in WORKBENCH_TABS');
+  assert.ok(workbenchSource.includes("CODEGEN_STACK_SCENARIOS"), "workbenchData.ts must export CODEGEN_STACK_SCENARIOS");
+  for (const scenarioId of ["clients-har-mcp", "schemas-servers", "docs-load-ci"]) {
+    assert.ok(
+      workbenchSource.includes(`id: "${scenarioId}"`),
+      `workbenchData.ts CODEGEN_STACK_SCENARIOS must include "${scenarioId}"`
+    );
+  }
+  for (const token of [
+    "export-client",
+    "export-har",
+    "export-graphql",
+    "export-mcp",
+    "export-schema",
+    "export-server",
+    "export-load",
+    "export-docs",
+    "export-ci",
+    "examples/13-client-codegen-har-replay/run.ts",
+    "examples/15-graphql-mcp-export/run.ts",
+    "examples/16-schema-load-export/run.ts",
+    "examples/17-docs-asyncapi-export/run.ts",
+    "examples/18-proto-ci-export/run.ts",
+  ]) {
+    assert.ok(
+      workbenchSource.includes(token),
+      `workbenchData.ts CODEGEN_STACK_SCENARIOS must cover "${token}"`
     );
   }
 });

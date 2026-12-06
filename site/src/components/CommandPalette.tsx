@@ -368,6 +368,22 @@ export function CommandPalette({
         },
       },
       {
+        id: "nav-workbench-codegen-stack",
+        group: "Navigation",
+        label: "Workbench: Contract-to-Stack Codegen & Load",
+        detail: "export-client, export-har, export-graphql, export-mcp, export-schema, export-server, export-load, export-docs & export-ci",
+        keywords: "workbench codegen stack client har graphql mcp schema server load k6 node-bench docs llms-txt ci",
+        action: () => {
+          if (onSelectWorkbenchTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectWorkbenchTab("codegen-stack");
+            onClose();
+          } else {
+            navigateToSection("#workbench");
+          }
+        },
+      },
+      {
         id: "nav-report-explorer",
         group: "Navigation",
         label: "Jump to CLI Wizard & Report Explorer",
@@ -969,6 +985,76 @@ export function CommandPalette({
           copyCommand(
             "copy-watch-smart",
             'vibecode-anything watch --target "node ./dist/app.js" --smart --watch-path ./src --debounce 200 --pretty'
+          ),
+      },
+      {
+        id: "copy-export-client",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything export-client --format ts-fetch --base-url http://127.0.0.1:4010",
+        detail: "Compile visible HTTP invariants into zero-dep typed client (ts-fetch | python | go)",
+        keywords: "copy export-client ts-fetch python go codegen",
+        copyText:
+          "vibecode-anything export-client --format ts-fetch --base-url http://127.0.0.1:4010 --out ./clients/api-client.ts --pretty",
+        action: () =>
+          copyCommand(
+            "copy-export-client",
+            "vibecode-anything export-client --format ts-fetch --base-url http://127.0.0.1:4010 --out ./clients/api-client.ts --pretty"
+          ),
+      },
+      {
+        id: "copy-export-schema",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything export-schema --format zod --strict",
+        detail: "Emit runtime Zod validators, Draft 2020-12 JSON Schema, or strict TS guards",
+        keywords: "copy export-schema zod json-schema typescript strict guards",
+        copyText:
+          "vibecode-anything export-schema --format zod --strict --out ./exports/schemas.ts --pretty",
+        action: () =>
+          copyCommand(
+            "copy-export-schema",
+            "vibecode-anything export-schema --format zod --strict --out ./exports/schemas.ts --pretty"
+          ),
+      },
+      {
+        id: "copy-export-load",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything export-load --format node-bench --strict",
+        detail: "Generate zero-secret k6, Artillery YAML, or zero-dep Node load benchmark suite",
+        keywords: "copy export-load k6 artillery node-bench strict",
+        copyText:
+          "vibecode-anything export-load --format node-bench --base-url http://127.0.0.1:4010 --strict --out ./exports/load.mjs --pretty",
+        action: () =>
+          copyCommand(
+            "copy-export-load",
+            "vibecode-anything export-load --format node-bench --base-url http://127.0.0.1:4010 --strict --out ./exports/load.mjs --pretty"
+          ),
+      },
+      {
+        id: "copy-export-docs",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything export-docs --format llms-txt --strict",
+        detail: "Compile Markdown, zero-CDN interactive HTML, or llms.txt contract reference",
+        keywords: "copy export-docs markdown html llms-txt strict",
+        copyText:
+          "vibecode-anything export-docs --format llms-txt --base-url http://127.0.0.1:4010 --strict --out ./exports/llms.txt --pretty",
+        action: () =>
+          copyCommand(
+            "copy-export-docs",
+            "vibecode-anything export-docs --format llms-txt --base-url http://127.0.0.1:4010 --strict --out ./exports/llms.txt --pretty"
+          ),
+      },
+      {
+        id: "copy-export-server",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything export-server --format node-http --port 4010",
+        detail: "Generate runnable node-http, express-ts, or python-http server scaffold",
+        keywords: "copy export-server node-http express-ts python-http port strict",
+        copyText:
+          "vibecode-anything export-server --format node-http --port 4010 --strict --out ./exports/server.mjs --pretty",
+        action: () =>
+          copyCommand(
+            "copy-export-server",
+            "vibecode-anything export-server --format node-http --port 4010 --strict --out ./exports/server.mjs --pretty"
           ),
       },
     ],

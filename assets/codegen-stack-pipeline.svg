@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything v0.5.0 Contract-to-Stack Codegen, Schemas, Servers, Load &amp; Docs Pipeline</title>
+  <desc id="desc">Four-stage origin/master v0.5.0 pipeline for vibecode-anything: 01 Spec &amp; Trace Ingest (ingest OpenAPI 3.x, AsyncAPI 2/3, .proto google.api.http + ConnectRPC, GraphQL SDL/introspection, W3C HAR 1.2, plus merge --with, ~/.vibecode-vault/ holdouts, and secret stripping); 02 Clients, HAR &amp; MCP (export-client ts-fetch, python, go; export-har W3C HAR 1.2 lossless roundtrip; export-graphql sdl and introspection; export-mcp node-mjs and ts JSON-RPC 2.0 servers without shell: true); 03 Schemas, Servers &amp; Load (export-schema zod, json-schema, typescript --strict with validateJsonSchema and __proto__ guards; export-server node-http, express-ts, python-http; export-load k6, artillery, node-bench); and 04 Docs, llms.txt &amp; CI (export-docs markdown, html zero-CDN XSS-escaped, llms-txt --strict; export-ci github-actions, gitlab-ci, makefile --strict --cache; 128/128 mutants caught vs 0/128 baseline, 31 CLI, 10 MCP, 12 exporters, 0 runtime dependencies).</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="cycleStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowCycle" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#818CF8"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#10B981"/>
+  <text x="40" y="35" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">Contract-to-Stack Codegen &amp; Load</text>
+
+  <rect x="356" y="19" width="164" height="22" rx="11" fill="#064E3B" stroke="#10B981" stroke-width="1"/>
+  <text x="438" y="33.5" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#6EE7B7">v0.5.0 · origin/master</text>
+
+  <!-- Header Right Badges -->
+  <rect x="658" y="19" width="128" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="722" y="33.5" text-anchor="middle" class="mono" font-size="9.8" fill="#CBD5E1">0 Deps · Node 20+</text>
+
+  <rect x="794" y="19" width="136" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="862" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#A7F3D0">128/128 Caught</text>
+
+  <rect x="938" y="19" width="158" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1017" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E0F2FE">31 CLI · 10 MCP</text>
+
+  <!-- STAGE 1: SPEC AND TRACE INGEST -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#1E1B4B"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#A5B4FC">01</text>
+  <text x="74" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Spec &amp; Trace Ingest</text>
+  <text x="38" y="125" class="mono" font-size="8.0" fill="#94A3B8">ingest --source / --from-har</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="52" rx="8" fill="#0B1322" stroke="#4F46E5" stroke-opacity="0.65"/>
+  <text x="46" y="161" class="mono" font-size="8.2" font-weight="700" fill="#C7D2FE">OpenAPI · AsyncAPI · Proto</text>
+  <text x="46" y="176" class="mono" font-size="7.8" fill="#CBD5E1">openapi.yaml · asyncapi.yaml</text>
+  <text x="46" y="189" class="mono" font-size="7.8" fill="#94A3B8">.proto http + ConnectRPC</text>
+
+  <rect x="36" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">GraphQL, HAR &amp; Merge</text>
+  <text x="46" y="235" class="mono" font-size="7.8" fill="#7DD3FC">ingestGraphql · --from-har</text>
+  <text x="46" y="247" class="mono" font-size="7.8" fill="#94A3B8">merge --with cli + web_route</text>
+
+  <rect x="36" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Vault &amp; Secret Stripping</text>
+  <text x="46" y="294" class="mono" font-size="7.8" fill="#6EE7B7">~/.vibecode-vault/ excluded</text>
+  <text x="46" y="306" class="mono" font-size="7.8" fill="#94A3B8">0 secrets · 0 holdouts leaked</text>
+
+  <rect x="36" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="46" y="337" class="mono" font-size="7.8" fill="#CBD5E1">ingest() · ingestProto() SDK</text>
+  <text x="46" y="350" class="mono" font-size="7.8" fill="#94A3B8">detectDomain() auto-routes</text>
+
+  <!-- Connector 1 to 2 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 2: CLIENTS, HAR AND MCP -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">02</text>
+  <text x="348" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Clients, HAR &amp; MCP</text>
+  <text x="312" y="125" class="mono" font-size="8.0" fill="#94A3B8">export-client / har / gql / mcp</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="52" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.1"/>
+  <text x="320" y="161" class="mono" font-size="8.2" font-weight="700" fill="#7DD3FC">Typed Clients + ApiError</text>
+  <text x="320" y="176" class="mono" font-size="7.8" fill="#E0F2FE">export-client ts-fetch|py|go</text>
+  <text x="320" y="189" class="mono" font-size="7.8" fill="#94A3B8">writeClientCode(c, out, opts)</text>
+
+  <rect x="310" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">W3C HAR 1.2 Roundtrip</text>
+  <text x="320" y="235" class="mono" font-size="7.8" fill="#CBD5E1">export-har --out trace.har</text>
+  <text x="320" y="247" class="mono" font-size="7.8" fill="#94A3B8">5/5 entries -&gt; 100% verify</text>
+
+  <rect x="310" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">GraphQL &amp; Stdio MCP</text>
+  <text x="320" y="294" class="mono" font-size="7.8" fill="#6EE7B7">export-graphql sdl|introsp</text>
+  <text x="320" y="306" class="mono" font-size="7.8" fill="#94A3B8">export-mcp node-mjs|ts (13)</text>
+
+  <rect x="310" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="320" y="337" class="mono" font-size="7.8" fill="#CBD5E1">JSON-RPC 2.0 · 0 shell:true</text>
+  <text x="320" y="350" class="mono" font-size="7.8" fill="#94A3B8">examples/13 + examples/15</text>
+
+  <!-- Connector 2 to 3 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 3: SCHEMAS, SERVERS AND LOAD -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">03</text>
+  <text x="622" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Schemas, Servers &amp; Load</text>
+  <text x="586" y="125" class="mono" font-size="8.0" fill="#94A3B8">export-schema / server / load</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="52" rx="8" fill="#070C16" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="594" y="161" class="mono" font-size="8.2" font-weight="700" fill="#FDE68A">Strict Runtime Validators</text>
+  <text x="594" y="176" class="mono" font-size="7.8" fill="#CBD5E1">export-schema zod|json|ts</text>
+  <text x="594" y="189" class="mono" font-size="7.8" fill="#94A3B8">--strict rejects __proto__</text>
+
+  <rect x="584" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Runnable Server Stubs</text>
+  <text x="594" y="235" class="mono" font-size="7.8" fill="#6EE7B7">export-server node|express|py</text>
+  <text x="594" y="247" class="mono" font-size="7.8" fill="#94A3B8">--port 4010 --strict --pretty</text>
+
+  <rect x="584" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Load &amp; Drift Suites</text>
+  <text x="594" y="294" class="mono" font-size="7.8" fill="#CBD5E1">export-load k6|artillery</text>
+  <text x="594" y="306" class="mono" font-size="7.8" fill="#94A3B8">node-bench: 20/20 vs 8/8 fail</text>
+
+  <rect x="584" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="594" y="337" class="mono" font-size="7.8" fill="#5EEAD4">writeContractSchemas() SDK</text>
+  <text x="594" y="350" class="mono" font-size="7.8" fill="#94A3B8">examples/16-schema-load-exp</text>
+
+  <!-- Connector 3 to 4 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 4: DOCS, LLMS.TXT AND CI -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">04</text>
+  <text x="896" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Docs, llms.txt &amp; CI</text>
+  <text x="860" y="125" class="mono" font-size="8.0" fill="#94A3B8">export-docs / export-ci</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="52" rx="8" fill="#092119" stroke="#10B981" stroke-width="1.1"/>
+  <text x="868" y="161" class="mono" font-size="8.2" font-weight="700" fill="#A7F3D0">Zero-CDN Docs &amp; llms.txt</text>
+  <text x="868" y="176" class="mono" font-size="7.8" fill="#6EE7B7">export-docs md|html|llms-txt</text>
+  <text x="868" y="189" class="mono" font-size="7.8" fill="#94A3B8">XSS escaped · 12 items · 0 CDN</text>
+
+  <rect x="858" y="203" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Multi-Target CI Pipelines</text>
+  <text x="868" y="235" class="mono" font-size="7.8" fill="#CBD5E1">export-ci gha|gitlab|makefile</text>
+  <text x="868" y="247" class="mono" font-size="7.8" fill="#94A3B8">--strict --cache slice matrix</text>
+
+  <rect x="858" y="262" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">12 Zero-Dep Exporters</text>
+  <text x="868" y="294" class="mono" font-size="7.8" fill="#7DD3FC">9 stack + tests/openapi/http</text>
+  <text x="868" y="306" class="mono" font-size="7.8" fill="#94A3B8">parseYaml() 2/2 roundtrips</text>
+
+  <rect x="858" y="321" width="226" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="868" y="337" class="mono" font-size="7.8" fill="#E2E8F0">examples/17 + examples/18</text>
+  <text x="868" y="350" class="mono" font-size="7.8" fill="#7DD3FC">128/128 vs 0/128 · 0 deps</text>
+
+  <!-- Lifecycle Loop Strip (Stage 4 to Stage 1) -->
+  <path d="M971 375 V412 Q971 420 963 420 H154 Q146 420 146 412 V379" fill="none" stroke="url(#cycleStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowCycle)"/>
+  <rect x="195" y="407" width="730" height="24" rx="12" fill="#0B1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="9.0" font-weight="600" fill="#E2E8F0">ingest OpenAPI/AsyncAPI/Proto/GQL -&gt; export-client / har / mcp -&gt; schema / server / load -&gt; docs / ci</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">vibecode-anything v0.5.0 · Verified on origin/master (128/128 mutants vs 0/128 baseline)</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>
