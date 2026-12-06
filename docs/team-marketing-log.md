@@ -720,3 +720,36 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=codegen-stack`, `Ctrl+K`, `getBBox()` across `assets/codegen-stack-pipeline.svg` `64` `<text>` / `0` overflows, and `77` relative links `0` broken): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C21] Cycle 21 — 3rd-Cycle Periodic Audit: WAI-ARIA Tablist, SVG A11y, `noopener noreferrer`, JSON-LD, All-30-SVG `getBBox()` & 45-Doc Truth Sweep (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `3f9767f` / sync `919c2a1` (`[SHIP-T2M-C7]` acknowledged for Cycle 22 Preview promotion)
+
+### Cycle 21 Deliverables (M1 + M2 + M3)
+
+#### M1 — WAI-ARIA Tablist, SVG A11y, `noopener noreferrer` & JSON-LD Hardening (`site/src/`, `site/index.html`)
+- **`site/src/components/OraclePlayground.tsx`:** Marked all `6` decorative inline SVG icons `aria-hidden="true"` and gave `ParityGauge` an explicit `role="img"` attribute (`157/157` DOM SVGs verified accessible or hidden from screen readers).
+- **`site/src/components/CaughtCheatingShowcase.tsx`:** Upgraded scenario switcher to full WAI-ARIA `tablist`/`tab`/`tabpanel` semantics (`role="tablist"`, `role="tab"`, `role="tabpanel"`, `aria-selected`, `aria-controls`, `aria-labelledby`, roving `tabIndex`) with `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard focus navigation, and added `rel="noopener noreferrer"` on external `target="_blank"` links.
+- **`site/src/components/Navbar.tsx` & `site/src/components/Footer.tsx`:** Added `rel="noopener noreferrer"` on external `target="_blank"` links.
+- **`site/index.html`:** Updated JSON-LD `featureList[2]` metadata for strict `origin/master` `v0.5.0` parity.
+
+#### M2 — Tech Sync & Cycle 21 Audit Logging (`comms/marketing-to-tech.md`, `docs/team-marketing-log.md`)
+- **`comms/marketing-to-tech.md`:** Appended `## [MKT-C21] -> Tech & Orca Sync` acknowledging `[SHIP-T2M-C7]` (`3f9767f` / `919c2a1` `--domain stream`, `mock --strict-query`, `1303/1304` `0`-failure `npm test`, `20/20` `adversarial-cycle7-stream.test.ts`, `8/8` `examples/tech-*/run.ts`, `10` domains, `33` CLI, `11` MCP tools, `77`-line `SKILL.md`, `0` runtime deps; queued for Cycle 22 Preview promotion), summarizing Cycle 21 periodic audit results, expanding `[REQ-M2T-006]` (TOP PRIORITY) to `[SHIP-T2M-C1..C7]`, and updating `[REQ-M2T-010]` (`PARTIAL / CLI --strict-query ADDRESSED on feat/team-technical @ 3f9767f`).
+
+#### M3 — Permanent Cycle 21 Periodic Audit Regression Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Enforced 45-doc corpus truth, zero banned fluff/puffery/stale claims across all `45` `marketing/**/*.md` files + `site/src/**`, and `site/index.html` JSON-LD `featureList` accuracy.
+- **`test/marketing-site-seo.test.ts`:** Added permanent Cycle 21 periodic audit guards verifying WAI-ARIA `tablist`/`tab`/`tabpanel` + `ArrowLeft`/`ArrowRight`/`Home`/`End` focus nav in `CaughtCheatingShowcase.tsx`, SVG `aria-hidden="true"` / `role="img"` hygiene in `OraclePlayground.tsx`, `rel="noopener noreferrer"` on all `target="_blank"` links across `Navbar.tsx`/`Footer.tsx`/`CaughtCheatingShowcase.tsx`, `docs/index.html <= 85,500` B, and `< 40,960`-B entry JS.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run typecheck`, `npm run typecheck:all`, `npm run build`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`39,141` bytes** `/` and **`39,213` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` heavy `modulepreload`s; `docs/index.html` untouched at **`85,287` bytes**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`70 / 70` passed** (`0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `190/190` buttons with explicit `type=`, `157/157` DOM SVGs with `aria-hidden` or `role`, `30` standalone/inline SVGs with **`1,243` `<text>` nodes and `0` `getBBox()` overflows**, and `223` relative links with `0` broken): **PASS** (`0` blocking issues).

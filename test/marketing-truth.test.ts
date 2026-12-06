@@ -144,6 +144,50 @@ function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
   };
 }
 
+const STRICT_MASTER_ONLY_FILES = [
+  "marketing/comparisons/vs-llm-as-judge.md",
+  "marketing/comparisons/vs-snapshot-and-e2e.md",
+  "marketing/comparisons/vs-property-based-and-fuzzing.md",
+  "marketing/comparisons/vs-postman-pact-and-openapi.md",
+  "marketing/launches/devto-architecture-deepdive.md",
+  "marketing/launches/product-hunt.md",
+  "marketing/launches/video-and-linkedin-kit.md",
+  "marketing/launches/newsletter-and-podcast-pitch.md",
+  "marketing/launches/github-discussions-and-changelog.md",
+  "marketing/launches/discord-and-dev-communities.md",
+  "marketing/guides/mcp-agent-loop-playbook.md",
+  "marketing/guides/agent-prompt-pack.md",
+  "marketing/guides/github-actions-sarif-and-badges.md",
+  "marketing/guides/goldfish-autonomous-run-loop.md",
+  "marketing/guides/visual-image-video-parity.md",
+  "marketing/guides/fullstack-target-map-and-streams.md",
+  "marketing/guides/api-ingestors-mock-and-lint.md",
+  "marketing/comparisons/vs-wiremock-and-prism.md",
+  "marketing/launches/engineering-blog-release-digest.md",
+  "marketing/guides/discover-lock-merge-and-plugins.md",
+  "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
+  "marketing/launches/legacy-rewrite-migration-kit.md",
+  "marketing/guides/test-import-fixtures-and-smart-watch.md",
+  "marketing/comparisons/vs-ai-eval-harnesses.md",
+  "marketing/launches/brownfield-watch-and-test-import-kit.md",
+  "marketing/guides/contract-to-stack-codegen-and-load.md",
+  "marketing/comparisons/vs-openapi-generator-and-codegen.md",
+  "marketing/launches/contract-to-stack-codegen-kit.md",
+  "site/src/data/ecosystemData.ts",
+  "site/src/data/quickstartData.ts",
+  "site/src/data/workbenchData.ts",
+  "site/src/data/benchmarkData.ts",
+  "site/src/data/reportExplorerData.ts",
+  "site/src/data/goldfishMcpData.ts",
+  "site/src/data/multiDomainMatrixData.ts",
+  "site/src/components/ConfigExportWorkbench.tsx",
+  "site/src/components/BenchmarkArena.tsx",
+  "site/src/components/ReportExplorerShowcase.tsx",
+  "site/src/components/GoldfishMcpShowcase.tsx",
+  "site/src/components/MultiDomainMatrixShowcase.tsx",
+  "docs/index.html",
+] as const;
+
 function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
   const allowedFiles = new Set([
     "marketing/guides/record-proxy-preview.md",
@@ -823,49 +867,7 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     }
   }
 
-  const strictMasterOnlyFiles = [
-    "marketing/comparisons/vs-llm-as-judge.md",
-    "marketing/comparisons/vs-snapshot-and-e2e.md",
-    "marketing/comparisons/vs-property-based-and-fuzzing.md",
-    "marketing/comparisons/vs-postman-pact-and-openapi.md",
-    "marketing/launches/devto-architecture-deepdive.md",
-    "marketing/launches/product-hunt.md",
-    "marketing/launches/video-and-linkedin-kit.md",
-    "marketing/launches/newsletter-and-podcast-pitch.md",
-    "marketing/launches/github-discussions-and-changelog.md",
-    "marketing/launches/discord-and-dev-communities.md",
-    "marketing/guides/mcp-agent-loop-playbook.md",
-    "marketing/guides/agent-prompt-pack.md",
-    "marketing/guides/github-actions-sarif-and-badges.md",
-    "marketing/guides/goldfish-autonomous-run-loop.md",
-    "marketing/guides/visual-image-video-parity.md",
-    "marketing/guides/fullstack-target-map-and-streams.md",
-    "marketing/guides/api-ingestors-mock-and-lint.md",
-    "marketing/comparisons/vs-wiremock-and-prism.md",
-    "marketing/launches/engineering-blog-release-digest.md",
-    "marketing/guides/discover-lock-merge-and-plugins.md",
-    "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
-    "marketing/launches/legacy-rewrite-migration-kit.md",
-    "marketing/guides/test-import-fixtures-and-smart-watch.md",
-    "marketing/comparisons/vs-ai-eval-harnesses.md",
-    "marketing/launches/brownfield-watch-and-test-import-kit.md",
-    "marketing/guides/contract-to-stack-codegen-and-load.md",
-    "marketing/comparisons/vs-openapi-generator-and-codegen.md",
-    "marketing/launches/contract-to-stack-codegen-kit.md",
-    "site/src/data/ecosystemData.ts",
-    "site/src/data/quickstartData.ts",
-    "site/src/data/workbenchData.ts",
-    "site/src/data/benchmarkData.ts",
-    "site/src/data/reportExplorerData.ts",
-    "site/src/data/goldfishMcpData.ts",
-    "site/src/data/multiDomainMatrixData.ts",
-    "site/src/components/ConfigExportWorkbench.tsx",
-    "site/src/components/BenchmarkArena.tsx",
-    "site/src/components/ReportExplorerShowcase.tsx",
-    "site/src/components/GoldfishMcpShowcase.tsx",
-    "site/src/components/MultiDomainMatrixShowcase.tsx",
-    "docs/index.html",
-  ];
+  const strictMasterOnlyFiles = [...STRICT_MASTER_ONLY_FILES];
   for (const rel of strictMasterOnlyFiles) {
     const abs = path.join(ROOT, rel);
     assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
@@ -4110,6 +4112,175 @@ test("Cycle 20 origin/master v0.5.0 contract-to-stack codegen, validators, load,
     assert.ok(
       workbenchSource.includes(token),
       `workbenchData.ts CODEGEN_STACK_SCENARIOS must cover "${token}"`
+    );
+  }
+});
+
+test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative links across all 45 .md, 10/10 comparison prereqs, 0 fluff/stale tokens, and Preview banner integrity", () => {
+  const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
+  const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
+
+  // 1. 100% marketing/README.md indexing: 44 corpus .md + 45 total .md + 18 assets/*.svg
+  const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
+  const corpusMdFiles: string[] = [];
+  for (const sub of indexedSubdirs) {
+    corpusMdFiles.push(...walkFiles(path.join(MARKETING_DIR, sub), new Set([".md"])));
+  }
+  assert.equal(
+    corpusMdFiles.length,
+    44,
+    `Expected exact 44 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+  );
+  for (const abs of corpusMdFiles) {
+    const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
+    assert.ok(
+      marketingReadme.includes(relFromMarketing),
+      `marketing/README.md must index "${relFromMarketing}"`
+    );
+  }
+
+  const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.equal(
+    allMarketingMdFiles.length,
+    45,
+    `Expected exact 45 total marketing/**/*.md files (44 corpus + README.md), got ${allMarketingMdFiles.length}`
+  );
+
+  const assetSvgs = fs
+    .readdirSync(path.join(ROOT, "assets"))
+    .filter((f) => f.toLowerCase().endsWith(".svg"))
+    .sort();
+  assert.equal(assetSvgs.length, 18, `Expected exact 18 .svg files under assets/, got ${assetSvgs.length}`);
+  for (const svgName of assetSvgs) {
+    assert.ok(
+      marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
+      `marketing/README.md must index assets/${svgName}`
+    );
+  }
+
+  // 2. Zero broken relative links across ALL 45 marketing/**/*.md files (>= 62 resolved links in marketing/README.md)
+  let readmeResolvedLinks = 0;
+  for (const abs of allMarketingMdFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const proseWithoutFences = content.replace(/```[\s\S]*?```/g, "");
+    for (const match of proseWithoutFences.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+      const rawTarget = match[1].trim().replace(/\s+["'][^"']*["']\s*$/, "");
+      if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+      const cleanPath = rawTarget.split("#")[0].split("?")[0];
+      if (!cleanPath) continue;
+      const resolved = path.resolve(path.dirname(abs), cleanPath);
+      assert.equal(
+        fs.existsSync(resolved),
+        true,
+        `Broken relative link in ${rel}: "${rawTarget}" -> ${resolved}`
+      );
+      if (abs === marketingReadmePath) {
+        readmeResolvedLinks++;
+      }
+    }
+  }
+  assert.ok(
+    readmeResolvedLinks >= 62,
+    `Expected >= 62 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
+  );
+
+  // 3. 10/10 comparisons enforce "When vibecode-anything Does Not Fit (Prerequisites)", Node.js >= 20, and runnable top-15 command
+  const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
+  assert.equal(comparisonFiles.length, 10, `Expected 10 files under marketing/comparisons/, got ${comparisonFiles.length}`);
+  const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  for (const abs of comparisonFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    assert.ok(
+      content.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+      `${rel} must include "When vibecode-anything Does Not Fit (Prerequisites)"`
+    );
+    assert.match(content, nodeReqRe, `${rel} must document Node.js >= 20 runtime prerequisite`);
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `${rel} must include a runnable command or repo verification path in first 15 non-empty lines`
+    );
+  }
+
+  // 4. Zero fluff/puffery terms, zero un-scoped v0.4.0, and zero stale counts across all 45 marketing/**/*.md and comment-stripped site/src/**/*.{ts,tsx}
+  const fluffRe =
+    /\b(?:game-changer|revolutionary|unlocks?|supercharges?|seamless(?:ly)?|blazing(?:ly)?|next-gen|empowers?|effortless(?:ly)?|cutting-edge|paradigm|silver\s+bullet|best-in-class|enterprise-grade)\b/i;
+  const subtlePufferyRe =
+    /\b(?:magic(?:al(?:ly)?)?|zero-config|killer|ultimate|insane|mind-blowing|unrivaled|unmatched|world-class|state-of-the-art|bulletproof|foolproof|frictionless|10x|100x)\b/i;
+  const staleVersionRe = /(?<!@)\bv0\.4\.0\b/i;
+  const staleCountRe = /\b(?:8\s+(?:MCP\s+)?tools|29\s+CLI|74\s+suites|712\s+passing)\b/i;
+
+  for (const abs of allMarketingMdFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const fluffMatch = content.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = content.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    if (rel !== "marketing/readme-proposals/README-hero-v05.md") {
+      assert.equal(staleVersionRe.test(content), false, `Found stale v0.4.0 reference in ${rel}`);
+    }
+    assert.equal(staleCountRe.test(content), false, `Found stale count reference in ${rel}`);
+  }
+
+  for (const abs of walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]))) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const stripped = stripTsAndJsxComments(fs.readFileSync(abs, "utf8"));
+    const fluffMatch = stripped.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = stripped.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    assert.equal(staleVersionRe.test(stripped), false, `Found stale v0.4.0 reference in ${rel}`);
+    assert.equal(staleCountRe.test(stripped), false, `Found stale count reference in ${rel}`);
+  }
+
+  // 5. Zero un-scoped Preview tokens in strictMasterOnlyFiles & top-15-line Preview banner integrity on Preview-badged .md files
+  const previewOnlyTokens = [
+    "feat/team-technical",
+    "vibecode-anything record",
+    "vibecode-anything compare",
+    "--serve",
+    "--wait-on",
+    "--domain mcp",
+  ];
+  for (const rel of STRICT_MASTER_ONLY_FILES) {
+    const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    for (const token of previewOnlyTokens) {
+      assert.equal(
+        content.includes(token),
+        false,
+        `${rel} must remain strictly origin/master without Preview token "${token}"`
+      );
+    }
+  }
+
+  const previewBadgedMdFiles = [
+    "marketing/guides/record-proxy-preview.md",
+    "marketing/launches/record-proxy-teaser.md",
+    "marketing/guides/managed-serve-preview.md",
+    "marketing/guides/redteam-dogfood-preview.md",
+    "marketing/guides/live-compare-preview.md",
+    "marketing/guides/mcp-differential-preview.md",
+    "marketing/launches/mcp-differential-teaser.md",
+    "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
+  ];
+  for (const rel of previewBadgedMdFiles) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected Preview-badged file ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      hasFileLevelPreviewBanner(rel, content),
+      true,
+      `${rel} must carry an explicit top-15-line Preview banner referencing feat/team-technical (not yet merged)`
     );
   }
 });

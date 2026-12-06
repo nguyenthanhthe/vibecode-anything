@@ -71,7 +71,7 @@ function VisualComparisonStage({
         {/* BASE LAYER: Candidate (Right Side) */}
         <div className="absolute inset-0">
           {isWeb ? (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#080D16" />
               {/* Candidate Header: drops <nav> when buggy */}
               <rect x="0" y="0" width="640" height="44" fill="#0D1524" />
@@ -117,7 +117,7 @@ function VisualComparisonStage({
               </g>
             </svg>
           ) : isAndroid ? (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#070B14" />
               <rect x="205" y="14" width="230" height="232" rx="22" fill="#0D1524" stroke={bugActive ? "#F43F5E" : "#1E293B"} strokeWidth="2" />
               <rect x="288" y="24" width="64" height="6" rx="3" fill="#1E293B" />
@@ -152,7 +152,7 @@ function VisualComparisonStage({
               )}
             </svg>
           ) : (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#070B14" />
               {/* Video Timeline Bar */}
               <rect x="20" y="18" width="600" height="28" rx="6" fill="#0E1726" stroke="#1E293B" />
@@ -215,7 +215,7 @@ function VisualComparisonStage({
           style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
         >
           {isWeb ? (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#080D16" />
               <rect x="0" y="0" width="640" height="44" fill="#0D1524" />
               <circle cx="24" cy="22" r="7" fill="#10B981" />
@@ -248,7 +248,7 @@ function VisualComparisonStage({
               <rect x="34" y="198" width="572" height="14" rx="3" fill="#22D3EE" fillOpacity="0.32" />
             </svg>
           ) : isAndroid ? (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#070B14" />
               <rect x="205" y="14" width="230" height="232" rx="22" fill="#0D1524" stroke="#1E293B" strokeWidth="2" />
               <rect x="288" y="24" width="64" height="6" rx="3" fill="#1E293B" />
@@ -265,7 +265,7 @@ function VisualComparisonStage({
               </text>
             </svg>
           ) : (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#070B14" />
               <rect x="20" y="18" width="600" height="28" rx="6" fill="#0E1726" stroke="#1E293B" />
               {["00:Cart", "01:Ship", "02:Pay", "03:Confirm", "04:Done"].map((label, i) => (
@@ -404,7 +404,7 @@ function ParityGauge({
       </div>
 
       <div className="mt-4 flex items-center gap-5">
-        <svg viewBox="0 0 110 110" className="h-24 w-24 shrink-0" aria-label={`Parity score ${overallPct}%`}>
+        <svg viewBox="0 0 110 110" className="h-24 w-24 shrink-0" role="img" aria-label={`Parity score ${overallPct}%`}>
           <circle
             cx="55"
             cy="55"

@@ -126,7 +126,7 @@ export function Navbar({ onOpenPalette, bugInjected }: NavbarProps) {
           <a
             href="https://github.com/nguyenthanhthe/vibecode-anything"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700/80 bg-[#0A0F18]/90 px-2 py-1.5 text-xs font-medium text-slate-200 transition-[border-color,background-color,transform] duration-150 hover:border-emerald-400/50 hover:text-white active:scale-[0.97] xl:px-2.5"
           >
             <Github className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

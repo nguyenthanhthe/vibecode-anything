@@ -509,6 +509,7 @@ test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist acce
     "EcosystemHub.tsx",
     "OraclePlayground.tsx",
     "ConfigExportWorkbench.tsx",
+    "CaughtCheatingShowcase.tsx",
     "CaseStudiesShowcase.tsx",
     "ReportExplorerShowcase.tsx",
     "GoldfishMcpShowcase.tsx",
@@ -2919,6 +2920,202 @@ test("Cycle 20 codegen-stack workbench wiring, codegen-stack-pipeline.svg a11y/b
     assert.ok(
       entrySize < 40_960,
       `Cycle 20 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferrer, inline svg a11y, CaughtCheating tablist, JSON-LD featureList, all-18 SVG parity, and < 40 KiB bundle", () => {
+  const componentsDir = path.join(SITE_DIR, "src", "components");
+  const componentFiles = walkFiles(componentsDir, new Set([".tsx"]));
+  assert.ok(componentFiles.length >= 12, `Expected >= 12 TSX components, got ${componentFiles.length}`);
+
+  // 1. Every <button> declares type=, every <a target="_blank"> declares rel="noopener noreferrer", every inline <svg> declares aria-hidden or role
+  let buttonCount = 0;
+  let blankLinkCount = 0;
+  let inlineSvgCount = 0;
+  for (const abs of componentFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const src = fs.readFileSync(abs, "utf8");
+
+    for (const btnTag of extractJsxOpeningTags(src, "button")) {
+      buttonCount++;
+      assert.match(
+        btnTag,
+        /\btype\s*=/,
+        `${rel} <button> must declare explicit type= attribute: ${btnTag}`
+      );
+    }
+
+    for (const anchorTag of extractJsxOpeningTags(src, "a")) {
+      if (!/\btarget=["']_blank["']/.test(anchorTag)) continue;
+      blankLinkCount++;
+      const relMatch = anchorTag.match(/\brel=["']([^"']*)["']/);
+      assert.ok(
+        relMatch && /\bnoopener\b/.test(relMatch[1]) && /\bnoreferrer\b/.test(relMatch[1]),
+        `${rel} <a target="_blank"> must declare rel with both noopener and noreferrer: ${anchorTag}`
+      );
+    }
+
+    for (const svgTag of extractJsxOpeningTags(src, "svg")) {
+      inlineSvgCount++;
+      assert.match(
+        svgTag,
+        /\b(?:aria-hidden|role)\s*=/,
+        `${rel} inline <svg> must declare aria-hidden or role: ${svgTag}`
+      );
+    }
+  }
+  assert.ok(buttonCount >= 10, `Expected >= 10 <button> tags audited across components, got ${buttonCount}`);
+  assert.ok(blankLinkCount >= 3, `Expected >= 3 <a target="_blank"> links audited across components, got ${blankLinkCount}`);
+  assert.ok(inlineSvgCount >= 7, `Expected >= 7 inline <svg> elements audited across components, got ${inlineSvgCount}`);
+
+  // Explicit OraclePlayground.tsx decorative mockup + ParityGauge assertions
+  const playgroundSrc = fs.readFileSync(path.join(componentsDir, "OraclePlayground.tsx"), "utf8");
+  const playgroundMockupSvgs = extractJsxOpeningTags(playgroundSrc, "svg").filter((tag) =>
+    tag.includes('viewBox="0 0 640 260"')
+  );
+  assert.equal(playgroundMockupSvgs.length, 6, `Expected 6 640x260 mockup <svg> elements in OraclePlayground.tsx, got ${playgroundMockupSvgs.length}`);
+  for (const tag of playgroundMockupSvgs) {
+    assert.match(tag, /\baria-hidden=["']true["']/, `OraclePlayground.tsx decorative 640x260 <svg> must declare aria-hidden="true": ${tag}`);
+  }
+  const gaugeSvg = extractJsxOpeningTags(playgroundSrc, "svg").find((tag) =>
+    tag.includes('viewBox="0 0 110 110"')
+  );
+  assert.ok(gaugeSvg, 'Expected ParityGauge <svg viewBox="0 0 110 110"> in OraclePlayground.tsx');
+  assert.match(gaugeSvg, /\brole=["']img["']/, `OraclePlayground.tsx ParityGauge <svg> must declare role="img": ${gaugeSvg}`);
+
+  // Explicit CaughtCheatingShowcase.tsx tablist & hook preservation assertions
+  const cheatSrc = fs.readFileSync(path.join(componentsDir, "CaughtCheatingShowcase.tsx"), "utf8");
+  for (const requiredHook of [
+    "cheat-case-${item.id}",
+    "aria-expanded={showVaultExplainer}",
+    'role="tablist"',
+    'role="tab"',
+    'role="tabpanel"',
+    "aria-selected={active}",
+    "aria-controls={`cheat-panel-${item.id}`}",
+    "aria-labelledby={`cheat-tab-${selected.id}`}",
+  ]) {
+    assert.ok(
+      cheatSrc.includes(requiredHook),
+      `CaughtCheatingShowcase.tsx must include "${requiredHook}"`
+    );
+  }
+
+  // 2. site/index.html JSON-LD SoftwareApplication featureList & softwareVersion === "0.5.0"
+  const siteHtml = fs.readFileSync(SITE_INDEX_PATH, "utf8");
+  const ldMatch = siteHtml.match(/<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(ldMatch, "site/index.html must include <script type=\"application/ld+json\">");
+  const parsedLd = JSON.parse(
+    ldMatch[1]
+      .replace(/__VITE_SITE_URL__/g, "https://nguyenthanhthe.github.io/vibecode-anything/")
+      .replace(/__VITE_BASE_PATH__/g, "/vibecode-anything/")
+  ) as Record<string, unknown>;
+  assert.equal(parsedLd["softwareVersion"], "0.5.0", 'site/index.html JSON-LD softwareVersion must be "0.5.0"');
+  const featureList = parsedLd["featureList"];
+  assert.ok(
+    Array.isArray(featureList) && featureList.length >= 4,
+    "site/index.html JSON-LD must include a non-empty featureList array (>= 4 entries)"
+  );
+  const exporterFeature = String(featureList[2] ?? "");
+  assert.ok(
+    exporterFeature.includes("llms.txt") && exporterFeature.includes("servers"),
+    `site/index.html JSON-LD featureList[2] must mention llms.txt and servers, got "${exporterFeature}"`
+  );
+
+  // 3. Dynamic all-18 SVG parity (including site/public/og-image.svg + 16 mirrored SVGs), contrast, XML comments & XSS safety
+  const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
+  const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
+  assert.equal(assetSvgs.length, 18, `Expected 18 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 18, `Expected 18 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(
+    fs.existsSync(path.join(SITE_PUBLIC_DIR, "og-image.svg")),
+    true,
+    "Expected site/public/og-image.svg to exist"
+  );
+
+  let mirroredCount = 0;
+  for (const assetPath of assetSvgs) {
+    const name = path.basename(assetPath);
+    const pubPath = path.join(SITE_PUBLIC_DIR, name);
+    if (fs.existsSync(pubPath)) {
+      mirroredCount++;
+      assert.equal(
+        fs.readFileSync(pubPath, "utf8").replace(/\r\n/g, "\n"),
+        fs.readFileSync(assetPath, "utf8").replace(/\r\n/g, "\n"),
+        `site/public/${name} must match assets/${name} byte-for-byte (LF-normalized)`
+      );
+    }
+  }
+  assert.equal(mirroredCount, 16, `Expected 16 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+
+  const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
+  for (const svgPath of [...assetSvgs, ...publicSvgs]) {
+    const rel = path.relative(ROOT, svgPath).replace(/\\/g, "/");
+    const svg = fs.readFileSync(svgPath, "utf8");
+    assert.match(svg, /<svg\b/i, `${rel} must contain <svg`);
+    assert.match(svg, /<\/svg>/i, `${rel} must contain </svg>`);
+    assert.equal(/<script\b/i.test(svg), false, `${rel} must not contain <script>`);
+    assert.equal(/\bon(?:load|error|click|mouseover|focus)\s*=/i.test(svg), false, `${rel} must not contain inline event handlers`);
+    assert.equal(/javascript:/i.test(svg), false, `${rel} must not contain javascript: URIs`);
+    assert.equal(/<foreignObject\b/i.test(svg), false, `${rel} must not contain <foreignObject>`);
+    assert.equal(
+      /(?:xlink:href|href|src)\s*=\s*["']https?:/i.test(svg),
+      false,
+      `${rel} must not reference external http(s) URLs`
+    );
+    for (const commentMatch of svg.matchAll(/<!--([\s\S]*?)-->/g)) {
+      assert.equal(
+        commentMatch[1].includes("--"),
+        false,
+        `${rel} XML comment must not contain "--": <!--${commentMatch[1]}-->`
+      );
+    }
+    const lowContrastText = svg.match(/<text\b[^>]*\bfill=["']#(?:475569|64748b)["'][^>]*>/i);
+    assert.equal(
+      lowContrastText?.[0] ?? null,
+      null,
+      `${rel} must not use low-contrast #475569/#64748b on <text>: ${lowContrastText?.[0] ?? ""}`
+    );
+  }
+  if (distBuilt) {
+    for (const pubPath of publicSvgs) {
+      const name = path.basename(pubPath);
+      const distSvgPath = path.join(SITE_DIR, "dist", name);
+      assert.equal(fs.existsSync(distSvgPath), true, `Expected site/dist/${name} when built`);
+      assert.equal(
+        fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n"),
+        fs.readFileSync(pubPath, "utf8").replace(/\r\n/g, "\n"),
+        `site/dist/${name} must match site/public/${name} byte-for-byte (LF-normalized)`
+      );
+    }
+  }
+
+  // 4. Frozen docs/index.html <= 85,500 B & entry JS < 40,960 B (40 KiB) with 0 heavy preloads
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 21 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+  if (distBuilt) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 21 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 21 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
     );
   }
 });

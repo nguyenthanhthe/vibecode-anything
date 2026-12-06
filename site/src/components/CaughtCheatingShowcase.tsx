@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   Check,
   CheckCircle2,
@@ -31,6 +31,7 @@ export function CaughtCheatingShowcase({
   const [copiedLink, setCopiedLink] = useState(false);
   const cmdTimerRef = useRef<number | null>(null);
   const linkTimerRef = useRef<number | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     return () => {
@@ -45,6 +46,24 @@ export function CaughtCheatingShowcase({
 
   const selected =
     CAUGHT_CHEATING_CASES.find((c) => c.id === selectedId) ?? CAUGHT_CHEATING_CASES[0];
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (index + 1) % CAUGHT_CHEATING_CASES.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (index - 1 + CAUGHT_CHEATING_CASES.length) % CAUGHT_CHEATING_CASES.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = CAUGHT_CHEATING_CASES.length - 1;
+    }
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      onSelectCase(CAUGHT_CHEATING_CASES[nextIndex].id);
+      tabRefs.current[nextIndex]?.focus();
+    }
+  };
 
   const handleCopyCommand = () => {
     setCopiedCmd(true);
@@ -148,8 +167,8 @@ export function CaughtCheatingShowcase({
             </span>
           </div>
 
-          <div className="divide-y divide-slate-800/80">
-            {CAUGHT_CHEATING_CASES.map((item) => {
+          <div className="divide-y divide-slate-800/80" role="tablist" aria-label="Anti-cheat candidate verdicts">
+            {CAUGHT_CHEATING_CASES.map((item, idx) => {
               const active = item.id === selected.id;
               const isPass = item.gateStatus === "pass";
               const visPct = Math.round((item.visiblePassed / item.visibleTotal) * 100);
@@ -157,10 +176,18 @@ export function CaughtCheatingShowcase({
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
                   type="button"
+                  role="tab"
+                  id={`cheat-tab-${item.id}`}
+                  aria-selected={active}
+                  aria-controls={`cheat-panel-${item.id}`}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => onSelectCase(item.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
                   data-testid={`cheat-case-${item.id}`}
-                  aria-pressed={active}
                   className={`grid w-full grid-cols-1 items-center gap-4 px-5 py-4 text-left transition-colors lg:grid-cols-12 ${
                     active
                       ? isPass
@@ -240,7 +267,12 @@ export function CaughtCheatingShowcase({
         </div>
 
         {/* Interactive Selected Candidate Inspector */}
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div
+          id={`cheat-panel-${selected.id}`}
+          role="tabpanel"
+          aria-labelledby={`cheat-tab-${selected.id}`}
+          className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12"
+        >
           <div className="glass-panel min-w-0 rounded-2xl p-5 sm:p-6 lg:col-span-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-4">
               <div>
@@ -364,7 +396,7 @@ export function CaughtCheatingShowcase({
                 <a
                   href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/14-caught-ai-cheating"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-cyan-300 transition-colors hover:border-cyan-400/60 hover:text-cyan-200"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
