@@ -1,0 +1,576 @@
+export type WorkbenchTabId = "config" | "exporters" | "ci-gate";
+
+export interface WorkbenchTabMeta {
+  id: WorkbenchTabId;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+}
+
+export const WORKBENCH_TABS: WorkbenchTabMeta[] = [
+  {
+    id: "config",
+    label: ".vibecode/config.json Builder",
+    shortLabel: "Config Builder",
+    subtitle: "Shell-safe CommandSpec argv arrays and deterministic v0.5.0 domain defaults",
+  },
+  {
+    id: "exporters",
+    label: "12 Zero-Dep Exporters",
+    shortLabel: "12 Exporters",
+    subtitle: "Strip ~/.vibecode-vault/ holdouts and secrets before emitting tests, specs, CI, or servers",
+  },
+  {
+    id: "ci-gate",
+    label: "CI Parity Gate & Remediation",
+    shortLabel: "CI Parity Gate",
+    subtitle: "Pin nguyenthanhthe/vibecode-anything@v0.4.0 and run diff -> diagnose -> flake -> lint",
+  },
+];
+
+export type ConfigPresetId = "cli-parity" | "test-runner" | "android-adb" | "openapi-service";
+
+export interface ValidVibecodeConfigFields {
+  domain?: string;
+  name?: string;
+  source?: string | string[];
+  target?: string | string[];
+  noDefaultProbes?: boolean;
+  device?: string;
+  baseUrl?: string;
+  strict?: boolean;
+  fsDiff?: boolean;
+  timeoutMs?: number;
+}
+
+export interface ConfigPreset {
+  id: ConfigPresetId;
+  label: string;
+  badge: string;
+  summary: string;
+  config: ValidVibecodeConfigFields;
+}
+
+export const CONFIG_PRESETS: ConfigPreset[] = [
+  {
+    id: "cli-parity",
+    label: "CLI Parity (argv)",
+    badge: "cli",
+    summary: "Preserves quoted flags verbatim with CommandSpec string[] arrays and sandbox fsDiff.",
+    config: {
+      domain: "cli",
+      name: "invoice-cli",
+      source: ["node", "./reference/invoice.mjs", "--currency", "USD"],
+      target: ["node", "./candidate/invoice.mjs", "--currency", "USD"],
+      strict: true,
+      fsDiff: true,
+      timeoutMs: 10000,
+    },
+  },
+  {
+    id: "test-runner",
+    label: "Test Runner (--domain test)",
+    badge: "test",
+    summary: "Suppresses default CLI --help/--version probes so node --test or pytest suites run clean.",
+    config: {
+      domain: "test",
+      name: "unit-parity-suite",
+      source: ["node", "--test", "./test/core.test.mjs"],
+      target: ["node", "--test", "./dist-test/core.test.mjs"],
+      noDefaultProbes: true,
+      strict: true,
+      fsDiff: false,
+      timeoutMs: 30000,
+    },
+  },
+  {
+    id: "android-adb",
+    label: "Android ADB (--domain android)",
+    badge: "android",
+    summary: "Targets emulator-5554 for launch, logcat crash guard, UIAutomator XML, and screencap parity.",
+    config: {
+      domain: "android",
+      name: "acme-wallet-android",
+      source: "com.acme.wallet/.MainActivity",
+      target: "com.acme.wallet.debug/.MainActivity",
+      device: "emulator-5554",
+      noDefaultProbes: true,
+      strict: true,
+      timeoutMs: 25000,
+    },
+  },
+  {
+    id: "openapi-service",
+    label: "OpenAPI Service",
+    badge: "openapi",
+    summary: "Locks Draft 2020-12 schema and auth invariants against a local HTTP baseUrl.",
+    config: {
+      domain: "openapi",
+      name: "petstore-api",
+      source: "./specs/petstore.yaml",
+      target: "http://127.0.0.1:3000",
+      baseUrl: "http://127.0.0.1:3000",
+      strict: true,
+      fsDiff: false,
+      timeoutMs: 15000,
+    },
+  },
+];
+
+export type ExporterCommandId =
+  | "export-tests"
+  | "export-openapi"
+  | "export-http"
+  | "export-client"
+  | "export-har"
+  | "export-graphql"
+  | "export-mcp"
+  | "export-schema"
+  | "export-load"
+  | "export-docs"
+  | "export-ci"
+  | "export-server";
+
+export interface ExporterSpec {
+  id: ExporterCommandId;
+  label: string;
+  category: "Tests & Replay" | "Specs & Schemas" | "Clients, Docs & CI";
+  summary: string;
+  formats: string[];
+  defaultFormat: string | null;
+  flags: string[];
+  vaultNote: string;
+  buildCommand: (format: string | null) => string;
+  buildPreview: (format: string | null) => { filename: string; code: string };
+}
+
+export const EXPORTER_SPECS: ExporterSpec[] = [
+  {
+    id: "export-tests",
+    label: "export-tests",
+    category: "Tests & Replay",
+    summary: "Compile visible behavioral invariants into standalone regression suites.",
+    formats: ["node-test", "vitest", "pytest", "shell", "playwright"],
+    defaultFormat: "node-test",
+    flags: ["--format", "--out", "--target"],
+    vaultNote: "Holdouts in ~/.vibecode-vault/ and redacted {{vars.*}} values are stripped before emission.",
+    buildCommand: (format) => {
+      const fmt = format ?? "node-test";
+      const extMap: Record<string, string> = {
+        "node-test": "vibecode-contract.test.mjs",
+        vitest: "vibecode-contract.test.ts",
+        pytest: "test_vibecode_contract.py",
+        shell: "verify-contract.sh",
+        playwright: "vibecode-contract.spec.ts",
+      };
+      return `vibecode-anything export-tests --format ${fmt} --target "node ./dist/app.js" --out ./tests/${extMap[fmt] ?? "vibecode-contract.test.mjs"}`;
+    },
+    buildPreview: (format) => {
+      const fmt = format ?? "node-test";
+      if (fmt === "pytest") {
+        return {
+          filename: "tests/test_vibecode_contract.py",
+          code: `import json, subprocess\n\ndef test_visible_invoice_total():\n    proc = subprocess.run(["node", "./dist/app.js", "--qty", "4"], capture_output=True, text=True)\n    assert proc.returncode == 0\n    assert json.loads(proc.stdout)["total"] == 440.0`,
+        };
+      }
+      if (fmt === "vitest") {
+        return {
+          filename: "tests/vibecode-contract.test.ts",
+          code: `import { describe, expect, it } from "vitest";\nimport { execFileSync } from "node:child_process";\n\ndescribe("visible contract parity", () => {\n  it("matches $.total for qty=4", () => {\n    const out = execFileSync("node", ["./dist/app.js", "--qty", "4"], { encoding: "utf8" });\n    expect(JSON.parse(out).total).toBe(440);\n  });\n});`,
+        };
+      }
+      if (fmt === "shell") {
+        return {
+          filename: "tests/verify-contract.sh",
+          code: `#!/usr/bin/env bash\nset -euo pipefail\nout="$(node ./dist/app.js --qty 4)"\nprintf '%s' "$out" | grep -q '"total":440'`,
+        };
+      }
+      if (fmt === "playwright") {
+        return {
+          filename: "tests/vibecode-contract.spec.ts",
+          code: `import { test, expect } from "@playwright/test";\n\ntest("visible landmark & status parity", async ({ page }) => {\n  await page.goto("http://127.0.0.1:3000/");\n  await expect(page.locator("nav")).toBeVisible();\n});`,
+        };
+      }
+      return {
+        filename: "tests/vibecode-contract.test.mjs",
+        code: `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { execFileSync } from "node:child_process";\n\ntest("inv-cli-calc-qty (visible)", () => {\n  const out = execFileSync("node", ["./dist/app.js", "--qty", "4"], { encoding: "utf8" });\n  assert.equal(JSON.parse(out).total, 440);\n});`,
+      };
+    },
+  },
+  {
+    id: "export-openapi",
+    label: "export-openapi",
+    category: "Specs & Schemas",
+    summary: "Compile visible HTTP invariants into OpenAPI 3.0.3 YAML or JSON.",
+    formats: ["yaml", "json"],
+    defaultFormat: "yaml",
+    flags: ["--format", "--out", "--name", "--base-url"],
+    vaultNote: "Holdout routes and Authorization/Cookie secrets are omitted from generated OpenAPI paths.",
+    buildCommand: (format) =>
+      `vibecode-anything export-openapi --format ${format ?? "yaml"} --name "Orders API" --base-url "http://127.0.0.1:3000" --out ./openapi.${format === "json" ? "json" : "yaml"}`,
+    buildPreview: (format) =>
+      format === "json"
+        ? {
+            filename: "openapi.json",
+            code: `{\n  "openapi": "3.0.3",\n  "info": { "title": "Orders API", "version": "1.0.0" },\n  "servers": [{ "url": "http://127.0.0.1:3000" }],\n  "paths": {\n    "/pets": { "get": { "responses": { "200": { "description": "Visible parity response" } } } }\n  }\n}`,
+          }
+        : {
+            filename: "openapi.yaml",
+            code: `openapi: 3.0.3\ninfo:\n  title: Orders API\n  version: 1.0.0\nservers:\n  - url: http://127.0.0.1:3000\npaths:\n  /pets:\n    get:\n      responses:\n        "200":\n          description: Visible parity response`,
+          },
+  },
+  {
+    id: "export-http",
+    label: "export-http",
+    category: "Tests & Replay",
+    summary: "Export visible HTTP probes as .http files, cURL scripts, or Postman v2.1 collections.",
+    formats: ["http-file", "curl", "postman"],
+    defaultFormat: "http-file",
+    flags: ["--format", "--out", "--name", "--base-url"],
+    vaultNote: "Redacts Authorization, Cookie, and API-key headers into safe placeholders.",
+    buildCommand: (format) => {
+      const fmt = format ?? "http-file";
+      const ext = fmt === "postman" ? "postman_collection.json" : fmt === "curl" ? "probes.sh" : "probes.http";
+      return `vibecode-anything export-http --format ${fmt} --base-url "http://127.0.0.1:3000" --out ./${ext}`;
+    },
+    buildPreview: (format) => {
+      if (format === "curl") {
+        return {
+          filename: "probes.sh",
+          code: `#!/usr/bin/env bash\ncurl -sS -f "http://127.0.0.1:3000/pets?status=sold" \\\n  -H "Accept: application/json"`,
+        };
+      }
+      if (format === "postman") {
+        return {
+          filename: "postman_collection.json",
+          code: `{\n  "info": { "name": "vibecode-contract", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },\n  "item": [{ "name": "GET /pets?status=sold", "request": { "method": "GET", "url": "http://127.0.0.1:3000/pets?status=sold" } }]\n}`,
+        };
+      }
+      return {
+        filename: "probes.http",
+        code: `@baseUrl = http://127.0.0.1:3000\n\n### Visible probe: GET /pets\nGET {{baseUrl}}/pets?status=sold\nAccept: application/json`,
+      };
+    },
+  },
+  {
+    id: "export-client",
+    label: "export-client",
+    category: "Clients, Docs & CI",
+    summary: "Generate zero-dependency typed API clients in TypeScript, Python, or Go.",
+    formats: ["ts-fetch", "python", "go"],
+    defaultFormat: "ts-fetch",
+    flags: ["--format", "--out", "--name", "--base-url", "--pretty"],
+    vaultNote: "Emits client methods strictly for visible endpoints; vault routes never leak.",
+    buildCommand: (format) => {
+      const fmt = format ?? "ts-fetch";
+      const file = fmt === "python" ? "client.py" : fmt === "go" ? "client.go" : "client.ts";
+      return `vibecode-anything export-client --format ${fmt} --base-url "http://127.0.0.1:3000" --out ./sdk/${file} --pretty`;
+    },
+    buildPreview: (format) => {
+      if (format === "python") {
+        return {
+          filename: "sdk/client.py",
+          code: `import urllib.request, json\n\nclass ContractClient:\n    def __init__(self, base_url="http://127.0.0.1:3000"):\n        self.base_url = base_url.rstrip("/")\n    def get_pets(self):\n        with urllib.request.urlopen(f"{self.base_url}/pets") as res:\n            return json.loads(res.read())`,
+        };
+      }
+      if (format === "go") {
+        return {
+          filename: "sdk/client.go",
+          code: `package client\n\nimport "net/http"\n\ntype Client struct { BaseURL string; HTTP *http.Client }\n\nfunc (c *Client) GetPets() (*http.Response, error) {\n\treturn c.HTTP.Get(c.BaseURL + "/pets")\n}`,
+        };
+      }
+      return {
+        filename: "sdk/client.ts",
+        code: `export class ContractClient {\n  constructor(private readonly baseUrl = "http://127.0.0.1:3000") {}\n\n  async getPets(): Promise<unknown> {\n    const res = await fetch(\`\${this.baseUrl}/pets?status=sold\`);\n    if (!res.ok) throw new Error(\`HTTP \${res.status}\`);\n    return res.json();\n  }\n}`,
+      };
+    },
+  },
+  {
+    id: "export-har",
+    label: "export-har",
+    category: "Tests & Replay",
+    summary: "Write redacted W3C HAR 1.2 archives from visible HTTP invariants (no --format flag).",
+    formats: [],
+    defaultFormat: null,
+    flags: ["--out", "--name", "--base-url", "--pretty"],
+    vaultNote: "All ~/.vibecode-vault/ holdouts, cookies, auth headers, and secret query tokens are scrubbed.",
+    buildCommand: () =>
+      `vibecode-anything export-har --name "Orders HAR" --base-url "http://127.0.0.1:3000" --out ./contract.har --pretty`,
+    buildPreview: () => ({
+      filename: "contract.har",
+      code: `{\n  "log": {\n    "version": "1.2",\n    "creator": { "name": "vibecode-anything", "version": "0.5.0" },\n    "entries": [\n      {\n        "request": { "method": "GET", "url": "http://127.0.0.1:3000/pets?status=sold", "headers": [] },\n        "response": { "status": 200, "statusText": "OK" }\n      }\n    ]\n  }\n}`,
+    }),
+  },
+  {
+    id: "export-graphql",
+    label: "export-graphql",
+    category: "Specs & Schemas",
+    summary: "Emit GraphQL SDL or JSON introspection from visible contract operations.",
+    formats: ["sdl", "introspection"],
+    defaultFormat: "sdl",
+    flags: ["--format", "--out", "--name", "--pretty"],
+    vaultNote: "Hidden holdout mutations and secret fields are excluded from the GraphQL type system.",
+    buildCommand: (format) =>
+      `vibecode-anything export-graphql --format ${format ?? "sdl"} --out ./schema.${format === "introspection" ? "json" : "graphql"} --pretty`,
+    buildPreview: (format) =>
+      format === "introspection"
+        ? {
+            filename: "schema.json",
+            code: `{\n  "__schema": {\n    "queryType": { "name": "Query" },\n    "types": [{ "kind": "OBJECT", "name": "Pet", "fields": [{ "name": "id" }, { "name": "status" }] }]\n  }\n}`,
+          }
+        : {
+            filename: "schema.graphql",
+            code: `type Pet {\n  id: ID!\n  name: String!\n  status: String!\n}\n\ntype Query {\n  pets(status: String): [Pet!]!\n}`,
+          },
+  },
+  {
+    id: "export-mcp",
+    label: "export-mcp",
+    category: "Clients, Docs & CI",
+    summary: "Generate a runnable stdio MCP server wrapping visible API/CLI contract actions.",
+    formats: ["node-mjs", "ts"],
+    defaultFormat: "node-mjs",
+    flags: ["--format", "--out", "--name", "--base-url", "--pretty"],
+    vaultNote: "Generated MCP tools only expose visible contract operations; holdout probes stay in the vault.",
+    buildCommand: (format) =>
+      `vibecode-anything export-mcp --format ${format ?? "node-mjs"} --base-url "http://127.0.0.1:3000" --out ./mcp-server.${format === "ts" ? "ts" : "mjs"} --pretty`,
+    buildPreview: (format) => ({
+      filename: format === "ts" ? "mcp-server.ts" : "mcp-server.mjs",
+      code: `import readline from "node:readline";\n\nconst TOOLS = [{ name: "get_pets", description: "Visible contract probe GET /pets" }];\nconst rl = readline.createInterface({ input: process.stdin });\nrl.on("line", (line) => {\n  const req = JSON.parse(line);\n  if (req.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { tools: TOOLS } }) + "\\n");\n});`,
+    }),
+  },
+  {
+    id: "export-schema",
+    label: "export-schema",
+    category: "Specs & Schemas",
+    summary: "Compile visible response shapes into Zod validators, JSON Schema, or TypeScript interfaces.",
+    formats: ["zod", "json-schema", "typescript"],
+    defaultFormat: "zod",
+    flags: ["--format", "--out", "--name", "--strict", "--pretty"],
+    vaultNote: "Only visible invariants contribute properties; secret/holdout payloads are stripped.",
+    buildCommand: (format) => {
+      const fmt = format ?? "zod";
+      const file = fmt === "json-schema" ? "contract.schema.json" : fmt === "typescript" ? "contract.types.ts" : "contract.zod.ts";
+      return `vibecode-anything export-schema --format ${fmt} --strict --out ./${file} --pretty`;
+    },
+    buildPreview: (format) => {
+      if (format === "json-schema") {
+        return {
+          filename: "contract.schema.json",
+          code: `{\n  "$schema": "https://json-schema.org/draft/2020-12/schema",\n  "type": "object",\n  "additionalProperties": false,\n  "required": ["id", "status"],\n  "properties": { "id": { "type": "integer" }, "status": { "type": "string" } }\n}`,
+        };
+      }
+      if (format === "typescript") {
+        return {
+          filename: "contract.types.ts",
+          code: `export interface PetResponse {\n  readonly id: number;\n  readonly name: string;\n  readonly status: "available" | "sold";\n}`,
+        };
+      }
+      return {
+        filename: "contract.zod.ts",
+        code: `import { z } from "zod";\n\nexport const PetResponseSchema = z.object({\n  id: z.number().int(),\n  name: z.string(),\n  status: z.string(),\n}).strict();`,
+      };
+    },
+  },
+  {
+    id: "export-load",
+    label: "export-load",
+    category: "Tests & Replay",
+    summary: "Generate k6, Artillery, or zero-dep Node benchmark load tests from visible routes.",
+    formats: ["k6", "artillery", "node-bench"],
+    defaultFormat: "k6",
+    flags: ["--format", "--out", "--name", "--base-url", "--strict", "--pretty"],
+    vaultNote: "Strips vault holdouts and redacts bearer tokens before emitting load scripts.",
+    buildCommand: (format) => {
+      const fmt = format ?? "k6";
+      const file = fmt === "artillery" ? "load.artillery.yml" : fmt === "node-bench" ? "load.bench.mjs" : "load.k6.js";
+      return `vibecode-anything export-load --format ${fmt} --base-url "http://127.0.0.1:3000" --strict --out ./${file} --pretty`;
+    },
+    buildPreview: (format) => {
+      if (format === "artillery") {
+        return {
+          filename: "load.artillery.yml",
+          code: `config:\n  target: "http://127.0.0.1:3000"\n  phases:\n    - duration: 30\n      arrivalRate: 10\nscenarios:\n  - flow:\n      - get:\n          url: "/pets?status=sold"`,
+        };
+      }
+      if (format === "node-bench") {
+        return {
+          filename: "load.bench.mjs",
+          code: `const t0 = performance.now();\nconst res = await fetch("http://127.0.0.1:3000/pets?status=sold");\nconsole.log({ status: res.status, ms: Math.round(performance.now() - t0) });`,
+        };
+      }
+      return {
+        filename: "load.k6.js",
+        code: `import http from "k6/http";\nimport { check } from "k6";\n\nexport default function () {\n  const res = http.get("http://127.0.0.1:3000/pets?status=sold");\n  check(res, { "status is 200": (r) => r.status === 200 });\n}`,
+      };
+    },
+  },
+  {
+    id: "export-docs",
+    label: "export-docs",
+    category: "Clients, Docs & CI",
+    summary: "Emit human and LLM-ready contract docs in Markdown, static HTML, or llms.txt format.",
+    formats: ["markdown", "html", "llms-txt"],
+    defaultFormat: "markdown",
+    flags: ["--format", "--out", "--name", "--base-url", "--strict", "--pretty"],
+    vaultNote: "Documents visible invariants only; ~/.vibecode-vault/ holdouts are never published.",
+    buildCommand: (format) => {
+      const fmt = format ?? "markdown";
+      const file = fmt === "html" ? "contract-docs.html" : fmt === "llms-txt" ? "llms.txt" : "CONTRACT.md";
+      return `vibecode-anything export-docs --format ${fmt} --base-url "http://127.0.0.1:3000" --out ./${file} --pretty`;
+    },
+    buildPreview: (format) => {
+      if (format === "llms-txt") {
+        return {
+          filename: "llms.txt",
+          code: `# Orders API Contract\n> Visible behavioral invariants exported by vibecode-anything v0.5.0\n\n## Endpoints\n- GET /pets?status=sold -> HTTP 200 (JSON array)`,
+        };
+      }
+      if (format === "html") {
+        return {
+          filename: "contract-docs.html",
+          code: `<!doctype html><html><head><title>Orders API Contract</title></head><body><h1>Visible Contract</h1><p>GET /pets?status=sold -&gt; 200</p></body></html>`,
+        };
+      }
+      return {
+        filename: "CONTRACT.md",
+        code: `# Orders API — Contract Reference\n\n| ID | Route | Expected |\n| :--- | :--- | :--- |\n| inv-api-status | GET /pets?status=sold | HTTP 200 JSON |`,
+      };
+    },
+  },
+  {
+    id: "export-ci",
+    label: "export-ci",
+    category: "Clients, Docs & CI",
+    summary: "Generate GitHub Actions, GitLab CI, or Makefile parity gate definitions.",
+    formats: ["github-actions", "gitlab-ci", "makefile"],
+    defaultFormat: "github-actions",
+    flags: ["--format", "--out", "--name", "--target", "--strict", "--cache", "--pretty"],
+    vaultNote: "CI jobs verify visible contracts cleanly without requiring holdout files in git.",
+    buildCommand: (format) => {
+      const fmt = format ?? "github-actions";
+      const file = fmt === "gitlab-ci" ? ".gitlab-ci.yml" : fmt === "makefile" ? "Makefile.vibecode" : ".github/workflows/parity.yml";
+      return `vibecode-anything export-ci --format ${fmt} --target "node ./dist/app.js" --strict --cache --out ./${file} --pretty`;
+    },
+    buildPreview: (format) => {
+      if (format === "gitlab-ci") {
+        return {
+          filename: ".gitlab-ci.yml",
+          code: `vibecode_parity:\n  image: node:22\n  script:\n    - npx vibecode-anything verify --target "node ./dist/app.js" --strict --cache`,
+        };
+      }
+      if (format === "makefile") {
+        return {
+          filename: "Makefile.vibecode",
+          code: `.PHONY: parity\nparity:\n\tnpx vibecode-anything verify --target "node ./dist/app.js" --strict --cache`,
+        };
+      }
+      return {
+        filename: ".github/workflows/parity.yml",
+        code: `name: Parity Gate\non: [push, pull_request]\njobs:\n  parity:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: nguyenthanhthe/vibecode-anything@v0.4.0\n        with:\n          target: "node ./dist/app.js"\n          strict: "true"\n          cache: "true"`,
+      };
+    },
+  },
+  {
+    id: "export-server",
+    label: "export-server",
+    category: "Clients, Docs & CI",
+    summary: "Scaffold a runnable Node HTTP, Express TypeScript, or Python HTTP server from contract routes.",
+    formats: ["node-http", "express-ts", "python-http"],
+    defaultFormat: "node-http",
+    flags: ["--format", "--out", "--name", "--port", "--strict", "--pretty"],
+    vaultNote: "Scaffolds visible endpoints only; secret tokens and vault holdout expectations remain isolated.",
+    buildCommand: (format) => {
+      const fmt = format ?? "node-http";
+      const file = fmt === "express-ts" ? "server.ts" : fmt === "python-http" ? "server.py" : "server.mjs";
+      return `vibecode-anything export-server --format ${fmt} --port 4010 --strict --out ./${file} --pretty`;
+    },
+    buildPreview: (format) => {
+      if (format === "express-ts") {
+        return {
+          filename: "server.ts",
+          code: `import express from "express";\nconst app = express();\napp.get("/pets", (_req, res) => res.status(200).json([{ id: 9, status: "sold" }]));\napp.listen(4010);`,
+        };
+      }
+      if (format === "python-http") {
+        return {
+          filename: "server.py",
+          code: `from http.server import BaseHTTPRequestHandler, HTTPServer\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b'[{"id":9,"status":"sold"}]')\nHTTPServer(("127.0.0.1", 4010), Handler).serve_forever()`,
+        };
+      }
+      return {
+        filename: "server.mjs",
+        code: `import http from "node:http";\nconst server = http.createServer((req, res) => {\n  if (req.url?.startsWith("/pets")) { res.writeHead(200, { "content-type": "application/json" }); res.end('[{"id":9,"status":"sold"}]'); return; }\n  res.writeHead(404).end();\n});\nserver.listen(4010, "127.0.0.1");`,
+      };
+    },
+  },
+];
+
+export interface CiGateToggles {
+  strict: boolean;
+  cache: boolean;
+  sarif: boolean;
+  junit: boolean;
+  badge: boolean;
+  baseline: boolean;
+}
+
+export const DEFAULT_CI_TOGGLES: CiGateToggles = {
+  strict: true,
+  cache: true,
+  sarif: true,
+  junit: true,
+  badge: true,
+  baseline: true,
+};
+
+export function buildActionYaml(toggles: CiGateToggles): string {
+  const lines = [
+    "# .github/workflows/parity.yml",
+    "- name: Vibecode Anything Parity Gate",
+    "  uses: nguyenthanhthe/vibecode-anything@v0.4.0",
+    "  with:",
+    '    target: "node ./dist/server.js"',
+  ];
+  if (toggles.strict) lines.push('    strict: "true"');
+  if (toggles.cache) lines.push('    cache: "true"');
+  if (toggles.baseline) lines.push('    baseline: ".vibecode/baseline-report.json"');
+  if (toggles.badge) lines.push('    badge: ".vibecode/parity.svg"');
+  if (toggles.sarif) lines.push('    sarif: ".vibecode/results.sarif"');
+  if (toggles.junit) lines.push('    junit: ".vibecode/junit.xml"');
+  return lines.join("\n");
+}
+
+export interface RemediationStep {
+  step: string;
+  label: string;
+  command: string;
+  purpose: string;
+}
+
+export const CI_REMEDIATION_LOOP: RemediationStep[] = [
+  {
+    step: "01",
+    label: "Compare Baseline",
+    command: "vibecode-anything diff --baseline .vibecode/baseline-report.json --strict --pretty",
+    purpose: "Detect newlyBroken invariants and soft perceptual regressions against main branch baseline.",
+  },
+  {
+    step: "02",
+    label: "Triage Root Cause",
+    command: "vibecode-anything diagnose --brief --pretty",
+    purpose: "Classify OFF_BY_ONE / SCHEMA_DRIFT / LAYOUT_SHIFT failures with 3x3 pixel-diff heatmaps.",
+  },
+  {
+    step: "03",
+    label: "Isolate Flakes",
+    command: "vibecode-anything flake --target \"node ./dist/server.js\" --runs 3 --pretty",
+    purpose: "Re-run uncached passes to flag timestamps, UUIDs, PIDs, or array-order nondeterminism.",
+  },
+  {
+    step: "04",
+    label: "Audit Contract Strength",
+    command: "vibecode-anything lint --strength --strict --pretty",
+    purpose: "Catch WEAK_INVARIANT, NO_HARD_INVARIANTS, SECRET_EXPOSED, or INLINE_HOLDOUT issues.",
+  },
+];

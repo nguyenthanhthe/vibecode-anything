@@ -1,0 +1,678 @@
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { motion } from "motion/react";
+import {
+  Check,
+  Copy,
+  FileCode2,
+  GitBranch,
+  Link2,
+  Lock,
+  Settings2,
+  ShieldCheck,
+  Terminal,
+} from "lucide-react";
+import {
+  buildActionYaml,
+  CI_REMEDIATION_LOOP,
+  CONFIG_PRESETS,
+  DEFAULT_CI_TOGGLES,
+  EXPORTER_SPECS,
+  WORKBENCH_TABS,
+  type CiGateToggles,
+  type ConfigPresetId,
+  type ExporterCommandId,
+  type ValidVibecodeConfigFields,
+  type WorkbenchTabId,
+} from "../data/workbenchData";
+
+interface ConfigExportWorkbenchProps {
+  activeTab: WorkbenchTabId;
+  onSelectTab: (tab: WorkbenchTabId) => void;
+}
+
+const CI_TOGGLE_META: Array<{ key: keyof CiGateToggles; label: string; hint: string }> = [
+  { key: "strict", label: "strict", hint: "Fail on soft parity drift" },
+  { key: "cache", label: "cache", hint: "SHA-256 replay cache" },
+  { key: "baseline", label: "baseline", hint: "PR regression diff" },
+  { key: "badge", label: "badge", hint: "SVG parity badge" },
+  { key: "sarif", label: "sarif", hint: "SARIF 2.1.0 security" },
+  { key: "junit", label: "junit", hint: "JUnit XML test report" },
+];
+
+export function ConfigExportWorkbench({
+  activeTab,
+  onSelectTab,
+}: ConfigExportWorkbenchProps) {
+  const [selectedPresetId, setSelectedPresetId] = useState<ConfigPresetId>("cli-parity");
+  const [strictFlag, setStrictFlag] = useState<boolean>(true);
+  const [fsDiffFlag, setFsDiffFlag] = useState<boolean>(true);
+  const [noDefaultProbesFlag, setNoDefaultProbesFlag] = useState<boolean>(false);
+
+  const [selectedExporterId, setSelectedExporterId] = useState<ExporterCommandId>("export-tests");
+  const [selectedFormatByExporter, setSelectedFormatByExporter] = useState<
+    Partial<Record<ExporterCommandId, string>>
+  >({});
+
+  const [ciToggles, setCiToggles] = useState<CiGateToggles>(DEFAULT_CI_TOGGLES);
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const selectedPreset =
+    CONFIG_PRESETS.find((p) => p.id === selectedPresetId) ?? CONFIG_PRESETS[0];
+
+  const handleSelectPreset = (presetId: ConfigPresetId) => {
+    const next = CONFIG_PRESETS.find((p) => p.id === presetId);
+    if (!next) return;
+    setSelectedPresetId(presetId);
+    setStrictFlag(next.config.strict ?? true);
+    setFsDiffFlag(next.config.fsDiff ?? false);
+    setNoDefaultProbesFlag(next.config.noDefaultProbes ?? false);
+  };
+
+  const liveConfigJson = useMemo(() => {
+    const base = selectedPreset.config;
+    const assembled: ValidVibecodeConfigFields = {
+      domain: base.domain,
+      name: base.name,
+      source: base.source,
+      target: base.target,
+      ...(base.device ? { device: base.device } : {}),
+      ...(base.baseUrl ? { baseUrl: base.baseUrl } : {}),
+      noDefaultProbes: noDefaultProbesFlag,
+      strict: strictFlag,
+      fsDiff: fsDiffFlag,
+      ...(typeof base.timeoutMs === "number" ? { timeoutMs: base.timeoutMs } : {}),
+    };
+    return JSON.stringify(assembled, null, 2);
+  }, [selectedPreset, strictFlag, fsDiffFlag, noDefaultProbesFlag]);
+
+  const configRunCommands = useMemo(
+    () =>
+      `vibecode-anything ingest --config .vibecode/config.json --force\nvibecode-anything verify --config .vibecode/config.json${strictFlag ? " --strict" : ""}`,
+    [strictFlag]
+  );
+
+  const selectedExporter =
+    EXPORTER_SPECS.find((e) => e.id === selectedExporterId) ?? EXPORTER_SPECS[0];
+
+  const activeExporterFormat =
+    selectedExporter.formats.length === 0
+      ? null
+      : (selectedFormatByExporter[selectedExporter.id] ?? selectedExporter.defaultFormat);
+
+  const exporterCommand = selectedExporter.buildCommand(activeExporterFormat);
+  const exporterPreview = selectedExporter.buildPreview(activeExporterFormat);
+
+  const actionYaml = useMemo(() => buildActionYaml(ciToggles), [ciToggles]);
+
+  const primaryOutputText =
+    activeTab === "config"
+      ? liveConfigJson
+      : activeTab === "exporters"
+        ? exporterPreview.code
+        : actionYaml;
+
+  const handleCopyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // Clipboard API may be unavailable in headless environments
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((current) => (current === key ? null : current));
+    }, 1600);
+  };
+
+  const handleCopyLink = async () => {
+    window.history.replaceState(null, "", `#workbench=${activeTab}`);
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+    } catch {
+      // Clipboard API may be unavailable in headless browsers
+    }
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 1600);
+  };
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % WORKBENCH_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + WORKBENCH_TABS.length) % WORKBENCH_TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = WORKBENCH_TABS.length - 1;
+    }
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      onSelectTab(WORKBENCH_TABS[nextIndex].id);
+      tabRefs.current[nextIndex]?.focus();
+    }
+  };
+
+  const activeTabMeta = WORKBENCH_TABS.find((t) => t.id === activeTab) ?? WORKBENCH_TABS[0];
+
+  return (
+    <section
+      id="workbench"
+      data-testid="workbench-section"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
+    >
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="flex flex-wrap items-end justify-between gap-6">
+          <div className="max-w-3xl">
+            <div className="inline-flex items-center gap-2 font-mono text-xs font-semibold text-cyan-400">
+              <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Config, Vault Boundary &amp; Exporter Workbench · v0.5.0</span>
+            </div>
+            <h2 className="mt-2 text-3xl font-bold tracking-[-0.03em] text-slate-50 sm:text-5xl">
+              Configure once, export 12 formats, gate every PR
+            </h2>
+            <p className="mt-4 text-base leading-relaxed text-slate-300">
+              Generate shell-safe <code className="font-mono text-cyan-300">.vibecode/config.json</code>{" "}
+              <code className="font-mono text-slate-200">CommandSpec</code> argv arrays, inspect all 12
+              vault-stripped exporters, and configure the <code className="font-mono text-emerald-300">action.yml</code>{" "}
+              remediation loop.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              data-testid="workbench-copy-link"
+              aria-label={`Copy deep link to ${activeTabMeta.label}`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0A0F18] px-3.5 py-2 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-cyan-200"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  <span>Copy link</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* WAI-ARIA Tablist */}
+        <div
+          className="mt-8 flex flex-wrap gap-2 rounded-2xl border border-slate-800/90 bg-[#080D15] p-2"
+          role="tablist"
+          aria-label="Config, Exporter, and CI Parity Gate Workbench"
+        >
+          {WORKBENCH_TABS.map((tab, idx) => {
+            const selected = tab.id === activeTab;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`workbench-tab-${tab.id}`}
+                aria-selected={selected}
+                aria-controls="workbench-panel"
+                tabIndex={selected ? 0 : -1}
+                data-testid={`workbench-tab-${tab.id}`}
+                onClick={() => onSelectTab(tab.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                className={`relative rounded-xl px-4 py-2.5 text-xs font-semibold transition-colors sm:text-sm ${
+                  selected ? "text-slate-950" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                {selected && (
+                  <motion.span
+                    layoutId="workbench-active-tab"
+                    transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-cyan-400"
+                  />
+                )}
+                <span className="relative z-10">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* WAI-ARIA Tabpanel */}
+        <div
+          id="workbench-panel"
+          role="tabpanel"
+          aria-labelledby={`workbench-tab-${activeTab}`}
+          tabIndex={0}
+          className="glass-panel mt-5 rounded-2xl p-5 sm:p-7"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+            <p className="text-sm text-slate-300">{activeTabMeta.subtitle}</p>
+            <button
+              type="button"
+              onClick={() => handleCopyText("output", primaryOutputText)}
+              data-testid="workbench-copy-output"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-emerald-300"
+            >
+              {copiedKey === "output" ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copied output</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {activeTab === "config"
+                      ? "Copy config.json"
+                      : activeTab === "exporters"
+                        ? "Copy preview"
+                        : "Copy YAML"}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {activeTab === "config" && (
+            <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Left Controls */}
+              <div className="space-y-5 lg:col-span-5">
+                <div>
+                  <div className="font-mono text-xs font-semibold text-cyan-300">
+                    1. Select Stack Preset
+                  </div>
+                  <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
+                    {CONFIG_PRESETS.map((preset) => {
+                      const active = preset.id === selectedPresetId;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handleSelectPreset(preset.id)}
+                          data-testid={`workbench-preset-${preset.id}`}
+                          className={`rounded-xl border p-3 text-left transition-colors ${
+                            active
+                              ? "border-cyan-400/60 bg-cyan-950/30 text-slate-50"
+                              : "border-slate-800 bg-[#05070B] text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold">{preset.label}</span>
+                            <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                              {preset.badge}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-400">{preset.summary}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-mono text-xs font-semibold text-cyan-300">
+                    2. Toggle VibecodeConfig Flags
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStrictFlag((v) => !v)}
+                      data-testid="workbench-toggle-strict"
+                      aria-pressed={strictFlag}
+                      className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition-colors ${
+                        strictFlag
+                          ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-200"
+                          : "border-slate-700 bg-[#05070B] text-slate-400"
+                      }`}
+                    >
+                      strict: {String(strictFlag)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFsDiffFlag((v) => !v)}
+                      data-testid="workbench-toggle-fsDiff"
+                      aria-pressed={fsDiffFlag}
+                      className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition-colors ${
+                        fsDiffFlag
+                          ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
+                          : "border-slate-700 bg-[#05070B] text-slate-400"
+                      }`}
+                    >
+                      fsDiff: {String(fsDiffFlag)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNoDefaultProbesFlag((v) => !v)}
+                      data-testid="workbench-toggle-noDefaultProbes"
+                      aria-pressed={noDefaultProbesFlag}
+                      className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition-colors ${
+                        noDefaultProbesFlag
+                          ? "border-amber-400/60 bg-amber-500/15 text-amber-200"
+                          : "border-slate-700 bg-[#05070B] text-slate-400"
+                      }`}
+                    >
+                      noDefaultProbes: {String(noDefaultProbesFlag)}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-800 bg-[#05070B] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-300">
+                      <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Run with --config</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText("config-cmds", configRunCommands)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
+                    >
+                      {copiedKey === "config-cmds" ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          <span>Copy CLI</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="precision-scroll mt-2.5 overflow-x-auto font-mono text-xs leading-6 text-cyan-200">
+                    <code>{configRunCommands}</code>
+                  </pre>
+                  <p className="mt-2 text-xs text-slate-400">
+                    Only <code className="font-mono text-slate-200">lock</code>,{" "}
+                    <code className="font-mono text-slate-200">ingest</code>, and{" "}
+                    <code className="font-mono text-slate-200">verify</code> load{" "}
+                    <code className="font-mono text-cyan-300">--config</code>; paths inside{" "}
+                    <code className="font-mono text-amber-300">~/.vibecode-vault/</code> are rejected.
+                  </p>
+                </div>
+              </div>
+
+              {/* Right Generated JSON */}
+              <div className="lg:col-span-7">
+                <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                  <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-3">
+                    <span className="font-mono text-xs font-semibold text-slate-200">
+                      .vibecode/config.json
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-300">
+                      Schema-verified · CommandSpec argv
+                    </span>
+                  </div>
+                  <pre
+                    data-testid="workbench-config-json"
+                    className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-emerald-200"
+                  >
+                    <code>{liveConfigJson}</code>
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "exporters" && (
+            <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Left 12 Exporter Selector */}
+              <div className="space-y-4 lg:col-span-5">
+                <div className="font-mono text-xs font-semibold text-cyan-300">
+                  All {EXPORTER_SPECS.length} Zero-Dependency Exporters
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2">
+                  {EXPORTER_SPECS.map((exp) => {
+                    const active = exp.id === selectedExporter.id;
+                    return (
+                      <button
+                        key={exp.id}
+                        type="button"
+                        onClick={() => setSelectedExporterId(exp.id)}
+                        data-testid={`workbench-exporter-${exp.id}`}
+                        className={`rounded-xl border px-3 py-2 text-left font-mono text-xs transition-colors ${
+                          active
+                            ? "border-emerald-400/60 bg-emerald-950/30 font-semibold text-emerald-200"
+                            : "border-slate-800 bg-[#05070B] text-slate-300 hover:border-slate-700 hover:text-white"
+                        }`}
+                      >
+                        <div>{exp.label}</div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          {exp.formats.length > 0 ? `${exp.formats.length} formats` : "W3C HAR 1.2"}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Vault Holdout Stripping Callout */}
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-4">
+                  <div className="flex items-center gap-2 font-mono text-xs font-semibold text-emerald-300">
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Vault &amp; Secret Stripping Boundary</span>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                    {selectedExporter.vaultNote}
+                  </p>
+                </div>
+              </div>
+
+              {/* Right Format Switcher + CLI + Preview */}
+              <div className="space-y-4 lg:col-span-7">
+                <div className="rounded-xl border border-slate-800 bg-[#05070B] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-mono text-base font-bold text-slate-100">
+                        {selectedExporter.label}
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-300">{selectedExporter.summary}</p>
+                    </div>
+                    <span className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-cyan-300">
+                      {selectedExporter.category}
+                    </span>
+                  </div>
+
+                  {/* Format Pills */}
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] text-slate-400">--format:</span>
+                    {selectedExporter.formats.length > 0 ? (
+                      selectedExporter.formats.map((fmt) => {
+                        const fmtActive = fmt === activeExporterFormat;
+                        return (
+                          <button
+                            key={fmt}
+                            type="button"
+                            onClick={() =>
+                              setSelectedFormatByExporter((prev) => ({
+                                ...prev,
+                                [selectedExporter.id]: fmt,
+                              }))
+                            }
+                            data-testid={`workbench-format-${fmt}`}
+                            className={`rounded-lg border px-2.5 py-1 font-mono text-xs transition-colors ${
+                              fmtActive
+                                ? "border-cyan-400/70 bg-cyan-500/20 font-semibold text-cyan-200"
+                                : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600"
+                            }`}
+                          >
+                            {fmt}
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <span className="rounded-lg border border-amber-500/40 bg-amber-950/25 px-2.5 py-1 font-mono text-[11px] text-amber-200">
+                        No --format flag (always emits W3C HAR 1.2)
+                      </span>
+                    )}
+                  </div>
+
+                  {/* CLI Flags + Copy Command */}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-400">
+                    <span>Flags:</span>
+                    {selectedExporter.flags.map((flag) => (
+                      <code
+                        key={flag}
+                        className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-cyan-300"
+                      >
+                        {flag}
+                      </code>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#070B12] px-3 py-2">
+                    <code className="precision-scroll overflow-x-auto font-mono text-xs text-emerald-300 whitespace-nowrap">
+                      {exporterCommand}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText("exp-cmd", exporterCommand)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
+                    >
+                      {copiedKey === "exp-cmd" ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Output Preview */}
+                <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                  <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-2.5">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-xs text-slate-200">
+                      <FileCode2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                      <span>{exporterPreview.filename}</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      Holdout-stripped output
+                    </span>
+                  </div>
+                  <pre className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-slate-200">
+                    <code>{exporterPreview.code}</code>
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "ci-gate" && (
+            <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Left Action Toggles + YAML */}
+              <div className="space-y-4 lg:col-span-6">
+                <div>
+                  <div className="flex items-center gap-2 font-mono text-xs font-semibold text-cyan-300">
+                    <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>GitHub Action Inputs (nguyenthanhthe/vibecode-anything@v0.4.0)</span>
+                  </div>
+                  <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {CI_TOGGLE_META.map((item) => {
+                      const enabled = ciToggles[item.key];
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() =>
+                            setCiToggles((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
+                          }
+                          data-testid={`workbench-ci-toggle-${item.key}`}
+                          aria-pressed={enabled}
+                          className={`rounded-xl border p-2.5 text-left transition-colors ${
+                            enabled
+                              ? "border-emerald-400/60 bg-emerald-950/25 text-slate-100"
+                              : "border-slate-800 bg-[#05070B] text-slate-400 hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between font-mono text-xs font-semibold">
+                            <span>{item.label}</span>
+                            <span className={enabled ? "text-emerald-300" : "text-slate-400"}>
+                              {enabled ? "ON" : "OFF"}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">{item.hint}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#05070B]">
+                  <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#070B12] px-4 py-2.5">
+                    <span className="font-mono text-xs font-semibold text-slate-200">
+                      .github/workflows/parity.yml
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-300">
+                      target required · action.yml pinned
+                    </span>
+                  </div>
+                  <pre
+                    data-testid="workbench-ci-yaml"
+                    className="precision-scroll overflow-x-auto p-4 font-mono text-xs leading-6 text-cyan-200"
+                  >
+                    <code>{actionYaml}</code>
+                  </pre>
+                </div>
+              </div>
+
+              {/* Right 4-Step Remediation Loop */}
+              <div className="space-y-3 lg:col-span-6">
+                <div className="flex items-center gap-2 font-mono text-xs font-semibold text-emerald-300">
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>CI Failure Remediation Loop (v0.5.0 CLI)</span>
+                </div>
+                {CI_REMEDIATION_LOOP.map((step) => (
+                  <div
+                    key={step.step}
+                    className="rounded-xl border border-slate-800 bg-[#05070B] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-100">
+                        <span className="text-cyan-400">{step.step}.</span> {step.label}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(`rem-${step.step}`, step.command)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-200 hover:border-cyan-400/50"
+                      >
+                        {copiedKey === `rem-${step.step}` ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="precision-scroll mt-2 overflow-x-auto font-mono text-xs text-emerald-300">
+                      <code>{step.command}</code>
+                    </pre>
+                    <p className="mt-1.5 text-xs text-slate-400">{step.purpose}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

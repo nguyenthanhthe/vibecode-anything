@@ -89,7 +89,7 @@ Smaller local coding models (and frontier models under long context) have two ba
 
 - **External holdout vault (`~/.vibecode-vault/`):** `ingest` and `lock` partition negative/boundary probes and `--holdout-route` paths outside the workspace. When the model runs `verify` or `vibecode_verify` over MCP, holdout failure details are redacted (`[REDACTED_VAULT_PATH]`).
 - **Goldfish fresh-context `run` loop:** Spawns a fresh context per iteration (`claude`, `codex`, `agy`, `opencode`, or custom `mock:<script>` adapters) fed only `.vibecode/SPEC.md` and redacted failing diffs, with SHA-256 tamper guards (`CONTRACT_TAMPERED`), stub/overfit detection (`STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`), and plateau caps (`--max-iterations`, `--max-minutes`).
-- **Root-cause triage (`diagnose` & `flake`):** Compiles a bounded repair brief (`vibecode_diagnose` / `diagnose --brief`) and multi-pass nondeterminism hints (`vibecode_flake` / `flake --runs 3`).
+- **Root-cause triage (`diagnose` & `flake`):** Compiles a bounded repair brief (`vibecode_diagnose` / `diagnose --brief`) and multi-pass nondeterminism hints (`vibecode_flake` / `flake --target <cmd-or-url> --runs 3`).
 
 Try the 4-candidate A/B cheating demo offline (`cheat-stub.ts`, `cheat-overfit.ts`, `tamper-agent.mjs`, `honest-cli.ts`):
 

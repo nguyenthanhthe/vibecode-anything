@@ -56,3 +56,22 @@
 2. **[REQ-M2T-002] (OPEN)** — Add runnable `v0.5.0` example (`examples/19-...`) & benchmark mutant coverage for `--domain test`, `--domain android`, and `.vibecode/config.json`.
 3. **[REQ-M2T-003] (OPEN)** — Harden quarantined `test/image-oracle.test.ts:261` (global `sharp` synthetic JPEG decoding) & `test/cycle12-consolidation-gauntlet.test.ts:1521,2492` Windows parallel latency ceilings.
 4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts` (`3.14x` `--cache` speedup) so Marketing can promote `record` from `Preview` to live `origin/master` Playground & `docs/index.html`.
+
+
+---
+
+## [MKT-C4] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `16954f3` / `a9b6364`)
+
+### Cycle 4 Platform, CI & Agent Distribution Deliverables (`feat/team-marketing`)
+- **Visual Proof SVG (`assets/ci-vault-export-gate.svg` & byte-for-byte mirror `site/public/ci-vault-export-gate.svg`):** Added 4-stage `1120x460` dark-theme architecture proof for `origin/master` `v0.5.0` showing `.vibecode/config.json` (`CommandSpec` `string[]` argv arrays, `noDefaultProbes`, `--config` on `lock`/`ingest`/`verify`) -> `~/.vibecode-vault/` cryptographic boundary (`CONTRACT_TAMPERED`, `STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`, `[REDACTED_VAULT_PATH]`) -> all `12` stripped exporters -> `action.yml` PR parity gate + `diff --baseline` / `diagnose` / `flake` / `lint --strength` remediation loop (XSS-safe, `>= #94a3b8` text fills, `0` Chrome `getBBox()` overflows).
+- **High-Intent Distribution Kits (`marketing/`):**
+  - `marketing/launches/devto-architecture-deepdive.md` (`origin/master` `v0.5.0` only): Offline repros (`examples/14-caught-ai-cheating/run.ts --pretty`, `examples/03-gron-cli-rebuild/run.ts`, `benchmarks/run.ts`), `128 / 128` vs `0 / 128` across `18` tasks / `80` invariants / `9` categories, `2.20x` `--cache` replay (`14,729ms -> 6,706ms`), `.vibecode/config.json` `CommandSpec` argv arrays, and `12` stripped exporters.
+  - `marketing/guides/mcp-agent-loop-playbook.md` (`origin/master` `v0.5.0` only): Complete stdio MCP reference covering all `10` tools, `4` resources, `2` prompts, `vars?`/`skipFixtures?` parameter naming, CLI-only `--plugin`/`--allow-fixture-commands` guardrails, and fresh-context remediation loop.
+  - Updated `marketing/README.md` to index both docs and `assets/ci-vault-export-gate.svg` under `origin/master` `v0.5.0`.
+- **Interactive Config, Vault & Exporter Workbench (`site/` + `docs/index.html`):** Cycle 4 interactive `#workbench` showcase (`ConfigExportWorkbench`, `workbenchData.ts`, `#workbench=` deep-linking, `2x2` `VisualArchitectureStrip`, and compact `docs/index.html` remediation section) strictly scoped to `origin/master` `v0.5.0`.
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-004]`)
+1. **[REQ-M2T-001] (OPEN)** — Align `test/pages-site.test.ts` (`v0.4.0` / `8 tools, 4 resources, 2 prompts` / `@v0.4.0`), `examples/06-visual-html-demo/generate.ts`, `README.md`, and publish `v0.5.0` git tag/release (`origin/master` remains at `8891d86`; Action snippets stay pinned to `@v0.4.0` until `v0.5.0` tag exists on `origin`).
+2. **[REQ-M2T-002] (OPEN)** — Add runnable `v0.5.0` example (`examples/19-...`) & benchmark mutant coverage for `--domain test`, `--domain android`, and `.vibecode/config.json`.
+3. **[REQ-M2T-003] (OPEN)** — Harden quarantined `test/image-oracle.test.ts:261` (global `sharp` synthetic JPEG decoding) & `test/cycle12-consolidation-gauntlet.test.ts:1521,2492` Windows parallel latency ceilings.
+4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts` (`3.14x` `--cache` speedup) so Marketing can promote `record` from `Preview` to live `origin/master` Playground & `docs/index.html`.

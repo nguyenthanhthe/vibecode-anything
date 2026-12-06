@@ -9,6 +9,7 @@ import { CaughtCheatingShowcase } from "./components/CaughtCheatingShowcase";
 import { OraclePlayground } from "./components/OraclePlayground";
 import { BenchmarkArena } from "./components/BenchmarkArena";
 import { InteractiveTerminal } from "./components/InteractiveTerminal";
+import { ConfigExportWorkbench } from "./components/ConfigExportWorkbench";
 import { EcosystemHub } from "./components/EcosystemHub";
 import { CommandPalette } from "./components/CommandPalette";
 import { Footer } from "./components/Footer";
@@ -16,13 +17,16 @@ import { usePrefersReducedMotion } from "./hooks/useReducedMotion";
 import { useSmoothScroll } from "./hooks/useSmoothScroll";
 import { DOMAIN_SCENARIOS, type DomainKey } from "./data/playgroundData";
 import { CAUGHT_CHEATING_CASES, type CheatCaseId } from "./data/caughtCheatingData";
+import { WORKBENCH_TABS, type WorkbenchTabId } from "./data/workbenchData";
 
 const VALID_DOMAINS = new Set<DomainKey>(DOMAIN_SCENARIOS.map((d) => d.id));
 const VALID_CHEAT_CASES = new Set<CheatCaseId>(CAUGHT_CHEATING_CASES.map((c) => c.id));
+const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(WORKBENCH_TABS.map((t) => t.id));
 
 type ParsedDeepLink =
   | { kind: "playground"; domain: DomainKey }
   | { kind: "cheat"; caseId: CheatCaseId }
+  | { kind: "workbench"; tab: WorkbenchTabId }
   | null;
 
 function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
@@ -35,6 +39,10 @@ function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
   if (trimmed.startsWith("cheat=")) {
     const candidate = trimmed.slice("cheat=".length) as CheatCaseId;
     return VALID_CHEAT_CASES.has(candidate) ? { kind: "cheat", caseId: candidate } : null;
+  }
+  if (trimmed.startsWith("workbench=")) {
+    const candidate = trimmed.slice("workbench=".length) as WorkbenchTabId;
+    return VALID_WORKBENCH_TABS.has(candidate) ? { kind: "workbench", tab: candidate } : null;
   }
   return null;
 }
@@ -68,6 +76,11 @@ export function App() {
     const parsed = parseDeepLinkHash(window.location.hash);
     return parsed?.kind === "cheat" ? parsed.caseId : "cheat-overfit";
   });
+  const [activeWorkbenchTab, setActiveWorkbenchTab] = useState<WorkbenchTabId>(() => {
+    if (typeof window === "undefined") return "config";
+    const parsed = parseDeepLinkHash(window.location.hash);
+    return parsed?.kind === "workbench" ? parsed.tab : "config";
+  });
   const [bugByDomain, setBugByDomain] = useState<Record<DomainKey, boolean>>(INITIAL_DOMAIN_BUGS);
   const [runSignal, setRunSignal] = useState(0);
 
@@ -75,7 +88,7 @@ export function App() {
   useSmoothScroll(!effectiveReducedMotion);
 
   const scrollToSection = useCallback(
-    (selector: "#playground" | "#caught-cheating") => {
+    (selector: "#playground" | "#caught-cheating" | "#workbench") => {
       const el = document.querySelector(selector);
       if (el instanceof HTMLElement) {
         el.scrollIntoView({ behavior: effectiveReducedMotion ? "auto" : "smooth", block: "start" });
@@ -84,8 +97,8 @@ export function App() {
     [effectiveReducedMotion]
   );
 
-  // Sync deep-link hashes (#playground=<domain>, #cheat=<caseId>) on mount & hashchange
-  // while leaving plain section anchors (#playground, #caught-cheating, etc.) untouched
+  // Sync deep-link hashes (#playground=<domain>, #cheat=<caseId>, #workbench=<tab>) on mount & hashchange
+  // while leaving plain section anchors (#playground, #caught-cheating, #workbench, etc.) untouched
   useEffect(() => {
     const initial = parseDeepLinkHash(window.location.hash);
     if (initial?.kind === "playground") {
@@ -94,6 +107,9 @@ export function App() {
     } else if (initial?.kind === "cheat") {
       setSelectedCheatId(initial.caseId);
       window.requestAnimationFrame(() => scrollToSection("#caught-cheating"));
+    } else if (initial?.kind === "workbench") {
+      setActiveWorkbenchTab(initial.tab);
+      window.requestAnimationFrame(() => scrollToSection("#workbench"));
     }
 
     const onHashChange = () => {
@@ -105,6 +121,9 @@ export function App() {
       } else if (parsed.kind === "cheat") {
         setSelectedCheatId(parsed.caseId);
         scrollToSection("#caught-cheating");
+      } else if (parsed.kind === "workbench") {
+        setActiveWorkbenchTab(parsed.tab);
+        scrollToSection("#workbench");
       }
     };
 
@@ -134,6 +153,17 @@ export function App() {
     if (!VALID_CHEAT_CASES.has(caseId)) return;
     setSelectedCheatId(caseId);
     window.history.replaceState(null, "", `#cheat=${caseId}`);
+  };
+
+  const handleSelectWorkbenchTab = (tab: WorkbenchTabId) => {
+    if (!VALID_WORKBENCH_TABS.has(tab)) return;
+    setActiveWorkbenchTab(tab);
+    window.history.replaceState(null, "", `#workbench=${tab}`);
+  };
+
+  const handleSelectWorkbenchTabFromPalette = (tab: WorkbenchTabId) => {
+    handleSelectWorkbenchTab(tab);
+    scrollToSection("#workbench");
   };
 
   const handleToggleDomainBug = (domain: DomainKey) => {
@@ -207,6 +237,11 @@ export function App() {
             bugActive={bugByDomain[activeDomain]}
           />
 
+          <ConfigExportWorkbench
+            activeTab={activeWorkbenchTab}
+            onSelectTab={handleSelectWorkbenchTab}
+          />
+
           <EcosystemHub />
         </main>
 
@@ -222,6 +257,7 @@ export function App() {
           smoothScrollEnabled={userSmoothScroll && !systemReducedMotion}
           onToggleSmoothScroll={() => setUserSmoothScroll((prev) => !prev)}
           onSelectPlaygroundDomain={handleSelectDomainFromPalette}
+          onSelectWorkbenchTab={handleSelectWorkbenchTabFromPalette}
         />
       </div>
     </MotionConfig>

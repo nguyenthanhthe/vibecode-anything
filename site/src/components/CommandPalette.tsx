@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { DOMAIN_SCENARIOS, type DomainKey } from "../data/playgroundData";
 import { CACHE_BENCHMARK, TOTAL_MUTANTS } from "../data/benchmarkData";
+import type { WorkbenchTabId } from "../data/workbenchData";
 
 interface CommandItem {
   id: string;
@@ -34,6 +35,7 @@ interface CommandPaletteProps {
   smoothScrollEnabled: boolean;
   onToggleSmoothScroll: () => void;
   onSelectPlaygroundDomain: (domain: DomainKey, injectBug?: boolean, run?: boolean) => void;
+  onSelectWorkbenchTab?: (tab: WorkbenchTabId) => void;
 }
 
 export function CommandPalette({
@@ -46,6 +48,7 @@ export function CommandPalette({
   smoothScrollEnabled,
   onToggleSmoothScroll,
   onSelectPlaygroundDomain,
+  onSelectWorkbenchTab,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -147,6 +150,51 @@ export function CommandPalette({
         detail: "Run simulated vibecode ingest / verify / diff / doctor",
         keywords: "terminal cli shell sandbox",
         action: () => scrollToSection("#terminal"),
+      },
+      {
+        id: "nav-workbench-config",
+        group: "Navigation",
+        label: "Workbench: .vibecode/config.json Builder",
+        detail: "Build CommandSpec argv arrays & strict/fsDiff/noDefaultProbes config",
+        keywords: "workbench config json argv presets test android",
+        action: () => {
+          if (onSelectWorkbenchTab) {
+            onSelectWorkbenchTab("config");
+            onClose();
+          } else {
+            scrollToSection("#workbench");
+          }
+        },
+      },
+      {
+        id: "nav-workbench-exporters",
+        group: "Navigation",
+        label: "Workbench: 12 Zero-Dep Exporters",
+        detail: "Inspect export-tests, export-ci, export-schema, export-mcp, export-har & vault stripping",
+        keywords: "workbench exporters openapi graphql k6 zod mcp server har",
+        action: () => {
+          if (onSelectWorkbenchTab) {
+            onSelectWorkbenchTab("exporters");
+            onClose();
+          } else {
+            scrollToSection("#workbench");
+          }
+        },
+      },
+      {
+        id: "nav-workbench-ci",
+        group: "Navigation",
+        label: "Workbench: CI Parity Gate & Remediation",
+        detail: "Generate GitHub Action YAML + diff/diagnose/flake/lint loop",
+        keywords: "workbench ci action yml sarif junit diff diagnose flake lint",
+        action: () => {
+          if (onSelectWorkbenchTab) {
+            onSelectWorkbenchTab("ci-gate");
+            onClose();
+          } else {
+            scrollToSection("#workbench");
+          }
+        },
       },
       {
         id: "nav-ecosystem",

@@ -77,6 +77,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
+    "ci-vault-export-gate.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -89,6 +90,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
+    "ci-vault-export-gate.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -97,7 +99,12 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     assert.ok(fs.statSync(filePath).size > 0, `Expected assets/${name} to be non-empty`);
   }
 
-  const mirroredSvgs = ["architecture-v05.svg", "v05-capabilities-card.svg", "record-mock-symmetry.svg"];
+  const mirroredSvgs = [
+    "architecture-v05.svg",
+    "v05-capabilities-card.svg",
+    "record-mock-symmetry.svg",
+    "ci-vault-export-gate.svg",
+  ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
     const publicNorm = fs.readFileSync(path.join(SITE_PUBLIC_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -192,7 +199,12 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       fs.readFileSync(docsDemoPath, "utf8"),
       "site/dist/demo/index.html must match docs/demo/index.html byte-for-byte"
     );
-    for (const svgName of ["architecture-v05.svg", "v05-capabilities-card.svg", "record-mock-symmetry.svg"]) {
+    for (const svgName of [
+      "architecture-v05.svg",
+      "v05-capabilities-card.svg",
+      "record-mock-symmetry.svg",
+      "ci-vault-export-gate.svg",
+    ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
       assert.equal(
@@ -203,7 +215,12 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     }
   }
 
-  for (const v05Svg of ["architecture-v05.svg", "v05-capabilities-card.svg", "report-preview.svg"]) {
+  for (const v05Svg of [
+    "architecture-v05.svg",
+    "v05-capabilities-card.svg",
+    "ci-vault-export-gate.svg",
+    "report-preview.svg",
+  ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, v05Svg), "utf8");
     assert.equal(svg.includes("v0.5.0"), true, `assets/${v05Svg} must reference v0.5.0`);
     assert.equal(/\bv0\.4\.0\b|\b8\s+tools\b/i.test(svg), false, `assets/${v05Svg} must not contain stale v0.4.0 or 8 tools`);
@@ -213,6 +230,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
+    "ci-vault-export-gate.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -386,7 +404,7 @@ test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist acce
     );
   }
 
-  for (const tabComponent of ["EcosystemHub.tsx", "OraclePlayground.tsx"]) {
+  for (const tabComponent of ["EcosystemHub.tsx", "OraclePlayground.tsx", "ConfigExportWorkbench.tsx"]) {
     const src = fs.readFileSync(path.join(siteSrcDir, "components", tabComponent), "utf8");
     for (const required of [
       'role="tablist"',
@@ -400,5 +418,73 @@ test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist acce
     ]) {
       assert.ok(src.includes(required), `${tabComponent} must implement WAI-ARIA tablist attribute/key "${required}"`);
     }
+  }
+});
+
+test("Cycle 4 ConfigExportWorkbench data-testid hooks, #workbench= deep-linking, and ci-vault-export-gate.svg wiring", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const workbenchCompPath = path.join(siteSrcDir, "components", "ConfigExportWorkbench.tsx");
+  const workbenchDataPath = path.join(siteSrcDir, "data", "workbenchData.ts");
+  const appPath = path.join(siteSrcDir, "App.tsx");
+  const stripPath = path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx");
+  const navbarPath = path.join(siteSrcDir, "components", "Navbar.tsx");
+
+  assert.equal(fs.existsSync(workbenchCompPath), true, "Expected site/src/components/ConfigExportWorkbench.tsx to exist");
+  assert.equal(fs.existsSync(workbenchDataPath), true, "Expected site/src/data/workbenchData.ts to exist");
+
+  const appSource = fs.readFileSync(appPath, "utf8");
+  assert.match(appSource, /\bConfigExportWorkbench\b/, "site/src/App.tsx must wire ConfigExportWorkbench");
+  assert.ok(appSource.includes("#workbench="), "site/src/App.tsx must support #workbench= URL hash deep-linking");
+
+  const stripSource = fs.readFileSync(stripPath, "utf8");
+  assert.ok(
+    stripSource.includes("ci-vault-export-gate.svg"),
+    "VisualArchitectureStrip.tsx must render ci-vault-export-gate.svg"
+  );
+  const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.ok(stripImgTags.length >= 4, `Expected >= 4 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
+  for (const imgTag of stripImgTags) {
+    assert.match(
+      imgTag,
+      /\bwidth=\{?\d+\}?/,
+      `Every <img> in VisualArchitectureStrip.tsx must declare explicit width={...} to prevent lazy-SVG CLS: ${imgTag}`
+    );
+    assert.match(
+      imgTag,
+      /\bheight=\{?\d+\}?/,
+      `Every <img> in VisualArchitectureStrip.tsx must declare explicit height={...} to prevent lazy-SVG CLS: ${imgTag}`
+    );
+  }
+
+  const navbarSource = fs.readFileSync(navbarPath, "utf8");
+  assert.ok(navbarSource.includes('"#workbench"'), "Navbar.tsx must include a link to #workbench");
+  assert.ok(
+    navbarSource.includes("whitespace-nowrap"),
+    "Navbar.tsx must retain whitespace-nowrap on nav links/actions"
+  );
+  const desktopNavMatch = navbarSource.match(/<nav\b[^>]*aria-label="Primary navigation"[\s\S]*?<\/nav>/);
+  assert.ok(desktopNavMatch, "Expected Primary navigation <nav> in Navbar.tsx");
+  assert.ok(
+    desktopNavMatch[0].includes("whitespace-nowrap"),
+    "Navbar.tsx Primary navigation links must retain whitespace-nowrap"
+  );
+
+  const workbenchSource = fs.readFileSync(workbenchCompPath, "utf8");
+  assert.match(
+    workbenchSource,
+    /\bscroll-mt-(?:20|\d+)\b/,
+    "ConfigExportWorkbench.tsx must retain scroll-mt-20 (or equivalent scroll-margin) on #workbench"
+  );
+  for (const hook of [
+    "workbench-section",
+    "workbench-tab-",
+    "workbench-copy-link",
+    "workbench-copy-output",
+    "workbench-exporter-",
+  ]) {
+    assert.ok(
+      workbenchSource.includes(hook),
+      `ConfigExportWorkbench.tsx must expose data-testid hook "${hook}"`
+    );
   }
 });

@@ -32,7 +32,7 @@ Use the simpler single-domain tool directly when:
 Use `vibecode-anything` when:
 1. **An AI agent is rebuilding or refactoring a multi-surface app** (e.g., CLI + HTTP API + Web UI + Android APK) and you want one contract verified via `--target-map` (`web=http://localhost:3000`, `cli=./bin/app`).
 2. **You need parity across boundaries single tools miss:** For example, catching an HTTP `200` API response that returns the wrong field type (`wrongFieldType`) or ignores a query filter (`ignoreQueryFilter`), a CLI that exits `0` with valid JSON keys while dropping a multiplier (`examples/01-cli-rebuild/`), or a `360x240` image that passes dimension checks while dropping half its layout (`SSIM` + `XY-Cut IoU` in `examples/02-web-image-rebuild/`).
-3. **You need verifiable agent guardrails:** You want `--affected` git-impact selection, `--mode structural|functional|reskin`, `diagnose --brief` 3x3 spatial heatmaps, `flake --runs 3` nondeterminism triage, and external `~/.vibecode-vault/` holdouts that an agent cannot read or weaken.
+3. **You need verifiable agent guardrails:** You want `--affected` git-impact selection, `--mode structural|functional|reskin`, `diagnose --brief` 3x3 spatial heatmaps, `flake --target <cmd-or-url> --runs 3` nondeterminism triage, and external `~/.vibecode-vault/` holdouts that an agent cannot read or weaken.
 4. **You want zero-dep CI portability:** Run `export-tests` (`node-test`, `vitest`, `pytest`, `shell`, `playwright`) or `export-ci` (`github-actions`, `gitlab-ci`, `makefile`) to emit standalone artifacts with secrets and holdouts stripped.
 
 ---

@@ -19,6 +19,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Show HN Draft](launches/show-hn.md) | `origin/master` `v0.5.0` | Skeptical-engineer Show HN post with offline `examples/14-caught-ai-cheating/run.ts` & `benchmarks/run.ts` repro |
 | [Reddit Launch Posts](launches/reddit-launches.md) | `origin/master` `v0.5.0` | Targeted posts for `r/typescript`, `r/node`, and `r/LocalLLaMA` |
 | [Social Launch Thread](launches/social-thread.md) | `origin/master` `v0.5.0` | 5-part X/Mastodon/Bluesky thread referencing `caught-cheating-ab.png`, `architecture-v05.svg`, and `v05-capabilities-card.svg` |
+| [Dev.to Architecture Deep-Dive](launches/devto-architecture-deepdive.md) | `origin/master` `v0.5.0` | Offline repros (`examples/14-caught-ai-cheating`, `examples/03-gron-cli-rebuild`, `benchmarks/run.ts`), vault split, anti-cheat gates, and `2.20x` `--cache` replay |
 | [Record Proxy Launch Teaser](launches/record-proxy-teaser.md) | `Preview · feat/team-technical @ a9b6364` | Changelog spotlight & social teaser for `[SHIP-T2M-C1]` `vibecode-anything record` (not yet merged to `master`) |
 
 ---
@@ -39,6 +40,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | :--- | :--- | :--- |
 | [Brownfield Test Runner, Config & Android Quickstart](guides/brownfield-test-and-android-quickstart.md) | `origin/master` `v0.5.0` | `--domain test`, `--no-default-probes`, `.vibecode/config.json` `string[]` argv arrays, `--domain android --device`, and `setup --update` |
 | [CI Parity Gates & Exporters Playbook](guides/ci-parity-and-exporters-playbook.md) | `origin/master` `v0.5.0` | `action.yml` PR gates, `diff --baseline`, `report`, `lint --strength`, `flake`, and all `12` zero-dep exporters |
+| [MCP Agent Loop Playbook](guides/mcp-agent-loop-playbook.md) | `origin/master` `v0.5.0` | All `10` stdio MCP tools, `4` resources, `2` prompts, `vars?`/`skipFixtures?` schema bounds, CLI-only guardrails, and fresh-context remediation loop |
 | [Record Proxy Preview Guide](guides/record-proxy-preview.md) | `Preview · feat/team-technical @ a9b6364` | Day-1 zero-spec API capture with `vibecode-anything record`, `record` <-> `mock` symmetry, SSRF/loop guards, and secret scrubbing (not yet merged to `master`) |
 
 ---
@@ -54,6 +56,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 ## Visual Proof Assets (`assets/`)
 
 - [v0.5.0 Closed-Loop Architecture SVG](../assets/architecture-v05.svg)
+- [v0.5.0 Config, Holdout Vault & 12-Exporter CI Gate SVG](../assets/ci-vault-export-gate.svg)
 - [v0.5.0 Capabilities Comparison Card SVG](../assets/v05-capabilities-card.svg)
 - [Visual Proof Report Preview SVG](../assets/report-preview.svg)
 - [Record <-> Mock Symmetry Preview SVG](../assets/record-mock-symmetry.svg) (`Preview · feat/team-technical @ a9b6364`)

@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
 const CLI_TS_PATH = path.join(ROOT, "src", "cli.ts");
+const CONFIG_TS_PATH = path.join(ROOT, "src", "core", "config.ts");
 const MCP_SERVER_TS_PATH = path.join(ROOT, "src", "mcp", "server.ts");
 const ROOT_PKG_PATH = path.join(ROOT, "package.json");
 const SITE_PKG_PATH = path.join(ROOT, "site", "package.json");
@@ -538,6 +539,23 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
         `Unknown or untagged preview CLI flag "--${flag}" (${branchLabel}) at ${inv.file}:${inv.line} (${inv.raw})`
       );
     }
+    assert.equal(
+      inv.commandOrFlag === "init" && inv.flags.includes("config"),
+      false,
+      `Invalid \`init --config\` invocation at ${inv.file}:${inv.line} (${inv.raw}); only lock, ingest, and verify accept --config`
+    );
+    if (inv.commandOrFlag === "flake" && !inv.flags.includes("help") && !inv.flags.includes("h")) {
+      const isInteractiveTerminalDispatcherOrLabel =
+        inv.file === "site/src/components/InteractiveTerminal.tsx" &&
+        inv.raw === "vibecode flake" &&
+        inv.flags.length === 0;
+      if (!isInteractiveTerminalDispatcherOrLabel) {
+        assert.ok(
+          inv.flags.includes("target") || inv.flags.includes("target-map"),
+          `\`flake\` CLI invocation must include --target or --target-map at ${inv.file}:${inv.line} (${inv.raw}); cmdFlake in src/cli.ts does not call loadCliConfig`
+        );
+      }
+    }
   }
 
   assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md launch/comparison/guide files to exist");
@@ -565,7 +583,11 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
 
   const strictMasterOnlyFiles = [
     "marketing/comparisons/vs-llm-as-judge.md",
+    "marketing/launches/devto-architecture-deepdive.md",
+    "marketing/guides/mcp-agent-loop-playbook.md",
     "site/src/data/quickstartData.ts",
+    "site/src/data/workbenchData.ts",
+    "site/src/components/ConfigExportWorkbench.tsx",
     "docs/index.html",
   ];
   for (const rel of strictMasterOnlyFiles) {
@@ -919,4 +941,228 @@ test("Cycle 3 early actionable value and marketing/README.md completeness", () =
       );
     }
   }
+});
+
+function loadVibecodeConfigKeys(): Set<string> {
+  const configSource = fs.readFileSync(CONFIG_TS_PATH, "utf8");
+  const ifaceMatch = configSource.match(/export interface VibecodeConfig\s*\{([\s\S]*?)\n\}/);
+  assert.ok(ifaceMatch, "Expected export interface VibecodeConfig in src/core/config.ts");
+  const keys = new Set<string>();
+  for (const line of ifaceMatch[1].split(/\r?\n/)) {
+    const propMatch = line.match(/^\s*([A-Za-z0-9_]+)\??\s*:/);
+    if (propMatch) keys.add(propMatch[1]);
+  }
+  assert.ok(keys.size >= 14, `Expected >= 14 keys in VibecodeConfig, got ${keys.size}`);
+  return keys;
+}
+
+function loadCliExporterFormats(): Map<string, Set<string> | null> {
+  const cliSource = fs.readFileSync(CLI_TS_PATH, "utf8");
+  const masterCli = loadCliSurface();
+  const exporterCommands = [...masterCli.commands].filter((c) => c.startsWith("export-"));
+  assert.equal(exporterCommands.length, 12, `Expected 12 export-* commands in src/cli.ts, got ${exporterCommands.length}`);
+
+  const parseFormatSet = (constName: string): Set<string> => {
+    const re = new RegExp(`const\\s+${constName}\\s*=\\s*new\\s+Set(?:<[^>]+>)?\\(\\[([\\s\\S]*?)\\]\\)`);
+    const m = cliSource.match(re);
+    assert.ok(m, `Expected ${constName} in src/cli.ts`);
+    return new Set([...m[1].matchAll(/"([a-z0-9-]+)"/g)].map((x) => x[1]));
+  };
+
+  const harFnMatch = cliSource.match(/async function cmdExportHar[\s\S]*?\n\}/);
+  assert.ok(harFnMatch, "Expected cmdExportHar in src/cli.ts");
+  assert.equal(
+    /flags\.format\b/.test(harFnMatch[0]),
+    false,
+    "src/cli.ts cmdExportHar must not accept --format"
+  );
+
+  const mapping: Record<string, Set<string> | null> = {
+    "export-tests": parseFormatSet("VALID_EXPORT_FORMATS"),
+    "export-openapi": parseFormatSet("VALID_OPENAPI_FORMATS"),
+    "export-http": parseFormatSet("VALID_HTTP_EXPORT_FORMATS"),
+    "export-client": parseFormatSet("VALID_CLIENT_EXPORT_FORMATS"),
+    "export-har": null,
+    "export-graphql": parseFormatSet("VALID_GRAPHQL_EXPORT_FORMATS"),
+    "export-mcp": parseFormatSet("VALID_MCP_EXPORT_FORMATS"),
+    "export-schema": parseFormatSet("VALID_SCHEMA_EXPORT_FORMATS"),
+    "export-load": parseFormatSet("VALID_LOAD_EXPORT_FORMATS"),
+    "export-docs": parseFormatSet("VALID_DOCS_EXPORT_FORMATS"),
+    "export-ci": parseFormatSet("VALID_CI_EXPORT_FORMATS"),
+    "export-server": parseFormatSet("VALID_SERVER_EXPORT_FORMATS"),
+  };
+
+  for (const cmd of exporterCommands) {
+    assert.ok(cmd in mapping, `Missing CLI exporter mapping for ${cmd}`);
+  }
+  return new Map(Object.entries(mapping));
+}
+
+test("Cycle 4 workbenchData.ts VibecodeConfig keys and all 12 exporters match src/core/config.ts and src/cli.ts", () => {
+  const validConfigKeys = loadVibecodeConfigKeys();
+  const workbenchDataPath = path.join(SITE_SRC_DIR, "data", "workbenchData.ts");
+  const workbenchSource = fs.readFileSync(workbenchDataPath, "utf8");
+
+  // 1. Validate ValidVibecodeConfigFields interface keys against src/core/config.ts
+  const validIfaceMatch = workbenchSource.match(/export interface ValidVibecodeConfigFields\s*\{([\s\S]*?)\n\}/);
+  assert.ok(validIfaceMatch, "Expected ValidVibecodeConfigFields in site/src/data/workbenchData.ts");
+  for (const line of validIfaceMatch[1].split(/\r?\n/)) {
+    const propMatch = line.match(/^\s*([A-Za-z0-9_]+)\??\s*:/);
+    if (propMatch) {
+      assert.ok(
+        validConfigKeys.has(propMatch[1]),
+        `ValidVibecodeConfigFields key "${propMatch[1]}" does not exist in src/core/config.ts VibecodeConfig`
+      );
+    }
+  }
+
+  // 2. Validate every CONFIG_PRESETS[i].config key against src/core/config.ts
+  const presetsMatch = workbenchSource.match(/export const CONFIG_PRESETS:\s*ConfigPreset\[\]\s*=\s*\[([\s\S]*?)\n\];/);
+  assert.ok(presetsMatch, "Expected CONFIG_PRESETS in site/src/data/workbenchData.ts");
+  const presetConfigBlocks = [...presetsMatch[1].matchAll(/\bconfig:\s*\{([\s\S]*?)\n\s*\},/g)];
+  assert.ok(presetConfigBlocks.length >= 4, `Expected >= 4 CONFIG_PRESETS entries, got ${presetConfigBlocks.length}`);
+  let checkedPresetKeys = 0;
+  for (const block of presetConfigBlocks) {
+    for (const line of block[1].split(/\r?\n/)) {
+      const keyMatch = line.match(/^\s*([A-Za-z0-9_]+)\s*:/);
+      if (keyMatch) {
+        checkedPresetKeys++;
+        assert.ok(
+          validConfigKeys.has(keyMatch[1]),
+          `CONFIG_PRESETS config key "${keyMatch[1]}" does not exist in src/core/config.ts VibecodeConfig`
+        );
+      }
+    }
+  }
+  assert.ok(checkedPresetKeys >= 20, `Expected >= 20 checked preset config keys, got ${checkedPresetKeys}`);
+
+  // 3. Validate ConfigExportWorkbench.tsx assembled config keys against src/core/config.ts
+  const workbenchCompPath = path.join(SITE_SRC_DIR, "components", "ConfigExportWorkbench.tsx");
+  const workbenchCompSource = fs.readFileSync(workbenchCompPath, "utf8");
+  const assembledMatch = workbenchCompSource.match(/const assembled:\s*ValidVibecodeConfigFields\s*=\s*\{([\s\S]*?)\n\s*\};/);
+  assert.ok(assembledMatch, "Expected assembled: ValidVibecodeConfigFields in ConfigExportWorkbench.tsx");
+  for (const keyMatch of assembledMatch[1].matchAll(/\b([A-Za-z0-9_]+)\s*:/g)) {
+    assert.ok(
+      validConfigKeys.has(keyMatch[1]),
+      `ConfigExportWorkbench.tsx assembled key "${keyMatch[1]}" does not exist in src/core/config.ts VibecodeConfig`
+    );
+  }
+
+  // 4. Validate devto-architecture-deepdive.md .vibecode/config.json example keys
+  const deepdivePath = path.join(MARKETING_DIR, "launches", "devto-architecture-deepdive.md");
+  const deepdiveSource = fs.readFileSync(deepdivePath, "utf8");
+  const jsonFenceMatch = deepdiveSource.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(jsonFenceMatch, "Expected .vibecode/config.json fenced json block in devto-architecture-deepdive.md");
+  const parsedSampleConfig = JSON.parse(jsonFenceMatch[1]) as Record<string, unknown>;
+  for (const key of Object.keys(parsedSampleConfig)) {
+    assert.ok(
+      validConfigKeys.has(key),
+      `devto-architecture-deepdive.md sample config key "${key}" does not exist in src/core/config.ts VibecodeConfig`
+    );
+  }
+
+  // 5. Validate all 12 exporters and --format options in EXPORTER_SPECS against src/cli.ts
+  const masterCli = loadCliSurface();
+  const cliExporters = loadCliExporterFormats();
+  const specsMatch = workbenchSource.match(/export const EXPORTER_SPECS:\s*ExporterSpec\[\]\s*=\s*\[([\s\S]*?)\n\];/);
+  assert.ok(specsMatch, "Expected EXPORTER_SPECS in site/src/data/workbenchData.ts");
+
+  const entryChunks = specsMatch[1].split(/\n\s*\{\s*\n\s*id:\s*"/).slice(1);
+  assert.equal(entryChunks.length, 12, `Expected 12 EXPORTER_SPECS entries in workbenchData.ts, got ${entryChunks.length}`);
+
+  const seenExporters = new Set<string>();
+  for (const chunk of entryChunks) {
+    const idMatch = chunk.match(/^(export-[a-z-]+)"/);
+    assert.ok(idMatch, `Failed to parse exporter id from chunk: ${chunk.slice(0, 60)}`);
+    const id = idMatch[1];
+    assert.equal(seenExporters.has(id), false, `Duplicate exporter "${id}" in EXPORTER_SPECS`);
+    seenExporters.add(id);
+
+    assert.ok(cliExporters.has(id), `Exporter "${id}" in workbenchData.ts does not exist in src/cli.ts`);
+    const expectedFormats = cliExporters.get(id) ?? null;
+
+    const formatsMatch = chunk.match(/\bformats:\s*\[([^\]]*)\]/);
+    assert.ok(formatsMatch, `Expected formats array for ${id} in workbenchData.ts`);
+    const actualFormats = [...formatsMatch[1].matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+
+    const defaultFmtMatch = chunk.match(/\bdefaultFormat:\s*(null|"([^"]+)")/);
+    assert.ok(defaultFmtMatch, `Expected defaultFormat for ${id} in workbenchData.ts`);
+    const defaultFormat = defaultFmtMatch[1] === "null" ? null : defaultFmtMatch[2];
+
+    const flagsMatch = chunk.match(/\bflags:\s*\[([^\]]*)\]/);
+    assert.ok(flagsMatch, `Expected flags array for ${id} in workbenchData.ts`);
+    const actualFlags = [...flagsMatch[1].matchAll(/"--([a-z0-9-]+)"/g)].map((m) => m[1]);
+    assert.ok(actualFlags.length >= 3, `Expected >= 3 flags listed for ${id}`);
+    for (const flag of actualFlags) {
+      assert.ok(masterCli.allFlags.has(flag), `Unknown flag "--${flag}" for ${id} in workbenchData.ts`);
+    }
+
+    if (id === "export-har") {
+      assert.equal(expectedFormats, null, "src/cli.ts export-har must have no --format choices");
+      assert.equal(actualFormats.length, 0, "workbenchData.ts export-har formats must be []");
+      assert.equal(defaultFormat, null, "workbenchData.ts export-har defaultFormat must be null");
+      assert.equal(actualFlags.includes("format"), false, "workbenchData.ts export-har must not list --format in flags");
+    } else {
+      assert.ok(expectedFormats !== null, `Expected non-null format set for ${id}`);
+      assert.equal(
+        actualFormats.length,
+        expectedFormats.size,
+        `${id} format count mismatch: workbenchData has [${actualFormats.join(", ")}], src/cli.ts has [${[...expectedFormats].join(", ")}]`
+      );
+      for (const fmt of actualFormats) {
+        assert.ok(expectedFormats.has(fmt), `Unknown --format "${fmt}" for ${id} in workbenchData.ts`);
+      }
+      for (const fmt of expectedFormats) {
+        assert.ok(actualFormats.includes(fmt), `Missing --format "${fmt}" for ${id} in workbenchData.ts`);
+      }
+      assert.ok(
+        defaultFormat !== null && expectedFormats.has(defaultFormat),
+        `Invalid defaultFormat "${defaultFormat}" for ${id} in workbenchData.ts`
+      );
+      assert.ok(actualFlags.includes("format"), `${id} must include --format in flags`);
+    }
+  }
+  assert.equal(seenExporters.size, 12, "Must cover all 12 exporters in workbenchData.ts");
+});
+
+test("Cycle 4 mcp-agent-loop-playbook.md documents all 10 MCP tools, 2 prompts, and 4 resources without invalid MCP params or init --config", () => {
+  const mcp = loadMcpSurface();
+  const playbookPath = path.join(MARKETING_DIR, "guides", "mcp-agent-loop-playbook.md");
+  assert.equal(fs.existsSync(playbookPath), true, "Expected marketing/guides/mcp-agent-loop-playbook.md to exist");
+  const playbook = fs.readFileSync(playbookPath, "utf8");
+
+  for (const tool of mcp.tools) {
+    assert.ok(playbook.includes(`\`${tool}\``), `mcp-agent-loop-playbook.md must document MCP tool \`${tool}\``);
+  }
+  for (const prompt of mcp.prompts) {
+    assert.ok(playbook.includes(`\`${prompt}\``), `mcp-agent-loop-playbook.md must document MCP prompt \`${prompt}\``);
+  }
+  for (const resource of mcp.resources) {
+    assert.ok(playbook.includes(`\`${resource}\``), `mcp-agent-loop-playbook.md must document MCP resource \`${resource}\``);
+  }
+
+  // Verify src/mcp/server.ts rejects runtimeVars/noFixtures and playbook documents vars/skipFixtures accurately
+  const mcpSource = fs.readFileSync(MCP_SERVER_TS_PATH, "utf8");
+  const allowedVerifyMatch = mcpSource.match(/const ALLOWED_VERIFY_KEYS[^=]*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(allowedVerifyMatch, "Expected ALLOWED_VERIFY_KEYS in src/mcp/server.ts");
+  assert.equal(/\b(?:runtimeVars|noFixtures)\b/.test(allowedVerifyMatch[1]), false);
+
+  const verifyRow = playbook
+    .split(/\r?\n/)
+    .find((line) => line.startsWith("| `vibecode_verify`"));
+  assert.ok(verifyRow, "Expected `vibecode_verify` row in mcp-agent-loop-playbook.md tools table");
+  assert.ok(verifyRow.includes("`vars?`"), "vibecode_verify row must document `vars?`");
+  assert.ok(verifyRow.includes("`skipFixtures?`"), "vibecode_verify row must document `skipFixtures?`");
+  assert.equal(/\b(?:runtimeVars|noFixtures)\b/.test(verifyRow), false, "vibecode_verify row must not list runtimeVars or noFixtures");
+
+  for (const line of playbook.split(/\r?\n/)) {
+    if (/\b(?:runtimeVars|noFixtures)\b/.test(line)) {
+      assert.match(
+        line,
+        /Do not pass|rejects unknown keys/i,
+        `mcp-agent-loop-playbook.md must only mention runtimeVars/noFixtures in an explicit rejection note: ${line}`
+      );
+    }
+  }
+  assert.equal(/\binit\s+(?:[^\n]*\s+)?--config\b/.test(playbook), false, "mcp-agent-loop-playbook.md must not claim `init --config`");
 });

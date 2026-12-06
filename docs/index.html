@@ -6,6 +6,7 @@
 <title>vibecode-anything v0.4.0 — Differential Verification Oracle for Coding Agents</title>
 <meta name="description" content="Vibecode any app from a URL, CLI, repo, API, image, or video — verified against an automated differential oracle at every step. 128 / 128 (100%) accuracy, 0 runtime dependencies.">
 <meta name="theme-color" content="#0f172a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Cpath d='M8.5 11.5L13.5 21.5L18.5 11.5' fill='none' stroke='%2338bdf8' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M18.5 17.5L21 20L25.5 13.5' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
 :root { color-scheme: dark; --bg: #090d16; --bg-slate: #0f172a; --surface: #111827; --surface-2: #1e293b; --surface-3: #0b1220; --border: #1e293b; --border-strong: #334155; --text: #f8fafc; --text-secondary: #cbd5e1; --text-muted: #94a3b8; --green: #16a34a; --green-bright: #22c55e; --emerald: #10b981; --emerald-soft: rgba(16, 185, 129, 0.14); --sky: #38bdf8; --sky-deep: #0284c7; --sky-soft: rgba(56, 189, 248, 0.13); --amber: #f59e0b; --amber-soft: rgba(245, 158, 11, 0.14); --purple: #a855f7; --purple-soft: rgba(168, 85, 247, 0.14); --red: #ef4444; --red-soft: rgba(239, 68, 68, 0.15); --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; --radius: 14px; --radius-sm: 9px; --shadow: 0 20px 50px rgba(2, 6, 23, 0.55); }
 *, *::before, *::after { box-sizing: border-box; }
@@ -920,6 +921,23 @@ Generate human-reviewable proof alongside machine-readable security, test, and P
 <p>
 Added <code class="inline-code">vibecode-anything --version</code> (<code class="inline-code">-v</code>), deterministic <code class="inline-code">--domain test</code> runner, <code class="inline-code">--domain android</code> (<code class="inline-code">--device</code> ADB, logcat crash guard, UIAutomator XML &amp; screencap), <code class="inline-code">--no-default-probes</code>, shell-safe <code class="inline-code">.vibecode/config.json</code> argv arrays, <code class="inline-code">setup --update</code> SKILL drift refresh, <code class="inline-code">diagnose</code>, and <code class="inline-code">flake</code>.
 </p>
+</div>
+<div class="eco-card" style="margin-top: 16px;" id="config-remediation">
+<div class="code-head" style="margin: -4px -4px 12px; border-radius: 10px;">
+<div class="code-meta">
+<span class="code-title">.vibecode/config.json &amp; CI Remediation Loop</span>
+<span class="code-tag">Vault holdouts stripped on export · MCP resource vibecode://report</span>
+</div>
+<button type="button" class="btn-copy" data-copy-target="code-config-remediation"><span>Copy snippet</span></button>
+</div>
+<p style="margin-bottom: 12px;">
+Use shell-safe <code class="inline-code">CommandSpec</code> argv arrays in <code class="inline-code">.vibecode/config.json</code> (<code class="inline-code">domain</code>, <code class="inline-code">source</code>, <code class="inline-code">target</code>, <code class="inline-code">noDefaultProbes</code>, <code class="inline-code">strict</code>, <code class="inline-code">fsDiff</code>), then diagnose and harden failing PR gates via CLI or <code class="inline-code">vibecode://report</code>:
+</p>
+<pre class="code-block" id="code-config-remediation"><span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--config</span> .vibecode/config.json <span class="tok-flag">--strict</span>
+<span class="tok-cmd">vibecode-anything</span> diff <span class="tok-flag">--baseline</span> .vibecode/baseline-report.json <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> diagnose <span class="tok-flag">--brief</span> <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> flake <span class="tok-flag">--target</span> <span class="tok-str">"node ./dist/server.js"</span> <span class="tok-flag">--runs</span> 3 <span class="tok-flag">--pretty</span>
+<span class="tok-cmd">vibecode-anything</span> lint <span class="tok-flag">--strength</span> <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span></pre>
 </div>
 <div class="demo-banner">
 <div>

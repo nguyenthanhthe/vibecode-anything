@@ -45,7 +45,7 @@ Use an LLM-as-judge—not a differential contract—when there is **no determini
 - **Open-ended creative synthesis:** Evaluating novel UI aesthetics or brainstorming variants where matching an existing layout/API is explicitly not the goal.
 - **Ambiguous classification:** Triaging unlabelled natural-language support tickets where two phrasings are equally valid.
 
-For code rebuilds, migrations, CLI tools, APIs, test runners (`--domain test`), and Android apps (`--domain android`), use deterministic differential contracts (`verify --strict`, `diagnose --brief`, `flake --runs 3`, `lint --strength`) as your hard merge gate—and reserve LLM calls for writing the code inside a fresh-context `vibecode-anything run` loop.
+For code rebuilds, migrations, CLI tools, APIs, test runners (`--domain test`), and Android apps (`--domain android`), use deterministic differential contracts (`verify --strict`, `diagnose --brief`, `flake --target <cmd-or-url> --runs 3`, `lint --strength`) as your hard merge gate—and reserve LLM calls for writing the code inside a fresh-context `vibecode-anything run` loop.
 
 Refs:
 - [Example 14 — Caught the AI Cheating](../../examples/14-caught-ai-cheating/README.md)

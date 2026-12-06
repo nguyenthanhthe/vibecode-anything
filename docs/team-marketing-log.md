@@ -110,3 +110,35 @@
 - `docs/index.html` byte-size gate: `79,343 / 90,500` bytes (`12,817` bytes headroom below `92,160`).
 - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-*.test.ts`): `28 / 28` passed (`0` failed, `0` skipped).
 - Territory check (`git status --short`): zero edits to quarantined Technical or Local Orca files; `docs/demo/index.html` untouched; zero tracked `site/dist/` or `.vibecode/` residue.
+
+---
+
+## [MKT-C4] Cycle 4 — Interactive Config, Vault & 12-Exporter Workbench, Visual Proof SVG, High-Intent Distribution Kits & Tech Sync (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 3 `3c04f07`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `16954f3` / `a9b6364` (`[SHIP-T2M-C1]` `vibecode-anything record`)
+
+### Cycle 4 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Config, Vault & 12-Exporter Workbench (`site/src/**`, `docs/index.html`)
+- **Config, Exporter & CI Parity Workbench (`site/src/data/workbenchData.ts` + `site/src/components/ConfigExportWorkbench.tsx`):** Added `#workbench` with WAI-ARIA `tablist`/`tabpanel` (`ArrowLeft`/`ArrowRight`/`Home`/`End`), `#workbench=config|exporters|ci-gate` deep-linking & copy-link, 4 `VibecodeConfig` presets using `CommandSpec` `string[]` argv arrays, all `12` zero-dependency exporters (including `export-har` without `--format`), and `@v0.4.0` `action.yml` CI Parity Gate with required `target:` plus a 4-step remediation loop.
+- **Navigation, Command Palette & CLS-Free Showcase (`site/src/App.tsx`, `CommandPalette.tsx`, `Navbar.tsx`, `VisualArchitectureStrip.tsx`):** Added 3 `#workbench` quick jumps in `CommandPalette.tsx`, added `Workbench` nav link with `whitespace-nowrap` + `lg:`/`xl:` fit verified at `1024x768`, and upgraded `VisualArchitectureStrip.tsx` to a 2x2 grid adding `ci-vault-export-gate.svg` with explicit `width`/`height` + `aspectRatio` reservation (eliminating `531px` CLS deep-link undershoot).
+- **`docs/index.html` Remediation & Favicon:** Added `#config-remediation` panel (`verify --config`, `diff --baseline`, `diagnose --brief`, `flake --target ... --runs 3`, `lint --strength --strict`, `vibecode://report`) plus inline SVG data-URI favicon (`81,763 / 90,500` bytes, `8,737` bytes headroom, zero external requests/errors, `docs/demo/index.html` untouched).
+
+#### M2 — Visual Proof SVG, High-Intent Distribution Kits & Tech Sync (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Visual Proof SVG (`assets/ci-vault-export-gate.svg` + byte-for-byte mirror `site/public/ci-vault-export-gate.svg`):** Added `viewBox="0 0 1120 460"` diagram (`17,422` bytes) for `origin/master` `v0.5.0`; `68` `<text>` elements verified via Chrome `getBBox()` with `0` overflows, `0` `#475569`/`#64748b` fills, and `0` XSS/external URLs.
+- **Distribution Kits (`marketing/launches/devto-architecture-deepdive.md`, `marketing/guides/mcp-agent-loop-playbook.md`, `marketing/README.md`):**
+  - `marketing/launches/devto-architecture-deepdive.md` (`origin/master` `v0.5.0`): Reproducible `examples/14-caught-ai-cheating`, `examples/03-gron-cli-rebuild`, and `benchmarks/run.ts` walkthrough (`128 / 128` vs `0 / 128`, `2.20x` `--cache` replay, anti-cheat gates, `0` runtime deps).
+  - `marketing/guides/mcp-agent-loop-playbook.md` (`origin/master` `v0.5.0`): Complete stdio MCP playbook covering all `10` tools, `2` prompts, `4` resources, `vars?`/`skipFixtures?`, and CLI-only `--plugin`/`--allow-fixture-commands` guardrails.
+  - Updated `marketing/README.md` index, aligned `flake --target` parity across `marketing/`, and appended `## [MKT-C4] -> Tech & Orca Sync` to `comms/marketing-to-tech.md`.
+
+#### M3 — Cycle 4 Verification Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Extended `test/marketing-truth.test.ts` (`VibecodeConfig` keys vs `src/core/config.ts`, 12 exporter formats vs `src/cli.ts`, `mcp-agent-loop-playbook.md` 10/2/4 MCP surface + `vars?`/`skipFixtures?`, `init --config` rejection, `flake --target` enforcement, and `strictMasterOnlyFiles`) and `test/marketing-site-seo.test.ts` (`ci-vault-export-gate.svg` mirror/contrast, `#workbench=` deep-link, WAI-ARIA tablist, `VisualArchitectureStrip` `width`/`height`, `Navbar` `whitespace-nowrap`, and `ConfigExportWorkbench` `scroll-mt-20`).
+
+### Verification Evidence (Gate 1 & Gate 2 on Frozen Tree)
+
+- `npm --prefix site run typecheck && npm --prefix site run build`: exit `0` (`dist/index.html 4.33 kB`, `index.css 56.96 kB`, `OracleWebGLCanvas 7.62 kB`, `index.js 273.11 kB`, `three 468.76 kB` lazy chunk excluded from `modulepreload`, `ci-vault-export-gate.svg` present; `VITE_BASE_PATH="/vibecode-anything/"` subpath build exit `0`).
+- `docs/index.html` byte-size gate: `81,763 / 90,500` bytes (`8,737` bytes headroom).
+- Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): `31 / 31` passed (`0` failed, `0` skipped).
+- Full `npm test`: `1,156 / 1,157` non-quarantined pass (`test/cycle12-consolidation-gauntlet.test.ts` `4/4` standalone; only pre-existing quarantined `test/image-oracle.test.ts:261` tracked under `[REQ-M2T-003]`).
+- Gate 2 Cold-Start Reviewer + Headless Chromium/Playwright QA (`1024x768`, `1440x900`, `375x812`, cold `#workbench=*` landing `top: 108px`, `Ctrl+K`, `prefers-reduced-motion`, SVG `getBBox()`, `docs/index.html` standalone): PASS.
