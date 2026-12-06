@@ -929,3 +929,32 @@ export { ingest as ingestAndroid } from "./ingestors/android.js";
 export { verifyAndroidApp, verifyAndroidVisual, verifyInvariant as verifyAndroidInvariant } from "./oracles/android.js";
 export { extractSkillVersion, isSkillVersionStale } from "./core/doctor.js";
 
+// Live HTTP/API traffic recording proxy
+export {
+  DEFAULT_RECORD_HOST,
+  DEFAULT_RECORD_OUT_PATH,
+  DEFAULT_RECORD_UPSTREAM_TIMEOUT_MS,
+  MAX_RECORD_BODY_BYTES,
+  MAX_RECORD_REQUESTS,
+  RECORD_LOOP_GUARD_HEADER,
+  buildHarFromRecorded,
+  createRecordingProxy,
+  formatPrettyRecordProxy,
+  isBlockedUpstreamIp,
+  normalizeRoutePrefixes,
+  resolveSafeRecordOutPath,
+  startRecordingProxy,
+  validateUpstreamUrl
+} from "./core/record-proxy.js";
+export type {
+  BuildRecordedHarOptions,
+  BuildRecordedHarResult,
+  CreatedRecordingProxy,
+  FormatPrettyRecordProxyOptions,
+  RecordProxyOptions,
+  RecordProxyStopReason,
+  RecordProxySummary,
+  RecordedExchange,
+  RunningRecordingProxy
+} from "./core/record-proxy.js";
+

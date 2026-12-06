@@ -251,6 +251,7 @@ node examples/15-graphql-mcp-export/run.ts        # ingest + merge -> export-gra
 node examples/16-schema-load-export/run.ts        # ingest + merge -> export-schema (Zod/JSON Schema/TS guards) -> live export-load
 node examples/17-docs-asyncapi-export/run.ts      # ingest asyncapi.yaml + cli-tool.mjs & merge -> live webhook verify -> export-docs
 node examples/18-proto-ci-export/run.ts           # ingest orders.proto + cli-tool.mjs & merge -> gRPC-JSON verify -> export-ci
+node examples/tech-record-proxy/run.ts            # reverse-proxy live HTTP traffic -> HAR 1.2 -> contract + SPEC.md + parity verify
 ```
 
 | Walkthrough | Domains | What It Proves |
@@ -272,6 +273,7 @@ node examples/18-proto-ci-export/run.ts           # ingest orders.proto + cli-to
 | [Example 16 — Schema Codegen & Live Load Benchmarks](examples/16-schema-load-export/README.md) | `api`, `cli` | Offline workflow ingesting OpenAPI + CLI specs into `export-schema` (`zod`/`json-schema`/live `is<Name>()` TypeScript guards) and `export-load` (`k6`/`artillery`/live `node-bench` mock pass vs drift failure). |
 | [Example 17 — AsyncAPI Webhooks & Docs/`llms.txt` Portal](examples/17-docs-asyncapi-export/README.md) | `api`, `cli` | Offline walkthrough ingesting AsyncAPI 2.6 webhooks + CLI probes, verifying live ephemeral webhook servers, and exporting Markdown, zero-CDN HTML portals, and `llms-txt`. |
 | [Example 18 — Protobuf `.proto` & CI/CD Pipeline Export](examples/18-proto-ci-export/README.md) | `api`, `cli` | Offline workflow ingesting `.proto` services (`google.api.http` + ConnectRPC) + CLI probes, verifying live gRPC-JSON endpoints, and exporting `github-actions`, `gitlab-ci`, and TAB-indented `makefile` pipelines. |
+| [Example — Live HTTP Recording Proxy (`record`)](examples/tech-record-proxy/README.md) | `api`, `web` | Offline workflow proxying live HTTP traffic with SSRF/loop guards and header/`--var` redaction into W3C HAR 1.2 (`.vibecode/recorded.har`), auto-ingesting `.vibecode/contract.json` + `.vibecode/SPEC.md` + vault holdouts, and verifying 100% parity. |
 
 ## Benchmarks
 
@@ -330,6 +332,7 @@ node benchmarks/runner.ts --results <dir>       # aggregate runs -> benchmarks/s
 | `export-ci` | Generate GitHub Actions, GitLab CI, or TAB-indented Makefile parity workflows (holdouts & secrets excluded) | `--format <github-actions\|gitlab-ci\|makefile>`, `--out <file>`, `--name <title>`, `--target <cmd-or-url>`, `--strict`, `--cache`, `--pretty` |
 | `export-server` | Generate runnable zero-dep Node HTTP, Express TypeScript, or Python HTTP server scaffolds (holdouts & secrets excluded) | `--format <node-http\|express-ts\|python-http>`, `--out <file>`, `--name <title>`, `--port <n>`, `--strict`, `--pretty` |
 | `mock` | Serve a deterministic contract mock server for visible `http` & `web_route` invariants (holdouts & secrets excluded) | `--port <n>`, `--dry-run`, `--pretty` |
+| `record` | Run a zero-dep SSRF/loop-guarded reverse-proxy recorder that captures live HTTP traffic into W3C HAR 1.2 and auto-ingests `.vibecode/contract.json` + `.vibecode/SPEC.md` + vault holdouts | `--upstream <url>`, `--port <n>`, `--out <file.har>` (default `.vibecode/recorded.har`), `--max-requests <n>`, `--max-minutes <m>`, `--route <prefix>` (repeatable), `--redact-header <name>` (repeatable), `--var <KEY=VAL>` (repeatable), `--name <id>`, `--no-spec`, `--dry-run`, `--pretty`, `--strict` |
 | `merge` | Compose another contract into `.vibecode/contract.json` and inspect structural drift | `--with <contract.json>`, `--out <file>`, `--prefix <p>`, `--on-conflict <prefix\|overwrite\|skip>`, `--dry-run`, `--no-spec`, `--pretty` |
 | `watch` | Re-run verification when watched paths change | `--target <cmd-or-url>`, `--target-map <domain=target>` (repeatable), `--var <KEY=VAL>` (repeatable), `--mode <exact\|structural\|functional\|reskin>`, `--concurrency <1-8>`, `--plugin <file.mjs>` (repeatable), `--smart` (selectively re-verify only impacted invariants per edit and skip docs-only edits), `--slice <id>` (repeatable), `--watch-path <dir>` (repeatable), `--debounce <ms>`, `--strict`, `--invariant <id>` (repeatable), `--no-fixtures`, `--allow-fixture-commands`, `--cache`, `--pretty`, `--header <Key: Value>` (repeatable), `--storage-state <file>` |
 | `status` | Show contract metadata, adapter availability, slice summary, last report summary & verification trends | `--trends` (include `.vibecode/trends.ndjson` sparklines, latency drift & flaky hotspots), `--pretty` |

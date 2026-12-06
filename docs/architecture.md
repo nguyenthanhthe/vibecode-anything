@@ -44,6 +44,31 @@
 - `.vibecode/report.html` — Self-contained offline visual proof report (rendered with Before/After splits, pixel heatmaps, convergence curves, and redacted holdout cards).
 - `.vibecode/lock.json` — Refactor safety lock manifest created by `vibecode-anything lock` to track golden baseline hashes and source drift.
 
+### Live HTTP Recording Proxy (`vibecode-anything record`)
+
+When capturing behavioral contracts from a running API or web app rather than a static spec file, `vibecode-anything record --upstream <url>` inserts a zero-dependency reverse-proxy recorder in front of the upstream service:
+
+```
+  [Client / App / Test Traffic]
+                 │
+                 ▼
+  ┌──────────────────────────────────────────────────────┐
+  │  vibecode-anything record (127.0.0.1:<port>)         │
+  │  • SSRF & DNS-rebinding IP guard + x-vibecode-record-hop loop check │
+  │  • Hop-by-hop strip, Host rewrite, gzip/br decode for capture       │
+  │  • Masks/strips auth headers, query secrets & --var values           │
+  └──────────────┬───────────────────────────────────────┘
+                 │ forwards live traffic intact          │ writes on close / max-requests
+                 ▼                                       ▼
+         [Upstream Service]                .vibecode/recorded.har (W3C HAR 1.2)
+                                                         │
+                                                         ▼  auto-ingest (ingestFromHar)
+                                           .vibecode/contract.json + .vibecode/SPEC.md
+                                           + ~/.vibecode-vault/<sha256-16>/holdouts.json
+```
+
+Live requests and responses pass through intact to the client and upstream (preserving status codes, headers including `Set-Cookie` arrays, and full body bytes), while stored exchanges and `.vibecode/recorded.har` scrub sensitive headers, query parameters, and `--var` secrets before feeding `ingestFromHar()` to generate `.vibecode/contract.json`, `.vibecode/SPEC.md`, and isolated vault holdouts.
+
 ## Contract Schema (`.vibecode/contract.json`)
 
 The contract (`schemaVersion: "0.2.0"`, default `generator.version: "0.2.0"` emitted by `makeDefaultContract()` across package `v0.2`–`v0.4+`) is the single source of truth shared between Ingestors, Coding Agents, and Oracles:

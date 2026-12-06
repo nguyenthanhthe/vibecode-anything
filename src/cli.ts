@@ -45,6 +45,7 @@ import type {
   WebRouteOption
 } from "./core/types.js";
 
+import type { RecordProxyOptions, RecordProxySummary } from "./core/record-proxy.js";
 import { PACKAGE_VERSION } from "./core/version.js";
 import type { VibecodeConfig } from "./core/config.js";
 
@@ -96,6 +97,9 @@ const VALUE_FLAGS = new Set([
   "baseline",
   "dir",
   "port",
+  "upstream",
+  "max-requests",
+  "redact-header",
   "format",
   "with",
   "prefix",
@@ -2464,6 +2468,204 @@ async function cmdMock(flags: FlagsMap): Promise<void> {
   });
 }
 
+async function cmdRecord(flags: FlagsMap): Promise<void> {
+  const varEntries: string[] = [];
+  for (const entry of flagList(flags, "var")) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--var requires a non-empty KEY=VALUE string.");
+    }
+    varEntries.push(entry);
+  }
+  let vars: Record<string, string>;
+  try {
+    vars = parseRuntimeVarEntries(varEntries, process.env as Record<string, string | undefined>);
+  } catch (err: unknown) {
+    fail(err, 2);
+    return;
+  }
+  if (Object.keys(vars).length > 0) {
+    outputRuntimeVars = vars;
+  }
+
+  const rawUpstream = flags.upstream;
+  if (rawUpstream === undefined) {
+    throw new VibecodeError("TARGET_MISSING", "Missing --upstream <url> for record.");
+  }
+  if (Array.isArray(rawUpstream)) {
+    throw new VibecodeError("CONTRACT_INVALID", "--upstream cannot be specified more than once.");
+  }
+  if (typeof rawUpstream !== "string" || !rawUpstream.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", "--upstream requires a non-empty http:// or https:// URL.");
+  }
+
+  let port: number | undefined;
+  const rawPort = flags.port;
+  if (rawPort !== undefined) {
+    if (Array.isArray(rawPort)) {
+      throw new VibecodeError("CONTRACT_INVALID", "--port cannot be specified more than once.");
+    }
+    if (typeof rawPort !== "string" || !/^\d+$/.test(rawPort.trim())) {
+      throw new VibecodeError("CONTRACT_INVALID", "--port must be an integer between 0 and 65535.");
+    }
+    port = Number.parseInt(rawPort.trim(), 10);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new VibecodeError("CONTRACT_INVALID", "--port must be between 0 and 65535.");
+    }
+  }
+
+  let outPath: string | undefined;
+  const rawOut = flags.out;
+  if (rawOut !== undefined) {
+    if (Array.isArray(rawOut)) {
+      throw new VibecodeError("CONTRACT_INVALID", "--out cannot be specified more than once.");
+    }
+    if (typeof rawOut !== "string" || !rawOut.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path.");
+    }
+    outPath = rawOut;
+  }
+
+  const {
+    MAX_RECORD_REQUESTS,
+    formatPrettyRecordProxy,
+    normalizeRoutePrefixes,
+    resolveSafeRecordOutPath,
+    startRecordingProxy,
+    validateUpstreamUrl
+  } = await import("./core/record-proxy.js");
+
+  let maxRequests: number | undefined;
+  const rawMaxRequests = flags["max-requests"];
+  if (rawMaxRequests !== undefined) {
+    if (Array.isArray(rawMaxRequests)) {
+      throw new VibecodeError("CONTRACT_INVALID", "--max-requests cannot be specified more than once.");
+    }
+    if (typeof rawMaxRequests !== "string" || !/^\d+$/.test(rawMaxRequests.trim())) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `--max-requests must be an integer between 1 and ${MAX_RECORD_REQUESTS}.`
+      );
+    }
+    maxRequests = Number.parseInt(rawMaxRequests.trim(), 10);
+    if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > MAX_RECORD_REQUESTS) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `--max-requests must be an integer between 1 and ${MAX_RECORD_REQUESTS}.`
+      );
+    }
+  }
+
+  let maxMinutes: number | undefined;
+  const rawMaxMinutes = flags["max-minutes"];
+  if (rawMaxMinutes !== undefined) {
+    if (Array.isArray(rawMaxMinutes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "--max-minutes cannot be specified more than once.");
+    }
+    if (typeof rawMaxMinutes !== "string" || !rawMaxMinutes.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--max-minutes must be a positive number <= 1440.");
+    }
+    maxMinutes = Number(rawMaxMinutes.trim());
+    if (!Number.isFinite(maxMinutes) || maxMinutes <= 0 || maxMinutes > 1440) {
+      throw new VibecodeError("CONTRACT_INVALID", "--max-minutes must be > 0 and <= 1440.");
+    }
+  }
+
+  let name: string | undefined;
+  const rawName = flags.name;
+  if (rawName !== undefined) {
+    if (Array.isArray(rawName)) {
+      throw new VibecodeError("CONTRACT_INVALID", "--name cannot be specified more than once.");
+    }
+    if (typeof rawName !== "string" || !rawName.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--name requires a non-empty string.");
+    }
+    name = rawName.trim();
+  }
+
+  const rawRoutes: string[] = [];
+  for (const entry of flagList(flags, "route")) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--route requires a non-empty path prefix.");
+    }
+    rawRoutes.push(entry);
+  }
+  const routePrefixes = rawRoutes.length > 0 ? normalizeRoutePrefixes(rawRoutes) : undefined;
+
+  const redactHeaders: string[] = [];
+  for (const entry of flagList(flags, "redact-header")) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new VibecodeError("CONTRACT_INVALID", "--redact-header requires a non-empty header name.");
+    }
+    redactHeaders.push(entry.trim());
+  }
+
+  const cwd = process.cwd();
+  validateUpstreamUrl(rawUpstream);
+  resolveSafeRecordOutPath(outPath, cwd);
+
+  const dryRun = flags["dry-run"] === true;
+  const noSpec = flags["no-spec"] === true;
+  const strict = flags.strict === true;
+  const pretty = flags.pretty === true;
+
+  const recordOptions: RecordProxyOptions = {
+    upstream: rawUpstream,
+    cwd,
+    ...(port !== undefined ? { port } : {}),
+    ...(outPath !== undefined ? { outPath } : {}),
+    ...(maxRequests !== undefined ? { maxRequests } : {}),
+    ...(maxMinutes !== undefined ? { maxMinutes } : {}),
+    ...(routePrefixes !== undefined ? { routePrefixes } : {}),
+    ...(redactHeaders.length > 0 ? { redactHeaders } : {}),
+    ...(Object.keys(vars).length > 0 ? { vars } : {}),
+    ...(name !== undefined ? { name } : {}),
+    noSpec,
+    dryRun,
+    strict
+  };
+
+  const handle = await startRecordingProxy(recordOptions);
+
+  let summary: RecordProxySummary;
+  if (dryRun) {
+    summary = await handle.finished;
+  } else {
+    process.stderr.write(scrubOutput(`[RECORD PROXY] listening on ${handle.url} -> ${handle.upstream}\n`));
+    const onSignal = (): void => {
+      void handle.close("signal").catch(() => {});
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    try {
+      summary = await handle.finished;
+    } finally {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+    }
+  }
+
+  if (pretty) {
+    process.stdout.write(scrubOutput(formatPrettyRecordProxy(summary, { color: Boolean(process.stdout.isTTY) })) + "\n");
+  } else {
+    const compactExchanges = summary.exchanges.map((ex) => ({
+      id: ex.id,
+      startedDateTime: ex.startedDateTime,
+      durationMs: ex.durationMs,
+      method: ex.method,
+      url: ex.url,
+      pathname: ex.pathname,
+      status: ex.status,
+      mimeType: ex.mimeType,
+      requestBytes: ex.requestBodySize,
+      responseBytes: ex.responseBodySize,
+      ...(ex.requestBodyTruncated ? { requestBodyTruncated: true } : {}),
+      ...(ex.responseBodyTruncated ? { responseBodyTruncated: true } : {})
+    }));
+    emit({ command: "record", ...summary, exchanges: compactExchanges });
+  }
+  process.exitCode = summary.ok ? 0 : 1;
+}
+
 async function cmdMerge(flags: FlagsMap): Promise<void> {
   const withPath = parseFileFlag(flags, "with");
   if (!withPath) {
@@ -2752,6 +2954,8 @@ Commands:
   export-server [--format <node-http|express-ts|python-http>] [--out <file>] [--name <title>] [--port <n>] [--strict] [--pretty]
                                                Generate runnable Node HTTP, Express TypeScript, or Python HTTP server scaffolds
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
+  record --upstream <url> [--port <n>] [--out <file.har>] [--max-requests <n>] [--max-minutes <m>] [--route <prefix>] [--redact-header <name>] [--var <KEY=VAL>] [--name <id>] [--no-spec] [--dry-run] [--pretty] [--strict]
+                                               Record live HTTP/API traffic to HAR 1.2 & auto-ingest contract + SPEC.md
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
   watch --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--slice <id>] [--watch-path <dir>]
@@ -2806,6 +3010,7 @@ async function main(): Promise<void> {
     else if (command === "export-ci") await cmdExportCi(flags);
     else if (command === "export-server") await cmdExportServer(flags);
     else if (command === "mock") await cmdMock(flags);
+    else if (command === "record") await cmdRecord(flags);
     else if (command === "merge") await cmdMerge(flags);
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus(flags);

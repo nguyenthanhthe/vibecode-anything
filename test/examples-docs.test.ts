@@ -547,6 +547,34 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-record-proxy/run.ts executes live record proxy, verify --strict, export-tests, and mcp stdio verify cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-record-proxy");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-record-proxy failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. record live traffic -> ok \(/);
+    assert.match(res.stdout, /2\. verify recorded contract -> exit 0 \(/);
+    assert.match(res.stdout, /3\. export-tests \+ mcp stdio verify -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -574,7 +602,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "15-graphql-mcp-export", "README.md"),
     path.join(ROOT, "examples", "16-schema-load-export", "README.md"),
     path.join(ROOT, "examples", "17-docs-asyncapi-export", "README.md"),
-    path.join(ROOT, "examples", "18-proto-ci-export", "README.md")
+    path.join(ROOT, "examples", "18-proto-ci-export", "README.md"),
+    path.join(ROOT, "examples", "tech-record-proxy", "README.md")
   ];
 
   for (const file of docPaths) {

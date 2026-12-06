@@ -760,6 +760,51 @@ console.log(formatPrettyFixtureSummary(fixtureSummary));
 
 ---
 
+### Live HTTP Recording Proxy (`startRecordingProxy`, `buildHarFromRecorded`, `formatPrettyRecordProxy`)
+
+Capture live HTTP/API traffic through a zero-dependency reverse proxy with SSRF/DNS-rebinding guards, loop detection (`x-vibecode-record-hop`), gzip/deflate/br capture decompression, and header/query/`--var` secret redaction, emitting a W3C HAR 1.2 archive and auto-ingesting `.vibecode/contract.json` + `.vibecode/SPEC.md` + vault holdouts:
+
+```ts
+import {
+  buildHarFromRecorded,
+  formatPrettyRecordProxy,
+  startRecordingProxy,
+  type RecordProxyOptions,
+  type RecordProxySummary,
+  type RunningRecordingProxy
+} from "vibecode-anything";
+
+const opts: RecordProxyOptions = {
+  upstream: "http://127.0.0.1:4000/v1",
+  port: 0,
+  cwd: process.cwd(),
+  outPath: ".vibecode/recorded.har",
+  maxRequests: 25,
+  routePrefixes: ["/users", "/orders"],
+  redactHeaders: ["x-internal-secret"],
+  vars: { API_TOKEN: "secret-runtime-token" }
+};
+
+const proxy: RunningRecordingProxy = await startRecordingProxy(opts);
+console.log("Recording proxy listening at:", proxy.url);
+
+// Send traffic to proxy.url, then stop cleanly (or let maxRequests / maxMinutes auto-stop)
+const summary: RecordProxySummary = await proxy.close();
+console.log(formatPrettyRecordProxy(summary));
+
+// Optionally rebuild a redacted W3C HAR 1.2 document from recorded exchanges in memory
+const har = buildHarFromRecorded(proxy.getExchanges(), {
+  title: "my-service-capture",
+  upstream: summary.upstream,
+  redactHeaders: opts.redactHeaders,
+  vars: opts.vars,
+  pretty: true
+});
+console.log({ harEntries: har.entryCount });
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -779,5 +824,6 @@ console.log(formatPrettyFixtureSummary(fixtureSummary));
 | **Diagnostics, Strength Audit & Trends** | `computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`, `computeBBoxShiftVectors`, `classifyFailure`, `buildRepairBrief`, `diagnoseReport`, `formatPrettyDiagnosis`, `detectNondeterminismKinds`, `synthesizeNormalizeRules`, `analyzeFlakes`, `formatPrettyFlake`, `DEFAULT_MAX_HARDENING_BRIEF_CHARS`, `DEFAULT_MIN_STRENGTH_SCORE`, `scoreToGrade`, `auditContractStrength`, `formatPrettyMutationAudit`, `TRENDS_FILE`, `MAX_TREND_ENTRIES`, `MAX_TRENDS_FILE_BYTES`, `DEFAULT_TREND_WINDOW`, `DEFAULT_MAX_TREND_BRIEF_CHARS`, `renderSparkline`, `buildTrendEntry`, `readTrendEntries`, `appendTrendEntry`, `analyzeTrends`, `formatPrettyTrends` | `SpatialCell`, `SpatialHeatmapOptions`, `SpatialHeatmapResult`, `SpatialQuadrantId`, `BBoxShiftVector`, `DiagnoseReportOptions`, `DiagnosisConfidence`, `DiagnosisItem`, `DiagnosisReport`, `FailureCategory`, `FailureClassification`, `FormatPrettyDiagnosisOptions`, `AnalyzeFlakesOptions`, `FlakeAnalysisReport`, `FlakeClassification`, `FormatPrettyFlakeOptions`, `InvariantFlakeReport`, `NondeterminismKind`, `SuggestedNormalizeRule`, `StrengthGrade`, `MutationRiskSeverity`, `MutationRisk`, `InvariantStrengthScore`, `MutationAuditOptions`, `MutationAuditReport`, `TrendInvariantSample`, `TrendEntry`, `HotspotEntry`, `LatencyDriftSummary`, `TrendDirection`, `TrendReport`, `RecordTrendOptions`, `AnalyzeTrendsOptions`, `FormatPrettyTrendsOptions` |
 | **Test-Suite Importer** | `MAX_IMPORT_TEST_FILES`, `MAX_IMPORT_TEST_FILE_BYTES`, `MAX_IMPORT_INVARIANTS`, `MAX_IMPORT_SCAN_DEPTH`, `detectTestFramework`, `parseTestSuiteText`, `scanTestSuitePath`, `buildContractFromTests`, `ingestFromTests`, `formatPrettyTestImport` | `TestFramework`, `ImportedTestCase`, `ParsedTestFile`, `ImportTestsOptions`, `ImportTestsResult` |
 | **Stateful Fixtures & Rollback** | `MAX_FIXTURE_SEED_FILES`, `MAX_FIXTURE_SEED_BYTES`, `MAX_FIXTURE_SNAPSHOT_PATHS`, `MAX_FIXTURE_SNAPSHOT_FILES`, `MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES`, `MAX_FIXTURE_HOOKS`, `DEFAULT_FIXTURE_HOOK_TIMEOUT_MS`, `MAX_FIXTURE_HOOK_TIMEOUT_MS`, `isSensitiveHeaderName`, `validateContractFixtures`, `captureWorkspaceSnapshots`, `restoreWorkspaceSnapshots`, `runWithFixtures`, `formatPrettyFixtureSummary` | `FixtureSeedFile`, `FixtureHttpHook`, `FixtureCommandHook`, `ContractFixtures`, `FixturePhaseKind`, `FixturePhaseRecord`, `FixtureRunSummary`, `FixtureExecutionOptions`, `FixtureValidationResult`, `WorkspaceSnapshotFileEntry`, `WorkspaceSnapshotDirEntry`, `WorkspaceSnapshotEntry`, `WorkspaceSnapshot`, `RestoreWorkspaceSnapshotsResult`, `FormatPrettyFixtureSummaryOptions` |
+| **Recording Proxy (`record-proxy`)** | `DEFAULT_RECORD_OUT_PATH`, `DEFAULT_RECORD_HOST`, `DEFAULT_RECORD_UPSTREAM_TIMEOUT_MS`, `MAX_RECORD_BODY_BYTES`, `MAX_RECORD_REQUESTS`, `RECORD_LOOP_GUARD_HEADER`, `isBlockedUpstreamIp`, `validateUpstreamUrl`, `resolveSafeRecordOutPath`, `normalizeRoutePrefixes`, `createRecordingProxy`, `startRecordingProxy`, `buildHarFromRecorded`, `formatPrettyRecordProxy` | `RecordProxyStopReason`, `RecordProxyOptions`, `RecordedExchange`, `RecordProxySummary`, `CreatedRecordingProxy`, `RunningRecordingProxy`, `BuildRecordedHarOptions`, `BuildRecordedHarResult`, `FormatPrettyRecordProxyOptions` |
 | **Security Helpers** | `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower`, `stripTerminalEscapes`, `redactSensitiveText`, `hasCrossPlatformPathEscape` | — |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |
