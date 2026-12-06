@@ -51,3 +51,14 @@ Across `18` tasks and `80` invariants (`128` injected subtle mutants), a naive s
 - `sandbox` (`--fs-diff`): `3 / 3`
 
 See [Benchmark Runner](../../benchmarks/run.ts) and [Benchmark Protocol](../../benchmarks/PROTOCOL.md) to run and inspect every mutant locally.
+
+---
+
+## 5. When vibecode-anything Does Not Fit (Prerequisites)
+
+Do not add a multi-domain differential contract layer when a single-domain tool already meets your gate:
+
+1. **Human-maintained single-domain suites:** If your team manually authors and reviews unit tests (`node --test`, `vitest`, `pytest`), API schema lints (`Spectral`, `oasdiff`), or focused browser flows (`Playwright`) with no autonomous agent write boundary to isolate, those tools are more direct.
+2. **Greenfield prototypes without a baseline or spec:** When no reference binary, OpenAPI/GraphQL/AsyncAPI/Protobuf/HAR spec, or recorded trace exists yet, build and stabilize the prototype first.
+3. **Subjective editorial or aesthetic review:** Open-ended prose and novel design critique without deterministic assertions belong to human reviewers or rubric-based evals.
+4. **Runtime prerequisites:** Requires `Node.js >= 20` (`0` runtime dependencies; core CLI, API/SSE/WebSocket, repo, and pure-Node PNG `SSIM`/`XY-Cut` checks run standalone). Optional external binaries apply only to their respective adapters: Chrome/Chromium or `Playwright` for full rendered `--domain web` captures, `ffmpeg` for `--domain video` frame extraction, and `adb` for `--domain android`.

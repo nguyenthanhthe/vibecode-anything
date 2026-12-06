@@ -2411,3 +2411,52 @@ test("Cycle 11 multi-domain target-map matrix, stream/perf/reskin/impact truth, 
     );
   }
 });
+
+test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce Node >=20 prerequisites, non-fit criteria, and zero puffery", () => {
+  const fluffRe =
+    /\b(?:game-changer|revolutionary|unlocks?|supercharges?|seamless(?:ly)?|blazing(?:ly)?|next-gen|empowers?|effortless(?:ly)?|cutting-edge|paradigm|silver\s+bullet|best-in-class|enterprise-grade)\b/i;
+  const subtlePufferyRe =
+    /\b(?:magic(?:al(?:ly)?)?|zero-config|killer|ultimate|insane|mind-blowing|unrivaled|unmatched|world-class|state-of-the-art|bulletproof|foolproof|frictionless|10x|100x)\b/i;
+  const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
+
+  const expectedComparisons = [
+    "marketing/comparisons/vs-llm-as-judge.md",
+    "marketing/comparisons/vs-postman-pact-and-openapi.md",
+    "marketing/comparisons/vs-property-based-and-fuzzing.md",
+    "marketing/comparisons/vs-self-written-tests.md",
+    "marketing/comparisons/vs-single-domain-tools.md",
+    "marketing/comparisons/vs-snapshot-and-e2e.md",
+  ];
+
+  const actualComparisons = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]))
+    .map((f) => path.relative(ROOT, f).replace(/\\/g, "/"))
+    .sort();
+  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 6 marketing/comparisons/*.md files");
+
+  for (const rel of expectedComparisons) {
+    const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.match(content, nodeReqRe, `${rel} must document Node.js >= 20 runtime prerequisite`);
+
+    if (rel === "marketing/comparisons/vs-property-based-and-fuzzing.md") {
+      assert.ok(
+        content.includes("No reference binary or spec exists"),
+        `${rel} must document when PBT/fuzzers win ("No reference binary or spec exists")`
+      );
+      assert.match(
+        content,
+        /prerequisites|when\s+vibecode-anything\s+does\s+not\s+fit/i,
+        `${rel} must document explicit prerequisites / non-fit criteria`
+      );
+    } else {
+      assert.ok(
+        content.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+        `${rel} must include "When vibecode-anything Does Not Fit (Prerequisites)" section`
+      );
+    }
+
+    const fluffMatch = content.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = content.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+  }
+});

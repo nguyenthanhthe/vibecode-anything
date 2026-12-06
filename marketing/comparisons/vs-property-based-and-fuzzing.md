@@ -43,4 +43,14 @@ Across `18` tasks and `80` invariants (`9` categories: `cli`, `web`, `image`, `v
 
 Use `fast-check` / `Hypothesis` / fuzzers inside your unit suite—and wrap the suite with `vibecode-anything lock --domain test --no-default-probes` plus external API/CLI/web contracts so coding agents cannot alter or overfit your acceptance gate.
 
+---
+
+## 4. When vibecode-anything Does Not Fit (Prerequisites)
+
+Keep property-based testing or fuzzers as your primary gate—and skip differential contracts—when:
+
+1. **No reference binary or spec exists:** Greenfield algebraic algorithms, parsers, or concurrent data structures without a prior implementation, OpenAPI/GraphQL/AsyncAPI/Protobuf/HAR spec, or trace baseline are better tested with `fast-check`, `Hypothesis`, `AFL++`, or `libFuzzer`.
+2. **High-throughput memory-safety fuzzing:** Uncovering C/Rust/Go panics, buffer overflows, or parser crashes across millions of mutated byte inputs per minute requires coverage-guided fuzzers rather than differential contract probes.
+3. **Runtime prerequisites:** `vibecode-anything` requires `Node.js >= 20` (`0` runtime dependencies for CLI, API/SSE/WebSocket, repo, and pure-Node PNG `SSIM`/`XY-Cut` checks). Optional external adapters apply only when targeting those domains: Chrome/Chromium or `Playwright` for rendered `--domain web` URL captures, `ffmpeg` for `--domain video` keyframes, and `adb` for `--domain android`.
+
 See [Why Agent-Written Workspace Tests Fail](./vs-self-written-tests.md) and [Benchmark Runner](../../benchmarks/run.ts).

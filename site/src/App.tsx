@@ -2,7 +2,6 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { MotionConfig } from "motion/react";
 import { Navbar } from "./components/Navbar";
 import { ThreeOracleHero } from "./components/ThreeOracleHero";
-import { QuickstartStrip } from "./components/QuickstartStrip";
 import { usePrefersReducedMotion } from "./hooks/useReducedMotion";
 import { getHashClickTarget, useSmoothScroll } from "./hooks/useSmoothScroll";
 import type { DomainKey } from "./data/playgroundData";
@@ -13,6 +12,9 @@ import type { ReportTabId } from "./data/reportExplorerData";
 import type { GoldfishLoopId } from "./data/goldfishMcpData";
 import type { MultiDomainMatrixId } from "./data/multiDomainMatrixData";
 
+const QuickstartStrip = lazy(() =>
+  import("./components/QuickstartStrip").then((m) => ({ default: m.QuickstartStrip }))
+);
 const PipelineShowcase = lazy(() =>
   import("./components/PipelineShowcase").then((m) => ({ default: m.PipelineShowcase }))
 );
@@ -592,7 +594,17 @@ export function App() {
             onJumpToPlayground={jumpToPlayground}
           />
 
-          <QuickstartStrip onSelectPresetDomain={handleSelectQuickstartDomain} />
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="quickstart"
+                minHeight="560px"
+                label="Loading 60-Second Role-Based Quickstart"
+              />
+            }
+          >
+            <QuickstartStrip onSelectPresetDomain={handleSelectQuickstartDomain} />
+          </Suspense>
 
           <Suspense
             fallback={

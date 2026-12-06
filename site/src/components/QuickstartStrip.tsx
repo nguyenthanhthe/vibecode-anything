@@ -26,7 +26,7 @@ export function QuickstartStrip({ onSelectPresetDomain }: QuickstartStripProps) 
     <section
       id="quickstart"
       data-testid="quickstart-section"
-      className="relative border-t border-slate-800/80 bg-[#05070B] py-14 sm:py-16"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-14 sm:py-16"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-end justify-between gap-4">

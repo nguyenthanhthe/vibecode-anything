@@ -395,3 +395,38 @@
   - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`48 / 48` passed** (`18/18` `marketing-truth` + `18/18` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Headless Chrome QA at `1440x900`, `1024x768`, `375x812` (`65px` single-row `Navbar`, `snapBackDeltaPx=0`) & standalone `docs/index.html`: **PASS**.
+
+
+---
+
+## [MKT-C12] Cycle 12 — Periodic Audit: Bundle Split (-13.0%), `docs/index.html` Headroom (-4,672 B), `scroll-mt-20`, All-13-SVG `getBBox()` & Comparison Prerequisites (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 11 `f59bbd5`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `bf505cc` / `0921c75` (Cycle 12 periodic audit strictly targets GA `origin/master` `v0.5.0`)
+
+### Cycle 12 Deliverables (M1 + M2 + M3)
+
+#### M1 — Web Bundle Split, `scroll-mt-20` Alignment & `docs/index.html` Size Headroom (`site/src/**`, `docs/index.html`)
+- **Lazy-Loaded `QuickstartStrip` (`site/src/App.tsx`):** Converted `QuickstartStrip` to named `lazy(...)` wrapped in `<Suspense fallback={<SectionFallback id="quickstart" minHeight="560px" label="Loading 60-Second Role-Based Quickstart" />}>`, keeping `ThreeOracleHero` eager for LCP and dropping entry JS **`13.0%`** from `44,578` bytes -> **`38,787` bytes** (`38,715` bytes default base, `< 42,500`-byte ceiling) while emitting async chunk `QuickstartStrip-DY06my0q.js` (`6,281` bytes), with `0` `three-`/`gsap-`/`lenis-` requests under `prefers-reduced-motion: reduce`.
+- **`scroll-mt-20` Consistency (`8` Components):** Added `scroll-mt-20` to `<section id="...">` in `QuickstartStrip.tsx`, `PipelineShowcase.tsx`, `VisualArchitectureStrip.tsx`, `CaughtCheatingShowcase.tsx`, `OraclePlayground.tsx`, `BenchmarkArena.tsx`, `InteractiveTerminal.tsx`, and `EcosystemHub.tsx` (preserving `Navbar.tsx` `8` links / `65px` and `VisualArchitectureStrip.tsx` `2x2 + 2x2` grid), so all `13` sections align cleanly at `top=72px` (`snapDelta=0px`).
+- **Safe `docs/index.html` Trim (`docs/index.html`):** Minified non-`<pre>` `<style>`/`<script>` whitespace and deduplicated repeated inline `<svg>` attribute strings, reducing `docs/index.html` from `89,957` bytes -> **`85,285` bytes** (recovering **`4,672` bytes**, `<= 86,000`-byte ceiling) while preserving all `12` `<pre>` blocks verbatim and all `13` `[data-copy-target]` `aria-label` attributes (noting a minor pre-existing `3.6px` monospace overhang on `svg 4` `stub · overfit · secrets · tamper` for Cycle 13).
+
+#### M2 — All-13-SVG Contrast Audit & Comparison Prerequisites (`assets/`, `marketing/comparisons/`, `comms/`, `docs/`)
+- **`assets/architecture-v04.svg` Contrast Upgrade:** Replaced all `10` `<text>` elements using `#64748b` with `#94a3b8` (`v0.4.0` diagram preserved intact with zero `v0.5` tampering). Headless Chrome `getBBox()` confirmed `73` `<text>` elements with `0` overflows and `0` low-contrast fills across all `13` SVGs (`12` in `assets/*.svg` + `site/public/og-image.svg`).
+- **Comparison Prerequisites Audit (`marketing/comparisons/*.md`):** Added explicit `When vibecode-anything Does Not Fit (Prerequisites)` sections with `Node.js >= 20` and optional domain adapter boundaries (`Playwright`/Chrome for `--domain web`, `ffmpeg` for `--domain video`, `adb` for `--domain android`) across `vs-llm-as-judge.md`, `vs-self-written-tests.md`, `vs-single-domain-tools.md`, and `vs-property-based-and-fuzzing.md` (all `6` comparison docs now enforce explicit prerequisites and zero puffery).
+- **Tech Sync (`comms/marketing-to-tech.md`):** Appended `## [MKT-C12] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-008]` (`[REQ-M2T-006]` top priority).
+
+#### M3 — Cycle 12 Periodic Audit Regression Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Enforced `Node >= 20` and explicit non-fit prerequisites across all `6` `marketing/comparisons/*.md` files.
+- **`test/marketing-site-seo.test.ts`:** Added `architecture-v04.svg` to the `#475569`/`#64748b` guard (covering all `12` `assets/*.svg` + `site/public/og-image.svg`), tightened entry JS ceiling to `< 42,500` bytes, required `QuickstartStrip` lazy split (`QuickstartStrip-*.js`), asserted `scroll-mt-20` on all `13` `<section id=...>` components, and enforced `docs/index.html <= 86,000` bytes with all `13` `[data-copy-target]` `aria-label`s preserved.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`38,787` bytes** (`38,715` bytes default base, `-13.0%` vs Cycle 11 `44,578` bytes, `< 42,500` bytes), async `QuickstartStrip-DY06my0q.js` (`6,281` bytes), **`0` `three-`/`gsap-`/`lenis-` requests** under `prefers-reduced-motion: reduce`.
+  - `docs/index.html`: **`85,285 / 86,000` bytes** (`-4,672` bytes recovered from `89,957` bytes).
+  - All `13` SVGs (`12` `assets/*.svg` + `site/public/og-image.svg`): **`0` `getBBox()` overflows**, **`0` low-contrast `<text>` fills** (`architecture-v04.svg` `73` `<text>` elements verified).
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`50 / 50` passed** (`19/19` `marketing-truth` + `19/19` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Headless Chrome QA at `1440x900`, `1024x768`, `375x812` (`65px` single-row `Navbar`), cold deep-links (`#quickstart`, `#playground=test`, `#workbench=exporters`, `#loop=mcp-stdio-trace`, `#matrix=impact-plugins`) settling at `top=72px` (`snapDelta=0px`), `Ctrl+K` jump at `72px`, and standalone `docs/index.html`: **PASS**.

@@ -287,6 +287,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
   }
 
   for (const auditedSvg of [
+    "architecture-v04.svg",
     "architecture-v05.svg",
     "v05-capabilities-card.svg",
     "record-mock-symmetry.svg",
@@ -635,6 +636,7 @@ test("Cycle 6 bundle split, preload budget, and deep-link ID parity in site/src/
   const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
 
   const lazyComponents = [
+    "QuickstartStrip",
     "PipelineShowcase",
     "VisualArchitectureStrip",
     "CaughtCheatingShowcase",
@@ -1587,4 +1589,119 @@ test("Cycle 11 MultiDomainMatrixShowcase, #matrix= deep-linking, multidomain-tar
     docsHtml.includes("examples/multidomain-vars-uistates"),
     "docs/index.html must link to examples/multidomain-vars-uistates"
   );
+});
+
+test("Cycle 12 periodic audit: QuickstartStrip lazy split (< 42.5 KB entry), 13 scroll-mt-20 sections, and docs/index.html <= 86,000 bytes", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+
+  assert.match(
+    appSource,
+    /const\s+QuickstartStrip\s*=\s*lazy\(/,
+    "App.tsx must lazy-load QuickstartStrip via React.lazy("
+  );
+  assert.match(
+    appSource,
+    /<Suspense\b[\s\S]*?<QuickstartStrip\b/,
+    "App.tsx must wrap QuickstartStrip in <Suspense>"
+  );
+  assert.equal(
+    /const\s+ThreeOracleHero\s*=\s*lazy\(/.test(appSource),
+    false,
+    "App.tsx must keep ThreeOracleHero eagerly imported for above-the-fold LCP"
+  );
+
+  const sectionComponents = [
+    "QuickstartStrip.tsx",
+    "PipelineShowcase.tsx",
+    "VisualArchitectureStrip.tsx",
+    "CaughtCheatingShowcase.tsx",
+    "CaseStudiesShowcase.tsx",
+    "OraclePlayground.tsx",
+    "BenchmarkArena.tsx",
+    "InteractiveTerminal.tsx",
+    "ConfigExportWorkbench.tsx",
+    "ReportExplorerShowcase.tsx",
+    "EcosystemHub.tsx",
+    "GoldfishMcpShowcase.tsx",
+    "MultiDomainMatrixShowcase.tsx",
+  ];
+  for (const file of sectionComponents) {
+    const compPath = path.join(siteSrcDir, "components", file);
+    const compSource = fs.readFileSync(compPath, "utf8");
+    assert.match(
+      compSource,
+      /<section\b[\s\S]{0,400}\bscroll-mt-20\b/,
+      `${file} must declare scroll-mt-20 on its <section> to prevent fixed-navbar clipping on hash navigation`
+    );
+  }
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const tag of preloads) {
+      assert.equal(
+        /(?:three|gsap)-/i.test(tag),
+        false,
+        `site/dist/index.html must not eagerly modulepreload three- or gsap- chunks: ${tag}`
+      );
+    }
+
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 42_500,
+      `Cycle 12 tightened entry bundle ${entryFiles[0]} must be strictly < 42,500 bytes, got ${entrySize} bytes`
+    );
+    assert.equal(
+      jsFiles.some((f) => /^QuickstartStrip-.*\.js$/i.test(f)),
+      true,
+      "Expected async QuickstartStrip-*.js chunk in site/dist/assets/"
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 86_000,
+    `Cycle 12 docs/index.html must be <= 86,000 bytes, got ${docsStat.size} bytes`
+  );
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const marker of [
+    'id="main-content"',
+    'tabindex="-1"',
+    'href="#main-content"',
+    'id="top"',
+    "demo/index.html",
+    'id="code-repro-proof"',
+    'id="report-artifacts-proof"',
+    'id="goldfish-mcp-proof"',
+    'id="multidomain-impact-proof"',
+  ]) {
+    assert.ok(docsHtml.includes(marker), `docs/index.html must preserve "${marker}"`);
+  }
+
+  const tokComMatches = [...docsHtml.matchAll(/\.tok-com\s*\{[^}]*\}/g)].map((m) => m[0]);
+  assert.ok(tokComMatches.length > 0, "Expected .tok-com style rule in docs/index.html");
+  for (const rule of tokComMatches) {
+    assert.equal(/#64748b/i.test(rule), false, `docs/index.html .tok-com must not use #64748b: ${rule}`);
+  }
+  const inlineSvgs = [...docsHtml.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)].map((m) => m[0]);
+  for (const svg of inlineSvgs) {
+    assert.equal(/#(?:475569|64748b)/i.test(svg), false, "docs/index.html inline <svg> must not use #475569 or #64748b");
+  }
+
+  const docsCopyButtons = [...docsHtml.matchAll(/<button\b[^>]*\bdata-copy-target=["'][^"']+["'][^>]*>/gi)].map(
+    (m) => m[0]
+  );
+  assert.equal(
+    docsCopyButtons.length,
+    13,
+    `Expected exact 13 data-copy-target buttons in docs/index.html, got ${docsCopyButtons.length}`
+  );
+  for (const btn of docsCopyButtons) {
+    assert.match(btn, /\baria-label\s*=/i, `docs/index.html copy button must declare aria-label: ${btn}`);
+  }
 });

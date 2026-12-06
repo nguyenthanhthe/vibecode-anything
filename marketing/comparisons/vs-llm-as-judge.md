@@ -47,6 +47,16 @@ Use an LLM-as-judge—not a differential contract—when there is **no determini
 
 For code rebuilds, migrations, CLI tools, APIs, test runners (`--domain test`), and Android apps (`--domain android`), use deterministic differential contracts (`verify --strict`, `diagnose --brief`, `flake --target <cmd-or-url> --runs 3`, `lint --strength`) as your hard merge gate—and reserve LLM calls for writing the code inside a fresh-context `vibecode-anything run` loop.
 
+---
+
+## 4. When vibecode-anything Does Not Fit (Prerequisites)
+
+Do not replace an editorial rubric or LLM judge with a differential contract when:
+
+1. **No deterministic baseline or structural invariant exists:** Greenfield creative prose, tone evaluation, or open-ended UI brainstorming without a reference build, OpenAPI/GraphQL/AsyncAPI/Protobuf/HAR spec, or measurable schema/layout threshold belongs to human review or an LLM judge.
+2. **Interfaces are still unformed:** During early exploratory spikes before CLI flags, HTTP routes, or DOM structures settle, use lightweight exploratory tests first until there is a baseline worth locking.
+3. **Runtime prerequisites:** Requires `Node.js >= 20` (`0` runtime dependencies for CLI, HTTP/SSE/WebSocket, repo, and pure-Node PNG `SSIM`/`XY-Cut` checks). Optional adapters apply only when targeting those external surfaces: Chrome/Chromium or `Playwright` for full rendered `--domain web` URL captures, `ffmpeg` for `--domain video` frame extraction, and `adb` for `--domain android`.
+
 Refs:
 - [Example 14 — Caught the AI Cheating](../../examples/14-caught-ai-cheating/README.md)
 - [Why Agent-Written Workspace Tests Fail](./vs-self-written-tests.md)

@@ -61,4 +61,15 @@ External differential contracts do not replace human-authored unit tests for int
 - **Use workspace unit tests (`--domain test` or `ingest --from-tests`)** when testing pure internal invariants you authored and reviewed by hand.
 - **Use `vibecode-anything` differential contracts + vault holdouts** whenever an autonomous agent is rebuilding, migrating, or refactoring against a live reference — or whenever you cannot manually audit every line of test code an agent generates.
 
+---
+
+## 4. When vibecode-anything Does Not Fit (Prerequisites)
+
+Keep standard workspace tests directly and skip external differential contracts when:
+
+1. **Pure internal data structures with no external reference:** Algorithmic or in-memory helper functions written and reviewed directly by engineers (with no reference binary, prior release, or API spec) belong in hand-authored `vitest`, `jest`, `pytest`, or `node --test` suites.
+2. **Early greenfield exploration before contracts stabilize:** Write exploratory unit tests first while routes, flags, and schemas are still changing rapidly, then lock once a baseline exists.
+3. **Subjective quality checks:** Prose clarity, visual taste, or non-deterministic output evaluation without exact exit-code, JSON, DOM, or `SSIM`/`XY-Cut` bounds falls outside differential verification.
+4. **Runtime prerequisites:** Requires `Node.js >= 20` (`0` runtime dependencies for CLI, HTTP/SSE/WebSocket, repo, and pure-Node PNG checks). Optional binaries are only needed for external domain adapters: Chrome/Chromium or `Playwright` for rendered `--domain web` URL captures, `ffmpeg` for `--domain video` keyframes, and `adb` for `--domain android`.
+
 For the full `v0.5.0` architecture and `9`-category benchmark breakdown, read the [Dev.to Architecture Deep-Dive](../launches/devto-architecture-deepdive.md).

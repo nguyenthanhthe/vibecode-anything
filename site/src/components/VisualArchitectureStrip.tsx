@@ -7,7 +7,7 @@ export function VisualArchitectureStrip() {
     <section
       id="visual-architecture"
       data-testid="visual-architecture-strip"
-      className="relative border-t border-slate-800/80 bg-[#05070B] py-16 sm:py-20"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-16 sm:py-20"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-end justify-between gap-4">

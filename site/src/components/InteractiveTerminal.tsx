@@ -374,7 +374,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
   return (
     <section
       id="terminal"
-      className="relative border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
