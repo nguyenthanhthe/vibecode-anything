@@ -977,6 +977,20 @@ Use shell-safe <code class="inline-code">CommandSpec</code> argv arrays in <code
 Assemble flag-scoped <code class="inline-code">lock</code>/<code class="inline-code">ingest</code>/<code class="inline-code">verify</code>/<code class="inline-code">report</code> commands across all 8 domains and inspect live redacted outputs in the <a href="https://nguyenthanhthe.github.io/vibecode-anything/#report-explorer" target="_blank" rel="noopener noreferrer">interactive CLI Wizard &amp; Report Explorer</a>.
 </p>
 </div>
+<div class="eco-card" style="margin-top: 16px;" id="goldfish-mcp-proof">
+<div class="code-head" style="margin: -4px -4px 12px; border-radius: 10px;">
+<div class="code-meta">
+<span class="code-title">Autonomous Goldfish Loop &amp; Stdio MCP JSON-RPC 2.0</span>
+<span class="code-tag">Fresh-Context Run · SHA-256 Anti-Tamper · 10 MCP Tools</span>
+</div>
+<button type="button" class="btn-copy" data-copy-target="code-goldfish-mcp" aria-label="Copy Goldfish run loop &amp; stdio MCP commands"><span>Copy snippet</span></button>
+</div>
+<pre class="code-block" id="code-goldfish-mcp"><span class="tok-cmd">vibecode-anything</span> run <span class="tok-flag">--target</span> "node ./candidate-app.ts" <span class="tok-flag">--agent</span> "mock:examples/04-autonomous-run-loop/mock-agent.mjs" <span class="tok-flag">--max-iterations</span> 4 <span class="tok-flag">--strict</span>
+<span class="tok-cmd">vibecode-anything</span> mcp</pre>
+<p style="margin-top: 10px;">
+Step through fresh-context convergence, plateau/tamper halts, and live JSON-RPC 2.0 traces in the <a href="https://nguyenthanhthe.github.io/vibecode-anything/#goldfish-loop" target="_blank" rel="noopener noreferrer">Goldfish &amp; MCP Simulator</a> or inspect <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/04-autonomous-run-loop" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/04-autonomous-run-loop/</code></a>.
+</p>
+</div>
 <div class="demo-banner">
 <div>
 <h3>See a real differential proof report in your browser</h3>

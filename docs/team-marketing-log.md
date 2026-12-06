@@ -321,3 +321,40 @@
   - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`44 / 44` passed** (`0` failed, `0` skipped).
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - `1440x900`, `1024x768`, `375x812`, `65px` single-row `Navbar`, `8/8` `2x2 + 2x2` `VisualArchitectureStrip` SVGs, cold hash-clicks on `quickstart-report-explorer-link`, `#case-studies`, `#workbench`, and mobile drawer settling cleanly at `71.5px`–`72.4px` in both normal & `prefers-reduced-motion: reduce` modes: **PASS**.
+
+
+---
+
+## [MKT-C10] Cycle 10 — Interactive Goldfish `run` Loop & Stdio MCP Trace Simulator, `goldfish-mcp-loop.svg`, Guides & Truth Guards (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 9 `26bc18a`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `bf505cc` / `0921c75` (zero new `[SHIP-T2M-...]` commits since Cycle 4; Cycle 10 strictly targets GA `origin/master` `v0.5.0`)
+
+### Cycle 10 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Goldfish `run` Loop & Live Stdio MCP Trace Simulator (`site/src/**`, `docs/index.html`)
+- **Pure-TS Goldfish & MCP Data Module (`site/src/data/goldfishMcpData.ts`):** Added `GoldfishLoopId` (`converge-cli`, `halt-plateau`, `halt-tamper`, `mcp-stdio-trace`) and `GOLDFISH_LOOP_SCENARIOS` grounded in `origin/master` `v0.5.0` (`examples/04-autonomous-run-loop/run.ts` `9/12` `75.0%` -> `19/19` `100.0%`, `docs/demo/index.html` `pulseboard-fullstack` `38.0% -> 69.0% -> 89.0% -> 100.0%`, all `9` `RunStopReason` states, and NDJSON JSON-RPC 2.0 `initialize` `2025-06-18` -> `tools/list` (`10` tools) -> `tools/call` -> `resources/read` -> `prompts/get` frames).
+- **Lazy WAI-ARIA Trace Simulator (`site/src/components/GoldfishMcpShowcase.tsx`):** Added `#goldfish-loop` (`scroll-mt-20`) with `role="tablist"`, `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation, interactive steppers (`goldfish-step-*` / `mcp-trace-step-*`), copy command (`goldfish-loop-copy-cmd`), `#loop=` deep-link copy (`goldfish-loop-copy-link`), `goldfish-mcp-loop.svg` embed (`width={1120}`, `height={460}`, `aspectRatio: "1120 / 460"`), and `text-slate-400`+ WCAG AA contrast.
+- **App, Palette, Ecosystem & GitHub Pages Wiring (`site/src/App.tsx`, `CommandPalette.tsx`, `EcosystemHub.tsx`, `docs/index.html`):** Preserved `Navbar.tsx` (`8` links, `65px` single-row) and `VisualArchitectureStrip.tsx` (`2x2 + 2x2`), wired `VALID_LOOP_IDS` + `#loop=` deep-linking + named `lazy(` `<Suspense>` fallback, `CommandPalette` `copy-run` (`--target`) & `#loop=` jumps, `EcosystemHub` `ecosystem-goldfish-loop-link`, and `#goldfish-mcp-proof` in `docs/index.html` (`88,199 / 90,500` bytes).
+
+#### M2 — Visual Proof SVG, `origin/master` Guides, Launch Kit, Index & Sync (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Goldfish & MCP Loop SVG (`assets/goldfish-mcp-loop.svg` + byte-for-byte mirror `site/public/goldfish-mcp-loop.svg`):** Added `15,859`-byte `viewBox="0 0 1120 460"` `v0.5.0` diagram (`01 Lock & Slice DAG` -> `02 Fresh-Context Agent` -> `03 Stdio MCP JSON-RPC 2.0` -> `04 Convergence & Halt Gates`); `66` `<text>` nodes verified via headless Chrome `getBBox()` with `0` `viewBox-overflow` and `0` `rect-overflow`, minimum text contrast `5.67:1`, zero `#475569`/`#64748b` fills, and zero XSS/external URLs.
+- **Strict `origin/master` `v0.5.0` Guides & Distribution (`marketing/`):**
+  - `marketing/guides/goldfish-autonomous-run-loop.md`: Quickstart (`node examples/04-autonomous-run-loop/run.ts`), CLI flags vs SDK `RunLoopOptions.plateauLimit` boundary, `RunStopReason` matrix (`passed`, `plateau`, `contract_tampered`, `quota_exceeded`, etc.), `snapshotProtectedFiles()` SHA-256 anti-tamper guard, both `kvfmt-cli` (`9/12 -> 19/19`) and `pulseboard-fullstack` (`38.0% -> 69.0% -> 89.0% -> 100.0%`), embedding `../../assets/goldfish-mcp-loop.svg` and linking `mcp-agent-loop-playbook.md`.
+  - `marketing/guides/visual-image-video-parity.md`: Quickstart (`node examples/02-web-image-rebuild/run.ts`), pure-Node PNG vs optional `sharp`/`playwright`/`ffmpeg`, `inv-img-dimensions`/`inv-img-layout` (`minLayoutIoU: 0.75`)/`inv-img-perceptual` (`minSSIM: 0.85`), default soft-warn vs `--strict`, `--mode reskin` WCAG 2.1 thresholds (`4.5:1` normal / `3.0:1` large text for AA default, `7.0:1` normal / `4.5:1` large text for AAA), monotonic video alignment (`--scene-threshold 0.18`, `--max-frames 12`), and `128 / 128` vs `0 / 128` proof.
+  - `marketing/launches/github-discussions-and-changelog.md`: Copy-ready `v0.5.0` Release Notes / Changelog Digest & GitHub Discussions "Show & Tell" / RFC (`31` CLI subcommands, `10` MCP tools / `4` resources / `2` prompts, `128 / 128` vs `0 / 128`, `0 runtime dependencies`, `nguyenthanhthe/vibecode-anything@v0.4.0`).
+- **Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Indexed all 3 new docs + `../assets/goldfish-mcp-loop.svg` and appended `## [MKT-C10] -> Tech & Orca Sync`.
+
+#### M3 — Cycle 10 Truth & SEO/A11y Regression Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Added all 5 Cycle 10 `origin/master` files (`goldfish-autonomous-run-loop.md`, `visual-image-video-parity.md`, `github-discussions-and-changelog.md`, `goldfishMcpData.ts`, `GoldfishMcpShowcase.tsx`) to `strictMasterOnlyFiles`, asserted `RunStopReason` / JSON-RPC / `run` flag scoping & required tokens, and enforced `goldfish-mcp-loop.svg` mirror/contrast/bounds, lazy `GoldfishMcpShowcase` split, `#loop=` deep-linking, WAI-ARIA `tablist`, `Navbar` 8-link preservation, and `docs/index.html` `#goldfish-mcp-proof` (`< 90,500` bytes).
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS `site/dist/assets/index-Bwi2YmAS.js` (`42,992` bytes) / `site/dist/assets/index-CzSnzXQb.js` (`43,064` bytes, `< 46,080` bytes / `45 KiB`), `GoldfishMcpShowcase-BJf2eimQ.js` (`34,985` bytes async chunk), **`0` `three-` / `gsap-` / `lenis-` requests** under `prefers-reduced-motion: reduce`.
+  - `docs/index.html`: **`88,199 / 90,500` bytes** (`2,301` bytes headroom, zero external requests/errors, `docs/demo/index.html` untouched).
+  - `assets/goldfish-mcp-loop.svg`: `15,859` bytes (`SHA-256 b47e19d2...` identical across `assets/`, `site/public/`, `site/dist/`); headless Chrome `getBBox()` confirmed `66` `<text>` nodes with **`0` overflows** and minimum contrast **`5.67:1`**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`46 / 46` passed** (`17/17` `marketing-truth` + `17/17` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Headless Chrome QA at `1440x900`, `1024x768`, `375x812`, `65px` single-row `Navbar`, `#goldfish-loop` WAI-ARIA tabs/steppers/deep-links, `Ctrl+K` jump, and standalone `docs/index.html` `#goldfish-mcp-proof`: **PASS** (with WCAG AA/AAA threshold wording in `marketing/guides/visual-image-video-parity.md` verified against `src/core/visual-semantic.ts:310-312`).

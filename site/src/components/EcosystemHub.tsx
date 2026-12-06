@@ -196,9 +196,18 @@ export function EcosystemHub() {
                 <Wrench className="h-4 w-4" aria-hidden="true" />
                 <span>Stdio MCP Server — {MCP_TOOLS.length} Native Differential Tools</span>
               </div>
-              <span className="font-mono text-xs text-slate-400">
-                + 4 resources (contract, spec, last-report, report) · 2 prompts
-              </span>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
+                <span className="text-slate-400">
+                  + 4 resources (contract, spec, last-report, report) · 2 prompts
+                </span>
+                <a
+                  href="#goldfish-loop"
+                  data-testid="ecosystem-goldfish-loop-link"
+                  className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-950/30 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 transition-colors hover:border-cyan-400/70 hover:text-cyan-100"
+                >
+                  Inspect Goldfish &amp; JSON-RPC 2.0 Trace →
+                </a>
+              </div>
             </div>
 
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">

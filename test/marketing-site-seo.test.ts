@@ -82,6 +82,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
+    "goldfish-mcp-loop.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -99,6 +100,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
+    "goldfish-mcp-loop.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -116,6 +118,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
+    "goldfish-mcp-loop.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -253,6 +256,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "redteam-hardening-preview.svg",
       "report-artifacts-anatomy.svg",
       "live-compare-preview.svg",
+      "goldfish-mcp-loop.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
@@ -269,6 +273,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "v05-capabilities-card.svg",
     "ci-vault-export-gate.svg",
     "report-artifacts-anatomy.svg",
+    "goldfish-mcp-loop.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, v05Svg), "utf8");
@@ -285,6 +290,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "redteam-hardening-preview.svg",
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
+    "goldfish-mcp-loop.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -473,6 +479,7 @@ test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist acce
     "ConfigExportWorkbench.tsx",
     "CaseStudiesShowcase.tsx",
     "ReportExplorerShowcase.tsx",
+    "GoldfishMcpShowcase.tsx",
   ]) {
     const src = fs.readFileSync(path.join(siteSrcDir, "components", tabComponent), "utf8");
     for (const required of [
@@ -630,6 +637,7 @@ test("Cycle 6 bundle split, preload budget, and deep-link ID parity in site/src/
     "InteractiveTerminal",
     "ConfigExportWorkbench",
     "ReportExplorerShowcase",
+    "GoldfishMcpShowcase",
     "EcosystemHub",
     "Footer",
     "CommandPalette",
@@ -1198,4 +1206,182 @@ test("Cycle 9 VisualArchitectureStrip 2x2+2x2 live-compare-preview.svg and useSm
       "site/dist/live-compare-preview.svg must match assets/live-compare-preview.svg"
     );
   }
+});
+
+test("Cycle 10 GoldfishMcpShowcase, #loop= deep-linking, goldfish-mcp-loop.svg bounds, bundle split, and docs/index.html #goldfish-mcp-proof", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const loopCompPath = path.join(siteSrcDir, "components", "GoldfishMcpShowcase.tsx");
+  const loopDataPath = path.join(siteSrcDir, "data", "goldfishMcpData.ts");
+  const appPath = path.join(siteSrcDir, "App.tsx");
+  const palettePath = path.join(siteSrcDir, "components", "CommandPalette.tsx");
+  const ecosystemPath = path.join(siteSrcDir, "components", "EcosystemHub.tsx");
+  const navbarPath = path.join(siteSrcDir, "components", "Navbar.tsx");
+
+  assert.equal(fs.existsSync(loopCompPath), true, "Expected site/src/components/GoldfishMcpShowcase.tsx to exist");
+  assert.equal(fs.existsSync(loopDataPath), true, "Expected site/src/data/goldfishMcpData.ts to exist");
+
+  const appSource = fs.readFileSync(appPath, "utf8");
+  assert.match(appSource, /const\s+GoldfishMcpShowcase\s*=\s*lazy\(/, "App.tsx must lazy-load GoldfishMcpShowcase");
+  assert.match(
+    appSource,
+    /<Suspense\b[\s\S]*?<GoldfishMcpShowcase\b/,
+    "App.tsx must wrap GoldfishMcpShowcase in <Suspense>"
+  );
+
+  const validLoopIdsMatch = appSource.match(/export const VALID_LOOP_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validLoopIdsMatch, "Expected VALID_LOOP_IDS export in site/src/App.tsx");
+  const appLoopIds = [...validLoopIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+
+  const loopDataSource = fs.readFileSync(loopDataPath, "utf8");
+  const loopDataBlock = loopDataSource.match(
+    /export const GOLDFISH_LOOP_SCENARIOS:\s*GoldfishLoopScenario\[\]\s*=\s*\[([\s\S]*?)\n\];/
+  );
+  assert.ok(loopDataBlock, "Expected GOLDFISH_LOOP_SCENARIOS export in site/src/data/goldfishMcpData.ts");
+  const dataLoopIds = [...loopDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.equal(
+    dataLoopIds.length,
+    4,
+    `Expected 4 GOLDFISH_LOOP_SCENARIOS entries in goldfishMcpData.ts, got ${dataLoopIds.length}`
+  );
+  assert.deepEqual(
+    appLoopIds,
+    dataLoopIds,
+    "VALID_LOOP_IDS in App.tsx must match GOLDFISH_LOOP_SCENARIOS IDs in goldfishMcpData.ts"
+  );
+
+  assert.ok(appSource.includes("#loop="), "site/src/App.tsx must support #loop= URL hash deep-linking");
+  const plainHashesMatch = appSource.match(/const PLAIN_SECTION_HASHES\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(plainHashesMatch, "Expected PLAIN_SECTION_HASHES in site/src/App.tsx");
+  assert.ok(
+    plainHashesMatch[1].includes('"goldfish-loop"'),
+    'PLAIN_SECTION_HASHES in site/src/App.tsx must include "goldfish-loop"'
+  );
+  assert.ok(
+    appSource.includes("onSelectLoopMode"),
+    "App.tsx must wire onSelectLoopMode into CommandPalette"
+  );
+
+  const paletteSource = fs.readFileSync(palettePath, "utf8");
+  assert.ok(paletteSource.includes("onSelectLoopMode"), "CommandPalette.tsx must accept onSelectLoopMode");
+  assert.ok(paletteSource.includes("#goldfish-loop"), "CommandPalette.tsx must include #goldfish-loop jump");
+  for (const loopId of ["converge-cli", "halt-plateau", "halt-tamper", "mcp-stdio-trace"]) {
+    assert.ok(paletteSource.includes(loopId), `CommandPalette.tsx must include loop mode "${loopId}"`);
+  }
+
+  const ecosystemSource = fs.readFileSync(ecosystemPath, "utf8");
+  assert.ok(
+    ecosystemSource.includes("ecosystem-goldfish-loop-link"),
+    'EcosystemHub.tsx must expose data-testid="ecosystem-goldfish-loop-link"'
+  );
+  assert.ok(
+    ecosystemSource.includes('href="#goldfish-loop"'),
+    'EcosystemHub.tsx must link to href="#goldfish-loop"'
+  );
+
+  const navbarSource = fs.readFileSync(navbarPath, "utf8");
+  const navLinksMatch = navbarSource.match(/const NAV_LINKS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(navLinksMatch, "Expected NAV_LINKS in Navbar.tsx");
+  const navLinksCount = [...navLinksMatch[1].matchAll(/\{\s*href:/g)].length;
+  assert.equal(navLinksCount, 8, `Navbar.tsx must remain at 8 NAV_LINKS (65px single-row), got ${navLinksCount}`);
+
+  const loopCompSource = fs.readFileSync(loopCompPath, "utf8");
+  assert.match(
+    loopCompSource,
+    /\bid=["']goldfish-loop["']/,
+    'GoldfishMcpShowcase.tsx must expose id="goldfish-loop"'
+  );
+  assert.match(
+    loopCompSource,
+    /\bscroll-mt-(?:20|\d+)\b/,
+    "GoldfishMcpShowcase.tsx must retain scroll-mt-20 on #goldfish-loop"
+  );
+  for (const hook of [
+    "goldfish-loop-section",
+    "goldfish-loop-tab-",
+    "goldfish-loop-copy-link",
+    "goldfish-loop-copy-cmd",
+    "goldfish-step-",
+  ]) {
+    assert.ok(
+      loopCompSource.includes(hook),
+      `GoldfishMcpShowcase.tsx must expose data-testid hook "${hook}"`
+    );
+  }
+  const svgImgTags = [...loopCompSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  const loopSvgImg = svgImgTags.find((tag) => tag.includes("goldfish-mcp-loop.svg"));
+  assert.ok(loopSvgImg, "GoldfishMcpShowcase.tsx must embed goldfish-mcp-loop.svg");
+  assert.match(loopSvgImg, /\bwidth=\{?\d+\}?/, "goldfish-mcp-loop.svg <img> must declare width");
+  assert.match(loopSvgImg, /\bheight=\{?\d+\}?/, "goldfish-mcp-loop.svg <img> must declare height");
+  assert.match(loopSvgImg, /\baspectRatio\s*:/, "goldfish-mcp-loop.svg <img> must declare aspectRatio");
+
+  // SVG bounds & origin/master purity for assets/goldfish-mcp-loop.svg
+  const loopSvgPath = path.join(ASSETS_DIR, "goldfish-mcp-loop.svg");
+  const loopSvgNorm = fs.readFileSync(loopSvgPath, "utf8").replace(/\r\n/g, "\n");
+  assert.match(loopSvgNorm, /viewBox=["']0 0 1120 460["']/, "goldfish-mcp-loop.svg must use viewBox 0 0 1120 460");
+  assert.match(loopSvgNorm, /\bwidth=["']1120["']/, "goldfish-mcp-loop.svg must declare width=1120");
+  assert.match(loopSvgNorm, /\bheight=["']460["']/, "goldfish-mcp-loop.svg must declare height=460");
+  assert.match(loopSvgNorm, /\brole=["']img["']/, "goldfish-mcp-loop.svg must declare role=\"img\"");
+  assert.match(loopSvgNorm, /<title\b/, "goldfish-mcp-loop.svg must declare <title>");
+  assert.match(loopSvgNorm, /<desc\b/, "goldfish-mcp-loop.svg must declare <desc>");
+  assert.equal(/\bPreview\b/i.test(loopSvgNorm), false, "goldfish-mcp-loop.svg must not claim Preview");
+  assert.equal(loopSvgNorm.includes("feat/team-technical"), false, "goldfish-mcp-loop.svg must not reference feat/team-technical");
+
+  const monoTexts = [...loopSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(monoTexts.length >= 4, `Expected >= 4 dense mono column rows in goldfish-mcp-loop.svg, got ${monoTexts.length}`);
+  for (const m of monoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense mono SVG row "${m[2].trim()}" must keep font-size < 8.5 to avoid column overflow, got ${fontSize}`
+    );
+  }
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const tag of preloads) {
+      assert.equal(
+        /(?:three|gsap)-/i.test(tag),
+        false,
+        `site/dist/index.html must not eagerly modulepreload three- or gsap- chunks: ${tag}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 46_080,
+      `Entry bundle ${entryFiles[0]} must be strictly < 46,080 bytes (45 KiB), got ${entrySize} bytes`
+    );
+    assert.equal(
+      jsFiles.some((f) => /^GoldfishMcpShowcase-.*\.js$/i.test(f)),
+      true,
+      "Expected async GoldfishMcpShowcase-*.js chunk in site/dist/assets/"
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(docsStat.size > 0 && docsStat.size < 90_500, `docs/index.html must be < 90,500 bytes, got ${docsStat.size}`);
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.ok(docsHtml.includes('id="goldfish-mcp-proof"'), 'docs/index.html must expose #goldfish-mcp-proof');
+  assert.ok(
+    docsHtml.includes('data-copy-target="code-goldfish-mcp"'),
+    'docs/index.html must expose data-copy-target="code-goldfish-mcp"'
+  );
+  assert.ok(
+    docsHtml.includes("examples/04-autonomous-run-loop"),
+    "docs/index.html must link to examples/04-autonomous-run-loop"
+  );
 });

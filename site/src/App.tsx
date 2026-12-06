@@ -10,6 +10,7 @@ import type { CheatCaseId } from "./data/caughtCheatingData";
 import type { WorkbenchTabId } from "./data/workbenchData";
 import type { CaseStudyId } from "./data/caseStudiesData";
 import type { ReportTabId } from "./data/reportExplorerData";
+import type { GoldfishLoopId } from "./data/goldfishMcpData";
 
 const PipelineShowcase = lazy(() =>
   import("./components/PipelineShowcase").then((m) => ({ default: m.PipelineShowcase }))
@@ -50,6 +51,9 @@ const ReportExplorerShowcase = lazy(() =>
 );
 const EcosystemHub = lazy(() =>
   import("./components/EcosystemHub").then((m) => ({ default: m.EcosystemHub }))
+);
+const GoldfishMcpShowcase = lazy(() =>
+  import("./components/GoldfishMcpShowcase").then((m) => ({ default: m.GoldfishMcpShowcase }))
 );
 const Footer = lazy(() =>
   import("./components/Footer").then((m) => ({ default: m.Footer }))
@@ -97,11 +101,19 @@ export const VALID_REPORT_IDS = [
   "diagnose-flake",
 ] as const satisfies readonly ReportTabId[];
 
+export const VALID_LOOP_IDS = [
+  "converge-cli",
+  "halt-plateau",
+  "halt-tamper",
+  "mcp-stdio-trace",
+] as const satisfies readonly GoldfishLoopId[];
+
 const VALID_DOMAINS = new Set<DomainKey>(VALID_DOMAIN_IDS);
 const VALID_CHEAT_CASES = new Set<CheatCaseId>(VALID_CHEAT_IDS);
 const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(VALID_WORKBENCH_IDS);
 const VALID_CASE_STUDIES = new Set<CaseStudyId>(VALID_CASE_IDS);
 const VALID_REPORTS = new Set<ReportTabId>(VALID_REPORT_IDS);
+const VALID_LOOPS = new Set<GoldfishLoopId>(VALID_LOOP_IDS);
 
 const PLAIN_SECTION_HASHES = new Set([
   "hero",
@@ -116,6 +128,7 @@ const PLAIN_SECTION_HASHES = new Set([
   "workbench",
   "report-explorer",
   "ecosystem",
+  "goldfish-loop",
 ]);
 
 type ParsedDeepLink =
@@ -124,6 +137,7 @@ type ParsedDeepLink =
   | { kind: "case"; caseId: CaseStudyId }
   | { kind: "workbench"; tab: WorkbenchTabId }
   | { kind: "report"; tab: ReportTabId }
+  | { kind: "loop"; loopId: GoldfishLoopId }
   | { kind: "section"; selector: string }
   | null;
 
@@ -149,6 +163,10 @@ function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
   if (trimmed.startsWith("report=")) {
     const candidate = trimmed.slice("report=".length) as ReportTabId;
     return VALID_REPORTS.has(candidate) ? { kind: "report", tab: candidate } : null;
+  }
+  if (trimmed.startsWith("loop=")) {
+    const candidate = trimmed.slice("loop=".length) as GoldfishLoopId;
+    return VALID_LOOPS.has(candidate) ? { kind: "loop", loopId: candidate } : null;
   }
   if (PLAIN_SECTION_HASHES.has(trimmed)) {
     return { kind: "section", selector: `#${trimmed}` };
@@ -222,6 +240,11 @@ export function App() {
     if (typeof window === "undefined") return "pass-parity";
     const parsed = parseDeepLinkHash(window.location.hash);
     return parsed?.kind === "report" ? parsed.tab : "pass-parity";
+  });
+  const [activeLoopId, setActiveLoopId] = useState<GoldfishLoopId>(() => {
+    if (typeof window === "undefined") return "converge-cli";
+    const parsed = parseDeepLinkHash(window.location.hash);
+    return parsed?.kind === "loop" ? parsed.loopId : "converge-cli";
   });
   const [bugByDomain, setBugByDomain] = useState<Record<DomainKey, boolean>>(INITIAL_DOMAIN_BUGS);
   const [runSignal, setRunSignal] = useState(0);
@@ -387,6 +410,9 @@ export function App() {
       } else if (parsed.kind === "report") {
         setActiveReportTab(parsed.tab);
         runScroll("#report-explorer");
+      } else if (parsed.kind === "loop") {
+        setActiveLoopId(parsed.loopId);
+        runScroll("#goldfish-loop");
       } else if (parsed.kind === "section") {
         runScroll(parsed.selector);
       }
@@ -462,6 +488,17 @@ export function App() {
   const handleSelectReportTabFromPalette = (tab: ReportTabId) => {
     handleSelectReportTab(tab);
     scrollToSection("#report-explorer");
+  };
+
+  const handleSelectLoopId = (loopId: GoldfishLoopId) => {
+    if (!VALID_LOOPS.has(loopId)) return;
+    setActiveLoopId(loopId);
+    window.history.replaceState(null, "", `#loop=${loopId}`);
+  };
+
+  const handleSelectLoopFromPalette = (loopId: GoldfishLoopId) => {
+    handleSelectLoopId(loopId);
+    scrollToSection("#goldfish-loop");
   };
 
   const handleToggleDomainBug = (domain: DomainKey) => {
@@ -658,6 +695,18 @@ export function App() {
           >
             <EcosystemHub />
           </Suspense>
+
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="goldfish-loop"
+                minHeight="780px"
+                label="Loading Autonomous Goldfish Loop & MCP Trace Simulator"
+              />
+            }
+          >
+            <GoldfishMcpShowcase activeId={activeLoopId} onSelectId={handleSelectLoopId} />
+          </Suspense>
         </main>
 
         <Suspense
@@ -687,6 +736,7 @@ export function App() {
               onSelectWorkbenchTab={handleSelectWorkbenchTabFromPalette}
               onSelectCaseStudy={handleSelectCaseStudyFromPalette}
               onSelectReportTab={handleSelectReportTabFromPalette}
+              onSelectLoopMode={handleSelectLoopFromPalette}
             />
           </Suspense>
         )}

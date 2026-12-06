@@ -16,6 +16,7 @@ import { CACHE_BENCHMARK, TOTAL_MUTANTS } from "../data/benchmarkData";
 import type { WorkbenchTabId } from "../data/workbenchData";
 import type { CaseStudyId } from "../data/caseStudiesData";
 import type { ReportTabId } from "../data/reportExplorerData";
+import type { GoldfishLoopId } from "../data/goldfishMcpData";
 
 interface CommandItem {
   id: string;
@@ -41,6 +42,7 @@ interface CommandPaletteProps {
   onSelectWorkbenchTab?: (tab: WorkbenchTabId) => void;
   onSelectCaseStudy?: (caseId: CaseStudyId) => void;
   onSelectReportTab?: (tab: ReportTabId) => void;
+  onSelectLoopMode?: (id: GoldfishLoopId) => void;
 }
 
 export function CommandPalette({
@@ -57,6 +59,7 @@ export function CommandPalette({
   onSelectWorkbenchTab,
   onSelectCaseStudy,
   onSelectReportTab,
+  onSelectLoopMode,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -346,6 +349,78 @@ export function CommandPalette({
         keywords: "ecosystem mcp claude cursor antigravity codex windsurf sdk action",
         action: () => navigateToSection("#ecosystem"),
       },
+      {
+        id: "nav-goldfish-loop",
+        group: "Navigation",
+        label: "Jump to Goldfish Loop & Stdio MCP Trace",
+        detail: "Fresh-context run convergence, plateau/tamper halts & JSON-RPC 2.0 wire trace",
+        keywords: "goldfish loop run mcp json-rpc trace plateau tamper vault",
+        action: () => navigateToSection("#goldfish-loop"),
+      },
+      {
+        id: "nav-loop-converge",
+        group: "Navigation",
+        label: "Goldfish Loop: Convergence (0 -> 100%)",
+        detail: "examples/04-autonomous-run-loop & 38.0% -> 100.0% slice progression",
+        keywords: "loop converge goldfish run mock-agent kvfmt pulseboard",
+        action: () => {
+          if (onSelectLoopMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectLoopMode("converge-cli");
+            onClose();
+          } else {
+            navigateToSection("#goldfish-loop");
+          }
+        },
+      },
+      {
+        id: "nav-loop-plateau",
+        group: "Navigation",
+        label: "Goldfish Loop: Plateau & Quota Halts",
+        detail: "isStagnant() plateauLimit: 3 & QUOTA_EXCEEDED_RE stop guards",
+        keywords: "loop plateau quota halt stagnant runstopreason",
+        action: () => {
+          if (onSelectLoopMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectLoopMode("halt-plateau");
+            onClose();
+          } else {
+            navigateToSection("#goldfish-loop");
+          }
+        },
+      },
+      {
+        id: "nav-loop-tamper",
+        group: "Navigation",
+        label: "Goldfish Loop: Anti-Tamper SHA-256 Guard",
+        detail: "snapshotProtectedFiles() & CONTRACT_TAMPERED immediate abort",
+        keywords: "loop tamper contract_tampered sha256 snapshotprotectedfiles",
+        action: () => {
+          if (onSelectLoopMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectLoopMode("halt-tamper");
+            onClose();
+          } else {
+            navigateToSection("#goldfish-loop");
+          }
+        },
+      },
+      {
+        id: "nav-loop-mcp-trace",
+        group: "Navigation",
+        label: "Stdio MCP: JSON-RPC 2.0 Wire Trace",
+        detail: "initialize (2025-06-18) -> tools/list (10) -> vibecode_verify -> resources/read",
+        keywords: "loop mcp stdio json-rpc initialize tools call resources read",
+        action: () => {
+          if (onSelectLoopMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectLoopMode("mcp-stdio-trace");
+            onClose();
+          } else {
+            navigateToSection("#goldfish-loop");
+          }
+        },
+      },
 
       // Oracle Simulation
       {
@@ -472,15 +547,39 @@ export function CommandPalette({
       {
         id: "copy-run",
         group: "Quick-Copy CLI",
-        label: "Copy: vibecode-anything run --agent claude --strict",
+        label: "Copy: vibecode-anything run --target \"node ./candidate-app.ts\" --agent claude --strict",
         detail: "Launch Goldfish fresh-context autonomous rebuild loop",
         keywords: "copy run goldfish claude autonomous",
-        copyText: "vibecode-anything run --agent claude --max-iterations 5 --strict --cache",
+        copyText:
+          'vibecode-anything run --target "node ./candidate-app.ts" --agent claude --max-iterations 5 --strict --cache',
         action: () =>
           copyCommand(
             "copy-run",
-            "vibecode-anything run --agent claude --max-iterations 5 --strict --cache"
+            'vibecode-anything run --target "node ./candidate-app.ts" --agent claude --max-iterations 5 --strict --cache'
           ),
+      },
+      {
+        id: "copy-run-mock",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything run --agent mock:... --max-iterations 4",
+        detail: "Run deterministic offline Goldfish loop against mock-agent.mjs",
+        keywords: "copy run mock goldfish offline loop",
+        copyText:
+          'vibecode-anything run --target "node ./candidate-app.ts" --agent "mock:examples/04-autonomous-run-loop/mock-agent.mjs" --max-iterations 4 --strict',
+        action: () =>
+          copyCommand(
+            "copy-run-mock",
+            'vibecode-anything run --target "node ./candidate-app.ts" --agent "mock:examples/04-autonomous-run-loop/mock-agent.mjs" --max-iterations 4 --strict'
+          ),
+      },
+      {
+        id: "copy-mcp",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything mcp",
+        detail: "Start newline-delimited JSON-RPC 2.0 stdio MCP server",
+        keywords: "copy mcp stdio json-rpc server",
+        copyText: "vibecode-anything mcp",
+        action: () => copyCommand("copy-mcp", "vibecode-anything mcp"),
       },
       {
         id: "copy-doctor",

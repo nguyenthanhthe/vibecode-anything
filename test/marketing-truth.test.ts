@@ -595,6 +595,19 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
         }
       }
     }
+    if (inv.commandOrFlag === "run" && !inv.flags.includes("help") && !inv.flags.includes("h") && inv.flags.length > 0) {
+      if (inv.previewScoped) {
+        assert.ok(
+          inv.flags.includes("target") || inv.flags.includes("target-map") || inv.flags.includes("config"),
+          `Preview \`run\` CLI invocation must include --target, --target-map, or --config at ${inv.file}:${inv.line} (${inv.raw})`
+        );
+      } else {
+        assert.ok(
+          inv.flags.includes("target") || inv.flags.includes("target-map"),
+          `\`run\` CLI invocation must include --target or --target-map at ${inv.file}:${inv.line} (${inv.raw}); cmdRun requires --target or --target-map`
+        );
+      }
+    }
   }
 
   assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md launch/comparison/guide files to exist");
@@ -666,16 +679,21 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/launches/product-hunt.md",
     "marketing/launches/video-and-linkedin-kit.md",
     "marketing/launches/newsletter-and-podcast-pitch.md",
+    "marketing/launches/github-discussions-and-changelog.md",
     "marketing/guides/mcp-agent-loop-playbook.md",
     "marketing/guides/agent-prompt-pack.md",
     "marketing/guides/github-actions-sarif-and-badges.md",
+    "marketing/guides/goldfish-autonomous-run-loop.md",
+    "marketing/guides/visual-image-video-parity.md",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
     "site/src/data/benchmarkData.ts",
     "site/src/data/reportExplorerData.ts",
+    "site/src/data/goldfishMcpData.ts",
     "site/src/components/ConfigExportWorkbench.tsx",
     "site/src/components/BenchmarkArena.tsx",
     "site/src/components/ReportExplorerShowcase.tsx",
+    "site/src/components/GoldfishMcpShowcase.tsx",
     "docs/index.html",
   ];
   for (const rel of strictMasterOnlyFiles) {
@@ -1713,5 +1731,433 @@ test("Cycle 9 live-compare-preview.md and periodic audit prerequisites in compar
   assert.ok(
     vsPbt.includes("Where `fast-check`, `Hypothesis`, and Fuzzers Win"),
     "vs-property-based-and-fuzzing.md must retain its PBT/Fuzzers prerequisites subsection"
+  );
+});
+
+test("Cycle 10 Goldfish loop + stdio MCP trace data, run flag scoping, and origin/master guides uphold truth", async () => {
+  const masterCli = loadCliSurface();
+  const mcp = loadMcpSurface();
+  assert.equal(mcp.tools.length, 10, `Expected 10 MCP tools in src/mcp/server.ts, got ${mcp.tools.length}`);
+
+  const goldfishDataPath = path.join(SITE_SRC_DIR, "data", "goldfishMcpData.ts");
+  assert.equal(fs.existsSync(goldfishDataPath), true, "Expected site/src/data/goldfishMcpData.ts to exist");
+  const goldfishSource = fs.readFileSync(goldfishDataPath, "utf8");
+
+  const goldfishMod = (await import(pathToFileURL(goldfishDataPath).href)) as {
+    GOLDFISH_LOOP_SCENARIOS?: Array<{
+      id: string;
+      command?: string;
+      iterations?: Array<{
+        iteration: number;
+        label?: string;
+        parityPct?: number | string;
+        hardSummary?: string;
+        gateStatus?: string;
+        detail?: string;
+      }>;
+      mcpTrace?: Array<{
+        step?: number;
+        method?: string;
+        direction?: string;
+        payload?: string;
+        note?: string;
+      }>;
+      [key: string]: unknown;
+    }>;
+  };
+
+  assert.ok(
+    Array.isArray(goldfishMod.GOLDFISH_LOOP_SCENARIOS),
+    "site/src/data/goldfishMcpData.ts must export GOLDFISH_LOOP_SCENARIOS array"
+  );
+  const scenarios = goldfishMod.GOLDFISH_LOOP_SCENARIOS;
+  const expectedIds = ["converge-cli", "halt-plateau", "halt-tamper", "mcp-stdio-trace"];
+  assert.deepEqual(
+    scenarios.map((s) => s.id),
+    expectedIds,
+    `GOLDFISH_LOOP_SCENARIOS must define exact 4 IDs in order: ${expectedIds.join(", ")}`
+  );
+
+  const convergeScenario = scenarios.find((s) => s.id === "converge-cli");
+  assert.ok(convergeScenario, "Expected converge-cli scenario");
+  assert.ok(
+    Array.isArray(convergeScenario.iterations) && convergeScenario.iterations.length === 4,
+    `converge-cli must define 4 iterations, got ${convergeScenario.iterations?.length ?? 0}`
+  );
+  const convergeText = JSON.stringify(convergeScenario);
+  for (const tok of ["9/12", "19/19", "75.0%", "100.0%", "passed"]) {
+    assert.ok(convergeText.includes(tok), `converge-cli scenario must include "${tok}"`);
+  }
+  assert.ok(
+    goldfishSource.includes("pulseboard-fullstack") &&
+      goldfishSource.includes("38.0%") &&
+      goldfishSource.includes("100.0%"),
+    "goldfishMcpData.ts must distinctly reference pulseboard-fullstack 38.0% -> 100.0% curve"
+  );
+
+  const plateauScenario = scenarios.find((s) => s.id === "halt-plateau");
+  assert.ok(plateauScenario, "Expected halt-plateau scenario");
+  assert.ok(JSON.stringify(plateauScenario).includes("plateau"), "halt-plateau must reference plateau stop reason");
+
+  const tamperScenario = scenarios.find((s) => s.id === "halt-tamper");
+  assert.ok(tamperScenario, "Expected halt-tamper scenario");
+  const tamperText = JSON.stringify(tamperScenario);
+  assert.ok(
+    tamperText.includes("contract_tampered") || tamperText.includes("CONTRACT_TAMPERED"),
+    "halt-tamper must reference contract_tampered / CONTRACT_TAMPERED"
+  );
+
+  const mcpScenario = scenarios.find((s) => s.id === "mcp-stdio-trace");
+  assert.ok(mcpScenario, "Expected mcp-stdio-trace scenario");
+  assert.ok(
+    Array.isArray(mcpScenario.mcpTrace) && mcpScenario.mcpTrace.length >= 4,
+    "mcp-stdio-trace must include >= 4 mcpTrace JSON-RPC steps"
+  );
+  const mcpText = JSON.stringify(mcpScenario);
+  for (const rpcToken of [
+    "2025-06-18",
+    "initialize",
+    "tools/list",
+    "tools/call",
+    "resources/read",
+    "prompts/get",
+    "vibecode_verify",
+    "vibecode_diagnose",
+    "vibecode://spec",
+    "vibecode_fix_failures",
+  ]) {
+    assert.ok(mcpText.includes(rpcToken), `mcp-stdio-trace must include "${rpcToken}"`);
+  }
+  assert.match(goldfishSource, /\b10\b[^.\n]*\btools?\b/i, "goldfishMcpData.ts must state 10 MCP tools");
+  for (const tool of mcp.tools) {
+    assert.ok(
+      goldfishSource.includes(`"${tool}"`),
+      `goldfishMcpData.ts must list origin/master MCP tool "${tool}"`
+    );
+  }
+  for (const resource of mcp.resources) {
+    assert.ok(
+      goldfishSource.includes(`"${resource}"`),
+      `goldfishMcpData.ts must list origin/master MCP resource "${resource}"`
+    );
+  }
+  for (const prompt of mcp.prompts) {
+    assert.ok(
+      goldfishSource.includes(`"${prompt}"`),
+      `goldfishMcpData.ts must list origin/master MCP prompt "${prompt}"`
+    );
+  }
+
+  // Gate 2 regression guard: validate parsed JSON-RPC 2.0 payloads in mcp-stdio-trace against src/mcp/server.ts
+  const extractJsonObjects = (payload: string): Array<Record<string, unknown>> => {
+    const cleaned = payload
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    const objs: Array<Record<string, unknown>> = [];
+    let depth = 0;
+    let start = -1;
+    let inStr = false;
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (inStr) {
+        if (ch === "\\") {
+          i++;
+          continue;
+        }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === "{") {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0 && start !== -1) {
+          objs.push(JSON.parse(cleaned.slice(start, i + 1)) as Record<string, unknown>);
+          start = -1;
+        }
+      }
+    }
+    return objs;
+  };
+
+  assert.equal(
+    goldfishSource.includes("api-routes"),
+    false,
+    'goldfishMcpData.ts must not use invalid sliceId "api-routes"'
+  );
+  for (const forbiddenToken of ['"vaultPath"', '"failingCount"', '"truncated"']) {
+    assert.equal(
+      goldfishSource.includes(forbiddenToken),
+      false,
+      `goldfishMcpData.ts must not contain fabricated MCP key ${forbiddenToken}`
+    );
+  }
+
+  const forbiddenTopLevelStructuredKeys = ["vaultPath", "failingCount", "truncated", "cache", "failures"];
+  const initStep = mcpScenario.mcpTrace?.find((s) => s.method === "initialize");
+  assert.ok(initStep?.payload, "Expected initialize step in mcpTrace");
+  const initObjs = extractJsonObjects(initStep.payload);
+  const initResp = initObjs.find((o) => o.result && typeof o.result === "object") as
+    | { result: { capabilities?: Record<string, { listChanged?: boolean }> } }
+    | undefined;
+  assert.ok(initResp?.result?.capabilities, "initialize response must include result.capabilities");
+  assert.equal(initResp.result.capabilities.tools?.listChanged, false, "initialize tools.listChanged must be false");
+  assert.equal(
+    initResp.result.capabilities.resources?.listChanged,
+    false,
+    "initialize resources.listChanged must be false"
+  );
+  assert.equal(initResp.result.capabilities.prompts?.listChanged, false, "initialize prompts.listChanged must be false");
+
+  const toolsListStep = mcpScenario.mcpTrace?.find((s) => s.method === "tools/list");
+  assert.ok(toolsListStep?.payload, "Expected tools/list step in mcpTrace");
+  const toolsListResp = extractJsonObjects(toolsListStep.payload).find(
+    (o) => o.result && typeof o.result === "object"
+  ) as { result: { tools?: unknown[] } } | undefined;
+  assert.ok(Array.isArray(toolsListResp?.result?.tools), "tools/list response must return result.tools array");
+  assert.equal(toolsListResp.result.tools.length, 10, "tools/list response must contain 10 tools");
+  for (const toolEntry of toolsListResp.result.tools) {
+    assert.equal(
+      typeof toolEntry === "object" && toolEntry !== null && !Array.isArray(toolEntry),
+      true,
+      "tools/list response entries must be tool descriptor objects"
+    );
+  }
+  assert.deepEqual(
+    toolsListResp.result.tools.map((t) => (t as { name?: string }).name),
+    mcp.tools,
+    "tools/list response tool names must match src/mcp/server.ts TOOLS"
+  );
+
+  const verifyStep = mcpScenario.mcpTrace?.find((s) => s.method?.includes("vibecode_verify"));
+  assert.ok(verifyStep?.payload, "Expected vibecode_verify step in mcpTrace");
+  const verifyResp = extractJsonObjects(verifyStep.payload).find(
+    (o) => o.result && typeof o.result === "object"
+  ) as { result: { structuredContent?: Record<string, unknown> } } | undefined;
+  const verifySc = verifyResp?.result?.structuredContent;
+  assert.ok(verifySc && typeof verifySc === "object", "vibecode_verify response must include structuredContent");
+  for (const reqKey of [
+    "schemaVersion",
+    "passed",
+    "total",
+    "parity",
+    "compositeScore",
+    "hard",
+    "soft",
+    "gate",
+    "nextAction",
+    "results",
+  ]) {
+    assert.ok(reqKey in verifySc, `vibecode_verify structuredContent must include "${reqKey}"`);
+  }
+  for (const badKey of forbiddenTopLevelStructuredKeys) {
+    assert.equal(badKey in verifySc, false, `vibecode_verify structuredContent must not fabricate "${badKey}"`);
+  }
+
+  const diagnoseStep = mcpScenario.mcpTrace?.find((s) => s.method?.includes("vibecode_diagnose"));
+  assert.ok(diagnoseStep?.payload, "Expected vibecode_diagnose step in mcpTrace");
+  const diagnoseResp = extractJsonObjects(diagnoseStep.payload).find(
+    (o) => o.result && typeof o.result === "object"
+  ) as { result: { structuredContent?: Record<string, unknown> } } | undefined;
+  const diagnoseSc = diagnoseResp?.result?.structuredContent;
+  assert.ok(diagnoseSc && typeof diagnoseSc === "object", "vibecode_diagnose response must include structuredContent");
+  for (const reqKey of [
+    "ok",
+    "tool",
+    "contractName",
+    "gate",
+    "totalDiagnosed",
+    "categoryCounts",
+    "repairBrief",
+    "generatedAt",
+  ]) {
+    assert.ok(reqKey in diagnoseSc, `vibecode_diagnose structuredContent must include "${reqKey}"`);
+  }
+  for (const badKey of forbiddenTopLevelStructuredKeys) {
+    assert.equal(badKey in diagnoseSc, false, `vibecode_diagnose structuredContent must not fabricate "${badKey}"`);
+  }
+
+  // Ensure any vibecode_* tool/prompt references in goldfishMcpData.ts are valid origin/master MCP identifiers
+  const allowedMcpNames = new Set([...mcp.tools, ...mcp.prompts]);
+  for (const match of goldfishSource.matchAll(/\bvibecode_[a-z0-9_]+\b/g)) {
+    assert.ok(
+      allowedMcpNames.has(match[0]),
+      `goldfishMcpData.ts references unknown or preview-only MCP identifier "${match[0]}"`
+    );
+  }
+
+  // Ensure RunStopReason tokens cited in goldfishMcpData.ts match src/core/run.ts
+  const runTsSource = fs.readFileSync(path.join(ROOT, "src", "core", "run.ts"), "utf8");
+  const stopReasonMatch = runTsSource.match(/export type RunStopReason\s*=([\s\S]*?);/);
+  assert.ok(stopReasonMatch, "Expected RunStopReason union in src/core/run.ts");
+  const validStopReasons = new Set([...stopReasonMatch[1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]));
+  assert.ok(validStopReasons.has("passed") && validStopReasons.has("plateau") && validStopReasons.has("contract_tampered"));
+  for (const reason of validStopReasons) {
+    assert.ok(
+      goldfishSource.includes(`"${reason}"`),
+      `goldfishMcpData.ts must cover RunStopReason "${reason}" from src/core/run.ts`
+    );
+  }
+  for (const m of goldfishSource.matchAll(/stoppedReason["']?\s*:\s*["']([a-z_]+)["']/g)) {
+    assert.ok(validStopReasons.has(m[1]), `Invalid stoppedReason "${m[1]}" in goldfishMcpData.ts`);
+  }
+
+  // Reject unsupported `vibecode-anything run` flags across all Cycle 10 files
+  const invalidRunFlags = new Set([
+    "config",
+    "device",
+    "no-default-probes",
+    "serve",
+    "wait-on",
+    "serve-timeout",
+    "plateau-limit",
+  ]);
+  const cycle10CliFiles = [
+    "site/src/data/goldfishMcpData.ts",
+    "site/src/components/GoldfishMcpShowcase.tsx",
+    "site/src/components/CommandPalette.tsx",
+    "docs/index.html",
+    "marketing/guides/goldfish-autonomous-run-loop.md",
+    "marketing/guides/visual-image-video-parity.md",
+    "marketing/launches/github-discussions-and-changelog.md",
+  ];
+  for (const rel of cycle10CliFiles) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const segments = rel.endsWith(".md")
+      ? extractMarkdownCodeSegments(content)
+      : rel.endsWith(".html")
+        ? extractHtmlCodeSegments(content)
+        : extractTsStringAndCodeSegments(content);
+    for (const seg of segments) {
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, masterCli, () => false);
+      for (const inv of extracted) {
+        assert.equal(inv.previewScoped, false, `${rel}:${inv.line} must not be preview-scoped (${inv.raw})`);
+        if (inv.commandOrFlag === "run") {
+          for (const fl of inv.flags) {
+            assert.equal(
+              invalidRunFlags.has(fl),
+              false,
+              `${rel}:${inv.line} passes unsupported \`run --${fl}\` flag (${inv.raw})`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Verify Cycle 10 marketing/ guides & launch kit
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  const cycle10Docs: Array<{ rel: string; requiredTokens: string[] }> = [
+    {
+      rel: "marketing/guides/goldfish-autonomous-run-loop.md",
+      requiredTokens: [
+        "examples/04-autonomous-run-loop/run.ts",
+        "9/12",
+        "19/19",
+        "38.0%",
+        "100.0%",
+        "plateau",
+        "contract_tampered",
+        "goldfish-mcp-loop.svg",
+      ],
+    },
+    {
+      rel: "marketing/guides/visual-image-video-parity.md",
+      requiredTokens: [
+        "examples/02-web-image-rebuild/run.ts",
+        "minSSIM",
+        "minLayoutIoU",
+        "reskin",
+        "scene-threshold",
+        "128 / 128",
+        "0 / 128",
+      ],
+    },
+    {
+      rel: "marketing/launches/github-discussions-and-changelog.md",
+      requiredTokens: [
+        "128 / 128",
+        "0 / 128",
+        "0 runtime dependencies",
+        "nguyenthanhthe/vibecode-anything@v0.4.0",
+      ],
+    },
+  ];
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  assert.ok(
+    marketingReadme.includes("goldfish-mcp-loop.svg"),
+    "marketing/README.md must index assets/goldfish-mcp-loop.svg"
+  );
+
+  for (const docSpec of cycle10Docs) {
+    const abs = path.join(ROOT, docSpec.rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${docSpec.rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${docSpec.rel}`
+    );
+    for (const tok of docSpec.requiredTokens) {
+      assert.ok(content.includes(tok), `${docSpec.rel} must include "${tok}"`);
+    }
+    const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
+    assert.ok(
+      marketingReadme.includes(relFromMarketing),
+      `marketing/README.md must link to "${relFromMarketing}"`
+    );
+  }
+
+  // Gate 2 regression guard: CommandPalette copy-run commands & goldfishMcpData run commands must include --target/--target-map
+  const paletteSource = fs.readFileSync(path.join(SITE_SRC_DIR, "components", "CommandPalette.tsx"), "utf8");
+  const copyRunMatches = [...paletteSource.matchAll(/copyText:\s*["'`](vibecode-anything\s+run[^"'`]+)["'`]/g)].map(
+    (m) => m[1]
+  );
+  assert.ok(copyRunMatches.length >= 1, "Expected copyText vibecode-anything run entries in CommandPalette.tsx");
+  for (const cmd of copyRunMatches) {
+    assert.match(
+      cmd,
+      /\s--target(?:-map)?\b/,
+      `CommandPalette.tsx run copyText must include --target or --target-map: ${cmd}`
+    );
+  }
+  for (const s of scenarios) {
+    if (s.command && /^vibecode-anything\s+run\b/.test(s.command)) {
+      assert.match(
+        s.command,
+        /\s--target(?:-map)?\b/,
+        `goldfishMcpData.ts scenario "${s.id}" run command must include --target or --target-map: ${s.command}`
+      );
+    }
+  }
+
+  // Gate 2 regression guard: visual-image-video-parity.md must state 7.0:1 / 4.5:1 for WCAG AAA (not 4.5:1 / 3.0:1)
+  const visualGuide = fs.readFileSync(path.join(MARKETING_DIR, "guides", "visual-image-video-parity.md"), "utf8");
+  assert.ok(
+    visualGuide.includes("7.0:1") && visualGuide.includes("4.5:1"),
+    "marketing/guides/visual-image-video-parity.md must document 7.0:1 and 4.5:1 WCAG AAA contrast thresholds"
+  );
+  assert.match(
+    visualGuide,
+    /7\.0:1[^.\n]*4\.5:1[^.\n]*AAA/i,
+    "marketing/guides/visual-image-video-parity.md must tie 7.0:1 / 4.5:1 specifically to AAA"
+  );
+  assert.equal(
+    /AA\s*\/\s*AAA[^.\n]*3\.0:1/i.test(visualGuide),
+    false,
+    "marketing/guides/visual-image-video-parity.md must not conflate AA/AAA under 4.5:1 / 3.0:1"
   );
 });
