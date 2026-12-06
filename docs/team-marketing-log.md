@@ -211,3 +211,42 @@
   - Headless Chrome `getBBox()` across all `7` active SVGs (`6` in `assets/` + `site/public/og-image.svg`): **`0` `viewBox-overflow`, `0` `rect-overflow`**.
   - Reduced-motion (`prefers-reduced-motion: reduce`): **`0` `three-*.js` / `0` `gsap-*.js` / `0` `lenis-*.js` network requests**.
   - Deep-link & Keyboard QA (`1440x900`, `1024x768`, `375x812`): `12` deep-link runs landing at `rectTop === 72` (clearing `64px` fixed `Navbar`), keyboard `#main-content` skip link, `CommandPalette` `Tab` trap + `Escape` focus restore + navigation focus suppression, `Navbar` mobile drawer `Escape` + focus restore, and standalone `docs/index.html`: **PASS**.
+
+
+---
+
+## [MKT-C7] Cycle 7 — Reproducible Case Studies Explorer, `[SHIP-T2M-C3]` Red-Team Preview, Distribution Kits & Truth Tests (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 6 `df43674`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `6035893` / `bc29edd` (`[SHIP-T2M-C3]` Deep Red-Team Hardening, Offline Dogfood & `-214` Net Lines) alongside `a9b6364` (`[SHIP-T2M-C1]`) and `7b87d2d` (`[SHIP-T2M-C2]`)
+
+### Cycle 7 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Reproducible Case Studies & Dogfood Explorer (`site/src/**`, `docs/index.html`)
+- **Lazy Case Studies Showcase (`site/src/data/caseStudiesData.ts` + `site/src/components/CaseStudiesShowcase.tsx`):** Interactive `#case-studies` section with `#case=<id>` deep-linking (`ex01-cli`, `ex02-web-image`, `ex03-gron`, `ex14-caught-cheating`, and badged `Preview · feat/team-technical @ 6035893` `preview-cycle3-dogfood`), WAI-ARIA `tablist`/`tabpanel` (`ArrowLeft`/`ArrowRight`/`Home`/`End`), `case-study-copy-link`, and `case-study-copy-cmd`.
+- **Navigation, Palette, 3-Up Preview Strip & `docs/index.html` (`App.tsx`, `Navbar.tsx`, `CommandPalette.tsx`, `VisualArchitectureStrip.tsx`, `docs/index.html`):** Preserved `< 45 kB` initial entry JS split (`import type` + `React.lazy`), added `#case-studies` nav link (`1024px` + `1440px` single-line fit) and `Cmd+K` jump items, upgraded `VisualArchitectureStrip` Preview row to 3-up adding `redteam-hardening-preview.svg`, and added compact `origin/master` walkthrough repro links to `docs/index.html` (`< 90,500` bytes).
+
+#### M2 — Visual Proof SVG, Distribution Kits, Index & Tech Comms (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Visual Proof SVG (`assets/redteam-hardening-preview.svg` + byte-for-byte mirror `site/public/redteam-hardening-preview.svg`):** Added `viewBox="0 0 1120 460"` diagram badged `PREVIEW · feat/team-technical @ 6035893`, `20/20 red-team locks`, `-214 net lines`, `Not yet on master` across 4 stages (`01 · SSRF & DNS Pinning`, `02 · Bounded I/O & Locks`, `03 · Scrubbing & Proto`, `04 · Offline Dogfood`); `64` `<text>` nodes verified via headless Chrome `getBBox()` with `0` `viewBox-overflow` and `0` `rect-overflow`, all text fills `>= #94a3b8`, and `0` XSS/external URLs.
+- **Strict `origin/master` `v0.5.0` Distribution Kits (`marketing/`):**
+  - `marketing/comparisons/vs-snapshot-and-e2e.md`: Contrasts golden `.snap` & single-layer E2E scripts against SHA-256 tamper locks, `~/.vibecode-vault/`, exit-`0` CLI math drops (`examples/01-cli-rebuild`), HTTP `200` GraphQL partial errors, and perceptual `--strict` SSIM + XY-Cut IoU (`examples/02-web-image-rebuild`), citing `128 / 128` vs `0 / 128` (`18` tasks, `80` invariants, `9` categories), `0` runtime deps, and `@v0.4.0` Action pin.
+  - `marketing/guides/agent-prompt-pack.md`: Copy-ready Claude Code, Cursor, Antigravity & Codex prompts (`discover` -> `lock` -> `verify --strict` -> `lock --check` and Goldfish `diagnose --brief` -> `vibecode_fix_failures` -> `verify --strict --cache`) enforcing exact `10` tools / `4` resources / `2` prompts, `vars?`/`skipFixtures?`, `--config` scope, and `flake --target` rules.
+  - `marketing/launches/video-and-linkedin-kit.md`: 60-second demo video storyboard (`0:00–0:60` across `examples/14-caught-ai-cheating/run.ts --pretty`, `~/.vibecode-vault/`, `docs/demo/index.html`, and `benchmarks/run.ts`) + 3 LinkedIn/engineering post variants.
+- **`[SHIP-T2M-C3]` Preview Guide, Index & Sync (`marketing/guides/redteam-dogfood-preview.md`, `marketing/README.md`, `comms/marketing-to-tech.md`):**
+  - Documented `[SHIP-T2M-C3]` (`6035893`) with top-15-line `> [!IMPORTANT]` not-yet-merged banner, `node examples/tech-cycle3-dogfood/run.ts` walkthrough, `-214` net lines across `30` files, `20/20` `test/adversarial-cycle3-redteam.test.ts`, `1201/1202` `npm test`, `128/128` vs `0/128` (`2.53x` `--cache`), `379/379` `docs/sdk.md`, and `77`-line `SKILL.md`.
+  - Updated `marketing/README.md` index and appended `## [MKT-C7] -> Tech & Orca Sync` in `comms/marketing-to-tech.md` (`[REQ-M2T-001]`..`[REQ-M2T-006]`).
+
+#### M3 — Cycle 7 Regression Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Enforced Cycle 7 truth, `Preview · feat/team-technical @ 6035893` isolation, zero-puffery, `redteam-hardening-preview.svg` mirror/contrast, `#case-studies` / `#case=` deep-linking & WAI-ARIA tablist hooks, 3-up `VisualArchitectureStrip`, `< 46,080`-byte entry JS ceiling, and `docs/index.html` repro link invariants.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS `site/dist/assets/index-DbRhLhDf.js` = **`39,300` bytes** (`< 46,080` bytes / `45 KiB`), `CaseStudiesShowcase-C1HSXLyp.js` = `18,684` bytes async chunk, zero `three-`/`gsap-` `modulepreload` tags, **`0` `three-*.js` / `0` `gsap-*.js` / `0` `lenis-*.js` requests** under `prefers-reduced-motion: reduce`.
+  - `docs/index.html`: **`85,213 / 90,500` bytes** (`5,287` bytes headroom, zero external requests/errors, pure shell copy in `#code-repro-proof`).
+  - `assets/redteam-hardening-preview.svg`: `15,777` bytes, byte-for-byte identical to `site/public/redteam-hardening-preview.svg` (`SHA-256 6208c681...`), headless Chrome `getBBox()` **`0` `viewBox-overflow` / `0` `rect-overflow` / `0` `#475569`/`#64748b` text fills** across all `6` mirrored showcase SVGs.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`40 / 40` passed** (`0` failed, `0` skipped).
+  - Full `npm test`: **`1,164 / 1,165` non-quarantined pass** (`1,163 / 1,166` under `--test-concurrency=4`, with `test/cycle12-consolidation-gauntlet.test.ts` passing `4/4` isolated, `1` skipped, and sole pre-existing quarantined `origin/master` failure `test/image-oracle.test.ts:261` fixed on `feat/team-technical @ 7b87d2d`).
+- **Gate 2 — Cold-Start Reviewer & Empirical Challenger Chrome QA:**
+  - `1440x900`, `1024x768`, `375x812`, single-row `65px` `Navbar` at `1024px` & `1440px`, cold `/#case=ex14-caught-cheating` & `/#case=preview-cycle3-dogfood` at `71.7px`, WAI-ARIA `ArrowLeft`/`ArrowRight`/`Home`/`End`, `Ctrl+K` jump with zero snap-back, `6/6` `VisualArchitectureStrip` SVGs, and standalone `docs/index.html`: **PASS**.

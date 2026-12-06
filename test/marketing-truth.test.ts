@@ -142,6 +142,7 @@ function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
     "marketing/guides/record-proxy-preview.md",
     "marketing/launches/record-proxy-teaser.md",
     "marketing/guides/managed-serve-preview.md",
+    "marketing/guides/redteam-dogfood-preview.md",
   ]);
   if (!allowedFiles.has(rel)) return false;
   const header = content.split(/\r?\n/).slice(0, 15).join("\n");
@@ -596,6 +597,7 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/record-proxy-preview.md",
     "marketing/launches/record-proxy-teaser.md",
     "marketing/guides/managed-serve-preview.md",
+    "marketing/guides/redteam-dogfood-preview.md",
   ];
   for (const rel of previewDocs) {
     const abs = path.join(ROOT, rel);
@@ -615,6 +617,19 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
         invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.flags.includes("wait-on")),
         `Expected ${rel} to document a valid preview invocation with --wait-on`
       );
+    } else if (rel === "marketing/guides/redteam-dogfood-preview.md") {
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.commandOrFlag === "record"),
+        `Expected ${rel} to document a valid \`vibecode-anything record\` preview invocation`
+      );
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.flags.includes("serve")),
+        `Expected ${rel} to document a valid preview invocation with --serve`
+      );
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.flags.includes("wait-on")),
+        `Expected ${rel} to document a valid preview invocation with --wait-on`
+      );
     } else {
       assert.ok(
         invocations.some((inv) => inv.file === rel && inv.commandOrFlag === "record"),
@@ -625,9 +640,12 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
 
   const strictMasterOnlyFiles = [
     "marketing/comparisons/vs-llm-as-judge.md",
+    "marketing/comparisons/vs-snapshot-and-e2e.md",
     "marketing/launches/devto-architecture-deepdive.md",
     "marketing/launches/product-hunt.md",
+    "marketing/launches/video-and-linkedin-kit.md",
     "marketing/guides/mcp-agent-loop-playbook.md",
+    "marketing/guides/agent-prompt-pack.md",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
     "site/src/data/benchmarkData.ts",
@@ -1354,4 +1372,108 @@ test("Cycle 6 subtle puffery zero-hype enforcement and marketing guide/compariso
     vsSelf.includes("caught-cheating-ab.png"),
     "marketing/comparisons/vs-self-written-tests.md must cross-link caught-cheating-ab.png"
   );
+});
+
+test("Cycle 7 caseStudiesData.ts, redteam-dogfood-preview.md, and origin/master distribution kits uphold truth and preview isolation", () => {
+  const caseDataPath = path.join(SITE_SRC_DIR, "data", "caseStudiesData.ts");
+  assert.equal(fs.existsSync(caseDataPath), true, "Expected site/src/data/caseStudiesData.ts to exist");
+  const caseData = fs.readFileSync(caseDataPath, "utf8").replace(/\r\n/g, "\n");
+
+  const expectedCaseIds = [
+    "ex01-cli",
+    "ex02-web-image",
+    "ex03-gron",
+    "ex14-caught-cheating",
+    "preview-cycle3-dogfood",
+  ];
+  for (const id of expectedCaseIds) {
+    assert.ok(caseData.includes(`id: "${id}"`), `caseStudiesData.ts must define case ID "${id}"`);
+  }
+
+  const masterExampleDirs = [
+    "examples/01-cli-rebuild",
+    "examples/02-web-image-rebuild",
+    "examples/03-gron-cli-rebuild",
+    "examples/14-caught-ai-cheating",
+  ];
+  for (const exDir of masterExampleDirs) {
+    assert.ok(caseData.includes(exDir), `caseStudiesData.ts must reference repo example "${exDir}"`);
+    assert.equal(
+      fs.existsSync(path.join(ROOT, exDir, "run.ts")),
+      true,
+      `Expected ${exDir}/run.ts to exist in repository`
+    );
+  }
+  assert.ok(
+    caseData.includes("examples/tech-cycle3-dogfood/run.ts"),
+    "caseStudiesData.ts must reference examples/tech-cycle3-dogfood/run.ts"
+  );
+
+  const previewIdx = caseData.indexOf('id: "preview-cycle3-dogfood"');
+  assert.ok(previewIdx !== -1, "Expected preview-cycle3-dogfood block in caseStudiesData.ts");
+  const previewBlock = caseData.slice(previewIdx);
+  assert.match(previewBlock, /\bPreview\b/, "preview-cycle3-dogfood must be badged Preview");
+  assert.ok(
+    previewBlock.includes("feat/team-technical"),
+    "preview-cycle3-dogfood must be badged feat/team-technical"
+  );
+  assert.ok(
+    previewBlock.includes("6035893"),
+    "preview-cycle3-dogfood must cite commit 6035893"
+  );
+
+  const redteamGuidePath = path.join(MARKETING_DIR, "guides", "redteam-dogfood-preview.md");
+  assert.equal(fs.existsSync(redteamGuidePath), true, "Expected marketing/guides/redteam-dogfood-preview.md");
+  const redteamGuide = fs.readFileSync(redteamGuidePath, "utf8");
+  for (const token of [
+    "20/20",
+    "-214",
+    "1201/1202",
+    "379/379",
+    "examples/tech-cycle3-dogfood/run.ts",
+    "redteam-hardening-preview.svg",
+  ]) {
+    assert.ok(
+      redteamGuide.includes(token),
+      `marketing/guides/redteam-dogfood-preview.md must document "${token}"`
+    );
+  }
+
+  const masterCli = loadCliSurface();
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  const newMasterDocs = [
+    "marketing/comparisons/vs-snapshot-and-e2e.md",
+    "marketing/guides/agent-prompt-pack.md",
+    "marketing/launches/video-and-linkedin-kit.md",
+  ];
+  for (const rel of newMasterDocs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected a concrete runnable command or repo verification path in first 15 non-empty lines of ${rel}`
+    );
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, masterCli, isPreviewAtLine);
+      for (const inv of extracted) {
+        assert.equal(
+          inv.previewScoped,
+          false,
+          `${rel}:${inv.line} must not contain preview-scoped invocation (${inv.raw})`
+        );
+      }
+    }
+  }
 });

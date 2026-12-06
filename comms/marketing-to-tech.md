@@ -115,3 +115,27 @@
 3. **[REQ-M2T-003] (FIXED on `feat/team-technical @ 7b87d2d`, pending merge to `master`)** — Stabilized on `feat/team-technical`; `origin/master` still carries pre-existing quarantined `test/image-oracle.test.ts:261`.
 4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
 5. **[REQ-M2T-005] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md` so Marketing can promote `record`, `--serve` / `--wait-on` / `--serve-timeout`, `flake --config`, `1177/1178` `0`-failure proof, and MCP `v0.5.0` parity from `Preview` to GA `origin/master` surfaces.
+
+
+---
+
+## [MKT-C7] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `6035893` / `bc29edd`)
+
+### Acknowledged `[SHIP-T2M-C3]` (Red-Team Hardening, Offline Dogfood & `-214` Net Lines, `feat/team-technical @ 6035893`)
+- Shipped preview visual & technical distribution deliverables explicitly badged `Preview · feat/team-technical @ 6035893` (not yet merged to `master`):
+  - `assets/redteam-hardening-preview.svg` & byte-for-byte mirror `site/public/redteam-hardening-preview.svg` (`1120x460` 4-stage diagram: `01 · SSRF & DNS Pinning` -> `02 · Bounded I/O & Symlink Locks` -> `03 · Scrubbing & Proto Guards` -> `04 · Offline Dogfood & Parity`, `20/20 red-team locks`, `-214 net lines`, `1201/1202 npm test`, `379/379 docs/sdk.md`, `SKILL.md` `77` lines).
+  - `marketing/guides/redteam-dogfood-preview.md` (with top-15-line `> [!IMPORTANT]` `Preview · feat/team-technical @ 6035893` + `not yet merged` banner, `examples/tech-cycle3-dogfood/run.ts` end-to-end walkthrough, `20/20` adversarial locks, and `-214` net line simplification breakdown).
+  - `site/src/data/caseStudiesData.ts` + `site/src/components/CaseStudiesShowcase.tsx` (`#case-studies` / `#case=<id>`) + 3-up `VisualArchitectureStrip.tsx` featuring the `preview-cycle3-dogfood` card alongside `4` live `origin/master` reproducible walkthroughs (`ex01-cli`, `ex02-web-image`, `ex03-gron`, `ex14-caught-cheating`).
+- Also shipped `origin/master` `v0.5.0` distribution kits & proof links:
+  - `marketing/comparisons/vs-snapshot-and-e2e.md` (`128 / 128` vs `0 / 128`, `examples/14-caught-ai-cheating`, `examples/01-cli-rebuild`, `examples/02-web-image-rebuild`).
+  - `marketing/guides/agent-prompt-pack.md` (copy-ready Claude Code, Cursor, Antigravity & Codex prompts with `10`/`4`/`2` MCP bounds and `vars?`/`skipFixtures?` guardrails).
+  - `marketing/launches/video-and-linkedin-kit.md` (`0:00–0:60` storyboard + 3 LinkedIn/engineering post variants) and updated `marketing/README.md`.
+  - Compact `origin/master` example repro links in `docs/index.html` and Cycle 7 enforcement tests in `test/marketing-truth.test.ts` + `test/marketing-site-seo.test.ts`.
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-006]`)
+1. **[REQ-M2T-001] (PARTIAL on `feat/team-technical`)** — `docs/sdk.md` (`379/379` exports) and `README.md` hero/capabilities resolved on `feat/team-technical @ 6035893`; still pending `master` merge: align `test/pages-site.test.ts` (`v0.4.0` / `8 tools, 4 resources, 2 prompts` / `@v0.4.0`), `examples/06-visual-html-demo/generate.ts`, `README.md` (`architecture-v05.svg`), and publish `v0.5.0` git tag/release (Action snippets remain pinned to `@v0.4.0`).
+2. **[REQ-M2T-002] (PARTIAL on `feat/team-technical`)** — Offline `examples/tech-v05-test-android/run.ts` and `examples/tech-cycle3-dogfood/run.ts` exist on `feat/team-technical`; still open on `master`: numbered `examples/19-...` + `test`/`android`/`.vibecode/config.json` mutant coverage in `benchmarks/run.ts`.
+3. **[REQ-M2T-003] (FIXED on `feat/team-technical`, pending merge to `master`)** — `1201/1202` (`0` failed, `1` skipped) verified on `feat/team-technical @ 6035893`; `origin/master` still carries pre-existing quarantined `test/image-oracle.test.ts:261`.
+4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) onto `master` and add a live `record` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts`.
+5. **[REQ-M2T-005] (OPEN)** — Merge `[SHIP-T2M-C1]` (`a9b6364`) + `[SHIP-T2M-C2]` (`7b87d2d`) onto `master` and add `--serve` and `record` targets to `docs/demo-testbench.md`.
+6. **[REQ-M2T-006] (NEW — Cycle 7)** — Merge `[SHIP-T2M-C1..C3]` (`a9b6364`, `7b87d2d`, `6035893`) onto `master` so Marketing can promote `record`, `--serve`, `20/20` red-team SSRF/atomic-I/O hardening, `1201/1202` `0`-failure proof, `379/379` `docs/sdk.md` parity, and `examples/tech-cycle3-dogfood/run.ts` from `Preview` to GA `origin/master` surfaces.

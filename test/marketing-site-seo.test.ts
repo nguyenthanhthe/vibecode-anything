@@ -79,6 +79,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "record-mock-symmetry.svg",
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
+    "redteam-hardening-preview.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -93,6 +94,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "record-mock-symmetry.svg",
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
+    "redteam-hardening-preview.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -107,6 +109,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "record-mock-symmetry.svg",
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
+    "redteam-hardening-preview.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -130,6 +133,17 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
   assert.ok(
     managedServeSvg.includes("feat/team-technical"),
     "assets/managed-serve-lifecycle.svg must tag feat/team-technical"
+  );
+
+  const redteamPreviewSvg = fs.readFileSync(path.join(ASSETS_DIR, "redteam-hardening-preview.svg"), "utf8");
+  assert.match(
+    redteamPreviewSvg,
+    /\bPreview\b/i,
+    "assets/redteam-hardening-preview.svg must display Preview badge"
+  );
+  assert.ok(
+    redteamPreviewSvg.includes("feat/team-technical"),
+    "assets/redteam-hardening-preview.svg must tag feat/team-technical"
   );
 
   const ogPngPath = path.join(SITE_PUBLIC_DIR, "og-image.png");
@@ -215,6 +229,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "record-mock-symmetry.svg",
       "managed-serve-lifecycle.svg",
       "ci-vault-export-gate.svg",
+      "redteam-hardening-preview.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
@@ -243,6 +258,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "record-mock-symmetry.svg",
     "managed-serve-lifecycle.svg",
     "ci-vault-export-gate.svg",
+    "redteam-hardening-preview.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -416,7 +432,12 @@ test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist acce
     );
   }
 
-  for (const tabComponent of ["EcosystemHub.tsx", "OraclePlayground.tsx", "ConfigExportWorkbench.tsx"]) {
+  for (const tabComponent of [
+    "EcosystemHub.tsx",
+    "OraclePlayground.tsx",
+    "ConfigExportWorkbench.tsx",
+    "CaseStudiesShowcase.tsx",
+  ]) {
     const src = fs.readFileSync(path.join(siteSrcDir, "components", tabComponent), "utf8");
     for (const required of [
       'role="tablist"',
@@ -567,6 +588,7 @@ test("Cycle 6 bundle split, preload budget, and deep-link ID parity in site/src/
     "PipelineShowcase",
     "VisualArchitectureStrip",
     "CaughtCheatingShowcase",
+    "CaseStudiesShowcase",
     "OraclePlayground",
     "BenchmarkArena",
     "InteractiveTerminal",
@@ -812,4 +834,111 @@ test("Cycle 6 Gate 2 regression guard: no static gsap imports in site/src/ (dyna
     /\bif\s*\(\s*reducedMotion\b/,
     "PipelineShowcase.tsx must gate dynamic gsap loading behind reducedMotion"
   );
+});
+
+test("Cycle 7 CaseStudiesShowcase, #case= deep-linking, 3-up VisualArchitectureStrip, bundle split, and docs/index.html repro links", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const caseCompPath = path.join(siteSrcDir, "components", "CaseStudiesShowcase.tsx");
+  const caseDataPath = path.join(siteSrcDir, "data", "caseStudiesData.ts");
+  const appPath = path.join(siteSrcDir, "App.tsx");
+  const navbarPath = path.join(siteSrcDir, "components", "Navbar.tsx");
+  const stripPath = path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx");
+
+  assert.equal(fs.existsSync(caseCompPath), true, "Expected site/src/components/CaseStudiesShowcase.tsx to exist");
+  assert.equal(fs.existsSync(caseDataPath), true, "Expected site/src/data/caseStudiesData.ts to exist");
+
+  const appSource = fs.readFileSync(appPath, "utf8");
+  const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS export in site/src/App.tsx");
+  const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+
+  const caseDataSource = fs.readFileSync(caseDataPath, "utf8");
+  const caseDataBlock = caseDataSource.match(/export const CASE_STUDIES:\s*CaseStudyItem\[\]\s*=\s*\[([\s\S]*?)\n\];/);
+  assert.ok(caseDataBlock, "Expected CASE_STUDIES export in site/src/data/caseStudiesData.ts");
+  const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.equal(dataCaseIds.length, 5, `Expected 5 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
+
+  assert.ok(appSource.includes("#case="), "site/src/App.tsx must support #case= URL hash deep-linking");
+  const plainHashesMatch = appSource.match(/const PLAIN_SECTION_HASHES\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(plainHashesMatch, "Expected PLAIN_SECTION_HASHES in site/src/App.tsx");
+  assert.ok(
+    plainHashesMatch[1].includes('"case-studies"'),
+    'PLAIN_SECTION_HASHES in site/src/App.tsx must include "case-studies"'
+  );
+
+  const caseCompSource = fs.readFileSync(caseCompPath, "utf8");
+  for (const hook of [
+    "case-studies-section",
+    "case-study-tab-",
+    "case-study-copy-link",
+    "case-study-copy-cmd",
+  ]) {
+    assert.ok(
+      caseCompSource.includes(hook),
+      `CaseStudiesShowcase.tsx must expose data-testid hook "${hook}"`
+    );
+  }
+
+  const navbarSource = fs.readFileSync(navbarPath, "utf8");
+  assert.ok(navbarSource.includes('"#case-studies"'), 'Navbar.tsx must link to "#case-studies"');
+
+  const stripSource = fs.readFileSync(stripPath, "utf8");
+  assert.ok(
+    stripSource.includes("redteam-hardening-preview.svg"),
+    "VisualArchitectureStrip.tsx must render redteam-hardening-preview.svg"
+  );
+  assert.ok(
+    stripSource.includes("lg:grid-cols-3"),
+    "VisualArchitectureStrip.tsx must render diagrams in a 3-up lg:grid-cols-3 grid"
+  );
+  const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.ok(stripImgTags.length >= 6, `Expected >= 6 <img> tags in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`);
+  for (const imgTag of stripImgTags) {
+    assert.match(imgTag, /\bwidth=\{?\d+\}?/, `Every <img> in VisualArchitectureStrip.tsx must declare width: ${imgTag}`);
+    assert.match(imgTag, /\bheight=\{?\d+\}?/, `Every <img> in VisualArchitectureStrip.tsx must declare height: ${imgTag}`);
+    assert.match(imgTag, /\baspectRatio\s*:/, `Every <img> in VisualArchitectureStrip.tsx must declare aspectRatio: ${imgTag}`);
+  }
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const tag of preloads) {
+      assert.equal(
+        /(?:three|gsap)-/i.test(tag),
+        false,
+        `site/dist/index.html must not eagerly modulepreload three- or gsap- chunks: ${tag}`
+      );
+    }
+
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    assert.equal(fs.existsSync(distAssetsDir), true, "Expected site/dist/assets/ to exist");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 46_080,
+      `Entry bundle ${entryFiles[0]} must be strictly < 46,080 bytes (45 KiB), got ${entrySize} bytes`
+    );
+    assert.equal(
+      jsFiles.some((f) => /^CaseStudiesShowcase-.*\.js$/i.test(f)),
+      true,
+      "Expected async CaseStudiesShowcase-*.js chunk in site/dist/assets/"
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(docsStat.size > 0 && docsStat.size < 90_500, `docs/index.html must be < 90,500 bytes, got ${docsStat.size}`);
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const exPath of [
+    "examples/01-cli-rebuild",
+    "examples/02-web-image-rebuild",
+    "examples/03-gron-cli-rebuild",
+    "examples/14-caught-ai-cheating",
+  ]) {
+    assert.ok(docsHtml.includes(exPath), `docs/index.html must include ${exPath}`);
+  }
 });

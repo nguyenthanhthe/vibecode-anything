@@ -14,6 +14,7 @@ import {
 import { DOMAIN_SCENARIOS, type DomainKey } from "../data/playgroundData";
 import { CACHE_BENCHMARK, TOTAL_MUTANTS } from "../data/benchmarkData";
 import type { WorkbenchTabId } from "../data/workbenchData";
+import type { CaseStudyId } from "../data/caseStudiesData";
 
 interface CommandItem {
   id: string;
@@ -37,6 +38,7 @@ interface CommandPaletteProps {
   onToggleSmoothScroll: () => void;
   onSelectPlaygroundDomain: (domain: DomainKey, injectBug?: boolean, run?: boolean) => void;
   onSelectWorkbenchTab?: (tab: WorkbenchTabId) => void;
+  onSelectCaseStudy?: (caseId: CaseStudyId) => void;
 }
 
 export function CommandPalette({
@@ -51,6 +53,7 @@ export function CommandPalette({
   onToggleSmoothScroll,
   onSelectPlaygroundDomain,
   onSelectWorkbenchTab,
+  onSelectCaseStudy,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -119,6 +122,62 @@ export function CommandPalette({
         detail: "STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED & CONTRACT_TAMPERED",
         keywords: "caught cheating stub overfit tamper vault example 14",
         action: () => navigateToSection("#caught-cheating"),
+      },
+      {
+        id: "nav-case-studies",
+        group: "Navigation",
+        label: "Jump to Reproducible Case Studies",
+        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat & Cycle 3 Preview",
+        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood",
+        action: () => navigateToSection("#case-studies"),
+      },
+      {
+        id: "nav-case-ex01",
+        group: "Navigation",
+        label: "Case Study: 01 CLI Rebuild (invoice-cli)",
+        detail: "examples/01-cli-rebuild/ — exit-0 qty multiplier regression caught via diff",
+        keywords: "case study 01 cli invoice rebuild diff",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("ex01-cli");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
+      },
+      {
+        id: "nav-case-ex14",
+        group: "Navigation",
+        label: "Case Study: 14 Caught AI Cheating (rate-cli)",
+        detail: "examples/14-caught-ai-cheating/ — 3 fake greens vs 1 honest 19/19 rebuild",
+        keywords: "case study 14 caught cheating rate cli stub overfit tamper",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("ex14-caught-cheating");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
+      },
+      {
+        id: "nav-case-preview-dogfood",
+        group: "Navigation",
+        label: "Case Study: Preview Cycle 3 Dogfood (feat/team-technical @ 6035893)",
+        detail: "Preview · feat/team-technical @ 6035893 (not yet merged to master) — red-team & record --serve dogfood",
+        keywords: "case study preview cycle3 dogfood redteam feat/team-technical record serve",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("preview-cycle3-dogfood");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
       },
       {
         id: "nav-demo",

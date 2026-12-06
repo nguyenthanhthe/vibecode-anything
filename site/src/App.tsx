@@ -8,6 +8,7 @@ import { useSmoothScroll } from "./hooks/useSmoothScroll";
 import type { DomainKey } from "./data/playgroundData";
 import type { CheatCaseId } from "./data/caughtCheatingData";
 import type { WorkbenchTabId } from "./data/workbenchData";
+import type { CaseStudyId } from "./data/caseStudiesData";
 
 const PipelineShowcase = lazy(() =>
   import("./components/PipelineShowcase").then((m) => ({ default: m.PipelineShowcase }))
@@ -20,6 +21,11 @@ const VisualArchitectureStrip = lazy(() =>
 const CaughtCheatingShowcase = lazy(() =>
   import("./components/CaughtCheatingShowcase").then((m) => ({
     default: m.CaughtCheatingShowcase,
+  }))
+);
+const CaseStudiesShowcase = lazy(() =>
+  import("./components/CaseStudiesShowcase").then((m) => ({
+    default: m.CaseStudiesShowcase,
   }))
 );
 const OraclePlayground = lazy(() =>
@@ -70,9 +76,18 @@ export const VALID_WORKBENCH_IDS = [
   "ci-gate",
 ] as const satisfies readonly WorkbenchTabId[];
 
+export const VALID_CASE_IDS = [
+  "ex01-cli",
+  "ex02-web-image",
+  "ex03-gron",
+  "ex14-caught-cheating",
+  "preview-cycle3-dogfood",
+] as const satisfies readonly CaseStudyId[];
+
 const VALID_DOMAINS = new Set<DomainKey>(VALID_DOMAIN_IDS);
 const VALID_CHEAT_CASES = new Set<CheatCaseId>(VALID_CHEAT_IDS);
 const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(VALID_WORKBENCH_IDS);
+const VALID_CASE_STUDIES = new Set<CaseStudyId>(VALID_CASE_IDS);
 
 const PLAIN_SECTION_HASHES = new Set([
   "hero",
@@ -80,6 +95,7 @@ const PLAIN_SECTION_HASHES = new Set([
   "pipeline",
   "visual-architecture",
   "caught-cheating",
+  "case-studies",
   "playground",
   "benchmarks",
   "terminal",
@@ -90,6 +106,7 @@ const PLAIN_SECTION_HASHES = new Set([
 type ParsedDeepLink =
   | { kind: "playground"; domain: DomainKey }
   | { kind: "cheat"; caseId: CheatCaseId }
+  | { kind: "case"; caseId: CaseStudyId }
   | { kind: "workbench"; tab: WorkbenchTabId }
   | { kind: "section"; selector: string }
   | null;
@@ -104,6 +121,10 @@ function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
   if (trimmed.startsWith("cheat=")) {
     const candidate = trimmed.slice("cheat=".length) as CheatCaseId;
     return VALID_CHEAT_CASES.has(candidate) ? { kind: "cheat", caseId: candidate } : null;
+  }
+  if (trimmed.startsWith("case=")) {
+    const candidate = trimmed.slice("case=".length) as CaseStudyId;
+    return VALID_CASE_STUDIES.has(candidate) ? { kind: "case", caseId: candidate } : null;
   }
   if (trimmed.startsWith("workbench=")) {
     const candidate = trimmed.slice("workbench=".length) as WorkbenchTabId;
@@ -166,6 +187,11 @@ export function App() {
     if (typeof window === "undefined") return "cheat-overfit";
     const parsed = parseDeepLinkHash(window.location.hash);
     return parsed?.kind === "cheat" ? parsed.caseId : "cheat-overfit";
+  });
+  const [selectedCaseStudyId, setSelectedCaseStudyId] = useState<CaseStudyId>(() => {
+    if (typeof window === "undefined") return "ex01-cli";
+    const parsed = parseDeepLinkHash(window.location.hash);
+    return parsed?.kind === "case" ? parsed.caseId : "ex01-cli";
   });
   const [activeWorkbenchTab, setActiveWorkbenchTab] = useState<WorkbenchTabId>(() => {
     if (typeof window === "undefined") return "config";
@@ -294,6 +320,9 @@ export function App() {
       } else if (parsed.kind === "cheat") {
         setSelectedCheatId(parsed.caseId);
         runScroll("#caught-cheating");
+      } else if (parsed.kind === "case") {
+        setSelectedCaseStudyId(parsed.caseId);
+        runScroll("#case-studies");
       } else if (parsed.kind === "workbench") {
         setActiveWorkbenchTab(parsed.tab);
         runScroll("#workbench");
@@ -339,6 +368,17 @@ export function App() {
     if (!VALID_CHEAT_CASES.has(caseId)) return;
     setSelectedCheatId(caseId);
     window.history.replaceState(null, "", `#cheat=${caseId}`);
+  };
+
+  const handleSelectCaseStudy = (caseId: CaseStudyId) => {
+    if (!VALID_CASE_STUDIES.has(caseId)) return;
+    setSelectedCaseStudyId(caseId);
+    window.history.replaceState(null, "", `#case=${caseId}`);
+  };
+
+  const handleSelectCaseStudyFromPalette = (caseId: CaseStudyId) => {
+    handleSelectCaseStudy(caseId);
+    scrollToSection("#case-studies");
   };
 
   const handleSelectWorkbenchTab = (tab: WorkbenchTabId) => {
@@ -447,6 +487,21 @@ export function App() {
           <Suspense
             fallback={
               <SectionFallback
+                id="case-studies"
+                minHeight="780px"
+                label="Loading Reproducible Case Studies"
+              />
+            }
+          >
+            <CaseStudiesShowcase
+              selectedId={selectedCaseStudyId}
+              onSelectCase={handleSelectCaseStudy}
+            />
+          </Suspense>
+
+          <Suspense
+            fallback={
+              <SectionFallback
                 id="playground"
                 minHeight="860px"
                 label="Loading Live Differential Oracle Playground"
@@ -543,6 +598,7 @@ export function App() {
               onToggleSmoothScroll={() => setUserSmoothScroll((prev) => !prev)}
               onSelectPlaygroundDomain={handleSelectDomainFromPalette}
               onSelectWorkbenchTab={handleSelectWorkbenchTabFromPalette}
+              onSelectCaseStudy={handleSelectCaseStudyFromPalette}
             />
           </Suspense>
         )}

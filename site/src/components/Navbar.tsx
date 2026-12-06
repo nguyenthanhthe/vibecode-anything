@@ -9,6 +9,7 @@ interface NavbarProps {
 const NAV_LINKS = [
   { href: "#pipeline", label: "Pipeline" },
   { href: "#caught-cheating", label: "Anti-Cheat" },
+  { href: "#case-studies", label: "Cases" },
   { href: "#playground", label: "Playground" },
   { href: "#benchmarks", label: "Benchmarks" },
   { href: "#terminal", label: "Terminal" },
@@ -87,7 +88,7 @@ export function Navbar({ onOpenPalette, bugInjected }: NavbarProps) {
           </span>
         </a>
 
-        <nav className="hidden shrink-0 items-center gap-2 xl:gap-6 lg:flex" aria-label="Primary navigation">
+        <nav className="hidden shrink-0 items-center gap-2 lg:flex xl:gap-3.5 2xl:gap-4" aria-label="Primary navigation">
           {NAV_LINKS.map((link) => (
             <a
               key={link.href}
