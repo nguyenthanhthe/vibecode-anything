@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything Cycle 6 Red-Team &amp; Config Argv Parity (Preview · feat/team-technical @ 2a4951f)</title>
+  <desc id="desc">Preview architecture diagram for [SHIP-T2M-C6] on feat/team-technical @ 2a4951f (not yet merged to master): 01 Config Argv Parity ([REQ-M2T-007] closed, run / watch / flake --config, CommandSpec string[] targetArgv, Windows &amp; POSIX 0 quoting drift, +0 new CLI flags, -61 src/cli.ts net lines); 02 Affected &amp; MCP ([REQ-M2T-008] verified, verify --affected --config, strict / target[] / targets, docs/sdk.md 695/695 exports, 11 MCP structuredContent schemas); 03 23/23 Red-Team Locks (test/adversarial-cycle6-redteam.test.ts, toJSON() redact + truncated EOF, {{vars.*}} scrub + op===raw order, options.env + symlink/vault locks, nested headers.__proto__ guard); and 04 Dogfood &amp; Proof (examples/tech-cycle6-dogfood/run.ts, compare --domain mcp self vs bad, record to mock to verify to report, 128/128 vs 0/128 at 3.5x --cache, 7/7 walkthroughs, 1272/1273 npm test, 0 runtime dependencies).</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="cycleStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowCycle" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#F59E0B"/>
+  <text x="40" y="35" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">Cycle 6 Red-Team &amp; Config Argv</text>
+
+  <!-- Preview Badge -->
+  <rect x="306" y="18" width="272" height="23" rx="11.5" fill="#451A03" stroke="#F59E0B" stroke-width="1"/>
+  <text x="442" y="33" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#FDE68A">PREVIEW · feat/team-technical @ 2a4951f</text>
+
+  <!-- Header Right Badges -->
+  <rect x="640" y="19" width="154" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="717" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#A7F3D0">1272/1273 npm test</text>
+
+  <rect x="802" y="19" width="140" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="872" y="33.5" text-anchor="middle" class="mono" font-size="9.6" fill="#CBD5E1">23/23 red-team</text>
+
+  <rect x="950" y="19" width="146" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1023" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E0F2FE">Not yet on master</text>
+
+  <!-- ==================== STAGE 1: CONFIG ARGV PARITY ==================== -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">01</text>
+  <text x="74" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Config Argv Parity</text>
+  <text x="38" y="125" class="mono" font-size="8.8" fill="#94A3B8">run / watch / flake --config</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="52" rx="8" fill="#070C16" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="46" y="161" class="mono" font-size="8.6" font-weight="700" fill="#FDE68A">[REQ-M2T-007] Closed</text>
+  <text x="46" y="176" class="mono" font-size="7.8" fill="#CBD5E1">run / watch / flake --config</text>
+  <text x="46" y="189" class="mono" font-size="7.8" fill="#94A3B8">CommandSpec string[] targetArgv</text>
+
+  <rect x="36" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Windows &amp; POSIX Argv</text>
+  <text x="46" y="235" class="mono" font-size="7.8" fill="#7DD3FC">0 shell quoting drift on arrays</text>
+  <text x="46" y="247" class="mono" font-size="7.8" fill="#94A3B8">sourceArgv &amp; targetArgv parity</text>
+
+  <rect x="36" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Zero Surface Bloat</text>
+  <text x="46" y="294" class="mono" font-size="7.8" fill="#6EE7B7">+0 new CLI flags · 33 commands</text>
+  <text x="46" y="306" class="mono" font-size="7.8" fill="#94A3B8">-61 net lines in src/cli.ts</text>
+
+  <rect x="36" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="46" y="337" class="mono" font-size="8" fill="#CBD5E1">src/core/config.ts · run.ts</text>
+  <text x="46" y="350" class="mono" font-size="7.8" fill="#94A3B8">SKILL.md 77 lines · 0 deps</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 2: AFFECTED & MCP ==================== -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#1E1B4B"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#A5B4FC">02</text>
+  <text x="348" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Affected &amp; MCP</text>
+  <text x="312" y="125" class="mono" font-size="8.8" fill="#94A3B8">verify --affected --config</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="52" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.1"/>
+  <text x="320" y="161" class="mono" font-size="8.6" font-weight="700" fill="#7DD3FC">[REQ-M2T-008] Verified</text>
+  <text x="320" y="176" class="mono" font-size="7.8" fill="#E0F2FE">verify --affected --config</text>
+  <text x="320" y="189" class="mono" font-size="7.8" fill="#94A3B8">strict · target[] · targets</text>
+
+  <rect x="310" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Selective Git Impact</text>
+  <text x="320" y="235" class="mono" font-size="7.8" fill="#CBD5E1">Fail-closed global_config check</text>
+  <text x="320" y="247" class="mono" font-size="7.8" fill="#94A3B8">Selective vs full-suite fallback</text>
+
+  <rect x="310" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">SDK &amp; MCP Parity</text>
+  <text x="320" y="294" class="mono" font-size="7.8" fill="#6EE7B7">docs/sdk.md 695/695 exports</text>
+  <text x="320" y="306" class="mono" font-size="7.8" fill="#6EE7B7">11 MCP structuredContent schemas</text>
+
+  <rect x="310" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="320" y="337" class="mono" font-size="8" fill="#CBD5E1">vibecode_compare &amp; RunLoopOpts</text>
+  <text x="320" y="350" class="mono" font-size="7.8" fill="#94A3B8">9 domains · 33 CLI · 11 MCP</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 3: 23/23 RED-TEAM LOCKS ==================== -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">03</text>
+  <text x="622" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">23/23 Red-Team Locks</text>
+  <text x="586" y="125" class="mono" font-size="8.8" fill="#94A3B8">adversarial-cycle6-redteam</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="52" rx="8" fill="#092119" stroke="#10B981" stroke-width="1.1"/>
+  <text x="594" y="161" class="mono" font-size="8.6" font-weight="700" fill="#A7F3D0">MCP Client Guards</text>
+  <text x="594" y="176" class="mono" font-size="7.8" fill="#6EE7B7">toJSON() redact + truncated EOF</text>
+  <text x="594" y="189" class="mono" font-size="7.8" fill="#94A3B8">Fast-fail stdin + rawFrame lock</text>
+
+  <rect x="584" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">MCP Scrubbing &amp; Order</text>
+  <text x="594" y="235" class="mono" font-size="7.8" fill="#CBD5E1">{{vars.*}} scrub + op===raw ord</text>
+  <text x="594" y="247" class="mono" font-size="7.8" fill="#94A3B8">Exact mode dup tool/res/prompt</text>
+
+  <rect x="584" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Env, Symlink &amp; Vault Locks</text>
+  <text x="594" y="294" class="mono" font-size="7.8" fill="#FDE68A">options.env + symlink/vault blk</text>
+  <text x="594" y="306" class="mono" font-size="7.8" fill="#94A3B8">Atomic writeRunHistory + init</text>
+
+  <rect x="584" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="594" y="337" class="mono" font-size="8" fill="#5EEAD4">nested headers.__proto__ guard</text>
+  <text x="594" y="350" class="mono" font-size="7.8" fill="#94A3B8">CONTRACT_INVALID · stabilityMs</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 4: DOGFOOD & PROOF ==================== -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">04</text>
+  <text x="896" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Dogfood &amp; Proof</text>
+  <text x="860" y="125" class="mono" font-size="8.6" fill="#94A3B8">examples/tech-cycle6-dogfood</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="52" rx="8" fill="#070C16" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <text x="868" y="161" class="mono" font-size="8.6" font-weight="700" fill="#7DD3FC">Offline Dogfood (22.04s)</text>
+  <text x="868" y="176" class="mono" font-size="7.8" fill="#CBD5E1">compare --domain mcp self v bad</text>
+  <text x="868" y="189" class="mono" font-size="7.8" fill="#94A3B8">record-&gt;mock-&gt;verify-&gt;report</text>
+
+  <rect x="858" y="203" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Test &amp; Suite Gates</text>
+  <text x="868" y="235" class="mono" font-size="7.8" fill="#6EE7B7">1272/1273 npm test (0 failed)</text>
+  <text x="868" y="247" class="mono" font-size="7.8" fill="#94A3B8">4/4 dogfood · 28/28 docs tests</text>
+
+  <rect x="858" y="262" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Oracle &amp; Cache Benchmark</text>
+  <text x="868" y="294" class="mono" font-size="7.8" fill="#CBD5E1">128/128 vs 0/128 (3.5x --cache)</text>
+  <text x="868" y="306" class="mono" font-size="7.8" fill="#94A3B8">6548.7 ms cold -&gt; 1872.4 ms</text>
+
+  <rect x="858" y="321" width="226" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="868" y="337" class="mono" font-size="8" fill="#E2E8F0">7/7 walkthroughs · 0 residue</text>
+  <text x="868" y="350" class="mono" font-size="7.8" fill="#7DD3FC">0 runtime deps · Node.js &gt;=20</text>
+
+  <!-- Lifecycle Loop Strip (Stage 4 -> Stage 1) -->
+  <path d="M971 375 V412 Q971 420 963 420 H154 Q146 420 146 412 V379" fill="none" stroke="url(#cycleStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowCycle)"/>
+  <rect x="235" y="407" width="650" height="24" rx="12" fill="#0B1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="9.3" font-weight="600" fill="#E2E8F0">Config argv parity -&gt; Affected &amp; 695/695 SDK -&gt; 23/23 red-team locks -&gt; 7/7 dogfood &amp; 128/128 proof</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">Preview feature from origin/feat/team-technical @ 2a4951f ([SHIP-T2M-C6], not yet merged to master)</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>

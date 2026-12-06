@@ -8,7 +8,7 @@ node examples/14-caught-ai-cheating/run.ts --pretty
 node benchmarks/run.ts
 ```
 
-Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical`** drafts (`a9b6364` `record` live HTTP proxy, `7b87d2d` `--serve` managed server lifecycle & `flake --config`, `6035893` `[SHIP-T2M-C3]` red-team SSRF/atomic-I/O hardening & offline dogfood, `bf505cc` `[SHIP-T2M-C4]` `compare` / `vibecode_compare`, and `1c6bb6a` `[SHIP-T2M-C5]` `--domain mcp` / `mcp_protocol` differential engine, not yet merged to `master`).
+Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical`** drafts (`a9b6364` `record` live HTTP proxy, `7b87d2d` `--serve` managed server lifecycle & `flake --config`, `6035893` `[SHIP-T2M-C3]` red-team SSRF/atomic-I/O hardening & offline dogfood, `bf505cc` `[SHIP-T2M-C4]` `compare` / `vibecode_compare`, `1c6bb6a` `[SHIP-T2M-C5]` `--domain mcp` / `mcp_protocol` differential engine, and `2a4951f` `[SHIP-T2M-C6]` `run`/`watch`/`flake` `--config` `CommandSpec` `string[]` parity, `verify --affected --config`, `23/23` red-team locks & `1272/1273` tests, not yet merged to `master`).
 
 ---
 
@@ -63,6 +63,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 | [Red-Team Hardening & Dogfood Preview](guides/redteam-dogfood-preview.md) | `Preview · feat/team-technical @ 6035893` | `[SHIP-T2M-C3]` SSRF/redirect/DNS pinning, bounded HTTP/WS streams, `O_NOFOLLOW` atomic writes, SARIF/JUnit/URL scrubbing, `-214` net lines, `20/20` red-team locks, and offline dogfood (not yet merged to `master`) |
 | [Live A/B Compare Preview Guide](guides/live-compare-preview.md) | `Preview · feat/team-technical @ bf505cc` | `[SHIP-T2M-C4]` zero-residue `compare` CLI + `vibecode_compare` MCP (`11` tools, `10` SDK exports, `--normalize`, `--save`, `examples/tech-live-compare/run.ts`, `1222/1223` tests, not yet merged to `master`) |
 | [MCP Protocol Differential Preview Guide](guides/mcp-differential-preview.md) | `Preview · feat/team-technical @ 1c6bb6a` | `[SHIP-T2M-C5]` zero-dep `--domain mcp` / `mcp_protocol` stdio MCP differential engine (NDJSON/`Content-Length`, `requireCleanStdout`, `4` vault holdouts, self-dogfood `dist/cli.js mcp`, `1244/1245` tests, not yet merged to `master`) |
+| [Cycle 6 Red-Team & Config Argv Preview Guide](guides/cycle6-redteam-and-config-argv-preview.md) | `Preview · feat/team-technical @ 2a4951f` | `[SHIP-T2M-C6]` `run`/`watch`/`flake` `--config` `CommandSpec` `string[]` argv parity (`[REQ-M2T-007]`), `verify --affected --config` (`[REQ-M2T-008]`), `695/695` `docs/sdk.md` & `11` MCP schemas, `23/23` red-team locks, `examples/tech-cycle6-dogfood/run.ts`, `1272/1273` tests, not yet merged to `master` |
 
 ---
 
@@ -90,3 +91,4 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 - [Cycle 3 Red-Team Hardening & Dogfood Preview SVG](../assets/redteam-hardening-preview.svg) (`Preview · feat/team-technical @ 6035893`)
 - [Instant Live A/B Compare Preview SVG](../assets/live-compare-preview.svg) (`Preview · feat/team-technical @ bf505cc`)
 - [MCP Protocol Differential Engine Preview SVG](../assets/mcp-protocol-preview.svg) (`Preview · feat/team-technical @ 1c6bb6a`)
+- [Cycle 6 Red-Team & Config Argv Preview SVG](../assets/cycle6-redteam-config-preview.svg) (`Preview · feat/team-technical @ 2a4951f`)

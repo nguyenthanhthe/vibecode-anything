@@ -541,3 +541,37 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA + All-SVG Audit:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, all `16` SVGs + `11` inline `docs/index.html` SVGs **`0` `getBBox()` overflows**, runtime `aria-pressed`/`aria-expanded`/`aria-live` transitions, `Ctrl+K`, `48/48` `marketing/README.md` links): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C16] Cycle 16 — `[SHIP-T2M-C6]` Preview Showcase, Config Argv & Red-Team Proof + Permanent `export-* --format` Guard (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `2a4951f` / sync `f53edf7` (`[SHIP-T2M-C6]` Cycle 6 Red-Team, Dogfooding & Consolidation)
+
+### Cycle 16 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Web Preview Wiring (`site/src/**`)
+- **Cycle 6 Preview Case Study (`site/src/data/caseStudiesData.ts`, `CaseStudiesShowcase.tsx`, `App.tsx`):** Extended `CaseStudyId` with `"preview-cycle6-redteam"` (`7` items total in `VALID_CASE_IDS` and `CASE_STUDIES`), referencing `examples/tech-cycle6-dogfood/run.ts` and badged `Preview · feat/team-technical @ 2a4951f (not yet merged to master)`. Documented closed `[REQ-M2T-007]` (`run --config .vibecode/config.json` / `watch` / `flake` `CommandSpec` `string[]`), verified `[REQ-M2T-008]` (`verify --affected --config .vibecode/config.json`), `compare --domain mcp`, and the `record` -> `mock` -> `verify --strict` -> `lint --strength` -> `diagnose --brief` -> `export-mcp` -> `report` pipeline, and updated `CaseStudiesShowcase.tsx` subtitle copy to cite Cycle 3 (`6035893`), Cycle 5 (`1c6bb6a`), and Cycle 6 (`2a4951f`).
+- **Command Palette & `2x3` Preview Grid (`site/src/components/CommandPalette.tsx`, `VisualArchitectureStrip.tsx`):** Added `nav-case-preview-cycle6` (`#case=preview-cycle6-redteam`) and `copy-run-config-preview` (`vibecode-anything run --config .vibecode/config.json --strict`) in `CommandPalette.tsx`; updated `VisualArchitectureStrip.tsx` Preview grid (`[SHIP-T2M-C1]` through `[SHIP-T2M-C6]`) by removing `lg:col-span-2` from `mcp-protocol-preview.svg` and adding the 6th Preview `<figure>` for `cycle6-redteam-config-preview.svg` (`1120x460`, `aspectRatio: "1120 / 460"`, `loading="lazy"`), preserving `2` `lg:grid-cols-2` grids (`2x2` Live on master + `2x3` Preview, `0` `lg:grid-cols-3`).
+
+#### M2 — Visual Proof SVG, Preview Guide, Marketing Index & Tech Sync (`assets/`, `site/public/`, `marketing/`, `comms/`, `docs/`)
+- **Cycle 6 Preview SVG (`assets/cycle6-redteam-config-preview.svg` & byte-for-byte mirror `site/public/cycle6-redteam-config-preview.svg`):** Created `15,735`-byte `viewBox="0 0 1120 460"` 4-stage diagram (`01 Config Argv Parity` -> `02 Affected & MCP` -> `03 23/23 Red-Team Locks` -> `04 Dogfood & Proof`), badged `PREVIEW · feat/team-technical @ 2a4951f`, `1272/1273 npm test`, `23/23 red-team`, `Not yet on master`. Headless Chrome `getBBox()` confirmed **`64` `<text>` elements with `0` overflows**, `25` dense `.mono` rows strictly `< 8.5` px (`7.8`–`8.0`), and zero `#475569`/`#64748b` fills.
+- **Preview Guide & Marketing Index (`marketing/guides/cycle6-redteam-and-config-argv-preview.md`, `marketing/README.md`):** Authored `cycle6-redteam-and-config-argv-preview.md` (`7,504` B) with a top-15-line `> [!IMPORTANT]` Preview banner + runnable `node examples/tech-cycle6-dogfood/run.ts` command, embedding `../../assets/cycle6-redteam-config-preview.svg`, documenting `[REQ-M2T-007]`, `[REQ-M2T-008]`, `23/23` red-team locks, `-61` `src/cli.ts` net lines, `695/695` `docs/sdk.md` + `11` MCP schemas, `1272/1273` `npm test`, `4/4` `cycle6-dogfood.test.ts`, `28/28` `examples-docs.test.ts`, `128/128` vs `0/128` (`3.5x` `--cache`), `7/7` `examples/tech-*/run.ts`, `9` domains, `33` CLI (`+0` flags), `11` MCP tools, `77`-line `SKILL.md`, and `0` runtime deps. Updated `marketing/README.md` (`50/50` resolving links: `15/15` `assets/*.svg` + `35/35` `marketing/**/*.md`).
+- **Tech Sync (`comms/marketing-to-tech.md`):** Appended `## [MKT-C16] -> Tech & Orca Sync` closing `[REQ-M2T-007]` & `[REQ-M2T-008]` on `feat/team-technical @ 2a4951f`, expanding `[REQ-M2T-006]` (TOP PRIORITY) to `[SHIP-T2M-C1..C6]`, and carrying forward `[REQ-M2T-001]`..`[REQ-M2T-005]`, `[REQ-M2T-009]`, `[REQ-M2T-010]`.
+
+#### M3 — Permanent Truth, SEO/A11y & `export-* --format` Regression Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Scoped `marketing/guides/cycle6-redteam-and-config-argv-preview.md` in `hasFileLevelPreviewBanner()` and `previewDocs`, added Cycle 16 `[SHIP-T2M-C6]` truth assertions (`preview-cycle6-redteam`, guide metrics, `marketing/README.md`, `docs/index.html` isolation), and added a permanent `export-* --format` enum guard enforcing matching output extensions for `export-mcp`, `export-tests`, `export-client`, `export-ci`, and `export-mock`.
+- **`test/marketing-site-seo.test.ts`:** Updated `dataCaseIds.length` (`6 -> 7`), added `cycle6-redteam-config-preview.svg` to required/mirrored/dist SVGs (`assets/` === `site/public/` === `site/dist/`), and added Cycle 16 checks for `CaseStudiesShowcase.tsx`, `App.tsx`, `CommandPalette.tsx`, `VisualArchitectureStrip.tsx` (`>= 10` `<img>` tags, `2` `lg:grid-cols-2`, `0` `lg:grid-cols-3`), `< 40,960`-byte entry JS, and `docs/index.html <= 85,500` bytes.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`38,913` bytes** default / **`38,985` bytes** (`/vibecode-anything/` base, strictly `< 40,960` bytes / `40 KiB`), `0` `three-`/`gsap-`/`lenis-` preloads or reduced-motion requests.
+  - `docs/index.html`: untouched at **`85,287 / 85,500` bytes** (`docs/demo/index.html` untouched and byte-identical to `site/dist/demo/index.html`).
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`59 / 59` passed** (`24/24` `marketing-truth` + `23/23` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Repair, Cold-Start Review & Empirical Challenger Chrome QA + Skeptical-HN Critic:**
+  - **Gate 2 Repair Applied:** Updated `marketing/guides/cycle6-redteam-and-config-argv-preview.md` line 68 from `export-mcp --out ./reports/mcp-tools.json` to `export-mcp --format node-mjs --out ./reports/mcp-server.mjs` and locked it with the permanent `export-* --format` enum guard in `test/marketing-truth.test.ts`.
+  - Cold-Start Reviewer, Empirical Challenger Chrome QA (`1440x900`, `375x812`, `prefers-reduced-motion: reduce`, `#case=preview-cycle6-redteam`, `Ctrl+K`, `cycle6-redteam-config-preview.svg` `64` `<text>` / `0` `getBBox()` overflows), and Skeptical-HN Critic: **PASS** (`0` blocking issues).

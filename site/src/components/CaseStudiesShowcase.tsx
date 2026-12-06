@@ -88,10 +88,12 @@ export function CaseStudiesShowcase({
             <p className="mt-4 text-base leading-relaxed text-slate-300">
               Every walkthrough executes locally inside ephemeral temp directories with zero repo
               residue: four live <code className="font-mono text-cyan-300">origin/master</code>{" "}
-              <code className="font-mono text-slate-200">v0.5.0</code> examples plus two{" "}
+              <code className="font-mono text-slate-200">v0.5.0</code> examples plus three{" "}
               <code className="font-mono text-amber-300">Preview · feat/team-technical</code>{" "}
-              walkthroughs (Cycle 3 <code className="font-mono text-amber-200">@ 6035893</code> and
-              Cycle 5 MCP <code className="font-mono text-amber-200">@ 1c6bb6a</code>).
+              walkthroughs (Cycle 3 <code className="font-mono text-amber-200">@ 6035893</code>,
+              Cycle 5 MCP <code className="font-mono text-amber-200">@ 1c6bb6a</code>, and Cycle 6
+              Red-Team &amp; Config Argv{" "}
+              <code className="font-mono text-amber-200">@ 2a4951f</code>).
             </p>
           </div>
 

@@ -153,6 +153,7 @@ function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
     "marketing/guides/live-compare-preview.md",
     "marketing/guides/mcp-differential-preview.md",
     "marketing/launches/mcp-differential-teaser.md",
+    "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
   ]);
   if (!allowedFiles.has(rel)) return false;
   const header = content.split(/\r?\n/).slice(0, 15).join("\n");
@@ -633,6 +634,7 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/live-compare-preview.md",
     "marketing/guides/mcp-differential-preview.md",
     "marketing/launches/mcp-differential-teaser.md",
+    "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
   ];
   for (const rel of previewDocs) {
     const abs = path.join(ROOT, rel);
@@ -712,6 +714,70 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
             inv.flags.includes("target")
         ),
         `Expected ${rel} to document a valid preview \`vibecode-anything compare --domain ... --ref ... --target ...\` invocation`
+      );
+    } else if (rel === "marketing/guides/cycle6-redteam-and-config-argv-preview.md") {
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "run" &&
+            inv.flags.includes("config")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything run --config ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "watch" &&
+            inv.flags.includes("config")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything watch --config ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "flake" &&
+            inv.flags.includes("config")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything flake --config ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "verify" &&
+            inv.flags.includes("affected") &&
+            inv.flags.includes("config")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything verify --affected --config ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "compare" &&
+            inv.flags.includes("domain")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything compare --domain mcp ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "record" &&
+            inv.flags.includes("serve") &&
+            inv.flags.includes("wait-on") &&
+            inv.flags.includes("serve-timeout")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything record --serve ... --wait-on ... --serve-timeout ...\` invocation`
       );
     } else {
       assert.ok(
@@ -2087,16 +2153,23 @@ test("Cycle 10 Goldfish loop + stdio MCP trace data, run flag scoping, and origi
     const abs = path.join(ROOT, rel);
     assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
     const content = fs.readFileSync(abs, "utf8");
+    const contentLines = content.split(/\r?\n/);
+    const isPreviewAtLine =
+      rel === "site/src/components/CommandPalette.tsx"
+        ? (line: number) => hasSnippetPreviewContext(contentLines, line)
+        : () => false;
     const segments = rel.endsWith(".md")
       ? extractMarkdownCodeSegments(content)
       : rel.endsWith(".html")
         ? extractHtmlCodeSegments(content)
         : extractTsStringAndCodeSegments(content);
     for (const seg of segments) {
-      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, masterCli, () => false);
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, masterCli, isPreviewAtLine);
       for (const inv of extracted) {
-        assert.equal(inv.previewScoped, false, `${rel}:${inv.line} must not be preview-scoped (${inv.raw})`);
-        if (inv.commandOrFlag === "run") {
+        if (rel !== "site/src/components/CommandPalette.tsx") {
+          assert.equal(inv.previewScoped, false, `${rel}:${inv.line} must not be preview-scoped (${inv.raw})`);
+        }
+        if (!inv.previewScoped && inv.commandOrFlag === "run") {
           for (const fl of inv.flags) {
             assert.equal(
               invalidRunFlags.has(fl),
@@ -2179,18 +2252,32 @@ test("Cycle 10 Goldfish loop + stdio MCP trace data, run flag scoping, and origi
     );
   }
 
-  // Gate 2 regression guard: CommandPalette copy-run commands & goldfishMcpData run commands must include --target/--target-map
+  // Gate 2 regression guard: CommandPalette GA copy-run commands & goldfishMcpData run commands must include --target/--target-map
+  // (Preview-badged entries via hasSnippetPreviewContext may use --config)
   const paletteSource = fs.readFileSync(path.join(SITE_SRC_DIR, "components", "CommandPalette.tsx"), "utf8");
+  const paletteLines = paletteSource.split(/\r?\n/);
   const copyRunMatches = [...paletteSource.matchAll(/copyText:\s*["'`](vibecode-anything\s+run[^"'`]+)["'`]/g)].map(
-    (m) => m[1]
+    (m) => ({
+      cmd: m[1],
+      line: 1 + (paletteSource.slice(0, m.index ?? 0).match(/\n/g) ?? []).length,
+    })
   );
-  assert.ok(copyRunMatches.length >= 1, "Expected copyText vibecode-anything run entries in CommandPalette.tsx");
-  for (const cmd of copyRunMatches) {
-    assert.match(
-      cmd,
-      /\s--target(?:-map)?\b/,
-      `CommandPalette.tsx run copyText must include --target or --target-map: ${cmd}`
-    );
+  const gaCopyRuns = copyRunMatches.filter((m) => !hasSnippetPreviewContext(paletteLines, m.line));
+  assert.ok(gaCopyRuns.length >= 2, "Expected >= 2 GA copyText vibecode-anything run entries in CommandPalette.tsx");
+  for (const { cmd, line } of copyRunMatches) {
+    if (hasSnippetPreviewContext(paletteLines, line)) {
+      assert.match(
+        cmd,
+        /\s--(?:target(?:-map)?|config)\b/,
+        `CommandPalette.tsx preview run copyText must include --target, --target-map, or --config: ${cmd}`
+      );
+    } else {
+      assert.match(
+        cmd,
+        /\s--target(?:-map)?\b/,
+        `CommandPalette.tsx GA run copyText must include --target or --target-map: ${cmd}`
+      );
+    }
   }
   for (const s of scenarios) {
     if (s.command && /^vibecode-anything\s+run\b/.test(s.command)) {
@@ -2835,4 +2922,240 @@ test("Cycle 15 periodic audit: 100% marketing/**/*.md + assets/*.svg indexed in 
     assert.equal(staleVersionRe.test(stripped), false, `Found stale v0.4.0 reference in ${rel}`);
     assert.equal(staleCountRe.test(stripped), false, `Found stale count reference in ${rel}`);
   }
+});
+
+test("Cycle 16 [SHIP-T2M-C6] deep red-team, config argv parity, guide, README index, and docs/index.html v0.5.0 isolation", () => {
+  const caseDataPath = path.join(SITE_SRC_DIR, "data", "caseStudiesData.ts");
+  assert.equal(fs.existsSync(caseDataPath), true, "Expected site/src/data/caseStudiesData.ts to exist");
+  const caseData = fs.readFileSync(caseDataPath, "utf8").replace(/\r\n/g, "\n");
+
+  const c6Idx = caseData.indexOf('id: "preview-cycle6-redteam"');
+  assert.ok(c6Idx !== -1, 'caseStudiesData.ts must define case ID "preview-cycle6-redteam"');
+  const c6Block = caseData.slice(c6Idx);
+  for (const token of [
+    "examples/tech-cycle6-dogfood/run.ts",
+    "feat/team-technical",
+    "2a4951f",
+    "run --config",
+    "verify --affected --config",
+    "compare --domain mcp",
+    "[REQ-M2T-007]",
+    "[REQ-M2T-008]",
+    "23/23",
+    "4/4",
+    "1272/1273",
+    "695/695",
+    "-61",
+    "3.5x",
+  ]) {
+    assert.ok(c6Block.includes(token), `preview-cycle6-redteam must cite "${token}"`);
+  }
+  assert.match(c6Block, /\bPreview\b/, "preview-cycle6-redteam must be badged Preview");
+  assert.match(c6Block, /not(?:[\s-]+yet)?[\s-]+merged/i, "preview-cycle6-redteam must state not yet merged");
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  for (const indexToken of [
+    "guides/cycle6-redteam-and-config-argv-preview.md",
+    "cycle6-redteam-config-preview.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  const guideRel = "marketing/guides/cycle6-redteam-and-config-argv-preview.md";
+  const guideAbs = path.join(ROOT, guideRel);
+  assert.equal(fs.existsSync(guideAbs), true, `Expected ${guideRel} to exist`);
+  const guideContent = fs.readFileSync(guideAbs, "utf8");
+  assert.equal(
+    hasFileLevelPreviewBanner(guideRel, guideContent),
+    true,
+    `${guideRel} must declare Preview + feat/team-technical + not-yet-merged banner within its top 15 lines`
+  );
+
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  const top15 = guideContent
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .slice(0, 15)
+    .join("\n");
+  assert.match(
+    top15,
+    actionableRe,
+    `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${guideRel}`
+  );
+  assert.ok(
+    guideContent.includes("cycle6-redteam-config-preview.svg"),
+    `${guideRel} must embed cycle6-redteam-config-preview.svg`
+  );
+  for (const tok of [
+    "2a4951f",
+    "examples/tech-cycle6-dogfood/run.ts",
+    "1272/1273",
+    "23/23",
+    "4/4",
+    "28/28",
+    "128/128",
+    "0/128",
+    "3.5x",
+    "695/695",
+    "-61",
+    "[REQ-M2T-007]",
+    "[REQ-M2T-008]",
+    "SKILL.md",
+  ]) {
+    assert.ok(guideContent.includes(tok), `${guideRel} must include "${tok}"`);
+  }
+  assert.match(guideContent, /\b77\b[^.\n]*lines/i, `${guideRel} must cite 77-line SKILL.md`);
+  for (const numTok of ["33", "11", "9"]) {
+    assert.match(guideContent, new RegExp(`\\b${numTok}\\b`), `${guideRel} must cite metric "${numTok}"`);
+  }
+  assert.match(
+    guideContent,
+    /\b0\s+runtime\s+dependencies\b/i,
+    `${guideRel} must cite 0 runtime dependencies`
+  );
+
+  // Every CLI invocation in the Cycle 6 guide must be preview-scoped and valid on feat/team-technical
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const guideLines = guideContent.split(/\r?\n/);
+  const guideIsPreview = (line: number) =>
+    hasFileLevelPreviewBanner(guideRel, guideContent) || hasSnippetPreviewContext(guideLines, line);
+  for (const seg of extractMarkdownCodeSegments(guideContent)) {
+    const extracted = extractInvocationsFromCommandText(guideRel, seg.text, seg.line, previewCli, guideIsPreview);
+    for (const inv of extracted) {
+      assert.equal(
+        inv.previewScoped,
+        true,
+        `${guideRel}:${inv.line} preview CLI invocation must be preview-scoped (${inv.raw})`
+      );
+      assert.ok(
+        previewCli.commands.has(inv.commandOrFlag) || previewCli.topFlags.has(inv.commandOrFlag),
+        `${guideRel}:${inv.line} unknown preview CLI command/flag "${inv.commandOrFlag}" (${inv.raw})`
+      );
+      for (const fl of inv.flags) {
+        assert.ok(
+          previewCli.allFlags.has(fl),
+          `${guideRel}:${inv.line} unknown preview CLI flag "--${fl}" (${inv.raw})`
+        );
+      }
+    }
+  }
+
+  // docs/index.html must remain strictly untouched (<= 85,500 B) and free of Preview Cycle 6 commands
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 16 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const forbidden of [
+    "2a4951f",
+    "preview-cycle6-redteam",
+    "[SHIP-T2M-C6]",
+    "run --config",
+    "verify --affected --config",
+  ]) {
+    assert.equal(
+      docsHtml.includes(forbidden),
+      false,
+      `docs/index.html must not contain Preview Cycle 6 reference "${forbidden}"`
+    );
+  }
+  for (const seg of extractHtmlCodeSegments(docsHtml)) {
+    const extracted = extractInvocationsFromCommandText("docs/index.html", seg.text, seg.line, masterCli, () => false);
+    for (const inv of extracted) {
+      assert.equal(
+        inv.previewScoped,
+        false,
+        `docs/index.html:${inv.line} must not contain preview-scoped invocation (${inv.raw})`
+      );
+    }
+  }
+});
+
+test("Permanent guard: every vibecode-anything export-* --format value across site/src/ and marketing/ matches loadCliExporterFormats() in src/cli.ts", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const cliExporters = loadCliExporterFormats();
+
+  const invocations: ExtractedInvocation[] = [];
+
+  for (const file of walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]))) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    const contentLines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) => hasSnippetPreviewContext(contentLines, line);
+    for (const seg of extractTsStringAndCodeSegments(content)) {
+      const singleQuotedCmds = [...seg.text.matchAll(/'(vibecode(?:-anything)?\s+[^']+)'/g)];
+      if (singleQuotedCmds.length > 0) {
+        for (const sq of singleQuotedCmds) {
+          invocations.push(...extractInvocationsFromCommandText(rel, sq[1], seg.line, previewCli, isPreviewAtLine));
+        }
+      } else {
+        invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine));
+      }
+    }
+  }
+
+  for (const file of walkFiles(MARKETING_DIR, new Set([".md"]))) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    const fileLevelPreview = hasFileLevelPreviewBanner(rel, content);
+    const contentLines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) => fileLevelPreview || hasSnippetPreviewContext(contentLines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine));
+    }
+  }
+
+  let checkedFormatCount = 0;
+  for (const inv of invocations) {
+    if (!inv.commandOrFlag.startsWith("export-")) continue;
+    assert.ok(
+      cliExporters.has(inv.commandOrFlag),
+      `${inv.file}:${inv.line} references unknown exporter "${inv.commandOrFlag}" (${inv.raw})`
+    );
+    const allowedFormats = cliExporters.get(inv.commandOrFlag) ?? null;
+
+    const tokens = tokenizeShellSegment(inv.raw);
+    for (let t = 2; t < tokens.length; t++) {
+      const tok = tokens[t];
+      if (tok === "--") break;
+      let fmtVal: string | undefined;
+      if (tok === "--format") {
+        fmtVal = tokens[t + 1];
+        assert.ok(
+          fmtVal && !fmtVal.startsWith("-"),
+          `${inv.file}:${inv.line} \`${inv.commandOrFlag} --format\` is missing a format value (${inv.raw})`
+        );
+        t++;
+      } else if (tok.startsWith("--format=")) {
+        fmtVal = tok.slice("--format=".length);
+        assert.ok(
+          fmtVal.length > 0,
+          `${inv.file}:${inv.line} \`${inv.commandOrFlag} --format=\` is missing a format value (${inv.raw})`
+        );
+      }
+      if (fmtVal === undefined) continue;
+
+      assert.ok(
+        allowedFormats !== null,
+        `${inv.file}:${inv.line} \`${inv.commandOrFlag}\` does not accept --format in src/cli.ts (${inv.raw})`
+      );
+      if (inv.file === "site/src/data/workbenchData.ts" && fmtVal === "placeholder") {
+        continue;
+      }
+      assert.ok(
+        allowedFormats.has(fmtVal),
+        `${inv.file}:${inv.line} invalid \`${inv.commandOrFlag} --format ${fmtVal}\`; valid values in src/cli.ts: [${[...allowedFormats].join(", ")}] (${inv.raw})`
+      );
+      checkedFormatCount++;
+    }
+  }
+
+  assert.ok(
+    checkedFormatCount >= 10,
+    `Expected >= 10 concrete \`export-* --format <val>\` invocations checked across site/src/ and marketing/, got ${checkedFormatCount}`
+  );
 });

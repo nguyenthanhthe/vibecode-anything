@@ -120,8 +120,8 @@ export function CommandPalette({
         id: "nav-visual-arch",
         group: "Navigation",
         label: "Jump to Visual Proof Architecture Diagrams",
-        detail: "v0.5.0 architecture, capabilities & record-mock symmetry preview",
-        keywords: "diagram svg architecture capabilities record mock preview",
+        detail: "4 v0.5.0 GA diagrams + 6 feat/team-technical [SHIP-T2M-C1..C6] previews",
+        keywords: "diagram svg architecture capabilities record mock mcp redteam config preview",
         action: () => navigateToSection("#visual-architecture"),
       },
       {
@@ -136,8 +136,8 @@ export function CommandPalette({
         id: "nav-case-studies",
         group: "Navigation",
         label: "Jump to Reproducible Case Studies",
-        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, Cycle 3 & Cycle 5 MCP Previews",
-        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood mcp",
+        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, Cycle 3, Cycle 5 MCP & Cycle 6 Previews",
+        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood mcp cycle6 redteam config argv",
         action: () => navigateToSection("#case-studies"),
       },
       {
@@ -198,6 +198,22 @@ export function CommandPalette({
           if (onSelectCaseStudy) {
             skipRestoreFocusRef.current = true;
             onSelectCaseStudy("preview-cycle5-mcp");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
+      },
+      {
+        id: "nav-case-preview-cycle6",
+        group: "Navigation",
+        label: "Case Study: Preview Cycle 6 Red-Team & Config Argv (feat/team-technical @ 2a4951f)",
+        detail: "Preview · feat/team-technical @ 2a4951f (not yet merged to master) — 23/23 red-team locks & CommandSpec argv",
+        keywords: "case study preview cycle6 redteam config argv feat/team-technical 2a4951f",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("preview-cycle6-redteam");
             onClose();
           } else {
             navigateToSection("#case-studies");
@@ -717,6 +733,20 @@ export function CommandPalette({
           copyCommand(
             "copy-compare-mcp",
             'vibecode-anything compare --domain mcp --ref "node ./old-mcp.mjs" --target "node ./new-mcp.mjs" --normalize crlf,ansi,timestamps,paths,trim --pretty'
+          ),
+      },
+      {
+        id: "copy-run-config-preview",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything run --config .vibecode/config.json --strict",
+        detail: "Preview · feat/team-technical @ 2a4951f (not yet merged to master) — CommandSpec argv config run",
+        keywords: "copy run config argv commandspec strict preview 2a4951f",
+        // Preview · feat/team-technical @ 2a4951f (not yet merged to master)
+        copyText: "vibecode-anything run --config .vibecode/config.json --strict",
+        action: () =>
+          copyCommand(
+            "copy-run-config-preview",
+            "vibecode-anything run --config .vibecode/config.json --strict"
           ),
       },
       {

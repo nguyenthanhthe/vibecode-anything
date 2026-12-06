@@ -4,7 +4,8 @@ export type CaseStudyId =
   | "ex03-gron"
   | "ex14-caught-cheating"
   | "preview-cycle3-dogfood"
-  | "preview-cycle5-mcp";
+  | "preview-cycle5-mcp"
+  | "preview-cycle6-redteam";
 
 export interface CaseStudyStep {
   title: string;
@@ -291,6 +292,56 @@ export const CASE_STUDIES: CaseStudyItem[] = [
           'vibecode-anything verify --target "node ./fixed-mcp.mjs" --strict && vibecode-anything lint --strength && vibecode-anything lock --domain mcp --source "node ./ref-mcp.mjs" --force',
         expected:
           "Clears all visible + vault invariants under --strict, checks contract strength, and locks deterministic MCP parity.",
+      },
+    ],
+  },
+  {
+    id: "preview-cycle6-redteam",
+    title: "Preview · Cycle 6 Red-Team & Config Argv ([SHIP-T2M-C6])",
+    examplePath: "examples/tech-cycle6-dogfood/run.ts",
+    branchScope: "preview",
+    badgeLabel: "Preview · feat/team-technical @ 2a4951f (not yet merged to master)",
+    // Preview · feat/team-technical @ 2a4951f (not yet merged to master)
+    runCommand: "node examples/tech-cycle6-dogfood/run.ts",
+    summary:
+      "Preview · feat/team-technical @ 2a4951f (not yet merged to master): closes [REQ-M2T-007] (run --config .vibecode/config.json, watch, and flake preserving CommandSpec string[] targetArgv/sourceArgv without quoting drift) and verifies [REQ-M2T-008] (verify --affected --config .vibecode/config.json with fail-closed global_config fallback), backed by 23/23 permanent red-team locks in test/adversarial-cycle6-redteam.test.ts, 4/4 test/cycle6-dogfood.test.ts, -61 net lines in src/cli.ts, 1272/1273 npm test, 128/128 (3.5x --cache), 695/695 docs/sdk.md exports across 11 MCP structuredContent schemas, and 0 runtime dependencies.",
+    proofMetrics: [
+      "Preview · feat/team-technical @ 2a4951f (not yet merged to master)",
+      "23/23 red-team locks · 4/4 dogfood · 1272/1273 npm test (-61 cli.ts lines)",
+      "128/128 vs 0/128 (3.5x cache) · 695/695 docs/sdk.md · 11 MCP schemas · 0 runtime deps",
+      "[REQ-M2T-007] closed (run/flake/watch --config) · [REQ-M2T-008] verified",
+    ],
+    steps: [
+      // Preview · feat/team-technical @ 2a4951f (not yet merged to master)
+      {
+        title: "1. Preserve CommandSpec string[] argv in run --config ([REQ-M2T-007])",
+        command:
+          'vibecode-anything run --config .vibecode/config.json --agent mock:./mock-agent.mjs --max-iterations 3 --force',
+        expected:
+          "Loads .vibecode/config.json and forwards string[] sourceArgv/targetArgv tokens with spaces and quotes intact on Windows and POSIX (+0 new CLI flags).",
+      },
+      // Preview · feat/team-technical @ 2a4951f (not yet merged to master)
+      {
+        title: "2. Run git-diff impact & fail-closed fallback ([REQ-M2T-008])",
+        command: "vibecode-anything verify --affected --config .vibecode/config.json",
+        expected:
+          "Selects only impacted invariants on src/ edits and falls back fail-closed (global_config) when shared manifests such as package.json change.",
+      },
+      // Preview · feat/team-technical @ 2a4951f (not yet merged to master)
+      {
+        title: "3. Self-dogfood compare --domain mcp with zero residue",
+        command:
+          'vibecode-anything compare --domain mcp --ref "node dist/cli.js mcp" --target "node dist/cli.js mcp"',
+        expected:
+          "Passes live 11-tool stdio MCP parity with zero .vibecode/ residue while catching stdout pollution and inputSchema drift on mutated targets.",
+      },
+      // Preview · feat/team-technical @ 2a4951f (not yet merged to master)
+      {
+        title: "4. Chain record, mock, verify, lint, diagnose, export-mcp & report",
+        command:
+          'vibecode-anything record --upstream http://127.0.0.1:4000 --serve "node server.js" --wait-on http://127.0.0.1:4000/health --serve-timeout 8000 --port 0 --max-requests 3 && vibecode-anything mock --port 0 --dry-run && vibecode-anything verify --target http://127.0.0.1:4000 --strict && vibecode-anything lint --strength && vibecode-anything diagnose --brief && vibecode-anything export-mcp --format node-mjs --out reports/mcp-server.mjs --base-url http://127.0.0.1:4000 && vibecode-anything report --sarif reports/report.sarif --junit reports/report.xml --badge reports/badge.svg --markdown reports/pr-summary.md --out reports/report.html',
+        expected:
+          "Completes the end-to-end offline dogfood pipeline with secret-scrubbed holdouts, Repair Brief diagnostics, generated MCP server export, and 5 clean report artifacts.",
       },
     ],
   },
