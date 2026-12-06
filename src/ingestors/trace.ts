@@ -2,6 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { splitCommand } from "../core/exec.js";
+import {
+  defineOwnProp,
+  isForbiddenObjectKey,
+  isPlainObjectSafe,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  redactSensitiveText
+} from "../core/security.js";
 import { ingest as ingestCli } from "./cli.js";
 import type {
   CliProbeSpec,
@@ -10,9 +18,11 @@ import type {
   IngestOptions,
   IngestResult,
   Invariant,
+  InvariantExpected,
   JsonSchema,
   WebLandmark
 } from "../core/types.js";
+import type { StreamEventExpectation } from "../oracles/stream.js";
 
 export const SENSITIVE_HEADER_NAMES: Set<string> = new Set([
   "authorization",
@@ -338,7 +348,8 @@ function synthesizeJsonSchema(value: unknown, depth = 0): JsonSchema {
     const properties: Record<string, JsonSchema> = {};
     const required: string[] = [];
     for (const [k, v] of entries) {
-      properties[k] = synthesizeJsonSchema(v, depth + 1);
+      if (isForbiddenObjectKey(k)) continue;
+      defineOwnProp(properties, k, synthesizeJsonSchema(v, depth + 1));
       required.push(k);
     }
     return { type: "object", required, properties };
@@ -514,7 +525,110 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
     const mimeType = String(content?.mimeType || findHeaderIgnoreCase(rawRespHeaders, "content-type") || "");
     const { text: respText, truncated: respTruncated } = decodeHarResponseText(content);
 
-    if (mimeType.toLowerCase().includes("text/html")) {
+    if (/text\/event-stream|ndjson|jsonl|json-seq/i.test(mimeType)) {
+      const { parseSseText, parseNdjsonText } = await import("../oracles/stream.js");
+      const streamFmt: "sse" | "ndjson" = mimeType.toLowerCase().includes("text/event-stream") ? "sse" : "ndjson";
+      type CollectedHarEv = { event: string; data: string; hasJson: boolean; json: unknown };
+      let complete: CollectedHarEv[] = [];
+      let isCleanEnd = false;
+      if (streamFmt === "sse") {
+        const parsedSse = parseSseText(respText);
+        complete = parsedSse
+          .filter((e) => !e.truncated)
+          .map((e) => ({
+            event: e.event,
+            data: e.data,
+            hasJson: Object.prototype.hasOwnProperty.call(e, "json"),
+            json: e.json
+          }));
+        isCleanEnd = !respTruncated && parsedSse.length > 0 && !parsedSse[parsedSse.length - 1].truncated;
+      } else {
+        let ndInput = respText;
+        if (respTruncated) {
+          const lastNl = ndInput.lastIndexOf("\n");
+          ndInput = lastNl >= 0 ? ndInput.slice(0, lastNl + 1) : "";
+        }
+        const parsedNd = parseNdjsonText(ndInput);
+        complete = parsedNd.items.map((item) => ({
+          event: "message",
+          data: JSON.stringify(item),
+          hasJson: true,
+          json: item
+        }));
+        isCleanEnd = !respTruncated && complete.length > 0;
+      }
+
+      const scrubHarObj = (val: unknown, depth = 0): unknown => {
+        if (depth > 16 || val === null || typeof val === "boolean" || typeof val === "number") return val;
+        if (typeof val === "string") return redactSensitiveText(val);
+        if (Array.isArray(val)) return val.map((item) => scrubHarObj(item, depth + 1));
+        if (isPlainObjectSafe(val)) {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(val)) {
+            if (isForbiddenObjectKey(k) || isSensitiveKeyName(k) || isSensitiveHeaderName(k)) continue;
+            const cleaned = scrubHarObj(v, depth + 1);
+            if (cleaned !== undefined) defineOwnProp(out, k, cleaned);
+          }
+          return Object.keys(out).length > 0 ? out : undefined;
+        }
+        return undefined;
+      };
+      const buildHarEvExp = (ev: CollectedHarEv): StreamEventExpectation => {
+        const rule: StreamEventExpectation = {};
+        if (streamFmt === "sse" && ev.event) rule.event = redactSensitiveText(ev.event);
+        if (ev.hasJson && (isObject(ev.json) || Array.isArray(ev.json))) {
+          rule.jsonSchema = synthesizeJsonSchema(ev.json);
+          if (isObject(ev.json)) {
+            const sub = scrubHarObj(ev.json);
+            if (isObject(sub)) rule.jsonSubset = sub;
+          }
+        } else {
+          rule.dataExact = redactSensitiveText(ev.data);
+        }
+        return rule;
+      };
+      const isHarTerminal = (ev: CollectedHarEv): boolean => {
+        if (ev.data.trim() === "[DONE]") return true;
+        const name = ev.event.trim().toLowerCase();
+        if (name === "done" || name === "end" || name === "complete") return true;
+        if (isObject(ev.json)) {
+          if (ev.json.done === true || ev.json.finished === true) return true;
+          if (ev.json.type === "done" || ev.json.status === "done") return true;
+        }
+        return false;
+      };
+
+      const streamExpected: InvariantExpected = {
+        status,
+        headers: redactHeaders({ "content-type": mimeType }, "strip"),
+        ...(complete.length > 0 ? { minEvents: complete.length } : {}),
+        forbidMalformedEvents: true,
+        ...(complete.length > 0 ? { orderedEvents: complete.slice(0, 3).map(buildHarEvExp) } : {})
+      };
+      if (isCleanEnd && complete.length > 0 && isHarTerminal(complete[complete.length - 1])) {
+        streamExpected.terminalEvent = buildHarEvExp(complete[complete.length - 1]);
+      }
+
+      invariants.push({
+        id: uniqueHarId(`inv-har-${method.toLowerCase()}-${slugifyHar(pathname)}`, usedIds),
+        domain: "api",
+        type: "http_stream",
+        severity: "hard",
+        description: `HAR ${method} ${pathname} preserves ${streamFmt.toUpperCase()} stream contract`,
+        tags: ["api", "http_stream", "hard", "har"],
+        sourceId: "src-1",
+        input: {
+          method,
+          path: pathname,
+          ...(Object.keys(query).length > 0 ? { query } : {}),
+          ...(Object.keys(safeHeaders).length > 0 ? { headers: safeHeaders } : {}),
+          ...(reqBody !== undefined ? { body: reqBody } : {}),
+          format: streamFmt
+        },
+        expected: streamExpected,
+        tolerance: {}
+      });
+    } else if (mimeType.toLowerCase().includes("text/html")) {
       const title = extractHtmlTitle(respText);
       const landmarks = extractHtmlLandmarks(respText);
       const routePath = `${pathname}${safeSearch}`;

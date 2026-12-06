@@ -167,6 +167,10 @@ export interface CreatedRecordingProxy {
   getProxiedCount(): number;
 }
 
+interface CreatedRecordingProxyInternal extends CreatedRecordingProxy {
+  flushActiveStreams(): void;
+}
+
 export interface RunningRecordingProxy {
   server: http.Server;
   url: string;
@@ -830,11 +834,36 @@ interface InternalProxyHooks {
   onAgentCreated?: (agent: http.Agent) => void;
 }
 
+const STREAMING_MIME_TYPES: ReadonlySet<string> = new Set([
+  "text/event-stream",
+  "application/x-ndjson",
+  "application/ndjson",
+  "application/jsonl",
+  "application/json-seq"
+]);
+
+export function isStreamingMimeOrHeader(
+  headers: http.IncomingHttpHeaders | Record<string, string | string[] | undefined> | undefined
+): boolean {
+  if (!headers || typeof headers !== "object") return false;
+  let ctVal = "";
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "content-type") {
+      const raw = headers[key];
+      ctVal = Array.isArray(raw) ? String(raw[0] ?? "") : String(raw ?? "");
+      break;
+    }
+  }
+  const mediaType = ctVal.split(";", 1)[0].trim().toLowerCase();
+  return STREAMING_MIME_TYPES.has(mediaType);
+}
+
 function createRecordingProxyCore(
   cfg: ValidatedRecordProxyConfig,
   hooks: InternalProxyHooks = {}
-): CreatedRecordingProxy {
+): CreatedRecordingProxyInternal {
   const exchanges: RecordedExchange[] = [];
+  const activeStreamFlushers = new Set<() => void>();
   let proxiedCount = 0;
   let seq = 0;
   const safeLookup = createPinnedDnsLookup({
@@ -931,22 +960,7 @@ function createRecordingProxyCore(
     });
 
     proxyReq.on("response", (upstreamRes) => {
-      upstreamRes.on("error", (err) => {
-        cleanupProxyReq();
-        if (!settled) {
-          settled = true;
-          const safeMsg =
-            sanitizeSingleLine(scrubText(errorMessage(err), cfg.vars), 240) || "Upstream response stream error";
-          sendJsonError(res, 502, "UPSTREAM_ERROR", safeMsg);
-        } else if (!res.destroyed) {
-          try {
-            res.destroy();
-          } catch {
-            // ignore
-          }
-        }
-      });
-
+      const isStreaming = isStreamingMimeOrHeader(upstreamRes.headers);
       const resHopByHop = collectHopByHopHeaders(upstreamRes.headers);
       const downstreamHeaders = buildDownstreamResponseHeaders(upstreamRes.headers, resHopByHop);
       const statusCode = upstreamRes.statusCode ?? 200;
@@ -959,41 +973,28 @@ function createRecordingProxyCore(
       let responseBodySize = 0;
       let responseBodyCapturedBytes = 0;
       let responseBodyTruncated = false;
+      let flushedByCapOrShutdown = false;
       const resChunks: Buffer[] = [];
 
-      upstreamRes.on("data", (chunk: Buffer) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        responseBodySize += buf.length;
-        if (shouldRecord && cfg.maxBodyBytes > 0) {
-          if (responseBodyCapturedBytes < cfg.maxBodyBytes) {
-            const remaining = cfg.maxBodyBytes - responseBodyCapturedBytes;
-            if (buf.length <= remaining) {
-              resChunks.push(buf);
-              responseBodyCapturedBytes += buf.length;
-            } else {
-              resChunks.push(buf.subarray(0, remaining));
-              responseBodyCapturedBytes += remaining;
-              responseBodyTruncated = true;
-            }
-          } else {
-            responseBodyTruncated = true;
-          }
-        } else if (shouldRecord && buf.length > 0) {
+      const flushExchange = (
+        opts: { forceTruncated?: boolean; fromFinalize?: boolean; notify?: boolean } = {}
+      ): void => {
+        if (settled) return;
+        settled = true;
+        activeStreamFlushers.delete(flushOnShutdown);
+        if (opts.forceTruncated || opts.fromFinalize) {
+          flushedByCapOrShutdown = true;
+        }
+        if (opts.forceTruncated) {
           responseBodyTruncated = true;
         }
 
-        if (!res.destroyed && res.writable) {
-          res.write(buf);
-        }
-      });
-
-      upstreamRes.on("end", () => {
-        cleanupProxyReq();
-        if (settled) return;
-        settled = true;
-
         let shouldTriggerMax = false;
-        if (shouldRecord && !hooks.isClosed?.() && exchanges.length < cfg.exchangeCap) {
+        const allowRecord =
+          shouldRecord &&
+          (opts.fromFinalize === true || !hooks.isClosed?.()) &&
+          exchanges.length < cfg.exchangeCap;
+        if (allowRecord) {
           seq += 1;
           const { query, maskedSearch } = parseAndRedactQuery(rawSearch, cfg.vars);
           const safePathname = scrubText(forwardedPathname, cfg.vars);
@@ -1073,7 +1074,7 @@ function createRecordingProxyCore(
         }
 
         const notifyRecorded = (): void => {
-          if (shouldTriggerMax) {
+          if (shouldTriggerMax && opts.notify !== false) {
             hooks.onExchangeRecorded?.(exchanges.length);
           }
         };
@@ -1083,6 +1084,79 @@ function createRecordingProxyCore(
         } else {
           notifyRecorded();
         }
+      };
+
+      const flushOnShutdown = (): void => {
+        flushExchange({
+          forceTruncated: responseBodyTruncated,
+          fromFinalize: true,
+          notify: false
+        });
+      };
+
+      if (isStreaming) {
+        activeStreamFlushers.add(flushOnShutdown);
+      }
+
+      upstreamRes.on("error", (err) => {
+        cleanupProxyReq();
+        activeStreamFlushers.delete(flushOnShutdown);
+        if (!settled) {
+          settled = true;
+          const safeMsg =
+            sanitizeSingleLine(scrubText(errorMessage(err), cfg.vars), 240) || "Upstream response stream error";
+          sendJsonError(res, 502, "UPSTREAM_ERROR", safeMsg);
+        } else if (!flushedByCapOrShutdown && !res.writableEnded && !res.destroyed) {
+          try {
+            res.destroy();
+          } catch {
+            // ignore
+          }
+        }
+      });
+
+      upstreamRes.on("data", (chunk: Buffer) => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        responseBodySize += buf.length;
+        if (shouldRecord && cfg.maxBodyBytes > 0) {
+          if (responseBodyCapturedBytes < cfg.maxBodyBytes) {
+            const remaining = cfg.maxBodyBytes - responseBodyCapturedBytes;
+            if (buf.length <= remaining) {
+              resChunks.push(buf);
+              responseBodyCapturedBytes += buf.length;
+            } else {
+              resChunks.push(buf.subarray(0, remaining));
+              responseBodyCapturedBytes += remaining;
+              responseBodyTruncated = true;
+            }
+          } else {
+            responseBodyTruncated = true;
+          }
+        } else if (shouldRecord && buf.length > 0) {
+          responseBodyTruncated = true;
+        }
+
+        if (!res.destroyed && res.writable) {
+          res.write(buf);
+        }
+
+        if (isStreaming && shouldRecord && cfg.maxBodyBytes > 0 && responseBodyTruncated) {
+          flushExchange({ forceTruncated: true, notify: true });
+          cleanupProxyReq();
+          if (!proxyReq.destroyed) {
+            try {
+              proxyReq.destroy();
+            } catch {
+              // ignore
+            }
+          }
+        }
+      });
+
+      upstreamRes.on("end", () => {
+        cleanupProxyReq();
+        flushExchange({ notify: true });
       });
     });
 
@@ -1161,13 +1235,28 @@ function createRecordingProxyCore(
     server,
     upstreamUrl: cfg.upstreamUrl,
     getExchanges: () => exchanges.slice(),
-    getProxiedCount: () => proxiedCount
+    getProxiedCount: () => proxiedCount,
+    flushActiveStreams: () => {
+      for (const flushFn of [...activeStreamFlushers]) {
+        try {
+          flushFn();
+        } catch {
+          // ignore flush errors during teardown
+        }
+      }
+    }
   };
 }
 
 export function createRecordingProxy(options: RecordProxyOptions): CreatedRecordingProxy {
   const cfg = validateConfig(options);
-  return createRecordingProxyCore(cfg);
+  const core = createRecordingProxyCore(cfg);
+  return {
+    server: core.server,
+    upstreamUrl: core.upstreamUrl,
+    getExchanges: core.getExchanges,
+    getProxiedCount: core.getProxiedCount
+  };
 }
 
 function resolveHarUpstreamOrigin(
@@ -1481,6 +1570,7 @@ export async function startRecordingProxy(
   }
 
   let closed = false;
+  let finalizing = false;
   const activeProxyReqs = new Set<http.ClientRequest>();
   let proxyAgent: http.Agent | null = null;
   let maxMinutesTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1496,16 +1586,18 @@ export async function startRecordingProxy(
     // Prevent spurious unhandled rejection if caller only awaits close() and finalize throws.
   });
 
-  let created!: CreatedRecordingProxy;
+  let created!: CreatedRecordingProxyInternal;
   let boundHost = cfg.host;
   let boundPort = cfg.port;
   let listenUrl = `http://${net.isIPv6(cfg.host) ? `[${cfg.host}]` : cfg.host}:${cfg.port}`;
 
   const runFinalize = async (reason: RecordProxyStopReason): Promise<RecordProxySummary> => {
+    finalizing = true;
     if (maxMinutesTimer) {
       clearTimeout(maxMinutesTimer);
       maxMinutesTimer = null;
     }
+    created.flushActiveStreams();
     closed = true;
 
     for (const activeReq of activeProxyReqs) {
@@ -1677,7 +1769,7 @@ export async function startRecordingProxy(
       activeProxyReqs.delete(proxyReq);
     },
     onExchangeRecorded: (count) => {
-      if (cfg.maxRequests !== undefined && count >= cfg.maxRequests) {
+      if (!finalizing && !closed && cfg.maxRequests !== undefined && count >= cfg.maxRequests) {
         void finalize("max_requests");
       }
     }

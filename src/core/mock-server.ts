@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import net from "node:net";
 import { VibecodeError } from "./errors.js";
@@ -15,6 +16,12 @@ import {
   styleAnsi
 } from "./security.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
+import {
+  decodeWsFrames,
+  type DecodeWsFramesResult,
+  type StreamEventExpectation,
+  type WsProtocolStep
+} from "../oracles/stream.js";
 import type {
   ContractV02,
   Invariant,
@@ -41,12 +48,23 @@ export interface MockRouteSpec {
   contentType: string;
 }
 
+export type MockWsStepSpec = WsProtocolStep;
+
+export interface MockWsRouteSpec {
+  invariantId: string;
+  path: string;
+  query: Record<string, string>;
+  steps: WsProtocolStep[];
+  closeCode: number;
+}
+
 export interface MockServerHandle {
   server: http.Server;
   url: string;
   host: string;
   port: number;
   routes: MockRouteSpec[];
+  wsRoutes: MockWsRouteSpec[];
   skippedIds: string[];
   excludedHoldoutCount: number;
   close(): Promise<void>;
@@ -58,6 +76,7 @@ export interface FormatPrettyMockServerOptions {
 
 export interface CompiledMockRoutes {
   routes: MockRouteSpec[];
+  wsRoutes: MockWsRouteSpec[];
   skippedIds: string[];
   excludedHoldoutCount: number;
 }
@@ -73,6 +92,27 @@ const MAX_OBJECT_EXTRA_KEYS = 32;
 const MAX_JSON_PATH_INDEX = 64;
 const MAX_PRETTY_ROUTES = 20;
 const MAX_PRETTY_SKIPPED = 12;
+const MAX_STREAM_SYNTH_EVENTS = 256;
+const MAX_WS_MOCK_BYTES = 2 * 1024 * 1024;
+const MAX_WS_FRAGMENTS = 4096;
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const WS_OP = { CONT: 0x0, TEXT: 0x1, BIN: 0x2, CLOSE: 0x8, PING: 0x9, PONG: 0xa } as const;
+const WIRE_FORBIDDEN_WS_CLOSE_CODES: ReadonlySet<number> = new Set([1004, 1005, 1006, 1015]);
+const serverWsCleanups = new WeakMap<http.Server, () => void>();
+
+function normalizeWireCloseCode(code: unknown): number {
+  if (
+    typeof code !== "number" ||
+    !Number.isInteger(code) ||
+    code < 1000 ||
+    code > 4999 ||
+    WIRE_FORBIDDEN_WS_CLOSE_CODES.has(code) ||
+    (code >= 1016 && code <= 2999)
+  ) {
+    return 1000;
+  }
+  return code;
+}
 
 const HEADER_AUTH_VALUE_RE = /\b(?:bearer|basic|token|digest|apikey)\s+\S+/i;
 const SAFE_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -149,7 +189,7 @@ function parsePathAndQuery(
   if (trimmed) {
     try {
       let parsed: URL;
-      if (/^https?:\/\//i.test(trimmed)) {
+      if (/^(?:https?|wss?):\/\//i.test(trimmed)) {
         parsed = new URL(trimmed);
       } else {
         const cleanStart = trimmed.startsWith("/") ? trimmed.replace(/^\/+/, "/") : `/${trimmed}`;
@@ -1347,12 +1387,340 @@ function synthesizeWebRouteHtml(contract: ContractV02, invariant: Invariant): st
   ].join("\n");
 }
 
+function resolveHttpStreamFormat(
+  rawFormat: unknown,
+  headers: Record<string, string>,
+  orderedRules: readonly StreamEventExpectation[],
+  terminalRule: StreamEventExpectation | null
+): "sse" | "ndjson" {
+  if (rawFormat === "sse" || rawFormat === "ndjson") return rawFormat;
+  const ct = (headers["content-type"] || "").toLowerCase();
+  if (ct.includes("text/event-stream")) return "sse";
+  if (/ndjson|jsonl|json-seq/.test(ct)) return "ndjson";
+  for (const r of orderedRules) {
+    if (typeof r.event === "string" && r.event.length > 0) return "sse";
+    if (typeof r.dataExact === "string" && r.dataExact.trim() === "[DONE]") return "sse";
+  }
+  if (terminalRule) {
+    if (typeof terminalRule.event === "string" && terminalRule.event.length > 0) return "sse";
+    if (typeof terminalRule.dataExact === "string" && terminalRule.dataExact.trim() === "[DONE]") return "sse";
+  }
+  return "sse";
+}
+
+function synthesizePayloadFromAssertions(rule: {
+  jsonSchema?: JsonSchema;
+  jsonSubset?: unknown;
+  jsonPaths?: JsonPathAssertion[];
+}): unknown {
+  const hasJsonSchema = isPlainObject(rule.jsonSchema);
+  const hasJsonSubset = rule.jsonSubset !== undefined;
+  const hasJsonPaths = Array.isArray(rule.jsonPaths) && rule.jsonPaths.length > 0;
+  let payload: unknown;
+  if (hasJsonSchema) {
+    payload = synthesizeFromJsonSchema(rule.jsonSchema!, 0, 0, true);
+  } else if (hasJsonSubset) {
+    payload = sanitizeJsonValue(rule.jsonSubset);
+  } else {
+    const firstPath = hasJsonPaths ? rule.jsonPaths![0]?.path : undefined;
+    payload = typeof firstPath === "string" && firstPath.startsWith("$[") ? [] : {};
+  }
+  if (hasJsonSchema && hasJsonSubset) {
+    payload = deepMergeJson(payload, rule.jsonSubset);
+  }
+  if (hasJsonPaths) {
+    payload = applyJsonPathAssertions(payload, rule.jsonPaths!);
+  }
+  return sanitizeJsonValue(payload);
+}
+
+function synthesizeStreamEvent(
+  rule: StreamEventExpectation,
+  format: "sse" | "ndjson"
+): { event: string; data: string } {
+  const event = typeof rule.event === "string" && rule.event.trim() ? sanitizeSingleLine(rule.event) : "message";
+  let data: string;
+  if (typeof rule.dataExact === "string") {
+    const rawTrimmed = rule.dataExact.trim();
+    if (rawTrimmed.startsWith("{") || rawTrimmed.startsWith("[")) {
+      try {
+        data = JSON.stringify(sanitizeJsonValue(JSON.parse(rawTrimmed)));
+      } catch {
+        data = sanitizeText(rule.dataExact);
+      }
+    } else {
+      data = sanitizeText(rule.dataExact);
+    }
+  } else if (
+    isPlainObject(rule.jsonSchema) ||
+    rule.jsonSubset !== undefined ||
+    (Array.isArray(rule.jsonPaths) && rule.jsonPaths.length > 0)
+  ) {
+    data = JSON.stringify(synthesizePayloadFromAssertions(rule));
+  } else if (typeof rule.dataContains === "string") {
+    data = format === "ndjson" ? JSON.stringify({ text: sanitizeText(rule.dataContains) }) : sanitizeText(rule.dataContains);
+  } else {
+    data = JSON.stringify({ ok: true });
+  }
+
+  if (format === "ndjson") {
+    try {
+      data = JSON.stringify(JSON.parse(data));
+    } catch {
+      data = JSON.stringify({ data });
+    }
+  }
+  return { event, data };
+}
+
+function jsonContainsSubset(subset: unknown, actual: unknown, depth = 0): boolean {
+  if (depth > MAX_SYNTH_DEPTH) return true;
+  if (subset === null || typeof subset !== "object") {
+    return Object.is(subset, actual);
+  }
+  if (Array.isArray(subset)) {
+    if (!Array.isArray(actual) || actual.length < subset.length) return false;
+    for (let i = 0; i < subset.length; i++) {
+      if (!jsonContainsSubset(subset[i], actual[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (!isPlainObject(actual)) return false;
+  for (const [k, v] of Object.entries(subset as Record<string, unknown>)) {
+    if (isForbiddenKey(k)) continue;
+    if (!hasOwn(actual, k) || !jsonContainsSubset(v, actual[k], depth + 1)) return false;
+  }
+  return true;
+}
+
+function doesSynthesizedEventSatisfyRule(
+  ev: { event: string; data: string },
+  rule: StreamEventExpectation
+): boolean {
+  if (typeof rule.event === "string" && ev.event !== sanitizeSingleLine(rule.event)) {
+    return false;
+  }
+  if (typeof rule.dataExact === "string") {
+    const cleanExact = sanitizeText(rule.dataExact);
+    if (ev.data !== cleanExact) {
+      try {
+        if (canonicalJson(JSON.parse(ev.data)) !== canonicalJson(JSON.parse(cleanExact))) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  if (typeof rule.dataContains === "string" && !ev.data.includes(sanitizeText(rule.dataContains))) {
+    return false;
+  }
+  const needsJson =
+    isPlainObject(rule.jsonSchema) ||
+    rule.jsonSubset !== undefined ||
+    (Array.isArray(rule.jsonPaths) && rule.jsonPaths.length > 0);
+  if (needsJson) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(ev.data);
+    } catch {
+      return false;
+    }
+    if (isPlainObject(rule.jsonSchema) && validateJsonSchema(parsed, rule.jsonSchema).length > 0) {
+      return false;
+    }
+    if (rule.jsonSubset !== undefined && !jsonContainsSubset(sanitizeJsonValue(rule.jsonSubset), parsed)) {
+      return false;
+    }
+    if (Array.isArray(rule.jsonPaths)) {
+      for (const a of rule.jsonPaths) {
+        if (!isPlainObject(a) || typeof a.path !== "string") continue;
+        const q = queryJsonPath(parsed, a.path);
+        if (!q.found) return false;
+        if (hasOwn(a as unknown as Record<string, unknown>, "equals")) {
+          if (canonicalJson(q.value) !== canonicalJson(sanitizeJsonValue(a.equals))) return false;
+        } else if (typeof a.matches === "string") {
+          try {
+            if (!new RegExp(a.matches).test(String(q.value))) return false;
+          } catch {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function synthesizeHttpStreamResponse(
+  invariant: Invariant,
+  headers: Record<string, string>
+): { body: string; contentType: string } {
+  const input = isPlainObject(invariant.input) ? invariant.input : {};
+  const expected = isPlainObject(invariant.expected) ? invariant.expected : {};
+  const orderedRules: StreamEventExpectation[] = Array.isArray(expected.orderedEvents)
+    ? (expected.orderedEvents.filter(isPlainObject) as StreamEventExpectation[])
+    : [];
+  const terminalRule: StreamEventExpectation | null = isPlainObject(expected.terminalEvent)
+    ? (expected.terminalEvent as StreamEventExpectation)
+    : null;
+  const format = resolveHttpStreamFormat(input.format, headers, orderedRules, terminalRule);
+
+  const rawMin = expected.minEvents;
+  const minEvents =
+    typeof rawMin === "number" && Number.isFinite(rawMin) && rawMin >= 0
+      ? Math.min(Math.floor(rawMin), MAX_STREAM_SYNTH_EVENTS)
+      : 0;
+  const rawMax = expected.maxEvents;
+  const maxEvents =
+    typeof rawMax === "number" && Number.isFinite(rawMax) && rawMax >= 0
+      ? Math.floor(rawMax)
+      : Infinity;
+
+  const events: Array<{ event: string; data: string }> = orderedRules.map((r) =>
+    synthesizeStreamEvent(r, format)
+  );
+
+  let needsTerminal = terminalRule !== null;
+  if (terminalRule !== null && orderedRules.length > 0 && minEvents <= orderedRules.length) {
+    const lastRule = orderedRules[orderedRules.length - 1];
+    const lastEvent = events[events.length - 1];
+    if (
+      canonicalJson(lastRule) === canonicalJson(terminalRule) ||
+      doesSynthesizedEventSatisfyRule(lastEvent, terminalRule)
+    ) {
+      needsTerminal = false;
+    }
+  }
+
+  const targetBeforeTerminal = Math.max(0, minEvents - (needsTerminal ? 1 : 0));
+  while (events.length < targetBeforeTerminal && events.length < maxEvents) {
+    events.push({
+      event: "message",
+      data: JSON.stringify({ index: events.length, ok: true })
+    });
+  }
+
+  if (needsTerminal && terminalRule && events.length < maxEvents) {
+    events.push(synthesizeStreamEvent(terminalRule, format));
+  } else if (events.length === 0 && maxEvents > 0) {
+    events.push({ event: "message", data: JSON.stringify({ ok: true }) });
+  }
+
+  if (format === "ndjson") {
+    const body = events.length > 0 ? `${events.map((ev) => ev.data).join("\n")}\n` : "";
+    const hdrCt = headers["content-type"];
+    const contentType =
+      hdrCt && /ndjson|jsonl|json-seq/i.test(hdrCt) ? hdrCt : "application/x-ndjson; charset=utf-8";
+    return { body, contentType };
+  }
+
+  const body = events
+    .map((ev) => {
+      const prefix = ev.event && ev.event !== "message" ? `event: ${ev.event}\n` : "";
+      const dataLines = ev.data
+        .split(/\r?\n/)
+        .map((line) => `data: ${line}`)
+        .join("\n");
+      return `${prefix}${dataLines}\n\n`;
+    })
+    .join("");
+  const hdrCt = headers["content-type"];
+  const contentType =
+    hdrCt && hdrCt.toLowerCase().includes("text/event-stream")
+      ? hdrCt
+      : "text/event-stream; charset=utf-8";
+  return { body, contentType };
+}
+
+function sanitizeWsSteps(rawSteps: unknown): WsProtocolStep[] {
+  if (!Array.isArray(rawSteps)) return [];
+  const out: WsProtocolStep[] = [];
+  for (const raw of rawSteps) {
+    if (!isPlainObject(raw)) continue;
+    const action = raw.action;
+    if (action !== "send" && action !== "expect" && action !== "close") continue;
+    const step: WsProtocolStep = { action };
+    if (typeof raw.text === "string") step.text = sanitizeText(raw.text);
+    if (raw.json !== undefined) step.json = sanitizeJsonValue(raw.json);
+    if (typeof raw.code === "number" && Number.isInteger(raw.code)) step.code = raw.code;
+    if (typeof raw.timeoutMs === "number" && Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0) {
+      step.timeoutMs = raw.timeoutMs;
+    }
+    if (typeof raw.textExact === "string") step.textExact = sanitizeText(raw.textExact);
+    if (typeof raw.textContains === "string") step.textContains = sanitizeText(raw.textContains);
+    if (isPlainObject(raw.jsonSchema)) step.jsonSchema = raw.jsonSchema as JsonSchema;
+    if (raw.jsonSubset !== undefined) step.jsonSubset = sanitizeJsonValue(raw.jsonSubset);
+    if (Array.isArray(raw.jsonPaths)) {
+      step.jsonPaths = sanitizeJsonValue(raw.jsonPaths) as JsonPathAssertion[];
+    }
+    out.push(step);
+  }
+  return out;
+}
+
+function synthesizeWsStepText(step: WsProtocolStep): string {
+  if (typeof step.textExact === "string") {
+    const trimmed = step.textExact.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        return JSON.stringify(sanitizeJsonValue(JSON.parse(trimmed)));
+      } catch {
+        return sanitizeText(step.textExact);
+      }
+    }
+    return sanitizeText(step.textExact);
+  }
+  if (
+    isPlainObject(step.jsonSchema) ||
+    step.jsonSubset !== undefined ||
+    (Array.isArray(step.jsonPaths) && step.jsonPaths.length > 0)
+  ) {
+    return JSON.stringify(synthesizePayloadFromAssertions(step));
+  }
+  if (typeof step.textContains === "string") {
+    return sanitizeText(step.textContains);
+  }
+  if (typeof step.text === "string") {
+    return sanitizeText(step.text);
+  }
+  if (step.json !== undefined) {
+    return JSON.stringify(sanitizeJsonValue(step.json));
+  }
+  return "{}";
+}
+
+/** Encodes an unmasked RFC 6455 server-to-client WebSocket frame. */
+export function encodeWsServerFrame(
+  opcode: number,
+  payload: Buffer | string = Buffer.alloc(0),
+  fin = true
+): Buffer {
+  const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+  const b0 = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+  const len = data.length;
+  let hdr: Buffer;
+  if (len < 126) {
+    hdr = Buffer.from([b0, len]);
+  } else if (len <= 0xffff) {
+    hdr = Buffer.alloc(4);
+    hdr[0] = b0;
+    hdr[1] = 126;
+    hdr.writeUInt16BE(len, 2);
+  } else {
+    hdr = Buffer.alloc(10);
+    hdr[0] = b0;
+    hdr[1] = 127;
+    hdr.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([hdr, data]);
+}
+
 export function compileMockRoutes(contract: ContractV02): CompiledMockRoutes {
   if (!isPlainObject(contract) || !Array.isArray(contract.invariants)) {
     throw new VibecodeError("CONTRACT_INVALID", "Contract must be a plain object with an invariants array");
   }
 
   const routes: MockRouteSpec[] = [];
+  const wsRoutes: MockWsRouteSpec[] = [];
   const skippedIds: string[] = [];
   let excludedHoldoutCount = 0;
 
@@ -1397,6 +1765,50 @@ export function compileMockRoutes(contract: ContractV02): CompiledMockRoutes {
         body,
         contentType
       });
+    } else if (type === "http_stream") {
+      const rawMethod = typeof input.method === "string" ? input.method.trim().toUpperCase() : "GET";
+      const method = /^[A-Z]{2,16}$/.test(rawMethod) ? rawMethod : "GET";
+      const rawPath =
+        (typeof input.path === "string" && input.path.trim() ? input.path : undefined) ??
+        (typeof input.urlPath === "string" && input.urlPath.trim() ? input.urlPath : undefined) ??
+        "/";
+      const { path: cleanPath, query } = parsePathAndQuery(
+        rawPath,
+        isPlainObject(input.query) ? (input.query as Record<string, string | number | boolean>) : undefined
+      );
+      const status = resolveExpectedStatus(expected.status);
+      const headers = sanitizeResponseHeaders(
+        isPlainObject(expected.headers) ? (expected.headers as Record<string, string>) : undefined
+      );
+      const { body, contentType } = synthesizeHttpStreamResponse(inv, headers);
+      routes.push({
+        invariantId: id,
+        method,
+        path: cleanPath,
+        query,
+        status,
+        headers,
+        body,
+        contentType
+      });
+    } else if (type === "ws_protocol") {
+      const rawPath =
+        (typeof input.path === "string" && input.path.trim() ? input.path : undefined) ??
+        (typeof input.urlPath === "string" && input.urlPath.trim() ? input.urlPath : undefined) ??
+        "/";
+      const { path: cleanPath, query } = parsePathAndQuery(
+        rawPath,
+        isPlainObject(input.query) ? (input.query as Record<string, string | number | boolean>) : undefined
+      );
+      const steps = sanitizeWsSteps(input.steps);
+      const closeCode = normalizeWireCloseCode(expected.closeCode);
+      wsRoutes.push({
+        invariantId: id,
+        path: cleanPath,
+        query,
+        steps,
+        closeCode
+      });
     } else if (type === "web_route") {
       const rawPath =
         (typeof input.urlPath === "string" && input.urlPath.trim() ? input.urlPath : undefined) ??
@@ -1427,11 +1839,11 @@ export function compileMockRoutes(contract: ContractV02): CompiledMockRoutes {
     }
   }
 
-  return { routes, skippedIds, excludedHoldoutCount };
+  return { routes, wsRoutes, skippedIds, excludedHoldoutCount };
 }
 
-function scoreRouteQueryMatch(route: MockRouteSpec, searchParams: URLSearchParams): number {
-  const entries = Object.entries(route.query);
+function scoreQueryMatch(query: Record<string, string>, searchParams: URLSearchParams): number {
+  const entries = Object.entries(query);
   if (entries.length === 0) return 0;
 
   let matched = 0;
@@ -1462,7 +1874,7 @@ function selectRoute(
   let bestScore = -Infinity;
 
   for (const candidate of candidates) {
-    const score = scoreRouteQueryMatch(candidate, searchParams);
+    const score = scoreQueryMatch(candidate.query, searchParams);
     if (strictQuery && score < 0) continue;
     if (score > bestScore) {
       bestScore = score;
@@ -1473,27 +1885,328 @@ function selectRoute(
   return best;
 }
 
+function selectWsRoute(
+  wsRoutes: readonly MockWsRouteSpec[],
+  pathname: string,
+  searchParams: URLSearchParams,
+  strictQuery: boolean
+): MockWsRouteSpec | null {
+  const candidates = wsRoutes.filter((r) => r.path === pathname);
+  if (candidates.length === 0) return null;
+
+  let best: MockWsRouteSpec | null = null;
+  let bestScore = -Infinity;
+
+  for (const candidate of candidates) {
+    const score = scoreQueryMatch(candidate.query, searchParams);
+    if (strictQuery && score < 0) continue;
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+
+  return best;
+}
+
+function isValidWsUpgradeRequest(req: http.IncomingMessage): string | null {
+  const method = String(req.method || "").trim().toUpperCase();
+  if (method !== "GET") return null;
+  const upgradeHdr = String(req.headers.upgrade || "").toLowerCase();
+  const connHdr = String(req.headers.connection || "").toLowerCase();
+  const hasWebSocket = upgradeHdr.split(",").some((t) => t.trim() === "websocket");
+  const hasUpgrade = connHdr.split(",").some((t) => t.trim() === "upgrade");
+  if (!hasWebSocket || !hasUpgrade) return null;
+  const rawKey = req.headers["sec-websocket-key"];
+  if (typeof rawKey !== "string") return null;
+  const wsKey = rawKey.trim();
+  if (!wsKey) return null;
+  const decoded = Buffer.from(wsKey, "base64");
+  if (decoded.length !== 16 || decoded.toString("base64") !== wsKey) return null;
+  return wsKey;
+}
+
+function parseMockRequestUrl(rawUrl: unknown): { pathname: string; searchParams: URLSearchParams } {
+  let pathname = "/";
+  let searchParams = new URLSearchParams();
+  try {
+    const raw = typeof rawUrl === "string" && rawUrl.length > 0 ? rawUrl : "/";
+    const safeRaw = raw.startsWith("/") ? raw.replace(/^\/+/, "/") : `/${raw}`;
+    const parsed = new URL(safeRaw, "http://mock.local");
+    pathname = parsed.pathname || "/";
+    searchParams = parsed.searchParams;
+  } catch {
+    pathname = "/";
+  }
+  return { pathname, searchParams };
+}
+
+function handleMockWsConnection(
+  socket: net.Socket,
+  head: Buffer,
+  route: MockWsRouteSpec,
+  activeSockets: Set<net.Socket>
+): void {
+  activeSockets.add(socket);
+
+  let rawBuf: Buffer = Buffer.alloc(0);
+  let fragOp: number | null = null;
+  let fragChunks: Buffer[] = [];
+  let fragBytes = 0;
+  let fragCount = 0;
+  let closed = false;
+  let closeSent = false;
+  let clientCloseReceived = false;
+
+  interface QueuedClientMsg {
+    opcode: number;
+    text: string;
+  }
+  const msgQueue: QueuedClientMsg[] = [];
+  let msgWaiter: {
+    resolve: (m: QueuedClientMsg) => void;
+    reject: (e: Error) => void;
+    timer: NodeJS.Timeout;
+  } | null = null;
+  let closeWaiter: { resolve: () => void; timer: NodeJS.Timeout } | null = null;
+
+  const sendCloseFrame = (code: number): void => {
+    if (closeSent || socket.destroyed || !socket.writable) return;
+    closeSent = true;
+    const wireCode = normalizeWireCloseCode(code);
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16BE(wireCode, 0);
+    try {
+      socket.write(encodeWsServerFrame(WS_OP.CLOSE, payload));
+    } catch {
+      // ignore write error
+    }
+  };
+
+  const cleanupSocket = (err?: Error): void => {
+    if (closed) return;
+    closed = true;
+    activeSockets.delete(socket);
+    rawBuf = Buffer.alloc(0);
+    fragChunks = [];
+    if (msgWaiter) {
+      const w = msgWaiter;
+      msgWaiter = null;
+      clearTimeout(w.timer);
+      w.reject(err ?? new Error("WebSocket connection closed"));
+    }
+    if (closeWaiter) {
+      const cw = closeWaiter;
+      closeWaiter = null;
+      clearTimeout(cw.timer);
+      cw.resolve();
+    }
+  };
+
+  const failProtocol = (code: number, msg: string): void => {
+    sendCloseFrame(code);
+    cleanupSocket(new Error(msg));
+    try {
+      socket.end();
+      socket.destroy();
+    } catch {
+      // ignore
+    }
+  };
+
+  const deliverMsg = (msg: QueuedClientMsg): void => {
+    if (msgWaiter) {
+      const w = msgWaiter;
+      msgWaiter = null;
+      clearTimeout(w.timer);
+      w.resolve(msg);
+      return;
+    }
+    if (msgQueue.length < 1024) {
+      msgQueue.push(msg);
+    }
+  };
+
+  const consume = (chunk: Buffer): void => {
+    if (closed) return;
+    rawBuf = rawBuf.length > 0 ? Buffer.concat([rawBuf, chunk]) : chunk;
+    let dec: DecodeWsFramesResult;
+    try {
+      dec = decodeWsFrames(rawBuf, MAX_WS_MOCK_BYTES);
+    } catch (err: unknown) {
+      failProtocol(1002, err instanceof Error ? err.message : String(err));
+      return;
+    }
+    rawBuf = dec.remainder;
+
+    for (const f of dec.frames) {
+      if (!f.masked) {
+        failProtocol(1002, "Client WebSocket frame must be masked");
+        return;
+      }
+      if (f.opcode === WS_OP.PING) {
+        if (!closed && socket.writable && !socket.destroyed) {
+          socket.write(encodeWsServerFrame(WS_OP.PONG, f.payload));
+        }
+        continue;
+      }
+      if (f.opcode === WS_OP.PONG) {
+        continue;
+      }
+      if (f.opcode === WS_OP.CLOSE) {
+        if (f.payload.length === 1 || fragOp !== null) {
+          failProtocol(1002, "Invalid client close frame");
+          return;
+        }
+        clientCloseReceived = true;
+        sendCloseFrame(route.closeCode);
+        cleanupSocket();
+        try {
+          socket.end();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (f.opcode === WS_OP.TEXT || f.opcode === WS_OP.BIN) {
+        if (fragOp !== null) {
+          failProtocol(1002, "Overlapping fragmented WebSocket message");
+          return;
+        }
+        if (f.fin) {
+          deliverMsg({ opcode: f.opcode, text: f.payload.toString("utf8") });
+        } else {
+          fragOp = f.opcode;
+          fragChunks = f.payload.length > 0 ? [f.payload] : [];
+          fragBytes = f.payload.length;
+          fragCount = 1;
+        }
+      } else if (f.opcode === WS_OP.CONT) {
+        if (fragOp === null) {
+          failProtocol(1002, "Unexpected continuation WebSocket frame");
+          return;
+        }
+        fragCount += 1;
+        if (fragCount > MAX_WS_FRAGMENTS) {
+          failProtocol(1009, "WebSocket fragmented message exceeds max fragment count");
+          return;
+        }
+        fragBytes += f.payload.length;
+        if (fragBytes > MAX_WS_MOCK_BYTES) {
+          failProtocol(1009, "WebSocket fragmented message exceeds max size");
+          return;
+        }
+        if (f.payload.length > 0) fragChunks.push(f.payload);
+        if (f.fin) {
+          const full = Buffer.concat(fragChunks);
+          const op = fragOp;
+          fragOp = null;
+          fragChunks = [];
+          fragBytes = 0;
+          fragCount = 0;
+          deliverMsg({ opcode: op, text: full.toString("utf8") });
+        }
+      } else {
+        failProtocol(1002, `Unsupported WebSocket opcode 0x${f.opcode.toString(16)}`);
+        return;
+      }
+    }
+  };
+
+  const nextClientMessage = (timeoutMs: number): Promise<QueuedClientMsg> => {
+    if (msgQueue.length > 0) {
+      return Promise.resolve(msgQueue.shift()!);
+    }
+    if (closed) {
+      return Promise.reject(new Error("WebSocket connection closed"));
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (msgWaiter?.timer === timer) msgWaiter = null;
+        reject(new Error("Timed out waiting for client WebSocket message"));
+      }, timeoutMs);
+      msgWaiter = { resolve, reject, timer };
+    });
+  };
+
+  const waitClientClose = (timeoutMs: number): Promise<void> => {
+    if (closed || clientCloseReceived) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (closeWaiter?.timer === timer) closeWaiter = null;
+        resolve();
+      }, timeoutMs);
+      closeWaiter = { resolve, timer };
+    });
+  };
+
+  socket.on("data", consume);
+  socket.on("error", () => cleanupSocket());
+  socket.on("close", () => cleanupSocket());
+
+  if (head.length > 0) {
+    consume(head);
+  }
+
+  void (async () => {
+    try {
+      for (const step of route.steps) {
+        if (closed) return;
+        if (step.action === "expect") {
+          const text = synthesizeWsStepText(step);
+          if (!closed && socket.writable && !socket.destroyed) {
+            socket.write(encodeWsServerFrame(WS_OP.TEXT, text));
+          }
+        } else if (step.action === "send") {
+          const waitMs =
+            typeof step.timeoutMs === "number" && Number.isFinite(step.timeoutMs) && step.timeoutMs > 0
+              ? Math.min(step.timeoutMs, 30_000)
+              : 10_000;
+          await nextClientMessage(waitMs);
+        } else if (step.action === "close") {
+          const waitMs =
+            typeof step.timeoutMs === "number" && Number.isFinite(step.timeoutMs) && step.timeoutMs > 0
+              ? Math.min(step.timeoutMs, 5_000)
+              : 1_500;
+          await waitClientClose(waitMs);
+          if (!closed && !closeSent) {
+            sendCloseFrame(route.closeCode);
+            cleanupSocket();
+            socket.end();
+          }
+          return;
+        }
+      }
+
+      if (!closed && !closeSent) {
+        sendCloseFrame(route.closeCode);
+        cleanupSocket();
+        socket.end();
+      }
+    } catch {
+      cleanupSocket();
+      if (!socket.destroyed) {
+        try {
+          socket.destroy();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  })();
+}
+
 export function createContractMockServer(
   contract: ContractV02,
   options: MockServerOptions = {}
 ): CreatedMockServer {
   const compiled = compileMockRoutes(contract);
   const strictQuery = options.strictQuery === true;
+  const activeWsSockets = new Set<net.Socket>();
 
   const server = http.createServer((req, res) => {
     const reqMethod = String(req.method || "GET").trim().toUpperCase() || "GET";
-    let reqPathname = "/";
-    let reqSearchParams = new URLSearchParams();
-
-    try {
-      const rawUrl = typeof req.url === "string" && req.url.length > 0 ? req.url : "/";
-      const safeRaw = rawUrl.startsWith("/") ? rawUrl.replace(/^\/+/, "/") : `/${rawUrl}`;
-      const parsed = new URL(safeRaw, "http://mock.local");
-      reqPathname = parsed.pathname || "/";
-      reqSearchParams = parsed.searchParams;
-    } catch {
-      reqPathname = "/";
-    }
+    const { pathname: reqPathname, searchParams: reqSearchParams } = parseMockRequestUrl(req.url);
 
     let responded = false;
     const respond = (): void => {
@@ -1555,9 +2268,55 @@ export function createContractMockServer(
     }
   });
 
+  server.on("upgrade", (req, rawSocket, head) => {
+    const socket = rawSocket as net.Socket;
+    const wsKey = isValidWsUpgradeRequest(req);
+    if (!wsKey) {
+      try {
+        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        socket.destroy();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const { pathname: reqPathname, searchParams: reqSearchParams } = parseMockRequestUrl(req.url);
+    const matched = selectWsRoute(compiled.wsRoutes, reqPathname, reqSearchParams, strictQuery);
+    if (!matched) {
+      try {
+        socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        socket.destroy();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const accept = crypto.createHash("sha1").update(wsKey + WS_GUID, "ascii").digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    handleMockWsConnection(socket, head, matched, activeWsSockets);
+  });
+
+  const closeWsSockets = (): void => {
+    for (const sock of [...activeWsSockets]) {
+      try {
+        sock.destroy();
+      } catch {
+        // ignore
+      }
+    }
+    activeWsSockets.clear();
+  };
+  serverWsCleanups.set(server, closeWsSockets);
+  server.once("close", closeWsSockets);
+
   return {
     server,
     routes: compiled.routes,
+    wsRoutes: compiled.wsRoutes,
     skippedIds: compiled.skippedIds,
     excludedHoldoutCount: compiled.excludedHoldoutCount
   };
@@ -1596,6 +2355,7 @@ export async function startContractMockServer(
 
   const addr = server.address();
   if (!addr || typeof addr === "string") {
+    serverWsCleanups.get(server)?.();
     server.close();
     server.closeAllConnections?.();
     throw new VibecodeError("INTERNAL_ERROR", "Failed to resolve bound mock server address");
@@ -1610,6 +2370,7 @@ export async function startContractMockServer(
   const close = (): Promise<void> => {
     if (closePromise) return closePromise;
     closePromise = new Promise<void>((resolve) => {
+      serverWsCleanups.get(server)?.();
       if (!server.listening) {
         resolve();
         return;
@@ -1635,6 +2396,7 @@ export async function startContractMockServer(
     host: boundHost,
     port: boundPort,
     routes: created.routes,
+    wsRoutes: created.wsRoutes,
     skippedIds: created.skippedIds,
     excludedHoldoutCount: created.excludedHoldoutCount,
     close
@@ -1678,6 +2440,7 @@ export function formatPrettyMockServer(
   handle: {
     url: string;
     routes: MockRouteSpec[];
+    wsRoutes?: MockWsRouteSpec[];
     skippedIds: string[];
     excludedHoldoutCount: number;
   },
@@ -1691,7 +2454,11 @@ export function formatPrettyMockServer(
   lines.push(`${banner} ${urlText}`);
 
   const routeCount = handle.routes.length;
+  const wsList = Array.isArray(handle.wsRoutes) ? handle.wsRoutes : [];
   const summaryParts: string[] = [`${routeCount} ${routeCount === 1 ? "route" : "routes"}`];
+  if (wsList.length > 0) {
+    summaryParts.push(`${wsList.length} ws ${wsList.length === 1 ? "route" : "routes"}`);
+  }
   if (handle.skippedIds.length > 0) {
     summaryParts.push(`${handle.skippedIds.length} skipped`);
   }
@@ -1715,8 +2482,23 @@ export function formatPrettyMockServer(
     if (handle.routes.length > MAX_PRETTY_ROUTES) {
       lines.push(`  ${styleAnsi(`... and ${handle.routes.length - MAX_PRETTY_ROUTES} more`, ANSI.dim, useColor)}`);
     }
-  } else {
+  } else if (wsList.length === 0) {
     lines.push(`Routes:          ${styleAnsi("none", ANSI.dim, useColor)}`);
+  }
+
+  if (wsList.length > 0) {
+    lines.push("WebSocket Routes:");
+    const shownWs = wsList.slice(0, MAX_PRETTY_ROUTES);
+    for (const wsRoute of shownWs) {
+      const m = styleAnsi("WS    ", `${ANSI.bold}${ANSI.cyan}`, useColor);
+      const fullPath = sanitizeSingleLine(`${wsRoute.path}${formatQuerySuffix(wsRoute.query)}`);
+      const st = styleAnsi(`close ${wsRoute.closeCode}`, ANSI.dim, useColor);
+      const id = styleAnsi(`[${sanitizeSingleLine(wsRoute.invariantId)}]`, ANSI.dim, useColor);
+      lines.push(`  - ${m} ${fullPath} (${wsRoute.steps.length} steps, ${st}) ${id}`);
+    }
+    if (wsList.length > MAX_PRETTY_ROUTES) {
+      lines.push(`  ${styleAnsi(`... and ${wsList.length - MAX_PRETTY_ROUTES} more`, ANSI.dim, useColor)}`);
+    }
   }
 
   if (handle.skippedIds.length > 0) {

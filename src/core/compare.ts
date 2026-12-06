@@ -392,6 +392,20 @@ export function applyNormalizeModesToInvariants(
   }
 
   const hasTimestamps = modes.includes("timestamps");
+  const pruneJsonSubsetWithSchema = (obj: Record<string, unknown>): void => {
+    if (!isPlainObjectSafe(obj.jsonSubset)) return;
+    if (obj.jsonSchema === undefined || obj.jsonSchema === null) {
+      const required = Object.keys(obj.jsonSubset).filter((k) => !isForbiddenObjectKey(k));
+      obj.jsonSchema = { type: "object", required };
+    }
+    const pruned = pruneTimestampsInObject(obj.jsonSubset, 0);
+    if (Object.keys(pruned).length === 0) {
+      delete obj.jsonSubset;
+    } else {
+      obj.jsonSubset = pruned;
+    }
+  };
+
   for (const inv of cloned) {
     const expected: InvariantExpected = isPlainObjectSafe(inv.expected) ? inv.expected : {};
     const carriesTextSnapshot =
@@ -405,16 +419,7 @@ export function applyNormalizeModesToInvariants(
     }
 
     if (inv.type === "http" && hasTimestamps && isPlainObjectSafe(expected.jsonSubset)) {
-      if (expected.jsonSchema === undefined || expected.jsonSchema === null) {
-        const required = Object.keys(expected.jsonSubset).filter((k) => !isForbiddenObjectKey(k));
-        expected.jsonSchema = { type: "object", required };
-      }
-      const pruned = pruneTimestampsInObject(expected.jsonSubset, 0);
-      if (Object.keys(pruned).length === 0) {
-        delete expected.jsonSubset;
-      } else {
-        expected.jsonSubset = pruned;
-      }
+      pruneJsonSubsetWithSchema(expected as unknown as Record<string, unknown>);
       inv.expected = expected;
     }
 
@@ -429,17 +434,54 @@ export function applyNormalizeModesToInvariants(
         inv.expected = expected;
       }
       if (hasTimestamps && isPlainObjectSafe(expected.jsonSubset)) {
-        if (expected.jsonSchema === undefined || expected.jsonSchema === null) {
-          const required = Object.keys(expected.jsonSubset).filter((k) => !isForbiddenObjectKey(k));
-          expected.jsonSchema = { type: "object", required };
-        }
-        const pruned = pruneTimestampsInObject(expected.jsonSubset, 0);
-        if (Object.keys(pruned).length === 0) {
-          delete expected.jsonSubset;
-        } else {
-          expected.jsonSubset = pruned;
+        pruneJsonSubsetWithSchema(expected as unknown as Record<string, unknown>);
+        inv.expected = expected;
+      }
+    }
+
+    if (inv.type === "http_stream") {
+      const hasOrdered = Array.isArray(expected.orderedEvents) && expected.orderedEvents.length > 0;
+      const hasTerminal = isPlainObjectSafe(expected.terminalEvent);
+      if (hasOrdered || hasTerminal) {
+        expected.normalize = mergeNormalizeModeList(expected.normalize, modes);
+        if (hasTimestamps) {
+          if (hasOrdered) {
+            for (const ev of expected.orderedEvents!) {
+              if (isPlainObjectSafe(ev)) {
+                pruneJsonSubsetWithSchema(ev as unknown as Record<string, unknown>);
+              }
+            }
+          }
+          if (hasTerminal) {
+            pruneJsonSubsetWithSchema(expected.terminalEvent as unknown as Record<string, unknown>);
+          }
         }
         inv.expected = expected;
+      }
+    }
+
+    if (inv.type === "ws_protocol") {
+      const steps: unknown[] =
+        isPlainObjectSafe(inv.input) && Array.isArray(inv.input.steps) ? inv.input.steps : [];
+      const hasWsExpect = steps.some(
+        (step: unknown) =>
+          isPlainObjectSafe(step) &&
+          step.action === "expect" &&
+          (step.textExact !== undefined ||
+            step.textContains !== undefined ||
+            step.jsonSubset !== undefined ||
+            (Array.isArray(step.jsonPaths) && step.jsonPaths.length > 0))
+      );
+      if (hasWsExpect) {
+        expected.normalize = mergeNormalizeModeList(expected.normalize, modes);
+        inv.expected = expected;
+      }
+      if (hasTimestamps) {
+        for (const step of steps) {
+          if (isPlainObjectSafe(step) && step.action === "expect") {
+            pruneJsonSubsetWithSchema(step as unknown as Record<string, unknown>);
+          }
+        }
       }
     }
   }
@@ -959,16 +1001,6 @@ export async function compareLiveTargets(
       );
     }
 
-    if (options.baseUrl !== undefined) {
-      if (typeof options.baseUrl !== "string" || !options.baseUrl.trim()) {
-        throw new VibecodeError("CONTRACT_INVALID", "baseUrl must be a non-empty HTTP(S) URL.");
-      }
-      validateUrlCandidate(options.baseUrl, "baseUrl", {
-        requireHttpOrWs: true,
-        allowWs: false
-      });
-    }
-
     const explicitDomain =
       typeof options.domain === "string" && options.domain.trim()
         ? options.domain.trim()
@@ -979,6 +1011,16 @@ export async function compareLiveTargets(
         ? "api"
         : detectDomain(rawRef));
     const lowerDomain = requestedDomain.toLowerCase();
+
+    if (options.baseUrl !== undefined) {
+      if (typeof options.baseUrl !== "string" || !options.baseUrl.trim()) {
+        throw new VibecodeError("CONTRACT_INVALID", "baseUrl must be a non-empty HTTP(S) URL.");
+      }
+      validateUrlCandidate(options.baseUrl, "baseUrl", {
+        requireHttpOrWs: true,
+        allowWs: lowerDomain === "api" || lowerDomain === "stream" || API_SUB_DOMAINS.has(lowerDomain)
+      });
+    }
 
     if (lowerDomain === "mcp") {
       const mcpHttpOrWsRe = /^(?:https?|wss?):\/\//i;
@@ -994,8 +1036,8 @@ export async function compareLiveTargets(
     }
 
     validateUrlCandidate(rawRef, "ref", {
-      requireHttpOrWs: lowerDomain === "web" || lowerDomain === "url",
-      allowWs: lowerDomain === "api" || API_SUB_DOMAINS.has(lowerDomain)
+      requireHttpOrWs: lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "stream",
+      allowWs: lowerDomain === "api" || lowerDomain === "stream" || API_SUB_DOMAINS.has(lowerDomain)
     });
 
     if (rawTarget) {
@@ -1003,10 +1045,11 @@ export async function compareLiveTargets(
         lowerDomain === "web" ||
         lowerDomain === "url" ||
         lowerDomain === "api" ||
+        lowerDomain === "stream" ||
         API_SUB_DOMAINS.has(lowerDomain);
       validateUrlCandidate(rawTarget, "target", {
         requireHttpOrWs: targetMustBeHttp,
-        allowWs: lowerDomain === "api" || API_SUB_DOMAINS.has(lowerDomain)
+        allowWs: lowerDomain === "api" || lowerDomain === "stream" || API_SUB_DOMAINS.has(lowerDomain)
       });
     }
     if (validatedTargets) {
@@ -1016,8 +1059,8 @@ export async function compareLiveTargets(
           throw new VibecodeError("CONFIG_INVALID", "MCP domain requires a local stdio command, not an HTTP/WS URL.");
         }
         validateUrlCandidate(tgt, `targets.${dom}`, {
-          requireHttpOrWs: dom === "web" || dom === "api",
-          allowWs: dom === "api"
+          requireHttpOrWs: dom === "web" || dom === "api" || dom === "stream",
+          allowWs: dom === "api" || dom === "stream"
         });
       }
     }

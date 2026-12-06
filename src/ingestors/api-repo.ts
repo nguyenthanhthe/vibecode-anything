@@ -3,6 +3,14 @@ import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { allocateUniqueId, buildSafeProbeUrl, safeFetchBounded, slugifyId } from "../core/http-client.js";
 import { validateHttpUrlNoSsrf } from "../core/net-security.js";
+import {
+  defineOwnProp,
+  isForbiddenObjectKey,
+  isPlainObjectSafe,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  redactSensitiveText
+} from "../core/security.js";
 import { parseYaml } from "../core/yaml.js";
 import { mergeHeaders, redactHeaders } from "./trace.js";
 import type {
@@ -18,6 +26,7 @@ import type {
   JsonSchema,
   RepoExportEntry
 } from "../core/types.js";
+import type { StreamEventExpectation } from "../oracles/stream.js";
 
 interface NormalizedEndpoint {
   id?: string;
@@ -30,6 +39,8 @@ interface NormalizedEndpoint {
   jsonSchema?: JsonSchema;
   jsonPaths?: JsonPathAssertion[];
   expectedContentType?: string;
+  format?: "sse" | "ndjson" | "auto";
+  maxEvents?: number;
   timeoutMs?: number;
   explicit?: boolean;
   fromSpec?: boolean;
@@ -43,13 +54,19 @@ function asArray(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
 }
 
-function synthesizeSchema(value: unknown): JsonSchema {
+function synthesizeSchema(value: unknown, depth = 0): JsonSchema {
+  if (depth >= 16) return {};
   if (value === null) return { type: "null" };
-  if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeSchema(value[0]) : {} };
+  if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeSchema(value[0], depth + 1) : {} };
   if (isObject(value)) {
     const properties: Record<string, JsonSchema> = {};
-    for (const [k, v] of Object.entries(value)) properties[k] = synthesizeSchema(v);
-    return { type: "object", required: Object.keys(value), properties };
+    const required: string[] = [];
+    for (const [k, v] of Object.entries(value)) {
+      if (isForbiddenObjectKey(k)) continue;
+      defineOwnProp(properties, k, synthesizeSchema(v, depth + 1));
+      required.push(k);
+    }
+    return { type: "object", required, properties };
   }
   if (Number.isInteger(value)) return { type: "integer" };
   return { type: typeof value };
@@ -95,6 +112,9 @@ function normalizeEndpoint(ep: string | ApiEndpointOption): NormalizedEndpoint |
     expectedStatus: ep.expectedStatus,
     jsonSchema: isObject(ep.jsonSchema) ? (ep.jsonSchema as JsonSchema) : undefined,
     jsonPaths: Array.isArray(ep.jsonPaths) ? ep.jsonPaths : undefined,
+    ...(ep.format === "sse" || ep.format === "ndjson" || ep.format === "auto" ? { format: ep.format } : {}),
+    ...(typeof ep.maxEvents === "number" && Number.isFinite(ep.maxEvents) && ep.maxEvents > 0 ? { maxEvents: Math.floor(ep.maxEvents) } : {}),
+    ...(typeof ep.timeoutMs === "number" && Number.isFinite(ep.timeoutMs) && ep.timeoutMs > 0 ? { timeoutMs: Math.floor(ep.timeoutMs) } : {}),
     explicit: true
   };
 }
@@ -1025,6 +1045,131 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
         ? `Offline spec-only mode: emitted ${method} ${ep.path} from OpenAPI spec`
         : `Live probe failed for ${method} ${ep.path}; fell back to OpenAPI spec: ${probeFailed ? errorMessage(probeFailed) : "unknown error"}`;
       warnings.push({ code: options.offline === true ? "ADAPTER_DEGRADED" : "EXEC_ERROR", message: msg });
+    }
+
+    const ct = observed ? String(observed.headers?.["content-type"] || "") : "";
+    const isStreamObs = Boolean(observed && /text\/event-stream|ndjson|jsonl|json-seq/i.test(ct));
+    if (observed && isStreamObs) {
+      const { parseSseText, parseNdjsonText } = await import("../oracles/stream.js");
+      const streamFmt: "sse" | "ndjson" =
+        ep.format === "sse" || ep.format === "ndjson"
+          ? ep.format
+          : ct.toLowerCase().includes("text/event-stream")
+            ? "sse"
+            : "ndjson";
+      type Collected = { event: string; data: string; hasJson: boolean; json: unknown };
+      let complete: Collected[] = [];
+      let isCleanTail = false;
+      if (streamFmt === "sse") {
+        const parsedSse = parseSseText(observed.text || "");
+        complete = parsedSse
+          .filter((e) => !e.truncated)
+          .map((e) => ({
+            event: e.event,
+            data: e.data,
+            hasJson: Object.prototype.hasOwnProperty.call(e, "json"),
+            json: e.json
+          }));
+        isCleanTail = parsedSse.length > 0 && !parsedSse[parsedSse.length - 1].truncated;
+      } else {
+        let ndText = observed.text || "";
+        if (ndText.length > 0 && !ndText.endsWith("\n")) {
+          const lastNl = ndText.lastIndexOf("\n");
+          const tail = (lastNl >= 0 ? ndText.slice(lastNl + 1) : ndText).trim();
+          if (tail) {
+            try {
+              JSON.parse(tail);
+            } catch {
+              ndText = lastNl >= 0 ? ndText.slice(0, lastNl + 1) : "";
+            }
+          }
+        }
+        const parsedNd = parseNdjsonText(ndText);
+        complete = parsedNd.items.map((item) => ({
+          event: "message",
+          data: JSON.stringify(item),
+          hasJson: true,
+          json: item
+        }));
+        isCleanTail = complete.length > 0;
+      }
+
+      const scrubStreamObj = (val: unknown, depth = 0): unknown => {
+        if (depth > 16 || val === null || typeof val === "boolean" || typeof val === "number") return val;
+        if (typeof val === "string") return redactSensitiveText(val);
+        if (Array.isArray(val)) return val.map((item) => scrubStreamObj(item, depth + 1));
+        if (isPlainObjectSafe(val)) {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(val)) {
+            if (isForbiddenObjectKey(k) || isSensitiveKeyName(k) || isSensitiveHeaderName(k)) continue;
+            const cleaned = scrubStreamObj(v, depth + 1);
+            if (cleaned !== undefined) defineOwnProp(out, k, cleaned);
+          }
+          return Object.keys(out).length > 0 ? out : undefined;
+        }
+        return undefined;
+      };
+      const buildEvExp = (ev: Collected): StreamEventExpectation => {
+        const rule: StreamEventExpectation = {};
+        if (streamFmt === "sse" && ev.event) rule.event = redactSensitiveText(ev.event);
+        if (ev.hasJson && (isObject(ev.json) || Array.isArray(ev.json))) {
+          rule.jsonSchema = synthesizeSchema(ev.json);
+          if (isObject(ev.json)) {
+            const sub = scrubStreamObj(ev.json);
+            if (isObject(sub)) rule.jsonSubset = sub;
+          }
+        } else {
+          rule.dataExact = redactSensitiveText(ev.data);
+        }
+        return rule;
+      };
+      const isTerminalEv = (ev: Collected): boolean => {
+        if (ev.data.trim() === "[DONE]") return true;
+        const name = ev.event.trim().toLowerCase();
+        if (name === "done" || name === "end" || name === "complete") return true;
+        if (isObject(ev.json)) {
+          if (ev.json.done === true || ev.json.finished === true) return true;
+          if (ev.json.type === "done" || ev.json.status === "done") return true;
+        }
+        return false;
+      };
+
+      const streamExpected: InvariantExpected = {
+        status: ep.expectedStatus ?? observed.status,
+        headers: redactHeaders({ "content-type": ct }, "strip"),
+        ...(complete.length > 0 ? { minEvents: complete.length } : {}),
+        forbidMalformedEvents: true,
+        ...(complete.length > 0 ? { orderedEvents: complete.slice(0, 3).map(buildEvExp) } : {})
+      };
+      if (isCleanTail && complete.length > 0 && isTerminalEv(complete[complete.length - 1])) {
+        streamExpected.terminalEvent = buildEvExp(complete[complete.length - 1]);
+      }
+      if (ep.jsonPaths) streamExpected.jsonPaths = ep.jsonPaths;
+
+      const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugifyId(ep.path)}`;
+      const id = allocateUniqueId(baseId || "api", usedIds);
+      invariants.push({
+        id,
+        domain: "api",
+        type: "http_stream",
+        severity: "hard",
+        description: `${method} ${ep.path} preserves ${streamFmt.toUpperCase()} stream contract`,
+        tags: ["api", "http_stream", ep.fromSpec ? "openapi" : "auto-probe", "observed"],
+        sourceId: "src-1",
+        input: {
+          method,
+          path: ep.path,
+          headers: redactHeaders(probeHeaders, "strip"),
+          ...(ep.query ? { query: ep.query } : {}),
+          body: ep.body ?? null,
+          format: ep.format ?? streamFmt,
+          ...(typeof ep.maxEvents === "number" ? { maxEvents: ep.maxEvents } : {}),
+          timeoutMs: ep.timeoutMs || 10000
+        },
+        expected: streamExpected,
+        tolerance: {}
+      });
+      continue;
     }
 
     const expected: InvariantExpected = {};

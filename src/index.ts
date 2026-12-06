@@ -93,6 +93,15 @@ export {
   parseMcpProbeSpec
 } from "./ingestors/mcp.js";
 export type { ParsedMcpProbeSpec } from "./ingestors/mcp.js";
+export {
+  DEFAULT_STREAM_MAX_BYTES,
+  DEFAULT_STREAM_MAX_EVENTS,
+  DEFAULT_STREAM_TIMEOUT_MS,
+  DEFAULT_WS_MAX_MESSAGE_BYTES,
+  ingest as ingestStream,
+  parseStreamProbeSpec
+} from "./ingestors/stream.js";
+export type { ParsedStreamProbeSpec } from "./ingestors/stream.js";
 
 // Oracles
 export {
@@ -510,7 +519,9 @@ export type {
   FormatPrettyMockServerOptions,
   MockRouteSpec,
   MockServerHandle,
-  MockServerOptions
+  MockServerOptions,
+  MockWsRouteSpec,
+  MockWsStepSpec
 } from "./core/mock-server.js";
 export {
   diffContracts,
@@ -593,11 +604,14 @@ export {
   MAX_ROUTE_FILE_BYTES,
   extractFileSystemRoutes,
   extractRoutesFromSource,
+  extractStreamHintsFromSource,
   safeReadTextFile
 } from "./discovery/routes.js";
 export type {
   DiscoveredRoute,
-  RouteKind
+  DiscoveredStreamHint,
+  RouteKind,
+  StreamHintKind
 } from "./discovery/routes.js";
 export {
   DEFAULT_MAX_DEPTH,

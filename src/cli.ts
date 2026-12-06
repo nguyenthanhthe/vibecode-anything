@@ -131,6 +131,7 @@ const VALUE_FLAGS = new Set([
 const BOOL_FLAGS = new Set([
   "force",
   "strict",
+  "strict-query",
   "save",
   "dry-run",
   "local",
@@ -746,6 +747,8 @@ function inferWaitOnUrl(
       if (web) return web;
       const api = pickHttpUrl(rt.targets.api);
       if (api) return api;
+      const stream = pickHttpUrl(rt.targets.stream);
+      if (stream) return stream;
       for (const value of Object.values(rt.targets)) {
         const candidate = pickHttpUrl(value);
         if (candidate) return candidate;
@@ -2399,8 +2402,15 @@ function buildLockDiscoverHint(
   const primarySpec = lockableSpecs.find((s) => !EXAMPLE_SPEC_PATH_RE.test(s.path));
   const fallbackSpec = lockableSpecs[0];
   const isHttpTarget = typeof explicitTarget === "string" && /^https?:\/\//i.test(explicitTarget.trim());
+  const isWsTarget = typeof explicitTarget === "string" && /^wss?:\/\//i.test(explicitTarget.trim());
 
   if (explicitDomain) {
+    if (explicitDomain === "stream") {
+      if (isHttpTarget || isWsTarget) {
+        return { ...baseHint, domain: "stream", target: explicitTarget!.trim() };
+      }
+      return baseHint;
+    }
     if (explicitDomain === "cli" || explicitDomain === "script") {
       if (cliEntry) {
         const cmd = cliEntry.command ?? `node ${cliEntry.path}`;
@@ -2435,6 +2445,10 @@ function buildLockDiscoverHint(
       return baseHint;
     }
     return baseHint;
+  }
+
+  if (isWsTarget) {
+    return { ...baseHint, domain: "stream", target: explicitTarget!.trim() };
   }
 
   if (isHttpTarget) {
@@ -2909,6 +2923,7 @@ async function cmdMock(flags: FlagsMap): Promise<void> {
       throw new VibecodeError("CONTRACT_INVALID", "--port must be between 0 and 65535");
     }
   }
+  const strictQuery = flags["strict-query"] === true;
   if (flags["dry-run"] === true) {
     const compiled = compileMockRoutes(contract);
     const previewUrl = `http://127.0.0.1:${port}`;
@@ -2920,15 +2935,22 @@ async function cmdMock(flags: FlagsMap): Promise<void> {
       ok: true,
       command: "mock",
       dryRun: true,
+      strictQuery,
       url: previewUrl,
       routes: compiled.routes,
+      wsRouteCount: compiled.wsRoutes.length,
+      wsRoutes: compiled.wsRoutes,
       skippedIds: compiled.skippedIds,
       excludedHoldoutCount: compiled.excludedHoldoutCount
     });
     return;
   }
 
-  const handle = await startContractMockServer(contract, { host: "127.0.0.1", port });
+  const handle = await startContractMockServer(contract, {
+    host: "127.0.0.1",
+    port,
+    ...(strictQuery ? { strictQuery: true } : {})
+  });
   if (flags.pretty === true) {
     process.stdout.write(formatPrettyMockServer(handle, { color: Boolean(process.stdout.isTTY) }) + "\n");
   } else {
@@ -2938,8 +2960,16 @@ async function cmdMock(flags: FlagsMap): Promise<void> {
       url: handle.url,
       host: handle.host,
       port: handle.port,
+      strictQuery,
       routeCount: handle.routes.length,
       routes: handle.routes.map((r) => ({ invariantId: r.invariantId, method: r.method, path: r.path, status: r.status })),
+      wsRouteCount: handle.wsRoutes.length,
+      wsRoutes: handle.wsRoutes.map((r) => ({
+        invariantId: r.invariantId,
+        path: r.path,
+        closeCode: r.closeCode,
+        stepCount: r.steps.length
+      })),
       skippedIds: handle.skippedIds,
       excludedHoldoutCount: handle.excludedHoldoutCount
     });
@@ -3367,7 +3397,7 @@ Commands:
        [--env <KEY=VAL>] [--fs-diff] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|test|android|web|image|video|api|repo|mcp|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
+  ingest --domain <cli|test|android|web|image|video|api|repo|mcp|stream|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
@@ -3408,7 +3438,7 @@ Commands:
                                                Generate GitHub Actions, GitLab CI, or Makefile parity verification pipelines
   export-server [--format <node-http|express-ts|python-http>] [--out <file>] [--name <title>] [--port <n>] [--strict] [--pretty]
                                                Generate runnable Node HTTP, Express TypeScript, or Python HTTP server scaffolds
-  mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
+  mock [--port <n>] [--strict-query] [--dry-run] [--pretty]     Serve a deterministic HTTP/stream/WS mock server from .vibecode/contract.json
   record --upstream <url> [--config <path>] [--port <n>] [--out <file.har>] [--max-requests <n>] [--max-minutes <m>] [--route <prefix>] [--redact-header <name>] [--var <KEY=VAL>] [--name <id>] [--no-spec] [--dry-run] [--pretty] [--strict] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Record live HTTP/API traffic to HAR 1.2 & auto-ingest contract + SPEC.md
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]

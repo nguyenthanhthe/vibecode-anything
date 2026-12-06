@@ -68,6 +68,11 @@ const SLICE_RULES: SliceRule[] = [
     id: "mcp-protocol",
     title: "MCP Protocol & Capabilities",
     match: (domain, type) => domain === "mcp" && type === "mcp_protocol"
+  },
+  {
+    id: "stream-endpoints",
+    title: "Live Streams & WebSockets",
+    match: (domain, type) => domain === "stream" && (type === "http_stream" || type === "ws_protocol")
   }
 ];
 

@@ -27,6 +27,7 @@ export const VALID_SLICE_STATUSES: Set<string> = new Set(["pending", "in_progres
 const VALID_SEVERITIES: Set<string> = new Set(["hard", "soft"]);
 const VALID_FS_EFFECT_STATUSES: Set<string> = new Set(["created", "modified", "deleted"]);
 const VALID_STREAM_FORMATS: Set<string> = new Set(["sse", "ndjson", "auto"]);
+const VALID_NORMALIZE_MODES: Set<string> = new Set(["crlf", "ansi", "timestamps", "paths", "trim"]);
 const VALID_WS_STEP_ACTIONS: Set<string> = new Set(["send", "expect", "close"]);
 const VALID_UI_STATE_CHECK_KINDS: Set<string> = new Set(["hover", "focus", "keyboard_tab", "disabled", "empty_state", "error_state", "storage"]);
 export const VALID_MCP_OPS: ReadonlySet<string> = new Set([
@@ -172,7 +173,9 @@ function normalizeV01(raw: Record<string, unknown>): ContractV02 {
             ? "http"
             : domain === "mcp"
               ? "mcp_protocol"
-              : "command"
+              : domain === "stream"
+                ? "http_stream"
+                : "command"
     ) as InvariantType;
     const v2: Invariant = {
       id: typeof inv.id === "string" && inv.id ? inv.id : `inv-${i + 1}`,
@@ -270,7 +273,8 @@ export function normalizeContract(raw: unknown): ContractV02 {
     video: "video_timeline",
     api: "http",
     repo: "repo_exports",
-    mcp: "mcp_protocol"
+    mcp: "mcp_protocol",
+    stream: "http_stream"
   };
 
   const rawInvs = Array.isArray(c.invariants) ? c.invariants : [];
@@ -436,6 +440,20 @@ export function validateContract(contract: unknown): ValidationResult {
               }
             });
           }
+          if (
+            inv.input.timeoutMs !== undefined &&
+            (typeof inv.input.timeoutMs !== "number" || !Number.isFinite(inv.input.timeoutMs) || inv.input.timeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.timeoutMs`, message: "ws_protocol timeoutMs must be a positive finite number" });
+          }
+          if (
+            inv.input.maxMessageBytes !== undefined &&
+            (typeof inv.input.maxMessageBytes !== "number" ||
+              !Number.isFinite(inv.input.maxMessageBytes) ||
+              inv.input.maxMessageBytes <= 0)
+          ) {
+            errors.push({ path: `${p}.input.maxMessageBytes`, message: "ws_protocol maxMessageBytes must be a positive finite number" });
+          }
         } else if (inv.type === "web_ui_states") {
           if (!Array.isArray(inv.input.checks) || inv.input.checks.length === 0) {
             errors.push({ path: `${p}.input.checks`, message: "web_ui_states requires a non-empty checks array" });
@@ -449,9 +467,30 @@ export function validateContract(contract: unknown): ValidationResult {
               }
             });
           }
-        } else if (inv.type === "http_stream" && inv.input.format !== undefined) {
-          if (typeof inv.input.format !== "string" || !VALID_STREAM_FORMATS.has(inv.input.format)) {
+        } else if (inv.type === "http_stream") {
+          if (
+            inv.input.format !== undefined &&
+            (typeof inv.input.format !== "string" || !VALID_STREAM_FORMATS.has(inv.input.format))
+          ) {
             errors.push({ path: `${p}.input.format`, message: "http_stream format must be 'sse', 'ndjson', or 'auto'" });
+          }
+          if (
+            inv.input.timeoutMs !== undefined &&
+            (typeof inv.input.timeoutMs !== "number" || !Number.isFinite(inv.input.timeoutMs) || inv.input.timeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.timeoutMs`, message: "http_stream timeoutMs must be a positive finite number" });
+          }
+          if (
+            inv.input.maxBytes !== undefined &&
+            (typeof inv.input.maxBytes !== "number" || !Number.isFinite(inv.input.maxBytes) || inv.input.maxBytes <= 0)
+          ) {
+            errors.push({ path: `${p}.input.maxBytes`, message: "http_stream maxBytes must be a positive finite number" });
+          }
+          if (
+            inv.input.maxEvents !== undefined &&
+            (typeof inv.input.maxEvents !== "number" || !Number.isFinite(inv.input.maxEvents) || inv.input.maxEvents <= 0)
+          ) {
+            errors.push({ path: `${p}.input.maxEvents`, message: "http_stream maxEvents must be a positive finite number" });
           }
         } else if (inv.type === "perf_budget") {
           if (inv.input.kind !== undefined && (typeof inv.input.kind !== "string" || !VALID_PERF_BUDGET_KINDS.has(inv.input.kind))) {
@@ -513,6 +552,58 @@ export function validateContract(contract: unknown): ValidationResult {
       if (!isObject(inv.expected)) {
         errors.push({ path: `${p}.expected`, message: "expected must be an object" });
       } else {
+        if (inv.expected.normalize !== undefined) {
+          if (!Array.isArray(inv.expected.normalize)) {
+            errors.push({ path: `${p}.expected.normalize`, message: "expected.normalize must be an array of valid NormalizeMode values" });
+          } else {
+            inv.expected.normalize.forEach((mode, j) => {
+              if (typeof mode !== "string" || !VALID_NORMALIZE_MODES.has(mode)) {
+                errors.push({
+                  path: `${p}.expected.normalize[${j}]`,
+                  message: `expected.normalize mode must be one of ${[...VALID_NORMALIZE_MODES].join(", ")}`
+                });
+              }
+            });
+          }
+        }
+        if (inv.type === "http_stream") {
+          const minEv = inv.expected.minEvents;
+          const maxEv = inv.expected.maxEvents;
+          if (minEv !== undefined && (typeof minEv !== "number" || !Number.isFinite(minEv) || minEv < 0)) {
+            errors.push({ path: `${p}.expected.minEvents`, message: "http_stream minEvents must be a finite number >= 0" });
+          }
+          if (maxEv !== undefined && (typeof maxEv !== "number" || !Number.isFinite(maxEv) || maxEv < 0)) {
+            errors.push({ path: `${p}.expected.maxEvents`, message: "http_stream maxEvents must be a finite number >= 0" });
+          }
+          if (
+            typeof minEv === "number" &&
+            Number.isFinite(minEv) &&
+            minEv >= 0 &&
+            typeof maxEv === "number" &&
+            Number.isFinite(maxEv) &&
+            maxEv >= 0 &&
+            minEv > maxEv
+          ) {
+            errors.push({ path: `${p}.expected.minEvents`, message: `http_stream minEvents (${minEv}) cannot exceed maxEvents (${maxEv})` });
+          }
+          if (
+            inv.expected.maxDurationMs !== undefined &&
+            (typeof inv.expected.maxDurationMs !== "number" || !Number.isFinite(inv.expected.maxDurationMs) || inv.expected.maxDurationMs < 0)
+          ) {
+            errors.push({ path: `${p}.expected.maxDurationMs`, message: "http_stream maxDurationMs must be a finite number >= 0" });
+          }
+        }
+        if (inv.type === "ws_protocol") {
+          if (
+            inv.expected.closeCode !== undefined &&
+            (typeof inv.expected.closeCode !== "number" ||
+              !Number.isInteger(inv.expected.closeCode) ||
+              inv.expected.closeCode < 1000 ||
+              inv.expected.closeCode > 4999)
+          ) {
+            errors.push({ path: `${p}.expected.closeCode`, message: "ws_protocol closeCode must be an integer in 1000..4999" });
+          }
+        }
         if (inv.type === "mcp_protocol") {
           if (inv.expected.rpcErrorCode !== undefined) {
             const codeVal = inv.expected.rpcErrorCode;

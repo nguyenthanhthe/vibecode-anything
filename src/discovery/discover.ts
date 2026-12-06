@@ -31,11 +31,12 @@ import {
   MAX_ROUTE_FILE_BYTES,
   extractFileSystemRoutes,
   extractRoutesFromSource,
+  extractStreamHintsFromSource,
   safeReadTextFile
 } from "./routes.js";
-import type { DiscoveredRoute } from "./routes.js";
+import type { DiscoveredRoute, DiscoveredStreamHint } from "./routes.js";
 
-export type { DiscoveredRoute, RouteKind } from "./routes.js";
+export type { DiscoveredRoute, DiscoveredStreamHint, RouteKind, StreamHintKind } from "./routes.js";
 
 export const DEFAULT_MAX_DEPTH = 6;
 export const MAX_ALLOWED_DEPTH = 12;
@@ -149,6 +150,7 @@ export interface ProjectDiscoveryReport {
   frameworks: DiscoveredFramework[];
   entrypoints: DiscoveredEntrypoint[];
   routes: DiscoveredRoute[];
+  streamHints?: DiscoveredStreamHint[];
   specs: DiscoveredSpec[];
   ports: number[];
   suggestedDomains: Domain[];
@@ -250,6 +252,7 @@ const RUST_DEP_TO_FRAMEWORK: Readonly<Record<string, string>> = {
   clap: "clap"
 };
 
+const NODE_STREAM_DEPS = new Set(["ws", "socket.io", "eventsource"]);
 const DANGEROUS_OBJECT_KEYS = FORBIDDEN_OBJECT_KEYS;
 const EXCLUDED_MANIFEST_SEGMENTS = new Set([".git", ".vibecode", ".vibecode-vault", "node_modules"]);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -1007,12 +1010,15 @@ function buildDomainRanking(params: {
   routes: readonly DiscoveredRoute[];
   specs: readonly DiscoveredSpec[];
   manifests: readonly DiscoveredManifest[];
+  streamHints?: readonly DiscoveredStreamHint[];
+  streamDeps?: readonly string[];
 }): Domain[] {
-  const scores: Record<"cli" | "api" | "web" | "repo", number> = {
+  const scores: Record<"cli" | "api" | "web" | "repo" | "stream", number> = {
     cli: 0,
     api: 0,
     web: 0,
-    repo: 0
+    repo: 0,
+    stream: 0
   };
 
   const hasRootCliBin = params.entrypoints.some(
@@ -1034,6 +1040,10 @@ function buildDomainRanking(params: {
   if (params.frameworks.some((f) => f.category === "api")) scores.api += 10;
   if (params.frameworks.some((f) => f.category === "fullstack") && nonExampleApiRoutes.length > 0) scores.api += 4;
 
+  const nonExampleStreamHints = (params.streamHints ?? []).filter((h) => !EXAMPLE_PATH_RE.test(h.source));
+  if (nonExampleStreamHints.length > 0) scores.stream += 11;
+  if ((params.streamDeps?.length ?? 0) > 0) scores.stream += 8;
+
   const nonExampleWebRoutes = params.routes.filter((r) => r.kind === "web" && !EXAMPLE_PATH_RE.test(r.source));
   const webFrameworks = params.frameworks.filter((f) => f.category === "web" || f.category === "fullstack");
   const hasRootWebFramework = webFrameworks.some((f) => f.evidence.some(isRootOrNonSubpkgEvidence));
@@ -1047,11 +1057,11 @@ function buildDomainRanking(params: {
   const hasRepoEntry = params.entrypoints.some((e) => e.kind === "repo");
   if (hasRootRepoEntry) scores.repo += 10;
   else if (hasRepoEntry) scores.repo += 8;
-  else if (params.manifests.length > 0 && scores.cli === 0 && scores.api === 0 && scores.web === 0) {
+  else if (params.manifests.length > 0 && scores.cli === 0 && scores.api === 0 && scores.web === 0 && scores.stream === 0) {
     scores.repo += 4;
   }
 
-  const tieBreakOrder: ReadonlyArray<"cli" | "api" | "web" | "repo"> = ["cli", "api", "web", "repo"];
+  const tieBreakOrder: ReadonlyArray<"cli" | "api" | "stream" | "web" | "repo"> = ["cli", "api", "stream", "web", "repo"];
   return tieBreakOrder
     .filter((d) => scores[d] > 0)
     .sort((a, b) => {
@@ -1066,6 +1076,7 @@ function buildSliceSuggestions(params: {
   routes: readonly DiscoveredRoute[];
   specs: readonly DiscoveredSpec[];
   frameworks: readonly DiscoveredFramework[];
+  streamHints?: readonly DiscoveredStreamHint[];
 }): DiscoveredSliceSuggestion[] {
   const slices: DiscoveredSliceSuggestion[] = [];
   const domainRank = (d: Domain): number => {
@@ -1145,6 +1156,18 @@ function buildSliceSuggestions(params: {
     });
   }
 
+  const streamHints = params.streamHints ?? [];
+  if (streamHints.length > 0) {
+    slices.push({
+      id: "slice-stream",
+      title: "Live Streams & WebSockets",
+      domain: "stream",
+      priority: 0,
+      items: streamHints.slice(0, 20).map((h) => (h.path ? `${h.kind}:${h.path}` : `${h.kind}:${h.pattern}`)),
+      reason: `Detected ${streamHints.length} live stream / WebSocket hint${streamHints.length === 1 ? "" : "s"}.`
+    });
+  }
+
   const repoEntries = params.entrypoints.filter((e) => e.kind === "repo");
   if (repoEntries.length > 0) {
     slices.push({
@@ -1174,6 +1197,7 @@ function buildCommandSuggestions(params: {
   specs: readonly DiscoveredSpec[];
   ports: readonly number[];
   frameworks: readonly DiscoveredFramework[];
+  streamHints?: readonly DiscoveredStreamHint[];
   testRootDir?: string;
   testFileCount?: number;
 }): DiscoveryCommandSuggestion[] {
@@ -1331,6 +1355,49 @@ function buildCommandSuggestions(params: {
     });
   }
 
+  // 4.5. Live stream / WebSocket commands
+  const streamHints = (params.streamHints ?? []).filter((h) => !EXAMPLE_PATH_RE.test(h.source));
+  if (streamHints.length > 0) {
+    const wsHint = streamHints.find((h) => h.kind === "websocket");
+    const httpStreamHint = streamHints.find((h) => h.kind === "sse" || h.kind === "ndjson");
+    if (wsHint) {
+      const wsPath = wsHint.path && isShellSafeCommandArg(wsHint.path) ? wsHint.path : "";
+      const wsUrl = `ws://127.0.0.1:${primaryPort}${wsPath}`;
+      pushCmd({
+        label: `Lock live WebSocket stream (${wsUrl})`,
+        action: "lock",
+        domain: "stream",
+        command: `vibecode-anything lock --domain stream --source ${shellQuote(wsUrl)}`,
+        reason: `Lock ${wsHint.pattern} WebSocket behavior against running server.`
+      });
+      pushCmd({
+        label: `Ingest live WebSocket stream (${wsUrl})`,
+        action: "ingest",
+        domain: "stream",
+        command: `vibecode-anything ingest --domain stream --source ${shellQuote(wsUrl)}`,
+        reason: `Probe running WebSocket endpoint on port ${primaryPort}.`
+      });
+    }
+    if (httpStreamHint) {
+      const streamPath = httpStreamHint.path && isShellSafeCommandArg(httpStreamHint.path) ? httpStreamHint.path : "";
+      const streamUrl = `http://127.0.0.1:${primaryPort}${streamPath}`;
+      pushCmd({
+        label: `Lock live ${httpStreamHint.kind.toUpperCase()} stream (${streamUrl})`,
+        action: "lock",
+        domain: "stream",
+        command: `vibecode-anything lock --domain stream --source ${shellQuote(streamUrl)}`,
+        reason: `Lock ${httpStreamHint.kind.toUpperCase()} streaming behavior (${httpStreamHint.pattern}).`
+      });
+      pushCmd({
+        label: `Ingest live ${httpStreamHint.kind.toUpperCase()} stream (${streamUrl})`,
+        action: "ingest",
+        domain: "stream",
+        command: `vibecode-anything ingest --domain stream --source ${shellQuote(streamUrl)}`,
+        reason: `Probe running ${httpStreamHint.kind.toUpperCase()} stream on port ${primaryPort}.`
+      });
+    }
+  }
+
   // 5. Repo export commands
   if (params.entrypoints.some((e) => e.kind === "repo") || params.suggestedDomains.includes("repo")) {
     pushCmd({
@@ -1376,7 +1443,7 @@ function buildCommandSuggestions(params: {
       d === "proto" ||
       d === "openrpc"
         ? "api"
-        : d === "cli" || d === "api" || d === "web" || d === "repo"
+        : d === "cli" || d === "api" || d === "web" || d === "repo" || d === "stream"
           ? d
           : "api";
     const idx = params.suggestedDomains.indexOf(mapped);
@@ -1594,6 +1661,8 @@ export function discoverProject(
   const seenSpecs = new Set<string>();
   const portsSet = new Set<number>();
   const rawRoutes: DiscoveredRoute[] = [];
+  const rawStreamHints: DiscoveredStreamHint[] = [];
+  const streamDepsSet = new Set<string>();
 
   let detectedProjectName: string | undefined;
 
@@ -1789,8 +1858,12 @@ export function discoverProject(
         if (!isRecord(block)) continue;
         for (const depName of Object.keys(block)) {
           if (DANGEROUS_OBJECT_KEYS.has(depName)) continue;
-          const fwId = ownLookup(NODE_DEP_TO_FRAMEWORK, depName.toLowerCase());
+          const lowerDep = depName.toLowerCase();
+          const fwId = ownLookup(NODE_DEP_TO_FRAMEWORK, lowerDep);
           if (fwId) addFramework(fwId, `${depName} in ${file.relPath}`);
+          if (!EXAMPLE_PATH_RE.test(file.relPath) && !isTestOrFixturePath(file.relPath) && NODE_STREAM_DEPS.has(lowerDep)) {
+            streamDepsSet.add(lowerDep);
+          }
         }
       }
       continue;
@@ -2067,6 +2140,7 @@ export function discoverProject(
     }
 
     let fileHasRoutes = false;
+    let fileHasStreamServer = false;
     if (ROUTE_SOURCE_EXTS.has(file.ext)) {
       const extracted = extractRoutesFromSource(content, file.relPath);
       if (extracted.length > 0) {
@@ -2078,9 +2152,21 @@ export function discoverProject(
           }
         }
       }
+      if (!EXAMPLE_PATH_RE.test(file.relPath)) {
+        const extractedStream = extractStreamHintsFromSource(content, file.relPath);
+        for (const h of extractedStream) {
+          rawStreamHints.push({
+            ...h,
+            ...(h.path ? { path: redactSensitiveText(h.path) } : {})
+          });
+          if (h.pattern !== "new WebSocket" && h.pattern !== "new EventSource") {
+            fileHasStreamServer = true;
+          }
+        }
+      }
     }
 
-    if (!EXAMPLE_PATH_RE.test(file.relPath) && (fileHasRoutes || SERVER_LISTEN_HINT_RE.test(content))) {
+    if (!EXAMPLE_PATH_RE.test(file.relPath) && (fileHasRoutes || fileHasStreamServer || SERVER_LISTEN_HINT_RE.test(content))) {
       addEntrypoint({
         kind: "server",
         name: path.posix.basename(file.relPath),
@@ -2142,11 +2228,36 @@ export function discoverProject(
     return a.name.localeCompare(b.name);
   });
 
+  // Deduplicate & sort stream hints deterministically
+  const streamSeen = new Set<string>();
+  const streamHints: DiscoveredStreamHint[] = [];
+  for (const h of rawStreamHints) {
+    const key = `${h.kind}|${h.pattern}|${h.path ?? ""}|${h.source}|${h.line ?? 0}`;
+    if (streamSeen.has(key)) continue;
+    streamSeen.add(key);
+    streamHints.push(h);
+  }
+  streamHints.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
+    if ((a.path ?? "") !== (b.path ?? "")) return (a.path ?? "").localeCompare(b.path ?? "");
+    if (a.source !== b.source) return a.source.localeCompare(b.source);
+    return (a.line ?? 0) - (b.line ?? 0);
+  });
+
   const ports = [...portsSet].sort((a, b) => a - b);
   const ecosystems = [...ecosystemsSet].sort((a, b) => a.localeCompare(b));
-  const suggestedDomains = buildDomainRanking({ frameworks, entrypoints, routes, specs, manifests });
+  const streamDeps = [...streamDepsSet].sort((a, b) => a.localeCompare(b));
+  const suggestedDomains = buildDomainRanking({
+    frameworks,
+    entrypoints,
+    routes,
+    specs,
+    manifests,
+    streamHints,
+    streamDeps
+  });
   const primaryDomain = suggestedDomains[0] ?? null;
-  const slices = buildSliceSuggestions({ suggestedDomains, entrypoints, routes, specs, frameworks });
+  const slices = buildSliceSuggestions({ suggestedDomains, entrypoints, routes, specs, frameworks, streamHints });
   const commands = buildCommandSuggestions({
     suggestedDomains,
     entrypoints,
@@ -2154,6 +2265,7 @@ export function discoverProject(
     specs,
     ports,
     frameworks,
+    streamHints,
     ...(testRootDir ? { testRootDir, testFileCount: totalTestFiles } : {})
   });
 
@@ -2169,6 +2281,7 @@ export function discoverProject(
     frameworks,
     entrypoints,
     routes,
+    ...(streamHints.length > 0 ? { streamHints } : {}),
     specs,
     ports,
     suggestedDomains,
@@ -2267,6 +2380,16 @@ export function formatPrettyDiscovery(
     }
     if (report.routes.length > maxRoutes) {
       lines.push(styleAnsi(`  ... and ${report.routes.length - maxRoutes} more`, ANSI.dim, useColor));
+    }
+  }
+
+  if (report.streamHints && report.streamHints.length > 0) {
+    lines.push("");
+    lines.push(styleAnsi(`Stream & WebSocket Hints (${report.streamHints.length}):`, ANSI.bold, useColor));
+    for (const hint of report.streamHints.slice(0, maxRoutes)) {
+      const kindTag = styleAnsi(hint.kind.toUpperCase().padEnd(10), `${ANSI.bold}${ANSI.cyan}`, useColor);
+      const targetPart = hint.path ? redactSensitiveText(hint.path) : hint.pattern;
+      lines.push(`  ${kindTag} ${targetPart} ${styleAnsi(`(${hint.source}${hint.line ? `:${hint.line}` : ""})`, ANSI.dim, useColor)}`);
     }
   }
 

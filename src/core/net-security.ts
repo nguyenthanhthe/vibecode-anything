@@ -1,7 +1,15 @@
 import dns from "node:dns";
 import net from "node:net";
 import { VibecodeError } from "./errors.js";
-import { STRICT_CONTROL_CHARS_RE, asciiLower } from "./security.js";
+import {
+  STRICT_CONTROL_CHARS_RE,
+  asciiLower,
+  extractRawAuthorityHost,
+  isNonCanonicalNumericIpv4Host,
+  parseDottedIpv4
+} from "./security.js";
+
+export { isNonCanonicalNumericIpv4Host, parseDottedIpv4 };
 
 export const BLOCKED_METADATA_HOSTNAMES: ReadonlySet<string> = new Set([
   "metadata",
@@ -25,20 +33,6 @@ export function stripIpZoneAndBrackets(raw: string): string {
     s = s.slice(0, pctIdx);
   }
   return s.replace(/\.+$/, "");
-}
-
-export function parseDottedIpv4(host: string): [number, number, number, number] | null {
-  const parts = host.split(".");
-  if (parts.length !== 4) return null;
-  const octets: number[] = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    if (part.length > 1 && part.startsWith("0")) return null;
-    const n = Number.parseInt(part, 10);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-    octets.push(n);
-  }
-  return [octets[0], octets[1], octets[2], octets[3]];
 }
 
 export function parseIpv6Words(raw: string): number[] | null {
@@ -85,18 +79,6 @@ export function isIpv6Unspecified(host: string): boolean {
   if (!cleaned.includes(":")) return false;
   const words = parseIpv6Words(cleaned);
   return words !== null && words.every((w) => w === 0);
-}
-
-export function isNonCanonicalNumericIpv4Host(host: string): boolean {
-  const cleaned = stripIpv6Brackets(host);
-  if (!cleaned || cleaned.includes(":")) return false;
-  const withoutTrailingDot = cleaned.endsWith(".") ? cleaned.slice(0, -1) : cleaned;
-  if (!withoutTrailingDot) return false;
-  const parts = withoutTrailingDot.split(".");
-  if (parts.length < 1 || parts.length > 4) return false;
-  const allNumericParts = parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/i.test(p));
-  if (!allNumericParts) return false;
-  return parseDottedIpv4(cleaned) === null;
 }
 
 export function isBlockedMetadataHostname(host: string): boolean {
@@ -220,6 +202,9 @@ export function isBlockedMetadataOrLinkLocalIp(rawIp: string): boolean {
       const b = words[6] & 0xff;
       const c = (words[7] >> 8) & 0xff;
       const d = words[7] & 0xff;
+      if ((isNat64WellKnown || isNat64LocalUse) && (a === 127 || a === 0)) {
+        return true;
+      }
       return isBlockedIpv4Octets(a, b, c, d);
     }
     return false;
@@ -281,6 +266,10 @@ export function validateHttpUrlNoSsrf(rawUrl: string, options: ValidateHttpUrlNo
     const authority = pathStart === -1 ? after : after.slice(0, pathStart);
     if (authority.includes("\\")) {
       throw new VibecodeError(code, `${label} authority must not contain backslashes.`);
+    }
+    const rawHost = extractRawAuthorityHost(trimmed);
+    if (rawHost !== null && isNonCanonicalNumericIpv4Host(rawHost)) {
+      throw new VibecodeError(code, `${label} must not use a non-canonical numeric IPv4 host.`);
     }
   }
 

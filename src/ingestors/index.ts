@@ -78,7 +78,8 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
   proto: async () => (await import("./proto.js")).ingestProto,
   test: async () => (await import("./test-runner.js")).ingest,
   android: async () => (await import("./android.js")).ingest,
-  mcp: async () => (await import("./mcp.js")).ingest
+  mcp: async () => (await import("./mcp.js")).ingest,
+  stream: async () => (await import("./stream.js")).ingest
 };
 
 export function listDomains(): string[] {
@@ -88,6 +89,7 @@ export function listDomains(): string[] {
 export function detectDomain(source: unknown): Domain {
   if (typeof source !== "string") return "cli";
   const s = source.trim();
+  if (/^wss?:\/\//i.test(s)) return "stream";
   if (/^https?:\/\//i.test(s)) return "web";
   if (fs.existsSync(s)) {
     const st = fs.statSync(s);

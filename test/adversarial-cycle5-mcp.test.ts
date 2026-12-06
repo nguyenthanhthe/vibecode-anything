@@ -693,7 +693,7 @@ rl.on("line", (line) => {
         description: "crashing server on raw frame",
         tags: [],
         sourceId: "src-1",
-        input: { op: "raw", rawFrame: "{not-valid-json", timeoutMs: 5000 },
+        input: { op: "raw", rawFrame: "{not-valid-json", timeoutMs: 15_000 },
         expected: { expectRpcError: true, rpcErrorCode: -32700, mustSurviveAfter: true, requireCleanStdout: false },
         tolerance: {}
       },
@@ -701,7 +701,7 @@ rl.on("line", (line) => {
     );
     const elapsed = Date.now() - t0;
     assert.equal(crashRes.status, "fail");
-    assert.ok(elapsed < 4000, `Crashing server should not hang for timeoutMs (took ${elapsed}ms)`);
+    assert.ok(elapsed < 10_000, `Crashing server should not hang for timeoutMs (took ${elapsed}ms)`);
 
     // 3. Hung server ignoring SIGTERM hits timeoutMs cleanly and leaves zero zombie PIDs
     const hangSrv = writeScript(

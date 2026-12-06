@@ -1,7 +1,7 @@
 import { isPlainObjectSafe } from "./security.js";
 import type { AntiCheatReport, Invariant, InvariantExpected, InvariantResult } from "./types.js";
 
-const STUB_PROBE_TYPES = ["command", "http", "web_route", "http_workflow", "http_stream", "perf_budget", "mcp_protocol"] as const;
+const STUB_PROBE_TYPES = ["command", "http", "web_route", "http_workflow", "http_stream", "ws_protocol", "perf_budget", "mcp_protocol"] as const;
 
 function stableStringify(value: unknown): string {
   if (Array.isArray(value)) {
@@ -95,6 +95,21 @@ function probeInputKey(inv: Invariant): string {
       : [];
     return stableStringify({ steps });
   }
+  if (inv.type === "ws_protocol") {
+    const steps = Array.isArray(inp.steps)
+      ? inp.steps.map((s) => ({
+          action: typeof s?.action === "string" ? s.action : "",
+          ...(s?.text !== undefined ? { text: s.text } : {}),
+          ...(s?.json !== undefined ? { json: s.json } : {}),
+          ...(s?.code !== undefined ? { code: s.code } : {})
+        }))
+      : [];
+    return stableStringify({
+      path: typeof inp.path === "string" && inp.path ? inp.path : "/",
+      query: inp.query ?? null,
+      steps
+    });
+  }
   if (inv.type === "perf_budget") {
     return stableStringify({
       kind: inp.kind ?? inv.domain ?? "http",
@@ -186,6 +201,25 @@ function buildReferenceSignature(inv: Invariant): string | null {
     if (isPlainObjectSafe(exp.jsonSchema) && Object.keys(exp.jsonSchema).length > 0) {
       sig.jsonSchema = exp.jsonSchema;
     }
+  } else if (inv.type === "ws_protocol") {
+    const steps = Array.isArray(inv.input?.steps) ? inv.input.steps : [];
+    const expectSigs: unknown[] = [];
+    for (const s of steps) {
+      if (!isPlainObjectSafe(s) || s.action !== "expect") continue;
+      const entry: Record<string, unknown> = {};
+      if (typeof s.textExact === "string") entry.textExact = s.textExact;
+      if (typeof s.textContains === "string") entry.textContains = s.textContains;
+      if (s.jsonSubset !== undefined) entry.jsonSubset = s.jsonSubset;
+      if (Array.isArray(s.jsonPaths) && s.jsonPaths.length > 0) {
+        entry.jsonPaths = s.jsonPaths.map((jp) => stableStringify(jp)).sort();
+      }
+      if (isPlainObjectSafe(s.jsonSchema) && Object.keys(s.jsonSchema).length > 0) {
+        entry.jsonSchema = s.jsonSchema;
+      }
+      if (Object.keys(entry).length > 0) expectSigs.push(entry);
+    }
+    if (expectSigs.length > 0) sig.steps = expectSigs;
+    if (typeof exp.closeCode === "number") sig.closeCode = exp.closeCode;
   } else if (inv.type === "perf_budget") {
     if (typeof exp.minBytes === "number") sig.minBytes = exp.minBytes;
     if (typeof exp.maxBytes === "number") sig.maxBytes = exp.maxBytes;

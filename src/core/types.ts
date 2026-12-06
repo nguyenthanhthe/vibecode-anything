@@ -11,7 +11,7 @@ import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
 
 export type { ContractFixtures, FixtureRunSummary, VerifyMode, WcagLevel };
 
-export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo" | "test" | "android" | "mcp";
+export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo" | "test" | "android" | "mcp" | "stream";
 
 export type CommandSpec = string | string[];
 
@@ -1025,6 +1025,8 @@ export interface ApiEndpointOption {
   expectedStatus?: number | number[];
   jsonSchema?: JsonSchema;
   jsonPaths?: JsonPathAssertion[];
+  format?: "sse" | "ndjson" | "auto";
+  maxEvents?: number;
   timeoutMs?: number;
 }
 

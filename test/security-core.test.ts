@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -14,7 +15,11 @@ import {
   renderSarifReport
 } from "../dist/core/ci-formats.js";
 import { scoreReport } from "../dist/core/parity.js";
+import { validateHttpUrlNoSsrf } from "../dist/core/net-security.js";
 import { makeDefaultContract } from "../dist/core/schema.js";
+import { ingestApi } from "../dist/ingestors/api-repo.js";
+import { ingest as ingestStream } from "../dist/ingestors/stream.js";
+import { ingestFromHar } from "../dist/ingestors/trace.js";
 import {
   ANSI,
   FORBIDDEN_OBJECT_KEYS,
@@ -1053,7 +1058,7 @@ test("redactSensitiveText scrubs Windows 8.3 tilde (~1) + space vault paths enco
 });
 
 test("Cycle 12 foundation security primitives: tilde vault, deep/cyclic resolvePathViaExistingAncestor, URL SSRF guards, Proxy helpers, redactDeepValue DAG, readBoundedFileUtf8", async () => {
-  assert.ok(VALID_DOMAINS instanceof Set && VALID_DOMAINS.has("api") && VALID_DOMAINS.has("test") && VALID_DOMAINS.has("android") && VALID_DOMAINS.has("mcp") && VALID_DOMAINS.size === 9);
+  assert.ok(VALID_DOMAINS instanceof Set && VALID_DOMAINS.has("api") && VALID_DOMAINS.has("test") && VALID_DOMAINS.has("android") && VALID_DOMAINS.has("mcp") && VALID_DOMAINS.has("stream") && VALID_DOMAINS.size === 10);
   assert.equal(styleAnsi("ok", ANSI.green, false), "ok");
   assert.equal(styleAnsi("ok", ANSI.green, true), `${ANSI.green}ok${ANSI.reset}`);
   assert.equal(isInsideOrEqualDir("/a/b", "/a/b"), true);
@@ -1328,4 +1333,124 @@ test("exec.ts spawnBoundedCommand and killProcessTree enforce stdin, bounded out
   });
   assert.equal(timedOutRes.timedOut, true);
   assert.equal(timedOutRes.exitCode, null);
+});
+
+test("Cycle 7 security repairs: non-canonical IPv4, NAT64 loopback/unspecified, and benign ANSI in JSON/headers", () => {
+  for (const bad of [
+    "http://0x7f000001:8080/s",
+    "ws://2130706433:8080/ws",
+    "ws://0177.0.0.1:8080/ws",
+    "0x7f000001:8080"
+  ]) {
+    assert.throws(() => parseSafeHttpBaseUrl(bad, { allowWs: true }), `parseSafeHttpBaseUrl must reject ${bad}`);
+  }
+  for (const bad of [
+    "http://0x7f000001:8080/s",
+    "ws://2130706433:8080/ws",
+    "ws://0177.0.0.1:8080/ws",
+    "ws://[64:ff9b::127.0.0.1]/ws",
+    "ws://[64:ff9b::0.0.0.1]/ws",
+    "ws://[64:ff9b:1::127.0.0.1]/ws"
+  ]) {
+    assert.throws(
+      () => validateHttpUrlNoSsrf(bad, { allowWs: true }),
+      `validateHttpUrlNoSsrf must reject ${bad}`
+    );
+  }
+  assert.equal(validateHttpUrlNoSsrf("http://127.0.0.1:8080/s").hostname, "127.0.0.1");
+  assert.equal(validateHttpUrlNoSsrf("ws://[::1]:8080/ws", { allowWs: true }).hostname, "[::1]");
+
+  const benignAnsi = new Set<string>();
+  collectJsonSecrets(benignAnsi, { msg: "\x1b[32mOK\x1b[0m", items: ["\x1b[36mready\x1b[0m"] });
+  collectHeaderSecrets(benignAnsi, { "x-status": "\x1b[32mOK\x1b[0m" });
+  assert.equal(benignAnsi.size, 0, `Benign ANSI strings must not be collected as secrets: ${[...benignAnsi].join(",")}`);
+
+  const ansiSecret = new Set<string>();
+  collectJsonSecrets(ansiSecret, { msg: "\x1b[31msk_live_ansiSecret123456\x1b[0m" });
+  assert.ok(ansiSecret.has("sk_live_ansiSecret123456") || [...ansiSecret].some((s) => s.includes("sk_live_ansiSecret123456")));
+});
+
+test("Cycle 7 Gate 2 repairs: ingestApi/ingestFromHar omit undefined nested scrubbed keys & __proto__, ingestStream preserves {{vars.*}}", async () => {
+  const sseBody = 'event: delta\ndata: {"__proto__":{"polluted":true},"auth":{"token":"secret_tok_999"},"ok":true}\n\n';
+  const apiRes = await ingestApi(
+    { source: "http://127.0.0.1:4000", endpoints: ["/sse"] },
+    {
+      fetchJson: async () => ({
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+        text: sseBody,
+        json: null
+      })
+    }
+  );
+  assert.equal(apiRes.invariants.length, 1);
+  const apiEv = apiRes.invariants[0].expected.orderedEvents?.[0];
+  assert.ok(apiEv?.jsonSubset && typeof apiEv.jsonSubset === "object");
+  assert.equal(Object.prototype.hasOwnProperty.call(apiEv.jsonSubset, "auth"), false);
+  assert.equal((apiEv.jsonSubset as Record<string, unknown>).ok, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(apiEv.jsonSchema?.properties ?? {}, "__proto__"), false);
+  assert.equal(apiEv.jsonSchema?.required?.includes("__proto__") ?? false, false);
+  assert.equal("polluted" in ({} as Record<string, unknown>), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c7-har-proto-"));
+  try {
+    const harPath = path.join(tmpDir, "trace.har");
+    fs.writeFileSync(
+      harPath,
+      JSON.stringify({
+        log: {
+          version: "1.2",
+          entries: [
+            {
+              request: { method: "GET", url: "http://127.0.0.1:4000/sse" },
+              response: {
+                status: 200,
+                content: { mimeType: "text/event-stream", text: sseBody }
+              }
+            }
+          ]
+        }
+      }),
+      "utf8"
+    );
+    const harRes = await ingestFromHar({ fromHar: harPath, cwd: tmpDir });
+    const harEv = harRes.invariants[0].expected.orderedEvents?.[0];
+    assert.ok(harEv?.jsonSubset && typeof harEv.jsonSubset === "object");
+    assert.equal(Object.prototype.hasOwnProperty.call(harEv.jsonSubset, "auth"), false);
+    assert.equal((harEv.jsonSubset as Record<string, unknown>).ok, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(harEv.jsonSchema?.properties ?? {}, "__proto__"), false);
+    assert.equal(harEv.jsonSchema?.required?.includes("__proto__") ?? false, false);
+    assert.equal("polluted" in ({} as Record<string, unknown>), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname === "/events/secret_chan_99" && u.searchParams.get("filter") === "live" && u.searchParams.get("token") === "tok_val_888") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end('event: msg\ndata: {"channel":"secret_chan_99","ok":true}\n\n');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    const addr = srv.address() as { port: number };
+    const streamRes = await ingestStream({
+      source: `http://127.0.0.1:${addr.port}/events/{{vars.CHANNEL}}?filter={{vars.FILTER}}&token={{vars.API_TOKEN}}`,
+      vars: { CHANNEL: "secret_chan_99", FILTER: "live", API_TOKEN: "tok_val_888" }
+    });
+    const vis = streamRes.invariants.find((i) => !i.holdout);
+    assert.ok(vis);
+    assert.equal(vis.input.path, "/events/{{vars.CHANNEL}}");
+    assert.deepEqual(vis.input.query, { filter: "{{vars.FILTER}}" });
+    assert.equal(streamRes.sources[0]?.ref, `http://127.0.0.1:${addr.port}/events/{{vars.CHANNEL}}?filter={{vars.FILTER}}`);
+    assert.equal(JSON.stringify(streamRes).includes("secret_chan_99"), false);
+    assert.equal(JSON.stringify(streamRes).includes("tok_val_888"), false);
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
 });

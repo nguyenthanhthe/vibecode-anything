@@ -129,6 +129,7 @@ const WEB_AFFINITY_SEGMENTS: ReadonlySet<string> = new Set(["web", "ui", "compon
 const CLI_AFFINITY_SEGMENTS: ReadonlySet<string> = new Set(["cli", "bin", "commands"]);
 const HTTP_AFFINITY_SEGMENTS: ReadonlySet<string> = new Set(["api", "routes", "controllers", "handlers", "endpoints"]);
 const MCP_AFFINITY_SEGMENTS: ReadonlySet<string> = new Set(["mcp", "tools", "resources", "prompts"]);
+const STREAM_AFFINITY_SEGMENTS: ReadonlySet<string> = new Set(["stream", "streams", "sse", "ws", "websocket", "websockets", "realtime", "events"]);
 const HTTP_TYPES: ReadonlySet<string> = new Set(["http", "http_workflow", "http_stream", "ws_protocol"]);
 
 /** Graphs whose scan hit a size/read bound and therefore may be missing edges. */
@@ -1063,6 +1064,7 @@ function affinityMatches(file: string, inv: Pick<PreparedInvariant, "type" | "do
   if (has(CLI_AFFINITY_SEGMENTS) && (type === "command" || isCliPerf)) return true;
   if (has(HTTP_AFFINITY_SEGMENTS) && (HTTP_TYPES.has(type) || isHttpPerf)) return true;
   if (has(MCP_AFFINITY_SEGMENTS) && (type === "mcp_protocol" || domain === "mcp")) return true;
+  if (has(STREAM_AFFINITY_SEGMENTS) && (domain === "stream" || type === "http_stream" || type === "ws_protocol")) return true;
   if (ext === ".svg" && type === "plugin_svg_a11y") return true;
   if (ext === ".json" && type === "plugin_state_file") return true;
   return false;

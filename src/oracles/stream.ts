@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
-import { diffJsonSubset } from "../core/diff.js";
+import { diffJsonSubset, normalizeText } from "../core/diff.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { safeFetchResponse, type SafeFetchResponseResult } from "../core/http-client.js";
 import { createPinnedDnsLookup, validateHttpUrlNoSsrf } from "../core/net-security.js";
@@ -13,7 +13,9 @@ import {
   collectJsonSecrets,
   collectSecretValue,
   collectUrlSecrets,
+  defineOwnProp,
   isForbiddenObjectKey,
+  isPlainObjectSafe,
   isRecordSafe,
   isSensitiveHeaderName,
   isSensitiveKeyName,
@@ -30,6 +32,7 @@ import type {
   Invariant,
   JsonPathAssertion,
   JsonSchema,
+  NormalizeMode,
   OracleContext,
   OracleInvariantOutcome,
   VerifyDeps
@@ -69,6 +72,7 @@ export interface HttpStreamExpected {
   minEvents?: number; maxEvents?: number; maxDurationMs?: number;
   forbidMalformedEvents?: boolean; terminalEvent?: StreamEventExpectation;
   orderedEvents?: StreamEventExpectation[];
+  normalize?: NormalizeMode[];
 }
 export interface WsFrame { fin: boolean; opcode: number; masked: boolean; payload: Buffer; }
 export interface DecodeWsFramesResult { frames: WsFrame[]; remainder: Buffer; }
@@ -80,7 +84,7 @@ export interface WsProtocolInput {
   path?: string; query?: Record<string, string | number | boolean>; headers?: Record<string, string>;
   timeoutMs?: number; maxMessageBytes?: number; steps?: WsProtocolStep[];
 }
-export interface WsProtocolExpected { closeCode?: number; maxDurationMs?: number; }
+export interface WsProtocolExpected { closeCode?: number; maxDurationMs?: number; normalize?: NormalizeMode[]; }
 
 interface StreamItem { event: string; data: string; hasJson: boolean; json: unknown; truncated?: boolean; }
 interface WsMsg { opcode: number; text: string; bytes: number; }
@@ -177,6 +181,38 @@ function checkHeaders(
   }
 }
 
+function normalizeJsonLeaves(
+  value: unknown,
+  modes: readonly NormalizeMode[],
+  depth = 0,
+  seen = new WeakSet<object>()
+): unknown {
+  if (modes.length === 0) return value;
+  if (typeof value === "string") {
+    return normalizeText(value, modes);
+  }
+  if (value === null || typeof value !== "object" || depth >= MAX_RUNTIME_DEPTH || seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => normalizeJsonLeaves(item, modes, depth + 1, seen));
+    }
+    if (!isPlainObjectSafe(value)) return value;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc || !("value" in desc) || desc.value === undefined) continue;
+      defineOwnProp(out, key, normalizeJsonLeaves(desc.value, modes, depth + 1, seen));
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 function checkPayload(
   prefix: string,
   text: string,
@@ -185,15 +221,23 @@ function checkPayload(
   rule: { textExact?: string; textContains?: string; jsonSchema?: JsonSchema; jsonSubset?: unknown; jsonPaths?: JsonPathAssertion[] },
   failures: string[],
   diffs: Record<string, unknown>,
-  secrets?: ReadonlySet<string>
+  secrets?: ReadonlySet<string>,
+  normModes: readonly NormalizeMode[] = []
 ): void {
-  if (rule.textExact !== undefined && text !== rule.textExact) {
-    failures.push(redactText(`${prefix}: exact text mismatch (expected ${fmtSafe(rule.textExact, false, secrets)}, got ${fmtSafe(text, false, secrets)})`, secrets));
-    diffs.textExact = redactDeep({ expected: rule.textExact, actual: text }, secrets);
+  const normText = normModes.length > 0 ? normalizeText(text, normModes) : text;
+  if (rule.textExact !== undefined) {
+    const normExpectedExact = normModes.length > 0 ? normalizeText(rule.textExact, normModes) : rule.textExact;
+    if (normText !== normExpectedExact) {
+      failures.push(redactText(`${prefix}: exact text mismatch (expected ${fmtSafe(normExpectedExact, false, secrets)}, got ${fmtSafe(normText, false, secrets)})`, secrets));
+      diffs.textExact = redactDeep({ expected: normExpectedExact, actual: normText }, secrets);
+    }
   }
-  if (rule.textContains !== undefined && !text.includes(rule.textContains)) {
-    failures.push(redactText(`${prefix}: text missing ${fmtSafe(rule.textContains, false, secrets)}`, secrets));
-    diffs.textContains = redactDeep({ expected: rule.textContains, actual: sanitizeSingleLine(text, 180) }, secrets);
+  if (rule.textContains !== undefined) {
+    const normExpectedContains = normModes.length > 0 ? normalizeText(rule.textContains, normModes) : rule.textContains;
+    if (!normText.includes(normExpectedContains)) {
+      failures.push(redactText(`${prefix}: text missing ${fmtSafe(normExpectedContains, false, secrets)}`, secrets));
+      diffs.textContains = redactDeep({ expected: normExpectedContains, actual: sanitizeSingleLine(normText, 180) }, secrets);
+    }
   }
   if (rule.jsonSchema) {
     if (!hasJson) failures.push(`${prefix}: payload is not valid JSON (required by jsonSchema assertion)`);
@@ -208,7 +252,9 @@ function checkPayload(
   if (rule.jsonSubset !== undefined) {
     if (!hasJson) failures.push(`${prefix}: payload is not valid JSON (required by jsonSubset assertion)`);
     else {
-      const sub = diffJsonSubset(rule.jsonSubset, json, "$");
+      const normExpectedSubset = normModes.length > 0 ? normalizeJsonLeaves(rule.jsonSubset, normModes) : rule.jsonSubset;
+      const normActualJson = normModes.length > 0 ? normalizeJsonLeaves(json, normModes) : json;
+      const sub = diffJsonSubset(normExpectedSubset, normActualJson, "$");
       if (sub.length) {
         for (const e of sub.slice(0, 10)) {
           const sens = isSensPath(e.path);
@@ -244,14 +290,18 @@ function checkPayload(
     }
     let ok = true;
     const hasEq = Object.prototype.hasOwnProperty.call(a, "equals");
-    if (hasEq) ok = JSON.stringify(q.value) === JSON.stringify(a.equals);
-    else if (Object.prototype.hasOwnProperty.call(a, "matches")) {
+    if (hasEq) {
+      const normActualVal = normModes.length > 0 ? normalizeJsonLeaves(q.value, normModes) : q.value;
+      const normExpectedVal = normModes.length > 0 ? normalizeJsonLeaves(a.equals, normModes) : a.equals;
+      ok = JSON.stringify(normActualVal) === JSON.stringify(normExpectedVal);
+    } else if (Object.prototype.hasOwnProperty.call(a, "matches")) {
       if (typeof a.matches !== "string") {
         failures.push(redactText(`${prefix}.jsonPath ${a.path}: invalid regex pattern`, secrets));
         pathDiffs.push(redactDeep({ path: a.path, expected: a.matches, actual: q.value, error: "invalid regex pattern" }, secrets) as Record<string, unknown>);
         continue;
       }
-      try { ok = new RegExp(a.matches).test(String(q.value)); } catch (err: unknown) {
+      const actualStr = normModes.length > 0 && typeof q.value === "string" ? normalizeText(q.value, normModes) : String(q.value);
+      try { ok = new RegExp(a.matches).test(actualStr); } catch (err: unknown) {
         const msg = redactText(errorMessage(err), secrets);
         failures.push(redactText(`${prefix}.jsonPath ${a.path}: invalid regex: ${msg}`, secrets));
         pathDiffs.push(redactDeep({ path: a.path, expected: a.matches, actual: q.value, error: msg }, secrets) as Record<string, unknown>);
@@ -458,7 +508,8 @@ function matchStreamEvent(
   rule: StreamEventExpectation,
   failures: string[],
   diffs: Record<string, unknown>,
-  secrets: ReadonlySet<string>
+  secrets: ReadonlySet<string>,
+  normModes: readonly NormalizeMode[] = []
 ): void {
   if (rule.event !== undefined && actual.event !== rule.event) {
     failures.push(redactText(`${prefix}.event: expected ${JSON.stringify(rule.event)}, got ${JSON.stringify(actual.event)}`, secrets));
@@ -467,7 +518,7 @@ function matchStreamEvent(
   checkPayload(prefix, actual.data, actual.hasJson, actual.json, {
     textExact: rule.dataExact, textContains: rule.dataContains,
     jsonSchema: rule.jsonSchema, jsonSubset: rule.jsonSubset, jsonPaths: rule.jsonPaths
-  }, failures, diffs, secrets);
+  }, failures, diffs, secrets, normModes);
 }
 
 const RUNTIME_VARS_TEMPLATE_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
@@ -726,6 +777,7 @@ async function verifyHttpStreamImpl(
   if (typeof expected.maxEvents === "number" && items.length > expected.maxEvents) {
     failures.push(`event count ${items.length} > maxEvents ${expected.maxEvents}`);
   }
+  const normModes = Array.isArray(expected.normalize) ? expected.normalize : [];
   if (Array.isArray(expected.orderedEvents)) {
     const orderedDiffs: Array<Record<string, unknown>> = [];
     for (let i = 0; i < expected.orderedEvents.length; i++) {
@@ -736,7 +788,7 @@ async function verifyHttpStreamImpl(
         continue;
       }
       const evDiff: Record<string, unknown> = {};
-      matchStreamEvent(`event[${i}]`, items[i], rule, failures, evDiff, secrets);
+      matchStreamEvent(`event[${i}]`, items[i], rule, failures, evDiff, secrets, normModes);
       if (Object.keys(evDiff).length) orderedDiffs.push({ index: i, ...evDiff });
     }
     if (orderedDiffs.length) diff.orderedEvents = orderedDiffs;
@@ -749,7 +801,7 @@ async function verifyHttpStreamImpl(
     } else {
       const tf: string[] = [];
       const td: Record<string, unknown> = {};
-      matchStreamEvent("terminalEvent", last, expected.terminalEvent, tf, td, secrets);
+      matchStreamEvent("terminalEvent", last, expected.terminalEvent, tf, td, secrets, normModes);
       if (tf.length || last.truncated) {
         failures.push(redactText(`stream truncated: missing expected terminal event (${tf.length ? tf.join("; ") : "incomplete trailing frame"})`, secrets));
         diff.terminalEvent = Object.keys(td).length ? td : { reason: "incomplete trailing frame" };
@@ -1135,6 +1187,7 @@ async function verifyWsProtocolImpl(
   const maxMsgBytes = posInt(input.maxMessageBytes, DEFAULT_WS_MAX_BYTES);
   const steps = Array.isArray(input.steps) ? input.steps : [];
 
+  const normModes = Array.isArray(expected.normalize) ? expected.normalize : [];
   const failures: string[] = [];
   const diff: Record<string, unknown> = {};
   const stepDiffs: Array<Record<string, unknown>> = [];
@@ -1167,7 +1220,7 @@ async function verifyWsProtocolImpl(
         checkPayload(`step[${i}]`, msg.text, parsed.ok, parsed.value, {
           textExact: step.textExact, textContains: step.textContains,
           jsonSchema: step.jsonSchema, jsonSubset: step.jsonSubset, jsonPaths: step.jsonPaths
-        }, failures, sDiff, secrets);
+        }, failures, sDiff, secrets, normModes);
         if (Object.keys(sDiff).length) stepDiffs.push({ step: i, ...sDiff });
       } else if (step.action === "close") {
         await session.close(typeof step.code === "number" ? step.code : 1000, posInt(step.timeoutMs, Math.min(timeoutMs, 2000)));

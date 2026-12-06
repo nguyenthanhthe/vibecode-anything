@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { splitCommand } from "../core/exec.js";
+import { validateHttpUrlNoSsrf } from "../core/net-security.js";
 import { VALID_DOMAINS, VALID_SLICE_STATUSES, makeDefaultContract } from "../core/schema.js";
 import {
   ANSI,
@@ -609,6 +610,9 @@ function detectDomainWithCwd(
   options: LockProjectOptions
 ): IngestDomain {
   const trimmed = source.trim();
+  if (/^wss?:\/\//i.test(trimmed)) {
+    return "stream";
+  }
   if (/^https?:\/\//i.test(trimmed)) {
     if (Array.isArray(options.endpoints) && options.endpoints.length > 0) {
       return "api";
@@ -646,6 +650,10 @@ function inferDefaultTarget(
   }
   if (normalized === "web" || normalized === "url") {
     if (/^https?:\/\//i.test(trimmedSource)) return trimmedSource;
+    return trimmedBaseUrl;
+  }
+  if (normalized === "stream") {
+    if (/^(?:https?|wss?):\/\//i.test(trimmedSource)) return trimmedSource;
     return trimmedBaseUrl;
   }
   if (API_SPEC_LOCK_DOMAINS.has(normalized)) {
@@ -735,13 +743,17 @@ export function autoInferLockTarget(
     if (
       typeof hint.target === "string" &&
       !CONTROL_CHAR_RE.test(hint.target) &&
-      /^https?:\/\//i.test(hint.target.trim())
+      /^(?:https?|wss?):\/\//i.test(hint.target.trim())
     ) {
       const urlTarget = hint.target.trim();
       const domain: IngestDomain =
         explicitDomain ??
         hint.domain ??
-        (Array.isArray(options.endpoints) && options.endpoints.length > 0 ? "api" : "web");
+        (/^wss?:\/\//i.test(urlTarget)
+          ? "stream"
+          : Array.isArray(options.endpoints) && options.endpoints.length > 0
+            ? "api"
+            : "web");
       return {
         domain,
         source: urlTarget,
@@ -796,11 +808,15 @@ export function autoInferLockTarget(
     }
   }
 
-  // 3. Explicit HTTP(S) target URL
-  if (explicitTarget && /^https?:\/\//i.test(explicitTarget)) {
+  // 3. Explicit HTTP(S) or WS(S) target URL
+  if (explicitTarget && /^(?:https?|wss?):\/\//i.test(explicitTarget)) {
     const domain: IngestDomain =
       explicitDomain ??
-      (Array.isArray(options.endpoints) && options.endpoints.length > 0 ? "api" : "web");
+      (/^wss?:\/\//i.test(explicitTarget)
+        ? "stream"
+        : Array.isArray(options.endpoints) && options.endpoints.length > 0
+          ? "api"
+          : "web");
     return {
       domain,
       source: explicitTarget,
@@ -898,11 +914,11 @@ function sanitizeSourceMeta(meta: Record<string, unknown> | undefined, depth = 0
 }
 
 function collectCommandFileCandidates(command: string | undefined): string[] {
-  if (!command || /^https?:\/\//i.test(command.trim())) return [];
+  if (!command || /^(?:https?|wss?):\/\//i.test(command.trim())) return [];
   const out: string[] = [];
   for (const token of splitCommand(command)) {
     if (!token || token.startsWith("-")) continue;
-    if (/^https?:\/\//i.test(token)) continue;
+    if (/^(?:https?|wss?):\/\//i.test(token)) continue;
     if (INTERPRETER_TOKENS.has(path.basename(token).toLowerCase())) continue;
     out.push(token);
   }
@@ -919,11 +935,11 @@ function hasDangerousShellMetachars(value: string): boolean {
   if (/[`$;|<>'\\!()]/.test(value)) return true;
   if (/%[A-Za-z_][A-Za-z0-9_]*%/.test(value)) return true;
   if (value.includes("&")) {
-    // Allow `&` strictly inside an HTTP(S) URL query string (`?k=v&k2=v2`) with no adjacent whitespace.
-    const isHttpUrl = /^https?:\/\/[^\s]+$/i.test(value);
+    // Allow `&` strictly inside an HTTP(S) or WS(S) URL query string (`?k=v&k2=v2`) with no adjacent whitespace.
+    const isHttpOrWsUrl = /^(?:https?|wss?):\/\/[^\s]+$/i.test(value);
     const qIdx = value.indexOf("?");
     const firstAmp = value.indexOf("&");
-    if (!isHttpUrl || qIdx < 0 || firstAmp < qIdx || value.includes("&&")) return true;
+    if (!isHttpOrWsUrl || qIdx < 0 || firstAmp < qIdx || value.includes("&&")) return true;
     const queryPart = value.slice(qIdx + 1);
     if (!/^[A-Za-z0-9_.~:+/@[\]=%&-]+$/.test(queryPart)) return true;
     for (const pair of queryPart.split("&")) {
@@ -1091,6 +1107,13 @@ async function lockProjectUnlocked(
   const verifyTarget =
     (typeof options.target === "string" && options.target.trim() ? options.target.trim() : undefined) ??
     inferred.target;
+  if (inferred.domain === "stream" && verifyTarget) {
+    validateHttpUrlNoSsrf(verifyTarget, {
+      allowWs: true,
+      errorCode: "CONFIG_INVALID",
+      label: "Lock target URL"
+    });
+  }
   const offlineSpecOnly =
     !verifyTarget &&
     !/^https?:\/\//i.test(inferred.source.trim()) &&

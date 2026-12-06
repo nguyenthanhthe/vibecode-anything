@@ -949,6 +949,147 @@ function isToleranceLoosened(
     return true;
   }
 
+  // Newly introducing or altering expected.normalize
+  const prevNorm = Array.isArray(prevExp.normalize) ? prevExp.normalize.map(String) : [];
+  const nextNorm = Array.isArray(nextExp.normalize) ? nextExp.normalize.map(String) : [];
+  if (prevNorm.length === 0 && nextNorm.length > 0) {
+    return true;
+  }
+  if (prevNorm.length > 0) {
+    const prevNormSet = new Set(prevNorm);
+    if (nextNorm.some((m) => !prevNormSet.has(m))) {
+      return true;
+    }
+  }
+
+  // http_stream loosening
+  if (typeof prevExp.minEvents === "number" && Number.isFinite(prevExp.minEvents)) {
+    const nextMinEvents = hasOwn(nextExp, "minEvents") ? nextExp.minEvents : undefined;
+    if (typeof nextMinEvents !== "number" || !Number.isFinite(nextMinEvents) || nextMinEvents < prevExp.minEvents) {
+      return true;
+    }
+  }
+  for (const ceilingField of ["maxEvents", "maxDurationMs"] as const) {
+    const prevCeiling = prevExp[ceilingField];
+    if (typeof prevCeiling === "number" && Number.isFinite(prevCeiling)) {
+      const nextCeiling = hasOwn(nextExp, ceilingField) ? nextExp[ceilingField] : undefined;
+      if (typeof nextCeiling !== "number" || !Number.isFinite(nextCeiling) || nextCeiling > prevCeiling) {
+        return true;
+      }
+    }
+  }
+  if (
+    prevExp.forbidMalformedEvents === true && nextExp.forbidMalformedEvents !== true ||
+    (beforeInv.type === "http_stream" && prevExp.forbidMalformedEvents !== false && nextExp.forbidMalformedEvents === false)
+  ) {
+    return true;
+  }
+  if (Array.isArray(prevExp.orderedEvents) && prevExp.orderedEvents.length > 0) {
+    if (!Array.isArray(nextExp.orderedEvents) || nextExp.orderedEvents.length < prevExp.orderedEvents.length) {
+      return true;
+    }
+    for (let i = 0; i < prevExp.orderedEvents.length; i++) {
+      if (isStreamEventExpectationWeakened(prevExp.orderedEvents[i], nextExp.orderedEvents[i])) {
+        return true;
+      }
+    }
+  }
+  if (isPresentAssertion(prevExp.terminalEvent)) {
+    if (!isPresentAssertion(nextExp.terminalEvent)) return true;
+    if (isStreamEventExpectationWeakened(prevExp.terminalEvent, nextExp.terminalEvent)) {
+      return true;
+    }
+  }
+
+  // ws_protocol loosening
+  if (beforeInv.type === "ws_protocol" || typeof prevExp.closeCode === "number") {
+    if (typeof prevExp.closeCode === "number" && Number.isFinite(prevExp.closeCode)) {
+      if (typeof nextExp.closeCode !== "number" || !Number.isFinite(nextExp.closeCode) || nextExp.closeCode !== prevExp.closeCode) {
+        return true;
+      }
+    }
+    if (isWsProtocolStepsWeakened(beforeInv.input?.steps, afterInv.input?.steps)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isJsonSubsetWeakened(prevSub: unknown, nextSub: unknown, depth = 0): boolean {
+  if (depth > 12) return false;
+  if (isPlainObject(prevSub)) {
+    if (!isPlainObject(nextSub)) return true;
+    for (const k of Object.keys(prevSub)) {
+      if (!hasOwn(nextSub, k)) return true;
+      if (isJsonSubsetWeakened(prevSub[k], nextSub[k], depth + 1)) return true;
+    }
+    return false;
+  }
+  if (Array.isArray(prevSub)) {
+    if (!Array.isArray(nextSub) || nextSub.length < prevSub.length) return true;
+    for (let i = 0; i < prevSub.length; i++) {
+      if (isJsonSubsetWeakened(prevSub[i], nextSub[i], depth + 1)) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function isStreamEventExpectationWeakened(prevEv: unknown, nextEv: unknown): boolean {
+  if (!isPlainObject(prevEv)) return false;
+  if (!isPlainObject(nextEv)) return true;
+  if (prevEv.event !== undefined && nextEv.event !== prevEv.event) {
+    return true;
+  }
+  if (isPresentAssertion(prevEv.dataExact) && !isPresentAssertion(nextEv.dataExact)) {
+    return true;
+  }
+  if (typeof prevEv.dataContains === "string" && prevEv.dataContains.length > 0) {
+    if (typeof nextEv.dataContains !== "string" || !nextEv.dataContains.includes(prevEv.dataContains)) {
+      return true;
+    }
+  }
+  if (isPresentAssertion(prevEv.jsonSchema)) {
+    if (!isPresentAssertion(nextEv.jsonSchema) || isMcpSchemaWeakened(prevEv.jsonSchema, nextEv.jsonSchema)) {
+      return true;
+    }
+  }
+  if (isPresentAssertion(prevEv.jsonSubset)) {
+    if (!isPresentAssertion(nextEv.jsonSubset) || isJsonSubsetWeakened(prevEv.jsonSubset, nextEv.jsonSubset)) {
+      return true;
+    }
+  }
+  if (isAssertionListShrunk(toCanonicalArray(prevEv.jsonPaths), toCanonicalArray(nextEv.jsonPaths))) {
+    return true;
+  }
+  return false;
+}
+
+function isWsProtocolStepsWeakened(prevSteps: unknown, nextSteps: unknown): boolean {
+  if (!Array.isArray(prevSteps) || prevSteps.length === 0) return false;
+  const prevExpects = prevSteps.filter((s): s is Record<string, unknown> => isPlainObject(s) && s.action === "expect");
+  if (prevExpects.length === 0) return false;
+  if (!Array.isArray(nextSteps)) return true;
+  const nextExpects = nextSteps.filter((s): s is Record<string, unknown> => isPlainObject(s) && s.action === "expect");
+  if (nextExpects.length < prevExpects.length) return true;
+  for (let i = 0; i < prevExpects.length; i++) {
+    const p = prevExpects[i];
+    const n = nextExpects[i];
+    if (isPresentAssertion(p.textExact) && !isPresentAssertion(n.textExact)) return true;
+    if (typeof p.textContains === "string" && p.textContains.length > 0) {
+      if (typeof n.textContains !== "string" || !n.textContains.includes(p.textContains)) return true;
+    }
+    if (isPresentAssertion(p.jsonSchema)) {
+      if (!isPresentAssertion(n.jsonSchema) || isMcpSchemaWeakened(p.jsonSchema, n.jsonSchema)) return true;
+    }
+    if (isPresentAssertion(p.jsonSubset)) {
+      if (!isPresentAssertion(n.jsonSubset) || isJsonSubsetWeakened(p.jsonSubset, n.jsonSubset)) return true;
+    }
+    if (isAssertionListShrunk(toCanonicalArray(p.jsonPaths), toCanonicalArray(n.jsonPaths))) {
+      return true;
+    }
+  }
   return false;
 }
 

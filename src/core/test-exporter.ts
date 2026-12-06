@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError } from "./errors.js";
 import { exportPlaywrightTests } from "./playwright-exporter.js";
+import { isInsideVaultDirectory, redactSensitiveTextWithOptions } from "./security.js";
 import { isSensitiveHeader } from "../ingestors/trace.js";
 import type {
   ContractV02,
@@ -43,7 +44,7 @@ export interface WriteExportedTestsResult extends ExportTestsResult {
   outPath: string;
 }
 
-type ExportableType = "command" | "http" | "web_route" | "repo_exports";
+type ExportableType = "command" | "http" | "http_stream" | "web_route" | "repo_exports";
 
 const VALID_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell", "playwright"]);
 
@@ -55,7 +56,7 @@ const SUGGESTED_FILENAMES: Record<TestExportFormat, string> = {
   playwright: "vibecode-contract.spec.ts"
 };
 
-const EXPORTABLE_TYPES = new Set<string>(["command", "http", "web_route", "repo_exports"]);
+const EXPORTABLE_TYPES = new Set<string>(["command", "http", "http_stream", "web_route", "repo_exports"]);
 
 const SENSITIVE_QUERY_PARAM_RE =
   /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
@@ -124,6 +125,42 @@ interface PreparedHttpSpec {
   jsonPaths: JsonPathAssertion[];
 }
 
+interface PreparedStreamEventSpec {
+  event?: string;
+  dataExact?: string;
+  dataContains?: string;
+  jsonSchema?: JsonSchema;
+  jsonSubset?: unknown;
+  jsonPaths: JsonPathAssertion[];
+}
+
+interface PreparedHttpStreamSpec {
+  id: string;
+  description: string;
+  type: "http_stream";
+  defaultTarget: string;
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+  hadSensitiveHeaders: boolean;
+  body: unknown;
+  hasBody: boolean;
+  format: "sse" | "ndjson" | "auto";
+  timeoutMs: number;
+  maxBytes: number;
+  maxEventsCap?: number;
+  status?: number | number[];
+  expectedHeaders: Record<string, string>;
+  normalize: NormalizeMode[];
+  minEvents?: number;
+  maxEvents?: number;
+  maxDurationMs?: number;
+  forbidMalformedEvents: boolean;
+  orderedEvents: PreparedStreamEventSpec[];
+  terminalEvent?: PreparedStreamEventSpec;
+}
+
 interface PreparedWebRouteSpec {
   id: string;
   description: string;
@@ -152,6 +189,7 @@ interface PreparedRepoExportsSpec {
 type PreparedSpec =
   | PreparedCommandSpec
   | PreparedHttpSpec
+  | PreparedHttpStreamSpec
   | PreparedWebRouteSpec
   | PreparedRepoExportsSpec;
 
@@ -168,8 +206,32 @@ function isSensitiveQueryName(name: string): boolean {
   return SENSITIVE_QUERY_PARAM_RE.test(String(name).trim());
 }
 
+function isVaultPathLike(raw: string): boolean {
+  return /\.vibecode-vault/i.test(raw) || isInsideVaultDirectory(raw);
+}
+
 function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
+  let out = text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
+  const rawVault = process.env.VIBECODE_VAULT_DIR;
+  if (typeof rawVault === "string" && rawVault.trim()) {
+    const trimmed = rawVault.trim();
+    const variants = new Set<string>([trimmed, path.resolve(trimmed)]);
+    for (const v of [...variants]) {
+      if (v.includes("\\")) {
+        variants.add(v.replace(/\\/g, "/"));
+        variants.add(v.replace(/\\/g, "\\\\"));
+      }
+      if (v.includes("/")) {
+        variants.add(v.replace(/\//g, "\\"));
+      }
+    }
+    const sorted = [...variants].filter((s) => s.length >= 2).sort((a, b) => b.length - a.length);
+    for (const candidate of sorted) {
+      const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(escaped, process.platform === "win32" ? "gi" : "g"), "[REDACTED_VAULT_PATH]");
+    }
+  }
+  return out;
 }
 
 function sanitizeUrlString(rawUrl: string): string {
@@ -182,13 +244,13 @@ function sanitizeUrlString(rawUrl: string): string {
     const safeParams = new URLSearchParams();
     for (const [k, v] of parsed.searchParams.entries()) {
       if (isSensitiveQueryName(k)) continue;
-      safeParams.append(k, redactVaultPaths(v));
+      safeParams.append(k, redactSensitiveTextWithOptions(redactVaultPaths(v), { vaultToken: "[REDACTED_VAULT_PATH]" }));
     }
     const serialized = safeParams.toString();
     parsed.search = serialized ? `?${serialized}` : "";
-    return parsed.toString();
+    return redactSensitiveTextWithOptions(parsed.toString(), { vaultToken: "[REDACTED_VAULT_PATH]" });
   } catch {
-    return withoutBasicAuth;
+    return redactSensitiveTextWithOptions(withoutBasicAuth, { vaultToken: "[REDACTED_VAULT_PATH]" });
   }
 }
 
@@ -200,7 +262,7 @@ function sanitizePathWithQuery(rawPath: string): string {
   }
   const withoutAuth = cleaned.replace(URL_BASIC_AUTH_RE, "$1");
   const qIdx = withoutAuth.indexOf("?");
-  if (qIdx < 0) return withoutAuth;
+  if (qIdx < 0) return redactSensitiveTextWithOptions(withoutAuth, { vaultToken: "[REDACTED_VAULT_PATH]" });
   const hashIdx = withoutAuth.indexOf("#", qIdx);
   const basePath = withoutAuth.slice(0, qIdx);
   const rawQuery = hashIdx >= 0 ? withoutAuth.slice(qIdx + 1, hashIdx) : withoutAuth.slice(qIdx + 1);
@@ -209,17 +271,21 @@ function sanitizePathWithQuery(rawPath: string): string {
   const safeParams = new URLSearchParams();
   for (const [k, v] of rawParams.entries()) {
     if (isSensitiveQueryName(k)) continue;
-    safeParams.append(k, redactVaultPaths(v));
+    safeParams.append(k, redactSensitiveTextWithOptions(redactVaultPaths(v), { vaultToken: "[REDACTED_VAULT_PATH]" }));
   }
   const serialized = safeParams.toString();
-  return `${basePath}${serialized ? `?${serialized}` : ""}${hashPart}`;
+  return redactSensitiveTextWithOptions(
+    `${basePath}${serialized ? `?${serialized}` : ""}${hashPart}`,
+    { vaultToken: "[REDACTED_VAULT_PATH]" }
+  );
 }
 
 function sanitizeFreeText(text: string): string {
   const noVault = redactVaultPaths(text);
   const noUrls = noVault.replace(URL_IN_TEXT_RE, (match) => sanitizeUrlString(match));
   const noAuth = noUrls.replace(URL_BASIC_AUTH_RE, "$1");
-  return noAuth.replace(INLINE_AUTH_TOKEN_RE, "$1 [REDACTED]");
+  const noInline = noAuth.replace(INLINE_AUTH_TOKEN_RE, "$1 [REDACTED]");
+  return redactSensitiveTextWithOptions(noInline, { vaultToken: "[REDACTED_VAULT_PATH]" });
 }
 
 function sanitizeComment(text: string, maxLen = 220): string {
@@ -240,7 +306,7 @@ function sanitizeTargetString(raw: string | undefined): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (/\.vibecode-vault/i.test(trimmed)) return "";
+  if (isVaultPathLike(trimmed)) return "";
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
     return sanitizeUrlString(trimmed);
   }
@@ -290,7 +356,7 @@ function sanitizeEnvRecord(rawEnv: Record<string, string | undefined> | undefine
     if (!key || rawVal === undefined || rawVal === null) continue;
     if (SENSITIVE_ENV_KEY_RE.test(key) || isSensitiveQueryName(key)) continue;
     const strVal = String(rawVal);
-    if (/\.vibecode-vault/i.test(strVal) || BEARER_OR_BASIC_VALUE_RE.test(strVal)) continue;
+    if (isVaultPathLike(strVal) || BEARER_OR_BASIC_VALUE_RE.test(strVal)) continue;
     out[key] = sanitizeFreeText(strVal);
   }
   return out;
@@ -303,7 +369,7 @@ function sanitizeDeepValue(value: unknown, depth = 0): unknown {
   if (isRecord(value)) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      if (v === undefined) continue;
+      if (v === undefined || k === "__proto__" || k === "constructor" || k === "prototype") continue;
       out[k] = sanitizeDeepValue(v, depth + 1);
     }
     return out;
@@ -419,7 +485,7 @@ function resolveInvariantDefaultTarget(
   const kindMatches = (kind: string): boolean => {
     const k = kind.toLowerCase();
     if (inv.type === "command") return k === "cli" || k === "command" || k === "script";
-    if (inv.type === "http") return k === "api" || k === "http" || k === "web";
+    if (inv.type === "http" || inv.type === "http_stream") return k === "api" || k === "http" || k === "stream" || k === "web";
     if (inv.type === "web_route") return k === "web" || k === "url" || k === "api" || k === "http";
     if (inv.type === "repo_exports") return k === "repo";
     return k === inv.domain;
@@ -440,12 +506,37 @@ function resolveInvariantDefaultTarget(
   return resolveDefaultTargetForContract(contract, explicitTarget);
 }
 
+function prepareStreamEventRule(raw: unknown): PreparedStreamEventSpec | null {
+  if (!isRecord(raw)) return null;
+  const jsonPaths: JsonPathAssertion[] = Array.isArray(raw.jsonPaths)
+    ? raw.jsonPaths
+        .filter((jp): jp is JsonPathAssertion => isRecord(jp) && typeof jp.path === "string")
+        .map((jp) => ({
+          path: jp.path,
+          ...(Object.prototype.hasOwnProperty.call(jp, "equals") ? { equals: sanitizeDeepValue(jp.equals) } : {}),
+          ...(typeof jp.matches === "string" ? { matches: sanitizeFreeText(jp.matches) } : {})
+        }))
+    : [];
+  return {
+    ...(typeof raw.event === "string" ? { event: sanitizeFreeText(raw.event) } : {}),
+    ...(typeof raw.dataExact === "string" ? { dataExact: sanitizeFreeText(raw.dataExact) } : {}),
+    ...(typeof raw.dataContains === "string" ? { dataContains: sanitizeFreeText(raw.dataContains) } : {}),
+    ...(isRecord(raw.jsonSchema) ? { jsonSchema: sanitizeDeepValue(raw.jsonSchema) as JsonSchema } : {}),
+    ...(raw.jsonSubset !== undefined ? { jsonSubset: sanitizeDeepValue(raw.jsonSubset) } : {}),
+    jsonPaths
+  };
+}
+
 function prepareInvariant(
   contract: ContractV02,
   inv: Invariant,
-  explicitTarget?: string
+  explicitTarget?: string,
+  format?: TestExportFormat
 ): PreparedSpec | null {
   if (!EXPORTABLE_TYPES.has(inv.type)) return null;
+  if (inv.type === "http_stream" && format !== "node-test" && format !== "vitest") {
+    return null;
+  }
   const input: InvariantInput = isRecord(inv.input) ? inv.input : {};
   const expected: InvariantExpected = isRecord(inv.expected) ? inv.expected : {};
   const defaultTarget = resolveInvariantDefaultTarget(contract, inv, explicitTarget);
@@ -454,7 +545,7 @@ function prepareInvariant(
 
   if (inv.type === "command") {
     const rawCwd = typeof input.cwd === "string" ? input.cwd.trim() : "";
-    const safeCwd = rawCwd && rawCwd !== "." && !/\.vibecode-vault/i.test(rawCwd) ? sanitizeFreeText(rawCwd) : null;
+    const safeCwd = rawCwd && rawCwd !== "." && !isVaultPathLike(rawCwd) ? sanitizeFreeText(rawCwd) : null;
     const args = Array.isArray(input.args) ? input.args.map((a) => sanitizeFreeText(String(a))) : [];
     const normalize = Array.isArray(expected.normalize)
       ? expected.normalize.filter((m): m is NormalizeMode => typeof m === "string")
@@ -546,6 +637,64 @@ function prepareInvariant(
     };
   }
 
+  if (inv.type === "http_stream") {
+    const reqHeaders = sanitizeHeaders(input.headers);
+    const expHeaders = sanitizeHeaders(expected.headers);
+    const status = normalizeNumericExpectation(expected.status);
+    const normalize = Array.isArray(expected.normalize)
+      ? expected.normalize.filter((m): m is NormalizeMode => typeof m === "string")
+      : [];
+    const rawFormat = typeof input.format === "string" ? input.format.trim().toLowerCase() : "auto";
+    const streamFormat: "sse" | "ndjson" | "auto" =
+      rawFormat === "sse" || rawFormat === "ndjson" ? rawFormat : "auto";
+    const hasBody = input.body !== undefined && input.body !== null;
+    const orderedEvents: PreparedStreamEventSpec[] = Array.isArray(expected.orderedEvents)
+      ? expected.orderedEvents
+          .map((item) => prepareStreamEventRule(item))
+          .filter((item): item is PreparedStreamEventSpec => item !== null)
+      : [];
+    const terminalEvent = prepareStreamEventRule(expected.terminalEvent) ?? undefined;
+
+    return {
+      id: safeId,
+      description: safeDesc,
+      type: "http_stream",
+      defaultTarget,
+      method: typeof input.method === "string" && input.method.trim() ? input.method.trim().toUpperCase() : "GET",
+      path: sanitizePathWithQuery(typeof input.path === "string" ? input.path : "/"),
+      query: sanitizeQueryRecord(input.query),
+      headers: reqHeaders.headers,
+      hadSensitiveHeaders: reqHeaders.hadSensitiveHeaders,
+      body: hasBody ? sanitizeDeepValue(input.body) : null,
+      hasBody,
+      format: streamFormat,
+      timeoutMs: typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+        ? input.timeoutMs
+        : 10000,
+      maxBytes: typeof input.maxBytes === "number" && Number.isFinite(input.maxBytes) && input.maxBytes > 0
+        ? Math.floor(input.maxBytes)
+        : 4 * 1024 * 1024,
+      ...(typeof input.maxEvents === "number" && Number.isFinite(input.maxEvents) && input.maxEvents > 0
+        ? { maxEventsCap: Math.floor(input.maxEvents) }
+        : {}),
+      ...(status !== undefined ? { status } : {}),
+      expectedHeaders: expHeaders.headers,
+      normalize,
+      ...(typeof expected.minEvents === "number" && Number.isFinite(expected.minEvents)
+        ? { minEvents: Math.floor(expected.minEvents) }
+        : {}),
+      ...(typeof expected.maxEvents === "number" && Number.isFinite(expected.maxEvents)
+        ? { maxEvents: Math.floor(expected.maxEvents) }
+        : {}),
+      ...(typeof expected.maxDurationMs === "number" && Number.isFinite(expected.maxDurationMs)
+        ? { maxDurationMs: expected.maxDurationMs }
+        : {}),
+      forbidMalformedEvents: expected.forbidMalformedEvents !== false,
+      orderedEvents,
+      ...(terminalEvent ? { terminalEvent } : {})
+    };
+  }
+
   if (inv.type === "web_route") {
     const reqHeaders = sanitizeHeaders(input.headers);
     const rawRoute = typeof input.urlPath === "string" && input.urlPath.trim()
@@ -585,13 +734,13 @@ function prepareInvariant(
   // repo_exports
   const filesPresent = Array.isArray(expected.filesPresent)
     ? expected.filesPresent
-        .filter((f): f is string => typeof f === "string" && f.trim().length > 0 && !/\.vibecode-vault/i.test(f))
+        .filter((f): f is string => typeof f === "string" && f.trim().length > 0 && !isVaultPathLike(f))
         .map((f) => f.trim())
     : [];
   const rawModulePath = typeof input.modulePath === "string" && input.modulePath.trim()
     ? input.modulePath.trim()
     : (filesPresent[0] || null);
-  const modulePath = rawModulePath && !/\.vibecode-vault/i.test(rawModulePath) ? rawModulePath : null;
+  const modulePath = rawModulePath && !isVaultPathLike(rawModulePath) ? rawModulePath : null;
   const exportsList: RepoExportEntry[] = Array.isArray(expected.exports)
     ? expected.exports
         .filter((e): e is RepoExportEntry => isRecord(e) && typeof e.name === "string" && e.name.trim().length > 0)
@@ -620,7 +769,7 @@ function buildHeaderLines(
   const name = sanitizeComment(contract.target?.name || "contract");
   lines.push(`${commentPrefix} Standalone regression test suite generated from contract "${name}".`);
   lines.push(`${commentPrefix} Zero runtime dependency on vibecode-anything.`);
-  if (typeof options.contractPath === "string" && options.contractPath.trim() && !/\.vibecode-vault/i.test(options.contractPath)) {
+  if (typeof options.contractPath === "string" && options.contractPath.trim() && !isVaultPathLike(options.contractPath)) {
     lines.push(`${commentPrefix} Source contract: ${sanitizeComment(options.contractPath)}`);
   }
   lines.push(`${commentPrefix} Override target via VIBECODE_TARGET (or per-domain VIBECODE_CLI_TARGET / VIBECODE_API_TARGET / VIBECODE_WEB_TARGET / VIBECODE_REPO_TARGET).`);
@@ -647,6 +796,7 @@ function emitJsSharedHelpers(
   lines.push("  const envByKind = {");
   lines.push('    command: process.env.VIBECODE_CLI_TARGET,');
   lines.push('    http: process.env.VIBECODE_API_TARGET || process.env.VIBECODE_HTTP_TARGET,');
+  lines.push('    http_stream: process.env.VIBECODE_STREAM_TARGET || process.env.VIBECODE_API_TARGET || process.env.VIBECODE_HTTP_TARGET,');
   lines.push('    web_route: process.env.VIBECODE_WEB_TARGET || process.env.VIBECODE_API_TARGET || process.env.VIBECODE_HTTP_TARGET,');
   lines.push('    repo_exports: process.env.VIBECODE_REPO_TARGET');
   lines.push("  };");
@@ -662,6 +812,7 @@ function emitJsSharedHelpers(
   lines.push("          const aliases = {");
   lines.push('            command: ["command", "cli", "default"],');
   lines.push('            http: ["http", "api", "default"],');
+  lines.push('            http_stream: ["http_stream", "stream", "http", "api", "default"],');
   lines.push('            web_route: ["web_route", "web", "http", "api", "default"],');
   lines.push('            repo_exports: ["repo_exports", "repo", "default"]');
   lines.push("          };");
@@ -770,6 +921,13 @@ function emitJsSharedHelpers(
     lines.push("}");
     lines.push("");
 
+    lines.push(t ? "function normalizeGolden(text: string): string {" : "function normalizeGolden(text) {");
+    lines.push('  return String(text ?? "").replace(/\\r\\n/g, "\\n").replace(/\\n$/, "");');
+    lines.push("}");
+    lines.push("");
+  }
+
+  if (typesUsed.has("command") || typesUsed.has("http_stream")) {
     lines.push(t ? "function normalizeText(text: string, modes: string[]): string {" : "function normalizeText(text, modes) {");
     lines.push('  let out = text == null ? "" : String(text);');
     lines.push("  for (const mode of modes) {");
@@ -785,14 +943,9 @@ function emitJsSharedHelpers(
     lines.push("  return out;");
     lines.push("}");
     lines.push("");
-
-    lines.push(t ? "function normalizeGolden(text: string): string {" : "function normalizeGolden(text) {");
-    lines.push('  return String(text ?? "").replace(/\\r\\n/g, "\\n").replace(/\\n$/, "");');
-    lines.push("}");
-    lines.push("");
   }
 
-  if (typesUsed.has("command") || typesUsed.has("http")) {
+  if (typesUsed.has("command") || typesUsed.has("http") || typesUsed.has("http_stream")) {
     lines.push(
       t
         ? "function diffJsonSubset(expected: unknown, actual: unknown, currentPath = \"$\"): string[] {"
@@ -818,7 +971,8 @@ function emitJsSharedHelpers(
     lines.push(t ? "    const expObj = expected as Record<string, unknown>;" : "    const expObj = expected;");
     lines.push(t ? "    const actObj = actual as Record<string, unknown>;" : "    const actObj = actual;");
     lines.push("    for (const k of Object.keys(expObj)) {");
-    lines.push("      if (!(k in actObj)) diffs.push(currentPath + \".\" + k + \": missing key\");");
+    lines.push('      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;');
+    lines.push("      if (!Object.prototype.hasOwnProperty.call(actObj, k)) diffs.push(currentPath + \".\" + k + \": missing key\");");
     lines.push("      else diffs.push(...diffJsonSubset(expObj[k], actObj[k], currentPath + \".\" + k));");
     lines.push("    }");
     lines.push("    return diffs;");
@@ -835,12 +989,13 @@ function emitJsSharedHelpers(
         ? "function queryJsonPath(obj: unknown, expr: string): { found: boolean; value: unknown } {"
         : "function queryJsonPath(obj, expr) {"
     );
-    lines.push('  if (typeof expr !== "string" || !expr.startsWith("$")) return { found: false, value: undefined };');
+    lines.push('  if (typeof expr !== "string" || !expr.startsWith("$") || expr.length > 2048 || /(?:^|[.[\\]"\'\\s])(?:__proto__|constructor|prototype)(?:$|[.[\\]"\'\\s])/.test(expr)) return { found: false, value: undefined };');
     lines.push("  let cur = obj;");
     lines.push(t ? "  const tokens: Array<string | number> = [];" : "  const tokens = [];");
     lines.push('  const re = /\\.([A-Za-z_$][A-Za-z0-9_$-]*)|\\[(\\d+)\\]|\\[(?:"([^"]*)"|\'([^\']*)\')\\]/g;');
     lines.push("  let i = 1;");
     lines.push("  while (i < expr.length) {");
+    lines.push("    if (tokens.length >= 64) return { found: false, value: undefined };");
     lines.push("    re.lastIndex = i;");
     lines.push("    const m = re.exec(expr);");
     lines.push("    if (!m || m.index !== i) return { found: false, value: undefined };");
@@ -856,7 +1011,8 @@ function emitJsSharedHelpers(
     lines.push("      if (!Array.isArray(cur) || tok < 0 || tok >= cur.length) return { found: false, value: undefined };");
     lines.push("      cur = cur[tok];");
     lines.push("    } else {");
-    lines.push('      if (typeof cur !== "object" || !(tok in cur)) return { found: false, value: undefined };');
+    lines.push('      if (tok === "__proto__" || tok === "constructor" || tok === "prototype") return { found: false, value: undefined };');
+    lines.push('      if (typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, tok)) return { found: false, value: undefined };');
     lines.push(t ? "      cur = (cur as Record<string, unknown>)[tok];" : "      cur = cur[tok];");
     lines.push("    }");
     lines.push("  }");
@@ -918,7 +1074,7 @@ function emitJsSharedHelpers(
     lines.push(t ? "    const rec = value as Record<string, unknown>;" : "    const rec = value;");
     lines.push("    if (Array.isArray(schema.required)) {");
     lines.push("      for (const reqKey of schema.required) {");
-    lines.push('        if (typeof reqKey === "string" && !(reqKey in rec)) errors.push(currentPath + "." + reqKey + ": missing required property");');
+    lines.push('        if (typeof reqKey === "string" && !Object.prototype.hasOwnProperty.call(rec, reqKey)) errors.push(currentPath + "." + reqKey + ": missing required property");');
     lines.push("      }");
     lines.push("    }");
     lines.push('    if (schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)) {');
@@ -927,7 +1083,7 @@ function emitJsSharedHelpers(
         ? "      for (const [k, sub] of Object.entries(schema.properties as Record<string, unknown>)) {"
         : "      for (const [k, sub] of Object.entries(schema.properties)) {"
     );
-    lines.push('        if (k in rec && sub && typeof sub === "object") {');
+    lines.push('        if (k !== "__proto__" && k !== "constructor" && k !== "prototype" && Object.prototype.hasOwnProperty.call(rec, k) && sub && typeof sub === "object") {');
     lines.push(
       t
         ? '          errors.push(...validateJsonSchema(rec[k], sub as Record<string, unknown>, currentPath + "." + k));'
@@ -942,7 +1098,7 @@ function emitJsSharedHelpers(
     lines.push("");
   }
 
-  if (typesUsed.has("http") || typesUsed.has("web_route")) {
+  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("web_route")) {
     lines.push(
       t
         ? "function buildRequestUrl(base: string, routePath: string, query?: Record<string, string>): string {"
@@ -956,6 +1112,181 @@ function emitJsSharedHelpers(
     lines.push("    }");
     lines.push("  }");
     lines.push("  return url.toString();");
+    lines.push("}");
+    lines.push("");
+  }
+
+  if (typesUsed.has("http_stream")) {
+    lines.push(t ? "function normalizeJsonLeaves(val: unknown, modes: string[]): unknown {" : "function normalizeJsonLeaves(val, modes) {");
+    lines.push("  if (!modes || modes.length === 0) return val;");
+    lines.push('  if (typeof val === "string") return normalizeText(val, modes);');
+    lines.push("  if (Array.isArray(val)) return val.map((v) => normalizeJsonLeaves(v, modes));");
+    lines.push('  if (val !== null && typeof val === "object") {');
+    lines.push(t ? "    const out: Record<string, unknown> = {};" : "    const out = {};");
+    lines.push("    for (const [k, v] of Object.entries(val)) {");
+    lines.push('      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;');
+    lines.push("      out[k] = normalizeJsonLeaves(v, modes);");
+    lines.push("    }");
+    lines.push("    return out;");
+    lines.push("  }");
+    lines.push("  return val;");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? "function parseSseText(raw: string): Array<{ event: string; data: string; hasJson: boolean; json: unknown; truncated?: boolean }> {" : "function parseSseText(raw) {");
+    lines.push(t ? "  const events: Array<{ event: string; data: string; hasJson: boolean; json: unknown; truncated?: boolean }> = [];" : "  const events = [];");
+    lines.push('  let source = String(raw || "");');
+    lines.push('  if (source.startsWith("\\uFEFF")) source = source.slice(1);');
+    lines.push("  const rawLines = source.split(/\\r\\n|\\r|\\n/);");
+    lines.push(t ? "  let eventName: string | undefined;" : "  let eventName;");
+    lines.push(t ? "  let dataLines: string[] = [];" : "  let dataLines = [];");
+    lines.push("  let hasData = false;");
+    lines.push("  let hasEvent = false;");
+    lines.push(t ? "  const flush = (truncated: boolean): void => {" : "  const flush = (truncated) => {");
+    lines.push("    if (hasData || (truncated && hasEvent)) {");
+    lines.push('      const data = dataLines.join("\\n");');
+    lines.push("      let hasJson = false;");
+    lines.push(t ? "      let json: unknown;" : "      let json;");
+    lines.push("      if (data.trim()) {");
+    lines.push("        try { json = JSON.parse(data); hasJson = true; } catch { /* non-JSON SSE data */ }");
+    lines.push("      }");
+    lines.push('      events.push({ event: eventName || "message", data, hasJson, json, ...(truncated ? { truncated: true } : {}) });');
+    lines.push("    }");
+    lines.push("    eventName = undefined;");
+    lines.push("    dataLines = [];");
+    lines.push("    hasData = false;");
+    lines.push("    hasEvent = false;");
+    lines.push("  };");
+    lines.push("  for (let i = 0; i < rawLines.length; i++) {");
+    lines.push("    const line = rawLines[i];");
+    lines.push("    const isTrailingEof = i === rawLines.length - 1;");
+    lines.push('    if (line === "") { if (!isTrailingEof) flush(false); continue; }');
+    lines.push('    if (line.startsWith(":")) continue;');
+    lines.push('    const colon = line.indexOf(":");');
+    lines.push("    const field = colon === -1 ? line : line.slice(0, colon);");
+    lines.push('    let val = colon === -1 ? "" : line.slice(colon + 1);');
+    lines.push('    if (val.startsWith(" ")) val = val.slice(1);');
+    lines.push('    if (field === "data") { dataLines.push(val); hasData = true; }');
+    lines.push('    else if (field === "event") { eventName = val; hasEvent = true; }');
+    lines.push("  }");
+    lines.push("  if (hasData || hasEvent) flush(true);");
+    lines.push("  return events;");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? "function parseNdjsonText(raw: string): { items: Array<{ event: string; data: string; hasJson: boolean; json: unknown; truncated?: boolean }>; errors: Array<{ line: number; message: string }> } {" : "function parseNdjsonText(raw) {");
+    lines.push(t ? "  const items: Array<{ event: string; data: string; hasJson: boolean; json: unknown; truncated?: boolean }> = [];" : "  const items = [];");
+    lines.push(t ? "  const errors: Array<{ line: number; message: string }> = [];" : "  const errors = [];");
+    lines.push('  let source = String(raw || "");');
+    lines.push('  if (source.startsWith("\\uFEFF")) source = source.slice(1);');
+    lines.push("  const rawLines = source.split(/\\n/);");
+    lines.push("  for (let i = 0; i < rawLines.length; i++) {");
+    lines.push("    const rawLine = rawLines[i];");
+    lines.push('    const trimmed = (rawLine.endsWith("\\r") ? rawLine.slice(0, -1) : rawLine).trim();');
+    lines.push("    if (!trimmed) continue;");
+    lines.push("    try {");
+    lines.push("      const parsed = JSON.parse(trimmed);");
+    lines.push('      items.push({ event: "message", data: JSON.stringify(parsed), hasJson: true, json: parsed });');
+    lines.push("    } catch (err) {");
+    lines.push('      errors.push({ line: i + 1, message: err instanceof Error ? err.message : String(err) });');
+    lines.push("    }");
+    lines.push("  }");
+    lines.push("  return { items, errors };");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? 'function resolveStreamFormat(reqFmt: string, contentType: string, sample: string): "sse" | "ndjson" {' : "function resolveStreamFormat(reqFmt, contentType, sample) {");
+    lines.push('  if (reqFmt === "sse" || reqFmt === "ndjson") return reqFmt;');
+    lines.push('  const ct = String(contentType || "").toLowerCase();');
+    lines.push('  if (ct.includes("text/event-stream")) return "sse";');
+    lines.push('  if (/ndjson|jsonl|json-seq/i.test(ct)) return "ndjson";');
+    lines.push('  const firstNonEmpty = String(sample || "").replace(/^\\uFEFF/, "").split(/\\r\\n|\\r|\\n/).find((l) => l.trim().length > 0) || "";');
+    lines.push('  return /^(?:data|event|id|retry)?:/.test(firstNonEmpty) ? "sse" : "ndjson";');
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? 'async function readHttpStreamBounded(url: string, init: RequestInit, timeoutMs: number, maxBytes: number, maxEventsCap: number | null, reqFmt = "auto") {' : 'async function readHttpStreamBounded(url, init, timeoutMs, maxBytes, maxEventsCap, reqFmt = "auto") {');
+    lines.push("  const ctrl = new AbortController();");
+    lines.push("  const timer = setTimeout(() => ctrl.abort(), timeoutMs);");
+    lines.push("  const started = Date.now();");
+    lines.push(t ? "  let res: Response;" : "  let res;");
+    lines.push('  let text = "";');
+    lines.push("  let exceededMaxBytes = false;");
+    lines.push("  try {");
+    lines.push("    res = await fetch(url, { ...init, signal: ctrl.signal });");
+    lines.push("    if (res.body) {");
+    lines.push("      const reader = res.body.getReader();");
+    lines.push('      const decoder = new TextDecoder("utf-8");');
+    lines.push("      let totalBytes = 0;");
+    lines.push("      try {");
+    lines.push("        while (true) {");
+    lines.push("          const chunk = await reader.read();");
+    lines.push("          if (chunk.done) break;");
+    lines.push("          totalBytes += chunk.value.byteLength;");
+    lines.push("          if (totalBytes > maxBytes) { exceededMaxBytes = true; ctrl.abort(); break; }");
+    lines.push("          text += decoder.decode(chunk.value, { stream: true });");
+    lines.push("          if (maxEventsCap !== null && maxEventsCap > 0) {");
+    lines.push('            const fmt = resolveStreamFormat(reqFmt, res.headers.get("content-type") || "", text);');
+    lines.push('            const count = fmt === "sse" ? parseSseText(text).filter((e) => !e.truncated).length : parseNdjsonText(text).items.length;');
+    lines.push("            if (count >= maxEventsCap) { ctrl.abort(); break; }");
+    lines.push("          }");
+    lines.push("        }");
+    lines.push("        text += decoder.decode();");
+    lines.push("      } finally {");
+    lines.push("        await reader.cancel().catch(() => {});");
+    lines.push("        try { reader.releaseLock(); } catch { /* ignore */ }");
+    lines.push("      }");
+    lines.push("    }");
+    lines.push("  } finally {");
+    lines.push("    clearTimeout(timer);");
+    lines.push("  }");
+    lines.push('  const format = resolveStreamFormat(reqFmt, res.headers.get("content-type") || "", text);');
+    lines.push(
+      t
+        ? '  const parsed = format === "sse" ? { items: parseSseText(text), errors: [] as Array<{ line: number; message: string }> } : parseNdjsonText(text);'
+        : '  const parsed = format === "sse" ? { items: parseSseText(text), errors: [] } : parseNdjsonText(text);'
+    );
+    lines.push("  return { status: res.status, headers: res.headers, durationMs: Date.now() - started, format, items: parsed.items, errors: parsed.errors, exceededMaxBytes };");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? "function matchStreamEvent(prefix: string, actual: { event: string; data: string; hasJson: boolean; json: unknown; truncated?: boolean }, rule: Record<string, unknown>, modes: string[]): string[] {" : "function matchStreamEvent(prefix, actual, rule, modes) {");
+    lines.push(t ? "  const errs: string[] = [];" : "  const errs = [];");
+    lines.push('  if (typeof rule.event === "string" && actual.event !== rule.event) {');
+    lines.push('    errs.push(prefix + ".event: expected " + JSON.stringify(rule.event) + ", got " + JSON.stringify(actual.event));');
+    lines.push("  }");
+    lines.push("  const normData = normalizeText(actual.data, modes);");
+    lines.push('  if (typeof rule.dataExact === "string") {');
+    lines.push("    const expExact = normalizeText(rule.dataExact, modes);");
+    lines.push('    if (normData !== expExact) errs.push(prefix + ": dataExact mismatch");');
+    lines.push("  }");
+    lines.push('  if (typeof rule.dataContains === "string") {');
+    lines.push("    const expContains = normalizeText(rule.dataContains, modes);");
+    lines.push('    if (!normData.includes(expContains)) errs.push(prefix + ": dataContains missing " + JSON.stringify(expContains));');
+    lines.push("  }");
+    lines.push("  const normJson = actual.hasJson ? normalizeJsonLeaves(actual.json, modes) : undefined;");
+    lines.push("  if (rule.jsonSchema) {");
+    lines.push('    if (!actual.hasJson) errs.push(prefix + ": payload is not valid JSON");');
+    lines.push(t ? '    else errs.push(...validateJsonSchema(normJson, rule.jsonSchema as Record<string, unknown>, "$"));' : '    else errs.push(...validateJsonSchema(normJson, rule.jsonSchema, "$"));');
+    lines.push("  }");
+    lines.push("  if (rule.jsonSubset !== undefined) {");
+    lines.push('    if (!actual.hasJson) errs.push(prefix + ": payload is not valid JSON");');
+    lines.push('    else errs.push(...diffJsonSubset(normalizeJsonLeaves(rule.jsonSubset, modes), normJson, "$"));');
+    lines.push("  }");
+    lines.push("  if (Array.isArray(rule.jsonPaths)) {");
+    lines.push(t ? "    for (const jp of rule.jsonPaths as Array<{ path: string; equals?: unknown; matches?: string }>) {" : "    for (const jp of rule.jsonPaths) {");
+    lines.push('      if (!actual.hasJson) { errs.push(prefix + ".jsonPath " + jp.path + ": not JSON"); continue; }');
+    lines.push("      const q = queryJsonPath(normJson, jp.path);");
+    lines.push('      if (!q.found) { errs.push(prefix + ".jsonPath " + jp.path + ": not found"); continue; }');
+    lines.push('      if (Object.prototype.hasOwnProperty.call(jp, "equals")) {');
+    lines.push("        const expEq = normalizeJsonLeaves(jp.equals, modes);");
+    lines.push('        if (JSON.stringify(q.value) !== JSON.stringify(expEq)) errs.push(prefix + ".jsonPath " + jp.path + ": equals mismatch");');
+    lines.push('      } else if (typeof jp.matches === "string") {');
+    lines.push('        if (!new RegExp(jp.matches).test(String(q.value))) errs.push(prefix + ".jsonPath " + jp.path + ": regex mismatch");');
+    lines.push("      }");
+    lines.push("    }");
+    lines.push("  }");
+    lines.push("  return errs;");
     lines.push("}");
     lines.push("");
   }
@@ -1146,10 +1477,11 @@ function emitJsTestBody(
   if (spec.type === "http") {
     lines.push(`    const base = resolveTarget("http", ${safeJsonLiteral(spec.defaultTarget)});`);
     lines.push(`    const url = buildRequestUrl(base, ${safeJsonLiteral(spec.path)}, ${safeJsonLiteral(spec.query)});`);
+    const headerDecl = isVitest ? "const headers: Record<string, string> =" : "const headers =";
     lines.push(
       spec.hadSensitiveHeaders
-        ? `    const headers = applyOptionalAuthHeader(${safeJsonLiteral(spec.headers)});`
-        : `    const headers = { ...${safeJsonLiteral(spec.headers)} };`
+        ? `    ${headerDecl} applyOptionalAuthHeader(${safeJsonLiteral(spec.headers)});`
+        : `    ${headerDecl} { ...${safeJsonLiteral(spec.headers)} };`
     );
     const hasBody = spec.hasBody && spec.method !== "GET" && spec.method !== "HEAD";
     if (hasBody) {
@@ -1224,13 +1556,87 @@ function emitJsTestBody(
     return;
   }
 
+  if (spec.type === "http_stream") {
+    lines.push(`    const base = resolveTarget("http_stream", ${safeJsonLiteral(spec.defaultTarget)});`);
+    lines.push(`    const url = buildRequestUrl(base, ${safeJsonLiteral(spec.path)}, ${safeJsonLiteral(spec.query)});`);
+    const headerDecl = isVitest ? "const headers: Record<string, string> =" : "const headers =";
+    lines.push(
+      spec.hadSensitiveHeaders
+        ? `    ${headerDecl} applyOptionalAuthHeader(${safeJsonLiteral(spec.headers)});`
+        : `    ${headerDecl} { ...${safeJsonLiteral(spec.headers)} };`
+    );
+    const hasBody = spec.hasBody && spec.method !== "GET" && spec.method !== "HEAD";
+    if (hasBody) {
+      lines.push(`    const rawBody = ${safeJsonLiteral(spec.body)};`);
+      lines.push('    const body = typeof rawBody === "string" ? rawBody : JSON.stringify(rawBody);');
+      lines.push('    if (typeof rawBody !== "string" && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {');
+      lines.push('      headers["content-type"] = "application/json";');
+      lines.push("    }");
+    }
+    lines.push(
+      `    const stream = await readHttpStreamBounded(url, { method: ${safeJsonLiteral(spec.method)}, headers${hasBody ? ", body" : ""} }, ${safeJsonLiteral(spec.timeoutMs)}, ${safeJsonLiteral(spec.maxBytes)}, ${safeJsonLiteral(spec.maxEventsCap ?? null)}, ${safeJsonLiteral(spec.format)});`
+    );
+    lines.push(`    ${assertTrue("!stream.exceededMaxBytes", `stream exceeded maxBytes limit for ${spec.id}`)}`);
+    if (spec.status !== undefined) {
+      if (Array.isArray(spec.status)) {
+        lines.push(`    const acceptedStatuses = ${safeJsonLiteral(spec.status)};`);
+        lines.push(`    ${assertTrue("acceptedStatuses.includes(stream.status)", `unexpected HTTP stream status for ${spec.id}`)}`);
+      } else {
+        lines.push(`    ${assertEq("stream.status", safeJsonLiteral(spec.status), `HTTP stream status mismatch for ${spec.id}`)}`);
+      }
+    }
+    for (const [hdrKey, hdrVal] of Object.entries(spec.expectedHeaders)) {
+      lines.push("    {");
+      lines.push(`      const actualHdr = stream.headers.get(${safeJsonLiteral(hdrKey)});`);
+      lines.push(`      ${assertTrue("actualHdr !== null", `missing response header: ${hdrKey}`)}`);
+      lines.push(`      const wantHdr = ${safeJsonLiteral(hdrVal)}.toLowerCase();`);
+      lines.push('      const actualLower = (actualHdr ?? "").toLowerCase();');
+      lines.push(`      ${assertTrue("actualLower === wantHdr || actualLower.includes(wantHdr)", `header mismatch for ${hdrKey}`)}`);
+      lines.push("    }");
+    }
+    if (spec.maxDurationMs !== undefined) {
+      lines.push(`    ${assertTrue(`stream.durationMs <= ${safeJsonLiteral(spec.maxDurationMs)}`, `stream duration exceeded maxDurationMs (${spec.maxDurationMs}ms)`)}`);
+    }
+    if (spec.forbidMalformedEvents) {
+      lines.push('    if (stream.format === "sse") {');
+      lines.push(`      ${assertTrue("!stream.items.some((e) => e.truncated)", `stream truncated: incomplete final SSE event for ${spec.id}`)}`);
+      lines.push("    } else {");
+      lines.push(`      ${assertDeepEmpty("stream.errors", `malformed NDJSON events for ${spec.id}`)}`);
+      lines.push("    }");
+    }
+    if (spec.minEvents !== undefined) {
+      lines.push(`    ${assertTrue(`stream.items.length >= ${safeJsonLiteral(spec.minEvents)}`, `stream event count below minEvents (${spec.minEvents})`)}`);
+    }
+    if (spec.maxEvents !== undefined) {
+      lines.push(`    ${assertTrue(`stream.items.length <= ${safeJsonLiteral(spec.maxEvents)}`, `stream event count above maxEvents (${spec.maxEvents})`)}`);
+    }
+    if (spec.orderedEvents.length > 0) {
+      lines.push(`    const orderedRules = ${safeJsonLiteral(spec.orderedEvents)};`);
+      lines.push(`    const normModes = ${safeJsonLiteral(spec.normalize)};`);
+      lines.push("    for (let i = 0; i < orderedRules.length; i++) {");
+      lines.push(`      ${assertTrue("i < stream.items.length", `stream truncated before orderedEvents for ${spec.id}`)}`);
+      lines.push('      const evErrs = matchStreamEvent("event[" + i + "]", stream.items[i], orderedRules[i], normModes);');
+      lines.push(`      ${assertDeepEmpty("evErrs", `orderedEvents mismatch for ${spec.id}`)}`);
+      lines.push("    }");
+    }
+    if (spec.terminalEvent) {
+      lines.push(`    ${assertTrue("stream.items.length > 0", `missing terminal event (0 events) for ${spec.id}`)}`);
+      lines.push("    const lastItem = stream.items[stream.items.length - 1];");
+      lines.push(`    ${assertTrue("!lastItem.truncated", `terminal SSE event was truncated for ${spec.id}`)}`);
+      lines.push(`    const termErrs = matchStreamEvent("terminalEvent", lastItem, ${safeJsonLiteral(spec.terminalEvent)}, ${safeJsonLiteral(spec.normalize)});`);
+      lines.push(`    ${assertDeepEmpty("termErrs", `terminalEvent mismatch for ${spec.id}`)}`);
+    }
+    return;
+  }
+
   if (spec.type === "web_route") {
     lines.push(`    const base = resolveTarget("web_route", ${safeJsonLiteral(spec.defaultTarget)});`);
     lines.push(`    const url = buildRequestUrl(base, ${safeJsonLiteral(spec.routePath)});`);
+    const headerDecl = isVitest ? "const headers: Record<string, string> =" : "const headers =";
     lines.push(
       spec.hadSensitiveHeaders
-        ? `    const headers = applyOptionalAuthHeader(${safeJsonLiteral(spec.headers)});`
-        : `    const headers = { ...${safeJsonLiteral(spec.headers)} };`
+        ? `    ${headerDecl} applyOptionalAuthHeader(${safeJsonLiteral(spec.headers)});`
+        : `    ${headerDecl} { ...${safeJsonLiteral(spec.headers)} };`
     );
     lines.push("    const ctrl = new AbortController();");
     lines.push(`    const timer = setTimeout(() => ctrl.abort(), ${safeJsonLiteral(spec.timeoutMs)});`);
@@ -1298,7 +1704,7 @@ function generateNodeTestOrVitest(
   const isVitest = format === "vitest";
   const typesUsed = new Set<ExportableType>(specs.map((s) => s.type));
   const anySensitiveHeaders = specs.some(
-    (s) => (s.type === "http" || s.type === "web_route") && s.hadSensitiveHeaders
+    (s) => (s.type === "http" || s.type === "http_stream" || s.type === "web_route") && s.hadSensitiveHeaders
   );
   const defaultTarget = resolveDefaultTargetForContract(contract, options.target);
   const lines: string[] = [];
@@ -1337,7 +1743,11 @@ function generateNodeTestOrVitest(
   const testFn = isVitest ? "it" : "test";
   for (const spec of specs) {
     const label = `${spec.id}: ${spec.description}`;
-    const isAsync = spec.type === "http" || spec.type === "web_route" || spec.type === "repo_exports";
+    const isAsync =
+      spec.type === "http" ||
+      spec.type === "http_stream" ||
+      spec.type === "web_route" ||
+      spec.type === "repo_exports";
     lines.push(`  ${testFn}(${safeJsonLiteral(label)}, ${isAsync ? "async " : ""}() => {`);
     emitJsTestBody(lines, spec, format);
     lines.push("  });");
@@ -1376,7 +1786,7 @@ function generatePytest(
 ): string {
   const typesUsed = new Set<ExportableType>(specs.map((s) => s.type));
   const anySensitiveHeaders = specs.some(
-    (s) => (s.type === "http" || s.type === "web_route") && s.hadSensitiveHeaders
+    (s) => (s.type === "http" || s.type === "http_stream" || s.type === "web_route") && s.hadSensitiveHeaders
   );
   const defaultTarget = resolveDefaultTargetForContract(contract, options.target);
   const lines: string[] = [];
@@ -1390,7 +1800,7 @@ function generatePytest(
     lines.push("import shlex");
     lines.push("import subprocess");
   }
-  if (typesUsed.has("http") || typesUsed.has("web_route")) {
+  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("web_route")) {
     lines.push("import time");
     lines.push("import urllib.error");
     lines.push("import urllib.parse");
@@ -1588,7 +1998,7 @@ function generatePytest(
     lines.push("");
   }
 
-  if (typesUsed.has("http") || typesUsed.has("web_route")) {
+  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("web_route")) {
     lines.push("def build_url(base, route_path, query=None):");
     lines.push('    norm_base = base if re.match(r"^https?://", base, re.I) else "http://" + base');
     lines.push('    url = route_path if re.match(r"^https?://", route_path, re.I) else urllib.parse.urljoin(norm_base.rstrip("/") + "/", route_path.lstrip("/"))');
@@ -1816,7 +2226,7 @@ function generatePytest(
         if (lm.required === false) continue;
         lines.push(`    assert check_html_landmark(html, ${safePyLiteral(lm.tag)}, ${safePyLiteral(lm.textContains ?? "")})`);
       }
-    } else {
+    } else if (spec.type === "repo_exports") {
       // repo_exports
       lines.push(`    root = Path(resolve_target("repo_exports", ${safePyLiteral(spec.defaultTarget)})).resolve()`);
       lines.push("    assert root.is_dir()");
@@ -2060,7 +2470,7 @@ function generateShell(
         }
       }
       lines.push('  pass_case "$label"');
-    } else {
+    } else if (spec.type === "repo_exports") {
       // repo_exports
       lines.push(`  local root="$(resolve_target 'repo_exports' ${safeShellSingleQuote(spec.defaultTarget)})"`);
       lines.push('  if [ ! -d "$root" ]; then fail_case "$label" \'repo target directory missing\'; return; fi');
@@ -2125,7 +2535,7 @@ export function exportContractTests(
       excludedHoldoutCount += 1;
       continue;
     }
-    const prepared = prepareInvariant(contract, inv, options.target);
+    const prepared = prepareInvariant(contract, inv, options.target, format);
     if (!prepared) {
       skippedIds.push(inv.id);
       continue;

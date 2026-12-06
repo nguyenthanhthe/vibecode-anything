@@ -102,7 +102,7 @@ export const RESERVED_CORE_INVARIANT_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 export const RESERVED_CORE_DOMAINS: ReadonlySet<string> = new Set([
-  "cli", "web", "image", "video", "api", "repo", "mcp", "script", "url",
+  "cli", "web", "image", "video", "api", "repo", "mcp", "stream", "script", "url",
   "rea", "cli-anything", "postman", "curl", "graphql", "http-file", "insomnia", "bruno", "asyncapi", "proto", "openrpc"
 ]);
 

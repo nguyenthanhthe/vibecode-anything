@@ -10,7 +10,7 @@ import path from "node:path";
 import { VibecodeError } from "./errors.js";
 import type { ErrorCode } from "./types.js";
 
-export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo", "test", "android", "mcp"]);
+export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo", "test", "android", "mcp", "stream"]);
 
 export const ANSI = {
   reset: "\x1b[0m",
@@ -1091,6 +1091,45 @@ const EXPLICIT_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const DISALLOWED_NO_SLASH_SCHEME_RE = /^(?:javascript|data|file|vbscript|blob|about|mailto|ftp|ftps|ws|wss|gopher):/i;
 const HOST_PORT_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\]):\d{1,5}(?:\/|$)/i;
 
+export function parseDottedIpv4(host: string): [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    if (part.length > 1 && part.startsWith("0")) return null;
+    const n = Number.parseInt(part, 10);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return [octets[0], octets[1], octets[2], octets[3]];
+}
+
+export function isNonCanonicalNumericIpv4Host(host: string): boolean {
+  const trimmed = host.trim();
+  const cleaned = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  if (!cleaned || cleaned.includes(":")) return false;
+  const withoutTrailingDot = cleaned.endsWith(".") ? cleaned.slice(0, -1) : cleaned;
+  if (!withoutTrailingDot) return false;
+  const parts = withoutTrailingDot.split(".");
+  if (parts.length < 1 || parts.length > 4) return false;
+  const allNumericParts = parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/i.test(p));
+  if (!allNumericParts) return false;
+  return parseDottedIpv4(cleaned) === null;
+}
+
+export function extractRawAuthorityHost(rawUrlOrAuthority: string): string | null {
+  const schemeIdx = rawUrlOrAuthority.indexOf("://");
+  const afterScheme = schemeIdx >= 0 ? rawUrlOrAuthority.slice(schemeIdx + 3) : rawUrlOrAuthority;
+  const pathStart = afterScheme.search(/[/?#]/);
+  const authority = pathStart === -1 ? afterScheme : afterScheme.slice(0, pathStart);
+  const atIdx = authority.lastIndexOf("@");
+  const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+  if (!hostPort || hostPort.startsWith("[")) return null;
+  const colonIdx = hostPort.indexOf(":");
+  return colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort;
+}
+
 export interface ParseSafeHttpBaseUrlOptions {
   allowWs?: boolean;
   defaultProtocol?: "http" | "ws";
@@ -1117,8 +1156,17 @@ export function parseSafeHttpBaseUrl(rawBase: string, options: ParseSafeHttpBase
     if (authority.includes("\\")) {
       throw new Error("malformed target URL authority");
     }
+    const rawHost = extractRawAuthorityHost(base);
+    if (rawHost !== null && isNonCanonicalNumericIpv4Host(rawHost)) {
+      throw new Error("target URL must not use a non-canonical numeric IPv4 host");
+    }
   } else if (/^(?:https?|wss?):\\/i.test(base)) {
     throw new Error("malformed target URL");
+  } else if (!DISALLOWED_NO_SLASH_SCHEME_RE.test(base) && (!EXPLICIT_SCHEME_RE.test(base) || HOST_PORT_RE.test(base))) {
+    const rawHost = extractRawAuthorityHost(base);
+    if (rawHost !== null && isNonCanonicalNumericIpv4Host(rawHost)) {
+      throw new Error("target URL must not use a non-canonical numeric IPv4 host");
+    }
   }
 
   const defaultProto = options.defaultProtocol === "ws" ? "ws" : "http";
@@ -1605,8 +1653,14 @@ export function collectHeaderSecrets(
     if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
     const s = safePrimitiveToString(desc.value);
     if (s === null) continue;
-    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key) || redactSensitiveText(s) !== s) {
+    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key)) {
       collectSecretValue(secrets, s, options);
+    } else {
+      const stripped = stripTerminalEscapes(s);
+      if (redactSensitiveText(stripped) !== stripped) {
+        collectSecretValue(secrets, s, options);
+        if (stripped !== s) collectSecretValue(secrets, stripped, options);
+      }
     }
   }
 }
@@ -1635,7 +1689,15 @@ export function collectJsonSecrets(
           if (!desc || !("value" in desc)) continue;
           const elem = desc.value;
           if (typeof elem === "string") {
-            if (parentSensitive || redactSensitiveText(elem) !== elem) collectSecretValue(secrets, elem, options);
+            if (parentSensitive) {
+              collectSecretValue(secrets, elem, options);
+            } else {
+              const stripped = stripTerminalEscapes(elem);
+              if (redactSensitiveText(stripped) !== stripped) {
+                collectSecretValue(secrets, elem, options);
+                if (stripped !== elem) collectSecretValue(secrets, stripped, options);
+              }
+            }
           } else if (elem !== null && typeof elem === "object") {
             visit(elem, depth + 1, parentSensitive);
           }
@@ -1661,7 +1723,15 @@ export function collectJsonSecrets(
         const v = desc.value;
         const keySens = parentSensitive || isSensitiveKeyName(k);
         if (typeof v === "string") {
-          if (keySens || redactSensitiveText(v) !== v) collectSecretValue(secrets, v, options);
+          if (keySens) {
+            collectSecretValue(secrets, v, options);
+          } else {
+            const stripped = stripTerminalEscapes(v);
+            if (redactSensitiveText(stripped) !== stripped) {
+              collectSecretValue(secrets, v, options);
+              if (stripped !== v) collectSecretValue(secrets, stripped, options);
+            }
+          }
         } else if (v !== null && typeof v === "object") {
           visit(v, depth + 1, keySens);
         }

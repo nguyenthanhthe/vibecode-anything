@@ -148,6 +148,7 @@ const DOMAIN_ENUM = [
   "api",
   "repo",
   "mcp",
+  "stream",
   "image",
   "video",
   "rea",
@@ -1262,7 +1263,7 @@ const CURL_SHORT_NON_FILE_VALUE_FLAGS = new Set(["X", "u", "U", "A", "e", "w", "
 
 function detectDomainInWorkspace(rootDir: string, source: string): Domain {
   const trimmed = source.trim();
-  if (!trimmed || isPureHttpUrlToken(trimmed)) return detectDomain(trimmed);
+  if (!trimmed || isPureHttpUrlToken(trimmed, { allowWs: true })) return detectDomain(trimmed);
   if (!/[\r\n]/.test(trimmed)) {
     const absCandidate = path.resolve(rootDir, trimmed);
     if (fs.existsSync(absCandidate)) {
@@ -1931,6 +1932,17 @@ function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: s
     validateMcpStdioCommand(rootDir, trimmed, fieldName);
     return;
   }
+  if (domain === "stream") {
+    try {
+      validateMcpHttpUrl(trimmed, fieldName, {
+        allowWs: true,
+        errorCode: "CONTRACT_INVALID"
+      });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
+    return;
+  }
   if (
     domain !== "cli" &&
     domain !== "script" &&
@@ -2220,13 +2232,15 @@ function collectTargetConsumingDomains(
       targetDomains.add(dom === "test" ? "test" : "cli");
     } else if (t.startsWith("web_")) {
       targetDomains.add("web");
-    } else if (t === "http" || t === "http_workflow" || t === "http_stream" || t === "ws_protocol" || t === "perf_budget") {
+    } else if (t === "http_stream" || t === "ws_protocol" || t === "http") {
+      targetDomains.add(dom === "stream" ? "stream" : "api");
+    } else if (t === "http_workflow" || t === "perf_budget") {
       targetDomains.add("api");
     } else if (t.startsWith("plugin_")) {
       // Plugin invariants consume input.path/workspace rather than treating fallback target as a repo directory.
       continue;
     }
-    if (dom === "rea" || dom === "cli-anything" || dom === "android" || dom === "test" || dom === "mcp") {
+    if (dom === "rea" || dom === "cli-anything" || dom === "android" || dom === "test" || dom === "mcp" || dom === "stream") {
       targetDomains.add(dom);
     }
   }
@@ -2278,9 +2292,12 @@ function validateMcpTargetForDomain(
     }
     return;
   }
-  if (lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api") {
+  if (lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api" || lowerDomain === "stream") {
     try {
-      validateMcpHttpUrl(trimmed, fieldName, { allowWs: lowerDomain === "api", errorCode: "CONFIG_INVALID" });
+      validateMcpHttpUrl(trimmed, fieldName, {
+        allowWs: lowerDomain === "api" || lowerDomain === "stream",
+        errorCode: "CONFIG_INVALID"
+      });
     } catch (err: unknown) {
       throw new VibecodeError("CONFIG_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
     }
@@ -2319,9 +2336,16 @@ function validateMcpFallbackTargetForContract(
   } else if (
     (targetDomains.has("web") && !isOverridden("web")) ||
     (targetDomains.has("url") && !isOverridden("url")) ||
-    (targetDomains.has("api") && !isOverridden("api"))
+    (targetDomains.has("api") && !isOverridden("api")) ||
+    (targetDomains.has("stream") && !isOverridden("stream"))
   ) {
-    validateMcpTargetForDomain(rootDir, targetDomains.has("api") ? "api" : "web", trimmed, fieldName);
+    const fallbackDom =
+      targetDomains.has("stream") && !isOverridden("stream")
+        ? "stream"
+        : targetDomains.has("api") && !isOverridden("api")
+          ? "api"
+          : "web";
+    validateMcpTargetForDomain(rootDir, fallbackDom, trimmed, fieldName);
   } else if (
     !targetDomains.has("cli") &&
     !targetDomains.has("script") &&
@@ -2410,8 +2434,18 @@ function buildMcpLockDiscoverHint(
   const primarySpec = lockableSpecs.find((s) => !MCP_EXAMPLE_SPEC_PATH_RE.test(s.path));
   const fallbackSpec = lockableSpecs[0];
   const isHttpTarget = typeof explicitTarget === "string" && isPureHttpUrlToken(explicitTarget);
+  const isWsTarget =
+    typeof explicitTarget === "string" &&
+    isPureHttpUrlToken(explicitTarget, { allowWs: true }) &&
+    /^wss?:\/\//i.test(explicitTarget.trim());
 
   if (explicitDomain) {
+    if (explicitDomain === "stream") {
+      if (isHttpTarget || isWsTarget) {
+        return { ...baseHint, domain: "stream", target: explicitTarget!.trim() };
+      }
+      return baseHint;
+    }
     if (explicitDomain === "cli" || explicitDomain === "script") {
       if (cliEntry) {
         const cmd = cliEntry.command ?? `node ${cliEntry.path}`;
@@ -2446,6 +2480,10 @@ function buildMcpLockDiscoverHint(
       return baseHint;
     }
     return baseHint;
+  }
+
+  if (isWsTarget) {
+    return { ...baseHint, domain: "stream", target: explicitTarget!.trim() };
   }
 
   if (isHttpTarget) {
@@ -3075,7 +3113,10 @@ export function createMcpServer({
       assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
       assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
       try {
-        validateMcpHttpUrl(baseUrl, "baseUrl", { allowWs: explicitDomain === "api", errorCode: "CONTRACT_INVALID" });
+        validateMcpHttpUrl(baseUrl, "baseUrl", {
+          allowWs: explicitDomain?.toLowerCase() === "api" || explicitDomain?.toLowerCase() === "stream",
+          errorCode: "CONTRACT_INVALID"
+        });
       } catch (err: unknown) {
         throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
       }
@@ -3671,7 +3712,7 @@ export function createMcpServer({
       assertNotDisallowedUrlScheme(trimmedBaseUrl, "baseUrl");
       try {
         validateMcpHttpUrl(trimmedBaseUrl, "baseUrl", {
-          allowWs: explicitDomain?.toLowerCase() === "api",
+          allowWs: explicitDomain?.toLowerCase() === "api" || explicitDomain?.toLowerCase() === "stream",
           errorCode: "CONTRACT_INVALID"
         });
       } catch (err: unknown) {
@@ -3973,7 +4014,7 @@ export function createMcpServer({
       assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
       try {
         validateMcpHttpUrl(baseUrl, "baseUrl", {
-          allowWs: domain?.toLowerCase() === "api",
+          allowWs: domain?.toLowerCase() === "api" || domain?.toLowerCase() === "stream",
           errorCode: "CONTRACT_INVALID"
         });
       } catch (err: unknown) {
@@ -4068,6 +4109,7 @@ export function createMcpServer({
         effectiveDomain === "web" ||
         effectiveDomain === "url" ||
         effectiveDomain === "api" ||
+        effectiveDomain === "stream" ||
         (effectiveDomain !== "cli" &&
           effectiveDomain !== "script" &&
           effectiveDomain !== "test" &&

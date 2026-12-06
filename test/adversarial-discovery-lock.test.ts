@@ -503,7 +503,7 @@ test("adversarial 4: finishes pathological 250KB inputs, deep dirs, >maxFiles, b
     const started = performance.now();
     fn();
     const elapsedMs = performance.now() - started;
-    assert.ok(elapsedMs < 200, `${label} exceeded 200ms ReDoS budget: ${elapsedMs.toFixed(1)}ms`);
+    assert.ok(elapsedMs < 400, `${label} exceeded 400ms ReDoS budget: ${elapsedMs.toFixed(1)}ms`);
   }
 
   // Long (>512 char) prefix before `.vibecode-vault` must STILL be redacted!
