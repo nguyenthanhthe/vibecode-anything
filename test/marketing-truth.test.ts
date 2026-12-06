@@ -2754,3 +2754,85 @@ test("Cycle 14 origin/master v0.5.0 API ingestors, mock sandbox, lint --strength
     );
   }
 });
+
+test("Cycle 15 periodic audit: 100% marketing/**/*.md + assets/*.svg indexed in marketing/README.md, zero stale/fluff claims, and comparison prerequisites", () => {
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+
+  const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
+  const corpusMdFiles: string[] = [];
+  for (const sub of indexedSubdirs) {
+    corpusMdFiles.push(...walkFiles(path.join(MARKETING_DIR, sub), new Set([".md"])));
+  }
+  assert.ok(
+    corpusMdFiles.length >= 34,
+    `Expected >= 34 markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+  );
+  for (const abs of corpusMdFiles) {
+    const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
+    assert.ok(
+      marketingReadme.includes(relFromMarketing),
+      `marketing/README.md must link to "${relFromMarketing}"`
+    );
+  }
+
+  const assetsDir = path.join(ROOT, "assets");
+  const assetSvgs = fs
+    .readdirSync(assetsDir)
+    .filter((f) => f.toLowerCase().endsWith(".svg"))
+    .sort();
+  assert.ok(assetSvgs.length >= 14, `Expected >= 14 .svg files under assets/, got ${assetSvgs.length}`);
+  for (const svgName of assetSvgs) {
+    assert.ok(
+      marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
+      `marketing/README.md must index assets/${svgName}`
+    );
+  }
+
+  const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
+  assert.equal(
+    comparisonFiles.length,
+    7,
+    `Expected 7 files under marketing/comparisons/, got ${comparisonFiles.length}`
+  );
+  const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
+  for (const abs of comparisonFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    assert.ok(
+      content.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+      `${rel} must include "When vibecode-anything Does Not Fit (Prerequisites)"`
+    );
+    assert.match(content, nodeReqRe, `${rel} must document Node.js >= 20 runtime prerequisite`);
+  }
+
+  const fluffRe =
+    /\b(?:game-changer|revolutionary|unlocks?|supercharges?|seamless(?:ly)?|blazing(?:ly)?|next-gen|empowers?|effortless(?:ly)?|cutting-edge|paradigm|silver\s+bullet|best-in-class|enterprise-grade)\b/i;
+  const subtlePufferyRe =
+    /\b(?:magic(?:al(?:ly)?)?|zero-config|killer|ultimate|insane|mind-blowing|unrivaled|unmatched|world-class|state-of-the-art|bulletproof|foolproof|frictionless|10x|100x)\b/i;
+  const staleVersionRe = /(?<!@)\bv0\.4\.0\b/i;
+  const staleCountRe = /\b(?:8\s+(?:MCP\s+)?tools|29\s+CLI|74\s+suites|712\s+passing)\b/i;
+
+  for (const abs of walkFiles(MARKETING_DIR, new Set([".md"]))) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const fluffMatch = content.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = content.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    if (rel !== "marketing/readme-proposals/README-hero-v05.md") {
+      assert.equal(staleVersionRe.test(content), false, `Found stale v0.4.0 reference in ${rel}`);
+    }
+    assert.equal(staleCountRe.test(content), false, `Found stale count reference in ${rel}`);
+  }
+
+  for (const abs of walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]))) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const stripped = stripTsAndJsxComments(fs.readFileSync(abs, "utf8"));
+    const fluffMatch = stripped.match(fluffRe);
+    assert.equal(fluffMatch?.[0] ?? null, null, `Found banned fluff term "${fluffMatch?.[0]}" in ${rel}`);
+    const pufferyMatch = stripped.match(subtlePufferyRe);
+    assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
+    assert.equal(staleVersionRe.test(stripped), false, `Found stale v0.4.0 reference in ${rel}`);
+    assert.equal(staleCountRe.test(stripped), false, `Found stale count reference in ${rel}`);
+  }
+});

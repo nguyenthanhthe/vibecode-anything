@@ -374,6 +374,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
   return (
     <section
       id="terminal"
+      data-testid="terminal-section"
       className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -433,6 +434,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
               <div
                 ref={outputRef}
                 data-testid="interactive-terminal-output"
+                aria-live="polite"
                 className="precision-scroll h-80 overflow-y-auto bg-[#05070B] p-4 font-mono text-xs leading-6"
               >
                 {entries.map((entry) => (

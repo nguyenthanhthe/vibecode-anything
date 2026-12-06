@@ -76,6 +76,7 @@ Every document in this directory separates verified **`origin/master` (`v0.5.0`)
 
 ## Visual Proof Assets (`assets/`)
 
+- [Baseline Closed-Loop Architecture SVG (legacy)](../assets/architecture-v04.svg)
 - [v0.5.0 Closed-Loop Architecture SVG](../assets/architecture-v05.svg)
 - [v0.5.0 Config, Holdout Vault & 12-Exporter CI Gate SVG](../assets/ci-vault-export-gate.svg)
 - [v0.5.0 Capabilities Comparison Card SVG](../assets/v05-capabilities-card.svg)

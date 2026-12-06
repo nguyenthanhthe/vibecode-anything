@@ -1948,3 +1948,202 @@ test("Cycle 14 WORKBENCH_TABS mock-lint wiring, api-mock-and-lint-strength.svg a
     );
   }
 });
+
+test("Cycle 15 periodic audit: dynamic all-SVG contrast/XSS, 4-column SVG bounds, site/index.html JSON-LD featureList, all-14 section data-testid + a11y toggles/aria-live, and < 40 KiB entry bundle", () => {
+  // 1. Dynamically audit every .svg file in assets/ and site/public/ for XSS & #475569/#64748b contrast
+  const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"]));
+  const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"]));
+  assert.ok(assetSvgs.length >= 14, `Expected >= 14 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.ok(publicSvgs.length >= 13, `Expected >= 13 SVGs in site/public/, got ${publicSvgs.length}`);
+
+  for (const svgPath of [...assetSvgs, ...publicSvgs]) {
+    const rel = path.relative(ROOT, svgPath).replace(/\\/g, "/");
+    const svg = fs.readFileSync(svgPath, "utf8");
+    assert.match(svg, /<svg\b/i, `${rel} must contain <svg`);
+    assert.match(svg, /<\/svg>/i, `${rel} must contain </svg>`);
+    assert.equal(/<script\b/i.test(svg), false, `${rel} must not contain <script>`);
+    assert.equal(/\bon(?:load|error|click|mouseover|focus)\s*=/i.test(svg), false, `${rel} must not contain inline event handlers`);
+    assert.equal(/javascript:/i.test(svg), false, `${rel} must not contain javascript: URIs`);
+    assert.equal(/<foreignObject\b/i.test(svg), false, `${rel} must not contain <foreignObject>`);
+    assert.equal(
+      /<(?:image|use|script)\b[^>]*(?:xlink:href|href|src)\s*=\s*["']https?:/i.test(svg),
+      false,
+      `${rel} must not reference external http(s) images/scripts`
+    );
+    assert.equal(/\burl\(\s*["']?https?:/i.test(svg), false, `${rel} must not reference external http(s) CSS url()`);
+    assert.equal(
+      /(?:^|\s)(?:xlink:href|href)\s*=\s*["']https?:/i.test(svg),
+      false,
+      `${rel} must not contain external http(s) href/xlink:href`
+    );
+    const lowContrastMatch = svg.match(/<text\b[^>]*\bfill=["']#(?:475569|64748b)["'][^>]*>/i);
+    assert.equal(
+      lowContrastMatch?.[0] ?? null,
+      null,
+      `${rel} must not use low-contrast #475569/#64748b on <text>: ${lowContrastMatch?.[0] ?? ""}`
+    );
+  }
+
+  // 2. Scope dense .mono row font-size < 8.5 strictly to the 4-column 250px-box SVGs + preserve architecture-v05.svg auditedLongRows
+  for (const svgName of [
+    "goldfish-mcp-loop.svg",
+    "multidomain-target-map.svg",
+    "mcp-protocol-preview.svg",
+    "api-mock-and-lint-strength.svg",
+  ]) {
+    const svg = fs.readFileSync(path.join(ASSETS_DIR, svgName), "utf8").replace(/\r\n/g, "\n");
+    const monoTexts = [...svg.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+      const attrs = m[1];
+      const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+      const y = yMatch ? Number(yMatch[1]) : 0;
+      const plain = m[2].replace(/<[^>]+>/g, "").trim();
+      return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+    });
+    assert.ok(monoTexts.length >= 4, `Expected >= 4 dense .mono rows in assets/${svgName}, got ${monoTexts.length}`);
+    for (const m of monoTexts) {
+      const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+      assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row in ${svgName}: ${m[2]}`);
+      const fontSize = Number(fontSizeMatch[1]);
+      assert.ok(
+        Number.isFinite(fontSize) && fontSize < 8.5,
+        `Dense .mono row "${m[2].trim()}" in ${svgName} must keep font-size < 8.5, got ${fontSize}`
+      );
+    }
+  }
+
+  const archV05 = fs.readFileSync(path.join(ASSETS_DIR, "architecture-v05.svg"), "utf8").replace(/\r\n/g, "\n");
+  const archTextElements = [...archV05.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)];
+  for (const rowText of [
+    "--no-default-probes · --from-tests",
+    "--slice · --affected · watch --smart",
+    "exit · JSON · DOM · UI-XML · logcat",
+    "SSIM · Layout IoU · Android screencap",
+    "stub · overfit · tamper · lint --strength",
+    "3x3 heatmap · --runs 2-10 normalize",
+  ]) {
+    const found = archTextElements.find((m) => m[2].includes(rowText));
+    assert.ok(found, `Expected audited row "${rowText}" in assets/architecture-v05.svg`);
+    const fontSizeMatch = found[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on "${rowText}" in architecture-v05.svg`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Audited row "${rowText}" in architecture-v05.svg must keep font-size < 8.5, got ${fontSize}`
+    );
+  }
+
+  // 3. site/index.html JSON-LD softwareVersion 0.5.0 & non-empty featureList (>= 4)
+  const siteHtml = fs.readFileSync(SITE_INDEX_PATH, "utf8");
+  const ldMatch = siteHtml.match(/<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(ldMatch, "site/index.html must include JSON-LD script");
+  const parsedLd = JSON.parse(
+    ldMatch[1]
+      .replace(/__VITE_SITE_URL__/g, "https://nguyenthanhthe.github.io/vibecode-anything/")
+      .replace(/__VITE_BASE_PATH__/g, "/vibecode-anything/")
+  ) as Record<string, unknown>;
+  assert.equal(parsedLd["softwareVersion"], "0.5.0", 'JSON-LD softwareVersion must equal "0.5.0"');
+  assert.ok(
+    Array.isArray(parsedLd["featureList"]) && parsedLd["featureList"].length >= 4,
+    "site/index.html JSON-LD must include a non-empty featureList array (>= 4 entries)"
+  );
+
+  // 4. All 14 page sections expose their data-testid
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const sectionTestIds: Array<[string, string]> = [
+    ["ThreeOracleHero.tsx", "hero-section"],
+    ["QuickstartStrip.tsx", "quickstart-section"],
+    ["PipelineShowcase.tsx", "pipeline-section"],
+    ["VisualArchitectureStrip.tsx", "visual-architecture-strip"],
+    ["CaughtCheatingShowcase.tsx", "caught-cheating-section"],
+    ["CaseStudiesShowcase.tsx", "case-studies-section"],
+    ["OraclePlayground.tsx", "playground-section"],
+    ["BenchmarkArena.tsx", "benchmarks-section"],
+    ["InteractiveTerminal.tsx", "terminal-section"],
+    ["ConfigExportWorkbench.tsx", "workbench-section"],
+    ["ReportExplorerShowcase.tsx", "report-explorer-section"],
+    ["EcosystemHub.tsx", "ecosystem-section"],
+    ["GoldfishMcpShowcase.tsx", "goldfish-loop-section"],
+    ["MultiDomainMatrixShowcase.tsx", "multidomain-matrix-section"],
+  ];
+  for (const [file, testId] of sectionTestIds) {
+    const src = fs.readFileSync(path.join(siteSrcDir, "components", file), "utf8");
+    assert.ok(
+      src.includes(`data-testid="${testId}"`),
+      `${file} must expose data-testid="${testId}" on its <section>`
+    );
+  }
+
+  // 5. Interactive toggle aria-pressed / aria-expanded & copy-enabled aria-live="polite"
+  const heroSrc = fs.readFileSync(path.join(siteSrcDir, "components", "ThreeOracleHero.tsx"), "utf8");
+  assert.match(
+    heroSrc,
+    /<button\b[\s\S]{0,400}data-testid="hero-bug-toggle"[\s\S]{0,400}\baria-pressed=\{|\baria-pressed=\{[\s\S]{0,400}data-testid="hero-bug-toggle"/,
+    'ThreeOracleHero.tsx hero-bug-toggle must declare aria-pressed'
+  );
+
+  const playgroundSrc = fs.readFileSync(path.join(siteSrcDir, "components", "OraclePlayground.tsx"), "utf8");
+  for (const toggleId of ["visual-heatmap-toggle", "playground-bug-toggle", "playground-strict-toggle"]) {
+    assert.match(
+      playgroundSrc,
+      new RegExp(`data-testid="${toggleId}"[\\s\\S]{0,400}\\baria-pressed=\\{|\\baria-pressed=\\{[\\s\\S]{0,400}data-testid="${toggleId}"`),
+      `OraclePlayground.tsx ${toggleId} must declare aria-pressed`
+    );
+  }
+
+  const pipelineSrc = fs.readFileSync(path.join(siteSrcDir, "components", "PipelineShowcase.tsx"), "utf8");
+  assert.match(
+    pipelineSrc,
+    /\baria-pressed=\{isActive\}[\s\S]*?\barch-node-\$\{node\.id\}[\s\S]*?\baria-pressed=\{|\barch-node-\$\{node\.id\}[\s\S]*?\baria-pressed=\{/,
+    "PipelineShowcase.tsx stage selector buttons and arch-node buttons must declare aria-pressed"
+  );
+
+  const cheatSrc = fs.readFileSync(path.join(siteSrcDir, "components", "CaughtCheatingShowcase.tsx"), "utf8");
+  assert.match(
+    cheatSrc,
+    /\baria-expanded=\{showVaultExplainer\}/,
+    "CaughtCheatingShowcase.tsx Redacted Vault Shield toggle must declare aria-expanded={showVaultExplainer}"
+  );
+
+  for (const liveFile of [
+    "ThreeOracleHero.tsx",
+    "QuickstartStrip.tsx",
+    "CaughtCheatingShowcase.tsx",
+    "CaseStudiesShowcase.tsx",
+    "OraclePlayground.tsx",
+    "BenchmarkArena.tsx",
+    "ConfigExportWorkbench.tsx",
+    "ReportExplorerShowcase.tsx",
+    "EcosystemHub.tsx",
+    "GoldfishMcpShowcase.tsx",
+    "MultiDomainMatrixShowcase.tsx",
+    "CommandPalette.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(siteSrcDir, "components", liveFile), "utf8");
+    assert.ok(
+      src.includes('aria-live="polite"'),
+      `${liveFile} must declare aria-live="polite" status announcer for copy feedback`
+    );
+  }
+
+  // 6. docs/index.html <= 85,500 bytes with 13 copy buttons & entry bundle < 40 KiB (40,960 bytes)
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 15 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  const docsCopyButtons = [...docsHtml.matchAll(/<button\b[^>]*\bdata-copy-target=["'][^"']+["'][^>]*>/gi)];
+  assert.equal(docsCopyButtons.length, 13, `Expected exact 13 data-copy-target buttons in docs/index.html, got ${docsCopyButtons.length}`);
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 15 tightened entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});

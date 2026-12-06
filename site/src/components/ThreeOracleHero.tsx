@@ -57,6 +57,7 @@ export function ThreeOracleHero({
   return (
     <section
       id="hero"
+      data-testid="hero-section"
       className="relative flex min-h-[100dvh] w-full flex-col justify-between overflow-hidden bg-[#05070B] pt-24 pb-12"
     >
       {/* Full-bleed lazy-loaded 3D WebGL Shader or immediate 2D SVG Fallback */}
@@ -142,6 +143,7 @@ export function ThreeOracleHero({
             type="button"
             onClick={onToggleBug}
             data-testid="hero-bug-toggle"
+            aria-pressed={bugInjected}
             className={`inline-flex items-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold transition-[background-color,border-color,color,transform] duration-200 active:scale-[0.97] ${
               bugInjected
                 ? "border border-emerald-400/60 bg-emerald-500 text-slate-950 hover:bg-emerald-400"
@@ -191,6 +193,7 @@ export function ThreeOracleHero({
               <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             )}
           </button>
+          <span className="sr-only" role="status" aria-live="polite">{copied ? "Copied" : ""}</span>
         </motion.div>
 
         {/* Live Compact Oracle Status Readout reflecting real-time shader telemetry */}

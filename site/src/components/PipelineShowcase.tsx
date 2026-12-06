@@ -133,6 +133,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
   return (
     <section
       id="pipeline"
+      data-testid="pipeline-section"
       ref={sectionRef}
       className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] bg-precision-grid py-20 sm:py-28"
     >
@@ -168,6 +169,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                   }}
                   type="button"
                   onClick={() => setActiveStageIdx(idx)}
+                  aria-pressed={isActive}
                   className={`relative block w-full rounded-2xl border p-5 text-left transition-[border-color,background-color,transform] duration-200 active:scale-[0.99] ${
                     isActive
                       ? "border-cyan-400/55 bg-[#0C1422]"
@@ -294,6 +296,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                         type="button"
                         onClick={() => setSelectedNode(node)}
                         data-testid={`arch-node-${node.id}`}
+                        aria-pressed={active}
                         className={`rounded-xl border px-2.5 py-2.5 text-left font-mono text-xs font-medium transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.97] ${
                           active
                             ? "border-cyan-400 bg-cyan-400/15 text-cyan-100"
@@ -349,6 +352,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                         type="button"
                         onClick={() => setSelectedNode(node)}
                         data-testid={`arch-node-${node.id}`}
+                        aria-pressed={active}
                         className={`rounded-xl border px-3 py-2.5 text-left font-mono text-xs font-medium transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.97] ${
                           active
                             ? "border-emerald-400 bg-emerald-400/15 text-emerald-100"

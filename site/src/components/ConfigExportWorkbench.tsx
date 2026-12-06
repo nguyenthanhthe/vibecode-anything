@@ -944,6 +944,9 @@ export function ConfigExportWorkbench({
             </div>
           )}
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedKey || copiedLink ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

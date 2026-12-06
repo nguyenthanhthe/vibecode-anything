@@ -264,6 +264,7 @@ export function CaughtCheatingShowcase({
               <button
                 type="button"
                 onClick={() => setShowVaultExplainer((prev) => !prev)}
+                aria-expanded={showVaultExplainer}
                 className="inline-flex items-center gap-2 rounded-lg border border-cyan-400/40 bg-cyan-950/25 px-3 py-2 font-mono text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-300/70 hover:bg-cyan-950/45"
               >
                 {showVaultExplainer ? (
@@ -348,6 +349,9 @@ export function CaughtCheatingShowcase({
             </div>
           </div>
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedCmd || copiedLink ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

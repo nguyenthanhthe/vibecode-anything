@@ -124,6 +124,9 @@ export function QuickstartStrip({ onSelectPresetDomain }: QuickstartStripProps) 
             );
           })}
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedId ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

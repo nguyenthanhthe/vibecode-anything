@@ -413,6 +413,9 @@ export function MultiDomainMatrixShowcase({
             SSE/WS/WCAG/perf oracles, and fail-closed <code className="font-mono text-cyan-300">--affected</code> selection.
           </figcaption>
         </figure>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedKey ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

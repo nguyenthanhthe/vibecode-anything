@@ -52,6 +52,7 @@ function VisualComparisonStage({
             type="button"
             onClick={() => setShowHeatmap((prev) => !prev)}
             data-testid="visual-heatmap-toggle"
+            aria-pressed={showHeatmap}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors ${
               showHeatmap
                 ? "border-rose-400/60 bg-rose-500/20 text-rose-200"
@@ -591,6 +592,7 @@ export function OraclePlayground({
   return (
     <section
       id="playground"
+      data-testid="playground-section"
       className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -625,6 +627,9 @@ export function OraclePlayground({
                 </>
               )}
             </button>
+            <span className="sr-only" role="status" aria-live="polite">
+              {copiedLink ? "Copied to clipboard" : ""}
+            </span>
             <span>Zero-backend simulation</span>
             <span>·</span>
             <span className="tabular-nums text-cyan-300">Run #{runCount}</span>
@@ -718,6 +723,7 @@ export function OraclePlayground({
                 type="button"
                 onClick={() => onToggleDomainBug(activeDomain)}
                 data-testid="playground-bug-toggle"
+                aria-pressed={bugActive}
                 className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
                   bugActive
                     ? "border-rose-500/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
@@ -732,6 +738,7 @@ export function OraclePlayground({
                 type="button"
                 onClick={() => setStrictMode((s) => !s)}
                 data-testid="playground-strict-toggle"
+                aria-pressed={strictMode}
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 font-mono text-xs transition-colors ${
                   strictMode
                     ? "border-cyan-400/50 bg-cyan-400/12 text-cyan-200"

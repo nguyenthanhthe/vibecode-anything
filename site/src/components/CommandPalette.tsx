@@ -1044,6 +1044,9 @@ export function CommandPalette({
           </span>
           <span>Cmd+K / Ctrl+K</span>
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedId ? "Copied command to clipboard" : ""}
+        </span>
       </div>
     </div>
   );

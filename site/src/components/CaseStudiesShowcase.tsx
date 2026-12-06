@@ -281,6 +281,9 @@ export function CaseStudiesShowcase({
             </div>
           </div>
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedKey ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

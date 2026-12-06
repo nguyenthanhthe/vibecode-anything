@@ -45,6 +45,7 @@ export function EcosystemHub() {
   return (
     <section
       id="ecosystem"
+      data-testid="ecosystem-section"
       className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] bg-precision-grid py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -229,6 +230,9 @@ export function EcosystemHub() {
             </div>
           </div>
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedField ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

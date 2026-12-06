@@ -510,6 +510,9 @@ export function GoldfishMcpShowcase({
             tamper guards, and stdio MCP JSON-RPC 2.0 tools.
           </figcaption>
         </figure>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedKey ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

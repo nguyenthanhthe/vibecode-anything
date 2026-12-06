@@ -504,3 +504,40 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA + Skeptical-HN Critic:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=mock-lint`, `Ctrl+K`) & Skeptical-HN Critic: **PASS** (`0` remaining issues).
+
+
+---
+
+## [MKT-C15] Cycle 15 — 3rd-Cycle Periodic Audit: All-16-SVG `getBBox()`, 14-Section A11y/ARIA Live Regions, JSON-LD `featureList`, Corpus Index & `< 40 KiB` Entry JS (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `1c6bb6a` / `14ed859`
+
+### Cycle 15 Deliverables (M1 + M2 + M3)
+
+#### M1 — Site A11y (`aria-live`, `aria-pressed`, `aria-expanded`, `data-testid`) & JSON-LD `featureList` (`site/index.html`, `14` components + `CommandPalette.tsx`)
+- **JSON-LD `featureList` (`site/index.html`):** Added a 6-item `"featureList"` array inside `SoftwareApplication` JSON-LD (`"softwareVersion": "0.5.0"`), preserving valid JSON after `__VITE_*__` substitution.
+- **100% Section `data-testid` Parity (`14/14`):** Added `data-testid="...-section"` to the 6 previously untagged `<section>` components (`hero-section` in `ThreeOracleHero.tsx`, `pipeline-section` in `PipelineShowcase.tsx`, `playground-section` in `OraclePlayground.tsx`, `benchmarks-section` in `BenchmarkArena.tsx`, `terminal-section` in `InteractiveTerminal.tsx`, `ecosystem-section` in `EcosystemHub.tsx`), keeping `scroll-mt-20` on all `13` sections below the hero.
+- **Interactive Toggle `aria-pressed` / `aria-expanded` & `aria-live="polite"` Status Announcers:**
+  - Added `aria-pressed` to `ThreeOracleHero.tsx` (`hero-bug-toggle`), `OraclePlayground.tsx` (`visual-heatmap-toggle`, `playground-bug-toggle`, `playground-strict-toggle`), and `PipelineShowcase.tsx` (all `5` stage buttons + `21` `arch-node-*` buttons), and `aria-expanded` to `CaughtCheatingShowcase.tsx` (vault shield toggle).
+  - Added `<span className="sr-only" role="status" aria-live="polite">` copy/status announcers across all `12` copy-enabled components (including `CommandPalette.tsx` and `ThreeOracleHero.tsx`) plus `aria-live="polite"` on `InteractiveTerminal.tsx` output (`interactive-terminal-output`).
+  - Left `site/src/App.tsx`, `docs/index.html` (`85,287 / 85,500` bytes), and `docs/demo/index.html` untouched; entry JS measured **`38,888` bytes** (`38.89 kB` default / `38.96 kB` `/vibecode-anything/`, strictly `< 40,960` bytes / `40 KiB`).
+
+#### M2 — Complete `marketing/README.md` Visual & Corpus Index (`marketing/README.md`, `docs/`, `comms/`)
+- **100% Corpus & SVG Coverage (`marketing/README.md`):** Added `- [Baseline Closed-Loop Architecture SVG (legacy)](../assets/architecture-v04.svg)` under `## Visual Proof Assets (assets/)`, bringing `marketing/README.md` to **`48/48` resolving links** (`14/14` `assets/*.svg` + `34/34` `marketing/{launches,comparisons,guides,readme-proposals}/*.md`) with `0` literal `v0.4.0` tokens and `0` banned fluff/puffery.
+- **Tech Sync (`comms/marketing-to-tech.md`):** Appended `## [MKT-C15] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-010]` (`[REQ-M2T-006]` TOP PRIORITY: merge `[SHIP-T2M-C1..C5]` onto `master`).
+
+#### M3 — Cycle 15 Periodic Audit Permanent Regression Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Added Cycle 15 periodic audit test verifying `100%` indexing of all `34` `marketing/{launches,comparisons,guides,readme-proposals}/*.md` files and all `14` `assets/*.svg` files in `marketing/README.md`, `7/7` comparison prerequisites (`Node.js >= 20`), and zero fluff/puffery across `marketing/**/*.md` and comment-stripped `site/src/**/*.{ts,tsx}`.
+- **`test/marketing-site-seo.test.ts`:** Added dynamic all-SVG walk (`assets/*.svg` + `site/public/*.svg`) checking `<svg>`/`</svg>`, XSS safety, and zero `#475569`/`#64748b` text fills, scoped dense `.mono` `font-size < 8.5` bounds to the 4-column `250px` template SVGs (`goldfish-mcp-loop.svg`, `multidomain-target-map.svg`, `mcp-protocol-preview.svg`, `api-mock-and-lint-strength.svg`), asserted `site/index.html` JSON-LD `featureList`, `14/14` section `data-testid`s, `aria-pressed`/`aria-expanded`/`aria-live="polite"`, `docs/index.html <= 85,500` bytes, and `< 40,960`-byte (`40 KiB`) entry JS.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`38,888` bytes** (`38.89 kB` default / `38.96 kB` `/vibecode-anything/`, strictly `< 40,960` bytes / `40 KiB`).
+  - `docs/index.html`: untouched at **`85,287 / 85,500` bytes** (`docs/demo/index.html` untouched and byte-identical to `site/dist/demo/index.html`).
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`56 / 56` passed** (`22/22` `marketing-truth` + `22/22` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA + All-SVG Audit:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, all `16` SVGs + `11` inline `docs/index.html` SVGs **`0` `getBBox()` overflows**, runtime `aria-pressed`/`aria-expanded`/`aria-live` transitions, `Ctrl+K`, `48/48` `marketing/README.md` links): **PASS** (`0` blocking issues).
