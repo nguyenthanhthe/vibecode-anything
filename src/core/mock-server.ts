@@ -1809,6 +1809,63 @@ export function compileMockRoutes(contract: ContractV02): CompiledMockRoutes {
         steps,
         closeCode
       });
+    } else if (type === "http_workflow") {
+      const mainSteps = Array.isArray(input.steps) ? input.steps : [];
+      const finallySteps = Array.isArray(input.finallySteps) ? input.finallySteps : [];
+      let compiledCount = 0;
+      for (const rawStep of [...mainSteps, ...finallySteps]) {
+        if (!isPlainObject(rawStep)) continue;
+        if (isPlainObject(rawStep.callback)) continue;
+        if (typeof rawStep.path !== "string" || !rawStep.path.trim()) continue;
+        if (rawStep.path.includes("{{")) continue;
+
+        const rawMethod = typeof rawStep.method === "string" ? rawStep.method.trim().toUpperCase() : "GET";
+        const method = /^[A-Z]{2,16}$/.test(rawMethod) ? rawMethod : "GET";
+        const { path: cleanPath, query } = parsePathAndQuery(
+          rawStep.path,
+          isPlainObject(rawStep.query) ? (rawStep.query as Record<string, string | number | boolean>) : undefined
+        );
+
+        const rawStepExpected = isPlainObject(rawStep.expected) ? (rawStep.expected as Record<string, unknown>) : {};
+        const pollSpec = isPlainObject(rawStep.poll) ? (rawStep.poll as Record<string, unknown>) : undefined;
+        const stepExpected: Record<string, unknown> = { ...rawStepExpected };
+        if (pollSpec) {
+          if (stepExpected.status === undefined && pollSpec.untilStatus !== undefined) {
+            stepExpected.status = pollSpec.untilStatus;
+          }
+          if (stepExpected.jsonPaths === undefined && Array.isArray(pollSpec.untilJsonPath)) {
+            stepExpected.jsonPaths = pollSpec.untilJsonPath;
+          }
+          if (stepExpected.bodyContains === undefined && pollSpec.untilBodyContains !== undefined) {
+            stepExpected.bodyContains = pollSpec.untilBodyContains;
+          }
+        }
+
+        const status = resolveExpectedStatus(stepExpected.status as number | number[] | undefined);
+        const headers = sanitizeResponseHeaders(
+          isPlainObject(stepExpected.headers) ? (stepExpected.headers as Record<string, string>) : undefined
+        );
+        const syntheticInv: Invariant = {
+          ...(inv as Invariant),
+          input: rawStep as unknown as Invariant["input"],
+          expected: stepExpected as unknown as Invariant["expected"]
+        };
+        const { body, contentType } = synthesizeHttpResponse(syntheticInv, status, headers);
+        routes.push({
+          invariantId: id,
+          method,
+          path: cleanPath,
+          query,
+          status,
+          headers,
+          body,
+          contentType
+        });
+        compiledCount += 1;
+      }
+      if (compiledCount === 0) {
+        skippedIds.push(id);
+      }
     } else if (type === "web_route") {
       const rawPath =
         (typeof input.urlPath === "string" && input.urlPath.trim() ? input.urlPath : undefined) ??

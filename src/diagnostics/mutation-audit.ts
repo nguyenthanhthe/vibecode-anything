@@ -206,6 +206,18 @@ const RISKS: Record<string, RiskTemplate> = {
     mutantScenario: "Handlers returning fixed status codes with empty bodies pass every step.",
     recommendation: "Give steps expected.jsonSchema/jsonSubset/jsonPaths or extract values and read them back."
   },
+  WORKFLOW_POLL_STATUS_ONLY: {
+    severity: "medium", deduction: 15,
+    message: "Workflow poll step checks only status without body or JSON path assertions.",
+    mutantScenario: "An async endpoint returning 200 OK with empty or failed payload satisfies the poll condition.",
+    recommendation: "Add poll.untilJsonPath, poll.untilBodyContains, or step.expected body/schema assertions."
+  },
+  WORKFLOW_CALLBACK_UNAUTHENTICATED: {
+    severity: "low", deduction: 10,
+    message: "Workflow callback step accepts unauthenticated webhooks without HMAC verification.",
+    mutantScenario: "An implementation sending unsigned or forged webhook requests passes the callback check.",
+    recommendation: "Add callback.hmac with header and secretVar to verify webhook authenticity."
+  },
   STREAM_NO_ASSERTIONS: {
     severity: "high", deduction: 45,
     message: "Stream/socket invariant asserts no events or messages.",
@@ -419,18 +431,38 @@ function auditHttp(expected: unknown, codes: Set<string>): void {
 
 function auditWorkflow(input: unknown, codes: Set<string>): void {
   const steps = arr(own(input, "steps"));
+  const finallySteps = arr(own(input, "finallySteps"));
   if (steps.length <= 1) codes.add("WORKFLOW_SINGLE_STEP");
   const mutating = steps.some((s) => {
     const m = own(s, "method");
     return typeof m === "string" && MUTATING_METHODS.has(m.trim().toUpperCase());
   });
-  if (mutating && arr(own(input, "finallySteps")).length === 0) codes.add("WORKFLOW_NO_CLEANUP");
+  if (mutating && finallySteps.length === 0) codes.add("WORKFLOW_NO_CLEANUP");
   let weak = 0;
   for (const s of steps) {
     const exp = own(s, "expected") ?? own(s, "expect");
-    if (!hasAny(exp, STEP_ASSERT_KEYS) && !has(s, "extract")) weak++;
+    const poll = own(s, "poll");
+    const callback = own(s, "callback");
+    const hasPollAssert = isObj(poll) && (has(poll, "untilJsonPath") || has(poll, "untilBodyContains"));
+    const hasCallbackHmac = isObj(callback) && isObj(own(callback, "hmac"));
+    if (!hasAny(exp, STEP_ASSERT_KEYS) && !has(s, "extract") && !hasPollAssert && !hasCallbackHmac) weak++;
   }
   if (steps.length === 0 || weak * 2 > steps.length) codes.add("WORKFLOW_WEAK_STEPS");
+
+  for (const s of [...steps, ...finallySteps]) {
+    const poll = own(s, "poll");
+    if (isObj(poll)) {
+      const exp = own(s, "expected") ?? own(s, "expect");
+      const hasPollBodyAssert = has(poll, "untilJsonPath") || has(poll, "untilBodyContains");
+      if (!hasPollBodyAssert && !hasAny(exp, STEP_ASSERT_KEYS)) {
+        codes.add("WORKFLOW_POLL_STATUS_ONLY");
+      }
+    }
+    const callback = own(s, "callback");
+    if (isObj(callback) && !isObj(own(callback, "hmac"))) {
+      codes.add("WORKFLOW_CALLBACK_UNAUTHENTICATED");
+    }
+  }
 }
 
 function auditStream(type: string, expected: unknown, input: unknown, codes: Set<string>): void {

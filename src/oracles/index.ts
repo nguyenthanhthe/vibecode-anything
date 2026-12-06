@@ -100,7 +100,7 @@ function normalizeRuntimeContext(ctx: OracleContext): OracleContext {
 /** Context whose `target` is the per-invariant resolved target (domain override or fallback). */
 function contextForInvariant(invariant: Invariant, ctx: OracleContext): OracleContext {
   if (!ctx.targets) return ctx;
-  return { ...ctx, target: resolveTargetForInvariant(invariant, ctx) ?? "" };
+  return { ...ctx, target: resolveTargetForInvariant(invariant, ctx) };
 }
 
 /** Deep, cycle-safe, depth-bounded runtime-var scrub of every string (values and keys) in any JSON-like value. */
@@ -288,9 +288,9 @@ export async function verifyContract(
   const evaluatedInvariants = mergedInvariants.filter((inv) => !ids || ids.has(inv.id));
   const shouldRunFixtures = contract.fixtures !== undefined && !ctx.skipFixtures;
   const fixturesActive = shouldRunFixtures && hasConfiguredContractFixtures(contract.fixtures);
-  // Runtime vars (secrets) and stateful contract fixtures bypass the replay cache so secrets
-  // never taint .vibecode/cache.json and mutated fixture states never replay stale passes.
-  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact" && !hasRuntimeVars(ctx) && !fixturesActive);
+  // Runtime vars (secrets), stateful contract fixtures, and --fs-diff overrides bypass the replay cache so secrets
+  // never taint .vibecode/cache.json and mutated fixture/fs states never replay stale passes.
+  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact" && !hasRuntimeVars(ctx) && !fixturesActive && !ctx.fsDiff);
 
   const executeEvaluation = async (): Promise<ParityReport> => {
     const replayCache: ReplayCacheStore | null = useReplayCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;

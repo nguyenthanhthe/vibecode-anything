@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import {
@@ -56,6 +57,7 @@ import type {
 
 import type { RecordProxyOptions, RecordProxySummary } from "./core/record-proxy.js";
 import type { ManagedServeOptions } from "./core/serve.js";
+import type { HttpWorkflowInput } from "./oracles/http-workflow.js";
 import { PACKAGE_VERSION } from "./core/version.js";
 import type { VibecodeConfig } from "./core/config.js";
 
@@ -345,6 +347,52 @@ function parseIntFlag(
   return parsed;
 }
 
+function assertNoIntermediateSymlinks(
+  resolved: string,
+  flagName: string,
+  errCode: "CONTRACT_INVALID" | "CONFIG_INVALID" = "CONTRACT_INVALID"
+): void {
+  const checkSegmentsFromBase = (base: string): void => {
+    const rel = path.relative(base, resolved);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
+    const segs = rel.split(path.sep).filter(Boolean);
+    let cursor = base;
+    for (let i = 0; i < segs.length - 1; i++) {
+      cursor = path.join(cursor, segs[i]);
+      let segStat: fs.Stats;
+      try {
+        segStat = fs.lstatSync(cursor);
+      } catch {
+        break;
+      }
+      if (segStat.isSymbolicLink()) {
+        throw new VibecodeError(
+          errCode,
+          `--${flagName} must not traverse a symbolic link or junction: ${cursor}`
+        );
+      }
+      if (!segStat.isDirectory()) {
+        throw new VibecodeError(errCode, `--${flagName} parent path must be a directory: ${cursor}`);
+      }
+    }
+  };
+  checkSegmentsFromBase(process.cwd());
+  checkSegmentsFromBase(os.tmpdir());
+  const parentDir = path.dirname(resolved);
+  if (parentDir !== resolved && parentDir !== path.parse(parentDir).root) {
+    try {
+      if (fs.lstatSync(parentDir).isSymbolicLink()) {
+        throw new VibecodeError(
+          errCode,
+          `--${flagName} must not traverse a symbolic link or junction: ${parentDir}`
+        );
+      }
+    } catch (err: unknown) {
+      if (err instanceof VibecodeError) throw err;
+    }
+  }
+}
+
 function readJsonFlagFile(
   flags: FlagsMap,
   flagName: string,
@@ -364,6 +412,7 @@ function readJsonFlagFile(
   if (isInsideVaultDirectory(resolved)) {
     throw new VibecodeError(errCode, `--${flagName} file must not point inside a holdout vault directory.`);
   }
+  assertNoIntermediateSymlinks(resolved, flagName, errCode);
   let lstat: fs.Stats;
   try {
     lstat = fs.lstatSync(resolved);
@@ -457,6 +506,7 @@ function parseFileFlag(
   if (isInsideVaultDirectory(trimmed) || isInsideVaultDirectory(resolved)) {
     throw new VibecodeError("CONTRACT_INVALID", `--${flagName} must not point inside a holdout vault directory.`);
   }
+  assertNoIntermediateSymlinks(resolved, flagName, "CONTRACT_INVALID");
   let st: fs.Stats;
   try {
     st = fs.lstatSync(resolved);
@@ -856,11 +906,36 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     throw new VibecodeError("CONTRACT_INVALID", "Cannot combine --from-commands, --from-har, and --from-tests in a single ingest.");
   }
 
+  const explicitDomain =
+    typeof flags.domain === "string" && flags.domain.trim()
+      ? flags.domain.trim()
+      : cfg?.domain;
+
+  let flow: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | null = null;
+  if (flags.flow !== undefined) {
+    const parsedFlow = readJsonFlagFile(flags, "flow", { errorCode: "CONTRACT_INVALID" });
+    if (Array.isArray(parsedFlow)) {
+      if (parsedFlow.length === 0 || !parsedFlow.every((item) => isPlainObjectSafe(item))) {
+        throw new VibecodeError("CONTRACT_INVALID", "--flow file JSON array must contain at least one workflow object");
+      }
+      flow = parsedFlow as unknown as Array<WebFlowOption | HttpWorkflowInput>;
+    } else if (isPlainObjectSafe(parsedFlow)) {
+      flow = parsedFlow as unknown as WebFlowOption | HttpWorkflowInput;
+    } else {
+      throw new VibecodeError("CONTRACT_INVALID", "--flow file must contain a JSON object or non-empty array of workflow objects");
+    }
+  }
+  const hasApiFlowSteps =
+    Array.isArray(flow) || (isPlainObjectSafe(flow) && Array.isArray((flow as { steps?: unknown }).steps));
+  const canOmitSourceForFlow =
+    flags.flow !== undefined &&
+    (explicitDomain?.toLowerCase() === "api" || (explicitDomain === undefined && hasApiFlowSteps));
+
   const cliSource = typeof flags.source === "string" ? flags.source.trim() : "";
   const cfgSource = !cliSource && cfg?.source !== undefined ? cfg.source : undefined;
   const sourceArgv = Array.isArray(cfgSource) ? [...cfgSource] : undefined;
   const rawSource = cliSource || (cfgSource !== undefined ? formatCommandSpecForDisplay(cfgSource) : "");
-  if (!rawSource && !sourceArgv && !fromCommands && !fromHar && !fromTests) {
+  if (!rawSource && !sourceArgv && !fromCommands && !fromHar && !fromTests && !canOmitSourceForFlow) {
     throw new VibecodeError("TARGET_MISSING", "ingest requires --source <reference>, --from-commands <file>, --from-har <file>, or --from-tests <path>");
   }
   const noSpec = flags["no-spec"] === true;
@@ -905,11 +980,7 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     return;
   }
 
-  const effectiveSource = rawSource || fromCommands || fromHar || "";
-  const explicitDomain =
-    typeof flags.domain === "string" && flags.domain.trim()
-      ? flags.domain.trim()
-      : cfg?.domain;
+  const effectiveSource = rawSource || fromCommands || fromHar || (canOmitSourceForFlow ? baseUrl?.trim() || "flow" : "");
 
   const probes: Array<string | string[] | ProbeSpec> = flagList(flags, "probe").filter((p): p is string => typeof p === "string");
   if (flags.probes !== undefined) {
@@ -922,14 +993,6 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   }
 
   const routes: Array<string | WebRouteOption> = flagList(flags, "route").filter((r): r is string => typeof r === "string");
-  let flow: WebFlowOption | null = null;
-  if (flags.flow !== undefined) {
-    const parsedFlow = readJsonFlagFile(flags, "flow", { errorCode: "CONTRACT_INVALID" });
-    if (!isPlainObjectSafe(parsedFlow)) {
-      throw new VibecodeError("CONTRACT_INVALID", "--flow file must contain a JSON object");
-    }
-    flow = parsedFlow as unknown as WebFlowOption;
-  }
 
   let endpoints: Array<string | ApiEndpointOption> | null = null;
   if (flags.endpoints !== undefined) {
@@ -961,10 +1024,15 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
   }
 
   const ingestOptions: IngestOptions = {
-    ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomain(rawSource) } : {})),
+    ...(explicitDomain
+      ? { domain: explicitDomain }
+      : (!fromCommands && !fromHar
+          ? { domain: canOmitSourceForFlow && !rawSource ? "api" : detectDomain(rawSource) }
+          : {})),
     ...(rawSource ? { source: rawSource } : {}),
     ...(sourceArgv ? { sourceArgv } : {}),
     name: contractName,
+    ...(flags.force === true ? { force: true } : {}),
     probes,
     ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
     ...(device ? { device } : {}),
@@ -1057,6 +1125,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
       : cfg?.device;
   const headers = mergeCliHeaders(flags, cfg);
   const storageState = parseFileFlag(flags, "storage-state");
+  const fsDiff = flags["fs-diff"] === true || cfg?.fsDiff === true;
   let pluginRegistry: PluginRegistry | undefined;
   if (pluginPaths.length > 0) {
     const [{ createDefaultPluginRegistry }, { loadLocalPlugins }] = await Promise.all([
@@ -1180,6 +1249,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     invariantIds: effectiveInvariantIds,
     ...(headers !== undefined ? { headers } : {}),
     ...(storageState !== undefined ? { storageState } : {}),
+    ...(fsDiff ? { fsDiff: true } : {}),
     ...(flags["no-fixtures"] === true ? { skipFixtures: true } : {}),
     ...(flags["allow-fixture-commands"] === true ? { allowFixtureCommands: true } : {}),
     runtimeCache: {}
@@ -1978,8 +2048,87 @@ function sanitizeReportForDisplay(
 }
 
 async function cmdDiff(flags: FlagsMap): Promise<void> {
+  parseRuntimeTargetFlags(flags);
   const [{ readContract, readHoldouts, readLastReport }, { redactHoldoutResult }, { redactSensitiveText }] =
     await Promise.all([import("./core/store.js"), import("./core/parity.js"), import("./core/security.js")]);
+
+  if (flags.with !== undefined) {
+    if (flags.invariant !== undefined || flags.id !== undefined) {
+      throw new VibecodeError("CONTRACT_INVALID", "--with cannot be combined with --invariant or --id.");
+    }
+    const [{ normalizeContract, validateContract }, { diffContracts, formatPrettyContractDiff, renderContractDiffMarkdown }] =
+      await Promise.all([import("./core/schema.js"), import("./core/compose.js")]);
+
+    const readValidatedContractFile = (flagName: "with" | "baseline"): ContractV02 => {
+      const filePath = parseFileFlag(flags, flagName);
+      if (!filePath) {
+        throw new VibecodeError("CONTRACT_INVALID", `--${flagName} requires a valid contract JSON file path.`);
+      }
+      const readRes = readBoundedFileUtf8(filePath, MAX_JSON_FLAG_FILE_BYTES, {
+        noFollow: true,
+        rejectBinary: true,
+        strictUtf8: true,
+        stripBom: true
+      });
+      if (!readRes.ok) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `--${flagName} file could not be read safely (${readRes.reason}): ${filePath}`
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readRes.text);
+      } catch (err: unknown) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `Invalid --${flagName} contract JSON (${filePath}): ${(err as Error)?.message ?? String(err)}`
+        );
+      }
+      assertNoForbiddenObjectKeysDeep(parsed, `--${flagName}`, { errorCode: "CONTRACT_INVALID" });
+      const normalized = normalizeContract(parsed);
+      const validation = validateContract(normalized);
+      if (!validation.ok) {
+        throw new VibecodeError(
+          "CONTRACT_INVALID",
+          `Invalid --${flagName} contract (${filePath}): ${validation.errors.map((e) => e.message).join("; ")}`
+        );
+      }
+      return normalized;
+    };
+
+    const afterContract = readValidatedContractFile("with");
+    const beforeContract =
+      flags.baseline !== undefined ? readValidatedContractFile("baseline") : readContract(process.cwd());
+    const stripHoldouts = (contract: ContractV02): ContractV02 => ({
+      ...contract,
+      invariants: contract.invariants.filter((inv) => inv.holdout !== true)
+    });
+    const diff = diffContracts(stripHoldouts(beforeContract), stripHoldouts(afterContract));
+    const safeDiff = redactDeepValue(diff, {
+      maxDepth: 32,
+      redactText: (s) => redactSensitiveText(s),
+      preserveKeys: PRESERVE_HASH_KEYS
+    }) as typeof diff;
+    if (flags.pretty === true) {
+      const prettyDiff = redactSensitiveText(
+        formatPrettyContractDiff(safeDiff, { color: Boolean(process.stdout.isTTY) })
+      );
+      process.stdout.write(scrubOutput(prettyDiff) + "\n");
+    } else {
+      const markdownSummary = redactSensitiveText(renderContractDiffMarkdown(safeDiff));
+      emit({
+        ok: !safeDiff.breaking,
+        command: "diff",
+        mode: "contract",
+        ...safeDiff,
+        markdownSummary
+      });
+    }
+    process.exitCode = safeDiff.breaking || (flags.strict === true && safeDiff.changed) ? 1 : 0;
+    return;
+  }
+
   const last = readLastReport(process.cwd());
   if (!last) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", "No .vibecode/last-report.json yet. Run 'vibecode-anything verify' first.");
@@ -1991,15 +2140,28 @@ async function cmdDiff(flags: FlagsMap): Promise<void> {
 
   const baselinePath = parseFileFlag(flags, "baseline");
   if (baselinePath) {
+    const readRes = readBoundedFileUtf8(baselinePath, MAX_JSON_FLAG_FILE_BYTES, {
+      noFollow: true,
+      rejectBinary: true,
+      strictUtf8: true,
+      stripBom: true
+    });
+    if (!readRes.ok) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `--baseline report could not be read safely (${readRes.reason}): ${baselinePath}`
+      );
+    }
     let parsedBaseline: unknown;
     try {
-      parsedBaseline = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+      parsedBaseline = JSON.parse(readRes.text);
     } catch (err: unknown) {
       throw new VibecodeError(
         "CONTRACT_INVALID",
         `Invalid --baseline report JSON (${baselinePath}): ${(err as Error)?.message ?? String(err)}`
       );
     }
+    assertNoForbiddenObjectKeysDeep(parsedBaseline, "--baseline", { errorCode: "CONTRACT_INVALID" });
     if (
       !isPlainObjectSafe(parsedBaseline) ||
       (!Array.isArray(parsedBaseline.results) && !isPlainObjectSafe(parsedBaseline.gate))
@@ -2016,7 +2178,9 @@ async function cmdDiff(flags: FlagsMap): Promise<void> {
       strict: flags.strict === true
     });
     if (flags.pretty === true) {
-      process.stdout.write(formatPrettyRegression(comparison, { color: Boolean(process.stdout.isTTY) }) + "\n");
+      process.stdout.write(
+        scrubOutput(redactSensitiveText(formatPrettyRegression(comparison, { color: Boolean(process.stdout.isTTY) }))) + "\n"
+      );
     } else {
       emit({ command: "diff", ...comparison });
     }
@@ -2028,7 +2192,9 @@ async function cmdDiff(flags: FlagsMap): Promise<void> {
     const sanitizedReport = sanitizeReport(last);
     if (flags.pretty === true) {
       const { formatPrettyDiff } = await import("./core/format.js");
-      process.stdout.write(formatPrettyDiff(sanitizedReport, { color: Boolean(process.stdout.isTTY) }) + "\n");
+      process.stdout.write(
+        scrubOutput(redactSensitiveText(formatPrettyDiff(sanitizedReport, { color: Boolean(process.stdout.isTTY) }))) + "\n"
+      );
       return;
     }
     emit(sanitizedReport);
@@ -2036,14 +2202,18 @@ async function cmdDiff(flags: FlagsMap): Promise<void> {
   }
   const result = (last.results || []).find((r) => r.id === id);
   if (!result) {
-    process.stderr.write(JSON.stringify({ error: { code: "NOT_FOUND", message: `No result for invariant ${String(id)}` } }, null, 2) + "\n");
+    process.stderr.write(
+      scrubOutput(JSON.stringify({ error: { code: "NOT_FOUND", message: `No result for invariant ${String(id)}` } }, null, 2)) + "\n"
+    );
     process.exitCode = 2;
     return;
   }
   const sanitized = sanitizeDiffResult(result, holdoutById, revealHoldouts, redactHoldoutResult, redactSensitiveText);
   if (flags.pretty === true) {
     const { formatPrettyDiff } = await import("./core/format.js");
-    process.stdout.write(formatPrettyDiff(sanitized, { color: Boolean(process.stdout.isTTY) }) + "\n");
+    process.stdout.write(
+      scrubOutput(redactSensitiveText(formatPrettyDiff(sanitized, { color: Boolean(process.stdout.isTTY) }))) + "\n"
+    );
     return;
   }
   emit(sanitized);
@@ -3403,7 +3573,7 @@ Commands:
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>, --from-tests <path>
   verify --target "<command-or-url>" [--config <path>] [--device <serial>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
-         [--affected] [--reveal-holdouts] [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
+         [--affected] [--fs-diff] [--reveal-holdouts] [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Run the differential oracle, parity gate & report.html
                                                --affected verifies only git-changed impacted invariants (fail-closed full fallback);
                                                --target-map routes domains (web=http://localhost:3000, cli=./bin/app; repeatable,
@@ -3447,8 +3617,8 @@ Commands:
         [--debounce <ms>] [--smart] [--strict] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes (--smart runs only impacted invariants)
   status [--trends] [--pretty]                 Show contract metadata, adapters, slices, last report & verification trends
-  diff [--invariant <id>] [--baseline <report.json>] [--reveal-holdouts] [--strict] [--pretty]
-                                               Compare vs baseline report or show last result/diff
+  diff [--invariant <id>] [--baseline <report.json>] [--with <contract.json>] [--reveal-holdouts] [--strict] [--pretty]
+                                               Compare vs baseline report, diff two contracts (--with), or show last result/diff
   compare --ref "<cmd-or-url>" [--target "<cmd-or-url>"] [--target-map <domain=target>] [--domain <d>] [--name <id>] [--config <path>]
           [--probe <args>] [--probes <file.json>] [--no-default-probes] [--device <serial>] [--route <path>] [--crawl-depth <1-3>]
           [--holdout-route <path>] [--flow <file.json>] [--endpoints <file.json>] [--base-url <url>] [--env <KEY=VAL>] [--fs-diff]

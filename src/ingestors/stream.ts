@@ -49,7 +49,8 @@ import type {
   IngestResult,
   Invariant,
   InvariantExpected,
-  JsonSchema
+  JsonSchema,
+  WebFlowOption
 } from "../core/types.js";
 import {
   decodeWsFrames,
@@ -132,6 +133,10 @@ interface WsProbeSession {
   getCloseCode(): number | undefined;
   getFatalError(): Error | null;
   destroy(): void;
+}
+
+function isWebFlowOption(v: unknown): v is WebFlowOption {
+  return isPlainObjectSafe(v);
 }
 
 function slugify(parts: readonly string[]): string {
@@ -2026,7 +2031,13 @@ export async function ingest(options: IngestOptions = {}, _deps: IngestDeps = {}
     probes.push(parseStreamProbeSpec(rawProbe));
   }
 
-  if (options.flow && isPlainObjectSafe(options.flow) && Array.isArray(options.flow.steps) && options.flow.steps.length > 0) {
+  if (
+    options.flow &&
+    !Array.isArray(options.flow) &&
+    isWebFlowOption(options.flow) &&
+    Array.isArray(options.flow.steps) &&
+    options.flow.steps.length > 0
+  ) {
     assertSafeProbeValue(options.flow, "Stream flow");
     const flowSteps = parseWsSteps(options.flow.steps, "Stream flow");
     const rawSourcePath = extractRawPathAndSearch(rawSource);

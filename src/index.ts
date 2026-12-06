@@ -155,6 +155,11 @@ export type {
   WorkflowStepRecord,
   WorkflowStepSummary
 } from "./oracles/http-workflow.js";
+export type {
+  HttpWorkflowCallbackSpec,
+  HttpWorkflowHmacSpec,
+  HttpWorkflowPollSpec
+} from "./core/types.js";
 export {
   decodeWsFrames,
   encodeWsClientFrame,

@@ -1,7 +1,7 @@
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { safeFetchBounded, slugifyId } from "../core/http-client.js";
 import { validateHttpUrlNoSsrf } from "../core/net-security.js";
-import { resolveSafeTargetUrl } from "../core/security.js";
+import { isPlainObjectSafe, resolveSafeTargetUrl } from "../core/security.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { artifactPath, saveArtifact, ensureDir, resolveWorkspace } from "../core/store.js";
 import { decodeImage, extractPalette } from "../core/visual.js";
@@ -26,7 +26,8 @@ import type {
   WebInteractiveLandmark,
   WebLandmark,
   WebNetworkExpectation,
-  WebRouteOption
+  WebRouteOption,
+  WebFlowOption
 } from "../core/types.js";
 
 const LANDMARK_TAGS = ["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"];
@@ -55,6 +56,10 @@ interface NormalizedRoute {
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function isWebFlowOption(v: unknown): v is WebFlowOption {
+  return isPlainObjectSafe(v);
 }
 
 function stripTags(html: unknown): string {
@@ -794,7 +799,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
     }
 
     // web flow from CLI --flow <file.json>
-    if (options.flow && typeof options.flow === "object" && !Array.isArray(options.flow)) {
+    if (options.flow && !Array.isArray(options.flow) && isWebFlowOption(options.flow)) {
       const flow = options.flow;
       if (!browser) {
         warnings.push({

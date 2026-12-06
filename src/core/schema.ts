@@ -1,6 +1,6 @@
 import { VibecodeError } from "./errors.js";
 import { validateContractFixtures } from "./fixtures.js";
-import { VALID_DOMAINS, isForbiddenObjectKey } from "./security.js";
+import { HTTP_HEADER_NAME_RE, STRICT_CONTROL_CHARS_RE, VALID_DOMAINS, isForbiddenObjectKey } from "./security.js";
 import type {
   ContractFixtures,
   ContractSlice,
@@ -59,6 +59,11 @@ const VALID_TYPES: Set<string> = new Set([
   "mcp_protocol"
 ]);
 const VALID_PERF_BUDGET_KINDS: Set<string> = new Set(["http", "command"]);
+const VALID_HMAC_ALGORITHMS: ReadonlySet<string> = new Set(["sha256", "sha1", "sha512"]);
+const VALID_HMAC_ENCODINGS: ReadonlySet<string> = new Set(["hex", "base64"]);
+const VALID_HMAC_FORMATS: ReadonlySet<string> = new Set(["raw", "github", "stripe"]);
+const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
+const FORBIDDEN_JSON_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
 const PERF_BUDGET_NONNEG_KEYS = [
   "maxP50Ms",
   "maxP95Ms",
@@ -76,6 +81,194 @@ function isValidInvariantType(type: unknown): type is InvariantType {
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function isValidHttpStatusCode(v: unknown): boolean {
+  return typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599;
+}
+
+function validateHmacSpec(hmac: unknown, basePath: string, errors: ValidationError[]): void {
+  if (!isObject(hmac)) {
+    errors.push({ path: basePath, message: "HMAC spec must be an object" });
+    return;
+  }
+  const header = hmac.header;
+  if (
+    typeof header !== "string" ||
+    !header.trim() ||
+    STRICT_CONTROL_CHARS_RE.test(header) ||
+    !HTTP_HEADER_NAME_RE.test(header) ||
+    isForbiddenObjectKey(header) ||
+    isForbiddenObjectKey(header.toLowerCase())
+  ) {
+    errors.push({
+      path: `${basePath}.header`,
+      message: "HMAC header must be a valid non-empty HTTP header name without control characters or forbidden keys"
+    });
+  }
+  if (hmac.secret !== undefined && typeof hmac.secret !== "string") {
+    errors.push({ path: `${basePath}.secret`, message: "HMAC secret must be a string" });
+  }
+  if (hmac.secretVar !== undefined) {
+    if (
+      typeof hmac.secretVar !== "string" ||
+      !hmac.secretVar.trim() ||
+      STRICT_CONTROL_CHARS_RE.test(hmac.secretVar) ||
+      isForbiddenObjectKey(hmac.secretVar) ||
+      isForbiddenObjectKey(hmac.secretVar.trim())
+    ) {
+      errors.push({
+        path: `${basePath}.secretVar`,
+        message: "HMAC secretVar must be a non-empty string without forbidden keys"
+      });
+    }
+  }
+  if (hmac.algorithm !== undefined && (typeof hmac.algorithm !== "string" || !VALID_HMAC_ALGORITHMS.has(hmac.algorithm))) {
+    errors.push({ path: `${basePath}.algorithm`, message: "HMAC algorithm must be 'sha256', 'sha1', or 'sha512'" });
+  }
+  if (hmac.encoding !== undefined && (typeof hmac.encoding !== "string" || !VALID_HMAC_ENCODINGS.has(hmac.encoding))) {
+    errors.push({ path: `${basePath}.encoding`, message: "HMAC encoding must be 'hex' or 'base64'" });
+  }
+  if (hmac.format !== undefined && (typeof hmac.format !== "string" || !VALID_HMAC_FORMATS.has(hmac.format))) {
+    errors.push({ path: `${basePath}.format`, message: "HMAC format must be 'raw', 'github', or 'stripe'" });
+  }
+  if (hmac.prefix !== undefined && (typeof hmac.prefix !== "string" || STRICT_CONTROL_CHARS_RE.test(hmac.prefix))) {
+    errors.push({ path: `${basePath}.prefix`, message: "HMAC prefix must be a string without control characters" });
+  }
+  if (hmac.timestampHeader !== undefined) {
+    const tsHeader = hmac.timestampHeader;
+    if (
+      typeof tsHeader !== "string" ||
+      !tsHeader.trim() ||
+      STRICT_CONTROL_CHARS_RE.test(tsHeader) ||
+      !HTTP_HEADER_NAME_RE.test(tsHeader) ||
+      isForbiddenObjectKey(tsHeader) ||
+      isForbiddenObjectKey(tsHeader.toLowerCase())
+    ) {
+      errors.push({
+        path: `${basePath}.timestampHeader`,
+        message: "HMAC timestampHeader must be a valid HTTP header name without control characters or forbidden keys"
+      });
+    }
+  }
+  if (hmac.timestampSec !== undefined && (typeof hmac.timestampSec !== "number" || !Number.isFinite(hmac.timestampSec) || hmac.timestampSec < 0)) {
+    errors.push({ path: `${basePath}.timestampSec`, message: "HMAC timestampSec must be a finite number >= 0" });
+  }
+  if (hmac.toleranceSec !== undefined && (typeof hmac.toleranceSec !== "number" || !Number.isFinite(hmac.toleranceSec) || hmac.toleranceSec < 0)) {
+    errors.push({ path: `${basePath}.toleranceSec`, message: "HMAC toleranceSec must be a finite number >= 0" });
+  }
+}
+
+function validatePollSpec(poll: unknown, basePath: string, errors: ValidationError[]): void {
+  if (!isObject(poll)) {
+    errors.push({ path: basePath, message: "http_workflow poll must be an object" });
+    return;
+  }
+  for (const key of ["intervalMs", "maxAttempts", "maxDurationMs"] as const) {
+    const v = poll[key];
+    if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v) || v <= 0)) {
+      errors.push({ path: `${basePath}.${key}`, message: `http_workflow poll.${key} must be a positive finite number` });
+    }
+  }
+  if (poll.untilStatus !== undefined) {
+    const us = poll.untilStatus;
+    const validSingle = isValidHttpStatusCode(us);
+    const validArr = Array.isArray(us) && us.length > 0 && us.every((code) => isValidHttpStatusCode(code));
+    if (!validSingle && !validArr) {
+      errors.push({
+        path: `${basePath}.untilStatus`,
+        message: "http_workflow poll.untilStatus must be an HTTP status integer (100..599) or non-empty array thereof"
+      });
+    }
+  }
+  if (poll.untilJsonPath !== undefined) {
+    if (!Array.isArray(poll.untilJsonPath)) {
+      errors.push({ path: `${basePath}.untilJsonPath`, message: "http_workflow poll.untilJsonPath must be an array" });
+    } else {
+      poll.untilJsonPath.forEach((entry, k) => {
+        const ep = `${basePath}.untilJsonPath[${k}]`;
+        if (!isObject(entry)) {
+          errors.push({ path: ep, message: "untilJsonPath entry must be an object" });
+          return;
+        }
+        const ownKeys = Object.getOwnPropertyNames(entry);
+        if (ownKeys.some((key) => isForbiddenObjectKey(key))) {
+          errors.push({ path: ep, message: "untilJsonPath entry must not contain forbidden prototype keys" });
+        }
+        if (typeof entry.path !== "string" || !entry.path.trim()) {
+          errors.push({ path: `${ep}.path`, message: "untilJsonPath entry.path must be a non-empty string" });
+        } else if (FORBIDDEN_JSON_PATH_RE.test(entry.path)) {
+          errors.push({ path: `${ep}.path`, message: "untilJsonPath entry.path must not reference forbidden prototype keys" });
+        }
+      });
+    }
+  }
+  if (poll.untilBodyContains !== undefined) {
+    const ubc = poll.untilBodyContains;
+    const valid = typeof ubc === "string" || (Array.isArray(ubc) && ubc.every((s) => typeof s === "string"));
+    if (!valid) {
+      errors.push({
+        path: `${basePath}.untilBodyContains`,
+        message: "http_workflow poll.untilBodyContains must be a string or array of strings"
+      });
+    }
+  }
+}
+
+function validateCallbackSpec(callback: unknown, basePath: string, errors: ValidationError[]): void {
+  if (!isObject(callback)) {
+    errors.push({ path: basePath, message: "http_workflow callback must be an object" });
+    return;
+  }
+  if (callback.method !== undefined) {
+    const m = callback.method;
+    if (
+      typeof m !== "string" ||
+      !m.trim() ||
+      STRICT_CONTROL_CHARS_RE.test(m) ||
+      !HTTP_METHOD_RE.test(m.trim().toUpperCase())
+    ) {
+      errors.push({ path: `${basePath}.method`, message: "http_workflow callback.method must be a valid HTTP method string" });
+    }
+  }
+  if (callback.path !== undefined && typeof callback.path !== "string") {
+    errors.push({ path: `${basePath}.path`, message: "http_workflow callback.path must be a string" });
+  }
+  if (callback.timeoutMs !== undefined && (typeof callback.timeoutMs !== "number" || !Number.isFinite(callback.timeoutMs) || callback.timeoutMs <= 0)) {
+    errors.push({ path: `${basePath}.timeoutMs`, message: "http_workflow callback.timeoutMs must be a positive finite number" });
+  }
+  if (callback.hmac !== undefined) {
+    validateHmacSpec(callback.hmac, `${basePath}.hmac`, errors);
+  }
+}
+
+function validateHttpWorkflowStep(step: unknown, sp: string, label: "step" | "finallyStep", errors: ValidationError[]): void {
+  if (!isObject(step)) {
+    errors.push({ path: sp, message: `http_workflow ${label} must be an object` });
+    return;
+  }
+  if (typeof step.id !== "string" || !step.id.trim()) {
+    errors.push({ path: `${sp}.id`, message: `http_workflow ${label}.id must be a non-empty string` });
+  }
+  if (step.callback === undefined) {
+    if (typeof step.path !== "string") {
+      errors.push({ path: `${sp}.path`, message: `http_workflow ${label}.path must be a string` });
+    }
+  } else if (step.path !== undefined && typeof step.path !== "string") {
+    errors.push({ path: `${sp}.path`, message: `http_workflow ${label}.path must be a string` });
+  }
+  if (step.poll !== undefined && step.callback !== undefined) {
+    errors.push({ path: `${sp}.poll`, message: "http_workflow step cannot specify both poll and callback" });
+  }
+  if (step.poll !== undefined) {
+    validatePollSpec(step.poll, `${sp}.poll`, errors);
+  }
+  if (step.callback !== undefined) {
+    validateCallbackSpec(step.callback, `${sp}.callback`, errors);
+  }
+  if (step.hmacSign !== undefined) {
+    validateHmacSpec(step.hmacSign, `${sp}.hmacSign`, errors);
+  }
 }
 
 function clone<T>(v: T): T {
@@ -389,21 +582,14 @@ export function validateContract(contract: unknown): ValidationResult {
         errors.push({ path: `${p}.input`, message: "input must be an object" });
       } else {
         if (inv.type === "http_workflow") {
+          if (inv.input.callbackServer !== undefined && typeof inv.input.callbackServer !== "boolean") {
+            errors.push({ path: `${p}.input.callbackServer`, message: "http_workflow callbackServer must be a boolean" });
+          }
           if (!Array.isArray(inv.input.steps) || inv.input.steps.length === 0) {
             errors.push({ path: `${p}.input.steps`, message: "http_workflow requires a non-empty steps array" });
           } else {
             inv.input.steps.forEach((step, j) => {
-              const sp = `${p}.input.steps[${j}]`;
-              if (!isObject(step)) {
-                errors.push({ path: sp, message: "http_workflow step must be an object" });
-                return;
-              }
-              if (typeof step.id !== "string" || !step.id.trim()) {
-                errors.push({ path: `${sp}.id`, message: "http_workflow step.id must be a non-empty string" });
-              }
-              if (typeof step.path !== "string") {
-                errors.push({ path: `${sp}.path`, message: "http_workflow step.path must be a string" });
-              }
+              validateHttpWorkflowStep(step, `${p}.input.steps[${j}]`, "step", errors);
             });
           }
           if (inv.input.finallySteps !== undefined) {
@@ -411,17 +597,7 @@ export function validateContract(contract: unknown): ValidationResult {
               errors.push({ path: `${p}.input.finallySteps`, message: "http_workflow finallySteps must be an array" });
             } else {
               inv.input.finallySteps.forEach((step, j) => {
-                const sp = `${p}.input.finallySteps[${j}]`;
-                if (!isObject(step)) {
-                  errors.push({ path: sp, message: "http_workflow finallyStep must be an object" });
-                  return;
-                }
-                if (typeof step.id !== "string" || !step.id.trim()) {
-                  errors.push({ path: `${sp}.id`, message: "http_workflow finallyStep.id must be a non-empty string" });
-                }
-                if (typeof step.path !== "string") {
-                  errors.push({ path: `${sp}.path`, message: "http_workflow finallyStep.path must be a string" });
-                }
+                validateHttpWorkflowStep(step, `${p}.input.finallySteps[${j}]`, "finallyStep", errors);
               });
             }
           }

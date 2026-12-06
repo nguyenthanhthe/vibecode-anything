@@ -280,6 +280,24 @@ function redactWebFlowStepsForSpec(steps: unknown[]): unknown[] {
   });
 }
 
+function redactWorkflowHmacForSpec(rawHmac: unknown): unknown {
+  if (!rawHmac || typeof rawHmac !== "object" || Array.isArray(rawHmac)) {
+    return redactPluginSpecValue(rawHmac);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawHmac as Record<string, unknown>)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "secret") {
+      defineOwnProp(out, "secret", maskUiStateValue(v));
+    } else if (k === "secretVar" && typeof v === "string") {
+      defineOwnProp(out, "secretVar", v);
+    } else {
+      defineOwnProp(out, k, redactPluginSpecValue(v));
+    }
+  }
+  return out;
+}
+
 function redactWorkflowStepsForSpec(steps: unknown[]): unknown[] {
   return steps.map((step) => {
     if (!step || typeof step !== "object" || Array.isArray(step)) return step;
@@ -298,6 +316,18 @@ function redactWorkflowStepsForSpec(steps: unknown[]): unknown[] {
     }
     if (rec.body !== undefined) {
       rec.body = typeof rec.body === "string" ? redactSensitiveText(rec.body) : redactPluginSpecValue(rec.body);
+    }
+    if (rec.poll !== undefined) {
+      rec.poll = redactPluginSpecValue(rec.poll);
+    }
+    if (rec.hmacSign !== undefined) {
+      rec.hmacSign = redactWorkflowHmacForSpec(rec.hmacSign);
+    }
+    if (rec.callback && typeof rec.callback === "object" && !Array.isArray(rec.callback)) {
+      const cb = { ...(rec.callback as Record<string, unknown>) };
+      if (typeof cb.path === "string") cb.path = redactSensitiveText(cb.path);
+      if (cb.hmac !== undefined) cb.hmac = redactWorkflowHmacForSpec(cb.hmac);
+      rec.callback = cb;
     }
     if (rec.expected && typeof rec.expected === "object" && !Array.isArray(rec.expected)) {
       const exp = { ...(rec.expected as Record<string, unknown>) };
@@ -659,11 +689,50 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderWorkflowStepCapabilities(lines: string[], steps: unknown[]): void {
+  for (const rawStep of steps) {
+    if (!rawStep || typeof rawStep !== "object" || Array.isArray(rawStep)) continue;
+    const step = rawStep as Record<string, unknown>;
+    const badges: string[] = [];
+    if (step.poll !== undefined && step.poll !== null && typeof step.poll === "object") badges.push("[poll]");
+    if (step.callback !== undefined && step.callback !== null && typeof step.callback === "object") badges.push("[callback]");
+    if (step.hmacSign !== undefined && step.hmacSign !== null && typeof step.hmacSign === "object") badges.push("[hmacSign]");
+    if (badges.length === 0) continue;
+    const stepId = typeof step.id === "string" && step.id.trim() ? step.id.trim() : "(step)";
+    const cbObj =
+      step.callback && typeof step.callback === "object" && !Array.isArray(step.callback)
+        ? (step.callback as Record<string, unknown>)
+        : null;
+    const method = cbObj
+      ? typeof cbObj.method === "string" && cbObj.method.trim()
+        ? cbObj.method.trim().toUpperCase()
+        : "POST"
+      : typeof step.method === "string" && step.method.trim()
+        ? step.method.trim().toUpperCase()
+        : "GET";
+    const stepPath = cbObj
+      ? typeof step.path === "string"
+        ? step.path
+        : typeof cbObj.path === "string" && cbObj.path
+          ? cbObj.path
+          : "/hook"
+      : typeof step.path === "string"
+        ? step.path
+        : "/";
+    lines.push(
+      `  - ${inlineCode(redactSensitiveText(stepId))} (${inlineCode(`${method} ${redactSensitiveText(stepPath)}`)}): ${badges.join(" ")}`
+    );
+  }
+}
+
 function renderHttpWorkflowInvariant(lines: string[], inv: Invariant): void {
   const { input } = inv;
 
   if (typeof input.cookieJar === "boolean") {
     lines.push(`- **Cookie Jar:** \`${String(input.cookieJar)}\``);
+  }
+  if (typeof input.callbackServer === "boolean") {
+    lines.push(`- **Callback Server:** \`${String(input.callbackServer)}\``);
   }
   if (hasNonEmptyRecord(input.vars)) {
     lines.push("- **Variables:**");
@@ -671,10 +740,12 @@ function renderHttpWorkflowInvariant(lines: string[], inv: Invariant): void {
   }
   if (Array.isArray(input.steps) && input.steps.length > 0) {
     lines.push("- **Workflow Steps:**");
+    renderWorkflowStepCapabilities(lines, input.steps);
     lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.steps), true));
   }
   if (Array.isArray(input.finallySteps) && input.finallySteps.length > 0) {
     lines.push("- **Finally Steps:**");
+    renderWorkflowStepCapabilities(lines, input.finallySteps);
     lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.finallySteps), true));
   }
 }

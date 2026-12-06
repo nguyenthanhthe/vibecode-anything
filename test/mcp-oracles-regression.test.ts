@@ -47,7 +47,7 @@ interface RpcResponse {
   result: {
     tools: Array<{
       name: string;
-      inputSchema: { properties: Record<string, { type?: unknown }> };
+      inputSchema: { properties: Record<string, { type?: unknown; anyOf?: Array<{ type?: unknown }> }> };
     }>;
     isError?: boolean;
     structuredContent: {
@@ -367,7 +367,10 @@ test("MCP: chunked/multi-line stdio parse-error recovery + invariantIds incomple
     assert.equal(parsed[1].error.code, -32700);
     assert.equal(parsed[2].id, 2);
     const ingestTool = parsed[2].result.tools.find((t) => t.name === "vibecode_ingest")!;
-    assert.equal(ingestTool.inputSchema.properties.flow.type, "object");
+    const flowAnyOf = ingestTool.inputSchema.properties.flow.anyOf;
+    assert.ok(Array.isArray(flowAnyOf), "vibecode_ingest.properties.flow.anyOf must be an array");
+    assert.ok(flowAnyOf.some((branch) => branch.type === "object"), "flow.anyOf must allow object");
+    assert.ok(flowAnyOf.some((branch) => branch.type === "array"), "flow.anyOf must allow array");
 
     assert.equal(parsed[3].id, null);
     assert.equal(parsed[3].error.code, -32600);

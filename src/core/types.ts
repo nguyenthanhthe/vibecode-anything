@@ -2,7 +2,7 @@
  * Shared TypeScript types and interfaces for vibecode-anything.
  */
 
-import type { HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
+import type { HttpWorkflowInput, HttpWorkflowStep, HttpWorkflowStepExpected } from "../oracles/http-workflow.js";
 import type { StreamEventExpectation } from "../oracles/stream.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import type { ContractFixtures, FixtureRunSummary } from "./fixtures.js";
@@ -89,6 +89,7 @@ export type ErrorCode =
   | "ADAPTER_DEGRADED"
   | "TARGET_MISSING"
   | "EXEC_TIMEOUT"
+  | "POLL_TIMEOUT"
   | "UNSUPPORTED_FORMAT"
   | "BRIDGE_FORMAT_ERROR"
   | "CONFIG_INVALID"
@@ -417,6 +418,35 @@ export interface WebFlowStep {
   [key: string]: unknown;
 }
 
+export interface HttpWorkflowPollSpec {
+  intervalMs?: number;
+  maxAttempts?: number;
+  maxDurationMs?: number;
+  untilStatus?: number | number[];
+  untilJsonPath?: JsonPathAssertion[];
+  untilBodyContains?: string | string[];
+}
+
+export interface HttpWorkflowHmacSpec {
+  header: string;
+  secret?: string;
+  secretVar?: string;
+  algorithm?: "sha256" | "sha1" | "sha512";
+  prefix?: string;
+  encoding?: "hex" | "base64";
+  format?: "raw" | "github" | "stripe";
+  timestampHeader?: string;
+  timestampSec?: number;
+  toleranceSec?: number;
+}
+
+export interface HttpWorkflowCallbackSpec {
+  method?: string;
+  path?: string;
+  timeoutMs?: number;
+  hmac?: HttpWorkflowHmacSpec;
+}
+
 export interface InvariantStep {
   action?: string;
   selector?: string;
@@ -434,6 +464,9 @@ export interface InvariantStep {
   body?: unknown;
   extract?: Record<string, string>;
   expected?: HttpWorkflowStepExpected;
+  poll?: HttpWorkflowPollSpec;
+  callback?: HttpWorkflowCallbackSpec;
+  hmacSign?: HttpWorkflowHmacSpec;
   json?: unknown;
   code?: number;
   textExact?: string;
@@ -578,6 +611,7 @@ export interface InvariantInput {
   finallySteps?: HttpWorkflowStep[];
   vars?: Record<string, string>;
   cookieJar?: boolean;
+  callbackServer?: boolean;
   format?: "sse" | "ndjson" | "auto";
   maxBytes?: number;
   maxEvents?: number;
@@ -1040,7 +1074,7 @@ export interface IngestOptions {
   noDefaultProbes?: boolean;
   device?: string;
   routes?: Array<string | WebRouteOption>;
-  flow?: WebFlowOption | null;
+  flow?: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | null;
   endpoints?: Array<string | ApiEndpointOption> | null;
   endpointsFile?: string;
   baseUrl?: string;
@@ -1050,6 +1084,7 @@ export interface IngestOptions {
   maxFrames?: number;
   defaults?: Record<string, unknown>;
   forceManifest?: boolean;
+  force?: boolean;
   noSpec?: boolean;
   crawlDepth?: number;
   holdoutRoutes?: string[];
@@ -1196,7 +1231,7 @@ export interface IngestDeps {
 export type IngestorFn = (options?: IngestOptions, deps?: IngestDeps) => Promise<IngestResult>;
 
 export interface VerifyOptions {
-  target: string;
+  target?: string;
   targetArgv?: string[];
   device?: string;
   strict?: boolean;
@@ -1208,10 +1243,11 @@ export interface VerifyOptions {
   cwd?: string;
   revealHoldouts?: boolean;
   useCache?: boolean;
+  fsDiff?: boolean;
 }
 
 export interface OracleContext {
-  target: string;
+  target?: string;
   /** Optional argv array for shell-free command spawning (e.g. from .vibecode/config.json). */
   targetArgv?: string[];
   /** Optional Android ADB device serial override (--device <serial>). */
@@ -1234,6 +1270,7 @@ export interface OracleContext {
   runtimeCache?: Record<string, unknown>;
   revealHoldouts?: boolean;
   useCache?: boolean;
+  fsDiff?: boolean;
   headers?: Record<string, string>;
   storageState?: string;
   skipFixtures?: boolean;

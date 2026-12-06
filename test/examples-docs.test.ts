@@ -782,6 +782,45 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-async-webhook-poll/run.ts executes zero-source flow ingest, async poll, callback HMAC, hmacSign, mock, export-tests, verify --fs-diff, diff --with, and stdio MCP cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-async-webhook-poll");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-async-webhook-poll failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ingest --domain api --flow \(without --source\) -> ok \(/);
+    assert.match(
+      res.stdout,
+      /2\. verify --var WEBHOOK_SECRET=\.\.\. --strict -> exit 0 \(pollAttempts=\d+, callbackHmac=stripe, hmacSign=github, finallyCleanup=true\)/
+    );
+    assert.match(res.stdout, /3\. mock \(poll-ready route\) \+ export-tests \(node --test live\) -> exit 0 \(parity=1\)/);
+    assert.match(
+      res.stdout,
+      /4\. verify --fs-diff \(dirty=exit 1, clean=exit 0\) \+ diff --with \(non-breaking=exit 0, breaking=exit 1\) -> ok/
+    );
+    assert.match(
+      res.stdout,
+      /5\. mcp stdio vibecode_ingest \(flow array\) \+ vibecode_verify \(targets \+ fsDiff\) -> ok \(gate\.passed=true\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -817,7 +856,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "tech-live-compare", "README.md"),
     path.join(ROOT, "examples", "tech-mcp-differential", "README.md"),
     path.join(ROOT, "examples", "tech-cycle6-dogfood", "README.md"),
-    path.join(ROOT, "examples", "tech-stream-differential", "README.md")
+    path.join(ROOT, "examples", "tech-stream-differential", "README.md"),
+    path.join(ROOT, "examples", "tech-async-webhook-poll", "README.md")
   ];
 
   for (const file of docPaths) {
@@ -863,6 +903,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
   assert.match(readme, /node examples\/tech-managed-serve\/run\.ts/);
   assert.match(readme, /node examples\/tech-v05-test-android\/run\.ts/);
   assert.match(readme, /node examples\/tech-stream-differential\/run\.ts/);
+  assert.match(readme, /node examples\/tech-async-webhook-poll\/run\.ts/);
 
   // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.3 flags, MCP tools/resources, and setup
   const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");

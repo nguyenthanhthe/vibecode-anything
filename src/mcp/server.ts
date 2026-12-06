@@ -57,6 +57,7 @@ import { compareLiveTargets, parseNormalizeModes } from "../core/compare.js";
 import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
 import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
 import { PACKAGE_VERSION } from "../core/version.js";
+import type { HttpWorkflowInput } from "../oracles/http-workflow.js";
 import type {
   ApiEndpointOption,
   ContractV02,
@@ -259,7 +260,14 @@ const TOOLS = [
         force: { type: "boolean", description: "Overwrite an existing contract (default false)." },
         probes: PROBES_SCHEMA,
         routes: { type: "array", items: { type: "string" } },
-        flow: { type: "object", description: "Interactive web_flow definition ({ id?, description?, startPath?, viewport?, steps, expected })." },
+        flow: {
+          anyOf: [
+            { type: "object" },
+            { type: "array", minItems: 1, items: { type: "object" } }
+          ],
+          description:
+            "Interactive web_flow definition ({ id?, description?, startPath?, viewport?, steps, expected }) or API http_workflow definition (object or non-empty array of workflow objects)."
+        },
         endpoints: { type: "array" },
         baseUrl: { type: "string" },
         sceneThreshold: { type: "number" },
@@ -331,7 +339,8 @@ const TOOLS = [
         noReport: { type: "boolean", description: "Skip generating .vibecode/report.html after verification." },
         skipFixtures: { type: "boolean", description: "Skip contract.fixtures setup, teardown, and workspace rollback for this verification run." },
         headers: { type: "object", additionalProperties: { type: "string" } },
-        storageState: { type: "string" }
+        storageState: { type: "string" },
+        fsDiff: { type: "boolean", description: "Enable workspace filesystem diff tracking for CLI invariants during verification." }
       },
       required: [],
       additionalProperties: false
@@ -639,6 +648,7 @@ const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
   "skipFixtures",
   "headers",
   "storageState",
+  "fsDiff",
   "revealHoldouts"
 ]);
 
@@ -3073,7 +3083,28 @@ export function createMcpServer({
     if (multiImportCount > 1) {
       throw new VibecodeError("CONTRACT_INVALID", "Cannot combine fromCommands, fromHar, and fromTests in a single vibecode_ingest call.");
     }
-    if (!rawSource && !fromCommands && !fromHar && !fromTests) {
+
+    const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+    let flow: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | undefined;
+    if (args.flow !== undefined) {
+      assertNoForbiddenObjectKeysDeep(args.flow, "flow", { errorCode: "CONTRACT_INVALID" });
+      if (Array.isArray(args.flow)) {
+        if (args.flow.length === 0 || !args.flow.every((item) => isPlainObjectSafe(item))) {
+          throw new VibecodeError("CONTRACT_INVALID", "flow array must contain at least one plain workflow object.");
+        }
+        flow = args.flow as Array<WebFlowOption | HttpWorkflowInput>;
+      } else if (isPlainObjectSafe(args.flow)) {
+        flow = args.flow as WebFlowOption | HttpWorkflowInput;
+      } else {
+        throw new VibecodeError("CONTRACT_INVALID", "flow must be an object or non-empty array of workflow objects.");
+      }
+    }
+    const hasApiFlowSteps =
+      Array.isArray(flow) || (isPlainObjectSafe(flow) && Array.isArray((flow as { steps?: unknown }).steps));
+    const canOmitSourceForFlow =
+      args.flow !== undefined &&
+      (explicitDomain?.toLowerCase() === "api" || (explicitDomain === undefined && hasApiFlowSteps));
+    if (!rawSource && !fromCommands && !fromHar && !fromTests && !canOmitSourceForFlow) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_ingest requires source, fromCommands, fromHar, or fromTests");
     }
 
@@ -3081,7 +3112,6 @@ export function createMcpServer({
     const noDefaultProbes = parseMcpBoolean(args.noDefaultProbes, "noDefaultProbes");
     const device = validateMcpDevice(args.device, "device");
     const force = parseMcpBoolean(args.force, "force") === true;
-    const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
     const trimmedTarget = typeof args.target === "string" && args.target.trim() ? args.target.trim() : undefined;
     if (trimmedTarget) {
       assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
@@ -3178,9 +3208,6 @@ export function createMcpServer({
     if (args.holdoutRoutes !== undefined && !Array.isArray(args.holdoutRoutes)) {
       throw new VibecodeError("CONTRACT_INVALID", "holdoutRoutes must be an array.");
     }
-    if (args.flow !== undefined && !isPlainObjectSafe(args.flow)) {
-      throw new VibecodeError("CONTRACT_INVALID", "flow must be an object.");
-    }
     if (args.endpoints !== undefined && args.endpoints !== null && !Array.isArray(args.endpoints)) {
       throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
     }
@@ -3199,16 +3226,21 @@ export function createMcpServer({
     if (!Boolean(args.force) && fs.existsSync(resolveWorkspace(rootDir).contractPath)) {
       throw new VibecodeError("CONTRACT_INVALID", `Contract already exists at ${CONTRACT_FILE}. Use --force to overwrite.`);
     }
-    const effectiveSource = rawSource || fromCommands || fromHar || "";
+    const effectiveSource = rawSource || fromCommands || fromHar || (canOmitSourceForFlow ? baseUrl || "flow" : "");
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : path.basename(rootDir);
     const result = await ingest(
       {
-        ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomainInWorkspace(rootDir, rawSource) } : {})),
+        ...(explicitDomain
+          ? { domain: explicitDomain }
+          : (!fromCommands && !fromHar
+              ? { domain: canOmitSourceForFlow && !rawSource ? "api" : detectDomainInWorkspace(rootDir, rawSource) }
+              : {})),
         ...(rawSource ? { source: rawSource } : {}),
         name,
+        ...(force ? { force: true } : {}),
         probes: Array.isArray(args.probes) ? (args.probes as Array<string | ProbeSpec>) : [],
         routes: Array.isArray(args.routes) ? (args.routes as Array<string | WebRouteOption>) : [],
-        flow: isPlainObjectSafe(args.flow) ? (args.flow as WebFlowOption) : undefined,
+        flow,
         endpoints: Array.isArray(args.endpoints) && args.endpoints.length ? (args.endpoints as Array<string | ApiEndpointOption>) : null,
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
@@ -3353,6 +3385,7 @@ export function createMcpServer({
     }
     const strict = Boolean(args.strict);
     const affected = parseMcpBoolean(args.affected, "affected") === true;
+    const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
     const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
     const cacheBypassedReason = useCache && vars ? "runtime_vars_present" : undefined;
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
@@ -3467,6 +3500,7 @@ export function createMcpServer({
         invariantIds: effectiveInvariantIds,
         ...(headers !== undefined ? { headers } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
+        ...(fsDiff ? { fsDiff: true } : {}),
         ...(skipFixtures ? { skipFixtures: true } : {}),
         allowFixtureCommands: false,
         runtimeCache: {}

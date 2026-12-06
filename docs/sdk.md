@@ -1019,6 +1019,68 @@ console.log({
 
 ---
 
+### Async Polling, Loopback Webhooks & HMAC Workflows (`verifyHttpWorkflow`, `IngestOptions`, `VerifyOptions`)
+
+Model multi-step asynchronous HTTP APIs with bounded retry polling (`HttpWorkflowPollSpec`), an ephemeral `127.0.0.1:0` loopback webhook receiver (`HttpWorkflowCallbackSpec`, `callbackServer: true`, `{{callback.url}}`, `{{callback.<stepId>.url}}`, `{{callback.baseUrl}}`), and constant-time HMAC signing/verification (`HttpWorkflowHmacSpec` in `raw`, `github`, and `stripe` formats via `step.hmacSign` and `step.callback.hmac`):
+
+```ts
+import {
+  ingest,
+  verifyContract,
+  verifyHttpWorkflow,
+  type HttpWorkflowCallbackSpec,
+  type HttpWorkflowHmacSpec,
+  type HttpWorkflowInput,
+  type HttpWorkflowPollSpec,
+  type IngestOptions,
+  type OracleContext,
+  type VerifyOptions
+} from "vibecode-anything";
+
+const hmacSign: HttpWorkflowHmacSpec = {
+  header: "x-signature-256",
+  secretVar: "WEBHOOK_SECRET",
+  format: "github"
+};
+
+const poll: HttpWorkflowPollSpec = {
+  intervalMs: 50,
+  maxAttempts: 20,
+  maxDurationMs: 5000,
+  untilStatus: 200,
+  untilJsonPath: [{ path: "$.status", equals: "completed" }]
+};
+
+const callback: HttpWorkflowCallbackSpec = {
+  method: "POST",
+  path: "/webhook",
+  timeoutMs: 5000,
+  hmac: { header: "stripe-signature", secretVar: "WEBHOOK_SECRET", format: "stripe", toleranceSec: 300 }
+};
+
+const workflow: HttpWorkflowInput = {
+  callbackServer: true,
+  steps: [
+    { id: "create", method: "POST", path: "/jobs", hmacSign, body: { callbackUrl: "{{callback.url}}" }, extract: { jobId: "$.id" }, expected: { status: 202 } },
+    { id: "status", method: "GET", path: "/jobs/{{steps.create.extracted.jobId}}", poll },
+    { id: "hook", callback }
+  ]
+};
+
+// Omitting `source` works for API workflow ingest; `force` aliases `forceManifest`.
+const ingestOpts: IngestOptions = { domain: "api", flow: [workflow], baseUrl: "http://127.0.0.1:4000", force: true };
+const ingested = await ingest(ingestOpts);
+
+// `target` is optional in VerifyOptions & OracleContext when `targets` or callback-only steps cover domains; `fsDiff` enables CLI FS diffing and bypasses replay cache.
+const verifyOpts: VerifyOptions = { fsDiff: true, strict: true };
+const ctx: OracleContext = { targets: { api: "http://127.0.0.1:4000" }, vars: { WEBHOOK_SECRET: "demo-secret" }, fsDiff: verifyOpts.fsDiff };
+console.log({ invariants: ingested.invariants.length, verifyHttpWorkflow: typeof verifyHttpWorkflow, hasTarget: Boolean(ctx.target) });
+```
+
+> **Note (`SpecKind` vs `ingest` formats):** `SpecKind` in `discoverProject()` enumerates **10** file-based spec formats (`openapi`, `asyncapi`, `openrpc`, `proto`, `graphql`, `postman`, `insomnia`, `bruno`, `http-file`, `har`), whereas `ingest()` / `detectDomain()` supports **11** API formats (**+`curl`** for `.curl` files and inline `curl ...` command capture).
+
+---
+
 ## MCP Server Tools & `structuredContent` Schemas (`createMcpServer`)
 
 Start the stdio MCP server programmatically via `createMcpServer({ cwd })` (or `vibecode-anything mcp`). All 11 MCP tools return standard MCP `content: [{ type: "text", text }]` JSON along with a stable `structuredContent` object (with holdout details and `vars` secrets always redacted):
@@ -1050,8 +1112,8 @@ console.log(res.structuredContent);
 | --- | --- |
 | `vibecode_discover` | `tool` (`"vibecode_discover"`), `rootDir`, `frameworks`, `manifests`, `specs`, `routes`, `streamHints?`, `entrypoints`, `slices`, `commands`, `stats`, `warnings` (`string[]`) |
 | `vibecode_lock` | Check mode (`check: true`): `ok`, `tool` (`"vibecode_lock"`), `mode` (`"check"`), `exists`, `valid`, `contractTampered`, `sourceChanged`, `currentContractSha256?`, `lockedContractSha256?`, `currentSourceFingerprint?`, `lockedSourceFingerprint?`, `manifest?`, `issues` (`string[]`). Lock mode (supports `cli`, `web`, `api`, `mcp`, `stream`, `test`, `android`, `repo`): `ok`, `tool` (`"vibecode_lock"`), `mode` (`"lock"`), `manifest`, `contractPath`, `lockPath`, `specPath?`, `baselineReport?`, `warnings` (`string[]`), `nextSteps` (`string[]`) |
-| `vibecode_ingest` | `ok` (`true`), `command` (`"ingest"`), `domain` (`cli \| web \| api \| stream \| mcp \| test \| android \| repo \| ...`), `contractPath`, `specPath?`, `invariants` (`number`), `holdouts` (`number`), `warnings` (`Array<string \| Diagnostic>`) |
-| `vibecode_verify` | `schemaVersion`, `timestamp`, `passed`, `total`, `parity`, `compositeScore`, `hard` (`{ passed, failed, skipped, evaluated, total, parity }`), `soft` (`{ passed, warned, failed, skipped, evaluated, total, meanScore, parity }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `fixtureSummary?`, `results` (`Array<{ id, type, severity, status, score, failures?, reason?, repro?, durationMs }>`), `cacheBypassedReason?`, `note?`, `impact?`, `slices?`, `reportHtmlPath?` |
+| `vibecode_ingest` | `ok` (`true`), `command` (`"ingest"`), `domain` (`cli \| web \| api \| stream \| mcp \| test \| android \| repo \| ...`), `contractPath`, `specPath?`, `invariants` (`number`), `holdouts` (`number`), `warnings` (`Array<string \| Diagnostic>`) — `flow` accepts an object or non-empty workflow array (with `source` optional for API workflows) |
+| `vibecode_verify` | `schemaVersion`, `timestamp`, `passed`, `total`, `parity`, `compositeScore`, `hard` (`{ passed, failed, skipped, evaluated, total, parity }`), `soft` (`{ passed, warned, failed, skipped, evaluated, total, meanScore, parity }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `fixtureSummary?`, `results` (`Array<{ id, type, severity, status, score, failures?, reason?, repro?, durationMs }>`), `cacheBypassedReason?`, `note?`, `impact?`, `slices?`, `reportHtmlPath?` — accepts optional `fsDiff` (`boolean`) |
 | `vibecode_compare` | `ok`, `command` (`"compare"`), `domain`, `ref`, `target`, `saved`, `contractPath?`, `specPath?`, `reportHtmlPath?`, `normalize` (`NormalizeMode[]`), `durationMs`, `summary` (`{ total, visible, holdouts, passed, failed, warned, skipped, parity, compositeScore }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `warnings` (`Diagnostic[]`), `results` (`InvariantResult[]`) |
 | `vibecode_status` | `ok` (`true`), `command` (`"status"`), `contract` (`{ exists: false, error? }` or `{ exists: true, schemaVersion, name, domains, sources, invariants, holdouts, hard, soft, thresholds, slices? }`), `adapters`, `lastReport` (`null` or `{ timestamp, gate, hard, soft, compositeScore, parity, nextAction }`), `trends?` |
 | `vibecode_diff` | Single invariant (`invariantId`): sanitized `InvariantResult` (`id`, `type`, `severity`, `status`, `score`, `failures?`, `reason?`, `diff?`, `repro?`, `metrics?`, `durationMs`). Baseline diff (`baselinePath`): `ok`, `tool` (`"vibecode_diff"`), `mode` (`"baseline"`), `strict`, `baselineTimestamp`, `currentTimestamp`, `baselineParity`, `currentParity`, `parityDelta`, `baselineGate`, `currentGate`, `regressed`, `regressions`, `fixes`, `unchangedFailures`, `added`, `removed`, `markdownSummary` |
@@ -1069,7 +1131,7 @@ All symbols below are exported from the public `"vibecode-anything"` entry point
 | Category | Exported Functions & Constants | Key Exported Types |
 | --- | --- | --- |
 | **Ingestors** | `detectDomain`, `getIngestor`, `ingest`, `listDomains`, `importPostmanCollection`, `isPostmanCollectionDoc`, `importRea`, `importCliAnything`, `ingestCurl`, `isCurlCommandText`, `parseCurlCommands`, `ingestGraphql`, `isGraphqlIntrospectionDoc`, `isGraphqlSchemaText`, `parseGraphqlSchema`, `ingestHttpFile`, `isHttpFileText`, `parseHttpFile`, `importInsomniaExport`, `ingestBrunoCollection`, `ingestAsyncApi`, `ingestProto`, `ingestOpenRpc`, `ingestTestRunner`, `extractTestSummary`, `ingestAndroid`, `ingestMcp`, `parseMcpProbeSpec`, `DEFAULT_STREAM_MAX_BYTES`, `DEFAULT_STREAM_MAX_EVENTS`, `DEFAULT_STREAM_TIMEOUT_MS`, `DEFAULT_WS_MAX_MESSAGE_BYTES`, `ingestStream`, `parseStreamProbeSpec`, `isInsomniaExportDoc`, `isBrunoFileText`, `isBrunoCollectionDir`, `parseBrunoFile`, `isAsyncApiDoc`, `isAsyncApiText`, `parseAsyncApiSpec`, `isProtoSchemaText`, `parseProtoSpec`, `isOpenRpcDoc`, `isOpenRpcText`, `parseOpenRpcSpec` | `Domain`, `IngestDomain`, `IngestOptions`, `IngestDeps`, `IngestResult`, `IngestorFn`, `ProbeSpec`, `McpProbeSpec`, `ParsedMcpProbeSpec`, `ParsedStreamProbeSpec`, `ParsedCurlRequest`, `GraphqlArgSpec`, `GraphqlFieldSpec`, `GraphqlInputFieldSpec`, `GraphqlTypeDef`, `GraphqlTypeRef`, `ParsedGraphqlSchema`, `ParsedHttpFileRequest`, `ParsedBrunoRequest`, `ParsedAsyncApiChannel`, `ParsedAsyncApiSpec`, `ParsedProtoField`, `ParsedProtoMessage`, `ParsedProtoRpc`, `ParsedProtoSpec`, `ParsedOpenRpcParam`, `ParsedOpenRpcMethod`, `ParsedOpenRpcSpec`, `TestSummaryExtraction` |
-| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `redactRuntimeVarsDeep`, `verifyUiStates`, `evaluateStaticUiStates`, `CookieJar`, `interpolateWorkflowValue`, `verifyHttpWorkflow`, `decodeWsFrames`, `encodeWsClientFrame`, `parseNdjsonText`, `parseSseText`, `verifyHttpStream`, `verifyWsProtocol`, `verifyAndroidApp`, `verifyAndroidVisual`, `verifyAndroidInvariant`, `verifyMcpProtocol`, `verifyMcpInvariant`, `DEFAULT_PERF_RUNS`, `MAX_PERF_RUNS`, `DEFAULT_PERF_WARMUP`, `MAX_PERF_WARMUP`, `DEFAULT_PERF_TIMEOUT_MS`, `MAX_PERF_TIMEOUT_MS`, `MAX_PERF_BODY_BYTES`, `computeLatencyPercentiles`, `evaluatePerfBudget`, `verifyPerfBudget`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult`, `UiStateCheck`, `UiStateCheckKind`, `UiStateCheckOutcome`, `UiStateTrigger`, `StaticUiStatesResult`, `HttpWorkflowInput`, `HttpWorkflowStep`, `HttpWorkflowStepExpected`, `WorkflowScope`, `WorkflowStepRecord`, `WorkflowStepSummary`, `DecodeWsFramesResult`, `HttpStreamExpected`, `HttpStreamInput`, `NdjsonParseError`, `NdjsonParseResult`, `SseEvent`, `StreamEventExpectation`, `WsFrame`, `WsProtocolExpected`, `WsProtocolInput`, `WsProtocolStep`, `PerfBudgetKind`, `PerfSample`, `LatencyPercentiles`, `PerfBudgetSpec`, `PerfBudgetEvaluation`, `PerfBudgetInput`, `McpProtocolOp`, `McpFramingMode`, `McpToolExpectation`, `McpResourceExpectation`, `McpPromptExpectation`, `McpProtocolInput`, `McpProtocolExpected` |
+| **Oracles & Scoring** | `getOracle`, `verifyContract`, `verifyInvariant`, `redactRuntimeVarsDeep`, `verifyUiStates`, `evaluateStaticUiStates`, `CookieJar`, `interpolateWorkflowValue`, `verifyHttpWorkflow`, `decodeWsFrames`, `encodeWsClientFrame`, `parseNdjsonText`, `parseSseText`, `verifyHttpStream`, `verifyWsProtocol`, `verifyAndroidApp`, `verifyAndroidVisual`, `verifyAndroidInvariant`, `verifyMcpProtocol`, `verifyMcpInvariant`, `DEFAULT_PERF_RUNS`, `MAX_PERF_RUNS`, `DEFAULT_PERF_WARMUP`, `MAX_PERF_WARMUP`, `DEFAULT_PERF_TIMEOUT_MS`, `MAX_PERF_TIMEOUT_MS`, `MAX_PERF_BODY_BYTES`, `computeLatencyPercentiles`, `evaluatePerfBudget`, `verifyPerfBudget`, `scoreReport`, `redactHoldoutResult`, `compareReports`, `formatPrettyRegression`, `renderRegressionMarkdown` | `OracleContext`, `VerifyOptions`, `VerifyDeps`, `OracleFn`, `ParityReport`, `InvariantResult`, `GateStatus`, `AntiCheatReport`, `CompareReportsOptions`, `FormatPrettyRegressionOptions`, `RegressionInvariantChange`, `ReportRegressionResult`, `UiStateCheck`, `UiStateCheckKind`, `UiStateCheckOutcome`, `UiStateTrigger`, `StaticUiStatesResult`, `HttpWorkflowInput`, `HttpWorkflowStep`, `HttpWorkflowStepExpected`, `HttpWorkflowPollSpec`, `HttpWorkflowHmacSpec`, `HttpWorkflowCallbackSpec`, `WorkflowScope`, `WorkflowStepRecord`, `WorkflowStepSummary`, `DecodeWsFramesResult`, `HttpStreamExpected`, `HttpStreamInput`, `NdjsonParseError`, `NdjsonParseResult`, `SseEvent`, `StreamEventExpectation`, `WsFrame`, `WsProtocolExpected`, `WsProtocolInput`, `WsProtocolStep`, `PerfBudgetKind`, `PerfSample`, `LatencyPercentiles`, `PerfBudgetSpec`, `PerfBudgetEvaluation`, `PerfBudgetInput`, `McpProtocolOp`, `McpFramingMode`, `McpToolExpectation`, `McpResourceExpectation`, `McpPromptExpectation`, `McpProtocolInput`, `McpProtocolExpected` |
 | **Multi-Domain Targets & Runtime Vars** | `MAX_RUNTIME_VARS`, `MAX_RUNTIME_VAR_VALUE_CHARS`, `RUNTIME_VAR_ENV_PREFIX`, `inferDomainForInvariant`, `validateTargetMapObject`, `parseTargetMapEntries`, `resolveTargetForInvariant`, `validateRuntimeVarsObject`, `parseRuntimeVarEntries`, `mergeRuntimeVars`, `collectRuntimeSecretValues`, `redactRuntimeVars` | `TargetMap` |
 | **Closed-Loop Runner** | `runClosedLoop`, `readRunHistory`, `writeRunHistory`, `resolveHistoryPath`, `sortSlicesTopologically` | `RunLoopOptions`, `RunLoopDeps`, `RunLoopResult`, `RunHistoryEntry`, `RunStopReason`, `PlannedSliceInfo` |
 | **Agent Adapters** | `CLI_AGENT_ORDER`, `QUOTA_EXCEEDED_RE`, `parseAgentSpec`, `detectAvailableAgent`, `invokeAgent`, `buildGoldfishPrompt`, `buildAgentCliArgs`, `defaultAgentCommandRunner`, `findExecutableInPath` | `AgentKind`, `CliAgentKind`, `ParsedAgentSpec`, `AgentInvokeContext`, `AgentInvokeResult`, `AgentCommandRunInput`, `AgentCommandRunner`, `AgentFailingSummaryItem`, `DetectAgentOptions`, `InvokeAgentOptions` |

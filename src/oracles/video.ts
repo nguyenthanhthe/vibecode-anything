@@ -279,7 +279,7 @@ async function captureUrlCandidateFrames(
 
 /** Load ordered candidate frames from a frame directory, video file, or HTTP/HTTPS URL. */
 export async function loadCandidateFrames(
-  target: string,
+  target: string | undefined,
   ctx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<FfmpegFrame[]> {

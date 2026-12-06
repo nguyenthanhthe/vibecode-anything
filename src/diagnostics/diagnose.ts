@@ -604,8 +604,9 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
 
   // 3c. Performance / payload budget regression.
   const perfDiff = ownProp(result, "diff");
+  const diffCode = typeof ownProp(perfDiff, "code") === "string" ? (ownProp(perfDiff, "code") as string) : undefined;
   if (
-    ownProp(perfDiff, "code") === "PERFORMANCE_REGRESSION" ||
+    diffCode === "PERFORMANCE_REGRESSION" ||
     result.type === "perf_budget" ||
     /\b(?:p50|p95|p99|mean|maxDuration)\s+latency\s+[0-9.]+ms\s*>\s*max(?:P50|P95|P99|Mean|Duration)Ms\b/i.test(text) ||
     /\bpayload\s+(?:maxBytes\s+[0-9.]+\s*>\s*maxBytes|minBytes\s+[0-9.]+\s*<\s*minBytes)\b/i.test(text)
@@ -629,6 +630,12 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     workflowStepSummaries.some(
       (s) => isRecord(s) && ownProp(s, "passed") === false && (ownProp(s, "status") === 401 || ownProp(s, "status") === 403)
     );
+  const isHmacAuthFailure =
+    diagCode === "HMAC_VERIFICATION_FAILED" ||
+    diffCode === "HMAC_VERIFICATION_FAILED" ||
+    /\b(?:HMAC_VERIFICATION_FAILED|hmac\s+(?:verification|signature)\s+failed|stripe\s+timestamp\s+outside\s+tolerance|missing\s+(?:hmac\s+secret|signature\s+header)|malformed\s+stripe\s+signature|signature\s+mismatch)\b/i.test(
+      text
+    );
   const isHttpAuth =
     metricStatus === 401 ||
     metricStatus === 403 ||
@@ -638,12 +645,14 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     /\bexpected\s+HTTP\s+\d{3}\s*,\s*got\s+(?:401|403)\b/i.test(text);
   if (
     isHttpAuth ||
+    isHmacAuthFailure ||
     /\b(?:unauthorized|forbidden|authentication\s+(?:failed|required)|invalid\s+(?:token|credentials?|api[_ -]?key)|missing\s+(?:authorization|auth\s+header|bearer|session|credentials?)|access\s+denied)\b/i.test(
       text
     )
   ) {
-    const authFix =
-      result.type === "http_workflow"
+    const authFix = isHmacAuthFailure
+      ? "Verify the HMAC signing secret (secretVar / --var), algorithm/encoding/format (raw/github/stripe), signature header name, exact raw payload bytes, and Stripe timestamp toleranceSec."
+      : result.type === "http_workflow"
         ? "Check login/session step credentials, cookieJar Set-Cookie propagation, and extracted Authorization/API-key headers between workflow steps."
         : result.type === "http_stream"
           ? "Check authentication headers/tokens and 401/403 enforcement on the streaming endpoint before emitting SSE/NDJSON chunks."
@@ -654,13 +663,23 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
               : "Check auth middleware, Authorization/API-key headers, cookies/storageState, and 401/403 status enforcement.";
     return makeCls(
       "AUTH_FAILURE",
-      isHttpAuth ? "high" : "medium",
-      `Authentication/authorization failed: ${firstLine}`,
+      isHttpAuth || isHmacAuthFailure ? "high" : "medium",
+      isHmacAuthFailure
+        ? `HMAC authentication/signature verification failed: ${firstLine}`
+        : `Authentication/authorization failed: ${firstLine}`,
       authFix
     );
   }
 
   // 5. Timeout / stream truncation / premature EOF / premature WebSocket close.
+  const isWorkflowTimeout =
+    diagCode === "POLL_TIMEOUT" ||
+    diagCode === "CALLBACK_TIMEOUT" ||
+    diffCode === "POLL_TIMEOUT" ||
+    diffCode === "CALLBACK_TIMEOUT" ||
+    /\b(?:POLL_TIMEOUT|CALLBACK_TIMEOUT|poll\s+exhausted\s+after|timed\s+out\s+waiting\s+for\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS))\b/i.test(
+      text
+    );
   const isStreamOrWsTruncated =
     /\b(?:stream\s+exceeded\s+maxBytes|event\s+count\s+\d+\s*<\s*minEvents\s+\d+|missing\s+expected\s+terminal\s+event|incomplete\s+(?:final\s+SSE\s+event|trailing\s+frame)|WebSocket\s+(?:socket\s+)?closed\s+before|Cannot\s+send\s+on\s+closed\s+WebSocket|WebSocket\s+(?:frame\s+length|fragmented\s+message)[^\n]{0,120}\bexceeds\s+maxMessageBytes|closeCode\s+expected\s+\d+\s*,\s*got\s+(?:none|1001|1002|1005|1006|1009|1011))\b/i.test(
       text
@@ -678,6 +697,7 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     diagCode === "EXEC_TIMEOUT" ||
     ownProp(resultMetrics, "timedOut") === true ||
     ownProp(resultMetrics, "truncated") === true ||
+    isWorkflowTimeout ||
     isStreamOrWsTruncated ||
     isMcpStreamOrFramingFail ||
     /\b(?:TIMEOUT:|timed?\s*out|exceeded\s+\d+\s*ms|AbortError|ETIMEDOUT|unexpected\s+end\s+of\s+(?:json|input|stream)|unexpected\s+eof|truncated|premature\s+close|stream\s+(?:ended|aborted|closed)|socket\s+hang\s+up|ECONNRESET)\b/i.test(
@@ -686,13 +706,21 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
   ) {
     const isMcpStdoutPollution =
       result.type === "mcp_protocol" && /\b(?:stdout\s+pollution|non-JSON-RPC\s+bytes)\b/i.test(text);
+    const isCallbackTimeout =
+      diagCode === "CALLBACK_TIMEOUT" || diffCode === "CALLBACK_TIMEOUT" || /\bCALLBACK_TIMEOUT\b/i.test(text);
+    const isPollTimeout =
+      diagCode === "POLL_TIMEOUT" || diffCode === "POLL_TIMEOUT" || /\bPOLL_TIMEOUT\b/i.test(text);
     const streamFix =
       result.type === "http_stream"
         ? "Flush every SSE/NDJSON frame completely (including trailing blank lines for SSE), emit the expected terminalEvent before ending the response, and finish within timeoutMs and maxBytes."
         : result.type === "ws_protocol"
           ? "Keep the WebSocket connection open until all expected frames are exchanged, reply to pings, stay within maxMessageBytes, and complete the closing handshake with the expected closeCode."
           : result.type === "http_workflow"
-            ? "Ensure every HTTP workflow step responds and flushes its body completely within step/workflow timeoutMs without dropping the connection."
+            ? isCallbackTimeout
+              ? "Ensure the target sends the webhook request to {{callback.url}} / {{callback.<stepId>.url}} with the expected HTTP method, path, and HMAC signature before callback.timeoutMs expires."
+              : isPollTimeout
+                ? "Ensure the polled endpoint reaches the expected untilStatus, untilJsonPath, or untilBodyContains state within poll.maxAttempts and poll.maxDurationMs."
+                : "Ensure every HTTP workflow step responds and flushes its body completely within step/workflow timeoutMs without dropping the connection."
             : result.type === "mcp_protocol"
               ? isMcpStdoutPollution
                 ? "Remove console.log/print/diagnostic writes to stdout (send logs to stderr only) so stdout emits only valid NDJSON or Content-Length-framed JSON-RPC 2.0 messages."

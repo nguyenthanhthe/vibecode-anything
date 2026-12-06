@@ -203,7 +203,7 @@ function fingerprintStorageState(storageState: string | undefined, cwd: string):
  * Returns `null` for live HTTP/HTTPS URLs so remote targets are never cached.
  */
 export function computeTargetFingerprint(
-  target: string,
+  target: string | undefined,
   cwd = process.cwd(),
   ctx?: Pick<OracleContext, "headers" | "storageState" | "strict">
 ): string | null {

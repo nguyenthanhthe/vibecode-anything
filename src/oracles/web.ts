@@ -362,6 +362,7 @@ async function capturePlaywrightResponsiveSnapshots(
 }
 
 async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
+  if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web verification.");
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   let url: string;
@@ -455,6 +456,7 @@ async function verifyRouteWithPlaywright(
   _deps: VerifyDeps,
   pw: PlaywrightLike
 ): Promise<OracleInvariantOutcome> {
+  if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web verification.");
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   let url: string;

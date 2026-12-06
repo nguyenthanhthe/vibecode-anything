@@ -7,6 +7,9 @@ import { isInsideVaultDirectory, redactSensitiveTextWithOptions } from "./securi
 import { isSensitiveHeader } from "../ingestors/trace.js";
 import type {
   ContractV02,
+  HttpWorkflowCallbackSpec,
+  HttpWorkflowHmacSpec,
+  HttpWorkflowPollSpec,
   Invariant,
   InvariantExpected,
   InvariantInput,
@@ -44,7 +47,7 @@ export interface WriteExportedTestsResult extends ExportTestsResult {
   outPath: string;
 }
 
-type ExportableType = "command" | "http" | "http_stream" | "web_route" | "repo_exports";
+type ExportableType = "command" | "http" | "http_stream" | "http_workflow" | "web_route" | "repo_exports";
 
 const VALID_FORMATS = new Set<string>(["node-test", "vitest", "pytest", "shell", "playwright"]);
 
@@ -56,7 +59,7 @@ const SUGGESTED_FILENAMES: Record<TestExportFormat, string> = {
   playwright: "vibecode-contract.spec.ts"
 };
 
-const EXPORTABLE_TYPES = new Set<string>(["command", "http", "http_stream", "web_route", "repo_exports"]);
+const EXPORTABLE_TYPES = new Set<string>(["command", "http", "http_stream", "http_workflow", "web_route", "repo_exports"]);
 
 const SENSITIVE_QUERY_PARAM_RE =
   /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
@@ -186,10 +189,74 @@ interface PreparedRepoExportsSpec {
   exports: RepoExportEntry[];
 }
 
+interface PreparedWorkflowHmacSpec {
+  header: string;
+  secretVar?: string;
+  secretTemplate?: string;
+  missingSecretRef?: boolean;
+  algorithm: "sha256" | "sha1" | "sha512";
+  prefix?: string;
+  encoding: "hex" | "base64";
+  format: "raw" | "github" | "stripe";
+  timestampHeader?: string;
+  timestampSec?: number;
+  toleranceSec?: number;
+}
+
+interface PreparedWorkflowStepExpected {
+  status?: number | number[];
+  maxLatencyMs?: number;
+  headers: Record<string, string>;
+  bodyExact?: string;
+  bodyContains: string[];
+  jsonSchema?: JsonSchema;
+  jsonSubset?: unknown;
+  jsonPaths: JsonPathAssertion[];
+}
+
+interface PreparedWorkflowStepSpec {
+  id: string;
+  method: string;
+  path?: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+  hadSensitiveHeaders: boolean;
+  body: unknown;
+  hasBody: boolean;
+  timeoutMs?: number;
+  extract: Record<string, string>;
+  expected?: PreparedWorkflowStepExpected;
+  poll?: HttpWorkflowPollSpec;
+  callback?: {
+    method: string;
+    path: string;
+    timeoutMs?: number;
+    hmac?: PreparedWorkflowHmacSpec;
+  };
+  hmacSign?: PreparedWorkflowHmacSpec;
+}
+
+interface PreparedHttpWorkflowSpec {
+  id: string;
+  description: string;
+  type: "http_workflow";
+  defaultTarget: string;
+  steps: PreparedWorkflowStepSpec[];
+  finallySteps: PreparedWorkflowStepSpec[];
+  vars: Record<string, string>;
+  cookieJar: boolean;
+  timeoutMs: number;
+  callbackServer: boolean;
+  hadSensitiveHeaders: boolean;
+  usesCallback: boolean;
+  usesHmac: boolean;
+}
+
 type PreparedSpec =
   | PreparedCommandSpec
   | PreparedHttpSpec
   | PreparedHttpStreamSpec
+  | PreparedHttpWorkflowSpec
   | PreparedWebRouteSpec
   | PreparedRepoExportsSpec;
 
@@ -485,7 +552,7 @@ function resolveInvariantDefaultTarget(
   const kindMatches = (kind: string): boolean => {
     const k = kind.toLowerCase();
     if (inv.type === "command") return k === "cli" || k === "command" || k === "script";
-    if (inv.type === "http" || inv.type === "http_stream") return k === "api" || k === "http" || k === "stream" || k === "web";
+    if (inv.type === "http" || inv.type === "http_stream" || inv.type === "http_workflow") return k === "api" || k === "http" || k === "stream" || k === "web";
     if (inv.type === "web_route") return k === "web" || k === "url" || k === "api" || k === "http";
     if (inv.type === "repo_exports") return k === "repo";
     return k === inv.domain;
@@ -527,6 +594,288 @@ function prepareStreamEventRule(raw: unknown): PreparedStreamEventSpec | null {
   };
 }
 
+function isWorkflowTemplateSafe(val: string): boolean {
+  if (!val.includes("{{")) return false;
+  const stripped = val.replace(/\{\{[^{}]+\}\}/g, "");
+  return (
+    !isVaultPathLike(val) &&
+    !isVaultPathLike(stripped) &&
+    !BEARER_OR_BASIC_VALUE_RE.test(stripped) &&
+    redactSensitiveTextWithOptions(stripped, { vaultToken: "[REDACTED_VAULT_PATH]" }) === stripped
+  );
+}
+
+function collectTemplateVarNames(text: string, out: Set<string>): void {
+  const re = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    out.add(m[1]);
+  }
+}
+
+function collectWorkflowSensitiveVarNames(steps: readonly PreparedWorkflowStepSpec[]): Set<string> {
+  const names = new Set<string>();
+  const scanHmac = (h: PreparedWorkflowHmacSpec | undefined): void => {
+    if (!h) return;
+    if (h.secretVar) names.add(h.secretVar);
+    if (h.secretTemplate) collectTemplateVarNames(h.secretTemplate, names);
+  };
+  for (const step of steps) {
+    scanHmac(step.hmacSign);
+    scanHmac(step.callback?.hmac);
+    for (const [hk, hv] of Object.entries(step.headers)) {
+      if (isSensitiveHeaderName(hk) || BEARER_OR_BASIC_VALUE_RE.test(hv.replace(/\{\{[^{}]+\}\}/g, ""))) {
+        collectTemplateVarNames(hv, names);
+      }
+    }
+    for (const [qk, qv] of Object.entries(step.query)) {
+      if (isSensitiveQueryName(qk)) {
+        collectTemplateVarNames(qv, names);
+      }
+    }
+  }
+  return names;
+}
+
+function sanitizeWorkflowHeaders(rawHeaders: Record<string, string> | undefined): SanitizedHeadersResult {
+  const headers: Record<string, string> = {};
+  let hadSensitiveHeaders = false;
+  if (!isRecord(rawHeaders)) return { headers, hadSensitiveHeaders };
+  for (const [rawKey, rawVal] of Object.entries(rawHeaders)) {
+    const key = rawKey.trim();
+    if (!key || key === "__proto__" || key === "constructor" || key === "prototype" || rawVal === undefined || rawVal === null) continue;
+    const strVal = String(rawVal);
+    if (isWorkflowTemplateSafe(strVal)) {
+      headers[key] = strVal;
+      continue;
+    }
+    if (
+      isSensitiveHeaderName(key) ||
+      strVal.trim() === "[REDACTED]" ||
+      BEARER_OR_BASIC_VALUE_RE.test(strVal)
+    ) {
+      hadSensitiveHeaders = true;
+      continue;
+    }
+    headers[key] = sanitizeFreeText(strVal);
+  }
+  return { headers, hadSensitiveHeaders };
+}
+
+function sanitizeWorkflowQueryRecord(rawQuery: Record<string, string | number | boolean> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isRecord(rawQuery)) return out;
+  for (const [rawKey, rawVal] of Object.entries(rawQuery)) {
+    const key = rawKey.trim();
+    if (!key || key === "__proto__" || key === "constructor" || key === "prototype" || rawVal === undefined || rawVal === null) continue;
+    const strVal = String(rawVal);
+    if (isWorkflowTemplateSafe(strVal)) {
+      out[key] = strVal;
+      continue;
+    }
+    if (isSensitiveQueryName(key)) continue;
+    out[key] = sanitizeFreeText(strVal);
+  }
+  return out;
+}
+
+function sanitizeWorkflowDeepValue(value: unknown, depth = 0): unknown {
+  if (depth > 20) return null;
+  if (typeof value === "string") {
+    return isWorkflowTemplateSafe(value) ? value : sanitizeFreeText(value);
+  }
+  if (Array.isArray(value)) return value.map((item) => sanitizeWorkflowDeepValue(item, depth + 1));
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      out[k] = sanitizeWorkflowDeepValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function prepareWorkflowHmacSpec(raw: unknown): PreparedWorkflowHmacSpec | undefined {
+  if (!isRecord(raw) || typeof raw.header !== "string" || !raw.header.trim()) return undefined;
+  const header = raw.header.trim();
+  if (header === "__proto__" || header === "constructor" || header === "prototype") return undefined;
+  const algRaw = typeof raw.algorithm === "string" ? raw.algorithm : "sha256";
+  const algorithm: "sha256" | "sha1" | "sha512" =
+    algRaw === "sha1" || algRaw === "sha512" ? algRaw : "sha256";
+  const encRaw = typeof raw.encoding === "string" ? raw.encoding : "hex";
+  const encoding: "hex" | "base64" = encRaw === "base64" ? "base64" : "hex";
+  const fmtRaw = typeof raw.format === "string" ? raw.format : "raw";
+  const format: "raw" | "github" | "stripe" =
+    fmtRaw === "github" || fmtRaw === "stripe" ? fmtRaw : "raw";
+  const secretVar =
+    typeof raw.secretVar === "string" &&
+    raw.secretVar.trim() &&
+    raw.secretVar !== "__proto__" &&
+    raw.secretVar !== "constructor" &&
+    raw.secretVar !== "prototype"
+      ? raw.secretVar.trim()
+      : undefined;
+  const rawSecret = typeof raw.secret === "string" ? raw.secret.trim() : undefined;
+  const secretTemplate =
+    !secretVar && rawSecret && isWorkflowTemplateSafe(rawSecret) ? rawSecret : undefined;
+  const missingSecretRef = !secretVar && !secretTemplate;
+  const timestampHeader =
+    typeof raw.timestampHeader === "string" &&
+    raw.timestampHeader.trim() &&
+    raw.timestampHeader !== "__proto__" &&
+    raw.timestampHeader !== "constructor" &&
+    raw.timestampHeader !== "prototype"
+      ? raw.timestampHeader.trim()
+      : undefined;
+
+  return {
+    header,
+    ...(secretVar ? { secretVar } : {}),
+    ...(secretTemplate ? { secretTemplate } : {}),
+    ...(missingSecretRef ? { missingSecretRef: true } : {}),
+    algorithm,
+    ...(typeof raw.prefix === "string" ? { prefix: raw.prefix } : {}),
+    encoding,
+    format,
+    ...(timestampHeader ? { timestampHeader } : {}),
+    ...(typeof raw.timestampSec === "number" && Number.isFinite(raw.timestampSec) && raw.timestampSec >= 0
+      ? { timestampSec: Math.floor(raw.timestampSec) }
+      : {}),
+    ...(typeof raw.toleranceSec === "number" && Number.isFinite(raw.toleranceSec) && raw.toleranceSec >= 0
+      ? { toleranceSec: Math.floor(raw.toleranceSec) }
+      : {})
+  };
+}
+
+function prepareWorkflowStep(rawStep: unknown): PreparedWorkflowStepSpec | null {
+  if (!isRecord(rawStep) || typeof rawStep.id !== "string" || !rawStep.id.trim()) return null;
+  const id = rawStep.id.trim();
+  if (id === "__proto__" || id === "constructor" || id === "prototype") return null;
+
+  const hasCallback = isRecord(rawStep.callback);
+  if (!hasCallback && typeof rawStep.path !== "string") return null;
+
+  const reqHeaders = sanitizeWorkflowHeaders(isRecord(rawStep.headers) ? (rawStep.headers as Record<string, string>) : undefined);
+  const query = sanitizeWorkflowQueryRecord(
+    isRecord(rawStep.query) ? (rawStep.query as Record<string, string | number | boolean>) : undefined
+  );
+
+  const extract: Record<string, string> = {};
+  if (isRecord(rawStep.extract)) {
+    for (const [k, v] of Object.entries(rawStep.extract)) {
+      const varName = k.trim();
+      if (!varName || varName === "__proto__" || varName === "constructor" || varName === "prototype") continue;
+      if (typeof v === "string" && v.trim()) {
+        extract[varName] = v.trim();
+      }
+    }
+  }
+
+  let expectedSpec: PreparedWorkflowStepExpected | undefined;
+  if (isRecord(rawStep.expected)) {
+    const exp = rawStep.expected;
+    const expHeaders = sanitizeWorkflowHeaders(isRecord(exp.headers) ? (exp.headers as Record<string, string>) : undefined);
+    const jsonPaths: JsonPathAssertion[] = Array.isArray(exp.jsonPaths)
+      ? exp.jsonPaths
+          .filter((jp): jp is JsonPathAssertion => isRecord(jp) && typeof jp.path === "string")
+          .map((jp) => ({
+            path: jp.path,
+            ...(Object.prototype.hasOwnProperty.call(jp, "equals") ? { equals: sanitizeWorkflowDeepValue(jp.equals) } : {}),
+            ...(typeof jp.matches === "string" ? { matches: sanitizeFreeText(jp.matches) } : {})
+          }))
+      : [];
+    const status = normalizeNumericExpectation(exp.status);
+    expectedSpec = {
+      ...(status !== undefined ? { status } : {}),
+      ...(typeof exp.maxLatencyMs === "number" && Number.isFinite(exp.maxLatencyMs) ? { maxLatencyMs: exp.maxLatencyMs } : {}),
+      headers: expHeaders.headers,
+      ...(exp.bodyExact !== undefined ? { bodyExact: sanitizeFreeText(String(exp.bodyExact)) } : {}),
+      bodyContains: toStringArray(exp.bodyContains as string | string[] | undefined).map((s) => (isWorkflowTemplateSafe(s) ? s : sanitizeFreeText(s))),
+      ...(isRecord(exp.jsonSchema) ? { jsonSchema: sanitizeWorkflowDeepValue(exp.jsonSchema) as JsonSchema } : {}),
+      ...(exp.jsonSubset !== undefined ? { jsonSubset: sanitizeWorkflowDeepValue(exp.jsonSubset) } : {}),
+      jsonPaths
+    };
+  }
+
+  let pollSpec: HttpWorkflowPollSpec | undefined;
+  if (isRecord(rawStep.poll)) {
+    const p = rawStep.poll;
+    const untilStatus = normalizeNumericExpectation(p.untilStatus);
+    const untilJsonPath: JsonPathAssertion[] | undefined = Array.isArray(p.untilJsonPath)
+      ? p.untilJsonPath
+          .filter((jp): jp is JsonPathAssertion => isRecord(jp) && typeof jp.path === "string")
+          .map((jp) => ({
+            path: jp.path,
+            ...(Object.prototype.hasOwnProperty.call(jp, "equals") ? { equals: sanitizeWorkflowDeepValue(jp.equals) } : {}),
+            ...(typeof jp.matches === "string" ? { matches: sanitizeFreeText(jp.matches) } : {})
+          }))
+      : undefined;
+    const untilBodyContains =
+      typeof p.untilBodyContains === "string"
+        ? (isWorkflowTemplateSafe(p.untilBodyContains) ? p.untilBodyContains : sanitizeFreeText(p.untilBodyContains))
+        : Array.isArray(p.untilBodyContains)
+          ? p.untilBodyContains
+              .filter((s): s is string => typeof s === "string")
+              .map((s) => (isWorkflowTemplateSafe(s) ? s : sanitizeFreeText(s)))
+          : undefined;
+    pollSpec = {
+      ...(typeof p.intervalMs === "number" && Number.isFinite(p.intervalMs) && p.intervalMs > 0 ? { intervalMs: p.intervalMs } : {}),
+      ...(typeof p.maxAttempts === "number" && Number.isFinite(p.maxAttempts) && p.maxAttempts > 0 ? { maxAttempts: p.maxAttempts } : {}),
+      ...(typeof p.maxDurationMs === "number" && Number.isFinite(p.maxDurationMs) && p.maxDurationMs > 0 ? { maxDurationMs: p.maxDurationMs } : {}),
+      ...(untilStatus !== undefined ? { untilStatus } : {}),
+      ...(untilJsonPath !== undefined ? { untilJsonPath } : {}),
+      ...(untilBodyContains !== undefined ? { untilBodyContains } : {})
+    };
+  }
+
+  let callbackSpec: PreparedWorkflowStepSpec["callback"];
+  if (hasCallback) {
+    const cb = rawStep.callback as HttpWorkflowCallbackSpec;
+    const cbMethod = typeof cb.method === "string" && cb.method.trim() ? cb.method.trim().toUpperCase() : "POST";
+    const rawCbPath = typeof cb.path === "string" ? cb.path : typeof rawStep.path === "string" ? rawStep.path : "/";
+    const cbHmac = prepareWorkflowHmacSpec(cb.hmac);
+    callbackSpec = {
+      method: cbMethod,
+      path: sanitizePathWithQuery(rawCbPath),
+      ...(typeof cb.timeoutMs === "number" && Number.isFinite(cb.timeoutMs) && cb.timeoutMs > 0 ? { timeoutMs: cb.timeoutMs } : {}),
+      ...(cbHmac ? { hmac: cbHmac } : {})
+    };
+  }
+
+  const hmacSign = prepareWorkflowHmacSpec(rawStep.hmacSign);
+  const hasBody = rawStep.body !== undefined && rawStep.body !== null;
+  const rawMethod = typeof rawStep.method === "string" && rawStep.method.trim()
+    ? rawStep.method.trim().toUpperCase()
+    : hasCallback
+      ? callbackSpec!.method
+      : "GET";
+
+  const rawPath = typeof rawStep.path === "string" ? rawStep.path : undefined;
+  const safePath = rawPath !== undefined
+    ? (isWorkflowTemplateSafe(rawPath) ? rawPath.trim() : sanitizePathWithQuery(rawPath))
+    : undefined;
+
+  return {
+    id,
+    method: rawMethod,
+    ...(safePath !== undefined ? { path: safePath } : {}),
+    query,
+    headers: reqHeaders.headers,
+    hadSensitiveHeaders: reqHeaders.hadSensitiveHeaders,
+    body: hasBody ? sanitizeWorkflowDeepValue(rawStep.body) : null,
+    hasBody,
+    ...(typeof rawStep.timeoutMs === "number" && Number.isFinite(rawStep.timeoutMs) && rawStep.timeoutMs > 0
+      ? { timeoutMs: rawStep.timeoutMs }
+      : {}),
+    extract,
+    ...(expectedSpec ? { expected: expectedSpec } : {}),
+    ...(pollSpec ? { poll: pollSpec } : {}),
+    ...(callbackSpec ? { callback: callbackSpec } : {}),
+    ...(hmacSign ? { hmacSign } : {})
+  };
+}
+
 function prepareInvariant(
   contract: ContractV02,
   inv: Invariant,
@@ -534,7 +883,7 @@ function prepareInvariant(
   format?: TestExportFormat
 ): PreparedSpec | null {
   if (!EXPORTABLE_TYPES.has(inv.type)) return null;
-  if (inv.type === "http_stream" && format !== "node-test" && format !== "vitest") {
+  if ((inv.type === "http_stream" || inv.type === "http_workflow") && format !== "node-test" && format !== "vitest") {
     return null;
   }
   const input: InvariantInput = isRecord(inv.input) ? inv.input : {};
@@ -695,6 +1044,42 @@ function prepareInvariant(
     };
   }
 
+  if (inv.type === "http_workflow") {
+    const rawSteps = Array.isArray(input.steps) ? input.steps : [];
+    const preparedSteps = rawSteps.map((s) => prepareWorkflowStep(s)).filter((s): s is PreparedWorkflowStepSpec => s !== null);
+    if (preparedSteps.length === 0) return null;
+    const rawFinally = Array.isArray(input.finallySteps) ? input.finallySteps : [];
+    const preparedFinally = rawFinally.map((s) => prepareWorkflowStep(s)).filter((s): s is PreparedWorkflowStepSpec => s !== null);
+    const safeVars = sanitizeEnvRecord(isRecord(input.vars) ? (input.vars as Record<string, string>) : undefined);
+    const allPrepared = [...preparedSteps, ...preparedFinally];
+    const sensitiveWorkflowVarNames = collectWorkflowSensitiveVarNames(allPrepared);
+    for (const varName of sensitiveWorkflowVarNames) {
+      delete safeVars[varName];
+    }
+    const callbackServer = input.callbackServer === true;
+    const usesCallback = callbackServer || allPrepared.some((s) => s.callback !== undefined);
+    const usesHmac = allPrepared.some((s) => s.hmacSign !== undefined || s.callback?.hmac !== undefined);
+    const hadSensitiveHeaders = allPrepared.some((s) => s.hadSensitiveHeaders);
+
+    return {
+      id: safeId,
+      description: safeDesc,
+      type: "http_workflow",
+      defaultTarget,
+      steps: preparedSteps,
+      finallySteps: preparedFinally,
+      vars: safeVars,
+      cookieJar: input.cookieJar !== false,
+      timeoutMs: typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+        ? Math.floor(input.timeoutMs)
+        : 10000,
+      callbackServer,
+      hadSensitiveHeaders,
+      usesCallback,
+      usesHmac
+    };
+  }
+
   if (inv.type === "web_route") {
     const reqHeaders = sanitizeHeaders(input.headers);
     const rawRoute = typeof input.urlPath === "string" && input.urlPath.trim()
@@ -785,6 +1170,8 @@ function emitJsSharedHelpers(
   lines: string[],
   typesUsed: Set<ExportableType>,
   anySensitiveHeaders: boolean,
+  anyWorkflowCallback: boolean,
+  anyWorkflowHmac: boolean,
   isTs: boolean
 ): void {
   const t = isTs;
@@ -797,6 +1184,7 @@ function emitJsSharedHelpers(
   lines.push('    command: process.env.VIBECODE_CLI_TARGET,');
   lines.push('    http: process.env.VIBECODE_API_TARGET || process.env.VIBECODE_HTTP_TARGET,');
   lines.push('    http_stream: process.env.VIBECODE_STREAM_TARGET || process.env.VIBECODE_API_TARGET || process.env.VIBECODE_HTTP_TARGET,');
+  lines.push('    http_workflow: process.env.VIBECODE_API_TARGET || process.env.VIBECODE_HTTP_TARGET,');
   lines.push('    web_route: process.env.VIBECODE_WEB_TARGET || process.env.VIBECODE_API_TARGET || process.env.VIBECODE_HTTP_TARGET,');
   lines.push('    repo_exports: process.env.VIBECODE_REPO_TARGET');
   lines.push("  };");
@@ -813,6 +1201,7 @@ function emitJsSharedHelpers(
   lines.push('            command: ["command", "cli", "default"],');
   lines.push('            http: ["http", "api", "default"],');
   lines.push('            http_stream: ["http_stream", "stream", "http", "api", "default"],');
+  lines.push('            http_workflow: ["http_workflow", "http", "api", "default"],');
   lines.push('            web_route: ["web_route", "web", "http", "api", "default"],');
   lines.push('            repo_exports: ["repo_exports", "repo", "default"]');
   lines.push("          };");
@@ -945,7 +1334,7 @@ function emitJsSharedHelpers(
     lines.push("");
   }
 
-  if (typesUsed.has("command") || typesUsed.has("http") || typesUsed.has("http_stream")) {
+  if (typesUsed.has("command") || typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("http_workflow")) {
     lines.push(
       t
         ? "function diffJsonSubset(expected: unknown, actual: unknown, currentPath = \"$\"): string[] {"
@@ -1098,7 +1487,7 @@ function emitJsSharedHelpers(
     lines.push("");
   }
 
-  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("web_route")) {
+  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("http_workflow") || typesUsed.has("web_route")) {
     lines.push(
       t
         ? "function buildRequestUrl(base: string, routePath: string, query?: Record<string, string>): string {"
@@ -1112,6 +1501,527 @@ function emitJsSharedHelpers(
     lines.push("    }");
     lines.push("  }");
     lines.push("  return url.toString();");
+    lines.push("}");
+    lines.push("");
+  }
+
+  if (typesUsed.has("http_workflow")) {
+    lines.push(t ? "function resolveWorkflowVar(name: string, vars: Record<string, unknown>): unknown {" : "function resolveWorkflowVar(name, vars) {");
+    lines.push("  const direct = process.env[name];");
+    lines.push('  if (typeof direct === "string" && direct.length > 0) return direct;');
+    lines.push('  const prefixed = process.env["VIBECODE_VAR_" + name];');
+    lines.push('  if (typeof prefixed === "string" && prefixed.length > 0) return prefixed;');
+    lines.push("  if (Object.prototype.hasOwnProperty.call(vars, name)) return vars[name];");
+    lines.push("  return undefined;");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? "function resolveWorkflowExpr(expr: string, scope: { vars: Record<string, unknown>; steps: Record<string, { status: number; headers: Record<string, string>; body: unknown; text: string; extracted: Record<string, unknown> }>; callback: { baseUrl: string; url: string; byStepId: Record<string, string> } }): { found: boolean; value: unknown } {" : "function resolveWorkflowExpr(expr, scope) {");
+    lines.push('  const trimmed = expr.trim();');
+    lines.push('  if (!trimmed || /(?:^|[.[\\]"\'\\s])(?:__proto__|constructor|prototype)(?:$|[.[\\]"\'\\s])/.test(trimmed)) return { found: false, value: undefined };');
+    lines.push('  if (trimmed.startsWith("vars.")) {');
+    lines.push("    const vName = trimmed.slice(5);");
+    lines.push("    const val = resolveWorkflowVar(vName, scope.vars);");
+    lines.push("    return val !== undefined ? { found: true, value: val } : { found: false, value: undefined };");
+    lines.push("  }");
+    lines.push('  if (trimmed === "callback.baseUrl") return scope.callback.baseUrl ? { found: true, value: scope.callback.baseUrl } : { found: false, value: undefined };');
+    lines.push('  if (trimmed === "callback.url") return scope.callback.url ? { found: true, value: scope.callback.url } : { found: false, value: undefined };');
+    lines.push('  if (trimmed.startsWith("callback.") && trimmed.endsWith(".url")) {');
+    lines.push("    const sid = trimmed.slice(9, -4);");
+    lines.push('    if (sid && Object.prototype.hasOwnProperty.call(scope.callback.byStepId, sid)) return { found: true, value: scope.callback.byStepId[sid] };');
+    lines.push("    return { found: false, value: undefined };");
+    lines.push("  }");
+    lines.push('  if (trimmed.startsWith("steps.")) {');
+    lines.push("    const after = trimmed.slice(6);");
+    lines.push('    const dot = after.indexOf(".");');
+    lines.push("    if (dot <= 0) return { found: false, value: undefined };");
+    lines.push("    const stepId = after.slice(0, dot);");
+    lines.push("    if (!Object.prototype.hasOwnProperty.call(scope.steps, stepId)) return { found: false, value: undefined };");
+    lines.push("    const rec = scope.steps[stepId];");
+    lines.push("    const rest = after.slice(dot + 1);");
+    lines.push('    if (rest === "status") return { found: true, value: rec.status };');
+    lines.push('    if (rest === "body") return { found: true, value: rec.body };');
+    lines.push('    if (rest.startsWith("headers.")) {');
+    lines.push("      const hk = rest.slice(8).trim().toLowerCase();");
+    lines.push("      if (Object.prototype.hasOwnProperty.call(rec.headers, hk)) return { found: true, value: rec.headers[hk] };");
+    lines.push("      return { found: false, value: undefined };");
+    lines.push("    }");
+    lines.push('    if (rest.startsWith("extracted.")) {');
+    lines.push("      const ek = rest.slice(10);");
+    lines.push("      if (Object.prototype.hasOwnProperty.call(rec.extracted, ek)) return { found: true, value: rec.extracted[ek] };");
+    lines.push("      return { found: false, value: undefined };");
+    lines.push("    }");
+    lines.push('    if (rest.startsWith("body.") || rest.startsWith("body[")) {');
+    lines.push('      const jp = "$" + (rest.startsWith("body.") ? rest.slice(4) : rest.slice(4));');
+    lines.push("      return queryJsonPath(rec.body, jp);");
+    lines.push("    }");
+    lines.push("  }");
+    lines.push("  return { found: false, value: undefined };");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? "function interpolateWorkflow(value: unknown, scope: { vars: Record<string, unknown>; steps: Record<string, { status: number; headers: Record<string, string>; body: unknown; text: string; extracted: Record<string, unknown> }>; callback: { baseUrl: string; url: string; byStepId: Record<string, string> } }): unknown {" : "function interpolateWorkflow(value, scope) {");
+    lines.push('  if (typeof value === "string") {');
+    lines.push('    if (!value.includes("{{")) return value;');
+    lines.push('    const single = /^\\{\\{([^{}]+)\\}\\}$/.exec(value);');
+    lines.push("    if (single) {");
+    lines.push("      const res = resolveWorkflowExpr(single[1], scope);");
+    lines.push('      if (!res.found) throw new Error("Unresolved workflow template: " + single[1].trim());');
+    lines.push("      return res.value;");
+    lines.push("    }");
+    lines.push(t
+      ? '    return value.replace(/\\{\\{([^{}]+)\\}\\}/g, (_full: string, expr: string) => {'
+      : '    return value.replace(/\\{\\{([^{}]+)\\}\\}/g, (_full, expr) => {');
+    lines.push("      const res = resolveWorkflowExpr(expr, scope);");
+    lines.push('      if (!res.found) throw new Error("Unresolved workflow template: " + String(expr).trim());');
+    lines.push('      return res.value == null ? "" : typeof res.value === "object" ? JSON.stringify(res.value) : String(res.value);');
+    lines.push("    });");
+    lines.push("  }");
+    lines.push(t ? "  if (Array.isArray(value)) return value.map((v: unknown) => interpolateWorkflow(v, scope));" : "  if (Array.isArray(value)) return value.map((v) => interpolateWorkflow(v, scope));");
+    lines.push('  if (value !== null && typeof value === "object") {');
+    lines.push(t ? "    const out: Record<string, unknown> = {};" : "    const out = {};");
+    lines.push("    for (const [k, v] of Object.entries(value)) {");
+    lines.push('      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;');
+    lines.push("      out[k] = interpolateWorkflow(v, scope);");
+    lines.push("    }");
+    lines.push("    return out;");
+    lines.push("  }");
+    lines.push("  return value;");
+    lines.push("}");
+    lines.push("");
+
+    if (anyWorkflowHmac) {
+      lines.push(t ? "function resolveWorkflowHmacSecret(hmac: Record<string, unknown>, stepId: string): string {" : "function resolveWorkflowHmacSecret(hmac, stepId) {");
+      lines.push('  const readEnv = (name: string): string | undefined => {');
+      if (!t) lines[lines.length - 1] = "  const readEnv = (name) => {";
+      lines.push("    const direct = process.env[name];");
+      lines.push('    if (typeof direct === "string" && direct.length > 0) return direct;');
+      lines.push('    const prefixed = process.env["VIBECODE_VAR_" + name];');
+      lines.push('    return typeof prefixed === "string" && prefixed.length > 0 ? prefixed : undefined;');
+      lines.push("  };");
+      lines.push('  if (typeof hmac.secretVar === "string" && hmac.secretVar) {');
+      lines.push("    const val = readEnv(hmac.secretVar);");
+      lines.push('    if (val) return val;');
+      lines.push('    throw new Error("Missing HMAC secret env var " + hmac.secretVar + " (or VIBECODE_VAR_" + hmac.secretVar + ") for step " + stepId);');
+      lines.push("  }");
+      lines.push('  if (typeof hmac.secretTemplate === "string" && hmac.secretTemplate) {');
+      lines.push(t
+      ? "    const resolved = hmac.secretTemplate.replace(/\\{\\{\\s*vars\\.([^{}]+)\\s*\\}\\}/g, (_m: string, name: string) => {"
+      : "    const resolved = hmac.secretTemplate.replace(/\\{\\{\\s*vars\\.([^{}]+)\\s*\\}\\}/g, (_m, name) => {");
+      lines.push("      const v = readEnv(String(name).trim());");
+      lines.push('      if (!v) throw new Error("Missing HMAC secret env var " + String(name).trim() + " for step " + stepId);');
+      lines.push("      return v;");
+      lines.push("    });");
+      lines.push("    if (resolved.length > 0) return resolved;");
+      lines.push("  }");
+      lines.push('  throw new Error("HMAC secret for step " + stepId + " must be provided via secretVar or {{vars.NAME}} env var");');
+      lines.push("}");
+      lines.push("");
+
+      lines.push(t ? 'function timingSafeEqualStr(a: string, b: string): boolean {' : "function timingSafeEqualStr(a, b) {");
+      lines.push('  const ab = Buffer.from(a, "utf8");');
+      lines.push('  const bb = Buffer.from(b, "utf8");');
+      lines.push("  if (ab.length !== bb.length) return false;");
+      lines.push("  return crypto.timingSafeEqual(ab, bb);");
+      lines.push("}");
+      lines.push("");
+
+      lines.push(t ? 'function applyWorkflowHmacSign(hmac: Record<string, unknown>, headers: Record<string, string>, bodyText: string, stepId: string): void {' : "function applyWorkflowHmacSign(hmac, headers, bodyText, stepId) {");
+      lines.push("  const secret = resolveWorkflowHmacSecret(hmac, stepId);");
+      lines.push(t
+        ? '  const alg = (typeof hmac.algorithm === "string" ? hmac.algorithm : "sha256") as "sha256" | "sha1" | "sha512";'
+        : '  const alg = typeof hmac.algorithm === "string" ? hmac.algorithm : "sha256";');
+      lines.push(t
+        ? '  const enc = (typeof hmac.encoding === "string" ? hmac.encoding : "hex") as "hex" | "base64";'
+        : '  const enc = typeof hmac.encoding === "string" ? hmac.encoding : "hex";');
+      lines.push('  const fmt = typeof hmac.format === "string" ? hmac.format : "raw";');
+      lines.push("  const headerName = String(hmac.header);");
+      lines.push("  const tsHeader = typeof hmac.timestampHeader === \"string\" ? hmac.timestampHeader : undefined;");
+      lines.push("  for (const k of Object.keys(headers)) {");
+      lines.push("    if (k.toLowerCase() === headerName.toLowerCase() || (tsHeader && k.toLowerCase() === tsHeader.toLowerCase())) delete headers[k];");
+      lines.push("  }");
+      lines.push('  const bodyBuf = Buffer.from(bodyText, "utf8");');
+      lines.push('  const ts = typeof hmac.timestampSec === "number" ? Math.floor(hmac.timestampSec) : Math.floor(Date.now() / 1000);');
+      lines.push('  if (fmt === "stripe") {');
+      lines.push('    const payload = Buffer.concat([Buffer.from(ts + ".", "utf8"), bodyBuf]);');
+      lines.push("    const sig = crypto.createHmac(alg, secret).update(payload).digest(enc);");
+      lines.push('    headers[headerName] = "t=" + ts + ",v1=" + sig;');
+      lines.push("    if (tsHeader) headers[tsHeader] = String(ts);");
+      lines.push("    return;");
+      lines.push("  }");
+      lines.push('  const prefix = fmt === "github" ? (typeof hmac.prefix === "string" ? hmac.prefix : alg + "=") : (typeof hmac.prefix === "string" ? hmac.prefix : "");');
+      lines.push("  const digest = crypto.createHmac(alg, secret).update(bodyBuf).digest(enc);");
+      lines.push("  headers[headerName] = prefix + digest;");
+      lines.push("  if (tsHeader) headers[tsHeader] = String(ts);");
+      lines.push("}");
+      lines.push("");
+
+      lines.push(t ? "function verifyWorkflowCallbackHmac(hmac: Record<string, unknown>, headers: Record<string, string>, rawBody: Buffer, stepId: string): void {" : "function verifyWorkflowCallbackHmac(hmac, headers, rawBody, stepId) {");
+      lines.push("  const secret = resolveWorkflowHmacSecret(hmac, stepId);");
+      lines.push(t
+        ? '  const alg = (typeof hmac.algorithm === "string" ? hmac.algorithm : "sha256") as "sha256" | "sha1" | "sha512";'
+        : '  const alg = typeof hmac.algorithm === "string" ? hmac.algorithm : "sha256";');
+      lines.push(t
+        ? '  const enc = (typeof hmac.encoding === "string" ? hmac.encoding : "hex") as "hex" | "base64";'
+        : '  const enc = typeof hmac.encoding === "string" ? hmac.encoding : "hex";');
+      lines.push('  const fmt = typeof hmac.format === "string" ? hmac.format : "raw";');
+      lines.push("  const actual = headers[String(hmac.header).toLowerCase()];");
+      lines.push('  if (!actual) throw new Error("HMAC_VERIFICATION_FAILED: missing signature header " + String(hmac.header));');
+      lines.push('  if (fmt === "stripe") {');
+      lines.push(t ? "    let ts: number | null = null;" : "    let ts = null;");
+      lines.push(t ? "    const v1s: string[] = [];" : "    const v1s = [];");
+      lines.push('    for (const part of actual.split(",")) {');
+      lines.push('      const eq = part.indexOf("=");');
+      lines.push("      if (eq <= 0) continue;");
+      lines.push("      const k = part.slice(0, eq).trim();");
+      lines.push("      const v = part.slice(eq + 1).trim();");
+      lines.push('      if (k === "t" && /^-?\\d+$/.test(v)) ts = Number(v);');
+      lines.push('      else if (k === "v1" && v) v1s.push(v);');
+      lines.push("    }");
+      lines.push('    if (ts === null || v1s.length === 0) throw new Error("HMAC_VERIFICATION_FAILED: malformed stripe signature");');
+      lines.push('    const tol = typeof hmac.toleranceSec === "number" ? Math.max(0, Math.floor(hmac.toleranceSec)) : 300;');
+      lines.push('    if (Math.abs(Math.floor(Date.now() / 1000) - ts) > tol) throw new Error("HMAC_VERIFICATION_FAILED: stripe timestamp outside tolerance");');
+      lines.push('    const expected = crypto.createHmac(alg, secret).update(Buffer.concat([Buffer.from(ts + ".", "utf8"), rawBody])).digest(enc);');
+      lines.push('    const expCmp = enc === "hex" ? expected.toLowerCase() : expected;');
+      lines.push(t
+        ? '    if (!v1s.some((c: string) => timingSafeEqualStr(enc === "hex" ? c.toLowerCase() : c, expCmp))) throw new Error("HMAC_VERIFICATION_FAILED: stripe signature mismatch");'
+        : '    if (!v1s.some((c) => timingSafeEqualStr(enc === "hex" ? c.toLowerCase() : c, expCmp))) throw new Error("HMAC_VERIFICATION_FAILED: stripe signature mismatch");');
+      lines.push("    return;");
+      lines.push("  }");
+      lines.push('  const prefix = fmt === "github" ? (typeof hmac.prefix === "string" ? hmac.prefix : alg + "=") : (typeof hmac.prefix === "string" ? hmac.prefix : "");');
+      lines.push("  const digest = crypto.createHmac(alg, secret).update(rawBody).digest(enc);");
+      lines.push('  const ok = fmt === "github"');
+      lines.push('    ? (enc === "hex" ? timingSafeEqualStr(actual.toLowerCase(), (prefix + digest).toLowerCase()) : timingSafeEqualStr(actual, prefix + digest))');
+      lines.push('    : (enc === "hex" ? (prefix ? actual.startsWith(prefix) && timingSafeEqualStr(actual.slice(prefix.length).toLowerCase(), digest.toLowerCase()) : timingSafeEqualStr(actual.toLowerCase(), digest.toLowerCase())) : timingSafeEqualStr(actual, prefix + digest));');
+      lines.push('  if (!ok) throw new Error("HMAC_VERIFICATION_FAILED: signature mismatch");');
+      lines.push("}");
+      lines.push("");
+    }
+
+    lines.push(t ? "function evaluateWorkflowStepExpectations(stepId: string, expected: Record<string, unknown> | undefined, obs: { status: number; headers: Record<string, string>; text: string; json: unknown }, durationMs: number): void {" : "function evaluateWorkflowStepExpectations(stepId, expected, obs, durationMs) {");
+    lines.push("  if (!expected) return;");
+    lines.push("  if (expected.status !== undefined) {");
+    lines.push("    const acc = Array.isArray(expected.status) ? expected.status : [expected.status];");
+    lines.push('    if (!acc.includes(obs.status)) throw new Error("step " + stepId + " status expected " + JSON.stringify(acc) + ", got " + obs.status);');
+    lines.push("  }");
+    lines.push('  if (typeof expected.maxLatencyMs === "number" && durationMs > expected.maxLatencyMs) throw new Error("step " + stepId + " latency exceeded maxLatencyMs");');
+    lines.push('  if (typeof expected.bodyExact === "string" && obs.text !== expected.bodyExact) throw new Error("step " + stepId + " bodyExact mismatch");');
+    lines.push("  if (Array.isArray(expected.bodyContains)) {");
+    lines.push("    for (const n of expected.bodyContains) {");
+    lines.push('      if (!obs.text.includes(String(n))) throw new Error("step " + stepId + " body missing " + JSON.stringify(n));');
+    lines.push("    }");
+    lines.push("  }");
+    lines.push('  if (expected.headers && typeof expected.headers === "object") {');
+    lines.push(t ? "    for (const [k, v] of Object.entries(expected.headers as Record<string, string>)) {" : "    for (const [k, v] of Object.entries(expected.headers)) {");
+    lines.push("      const actual = obs.headers[k.toLowerCase()];");
+    lines.push("      const exp = String(v).toLowerCase();");
+    lines.push('      if (actual === undefined || (actual.toLowerCase() !== exp && !actual.toLowerCase().includes(exp))) throw new Error("step " + stepId + " header mismatch for " + k);');
+    lines.push("    }");
+    lines.push("  }");
+    lines.push("  if (expected.jsonSchema) {");
+    lines.push(t ? '    const errs = validateJsonSchema(obs.json, expected.jsonSchema as Record<string, unknown>);' : '    const errs = validateJsonSchema(obs.json, expected.jsonSchema);');
+    lines.push('    if (errs.length > 0) throw new Error("step " + stepId + " jsonSchema error: " + errs.join("; "));');
+    lines.push("  }");
+    lines.push("  if (expected.jsonSubset !== undefined) {");
+    lines.push("    const diffs = diffJsonSubset(expected.jsonSubset, obs.json);");
+    lines.push('    if (diffs.length > 0) throw new Error("step " + stepId + " jsonSubset error: " + diffs.join("; "));');
+    lines.push("  }");
+    lines.push("  if (Array.isArray(expected.jsonPaths)) {");
+    lines.push(t ? "    for (const jp of expected.jsonPaths as Array<{ path: string; equals?: unknown; matches?: string }>) {" : "    for (const jp of expected.jsonPaths) {");
+    lines.push("      const q = queryJsonPath(obs.json, jp.path);");
+    lines.push('      if (!q.found) throw new Error("step " + stepId + " jsonPath not found: " + jp.path);');
+    lines.push('      if (Object.prototype.hasOwnProperty.call(jp, "equals") && JSON.stringify(q.value) !== JSON.stringify(jp.equals)) throw new Error("step " + stepId + " jsonPath equals mismatch: " + jp.path);');
+    lines.push('      if (typeof jp.matches === "string" && !new RegExp(jp.matches).test(String(q.value))) throw new Error("step " + stepId + " jsonPath regex mismatch: " + jp.path);');
+    lines.push("    }");
+    lines.push("  }");
+    lines.push("}");
+    lines.push("");
+
+    lines.push(t ? "function extractWorkflowStepVars(extract: Record<string, string>, obs: { status: number; headers: Record<string, string>; json: unknown }, vars: Record<string, unknown>): Record<string, unknown> {" : "function extractWorkflowStepVars(extract, obs, vars) {");
+    lines.push(t ? "  const out: Record<string, unknown> = {};" : "  const out = {};");
+    lines.push("  for (const [k, expr] of Object.entries(extract)) {");
+    lines.push('    if (expr.toLowerCase() === "status") { out[k] = obs.status; vars[k] = obs.status; }');
+    lines.push('    else if (/^header:/i.test(expr)) {');
+    lines.push("      const hk = expr.slice(7).trim().toLowerCase();");
+    lines.push('      if (!Object.prototype.hasOwnProperty.call(obs.headers, hk)) throw new Error("extract " + k + " header not found: " + hk);');
+    lines.push("      out[k] = obs.headers[hk]; vars[k] = out[k];");
+    lines.push('    } else if (expr.startsWith("$")) {');
+    lines.push("      const q = queryJsonPath(obs.json, expr);");
+    lines.push('      if (!q.found) throw new Error("extract " + k + " jsonPath not found: " + expr);');
+    lines.push("      out[k] = q.value; vars[k] = q.value;");
+    lines.push("    }");
+    lines.push("  }");
+    lines.push("  return out;");
+    lines.push("}");
+    lines.push("");
+
+    if (anyWorkflowCallback) {
+      lines.push(t ? "interface WorkflowCallbackRoute { stepId: string; expectedMethod: string; fullPath: string; url: string; queue: Array<{ rawBody: Buffer; text: string; json: unknown; headers: Record<string, string> }>; waiters: Array<(d: { rawBody: Buffer; text: string; json: unknown; headers: Record<string, string> }) => void>; }" : "// callback route container");
+      lines.push(t ? "async function startWorkflowCallbackServer(steps: Array<Record<string, unknown>>): Promise<{ server: http.Server; baseUrl: string; routes: WorkflowCallbackRoute[]; routeMap: Map<Record<string, unknown>, WorkflowCallbackRoute>; cancelWaiters: Set<() => void> }> {" : "async function startWorkflowCallbackServer(steps) {");
+      lines.push('  const nonce = Math.random().toString(16).slice(2) + Date.now().toString(16);');
+      lines.push(t ? "  const routes: WorkflowCallbackRoute[] = [];" : "  const routes = [];");
+      lines.push(t ? "  const routeMap = new Map<Record<string, unknown>, WorkflowCallbackRoute>();" : "  const routeMap = new Map();");
+      lines.push(t ? "  const cancelWaiters = new Set<() => void>();" : "  const cancelWaiters = new Set();");
+      lines.push(t ? "  const server = http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {" : "  const server = http.createServer((req, res) => {");
+      lines.push('    req.on("error", () => { if (!res.headersSent) res.writeHead(400, { "Content-Type": "application/json" }); res.end(); });');
+      lines.push('    const method = String(req.method || "GET").trim().toUpperCase();');
+      lines.push('    let pathname = "/";');
+      lines.push('    try { pathname = new URL(req.url || "/", "http://127.0.0.1").pathname; } catch { res.writeHead(404); res.end(); return; }');
+      lines.push("    const route = routes.find((r) => r.fullPath === pathname && r.expectedMethod === method);");
+      lines.push('    if (!route) { res.writeHead(404, { "Content-Type": "application/json" }); res.end(\'{"error":"not_found"}\'); return; }');
+      lines.push(t ? "    const chunks: Buffer[] = [];" : "    const chunks = [];");
+      lines.push("    let total = 0;");
+      lines.push("    let tooLarge = false;");
+      lines.push(t ? '    req.on("data", (chunk: Buffer | string) => {' : '    req.on("data", (chunk) => {');
+      lines.push("      if (tooLarge) return;");
+      lines.push("      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);");
+      lines.push("      total += buf.length;");
+      lines.push('      if (total > 1048576) { tooLarge = true; chunks.length = 0; if (!res.headersSent) { res.writeHead(413, { "Content-Type": "application/json", "Connection": "close" }); res.end(\'{"error":"payload_too_large"}\'); } const gt = setTimeout(() => { if (!req.destroyed) req.destroy(); }, 2000); gt.unref?.(); req.once("end", () => clearTimeout(gt)); req.once("close", () => clearTimeout(gt)); return; }');
+      lines.push("      chunks.push(buf);");
+      lines.push("    });");
+      lines.push('    req.on("end", () => {');
+      lines.push("      if (tooLarge) return;");
+      lines.push('      if (route.waiters.length === 0 && route.queue.length >= 64) { res.writeHead(429); res.end(\'{"error":"too_many_requests"}\'); return; }');
+      lines.push("      const rawBody = Buffer.concat(chunks);");
+      lines.push('      const text = rawBody.toString("utf8");');
+      lines.push(t ? "      let json: unknown = null;" : "      let json = null;");
+      lines.push("      if (text) { try { json = JSON.parse(text); } catch { /* ignore */ } }");
+      lines.push(t ? "      const headers: Record<string, string> = {};" : "      const headers = {};");
+      lines.push("      for (const [hk, hv] of Object.entries(req.headers)) {");
+      lines.push("        const lk = hk.toLowerCase();");
+      lines.push('        if (!lk || lk === "__proto__" || lk === "constructor" || lk === "prototype" || hv === undefined) continue;');
+      lines.push('        headers[lk] = Array.isArray(hv) ? hv.join(", ") : String(hv);');
+      lines.push("      }");
+      lines.push("      const delivery = { rawBody, text, json, headers };");
+      lines.push("      const w = route.waiters.shift();");
+      lines.push("      if (w) w(delivery); else route.queue.push(delivery);");
+      lines.push('      res.writeHead(200, { "Content-Type": "application/json" });');
+      lines.push('      res.end(\'{"ok":true}\');');
+      lines.push("    });");
+      lines.push("  });");
+      lines.push("  server.requestTimeout = 30000;");
+      lines.push("  server.headersTimeout = 10000;");
+      lines.push(t
+        ? '  await new Promise<void>((resolve, reject) => { const onErr = (err: Error) => { server.off("listening", onListen); reject(err); }; const onListen = () => { server.off("error", onErr); resolve(); }; server.once("error", onErr); server.once("listening", onListen); server.listen(0, "127.0.0.1"); });'
+        : '  await new Promise((resolve, reject) => { const onErr = (err) => { server.off("listening", onListen); reject(err); }; const onListen = () => { server.off("error", onErr); resolve(); }; server.once("error", onErr); server.once("listening", onListen); server.listen(0, "127.0.0.1"); });');
+      lines.push('  server.on("error", () => {});');
+      lines.push("  const addr = server.address();");
+      lines.push('  if (!addr || typeof addr === "string") throw new Error("Failed to bind callback server");');
+      lines.push('  const baseUrl = "http://127.0.0.1:" + addr.port + "/_cb/" + nonce;');
+      lines.push("  let idx = 0;");
+      lines.push("  for (const step of steps) {");
+      lines.push('    if (!step.callback || typeof step.callback !== "object") continue;');
+      lines.push(t ? "    const cb = step.callback as Record<string, unknown>;" : "    const cb = step.callback;");
+      lines.push('    const expectedMethod = typeof cb.method === "string" ? cb.method.toUpperCase() : "POST";');
+      lines.push('    const rawRouteInput = typeof cb.path === "string" ? cb.path : "/";');
+      lines.push('    const noQuery = (rawRouteInput.split(/[?#]/, 1)[0] || "/").trim() || "/";');
+      lines.push('    const withSlash = noQuery.startsWith("/") ? noQuery : "/" + noQuery;');
+      lines.push('    const normRoute = withSlash.replace(/\\/{2,}/g, "/") || "/";');
+      lines.push('    const slug = String(step.id || "step").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "step";');
+      lines.push('    const fullPath = "/_cb/" + nonce + "/" + idx + "-" + slug + (normRoute === "/" ? "" : normRoute);');
+      lines.push('    const url = "http://127.0.0.1:" + addr.port + fullPath;');
+      lines.push("    const r = { stepId: String(step.id), expectedMethod, fullPath, url, queue: [], waiters: [] };");
+      lines.push("    routes.push(r);");
+      lines.push("    routeMap.set(step, r);");
+      lines.push("    idx += 1;");
+      lines.push("  }");
+      lines.push("  return { server, baseUrl, routes, routeMap, cancelWaiters };");
+      lines.push("}");
+      lines.push("");
+    }
+
+    lines.push(t ? "async function runHttpWorkflowSpec(base: string, spec: Record<string, unknown>): Promise<void> {" : "async function runHttpWorkflowSpec(base, spec) {");
+    lines.push(t ? "  const steps = (Array.isArray(spec.steps) ? spec.steps : []) as Array<Record<string, unknown>>;" : "  const steps = Array.isArray(spec.steps) ? spec.steps : [];");
+    lines.push(t ? "  const finallySteps = (Array.isArray(spec.finallySteps) ? spec.finallySteps : []) as Array<Record<string, unknown>>;" : "  const finallySteps = Array.isArray(spec.finallySteps) ? spec.finallySteps : [];");
+    lines.push(t ? "  const vars: Record<string, unknown> = { ...((spec.vars || {}) as Record<string, unknown>) };" : "  const vars = { ...(spec.vars || {}) };");
+    lines.push(t ? "  const stepsScope: Record<string, { status: number; headers: Record<string, string>; body: unknown; text: string; extracted: Record<string, unknown> }> = {};" : "  const stepsScope = {};");
+    lines.push(t ? '  const callbackScope: { baseUrl: string; url: string; byStepId: Record<string, string> } = { baseUrl: "", url: "", byStepId: {} };' : '  const callbackScope = { baseUrl: "", url: "", byStepId: {} };');
+    lines.push("  const scope = { vars, steps: stepsScope, callback: callbackScope };");
+    lines.push(t ? "  const cookies = new Map<string, string>();" : "  const cookies = new Map();");
+    lines.push("  const useJar = spec.cookieJar !== false;");
+    lines.push('  const workflowTimeoutMs = typeof spec.timeoutMs === "number" ? spec.timeoutMs : 10000;');
+    if (anyWorkflowCallback) {
+      lines.push(t ? "  let cbState: Awaited<ReturnType<typeof startWorkflowCallbackServer>> | null = null;" : "  let cbState = null;");
+      lines.push("  let cbCursor = 0;");
+      lines.push("  if (spec.usesCallback) {");
+      lines.push("    cbState = await startWorkflowCallbackServer([...steps, ...finallySteps]);");
+      lines.push("    callbackScope.baseUrl = cbState.baseUrl;");
+      lines.push("    for (const r of cbState.routes) callbackScope.byStepId[r.stepId] = r.url;");
+      lines.push("    callbackScope.url = cbState.routes[0]?.url ?? cbState.baseUrl;");
+      lines.push("  }");
+    }
+    lines.push(t ? "  const runOne = async (step: Record<string, unknown>): Promise<void> => {" : "  const runOne = async (step) => {");
+    lines.push('    const stepId = String(step.id || "step");');
+    if (anyWorkflowCallback) {
+      lines.push("    if (step.callback && cbState) {");
+      lines.push("      const route = cbState.routeMap.get(step);");
+      lines.push('      if (!route) throw new Error("Callback route missing for step " + stepId);');
+      lines.push(t ? "      const cb = step.callback as Record<string, unknown>;" : "      const cb = step.callback;");
+      lines.push('      const cbTimeoutMs = typeof cb.timeoutMs === "number" ? cb.timeoutMs : typeof step.timeoutMs === "number" ? step.timeoutMs : workflowTimeoutMs;');
+      lines.push(t ? "      const resolvedExpected = step.expected ? (interpolateWorkflow(step.expected, scope) as Record<string, unknown>) : undefined;" : "      const resolvedExpected = step.expected ? interpolateWorkflow(step.expected, scope) : undefined;");
+      lines.push("      const cbStart = Date.now();");
+      lines.push("      try {");
+      lines.push("        let delivery = route.queue.shift() ?? null;");
+      lines.push("        if (!delivery) {");
+      lines.push(t ? "          delivery = await new Promise<{ rawBody: Buffer; text: string; json: unknown; headers: Record<string, string> } | null>((resolve) => {" : "          delivery = await new Promise((resolve) => {");
+      lines.push("            let done = false;");
+      lines.push(t ? "            const onWait = (d: { rawBody: Buffer; text: string; json: unknown; headers: Record<string, string> }): void => { if (!done) { done = true; clearTimeout(timer); cbState?.cancelWaiters.delete(cancel); resolve(d); } };" : "            const onWait = (d) => { if (!done) { done = true; clearTimeout(timer); cbState?.cancelWaiters.delete(cancel); resolve(d); } };");
+      lines.push("            const cancel = () => { if (!done) { done = true; clearTimeout(timer); const i = route.waiters.indexOf(onWait); if (i >= 0) route.waiters.splice(i, 1); cbState?.cancelWaiters.delete(cancel); resolve(null); } };");
+      lines.push("            const timer = setTimeout(cancel, cbTimeoutMs);");
+      lines.push("            cbState?.cancelWaiters.add(cancel);");
+      lines.push("            route.waiters.push(onWait);");
+      lines.push("          });");
+      lines.push("        }");
+      lines.push('        if (!delivery) throw new Error("CALLBACK_TIMEOUT: step " + stepId + " timed out after " + cbTimeoutMs + "ms");');
+      if (anyWorkflowHmac) {
+        lines.push(t
+          ? '        if (cb.hmac && typeof cb.hmac === "object") verifyWorkflowCallbackHmac(cb.hmac as Record<string, unknown>, delivery.headers, delivery.rawBody, stepId);'
+          : '        if (cb.hmac && typeof cb.hmac === "object") verifyWorkflowCallbackHmac(cb.hmac, delivery.headers, delivery.rawBody, stepId);');
+      }
+      lines.push("        const obs = { status: 200, headers: delivery.headers, text: delivery.text, json: delivery.json };");
+      lines.push(t ? '        const extracted = extractWorkflowStepVars((step.extract || {}) as Record<string, string>, obs, vars);' : '        const extracted = extractWorkflowStepVars(step.extract || {}, obs, vars);');
+      lines.push("        stepsScope[stepId] = { status: 200, headers: obs.headers, body: obs.json, text: obs.text, extracted };");
+      lines.push("        evaluateWorkflowStepExpectations(stepId, resolvedExpected, obs, Date.now() - cbStart);");
+      lines.push("      } finally {");
+      lines.push("        cbCursor += 1;");
+      lines.push("        callbackScope.url = cbState.routes[cbCursor]?.url ?? cbState.routes[cbState.routes.length - 1]?.url ?? cbState.baseUrl;");
+      lines.push("      }");
+      lines.push("      return;");
+      lines.push("    }");
+    }
+    lines.push('    if (!base) throw new Error("Missing target URL for http_workflow step " + stepId);');
+    lines.push('    const method = String(step.method || "GET").toUpperCase();');
+    lines.push(t ? "    const poll = step.poll && typeof step.poll === \"object\" ? (step.poll as Record<string, unknown>) : null;" : '    const poll = step.poll && typeof step.poll === "object" ? step.poll : null;');
+    lines.push('    const intervalMs = poll && typeof poll.intervalMs === "number" ? Math.min(5000, Math.max(10, Math.floor(poll.intervalMs))) : 100;');
+    lines.push('    const maxAttempts = poll ? (typeof poll.maxAttempts === "number" ? Math.min(100, Math.max(1, Math.floor(poll.maxAttempts))) : 10) : 1;');
+    lines.push('    const maxDurationMs = poll && typeof poll.maxDurationMs === "number" ? Math.min(60000, Math.max(50, Math.floor(poll.maxDurationMs))) : 5000;');
+    lines.push("    const pollStart = Date.now();");
+    lines.push('    let lastErr = "poll condition not met";');
+    lines.push("    for (let attempt = 1; attempt <= maxAttempts; attempt++) {");
+    lines.push('      const rPath = String(interpolateWorkflow(step.path || "/", scope));');
+    lines.push(t ? "      const rQuery = interpolateWorkflow(step.query || {}, scope) as Record<string, string>;" : "      const rQuery = interpolateWorkflow(step.query || {}, scope);");
+    lines.push("      const url = buildRequestUrl(base, rPath, rQuery);");
+    lines.push(t ? "      const rawHdrs = interpolateWorkflow(step.headers || {}, scope) as Record<string, string>;" : "      const rawHdrs = interpolateWorkflow(step.headers || {}, scope);");
+    lines.push(t ? "      const headers: Record<string, string> = step.hadSensitiveHeaders ? applyOptionalAuthHeader(rawHdrs) : { ...rawHdrs };" : "      const headers = step.hadSensitiveHeaders ? applyOptionalAuthHeader(rawHdrs) : { ...rawHdrs };");
+    if (!anySensitiveHeaders) {
+      lines[lines.length - 1] = t ? "      const headers: Record<string, string> = { ...rawHdrs };" : "      const headers = { ...rawHdrs };";
+    }
+    lines.push("      if (useJar && cookies.size > 0) {");
+    lines.push('        const jarVal = [...cookies.entries()].map(([k, v]) => k + "=" + v).join("; ");');
+    lines.push('        const cookieKey = Object.keys(headers).find((k) => k.toLowerCase() === "cookie") || "Cookie";');
+    lines.push('        headers[cookieKey] = headers[cookieKey] ? headers[cookieKey] + "; " + jarVal : jarVal;');
+    lines.push("      }");
+    lines.push("      const hasBody = Boolean(step.hasBody) && method !== \"GET\" && method !== \"HEAD\";");
+    lines.push("      const rBody = hasBody ? interpolateWorkflow(step.body, scope) : undefined;");
+    lines.push('      const bodyText = !hasBody ? "" : typeof rBody === "string" ? rBody : JSON.stringify(rBody);');
+    lines.push('      if (hasBody && typeof rBody !== "string" && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) headers["Content-Type"] = "application/json";');
+    if (anyWorkflowHmac) {
+      lines.push(t ? '      if (step.hmacSign && typeof step.hmacSign === "object") applyWorkflowHmacSign(step.hmacSign as Record<string, unknown>, headers, bodyText, stepId);' : '      if (step.hmacSign && typeof step.hmacSign === "object") applyWorkflowHmacSign(step.hmacSign, headers, bodyText, stepId);');
+    }
+    lines.push("      const ctrl = new AbortController();");
+    lines.push('      const stepTimeoutMs = typeof step.timeoutMs === "number" ? step.timeoutMs : workflowTimeoutMs;');
+    lines.push("      const timer = setTimeout(() => ctrl.abort(), stepTimeoutMs);");
+    lines.push("      const t0 = Date.now();");
+    lines.push(t ? "      let res: Response | null = null;" : "      let res = null;");
+    lines.push('      let text = "";');
+    lines.push(t ? "      let fetchErr: unknown = null;" : "      let fetchErr = null;");
+    lines.push("      try {");
+    lines.push("        res = await fetch(url, { method, headers, ...(hasBody ? { body: bodyText } : {}), signal: ctrl.signal });");
+    lines.push("        text = await res.text();");
+    lines.push("      } catch (err) {");
+    lines.push("        fetchErr = err;");
+    lines.push("      } finally { clearTimeout(timer); }");
+    lines.push("      if (fetchErr || !res) {");
+    lines.push('        if (!poll) throw (fetchErr instanceof Error ? fetchErr : new Error(String(fetchErr || "request failed")));');
+    lines.push('        lastErr = fetchErr instanceof Error ? fetchErr.message : String(fetchErr || "request failed");');
+    lines.push("        const rem = maxDurationMs - (Date.now() - pollStart);");
+    lines.push("        if (attempt >= maxAttempts || rem <= 0) break;");
+    lines.push(t
+      ? "        await new Promise<void>((r) => setTimeout(r, Math.min(intervalMs, rem)));"
+      : "        await new Promise((r) => setTimeout(r, Math.min(intervalMs, rem)));");
+    lines.push("        continue;");
+    lines.push("      }");
+    lines.push("      const durationMs = Date.now() - t0;");
+    lines.push(t ? "      const resHeaders: Record<string, string> = {};" : "      const resHeaders = {};");
+    lines.push(t
+      ? "      res.headers.forEach((v: string, k: string) => { resHeaders[k.toLowerCase()] = v; });"
+      : "      res.headers.forEach((v, k) => { resHeaders[k.toLowerCase()] = v; });");
+    lines.push("      if (useJar) {");
+    lines.push(t
+      ? "        const getSc = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;"
+      : "        const getSc = res.headers.getSetCookie;");
+    lines.push('        const scList = typeof getSc === "function" ? getSc.call(res.headers) : resHeaders["set-cookie"] ? [resHeaders["set-cookie"]] : [];');
+    lines.push("        for (const sc of scList) {");
+    lines.push('          const first = sc.split(";")[0] || "";');
+    lines.push('          const eq = first.indexOf("=");');
+    lines.push("          if (eq > 0) cookies.set(first.slice(0, eq).trim(), first.slice(eq + 1).trim());");
+    lines.push("        }");
+    lines.push("      }");
+    lines.push(t ? "      let json: unknown = null;" : "      let json = null;");
+    lines.push("      if (text) { try { json = JSON.parse(text); } catch { /* non-JSON */ } }");
+    lines.push("      const obs = { status: res.status, headers: resHeaders, text, json };");
+    lines.push(t ? "      const resolvedExpected = step.expected ? (interpolateWorkflow(step.expected, scope) as Record<string, unknown>) : undefined;" : "      const resolvedExpected = step.expected ? interpolateWorkflow(step.expected, scope) : undefined;");
+    lines.push("      if (poll) {");
+    lines.push("        let ok = true;");
+    lines.push('        const hasUntil = poll.untilStatus !== undefined || (Array.isArray(poll.untilJsonPath) && poll.untilJsonPath.length > 0) || poll.untilBodyContains !== undefined;');
+    lines.push("        if (!hasUntil) {");
+    lines.push("          if (resolvedExpected && resolvedExpected.status !== undefined) {");
+    lines.push("            const acc = Array.isArray(resolvedExpected.status) ? resolvedExpected.status : [resolvedExpected.status];");
+    lines.push("            if (!acc.includes(obs.status)) { ok = false; lastErr = \"status \" + obs.status; }");
+    lines.push('          } else if (obs.status < 200 || obs.status >= 300) { ok = false; lastErr = "status " + obs.status; }');
+    lines.push("        } else {");
+    lines.push("          if (poll.untilStatus !== undefined) {");
+    lines.push("            const acc = Array.isArray(poll.untilStatus) ? poll.untilStatus : [poll.untilStatus];");
+    lines.push('            if (!acc.includes(obs.status)) { ok = false; lastErr = "untilStatus " + obs.status; }');
+    lines.push("          }");
+    lines.push("          if (ok && poll.untilBodyContains !== undefined) {");
+    lines.push("            const needles = Array.isArray(poll.untilBodyContains) ? poll.untilBodyContains : [poll.untilBodyContains];");
+    lines.push('            for (const n of needles) if (!obs.text.includes(String(n))) { ok = false; lastErr = "missing body " + String(n); break; }');
+    lines.push("          }");
+    lines.push("          if (ok && Array.isArray(poll.untilJsonPath)) {");
+    lines.push(t ? "            for (const jp of poll.untilJsonPath as Array<{ path: string; equals?: unknown; matches?: string }>) {" : "            for (const jp of poll.untilJsonPath) {");
+    lines.push("              const q = queryJsonPath(obs.json, jp.path);");
+    lines.push('              if (!q.found) { ok = false; lastErr = "missing " + jp.path; break; }');
+    lines.push('              if (Object.prototype.hasOwnProperty.call(jp, "equals") && JSON.stringify(q.value) !== JSON.stringify(jp.equals)) { ok = false; lastErr = jp.path + " != " + JSON.stringify(jp.equals); break; }');
+    lines.push('              if (typeof jp.matches === "string" && !new RegExp(jp.matches).test(String(q.value))) { ok = false; lastErr = jp.path + " !~ /" + jp.matches + "/"; break; }');
+    lines.push("            }");
+    lines.push("          }");
+    lines.push("        }");
+    lines.push("        if (!ok) {");
+    lines.push("          const rem = maxDurationMs - (Date.now() - pollStart);");
+    lines.push("          if (attempt >= maxAttempts || rem <= 0) break;");
+    lines.push(t
+      ? "          await new Promise<void>((r) => setTimeout(r, Math.min(intervalMs, rem)));"
+      : "          await new Promise((r) => setTimeout(r, Math.min(intervalMs, rem)));");
+    lines.push("          continue;");
+    lines.push("        }");
+    lines.push("      }");
+    lines.push(t ? "      const extracted = extractWorkflowStepVars((step.extract || {}) as Record<string, string>, obs, vars);" : "      const extracted = extractWorkflowStepVars(step.extract || {}, obs, vars);");
+    lines.push("      stepsScope[stepId] = { status: obs.status, headers: obs.headers, body: obs.json, text: obs.text, extracted };");
+    lines.push("      evaluateWorkflowStepExpectations(stepId, resolvedExpected, obs, durationMs);");
+    lines.push("      return;");
+    lines.push("    }");
+    lines.push('    throw new Error("POLL_TIMEOUT: step " + stepId + " exhausted: " + lastErr);');
+    lines.push("  };");
+    lines.push("  try {");
+    lines.push(t ? "    let wfErr: unknown = null;" : "    let wfErr = null;");
+    lines.push("    try {");
+    lines.push("      for (const step of steps) await runOne(step);");
+    lines.push("    } catch (err) {");
+    lines.push("      wfErr = err;");
+    lines.push("    }");
+    lines.push("    for (const fStep of finallySteps) {");
+    lines.push("      try { await runOne(fStep); } catch (err) { if (!wfErr) wfErr = err; }");
+    lines.push("    }");
+    lines.push("    if (wfErr) throw wfErr;");
+    lines.push("  } finally {");
+    if (anyWorkflowCallback) {
+      lines.push("    const srv = cbState?.server;");
+      lines.push("    if (cbState) { for (const c of cbState.cancelWaiters) c(); cbState.cancelWaiters.clear(); }");
+      lines.push("    srv?.closeAllConnections?.();");
+      lines.push(t ? "    if (srv) await new Promise<void>((resolve) => srv.close(() => resolve()));" : "    if (srv) await new Promise((resolve) => srv.close(() => resolve()));");
+    }
+    lines.push("  }");
     lines.push("}");
     lines.push("");
   }
@@ -1629,6 +2539,20 @@ function emitJsTestBody(
     return;
   }
 
+  if (spec.type === "http_workflow") {
+    lines.push(`    const base = resolveTarget("http_workflow", ${safeJsonLiteral(spec.defaultTarget)});`);
+    lines.push(`    await runHttpWorkflowSpec(base, ${safeJsonLiteral({
+      steps: spec.steps,
+      finallySteps: spec.finallySteps,
+      vars: spec.vars,
+      cookieJar: spec.cookieJar,
+      timeoutMs: spec.timeoutMs,
+      callbackServer: spec.callbackServer,
+      usesCallback: spec.usesCallback
+    })});`);
+    return;
+  }
+
   if (spec.type === "web_route") {
     lines.push(`    const base = resolveTarget("web_route", ${safeJsonLiteral(spec.defaultTarget)});`);
     lines.push(`    const url = buildRequestUrl(base, ${safeJsonLiteral(spec.routePath)});`);
@@ -1704,25 +2628,36 @@ function generateNodeTestOrVitest(
   const isVitest = format === "vitest";
   const typesUsed = new Set<ExportableType>(specs.map((s) => s.type));
   const anySensitiveHeaders = specs.some(
-    (s) => (s.type === "http" || s.type === "http_stream" || s.type === "web_route") && s.hadSensitiveHeaders
+    (s) => (s.type === "http" || s.type === "http_stream" || s.type === "http_workflow" || s.type === "web_route") && s.hadSensitiveHeaders
   );
+  const anyWorkflowCallback = specs.some((s) => s.type === "http_workflow" && s.usesCallback);
+  const anyWorkflowHmac = specs.some((s) => s.type === "http_workflow" && s.usesHmac);
   const defaultTarget = resolveDefaultTargetForContract(contract, options.target);
   const lines: string[] = [];
 
   lines.push(...buildHeaderLines("//", contract, options, skippedIds, includeSkippedComments));
   lines.push("");
 
+  const needsAssertOrExpect = specs.some((s) => s.type !== "http_workflow");
   if (isVitest) {
-    lines.push('import { describe, it, expect } from "vitest";');
+    lines.push(needsAssertOrExpect ? 'import { describe, it, expect } from "vitest";' : 'import { describe, it } from "vitest";');
   } else {
     lines.push('import test, { describe } from "node:test";');
-    lines.push('import assert from "node:assert/strict";');
+    if (needsAssertOrExpect) {
+      lines.push('import assert from "node:assert/strict";');
+    }
   }
   if (typesUsed.has("command")) {
     lines.push('import { spawnSync } from "node:child_process";');
   }
+  if (anyWorkflowHmac) {
+    lines.push('import crypto from "node:crypto";');
+  }
   if (typesUsed.has("repo_exports")) {
     lines.push('import fs from "node:fs";');
+  }
+  if (anyWorkflowCallback) {
+    lines.push('import http from "node:http";');
   }
   if (typesUsed.has("command") || typesUsed.has("repo_exports")) {
     lines.push('import path from "node:path";');
@@ -1735,7 +2670,7 @@ function generateNodeTestOrVitest(
   lines.push("");
 
   if (specs.length > 0) {
-    emitJsSharedHelpers(lines, typesUsed, anySensitiveHeaders, isVitest);
+    emitJsSharedHelpers(lines, typesUsed, anySensitiveHeaders, anyWorkflowCallback, anyWorkflowHmac, isVitest);
   }
 
   const suiteTitle = sanitizeFreeText(contract.target?.name || "vibecode-contract");
@@ -1746,6 +2681,7 @@ function generateNodeTestOrVitest(
     const isAsync =
       spec.type === "http" ||
       spec.type === "http_stream" ||
+      spec.type === "http_workflow" ||
       spec.type === "web_route" ||
       spec.type === "repo_exports";
     lines.push(`  ${testFn}(${safeJsonLiteral(label)}, ${isAsync ? "async " : ""}() => {`);
@@ -1800,7 +2736,7 @@ function generatePytest(
     lines.push("import shlex");
     lines.push("import subprocess");
   }
-  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("web_route")) {
+  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("http_workflow") || typesUsed.has("web_route")) {
     lines.push("import time");
     lines.push("import urllib.error");
     lines.push("import urllib.parse");
@@ -1998,7 +2934,7 @@ function generatePytest(
     lines.push("");
   }
 
-  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("web_route")) {
+  if (typesUsed.has("http") || typesUsed.has("http_stream") || typesUsed.has("http_workflow") || typesUsed.has("web_route")) {
     lines.push("def build_url(base, route_path, query=None):");
     lines.push('    norm_base = base if re.match(r"^https?://", base, re.I) else "http://" + base');
     lines.push('    url = route_path if re.match(r"^https?://", route_path, re.I) else urllib.parse.urljoin(norm_base.rstrip("/") + "/", route_path.lstrip("/"))');

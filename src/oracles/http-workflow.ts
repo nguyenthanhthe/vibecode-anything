@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { safeFetchBounded } from "../core/http-client.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
@@ -25,6 +27,9 @@ import { collectRuntimeSecretValues, mergeRuntimeVars } from "../core/target-map
 import { mergeHeaders } from "../ingestors/trace.js";
 import type {
   HttpResponseObservation,
+  HttpWorkflowCallbackSpec,
+  HttpWorkflowHmacSpec,
+  HttpWorkflowPollSpec,
   Invariant,
   JsonPathAssertion,
   JsonSchema,
@@ -32,6 +37,12 @@ import type {
   OracleInvariantOutcome,
   VerifyDeps
 } from "../core/types.js";
+
+export type {
+  HttpWorkflowCallbackSpec,
+  HttpWorkflowHmacSpec,
+  HttpWorkflowPollSpec
+};
 
 export interface HttpWorkflowStepExpected {
   status?: number | number[];
@@ -47,13 +58,16 @@ export interface HttpWorkflowStepExpected {
 export interface HttpWorkflowStep {
   id: string;
   method?: string;
-  path: string;
+  path?: string;
   query?: Record<string, string | number | boolean>;
   headers?: Record<string, string>;
   body?: unknown;
   timeoutMs?: number;
   extract?: Record<string, string>;
   expected?: HttpWorkflowStepExpected;
+  poll?: HttpWorkflowPollSpec;
+  callback?: HttpWorkflowCallbackSpec;
+  hmacSign?: HttpWorkflowHmacSpec;
 }
 
 export interface HttpWorkflowInput {
@@ -62,6 +76,7 @@ export interface HttpWorkflowInput {
   vars?: Record<string, string>;
   cookieJar?: boolean;
   timeoutMs?: number;
+  callbackServer?: boolean;
 }
 
 export interface WorkflowStepSummary {
@@ -70,6 +85,8 @@ export interface WorkflowStepSummary {
   url: string;
   status?: number;
   durationMs: number;
+  attempts?: number;
+  elapsedMs?: number;
   passed: boolean;
   phase: "main" | "finally";
   failures: string[];
@@ -83,9 +100,16 @@ export interface WorkflowStepRecord {
   extracted: Record<string, unknown>;
 }
 
+export interface WorkflowCallbackScope {
+  baseUrl?: string;
+  url?: string;
+  byStepId?: Map<string, string> | Record<string, string>;
+}
+
 export interface WorkflowScope {
   steps?: Map<string, WorkflowStepRecord> | Record<string, WorkflowStepRecord>;
   vars?: Map<string, unknown> | Record<string, unknown>;
+  callback?: WorkflowCallbackScope | Record<string, unknown>;
 }
 
 interface StoredCookie {
@@ -114,6 +138,8 @@ const MAX_COOKIE_PATH_BYTES = 1024;
 const MAX_COOKIE_DOMAIN_BYTES = 255;
 const MAX_SET_COOKIE_HEADER_BYTES = 64 * 1024;
 const MAX_SINGLE_COOKIE_RAW_BYTES = 8192;
+const MAX_CALLBACK_QUEUE = 64;
+const MAX_CALLBACK_BODY_BYTES = 1024 * 1024;
 const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
 const COOKIE_DOMAIN_RE = /^[a-z0-9.-]+$/;
 // eslint-disable-next-line no-control-regex
@@ -122,10 +148,18 @@ const TEMPLATE_SINGLE_RE = /^\{\{([^{}]+)\}\}$/;
 const TEMPLATE_GLOBAL_RE = /\{\{([^{}]+)\}\}/g;
 const FORBIDDEN_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
 const WORKFLOW_SECRET_OPTS = {} as const;
+const VALID_HMAC_ALGORITHMS = new Set(["sha256", "sha1", "sha512"]);
+const VALID_HMAC_ENCODINGS = new Set(["hex", "base64"]);
+const VALID_HMAC_FORMATS = new Set(["raw", "github", "stripe"]);
 
 const isObject = isRecordSafe;
 const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
 const posInt = (v: unknown, fb: number): number => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fb;
+const clampInt = (v: unknown, fb: number, min: number, max: number): number => {
+  if (typeof v !== "number" || !Number.isFinite(v)) return fb;
+  return Math.min(max, Math.max(min, Math.floor(v)));
+};
+const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 const isIp = (host: string): boolean => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
 const domainMatches = (host: string, dom: string): boolean => host === dom || (!isIp(host) && !isIp(dom) && host.endsWith(`.${dom}`));
 const pathMatches = (p: string, cp: string): boolean => p === cp || (p.startsWith(cp) && (cp.endsWith("/") || p[cp.length] === "/"));
@@ -335,6 +369,33 @@ function resolveExpression(rawExpr: string, scope: WorkflowScope): { found: bool
     return base.found ? walkPath(base.value, tokens.slice(1)) : { found: false, value: undefined };
   }
 
+  if (expr.startsWith("callback.")) {
+    const cb = scope.callback;
+    if (!cb || !isObject(cb)) return { found: false, value: undefined };
+    const after = expr.slice(9);
+    if (after === "baseUrl") {
+      const val = safeOwnProp(cb, "baseUrl");
+      return typeof val === "string" && val.length > 0 ? { found: true, value: val } : { found: false, value: undefined };
+    }
+    if (after === "url") {
+      const val = safeOwnProp(cb, "url");
+      return typeof val === "string" && val.length > 0 ? { found: true, value: val } : { found: false, value: undefined };
+    }
+    if (after.endsWith(".url")) {
+      const stepId = after.slice(0, -4);
+      if (!stepId || isForbiddenObjectKey(stepId)) return { found: false, value: undefined };
+      const byStepId = safeOwnProp(cb, "byStepId") as Map<string, string> | Record<string, string> | undefined;
+      const mapped = readScope(byStepId, stepId);
+      if (mapped.found && typeof mapped.value === "string") return { found: true, value: mapped.value };
+      const directStep = readScope(cb as Record<string, unknown>, stepId);
+      if (directStep.found && isObject(directStep.value)) {
+        const u = safeOwnProp(directStep.value, "url");
+        if (typeof u === "string" && u.length > 0) return { found: true, value: u };
+      }
+      return { found: false, value: undefined };
+    }
+  }
+
   if (expr.startsWith("steps.")) {
     const after = expr.slice(6);
     const dot = after.indexOf(".");
@@ -460,14 +521,721 @@ async function nativeFetchWithCookies(
   return { status: res.status, headers: res.headers, text: res.text, json: res.json, setCookies };
 }
 
+function hasForbiddenOwnKeysDeep(value: unknown, depth = 0): boolean {
+  if (depth > MAX_DEPTH || value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (hasForbiddenOwnKeysDeep(value[i], depth + 1)) return true;
+    }
+    return false;
+  }
+  const keys = Object.getOwnPropertyNames(value);
+  for (const key of keys) {
+    if (isForbiddenObjectKey(key)) return true;
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (desc && "value" in desc && hasForbiddenOwnKeysDeep(desc.value, depth + 1)) return true;
+  }
+  return false;
+}
+
 function parseSteps(raw: unknown): HttpWorkflowStep[] | null {
   if (!Array.isArray(raw)) return null;
   for (const item of raw) {
-    if (!isObject(item) || typeof item.id !== "string" || !item.id.trim() || isForbiddenObjectKey(item.id.trim()) || typeof item.path !== "string") {
+    if (!isObject(item) || typeof item.id !== "string" || !item.id.trim() || isForbiddenObjectKey(item.id.trim())) {
       return null;
     }
+    const hasCallback = item.callback !== undefined;
+    if (hasCallback) {
+      if (!isObject(item.callback)) return null;
+      if (item.path !== undefined && typeof item.path !== "string") return null;
+    } else if (typeof item.path !== "string") {
+      return null;
+    }
+    if (item.poll !== undefined && (!isObject(item.poll) || hasForbiddenOwnKeysDeep(item.poll))) return null;
+    if (item.callback !== undefined && hasForbiddenOwnKeysDeep(item.callback)) return null;
+    if (item.hmacSign !== undefined && (!isObject(item.hmacSign) || hasForbiddenOwnKeysDeep(item.hmacSign))) return null;
   }
   return raw as HttpWorkflowStep[];
+}
+
+interface CapturedCallbackDelivery {
+  rawBody: Buffer;
+  text: string;
+  json: unknown;
+  headers: Record<string, string>;
+  method: string;
+  url: string;
+}
+
+interface RegisteredCallbackRoute {
+  step: HttpWorkflowStep;
+  stepId: string;
+  expectedMethod: string;
+  routePath: string;
+  fullPath: string;
+  url: string;
+  configError?: string;
+  queue: CapturedCallbackDelivery[];
+  waiters: Array<(delivery: CapturedCallbackDelivery) => void>;
+}
+
+interface CallbackServerState {
+  server: http.Server;
+  baseUrl: string;
+  routes: RegisteredCallbackRoute[];
+  routeByStep: Map<HttpWorkflowStep, RegisteredCallbackRoute>;
+  pendingCancelWaiters: Set<() => void>;
+  cursorIndex: number;
+}
+
+function normalizeCallbackRoutePath(rawRoute: string): { ok: true; path: string } | { ok: false; error: string } {
+  if (typeof rawRoute !== "string") {
+    return { ok: false, error: "callback.path must be a string" };
+  }
+  if (STRICT_CONTROL_CHARS_RE.test(rawRoute)) {
+    return { ok: false, error: "callback.path must not contain control characters" };
+  }
+  if (rawRoute.includes("\\")) {
+    return { ok: false, error: "callback.path must not contain backslashes" };
+  }
+  const withoutQueryOrHash = (rawRoute.split(/[?#]/, 1)[0] ?? "/").trim() || "/";
+  const withSlash = withoutQueryOrHash.startsWith("/") ? withoutQueryOrHash : `/${withoutQueryOrHash}`;
+  const segments = withSlash.split("/");
+  if (segments.some((seg) => seg === "..")) {
+    return { ok: false, error: "callback.path must not contain '..' path traversal" };
+  }
+  const cleaned = withSlash.replace(/\/{2,}/g, "/");
+  return { ok: true, path: cleaned || "/" };
+}
+
+async function startCallbackServer(
+  allSteps: readonly HttpWorkflowStep[],
+  secrets: Set<string>
+): Promise<CallbackServerState> {
+  const nonce = crypto.randomBytes(12).toString("hex");
+  const pendingCancelWaiters = new Set<() => void>();
+  const routes: RegisteredCallbackRoute[] = [];
+  const routeByStep = new Map<HttpWorkflowStep, RegisteredCallbackRoute>();
+
+  const server = http.createServer((req, res) => {
+    req.on("error", () => {
+      if (!res.headersSent) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+      }
+      res.end();
+    });
+
+    let pathname = "/";
+    try {
+      const parsed = new URL(req.url || "/", "http://127.0.0.1");
+      pathname = parsed.pathname;
+    } catch {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end('{"error":"not_found"}');
+      return;
+    }
+
+    const reqMethod = String(req.method || "GET").trim().toUpperCase();
+    const matchedRoute = routes.find((r) => !r.configError && r.fullPath === pathname && r.expectedMethod === reqMethod);
+    if (!matchedRoute) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end('{"error":"not_found"}');
+      return;
+    }
+
+    const rawCl = req.headers["content-length"];
+    const clStr = Array.isArray(rawCl) ? rawCl[0] : rawCl;
+    if (clStr !== undefined) {
+      const clNum = Number(clStr);
+      if (Number.isFinite(clNum) && clNum > MAX_CALLBACK_BODY_BYTES) {
+        res.writeHead(413, { "Content-Type": "application/json", "Connection": "close" });
+        res.end('{"error":"payload_too_large"}');
+        req.resume();
+        const graceTimer = setTimeout(() => {
+          if (!req.destroyed) req.destroy();
+        }, 2000);
+        graceTimer.unref?.();
+        req.once("end", () => clearTimeout(graceTimer));
+        req.once("close", () => clearTimeout(graceTimer));
+        return;
+      }
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let tooLarge = false;
+    let aborted = false;
+
+    req.on("aborted", () => {
+      aborted = true;
+    });
+
+    req.on("data", (chunk: Buffer | string) => {
+      if (tooLarge || aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > MAX_CALLBACK_BODY_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        if (!res.headersSent) {
+          res.writeHead(413, { "Content-Type": "application/json", "Connection": "close" });
+          res.end('{"error":"payload_too_large"}');
+        }
+        const graceTimer = setTimeout(() => {
+          if (!req.destroyed) req.destroy();
+        }, 2000);
+        graceTimer.unref?.();
+        req.once("end", () => clearTimeout(graceTimer));
+        req.once("close", () => clearTimeout(graceTimer));
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on("end", () => {
+      if (tooLarge || aborted) return;
+      if (matchedRoute.waiters.length === 0 && matchedRoute.queue.length >= MAX_CALLBACK_QUEUE) {
+        if (!res.headersSent) {
+          res.writeHead(429, { "Content-Type": "application/json", "Connection": "close" });
+          res.end('{"error":"too_many_requests"}');
+        }
+        return;
+      }
+
+      const rawBody = Buffer.concat(chunks);
+      const text = rawBody.toString("utf8");
+      let json: unknown = null;
+      if (text) {
+        try {
+          json = JSON.parse(text);
+        } catch {
+          // non-JSON callback payload
+        }
+      }
+
+      const normHeaders: Record<string, string> = {};
+      for (const [hk, hv] of Object.entries(req.headers)) {
+        const lk = hk.toLowerCase();
+        if (!lk || isForbiddenObjectKey(lk) || hv === undefined) continue;
+        normHeaders[lk] = Array.isArray(hv) ? hv.join(", ") : String(hv);
+      }
+
+      const delivery: CapturedCallbackDelivery = {
+        rawBody,
+        text,
+        json,
+        headers: normHeaders,
+        method: reqMethod,
+        url: req.url || matchedRoute.fullPath
+      };
+
+      const waiter = matchedRoute.waiters.shift();
+      if (waiter) {
+        waiter(delivery);
+      } else {
+        matchedRoute.queue.push(delivery);
+      }
+
+      if (!res.headersSent) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end('{"ok":true}');
+      }
+    });
+  });
+
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 10_000;
+  server.on("error", () => {
+    // Prevent unhandled server socket errors from crashing process.
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(0, "127.0.0.1");
+  });
+
+  const addr = server.address() as AddressInfo | null;
+  if (!addr || typeof addr === "string") {
+    await closeCallbackServer(server);
+    throw new VibecodeError("INTERNAL_ERROR", "Failed to bind ephemeral loopback callback server.");
+  }
+
+  const baseUrl = `http://127.0.0.1:${addr.port}/_cb/${nonce}`;
+  let cbIdx = 0;
+  for (const step of allSteps) {
+    if (step.callback === undefined) continue;
+    const rawMethod = typeof step.callback.method === "string" ? step.callback.method.trim().toUpperCase() : "POST";
+    const rawRouteInput = step.callback.path ?? step.path ?? "/";
+    if (typeof rawRouteInput === "string") {
+      collectUrlSecrets(secrets, rawRouteInput, WORKFLOW_SECRET_OPTS);
+    }
+    let configError: string | undefined;
+    if (!rawMethod || STRICT_CONTROL_CHARS_RE.test(rawMethod) || !HTTP_METHOD_RE.test(rawMethod)) {
+      configError = `CONFIG_INVALID: invalid callback HTTP method ${JSON.stringify(rawMethod)}`;
+    }
+    const norm = normalizeCallbackRoutePath(typeof rawRouteInput === "string" ? rawRouteInput : "/");
+    if (!norm.ok && !configError) {
+      configError = `CONFIG_INVALID: ${norm.error}`;
+    }
+    const routePath = norm.ok ? norm.path : "/";
+    const safeStepSlug = step.id.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "step";
+    const routeSuffix = routePath === "/" ? "" : routePath;
+    const fullPath = `/_cb/${nonce}/${cbIdx}-${safeStepSlug}${routeSuffix}`;
+    const url = `http://127.0.0.1:${addr.port}${fullPath}`;
+    const registered: RegisteredCallbackRoute = {
+      step,
+      stepId: step.id,
+      expectedMethod: rawMethod || "POST",
+      routePath,
+      fullPath,
+      url,
+      ...(configError ? { configError } : {}),
+      queue: [],
+      waiters: []
+    };
+    routes.push(registered);
+    routeByStep.set(step, registered);
+    cbIdx += 1;
+  }
+
+  return {
+    server,
+    baseUrl,
+    routes,
+    routeByStep,
+    pendingCancelWaiters,
+    cursorIndex: 0
+  };
+}
+
+async function closeCallbackServer(server: http.Server): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallback);
+      resolve();
+    };
+    const fallback = setTimeout(finish, 1000);
+    fallback.unref?.();
+    try {
+      server.closeIdleConnections?.();
+    } catch {
+      // ignore on older Node runtimes
+    }
+    try {
+      server.closeAllConnections?.();
+    } catch {
+      // ignore on older Node runtimes
+    }
+    if (!server.listening) {
+      finish();
+      return;
+    }
+    try {
+      server.close(() => finish());
+    } catch {
+      finish();
+    }
+  });
+}
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+function deleteHeaderCaseInsensitive(headers: Record<string, string>, targetName: string): void {
+  const lower = targetName.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) {
+      delete headers[key];
+    }
+  }
+}
+
+function computeHmacDigest(
+  algorithm: "sha256" | "sha1" | "sha512",
+  encoding: "hex" | "base64",
+  secret: string,
+  payloadBuf: Buffer
+): string {
+  return crypto.createHmac(algorithm, secret).update(payloadBuf).digest(encoding);
+}
+
+interface ResolvedHmacConfig {
+  header: string;
+  secret: string;
+  algorithm: "sha256" | "sha1" | "sha512";
+  prefix?: string;
+  encoding: "hex" | "base64";
+  format: "raw" | "github" | "stripe";
+  timestampHeader?: string;
+  timestampSec?: number;
+  toleranceSec?: number;
+}
+
+function resolveHmacConfig(
+  spec: unknown,
+  scope: WorkflowScope,
+  secrets: Set<string>,
+  mode: "sign" | "verify"
+): { ok: true; config: ResolvedHmacConfig } | { ok: false; code: "CONFIG_INVALID" | "HMAC_VERIFICATION_FAILED"; message: string } {
+  const errCode = mode === "verify" ? "HMAC_VERIFICATION_FAILED" : "CONFIG_INVALID";
+  if (!isObject(spec)) {
+    return { ok: false, code: errCode, message: `${errCode}: hmac specification must be a plain object` };
+  }
+  const rawHeader = safeOwnProp(spec, "header");
+  if (typeof rawHeader !== "string" || !rawHeader.trim() || STRICT_CONTROL_CHARS_RE.test(rawHeader)) {
+    return { ok: false, code: errCode, message: `${errCode}: hmac.header must be a valid HTTP header name` };
+  }
+  const header = rawHeader.trim();
+  if (isForbiddenObjectKey(header) || !HTTP_HEADER_NAME_RE.test(header)) {
+    return { ok: false, code: errCode, message: `${errCode}: hmac.header contains invalid characters or forbidden key` };
+  }
+
+  const rawTsHeader = safeOwnProp(spec, "timestampHeader");
+  let timestampHeader: string | undefined;
+  if (rawTsHeader !== undefined) {
+    if (typeof rawTsHeader !== "string" || !rawTsHeader.trim() || STRICT_CONTROL_CHARS_RE.test(rawTsHeader)) {
+      return { ok: false, code: errCode, message: `${errCode}: hmac.timestampHeader must be a valid HTTP header name` };
+    }
+    const tsHdr = rawTsHeader.trim();
+    if (isForbiddenObjectKey(tsHdr) || !HTTP_HEADER_NAME_RE.test(tsHdr)) {
+      return { ok: false, code: errCode, message: `${errCode}: hmac.timestampHeader contains invalid characters or forbidden key` };
+    }
+    timestampHeader = tsHdr;
+  }
+
+  const rawAlg = safeOwnProp(spec, "algorithm");
+  const algorithmStr = rawAlg === undefined ? "sha256" : String(rawAlg);
+  if (!VALID_HMAC_ALGORITHMS.has(algorithmStr)) {
+    return { ok: false, code: errCode, message: `${errCode}: unsupported hmac algorithm ${JSON.stringify(algorithmStr)}` };
+  }
+  const algorithm = algorithmStr as "sha256" | "sha1" | "sha512";
+
+  const rawEnc = safeOwnProp(spec, "encoding");
+  const encodingStr = rawEnc === undefined ? "hex" : String(rawEnc);
+  if (!VALID_HMAC_ENCODINGS.has(encodingStr)) {
+    return { ok: false, code: errCode, message: `${errCode}: unsupported hmac encoding ${JSON.stringify(encodingStr)}` };
+  }
+  const encoding = encodingStr as "hex" | "base64";
+
+  const rawFmt = safeOwnProp(spec, "format");
+  const formatStr = rawFmt === undefined ? "raw" : String(rawFmt);
+  if (!VALID_HMAC_FORMATS.has(formatStr)) {
+    return { ok: false, code: errCode, message: `${errCode}: unsupported hmac format ${JSON.stringify(formatStr)}` };
+  }
+  const format = formatStr as "raw" | "github" | "stripe";
+
+  const rawPrefix = safeOwnProp(spec, "prefix");
+  let prefix: string | undefined;
+  if (rawPrefix !== undefined) {
+    if (typeof rawPrefix !== "string" || STRICT_CONTROL_CHARS_RE.test(rawPrefix)) {
+      return { ok: false, code: errCode, message: `${errCode}: hmac.prefix must be a string without control characters` };
+    }
+    prefix = rawPrefix;
+  }
+
+  const rawTsSec = safeOwnProp(spec, "timestampSec");
+  let timestampSec: number | undefined;
+  if (rawTsSec !== undefined) {
+    if (typeof rawTsSec !== "number" || !Number.isFinite(rawTsSec) || rawTsSec < 0) {
+      return { ok: false, code: errCode, message: `${errCode}: hmac.timestampSec must be a finite number >= 0` };
+    }
+    timestampSec = Math.floor(rawTsSec);
+  }
+
+  const rawTolSec = safeOwnProp(spec, "toleranceSec");
+  let toleranceSec: number | undefined;
+  if (rawTolSec !== undefined) {
+    if (typeof rawTolSec !== "number" || !Number.isFinite(rawTolSec) || rawTolSec < 0) {
+      return { ok: false, code: errCode, message: `${errCode}: hmac.toleranceSec must be a finite number >= 0` };
+    }
+    toleranceSec = Math.floor(rawTolSec);
+  }
+
+  const rawSecretVar = safeOwnProp(spec, "secretVar");
+  const rawSecret = safeOwnProp(spec, "secret");
+  let resolvedSecret = "";
+
+  if (rawSecretVar !== undefined) {
+    if (typeof rawSecretVar !== "string" || !rawSecretVar.trim() || isForbiddenObjectKey(rawSecretVar.trim())) {
+      return { ok: false, code: errCode, message: `${errCode}: invalid hmac.secretVar` };
+    }
+    const varLookup = readScope(scope.vars, rawSecretVar.trim());
+    if (!varLookup.found || typeof varLookup.value !== "string" || varLookup.value.length === 0) {
+      return { ok: false, code: errCode, message: `${errCode}: missing non-empty HMAC secret variable "${rawSecretVar.trim()}"` };
+    }
+    resolvedSecret = varLookup.value;
+  } else if (rawSecret !== undefined) {
+    if (typeof rawSecret !== "string") {
+      return { ok: false, code: errCode, message: `${errCode}: hmac.secret must be a string` };
+    }
+    const interpRes = interpolateWorkflowValue(rawSecret, scope);
+    if (interpRes.unresolved.length > 0 || typeof interpRes.value !== "string" || interpRes.value.length === 0) {
+      return { ok: false, code: errCode, message: `${errCode}: unresolved or empty HMAC secret` };
+    }
+    resolvedSecret = interpRes.value;
+  } else {
+    return { ok: false, code: errCode, message: `${errCode}: missing hmac.secretVar or hmac.secret` };
+  }
+
+  collectSecretValue(secrets, resolvedSecret, WORKFLOW_SECRET_OPTS);
+  return {
+    ok: true,
+    config: {
+      header,
+      secret: resolvedSecret,
+      algorithm,
+      ...(prefix !== undefined ? { prefix } : {}),
+      encoding,
+      format,
+      ...(timestampHeader !== undefined ? { timestampHeader } : {}),
+      ...(timestampSec !== undefined ? { timestampSec } : {}),
+      ...(toleranceSec !== undefined ? { toleranceSec } : {})
+    }
+  };
+}
+
+function applyHmacSignatureToHeaders(
+  cfg: ResolvedHmacConfig,
+  headers: Record<string, string>,
+  bodyText: string
+): void {
+  const bodyBuf = Buffer.from(bodyText, "utf8");
+  deleteHeaderCaseInsensitive(headers, cfg.header);
+  if (cfg.timestampHeader !== undefined) {
+    deleteHeaderCaseInsensitive(headers, cfg.timestampHeader);
+  }
+
+  if (cfg.format === "stripe") {
+    const ts = cfg.timestampSec !== undefined ? cfg.timestampSec : Math.floor(Date.now() / 1000);
+    const signedPayload = Buffer.concat([Buffer.from(`${ts}.`, "utf8"), bodyBuf]);
+    const sig = computeHmacDigest(cfg.algorithm, cfg.encoding, cfg.secret, signedPayload);
+    headers[cfg.header] = `t=${ts},v1=${sig}`;
+    if (cfg.timestampHeader !== undefined) {
+      headers[cfg.timestampHeader] = String(ts);
+    }
+    return;
+  }
+
+  const prefix = cfg.format === "github" ? (cfg.prefix !== undefined ? cfg.prefix : `${cfg.algorithm}=`) : (cfg.prefix ?? "");
+  const digest = computeHmacDigest(cfg.algorithm, cfg.encoding, cfg.secret, bodyBuf);
+  headers[cfg.header] = `${prefix}${digest}`;
+  if (cfg.timestampHeader !== undefined) {
+    const ts = cfg.timestampSec !== undefined ? cfg.timestampSec : Math.floor(Date.now() / 1000);
+    headers[cfg.timestampHeader] = String(ts);
+  }
+}
+
+function verifyCallbackHmac(
+  cfg: ResolvedHmacConfig,
+  delivery: CapturedCallbackDelivery
+): { ok: true } | { ok: false; message: string } {
+  const actualRaw = safeOwnProp(delivery.headers, cfg.header.toLowerCase());
+  if (typeof actualRaw !== "string" || actualRaw.length === 0) {
+    return { ok: false, message: `HMAC_VERIFICATION_FAILED: missing signature header ${cfg.header}` };
+  }
+
+  if (cfg.format === "stripe") {
+    let parsedTs: number | null = null;
+    const v1Tokens: string[] = [];
+    for (const part of actualRaw.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const k = trimmed.slice(0, eq).trim();
+      const v = trimmed.slice(eq + 1).trim();
+      if (k === "t") {
+        if (/^-?\d+$/.test(v)) {
+          const n = Number(v);
+          if (Number.isSafeInteger(n)) parsedTs = n;
+        }
+      } else if (k === "v1" && v) {
+        v1Tokens.push(v);
+      }
+    }
+    if (parsedTs === null || v1Tokens.length === 0) {
+      return { ok: false, message: "HMAC_VERIFICATION_FAILED: malformed stripe signature header" };
+    }
+    const tol = cfg.toleranceSec !== undefined ? cfg.toleranceSec : 300;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Math.abs(nowSec - parsedTs) > tol) {
+      return { ok: false, message: "HMAC_VERIFICATION_FAILED: stripe timestamp outside tolerance" };
+    }
+    const signedPayload = Buffer.concat([Buffer.from(`${parsedTs}.`, "utf8"), delivery.rawBody]);
+    const expectedSig = computeHmacDigest(cfg.algorithm, cfg.encoding, cfg.secret, signedPayload);
+    const expectedCmp = cfg.encoding === "hex" ? expectedSig.toLowerCase() : expectedSig;
+    let anyMatch = false;
+    for (const candidate of v1Tokens) {
+      const candidateCmp = cfg.encoding === "hex" ? candidate.toLowerCase() : candidate;
+      if (timingSafeEqualStrings(candidateCmp, expectedCmp)) {
+        anyMatch = true;
+      }
+    }
+    if (!anyMatch) {
+      return { ok: false, message: "HMAC_VERIFICATION_FAILED: stripe signature mismatch" };
+    }
+    return { ok: true };
+  }
+
+  if (cfg.format === "github") {
+    const prefix = cfg.prefix !== undefined ? cfg.prefix : `${cfg.algorithm}=`;
+    const expected = `${prefix}${computeHmacDigest(cfg.algorithm, cfg.encoding, cfg.secret, delivery.rawBody)}`;
+    const matched = cfg.encoding === "hex"
+      ? timingSafeEqualStrings(actualRaw.toLowerCase(), expected.toLowerCase())
+      : timingSafeEqualStrings(actualRaw, expected);
+    if (!matched) {
+      return { ok: false, message: "HMAC_VERIFICATION_FAILED: github signature mismatch" };
+    }
+    return { ok: true };
+  }
+
+  // raw
+  const prefix = cfg.prefix ?? "";
+  const digest = computeHmacDigest(cfg.algorithm, cfg.encoding, cfg.secret, delivery.rawBody);
+  let matched: boolean;
+  if (cfg.encoding === "hex") {
+    if (prefix) {
+      matched =
+        actualRaw.startsWith(prefix) &&
+        timingSafeEqualStrings(actualRaw.slice(prefix.length).toLowerCase(), digest.toLowerCase());
+    } else {
+      matched = timingSafeEqualStrings(actualRaw.toLowerCase(), digest.toLowerCase());
+    }
+  } else {
+    matched = timingSafeEqualStrings(actualRaw, `${prefix}${digest}`);
+  }
+  if (!matched) {
+    return { ok: false, message: "HMAC_VERIFICATION_FAILED: signature mismatch" };
+  }
+  return { ok: true };
+}
+
+function prevalidatePollSpec(poll: HttpWorkflowPollSpec): {
+  ok: true;
+  compiledRegexes: Map<number, RegExp>;
+} | { ok: false; message: string } {
+  const compiledRegexes = new Map<number, RegExp>();
+  const untilJsonPath = Array.isArray(poll.untilJsonPath) ? poll.untilJsonPath : [];
+  for (let i = 0; i < untilJsonPath.length; i++) {
+    const a = untilJsonPath[i];
+    if (!isObject(a) || typeof a.path !== "string" || !a.path.trim()) {
+      return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}].path must be a non-empty string` };
+    }
+    if (FORBIDDEN_PATH_RE.test(a.path)) {
+      return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}] blocked prototype key in ${a.path}` };
+    }
+    if (hasOwn(a, "matches")) {
+      if (typeof a.matches !== "string") {
+        return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}].matches must be a string regex` };
+      }
+      try {
+        compiledRegexes.set(i, new RegExp(a.matches));
+      } catch (err: unknown) {
+        return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}] invalid regex ${a.matches}: ${errorMessage(err)}` };
+      }
+    }
+  }
+  return { ok: true, compiledRegexes };
+}
+
+function matchesPollCondition(
+  poll: HttpWorkflowPollSpec,
+  expected: HttpWorkflowStepExpected | undefined,
+  obs: HttpWorkflowObservation,
+  compiledRegexes: ReadonlyMap<number, RegExp>,
+  secrets: ReadonlySet<string>
+): { matched: true } | { matched: false; reason: string } {
+  const hasUntilStatus = poll.untilStatus !== undefined;
+  const hasUntilJsonPath = Array.isArray(poll.untilJsonPath) && poll.untilJsonPath.length > 0;
+  const hasUntilBodyContains = poll.untilBodyContains !== undefined;
+
+  if (!hasUntilStatus && !hasUntilJsonPath && !hasUntilBodyContains) {
+    if (expected?.status !== undefined) {
+      const accepted = Array.isArray(expected.status) ? expected.status : [expected.status];
+      return accepted.includes(obs.status)
+        ? { matched: true }
+        : { matched: false, reason: `status expected ${JSON.stringify(accepted)}, got ${obs.status}` };
+    }
+    return obs.status >= 200 && obs.status < 300
+      ? { matched: true }
+      : { matched: false, reason: `status ${obs.status} not 2xx` };
+  }
+
+  if (hasUntilStatus) {
+    const accepted = Array.isArray(poll.untilStatus) ? poll.untilStatus : [poll.untilStatus];
+    if (!accepted.includes(obs.status)) {
+      return { matched: false, reason: `untilStatus expected ${JSON.stringify(accepted)}, got ${obs.status}` };
+    }
+  }
+
+  if (hasUntilBodyContains) {
+    const needles = Array.isArray(poll.untilBodyContains) ? poll.untilBodyContains : [poll.untilBodyContains];
+    for (const needle of needles) {
+      const s = String(needle);
+      if (!obs.text.includes(s)) {
+        return { matched: false, reason: redactText(`body missing ${JSON.stringify(s)}`, secrets) };
+      }
+    }
+  }
+
+  if (hasUntilJsonPath) {
+    const assertions = poll.untilJsonPath!;
+    for (let i = 0; i < assertions.length; i++) {
+      const a = assertions[i];
+      if (obs.json === null) {
+        return { matched: false, reason: `untilJsonPath ${a.path}: response is not valid JSON` };
+      }
+      const q = safeQueryJsonPath(obs.json, a.path);
+      if (q.blocked) {
+        return { matched: false, reason: `untilJsonPath ${a.path}: blocked prototype key` };
+      }
+      if (!q.found) {
+        return { matched: false, reason: `untilJsonPath ${a.path}: not found` };
+      }
+      if (hasOwn(a, "equals")) {
+        if (JSON.stringify(q.value) !== JSON.stringify(a.equals)) {
+          const mask = isSensitiveKeyName(a.path);
+          return {
+            matched: false,
+            reason: redactText(
+              `untilJsonPath ${a.path}: expected ${mask ? '"[REDACTED]"' : JSON.stringify(redactData(a.equals, secrets))}, got ${mask ? '"[REDACTED]"' : JSON.stringify(redactData(q.value, secrets))}`,
+              secrets
+            )
+          };
+        }
+      } else if (hasOwn(a, "matches")) {
+        const re = compiledRegexes.get(i);
+        if (!re || !re.test(String(q.value))) {
+          const mask = isSensitiveKeyName(a.path);
+          return {
+            matched: false,
+            reason: redactText(
+              `untilJsonPath ${a.path}: expected match ${mask ? '"[REDACTED]"' : JSON.stringify(a.matches)}, got ${mask ? '"[REDACTED]"' : JSON.stringify(redactData(q.value, secrets))}`,
+              secrets
+            )
+          };
+        }
+      }
+    }
+  }
+
+  return { matched: true };
 }
 
 function applyExtractions(
@@ -594,25 +1362,53 @@ function evaluateExpectations(
   return diff;
 }
 
-/** Verifies a stateful multi-step HTTP workflow with RFC 6265 cookies, extraction, and guaranteed finally cleanup. */
+/** Verifies a stateful multi-step HTTP workflow with RFC 6265 cookies, extraction, polling, callbacks, HMAC, and guaranteed finally cleanup. */
 export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps = {}): Promise<OracleInvariantOutcome> {
-  if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <base-url> for HTTP workflow verification.");
   const rawInput = (invariant.input || {}) as Record<string, unknown>;
   const steps = parseSteps(rawInput.steps);
   if (!steps || steps.length === 0) {
-    return { status: "fail", score: 0, failures: ["http_workflow requires a non-empty input.steps array of { id, path } steps"], metrics: { totalSteps: 0, passedMainSteps: 0, finallyStepsExecuted: 0, stepSummaries: [] } };
+    const msg = "http_workflow requires a non-empty input.steps array of { id, path } or callback steps";
+    return {
+      status: "fail",
+      score: 0,
+      failures: [msg],
+      diff: { code: "CONFIG_INVALID" },
+      diagnostic: { code: "CONFIG_INVALID", message: msg },
+      metrics: { totalSteps: 0, passedMainSteps: 0, finallyStepsExecuted: 0, stepSummaries: [] }
+    };
   }
   const finallySteps = rawInput.finallySteps !== undefined ? parseSteps(rawInput.finallySteps) : [];
   if (finallySteps === null) {
-    return { status: "fail", score: 0, failures: ["http_workflow input.finallySteps must be an array of { id, path } steps"], metrics: { totalSteps: steps.length, passedMainSteps: 0, finallyStepsExecuted: 0, stepSummaries: [] } };
+    const msg = "http_workflow input.finallySteps must be an array of { id, path } or callback steps";
+    return {
+      status: "fail",
+      score: 0,
+      failures: [msg],
+      diff: { code: "CONFIG_INVALID" },
+      diagnostic: { code: "CONFIG_INVALID", message: msg },
+      metrics: { totalSteps: steps.length, passedMainSteps: 0, finallyStepsExecuted: 0, stepSummaries: [] }
+    };
+  }
+
+  const allSteps = [...steps, ...finallySteps];
+  const hasOutboundHttpStep = allSteps.some((s) => s.callback === undefined);
+  if (hasOutboundHttpStep && !ctx.target) {
+    throw new VibecodeError("TARGET_MISSING", "Missing --target <base-url> for HTTP workflow verification.");
   }
 
   const workflowTimeoutMs = posInt(rawInput.timeoutMs, DEFAULT_TIMEOUT_MS);
   const useJar = rawInput.cookieJar !== false;
   const cookieJar = new CookieJar();
   const secrets = new Set<string>();
-  const scope = { steps: new Map<string, WorkflowStepRecord>(), vars: new Map<string, unknown>() };
-  collectUrlSecrets(secrets, ctx.target, WORKFLOW_SECRET_OPTS);
+  const callbackScope: WorkflowCallbackScope = {};
+  const scope: { steps: Map<string, WorkflowStepRecord>; vars: Map<string, unknown>; callback: WorkflowCallbackScope } = {
+    steps: new Map<string, WorkflowStepRecord>(),
+    vars: new Map<string, unknown>(),
+    callback: callbackScope
+  };
+  if (ctx.target) {
+    collectUrlSecrets(secrets, ctx.target, WORKFLOW_SECRET_OPTS);
+  }
   // Runtime vars (--var / VIBECODE_VAR_* / SDK ctx.vars) override contract input.vars in-memory only.
   const contractVars: Record<string, unknown> = isObject(rawInput.vars) ? rawInput.vars : {};
   const contractStringVars: Record<string, string> = {};
@@ -627,94 +1423,448 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
   for (const runtimeSecret of collectRuntimeSecretValues(ctx.vars)) collectSecretValue(secrets, runtimeSecret, WORKFLOW_SECRET_OPTS);
   if (isObject(ctx.headers)) for (const [k, v] of Object.entries(ctx.headers)) if (isSensitiveKey(k)) collectSecretValue(secrets, v, WORKFLOW_SECRET_OPTS);
 
+  const hasCallbackSteps = allSteps.some((s) => s.callback !== undefined);
+  const shouldStartCallbackServer = hasCallbackSteps || rawInput.callbackServer === true;
+  let callbackState: CallbackServerState | null = null;
+  if (shouldStartCallbackServer) {
+    callbackState = await startCallbackServer(allSteps, secrets);
+    const byStepId = new Map<string, string>();
+    for (const r of callbackState.routes) {
+      if (!isForbiddenObjectKey(r.stepId) && !byStepId.has(r.stepId)) {
+        byStepId.set(r.stepId, r.url);
+      }
+    }
+    callbackScope.baseUrl = callbackState.baseUrl;
+    callbackScope.byStepId = byStepId;
+    callbackScope.url = callbackState.routes[0]?.url ?? callbackState.baseUrl;
+  }
+
   const startedAt = Date.now();
   const stepSummaries: WorkflowStepSummary[] = [];
   const topFailures: string[] = [];
   const stepDiffs: Record<string, unknown> = {};
   const digestEntries: string[] = [];
   let failedStepId: string | undefined;
+  let failedStepCode: string | undefined;
 
-  async function runStep(step: HttpWorkflowStep, phase: "main" | "finally"): Promise<WorkflowStepSummary> {
-    const t0 = Date.now(), method = String(step.method || "GET").trim().toUpperCase();
+  function advanceCallbackCursor(): void {
+    if (!callbackState) return;
+    callbackState.cursorIndex += 1;
+    const nextRoute = callbackState.routes[callbackState.cursorIndex];
+    const lastRoute = callbackState.routes[callbackState.routes.length - 1];
+    callbackScope.url = nextRoute?.url ?? lastRoute?.url ?? callbackState.baseUrl;
+  }
+
+  interface StepRunOutcome {
+    summary: WorkflowStepSummary;
+    code?: string;
+  }
+
+  async function runStep(step: HttpWorkflowStep, phase: "main" | "finally"): Promise<StepRunOutcome> {
+    const t0 = Date.now();
+    const safeId = redactText(step.id, secrets);
     const unresolved: string[] = [];
-    const interp = <T>(val: T): T => { const r = interpolateWorkflowValue(val, scope); for (const u of r.unresolved) if (!unresolved.includes(u)) unresolved.push(u); return r.value as T; };
+    const interp = <T>(val: T): T => {
+      const r = interpolateWorkflowValue(val, scope);
+      for (const u of r.unresolved) if (!unresolved.includes(u)) unresolved.push(u);
+      return r.value as T;
+    };
 
-    const resolvedPath = toStr(interp(step.path));
-    collectUrlSecrets(secrets, resolvedPath, WORKFLOW_SECRET_OPTS);
-    const rawQuery = isObject(step.query) ? interp(step.query) : undefined;
-    const resolvedQuery = rawQuery ? Object.fromEntries(Object.entries(rawQuery).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => {
-      const c = typeof v === "number" || typeof v === "boolean" ? v : String(v);
-      if (isSensitiveQueryParamName(k) || isSensitiveKeyName(k)) collectSecretValue(secrets, String(c), WORKFLOW_SECRET_OPTS);
-      return [k, c];
-    })) : undefined;
-    const rawHeaders = isObject(step.headers) ? interp(step.headers) : undefined;
-    if (isObject(rawHeaders)) {
-      for (const [k, v] of Object.entries(rawHeaders)) {
-        if (v !== undefined && v !== null && isSensitiveKey(k)) collectSecretValue(secrets, String(v), WORKFLOW_SECRET_OPTS);
+    if (step.poll !== undefined && step.callback !== undefined) {
+      const msg = "CONFIG_INVALID: http_workflow step cannot specify both poll and callback";
+      return {
+        code: "CONFIG_INVALID",
+        summary: {
+          id: safeId,
+          method: String(step.callback.method || step.method || "POST").trim().toUpperCase(),
+          url: redactText(String(step.callback.path ?? step.path ?? "/hook"), secrets),
+          durationMs: Date.now() - t0,
+          passed: false,
+          phase,
+          failures: [redactText(msg, secrets)]
+        }
+      };
+    }
+
+    if (step.callback !== undefined) {
+      const cbSpec = step.callback;
+      const registered = callbackState?.routeByStep.get(step);
+      const cbMethod = registered?.expectedMethod || String(cbSpec.method || "POST").trim().toUpperCase();
+      const cbDisplayUrl = redactText(registered?.url ?? String(cbSpec.path ?? step.path ?? "/hook"), secrets);
+      const cbTimeoutMs = clampInt(cbSpec.timeoutMs ?? step.timeoutMs ?? workflowTimeoutMs, 5000, 50, 60000);
+
+      try {
+        if (!registered || registered.configError) {
+          const msg = registered?.configError ?? "CONFIG_INVALID: callback route is not registered";
+          return {
+            code: "CONFIG_INVALID",
+            summary: { id: safeId, method: cbMethod, url: cbDisplayUrl, durationMs: Date.now() - t0, elapsedMs: Date.now() - t0, passed: false, phase, failures: [redactText(msg, secrets)] }
+          };
+        }
+        if (!HTTP_METHOD_RE.test(cbMethod)) {
+          return {
+            code: "CONFIG_INVALID",
+            summary: { id: safeId, method: redactText(cbMethod, secrets), url: cbDisplayUrl, durationMs: Date.now() - t0, elapsedMs: Date.now() - t0, passed: false, phase, failures: [redactText(`CONFIG_INVALID: invalid HTTP method ${JSON.stringify(cbMethod)}`, secrets)] }
+          };
+        }
+
+        const resolvedExpected = step.expected ? interp(step.expected) : undefined;
+        let resolvedHmac: ResolvedHmacConfig | undefined;
+        if (cbSpec.hmac !== undefined) {
+          const hmacRes = resolveHmacConfig(cbSpec.hmac, scope, secrets, "verify");
+          if (!hmacRes.ok) {
+            return {
+              code: hmacRes.code,
+              summary: { id: safeId, method: cbMethod, url: cbDisplayUrl, durationMs: Date.now() - t0, elapsedMs: Date.now() - t0, passed: false, phase, failures: [redactText(hmacRes.message, secrets)] }
+            };
+          }
+          resolvedHmac = hmacRes.config;
+        }
+        if (unresolved.length > 0) {
+          const msgs = unresolved.map((u) => redactText(FORBIDDEN_PATH_RE.test(u) ? `blocked prototype key in template expression "${u}"` : `unresolved template expression "${u}"`, secrets));
+          return {
+            summary: { id: safeId, method: cbMethod, url: cbDisplayUrl, durationMs: Date.now() - t0, elapsedMs: Date.now() - t0, passed: false, phase, failures: msgs }
+          };
+        }
+
+        let delivery: CapturedCallbackDelivery | null = registered.queue.shift() ?? null;
+        if (!delivery) {
+          delivery = await new Promise<CapturedCallbackDelivery | null>((resolve) => {
+            let settled = false;
+            let onWaiter: ((d: CapturedCallbackDelivery) => void) | null = null;
+            const cancel = (): void => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (onWaiter) {
+                const idx = registered.waiters.indexOf(onWaiter);
+                if (idx >= 0) registered.waiters.splice(idx, 1);
+              }
+              callbackState?.pendingCancelWaiters.delete(cancel);
+              resolve(null);
+            };
+            onWaiter = (d: CapturedCallbackDelivery): void => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              callbackState?.pendingCancelWaiters.delete(cancel);
+              resolve(d);
+            };
+            const timer = setTimeout(cancel, cbTimeoutMs);
+            timer.unref?.();
+            callbackState?.pendingCancelWaiters.add(cancel);
+            registered.waiters.push(onWaiter);
+          });
+        }
+
+        const elapsedMs = Date.now() - t0;
+        if (!delivery) {
+          const msg = `CALLBACK_TIMEOUT: callback step "${step.id}" timed out after ${cbTimeoutMs}ms waiting for ${cbMethod} ${registered.routePath}`;
+          return {
+            code: "CALLBACK_TIMEOUT",
+            summary: { id: safeId, method: cbMethod, url: cbDisplayUrl, durationMs: elapsedMs, elapsedMs, passed: false, phase, failures: [redactText(msg, secrets)] }
+          };
+        }
+
+        for (const [hk, hv] of Object.entries(delivery.headers)) {
+          if (isSensitiveKey(hk)) collectSecretValue(secrets, hv, WORKFLOW_SECRET_OPTS);
+        }
+        collectUrlSecrets(secrets, `http://127.0.0.1${delivery.url}`, WORKFLOW_SECRET_OPTS);
+        collectJsonSecrets(secrets, delivery.json, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
+
+        if (resolvedHmac) {
+          const verifyRes = verifyCallbackHmac(resolvedHmac, delivery);
+          if (!verifyRes.ok) {
+            return {
+              code: "HMAC_VERIFICATION_FAILED",
+              summary: { id: safeId, method: cbMethod, url: cbDisplayUrl, status: 200, durationMs: elapsedMs, elapsedMs, passed: false, phase, failures: [redactText(verifyRes.message, secrets)] }
+            };
+          }
+        }
+
+        const obs: HttpWorkflowObservation = {
+          status: 200,
+          headers: delivery.headers,
+          text: delivery.text,
+          json: delivery.json,
+          setCookies: []
+        };
+        const stepFailures: string[] = [];
+        const extracted = applyExtractions(step, obs, scope, secrets, stepFailures);
+        scope.steps.set(step.id, { status: obs.status, headers: obs.headers, body: obs.json, text: obs.text, extracted });
+        const rawDiff = evaluateExpectations(resolvedExpected, obs, elapsedMs, stepFailures, secrets);
+        if (Object.keys(rawDiff).length > 0) {
+          const diffKey = redactText(phase === "finally" ? `finally:${step.id}` : step.id, secrets);
+          if (!isForbiddenObjectKey(diffKey)) {
+            Object.defineProperty(stepDiffs, diffKey, { value: redactData(rawDiff, secrets), enumerable: true, writable: true, configurable: true });
+          }
+        }
+
+        const redactedFailures = stepFailures.map((f) => redactText(f, secrets));
+        digestEntries.push(`${phase}:${step.id}:${obs.status}:${redactText(obs.text.trim(), secrets)}`);
+        return {
+          summary: {
+            id: safeId,
+            method: cbMethod,
+            url: cbDisplayUrl,
+            status: 200,
+            durationMs: elapsedMs,
+            elapsedMs,
+            passed: redactedFailures.length === 0,
+            phase,
+            failures: redactedFailures
+          }
+        };
+      } finally {
+        advanceCallbackCursor();
       }
     }
-    const resolvedBody = step.body !== undefined ? interp(step.body) : undefined;
-    collectJsonSecrets(secrets, resolvedBody, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
-    const resolvedExpected = step.expected ? interp(step.expected) : undefined;
 
-    let url: string;
-    try { url = resolveSafeTargetUrl(resolvedPath, ctx.target, { query: resolvedQuery }).toString(); } catch (err: unknown) {
-      return { id: redactText(step.id, secrets), method, url: redactText(String(step.path), secrets), durationMs: Date.now() - t0, passed: false, phase, failures: [redactText(`invalid URL: ${errorMessage(err)}`, secrets)] };
-    }
-    collectUrlSecrets(secrets, url, WORKFLOW_SECRET_OPTS);
-    const safeUrl = redactText(url, secrets);
+    const method = String(step.method || "GET").trim().toUpperCase();
     if (!HTTP_METHOD_RE.test(method)) {
-      return { id: redactText(step.id, secrets), method: redactText(method, secrets), url: safeUrl, durationMs: Date.now() - t0, passed: false, phase, failures: [redactText(`invalid HTTP method: ${JSON.stringify(method)}`, secrets)] };
-    }
-    if (unresolved.length > 0) {
-      const msgs = unresolved.map((u) => redactText(FORBIDDEN_PATH_RE.test(u) ? `blocked prototype key in template expression "${u}"` : `unresolved template expression "${u}"`, secrets));
-      return { id: redactText(step.id, secrets), method, url: safeUrl, durationMs: Date.now() - t0, passed: false, phase, failures: msgs };
-    }
-
-    const headerErr = validateHeaders(ctx.headers, secrets) ?? validateHeaders(rawHeaders, secrets);
-    if (headerErr) {
-      return { id: redactText(step.id, secrets), method, url: safeUrl, durationMs: Date.now() - t0, passed: false, phase, failures: [redactText(headerErr, secrets)] };
-    }
-
-    const resolvedHeaders = rawHeaders ? Object.fromEntries(Object.entries(rawHeaders).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)])) : undefined;
-    const headers = mergeHeaders(ctx.headers, resolvedHeaders);
-    if (useJar) {
-      const jarCookie = cookieJar.getCookieHeader(url);
-      if (jarCookie) { const key = Object.keys(headers).find((k) => k.toLowerCase() === "cookie"); headers[key || "Cookie"] = key ? `${headers[key]}; ${jarCookie}` : jarCookie; }
-    }
-    if (resolvedBody !== undefined && resolvedBody !== null && typeof resolvedBody !== "string" && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
-      headers["Content-Type"] = "application/json";
-    }
-    const mergedHeaderErr = validateHeaders(headers, secrets);
-    if (mergedHeaderErr) {
-      return { id: redactText(step.id, secrets), method, url: safeUrl, durationMs: Date.now() - t0, passed: false, phase, failures: [redactText(mergedHeaderErr, secrets)] };
+      return {
+        code: "CONFIG_INVALID",
+        summary: {
+          id: safeId,
+          method: redactText(method, secrets),
+          url: redactText(String(step.path ?? "/"), secrets),
+          durationMs: Date.now() - t0,
+          passed: false,
+          phase,
+          failures: [redactText(`invalid HTTP method: ${JSON.stringify(method)}`, secrets)]
+        }
+      };
     }
 
-    const stepTimeoutMs = posInt(step.timeoutMs, workflowTimeoutMs);
-    let obs: HttpWorkflowObservation;
-    try {
-      if (deps.fetchWithTimeout) {
-        const raw = await deps.fetchWithTimeout(url, { method, headers, body: resolvedBody, timeoutMs: stepTimeoutMs });
-        const normHeaders: Record<string, string> = {};
-        for (const [hk, hv] of Object.entries(raw.headers || {})) normHeaders[hk.toLowerCase()] = hv;
-        obs = { ...raw, headers: normHeaders, setCookies: normHeaders["set-cookie"] ? splitSetCookieHeader(normHeaders["set-cookie"]) : [] };
-      } else {
-        obs = await nativeFetchWithCookies(url, { method, headers, body: resolvedBody, timeoutMs: stepTimeoutMs });
+    let compiledPollRegexes: Map<number, RegExp> | null = null;
+    if (step.poll !== undefined) {
+      const pollValidation = prevalidatePollSpec(step.poll);
+      if (!pollValidation.ok) {
+        return {
+          code: "CONFIG_INVALID",
+          summary: {
+            id: safeId,
+            method,
+            url: redactText(String(step.path ?? "/"), secrets),
+            durationMs: Date.now() - t0,
+            attempts: 1,
+            elapsedMs: Date.now() - t0,
+            passed: false,
+            phase,
+            failures: [redactText(pollValidation.message, secrets)]
+          }
+        };
       }
-    } catch (err: unknown) {
-      return { id: redactText(step.id, secrets), method, url: safeUrl, durationMs: Date.now() - t0, passed: false, phase, failures: [redactText(`request failed: ${errorMessage(err)}`, secrets)] };
+      compiledPollRegexes = pollValidation.compiledRegexes;
     }
+
+    const executePreparedAttempt = async (): Promise<
+      | { ok: true; url: string; safeUrl: string; obs: HttpWorkflowObservation; resolvedExpected: HttpWorkflowStepExpected | undefined; attemptDurationMs: number }
+      | { ok: false; deterministic: true; safeUrl: string; code?: string; failures: string[] }
+      | { ok: false; deterministic: false; safeUrl: string; errorMessage: string; attemptDurationMs: number }
+    > => {
+      unresolved.length = 0;
+      const resolvedPath = toStr(interp(step.path ?? "/"));
+      collectUrlSecrets(secrets, resolvedPath, WORKFLOW_SECRET_OPTS);
+      const rawQuery = isObject(step.query) ? interp(step.query) : undefined;
+      const resolvedQuery = rawQuery ? Object.fromEntries(Object.entries(rawQuery).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => {
+        const c = typeof v === "number" || typeof v === "boolean" ? v : String(v);
+        if (isSensitiveQueryParamName(k) || isSensitiveKeyName(k)) collectSecretValue(secrets, String(c), WORKFLOW_SECRET_OPTS);
+        return [k, c];
+      })) : undefined;
+      const rawHeaders = isObject(step.headers) ? interp(step.headers) : undefined;
+      if (isObject(rawHeaders)) {
+        for (const [k, v] of Object.entries(rawHeaders)) {
+          if (v !== undefined && v !== null && isSensitiveKey(k)) collectSecretValue(secrets, String(v), WORKFLOW_SECRET_OPTS);
+        }
+      }
+      const resolvedBody = step.body !== undefined ? interp(step.body) : undefined;
+      collectJsonSecrets(secrets, resolvedBody, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
+      const resolvedExpected = step.expected ? interp(step.expected) : undefined;
+
+      let url: string;
+      try {
+        url = resolveSafeTargetUrl(resolvedPath, ctx.target!, { query: resolvedQuery }).toString();
+      } catch (err: unknown) {
+        return { ok: false, deterministic: true, safeUrl: redactText(String(step.path ?? "/"), secrets), failures: [redactText(`invalid URL: ${errorMessage(err)}`, secrets)] };
+      }
+      collectUrlSecrets(secrets, url, WORKFLOW_SECRET_OPTS);
+      const safeUrl = redactText(url, secrets);
+      if (unresolved.length > 0) {
+        const msgs = unresolved.map((u) => redactText(FORBIDDEN_PATH_RE.test(u) ? `blocked prototype key in template expression "${u}"` : `unresolved template expression "${u}"`, secrets));
+        return { ok: false, deterministic: true, safeUrl, failures: msgs };
+      }
+
+      const headerErr = validateHeaders(ctx.headers, secrets) ?? validateHeaders(rawHeaders, secrets);
+      if (headerErr) {
+        return { ok: false, deterministic: true, safeUrl, code: "CONFIG_INVALID", failures: [redactText(headerErr, secrets)] };
+      }
+
+      const resolvedHeaders = rawHeaders ? Object.fromEntries(Object.entries(rawHeaders).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)])) : undefined;
+      const headers = mergeHeaders(ctx.headers, resolvedHeaders);
+      if (useJar) {
+        const jarCookie = cookieJar.getCookieHeader(url);
+        if (jarCookie) {
+          const key = Object.keys(headers).find((k) => k.toLowerCase() === "cookie");
+          headers[key || "Cookie"] = key ? `${headers[key]}; ${jarCookie}` : jarCookie;
+        }
+      }
+      if (resolvedBody !== undefined && resolvedBody !== null && typeof resolvedBody !== "string" && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+        headers["Content-Type"] = "application/json";
+      }
+
+      let outgoingBody: unknown = resolvedBody;
+      if (step.hmacSign !== undefined) {
+        const hmacRes = resolveHmacConfig(step.hmacSign, scope, secrets, "sign");
+        if (!hmacRes.ok) {
+          return { ok: false, deterministic: true, safeUrl, code: hmacRes.code, failures: [redactText(hmacRes.message, secrets)] };
+        }
+        const canHaveBody = method !== "GET" && method !== "HEAD";
+        const bodyText = !canHaveBody || resolvedBody === undefined || resolvedBody === null
+          ? ""
+          : typeof resolvedBody === "string"
+            ? resolvedBody
+            : JSON.stringify(resolvedBody);
+        applyHmacSignatureToHeaders(hmacRes.config, headers, bodyText);
+        if (canHaveBody && resolvedBody !== undefined && resolvedBody !== null) {
+          outgoingBody = bodyText;
+        }
+      }
+
+      const mergedHeaderErr = validateHeaders(headers, secrets);
+      if (mergedHeaderErr) {
+        return { ok: false, deterministic: true, safeUrl, code: "CONFIG_INVALID", failures: [redactText(mergedHeaderErr, secrets)] };
+      }
+
+      const stepTimeoutMs = posInt(step.timeoutMs, workflowTimeoutMs);
+      const attemptT0 = Date.now();
+      let obs: HttpWorkflowObservation;
+      try {
+        if (deps.fetchWithTimeout) {
+          const raw = await deps.fetchWithTimeout(url, { method, headers, body: outgoingBody, timeoutMs: stepTimeoutMs });
+          const normHeaders: Record<string, string> = {};
+          for (const [hk, hv] of Object.entries(raw.headers || {})) normHeaders[hk.toLowerCase()] = hv;
+          obs = { ...raw, headers: normHeaders, setCookies: normHeaders["set-cookie"] ? splitSetCookieHeader(normHeaders["set-cookie"]) : [] };
+        } else {
+          obs = await nativeFetchWithCookies(url, { method, headers, body: outgoingBody, timeoutMs: stepTimeoutMs });
+        }
+      } catch (err: unknown) {
+        return { ok: false, deterministic: false, safeUrl, errorMessage: redactText(`request failed: ${errorMessage(err)}`, secrets), attemptDurationMs: Date.now() - attemptT0 };
+      }
+      const attemptDurationMs = Date.now() - attemptT0;
+
+      for (const sc of obs.setCookies) { const first = sc.split(";")[0] ?? ""; const eq = first.indexOf("="); if (eq > 0) collectSecretValue(secrets, first.slice(eq + 1), WORKFLOW_SECRET_OPTS); }
+      collectJsonSecrets(secrets, obs.json, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
+      for (const [hk, hv] of Object.entries(obs.headers)) if (isSensitiveKey(hk)) collectSecretValue(secrets, hv, WORKFLOW_SECRET_OPTS);
+      if (useJar && obs.setCookies.length > 0) cookieJar.storeFromHeaders(url, obs.setCookies);
+
+      return { ok: true, url, safeUrl, obs, resolvedExpected, attemptDurationMs };
+    };
+
+    if (step.poll !== undefined) {
+      const pollSpec = step.poll;
+      const intervalMs = clampInt(pollSpec.intervalMs, 100, 10, 5000);
+      const maxAttempts = clampInt(pollSpec.maxAttempts, 10, 1, 100);
+      const maxDurationMs = clampInt(pollSpec.maxDurationMs, 5000, 50, 60000);
+      const pollStartedAt = Date.now();
+      let attempts = 0;
+      let lastMismatch = "poll condition not met";
+      let lastSafeUrl = redactText(String(step.path ?? "/"), secrets);
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        attempts = attempt;
+        const res = await executePreparedAttempt();
+        lastSafeUrl = res.safeUrl;
+        if (!res.ok) {
+          if (res.deterministic) {
+            const elapsedMs = Date.now() - pollStartedAt;
+            return {
+              ...(res.code ? { code: res.code } : {}),
+              summary: { id: safeId, method, url: res.safeUrl, durationMs: Date.now() - t0, attempts, elapsedMs, passed: false, phase, failures: res.failures }
+            };
+          }
+          lastMismatch = res.errorMessage;
+        } else {
+          const cond = matchesPollCondition(pollSpec, res.resolvedExpected, res.obs, compiledPollRegexes!, secrets);
+          if (cond.matched) {
+            const elapsedMs = Date.now() - pollStartedAt;
+            const stepFailures: string[] = [];
+            const extracted = applyExtractions(step, res.obs, scope, secrets, stepFailures);
+            scope.steps.set(step.id, { status: res.obs.status, headers: res.obs.headers, body: res.obs.json, text: res.obs.text, extracted });
+            const rawDiff = evaluateExpectations(res.resolvedExpected, res.obs, res.attemptDurationMs, stepFailures, secrets);
+            if (Object.keys(rawDiff).length > 0) {
+              const diffKey = redactText(phase === "finally" ? `finally:${step.id}` : step.id, secrets);
+              if (!isForbiddenObjectKey(diffKey)) {
+                Object.defineProperty(stepDiffs, diffKey, { value: redactData(rawDiff, secrets), enumerable: true, writable: true, configurable: true });
+              }
+            }
+            const redactedFailures = stepFailures.map((f) => redactText(f, secrets));
+            digestEntries.push(`${phase}:${step.id}:${res.obs.status}:${redactText(res.obs.text.trim(), secrets)}`);
+            return {
+              summary: {
+                id: safeId,
+                method,
+                url: redactText(res.url, secrets),
+                status: res.obs.status,
+                durationMs: Date.now() - t0,
+                attempts,
+                elapsedMs,
+                passed: redactedFailures.length === 0,
+                phase,
+                failures: redactedFailures
+              }
+            };
+          }
+          lastMismatch = cond.reason;
+        }
+
+        const elapsedSoFar = Date.now() - pollStartedAt;
+        const remainingMs = maxDurationMs - elapsedSoFar;
+        if (attempt >= maxAttempts || remainingMs <= 0) {
+          break;
+        }
+        await sleepMs(Math.min(intervalMs, remainingMs));
+      }
+
+      const elapsedMs = Date.now() - pollStartedAt;
+      const timeoutMsg = redactText(`POLL_TIMEOUT: poll exhausted after ${attempts} attempt(s) (${elapsedMs}ms): ${lastMismatch}`, secrets);
+      return {
+        code: "POLL_TIMEOUT",
+        summary: {
+          id: safeId,
+          method,
+          url: lastSafeUrl,
+          durationMs: Date.now() - t0,
+          attempts,
+          elapsedMs,
+          passed: false,
+          phase,
+          failures: [timeoutMsg]
+        }
+      };
+    }
+
+    const res = await executePreparedAttempt();
+    if (!res.ok) {
+      return {
+        ...(res.deterministic && res.code ? { code: res.code } : {}),
+        summary: {
+          id: safeId,
+          method,
+          url: res.safeUrl,
+          durationMs: Date.now() - t0,
+          passed: false,
+          phase,
+          failures: res.deterministic ? res.failures : [res.errorMessage]
+        }
+      };
+    }
+
     const durationMs = Date.now() - t0;
-
-    for (const sc of obs.setCookies) { const first = sc.split(";")[0] ?? ""; const eq = first.indexOf("="); if (eq > 0) collectSecretValue(secrets, first.slice(eq + 1), WORKFLOW_SECRET_OPTS); }
-    collectJsonSecrets(secrets, obs.json, { maxDepth: MAX_DEPTH, ...WORKFLOW_SECRET_OPTS });
-    for (const [hk, hv] of Object.entries(obs.headers)) if (isSensitiveKey(hk)) collectSecretValue(secrets, hv, WORKFLOW_SECRET_OPTS);
-    if (useJar && obs.setCookies.length > 0) cookieJar.storeFromHeaders(url, obs.setCookies);
-
     const stepFailures: string[] = [];
-    const extracted = applyExtractions(step, obs, scope, secrets, stepFailures);
-    scope.steps.set(step.id, { status: obs.status, headers: obs.headers, body: obs.json, text: obs.text, extracted });
-    const rawDiff = evaluateExpectations(resolvedExpected, obs, durationMs, stepFailures, secrets);
+    const extracted = applyExtractions(step, res.obs, scope, secrets, stepFailures);
+    scope.steps.set(step.id, { status: res.obs.status, headers: res.obs.headers, body: res.obs.json, text: res.obs.text, extracted });
+    const rawDiff = evaluateExpectations(res.resolvedExpected, res.obs, durationMs, stepFailures, secrets);
     if (Object.keys(rawDiff).length > 0) {
       const diffKey = redactText(phase === "finally" ? `finally:${step.id}` : step.id, secrets);
       if (!isForbiddenObjectKey(diffKey)) {
@@ -723,25 +1873,50 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
     }
 
     const redactedFailures = stepFailures.map((f) => redactText(f, secrets));
-    digestEntries.push(`${phase}:${step.id}:${obs.status}:${redactText(obs.text.trim(), secrets)}`);
-    return { id: redactText(step.id, secrets), method, url: redactText(url, secrets), status: obs.status, durationMs, passed: redactedFailures.length === 0, phase, failures: redactedFailures };
+    digestEntries.push(`${phase}:${step.id}:${res.obs.status}:${redactText(res.obs.text.trim(), secrets)}`);
+    return {
+      summary: {
+        id: safeId,
+        method,
+        url: redactText(res.url, secrets),
+        status: res.obs.status,
+        durationMs,
+        passed: redactedFailures.length === 0,
+        phase,
+        failures: redactedFailures
+      }
+    };
   }
 
   try {
-    for (const step of steps) {
-      const summary = await runStep(step, "main");
-      stepSummaries.push(summary);
-      if (!summary.passed) {
-        failedStepId = step.id;
-        for (const f of summary.failures) topFailures.push(redactText(`step ${step.id} failed: ${f}`, secrets));
-        break;
+    try {
+      for (const step of steps) {
+        const outcome = await runStep(step, "main");
+        stepSummaries.push(outcome.summary);
+        if (!outcome.summary.passed) {
+          failedStepId = step.id;
+          if (outcome.code && !failedStepCode) failedStepCode = outcome.code;
+          for (const f of outcome.summary.failures) topFailures.push(redactText(`step ${step.id} failed: ${f}`, secrets));
+          break;
+        }
+      }
+    } finally {
+      for (const step of finallySteps) {
+        const outcome = await runStep(step, "finally");
+        stepSummaries.push(outcome.summary);
+        if (!outcome.summary.passed) {
+          if (outcome.code && !failedStepCode) failedStepCode = outcome.code;
+          for (const f of outcome.summary.failures) topFailures.push(redactText(`finally step ${step.id} failed: ${f}`, secrets));
+        }
       }
     }
   } finally {
-    for (const step of finallySteps) {
-      const summary = await runStep(step, "finally");
-      stepSummaries.push(summary);
-      if (!summary.passed) for (const f of summary.failures) topFailures.push(redactText(`finally step ${step.id} failed: ${f}`, secrets));
+    if (callbackState) {
+      for (const cancel of callbackState.pendingCancelWaiters) {
+        cancel();
+      }
+      callbackState.pendingCancelWaiters.clear();
+      await closeCallbackServer(callbackState.server);
     }
   }
 
@@ -754,7 +1929,12 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
   }));
   const candidateOutputHash = digestEntries.length > 0 ? crypto.createHash("sha256").update(digestEntries.map((d) => redactText(d, secrets)).join("\n"), "utf8").digest("hex") : undefined;
   const diff: Record<string, unknown> = {};
-  if (failedStepId) { diff.code = "STATE_ORDER_BROKEN"; diff.failedStepId = redactText(failedStepId, secrets); }
+  if (failedStepId) {
+    diff.code = failedStepCode ?? "STATE_ORDER_BROKEN";
+    diff.failedStepId = redactText(failedStepId, secrets);
+  } else if (failedStepCode) {
+    diff.code = failedStepCode;
+  }
   if (Object.keys(stepDiffs).length > 0) diff.steps = redactData(stepDiffs, secrets);
 
   return {
@@ -762,6 +1942,7 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
     score: finalFailures.length === 0 ? 1 : 0,
     failures: finalFailures,
     ...(Object.keys(diff).length > 0 ? { diff } : {}),
+    ...(failedStepCode ? { diagnostic: { code: failedStepCode, message: finalFailures[0] ?? failedStepCode } } : {}),
     metrics: {
       totalSteps: steps.length,
       executedMainSteps: finalSummaries.filter((s) => s.phase === "main").length,
