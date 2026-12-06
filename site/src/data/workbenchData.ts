@@ -1,4 +1,10 @@
-export type WorkbenchTabId = "config" | "exporters" | "ci-gate" | "mock-lint" | "sdk-plugins";
+export type WorkbenchTabId =
+  | "config"
+  | "exporters"
+  | "ci-gate"
+  | "mock-lint"
+  | "sdk-plugins"
+  | "watch-import";
 
 export interface WorkbenchTabMeta {
   id: WorkbenchTabId;
@@ -39,6 +45,13 @@ export const WORKBENCH_TABS: WorkbenchTabMeta[] = [
     shortLabel: "Lock & Plugins",
     subtitle:
       "Auto-discover entrypoints, lock & tamper-check baselines, merge multi-domain contracts, and run confined --plugin oracles",
+  },
+  {
+    id: "watch-import",
+    label: "Brownfield Import & Smart Watch",
+    shortLabel: "Import & Watch",
+    subtitle:
+      "Static --from-tests import, declarative fixture rollback, --fs-diff sandboxes, --affected / watch --smart, and diagnose --brief / flake",
   },
 ];
 
@@ -1054,5 +1067,259 @@ const report = await verifyContract(contract, {
   pluginRegistry: registry,
 });
 writeHtmlReport(process.cwd(), { contract, report });`,
+  },
+];
+
+export type WatchImportScenarioId =
+  | "from-tests-fs-diff"
+  | "affected-smart-watch"
+  | "diagnose-flake";
+
+export interface WatchImportScenario {
+  id: WatchImportScenarioId;
+  label: string;
+  badge: string;
+  summary: string;
+  examplePath: string;
+  cliCommands: Array<{
+    id: string;
+    label: string;
+    command: string;
+  }>;
+  cliOutputTitle: string;
+  cliOutput: string;
+  sdkTitle: string;
+  sdkCode: string;
+}
+
+export const WATCH_IMPORT_SCENARIOS: WatchImportScenario[] = [
+  {
+    id: "from-tests-fs-diff",
+    label: "Static --from-tests, Fixtures & --fs-diff",
+    badge: "0 test exec · rollback",
+    summary:
+      "O(N) static tokenizer parses node-test, jest, vitest, supertest, and pytest suites (200 files, 512 KiB, 500 invariants, depth 8) with zero code execution, partitions negative probes into ~/.vibecode-vault/, scrubs secrets to [REDACTED], snapshots os.tmpdir() --fs-diff effects, and rolls back ContractFixtures (seedFiles, snapshotPaths, httpSetup/Teardown, --no-fixtures, --allow-fixture-commands).",
+    examplePath: "examples/test-import-and-fixtures/run.ts",
+    cliCommands: [
+      {
+        id: "wi-from-tests",
+        label: "Static import (zero eval/spawn) + vault holdout split",
+        command:
+          "vibecode-anything ingest --from-tests ./tests --name brownfield-orders --pretty",
+      },
+      {
+        id: "wi-fs-diff",
+        label: "Capture sandboxed os.tmpdir() filesystem side-effects",
+        command:
+          'vibecode-anything ingest --domain cli --source "node ./cli.mjs" --fs-diff --force',
+      },
+      {
+        id: "wi-fixtures-verify",
+        label: "Verify with --target-map, redacted --var & guaranteed rollback",
+        command:
+          'vibecode-anything verify --target-map api=http://127.0.0.1:4020 --target-map cli="node ./cli.mjs" --var ADMIN_KEY=demo-key --pretty',
+      },
+      {
+        id: "wi-allow-fixture-commands",
+        label: "Opt in shell-free commandSetup / commandTeardown hooks",
+        command:
+          'vibecode-anything verify --target "node ./cli.mjs" --allow-fixture-commands --strict',
+      },
+      {
+        id: "wi-no-fixtures",
+        label: "Skip seeding, setup/teardown hooks & snapshots (--no-fixtures)",
+        command:
+          'vibecode-anything verify --target "node ./cli.mjs" --no-fixtures --strict',
+      },
+    ],
+    cliOutputTitle: "ingest --from-tests ./tests + verify ContractFixtures rollback (JSON)",
+    cliOutput: `{
+  "ok": true,
+  "command": "ingest",
+  "domain": "api",
+  "domains": ["api", "cli"],
+  "invariants": 5,
+  "visibleInvariants": 3,
+  "holdouts": 2,
+  "filesScanned": 2,
+  "frameworks": ["supertest", "pytest"],
+  "warnings": [],
+  "fixtureSummary": {
+    "applied": true,
+    "rolledBack": true,
+    "seededFiles": 1,
+    "restoredPaths": 1,
+    "removedNewPaths": 2,
+    "httpSetupCount": 2,
+    "httpTeardownCount": 1
+  }
+}`,
+    sdkTitle: "test-import-and-fixtures.ts",
+    sdkCode: `import {
+  ingestFromTests,
+  runWithFixtures,
+  verifyContract,
+  writeHtmlReport,
+} from "vibecode-anything";
+
+const imported = await ingestFromTests("./tests", {
+  cwd: process.cwd(),
+  name: "brownfield-orders",
+  baseUrl: "http://127.0.0.1:4020",
+});
+const { result: report, fixtureSummary } = await runWithFixtures(
+  imported.contract.fixtures,
+  {
+    cwd: process.cwd(),
+    targets: { api: "http://127.0.0.1:4020", cli: "node ./cli.mjs" },
+    vars: { ADMIN_KEY: process.env.ADMIN_KEY ?? "" },
+    allowCommandHooks: false,
+  },
+  () =>
+    verifyContract(imported.contract, {
+      target: "http://127.0.0.1:4020",
+      cwd: process.cwd(),
+      targets: { api: "http://127.0.0.1:4020", cli: "node ./cli.mjs" },
+    })
+);
+if (fixtureSummary.rolledBack) {
+  writeHtmlReport(process.cwd(), { contract: imported.contract, report });
+}`,
+  },
+  {
+    id: "affected-smart-watch",
+    label: "Transitive --affected & watch --smart",
+    badge: "reverse import graph",
+    summary:
+      "Builds a bounded local reverse-import graph (1500 files, 256 KiB) to re-run only impacted invariants plus previousFailedIds, skips docs-only edits at exit 0, fails closed on global_config/shared_hub/contract_changed, and streams debounced (300ms default) watch --smart newlyFixed/newlyBroken transitions.",
+    examplePath: "examples/impact-smart-watch-strength/run.ts",
+    cliCommands: [
+      {
+        id: "wi-verify-affected",
+        label: "Verify only invariants impacted by git diff",
+        command:
+          'vibecode-anything verify --affected --target-map api=http://127.0.0.1:4030 --target-map cli="node ./cli.mjs" --pretty',
+      },
+      {
+        id: "wi-watch-smart",
+        label: "Smart selective watch (--target required, 200ms debounce)",
+        command:
+          'vibecode-anything watch --target "node ./dist/app.js" --smart --watch-path ./src --debounce 200 --pretty',
+      },
+      {
+        id: "wi-watch-map",
+        label: "Multi-domain watch --smart via --target-map",
+        command:
+          'vibecode-anything watch --target-map api=http://127.0.0.1:4030 --target-map cli="node ./cli.mjs" --smart --strict',
+      },
+    ],
+    cliOutputTitle: "verify --affected --pretty & watch --smart transitions",
+    cliOutput: `{
+  "impact": {
+    "changedFiles": ["src/lib/price.mjs"],
+    "transitiveFiles": ["src/routes/orders.mjs"],
+    "selectedInvariantIds": ["inv-orders"],
+    "skippedInvariantIds": ["inv-users", "inv-cli"],
+    "fallbackToFull": false,
+    "fallbackReason": "none",
+    "docsOnly": false,
+    "summary": { "total": 3, "selected": 1, "skipped": 2, "reductionPct": 67 }
+  },
+  "watchEvents": [
+    "run #1 [initial] PASS 3/3 (baseline)",
+    "run #2 [change: src/routes/users.mjs] FAIL 2/3 smart=1/3 -newlyBroken=inv-users",
+    "run #3 [change: README.md] PASS 3/3 smart=1/3 +newlyFixed=inv-users"
+  ]
+}`,
+    sdkTitle: "impact-and-smart-watch.ts",
+    sdkCode: `import {
+  analyzeImpact,
+  getGitChangedFiles,
+  readContract,
+  startWatch,
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+const changed = getGitChangedFiles(process.cwd());
+const impact = analyzeImpact(contract, changed, { cwd: process.cwd() });
+
+if (!impact.docsOnly) {
+  const handle = await startWatch({
+    cwd: process.cwd(),
+    targets: { api: "http://127.0.0.1:4030", cli: "node ./cli.mjs" },
+    smart: true,
+    watchPaths: ["./src"],
+    debounceMs: 200,
+    onRun: (ev) => {
+      console.log(ev.runIndex, ev.newlyFixed, ev.newlyBroken);
+    },
+  });
+  await handle.close();
+}`,
+  },
+  {
+    id: "diagnose-flake",
+    label: "diagnose --brief & flake --runs",
+    badge: "13 categories · 2..10 runs",
+    summary:
+      "Classifies failures across 13 FailureCategory labels (OFF_BY_ONE, MISSING_FLAG, SCHEMA_DRIFT, LAYOUT_SHIFT, etc.) into a <=2400-char zero-ANSI repairBrief with [REDACTED_HOLDOUT] vault isolation, and runs uncached flake passes (--runs 2..10, default 3) to emit expected.normalize rules.",
+    examplePath: "examples/diagnose-and-flake/run.ts",
+    cliCommands: [
+      {
+        id: "wi-diagnose-brief",
+        label: "Emit compact <=2400-char Markdown repair brief",
+        command: "vibecode-anything diagnose --brief --pretty",
+      },
+      {
+        id: "wi-flake-runs",
+        label: "Detect nondeterminism across 3 uncached passes",
+        command: 'vibecode-anything flake --target "node flaky.mjs" --runs 3 --pretty',
+      },
+    ],
+    cliOutputTitle: "diagnose --brief & flake --target \"node flaky.mjs\" --runs 3",
+    cliOutput: `{
+  "diagnosis": {
+    "ok": false,
+    "totalDiagnosed": 3,
+    "categoryCounts": { "OFF_BY_ONE": 1, "MISSING_FLAG": 1, "BEHAVIORAL_MISMATCH": 1 },
+    "redactedEvidence": "[REDACTED_HOLDOUT]",
+    "repairBriefMaxChars": 2400
+  },
+  "flake": {
+    "ok": false,
+    "runs": 3,
+    "flakyIntermittent": 1,
+    "nondeterministicOutput": 1,
+    "classifications": {
+      "inv-cli-version": "flaky_intermittent",
+      "inv-cli-noargs": "nondeterministic_output"
+    },
+    "nondeterminismKinds": ["timestamps", "uuids_or_ids"],
+    "suggestedNormalizeModes": ["timestamps"]
+  }
+}`,
+    sdkTitle: "diagnose-and-flake.ts",
+    sdkCode: `import {
+  analyzeFlakes,
+  diagnoseReport,
+  readContract,
+  readLastReport,
+} from "vibecode-anything";
+
+const contract = readContract(process.cwd());
+const lastReport = readLastReport(process.cwd());
+if (!lastReport) throw new Error("Run verify first");
+
+const diagnosis = await diagnoseReport(lastReport, {
+  contract,
+  cwd: process.cwd(),
+  maxBriefChars: 2400,
+});
+const flake = await analyzeFlakes(contract, {
+  cwd: process.cwd(),
+  target: "node flaky.mjs",
+  runs: 3,
+});
+console.log(diagnosis.categoryCounts, flake.suggestedNormalizeModes);`,
   },
 ];

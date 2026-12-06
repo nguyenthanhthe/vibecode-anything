@@ -17,10 +17,12 @@ const SUGGESTED_COMMANDS = [
   "vibecode --version",
   "vibecode discover --pretty",
   "vibecode lock --check --pretty",
+  "vibecode ingest --from-tests ./tests --pretty",
   "vibecode ingest --domain test --source \"node --test\" --config .vibecode/config.json",
   "vibecode ingest --domain android --source com.acme.wallet/.MainActivity --device emulator-5554",
   "vibecode ingest --source ./petstore.yaml --force",
   "vibecode verify --strict --cache",
+  'vibecode watch --target "node ./app.js" --smart --pretty',
   "vibecode diagnose --brief --pretty",
   "vibecode flake --target \"node ./app.js\" --runs 3 --pretty",
   "vibecode diff --invariant inv-cli-calc-qty",
@@ -104,6 +106,24 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
     }
 
     if (normalized.startsWith("vibecode ingest")) {
+      if (normalized.includes("--from-tests")) {
+        return [
+          { text: "[ingest] vibecode-anything import-tests [OK] (pure O(N) static tokenizer, 0 test files executed)", tone: "cyan" },
+          { text: "  + Frameworks detected: supertest, pytest (supports node-test, jest, vitest, supertest, pytest)", tone: "emerald" },
+          { text: "  + Invariants: 5 imported (3 visible in .vibecode/contract.json, 2 vault holdouts in ~/.vibecode-vault/)", tone: "emerald" },
+          { text: "  + Secret scrubber: Bearer tokens & x-api-key headers redacted to [REDACTED]", tone: "amber" },
+          { text: normalized.includes("--fs-diff") ? "  + --fs-diff enabled: os.tmpdir() takeFsSnapshot/diffFsSnapshots armed for CLI probes" : "  + Tip: add --fs-diff for os.tmpdir() sandbox filesystem side-effect capture", tone: "default" },
+          { text: "Ingest complete (exit 0).", tone: "emerald" },
+        ];
+      }
+      if (normalized.includes("--fs-diff")) {
+        return [
+          { text: `[ingest] Probing ${scenario.targetName} inside os.tmpdir() --fs-diff sandbox (TZ=UTC, LC_ALL=C)...`, tone: "cyan" },
+          { text: "  + takeFsSnapshot / diffFsSnapshots: captured created/modified/deleted FsEffectEntry[] (SHA-256 + byte size)", tone: "emerald" },
+          { text: "  + Wrote .vibecode/contract.json with expected.fsEffects (sandbox deleted in finally)", tone: "emerald" },
+          { text: "Ingest complete (exit 0).", tone: "emerald" },
+        ];
+      }
       if (normalized.includes("--domain test")) {
         return [
           { text: "[ingest] Domain=test (lightweight test-runner, 0 default CLI probes)...", tone: "cyan" },
@@ -131,6 +151,15 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
     }
 
     if (normalized.startsWith("vibecode verify")) {
+      if (normalized.includes("--affected")) {
+        return [
+          { text: "[verify --affected] Building bounded reverse-import graph (<=1500 files) + git diff...", tone: "cyan" },
+          { text: "  + Changed: src/lib/price.mjs -> transitive importer: src/routes/orders.mjs", tone: "default" },
+          { text: "  + Impact analysis: 1/3 invariants selected (66.7% reduction; 2 skipped, docsOnly=false)", tone: "emerald" },
+          { text: "  + Fail-closed guard: global_config / shared_hub / contract_changed falls back to full 3/3 run", tone: "amber" },
+          { text: "Verify --affected PASS (exit 0).", tone: "emerald" },
+        ];
+      }
       const logs = bugActive ? scenario.logsBuggy : scenario.logsClean;
       return logs.slice(1).map((line) => ({
         text: line,
@@ -274,9 +303,10 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
 
     if (normalized.startsWith("vibecode watch")) {
       return [
-        { text: "[watch] Monitoring workspace files (--smart impact filter, debounce 250ms)...", tone: "cyan" },
-        { text: "  + Initialized baseline parity snapshot", tone: "emerald" },
-        { text: "  + Ready to surface newlyFixed & newlyBroken invariant transitions on save.", tone: "default" },
+        { text: "[watch] Monitoring workspace files (--smart reverse-import filter, 300ms default debounce)...", tone: "cyan" },
+        { text: "  + run #1 [initial] PASS 3/3 (baseline snapshot cached)", tone: "emerald" },
+        { text: "  ! run #2 [change: src/routes/users.mjs] FAIL 2/3 smart=1/3 -newlyBroken=inv-users", tone: "rose" },
+        { text: "  + run #3 [change: README.md] PASS 3/3 smart=1/3 +newlyFixed=inv-users (re-verified previousFailedIds)", tone: "emerald" },
       ];
     }
 

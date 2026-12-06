@@ -86,6 +86,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "multidomain-target-map.svg",
     "mcp-protocol-preview.svg",
     "api-mock-and-lint-strength.svg",
+    "test-import-watch-smart.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -107,6 +108,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "multidomain-target-map.svg",
     "mcp-protocol-preview.svg",
     "api-mock-and-lint-strength.svg",
+    "test-import-watch-smart.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -128,6 +130,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "multidomain-target-map.svg",
     "mcp-protocol-preview.svg",
     "api-mock-and-lint-strength.svg",
+    "test-import-watch-smart.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -1848,7 +1851,7 @@ test("Cycle 14 WORKBENCH_TABS mock-lint wiring, api-mock-and-lint-strength.svg a
   const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
   assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
   const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(tabIds.length, 5, `Expected 5 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.equal(tabIds.length, 6, `Expected 6 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
   assert.ok(tabIds.includes("mock-lint"), 'WORKBENCH_TABS must include "mock-lint"');
 
   const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
@@ -1857,7 +1860,7 @@ test("Cycle 14 WORKBENCH_TABS mock-lint wiring, api-mock-and-lint-strength.svg a
   assert.deepEqual(
     appWorkbenchIds,
     tabIds,
-    "VALID_WORKBENCH_IDS in App.tsx must match 5 WORKBENCH_TABS IDs in workbenchData.ts"
+    "VALID_WORKBENCH_IDS in App.tsx must match 6 WORKBENCH_TABS IDs in workbenchData.ts"
   );
 
   for (const hook of [
@@ -2313,7 +2316,7 @@ test("Cycle 17 sdk-plugins workbench wiring, discover-lock-plugin-pipeline.svg a
   const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
   assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
   const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(tabIds.length, 5, `Expected 5 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.equal(tabIds.length, 6, `Expected 6 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
   assert.ok(tabIds.includes("sdk-plugins"), 'WORKBENCH_TABS must include "sdk-plugins"');
 
   const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
@@ -2322,7 +2325,7 @@ test("Cycle 17 sdk-plugins workbench wiring, discover-lock-plugin-pipeline.svg a
   assert.deepEqual(
     appWorkbenchIds,
     tabIds,
-    "VALID_WORKBENCH_IDS in App.tsx must match 5 WORKBENCH_TABS IDs in workbenchData.ts"
+    "VALID_WORKBENCH_IDS in App.tsx must match 6 WORKBENCH_TABS IDs in workbenchData.ts"
   );
   assert.ok(appWorkbenchIds.includes("sdk-plugins"), 'App.tsx VALID_WORKBENCH_IDS must include "sdk-plugins"');
 
@@ -2524,8 +2527,8 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
   // 3. Dynamic all-16 SVG parity, XML comment safety, contrast & site/dist/ mirror check
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 16, `Expected 16 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 16, `Expected 16 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 17, `Expected 17 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 17, `Expected 17 SVGs in site/public/, got ${publicSvgs.length}`);
 
   let mirroredCount = 0;
   for (const assetPath of assetSvgs) {
@@ -2540,7 +2543,7 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
       );
     }
   }
-  assert.equal(mirroredCount, 14, `Expected 14 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 15, `Expected 15 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -2598,6 +2601,158 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
     assert.ok(
       entrySize < 40_960,
       `Cycle 18 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 19 watch-import workbench wiring, test-import-watch-smart.svg a11y/bounds/parity, docs/index.html <= 85.5 KB, and entry JS < 40 KiB", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const workbenchDataSource = fs.readFileSync(path.join(siteSrcDir, "data", "workbenchData.ts"), "utf8");
+  const workbenchCompSource = fs.readFileSync(path.join(siteSrcDir, "components", "ConfigExportWorkbench.tsx"), "utf8");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+  const terminalSource = fs.readFileSync(path.join(siteSrcDir, "components", "InteractiveTerminal.tsx"), "utf8");
+
+  const tabsBlock = workbenchDataSource.match(/export const WORKBENCH_TABS[\s\S]*?\n\];/);
+  assert.ok(tabsBlock, "Expected WORKBENCH_TABS in site/src/data/workbenchData.ts");
+  const tabIds = [...tabsBlock[0].matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.equal(tabIds.length, 6, `Expected 6 WORKBENCH_TABS entries in workbenchData.ts, got ${tabIds.length}`);
+  assert.ok(tabIds.includes("watch-import"), 'WORKBENCH_TABS must include "watch-import"');
+
+  const validWorkbenchMatch = appSource.match(/export const VALID_WORKBENCH_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validWorkbenchMatch, "Expected VALID_WORKBENCH_IDS export in site/src/App.tsx");
+  const appWorkbenchIds = [...validWorkbenchMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.deepEqual(
+    appWorkbenchIds,
+    tabIds,
+    "VALID_WORKBENCH_IDS in App.tsx must match 6 WORKBENCH_TABS IDs in workbenchData.ts"
+  );
+  assert.ok(appWorkbenchIds.includes("watch-import"), 'App.tsx VALID_WORKBENCH_IDS must include "watch-import"');
+
+  for (const hook of [
+    "workbench-watch-scenario-",
+    'activeTab === "watch-import"',
+    "Copy Import & Watch",
+    "test-import-watch-smart.svg",
+  ]) {
+    assert.ok(
+      workbenchCompSource.includes(hook),
+      `ConfigExportWorkbench.tsx must expose/wire "${hook}"`
+    );
+  }
+  assert.match(
+    workbenchCompSource,
+    /activeTab === "watch-import"[\s\S]{0,160}Copy \$\{selectedWatchScenario\.label\} CLI and SDK output/,
+    'ConfigExportWorkbench.tsx copy output aria-label must explicitly handle activeTab === "watch-import"'
+  );
+  const svgImgMatch = workbenchCompSource.match(/<img\b[^>]*test-import-watch-smart\.svg[\s\S]*?\/>/);
+  assert.ok(svgImgMatch, "ConfigExportWorkbench.tsx must embed test-import-watch-smart.svg <img>");
+  assert.match(svgImgMatch[0], /\bwidth=\{?1120\}?/, "test-import-watch-smart.svg <img> must declare width={1120}");
+  assert.match(svgImgMatch[0], /\bheight=\{?460\}?/, "test-import-watch-smart.svg <img> must declare height={460}");
+  assert.match(svgImgMatch[0], /\baspectRatio\s*:/, "test-import-watch-smart.svg <img> must declare aspectRatio");
+  assert.match(svgImgMatch[0], /\bloading=["']lazy["']/, 'test-import-watch-smart.svg <img> must declare loading="lazy"');
+
+  assert.ok(paletteSource.includes("nav-workbench-watch-import"), "CommandPalette.tsx must wire nav-workbench-watch-import");
+  assert.ok(paletteSource.includes("copy-from-tests"), "CommandPalette.tsx must wire copy-from-tests");
+  assert.ok(paletteSource.includes("copy-watch-smart"), "CommandPalette.tsx must wire copy-watch-smart");
+
+  assert.ok(terminalSource.includes("vibecode watch"), "InteractiveTerminal.tsx must handle vibecode watch");
+  assert.ok(terminalSource.includes("--from-tests"), "InteractiveTerminal.tsx must handle --from-tests");
+
+  const assetSvgPath = path.join(ASSETS_DIR, "test-import-watch-smart.svg");
+  const publicSvgPath = path.join(SITE_PUBLIC_DIR, "test-import-watch-smart.svg");
+  assert.equal(fs.existsSync(assetSvgPath), true, "Expected assets/test-import-watch-smart.svg to exist");
+  assert.equal(fs.existsSync(publicSvgPath), true, "Expected site/public/test-import-watch-smart.svg to exist");
+  const assetSvgNorm = fs.readFileSync(assetSvgPath, "utf8").replace(/\r\n/g, "\n");
+  const publicSvgNorm = fs.readFileSync(publicSvgPath, "utf8").replace(/\r\n/g, "\n");
+  assert.equal(
+    publicSvgNorm,
+    assetSvgNorm,
+    "site/public/test-import-watch-smart.svg must be byte-identical (LF-normalized) to assets/test-import-watch-smart.svg"
+  );
+  const distSvgPath = path.join(SITE_DIR, "dist", "test-import-watch-smart.svg");
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    assert.equal(fs.existsSync(distSvgPath), true, "Expected site/dist/test-import-watch-smart.svg when built");
+    const distSvgNorm = fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n");
+    assert.equal(
+      distSvgNorm,
+      assetSvgNorm,
+      "site/dist/test-import-watch-smart.svg must be byte-identical (LF-normalized) to assets/test-import-watch-smart.svg"
+    );
+  }
+
+  assert.match(assetSvgNorm, /viewBox=["']0 0 1120 460["']/, 'test-import-watch-smart.svg must declare viewBox="0 0 1120 460"');
+  assert.match(assetSvgNorm, /\bwidth=["']1120["']/, 'test-import-watch-smart.svg must declare width="1120"');
+  assert.match(assetSvgNorm, /\bheight=["']460["']/, 'test-import-watch-smart.svg must declare height="460"');
+  assert.match(assetSvgNorm, /\brole=["']img["']/, 'test-import-watch-smart.svg must declare role="img"');
+  assert.match(assetSvgNorm, /<title\b/, "test-import-watch-smart.svg must declare <title>");
+  assert.match(assetSvgNorm, /<desc\b/, "test-import-watch-smart.svg must declare <desc>");
+  assert.ok(assetSvgNorm.includes("v0.5.0"), "test-import-watch-smart.svg must declare v0.5.0");
+  assert.equal(/\bPreview\b/i.test(assetSvgNorm), false, "test-import-watch-smart.svg must not claim Preview");
+  assert.equal(
+    assetSvgNorm.includes("feat/team-technical"),
+    false,
+    "test-import-watch-smart.svg must not reference feat/team-technical"
+  );
+  assert.equal(
+    /#(?:475569|64748b)/i.test(assetSvgNorm),
+    false,
+    "test-import-watch-smart.svg must not use low-contrast #475569/#64748b"
+  );
+  for (const commentMatch of assetSvgNorm.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.equal(
+      commentMatch[1].includes("--"),
+      false,
+      `test-import-watch-smart.svg XML comment must not contain "--": <!--${commentMatch[1]}-->`
+    );
+  }
+
+  const c19MonoTexts = [...assetSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    c19MonoTexts.length >= 4,
+    `Expected >= 4 dense .mono rows in test-import-watch-smart.svg, got ${c19MonoTexts.length}`
+  );
+  for (const m of c19MonoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense .mono SVG row "${m[2].trim()}" in test-import-watch-smart.svg must keep font-size < 8.5, got ${fontSize}`
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 19 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 19 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 19 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
     );
   }
 });

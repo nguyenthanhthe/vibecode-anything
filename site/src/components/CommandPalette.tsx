@@ -352,6 +352,22 @@ export function CommandPalette({
         },
       },
       {
+        id: "nav-workbench-watch-import",
+        group: "Navigation",
+        label: "Workbench: Brownfield Import & Smart Watch",
+        detail: "--from-tests, fixtures rollback, --fs-diff, --affected, watch --smart & diagnose/flake",
+        keywords: "workbench watch import from-tests fixtures fs-diff affected smart diagnose flake",
+        action: () => {
+          if (onSelectWorkbenchTab) {
+            skipRestoreFocusRef.current = true;
+            onSelectWorkbenchTab("watch-import");
+            onClose();
+          } else {
+            navigateToSection("#workbench");
+          }
+        },
+      },
+      {
         id: "nav-report-explorer",
         group: "Navigation",
         label: "Jump to CLI Wizard & Report Explorer",
@@ -925,6 +941,34 @@ export function CommandPalette({
           copyCommand(
             "copy-verify-plugin",
             'vibecode-anything verify --target "node ./dist/app.js" --concurrency 4 --plugin ./plugins/custom-check.mjs --strict'
+          ),
+      },
+      {
+        id: "copy-from-tests",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything ingest --from-tests ./tests --name brownfield-orders --pretty",
+        detail: "Static O(N) test-suite import (0 code exec, vault holdouts & [REDACTED] scrub)",
+        keywords: "copy ingest from-tests brownfield pytest jest vitest supertest",
+        copyText:
+          "vibecode-anything ingest --from-tests ./tests --name brownfield-orders --pretty",
+        action: () =>
+          copyCommand(
+            "copy-from-tests",
+            "vibecode-anything ingest --from-tests ./tests --name brownfield-orders --pretty"
+          ),
+      },
+      {
+        id: "copy-watch-smart",
+        group: "Quick-Copy CLI",
+        label: 'Copy: vibecode-anything watch --target "node ./dist/app.js" --smart --debounce 200',
+        detail: "Smart selective watch with reverse-import filtering & newlyFixed/newlyBroken",
+        keywords: "copy watch smart debounce target watch-path newlyfixed newlybroken",
+        copyText:
+          'vibecode-anything watch --target "node ./dist/app.js" --smart --watch-path ./src --debounce 200 --pretty',
+        action: () =>
+          copyCommand(
+            "copy-watch-smart",
+            'vibecode-anything watch --target "node ./dist/app.js" --smart --watch-path ./src --debounce 200 --pretty'
           ),
       },
     ],

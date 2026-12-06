@@ -645,3 +645,40 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, non-blocking clipboard with never-resolving Promise stub, `996`+ `<text>` nodes across `16/16` `assets/*.svg` + `og-image.svg` + `11/11` `docs/index.html` SVGs with **`0` `getBBox()` overflows**, and `54/54` links with `0` broken across all `39` `marketing/**/*.md`): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C19] Cycle 19 — Strictly origin/master v0.5.0 Brownfield Test-Import (--from-tests), Fixtures & --fs-diff, Smart Watch & Diagnostics Showcase + OracleContext.target Guard (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `2a4951f` / sync `f53edf7`
+
+### Cycle 19 Deliverables (M1 + M2 + M3)
+
+#### M1 — 6th Interactive Workbench Tab (`"watch-import"`), `CommandPalette` & `InteractiveTerminal` (`site/src/`)
+- **`site/src/data/workbenchData.ts` & `site/src/App.tsx`:** Added 6th Workbench tab `"watch-import"` (`#workbench=watch-import`, `VALID_WORKBENCH_IDS` parity in `App.tsx`) and exported `WATCH_IMPORT_SCENARIOS` (`from-tests-fs-diff`, `affected-smart-watch`, `diagnose-flake`) with CLI commands, JSON/CLI outputs, and SDK snippets (`ingestFromTests`, `runWithFixtures`, `analyzeImpact`, `startWatch`, `diagnoseReport`, `analyzeFlakes`). Applied Gate 2 repair adding `target: "http://127.0.0.1:4020"` to `verifyContract` (satisfying `OracleContext.target`) and splitting `--allow-fixture-commands` and `--no-fixtures` into separate CLI examples.
+- **`site/src/components/ConfigExportWorkbench.tsx`:** Wired `activeTab === "watch-import"`, scenario selector buttons (`workbench-watch-scenario-*`, `aria-pressed`), `"Copy Import & Watch"` output button, and lazy `<img src="...test-import-watch-smart.svg" width={1120} height={460}>` while preserving WAI-ARIA `tablist`/`tabpanel` keyboard navigation and non-blocking clipboard + timer cleanup.
+- **`site/src/components/CommandPalette.tsx` & `site/src/components/InteractiveTerminal.tsx`:** Added `nav-workbench-watch-import`, `copy-from-tests`, and `copy-watch-smart` palette entries; added `--from-tests`, `--fs-diff`, `--affected`, and `watch --smart` handlers + chips in `InteractiveTerminal.tsx`.
+
+#### M2 — Visual Architecture SVG, Guide, 9th Comparison & Brownfield Launch Kit (`assets/`, `site/public/`, `marketing/`)
+- **`assets/test-import-watch-smart.svg` & `site/public/test-import-watch-smart.svg`:** Created byte-for-byte identical `1120x460` 4-stage pipeline SVGs (`01 Static --from-tests`, `02 Fixtures & --fs-diff`, `03 --affected & Smart Watch`, `04 Diagnose & Flake`), `v0.5.0 · origin/master`, `64` `<text>` nodes with `0` Chrome `getBBox()` overflows, `0` `--` in XML comments, `>= #94a3b8` text contrast, and `.mono` dense rows `< 8.5` font-size.
+- **`marketing/guides/test-import-fixtures-and-smart-watch.md`:** End-to-end `origin/master` `v0.5.0` guide covering static `--from-tests` (`node-test`, `jest`, `vitest`, `supertest`, `pytest`, `0` exec, vault holdouts, `[REDACTED]`), `ContractFixtures` `finally` rollback, sandbox `--fs-diff`, `--affected`/`watch --smart`, `diagnose --brief` (`13` categories) & `flake --runs 2..10`, verified against `examples/test-import-and-fixtures/run.ts`, `examples/impact-smart-watch-strength/run.ts`, and `examples/diagnose-and-flake/run.ts`.
+- **`marketing/comparisons/vs-ai-eval-harnesses.md`:** 9th comparison under `marketing/comparisons/` contrasting `vibecode-anything` `v0.5.0` against Promptfoo, DeepEval, Ragas, LangSmith & brownfield regression wrappers, including `## When vibecode-anything Does Not Fit (Prerequisites)` (`Node.js >= 20`, `0 runtime dependencies`, optional `playwright`/`ffmpeg`/`sharp`/`adb` caveats).
+- **`marketing/launches/brownfield-watch-and-test-import-kit.md` & `marketing/README.md`:** Added 6-step brownfield adoption launch kit + `@v0.4.0` GitHub Actions workflow (`128 / 128` vs `0 / 128`, `0 runtime dependencies`) and indexed all 3 docs + `../assets/test-import-watch-smart.svg` in `marketing/README.md` (`58/58` resolved links, `0` broken across `42` `.md` files).
+
+#### M3 — Permanent Cycle 19 Truth, `OracleContext.target` & Bundle/SEO Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Added permanent `watch` `--target`/`--target-map` guard, `verifyContract(..., { target })` `OracleContext.target` guard, `watch --config` / `flake --config` / `verify --fs-diff` GA guard, `strictMasterOnlyFiles` + `9`-comparison registration, and Cycle 19 truth tests.
+- **`test/marketing-site-seo.test.ts`:** Updated `WORKBENCH_TABS` (`6`), `assets/` (`17`), `site/public/` (`17`), and mirrored SVG (`15`) counts, and added Cycle 19 SVG/workbench/palette/terminal/bundle checks.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck, Tests & Offline Examples:**
+  - `npm run typecheck`, `npm run typecheck:all`, `npm run build`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`39,116` bytes** `/` and **`39,188` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` heavy `modulepreload`s; `docs/index.html` untouched at **`85,287` bytes**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`65 / 65` passed** (`0` failed, `0` skipped).
+  - Offline example repros (`examples/test-import-and-fixtures/run.ts`, `examples/impact-smart-watch-strength/run.ts`, `examples/diagnose-and-flake/run.ts`): **`3 / 3` exit `0`** with `0` `.vibecode/` residue.
+  - `tsc --strict` compile of all `WATCH_IMPORT_SCENARIOS` and guide SDK snippets: exit `0`.
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#workbench=watch-import`, non-blocking clipboard stub, `Ctrl+K`, `getBBox()` across `assets/test-import-watch-smart.svg` `64` `<text>` / `0` overflows, and `228` relative links `0` broken): **PASS** (`0` blocking issues).

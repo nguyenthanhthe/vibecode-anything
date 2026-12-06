@@ -620,6 +620,42 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
         );
       }
     }
+    if (inv.commandOrFlag === "watch" && !inv.flags.includes("help") && !inv.flags.includes("h")) {
+      const isInteractiveTerminalDispatcherOrLabel =
+        inv.file === "site/src/components/InteractiveTerminal.tsx" &&
+        inv.raw === "vibecode watch" &&
+        inv.flags.length === 0;
+      if (!isInteractiveTerminalDispatcherOrLabel) {
+        if (inv.previewScoped) {
+          assert.ok(
+            inv.flags.includes("target") || inv.flags.includes("target-map") || inv.flags.includes("config"),
+            `Preview \`watch\` CLI invocation must include --target, --target-map, or --config at ${inv.file}:${inv.line} (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            inv.flags.includes("target") || inv.flags.includes("target-map"),
+            `\`watch\` CLI invocation must include --target or --target-map at ${inv.file}:${inv.line} (${inv.raw}); cmdWatch in src/cli.ts calls requireTargetOrMap`
+          );
+        }
+      }
+    }
+    if (!inv.previewScoped) {
+      assert.equal(
+        inv.commandOrFlag === "watch" && inv.flags.includes("config"),
+        false,
+        `Invalid origin/master \`watch --config\` invocation at ${inv.file}:${inv.line} (${inv.raw}); cmdWatch does not accept --config on origin/master`
+      );
+      assert.equal(
+        inv.commandOrFlag === "flake" && inv.flags.includes("config"),
+        false,
+        `Invalid origin/master \`flake --config\` invocation at ${inv.file}:${inv.line} (${inv.raw}); cmdFlake does not accept --config on origin/master`
+      );
+      assert.equal(
+        inv.commandOrFlag === "verify" && inv.flags.includes("fs-diff"),
+        false,
+        `Invalid origin/master \`verify --fs-diff\` invocation at ${inv.file}:${inv.line} (${inv.raw}); --fs-diff belongs on ingest/lock or contract input.fsDiff`
+      );
+    }
   }
 
   assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md launch/comparison/guide files to exist");
@@ -810,6 +846,9 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/discover-lock-merge-and-plugins.md",
     "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
     "marketing/launches/legacy-rewrite-migration-kit.md",
+    "marketing/guides/test-import-fixtures-and-smart-watch.md",
+    "marketing/comparisons/vs-ai-eval-harnesses.md",
+    "marketing/launches/brownfield-watch-and-test-import-kit.md",
     "site/src/data/ecosystemData.ts",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
@@ -2564,6 +2603,7 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
 
   const expectedComparisons = [
+    "marketing/comparisons/vs-ai-eval-harnesses.md",
     "marketing/comparisons/vs-handrolled-rewrite-scripts.md",
     "marketing/comparisons/vs-llm-as-judge.md",
     "marketing/comparisons/vs-postman-pact-and-openapi.md",
@@ -2577,7 +2617,7 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
   const actualComparisons = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]))
     .map((f) => path.relative(ROOT, f).replace(/\\/g, "/"))
     .sort();
-  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 8 marketing/comparisons/*.md files");
+  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 9 marketing/comparisons/*.md files");
 
   for (const rel of expectedComparisons) {
     const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -2883,8 +2923,8 @@ test("Cycle 15 periodic audit: 100% marketing/**/*.md + assets/*.svg indexed in 
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
     comparisonFiles.length,
-    8,
-    `Expected 8 files under marketing/comparisons/, got ${comparisonFiles.length}`
+    9,
+    `Expected 9 files under marketing/comparisons/, got ${comparisonFiles.length}`
   );
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   for (const abs of comparisonFiles) {
@@ -3315,6 +3355,101 @@ test("Cycle 17 origin/master v0.5.0 discover/lock/merge/plugin SDK workbench, do
   const badLockProjectRe = /\blockProject\s*\(\s*(?!\{)/;
   const badSuggestedLockRe = /\bsuggestedLock\b/;
   const badIngestForceRe = /\bingest\s*\(\s*\{[^}]*\bforce\s*:/;
+  const extractVerifyContractObjectArgs = (src: string): Array<{ line: number; topLevelKeys: string[] }> => {
+    const out: Array<{ line: number; topLevelKeys: string[] }> = [];
+    const callRe = /\bverifyContract\s*\(/g;
+    let m: RegExpExecArray | null;
+    while ((m = callRe.exec(src)) !== null) {
+      let i = m.index + m[0].length;
+      let paren = 1;
+      let brace = 0;
+      let bracket = 0;
+      let objStart = -1;
+      while (i < src.length && paren > 0) {
+        const ch = src[i];
+        if (ch === '"' || ch === "'" || ch === "`") {
+          const q = ch;
+          i++;
+          while (i < src.length) {
+            if (src[i] === "\\") {
+              i += 2;
+              continue;
+            }
+            if (src[i] === q) {
+              i++;
+              break;
+            }
+            if ((q === '"' || q === "'") && src[i] === "\n") break;
+            i++;
+          }
+          continue;
+        }
+        if (ch === "(") paren++;
+        else if (ch === ")") paren--;
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket--;
+        else if (ch === "{") brace++;
+        else if (ch === "}") brace--;
+        else if (ch === "," && paren === 1 && brace === 0 && bracket === 0) {
+          let j = i + 1;
+          while (j < src.length && /\s/.test(src[j])) j++;
+          if (src[j] === "{") objStart = j;
+          break;
+        }
+        i++;
+      }
+      if (objStart === -1) continue;
+      let k = objStart + 1;
+      let innerBrace = 1;
+      let innerParen = 0;
+      let innerBracket = 0;
+      let topLevelText = "";
+      while (k < src.length && innerBrace > 0) {
+        const ch = src[k];
+        if (ch === '"' || ch === "'" || ch === "`") {
+          const q = ch;
+          k++;
+          while (k < src.length) {
+            if (src[k] === "\\") {
+              k += 2;
+              continue;
+            }
+            if (src[k] === q) {
+              k++;
+              break;
+            }
+            if ((q === '"' || q === "'") && src[k] === "\n") break;
+            k++;
+          }
+          continue;
+        }
+        if (ch === "{") innerBrace++;
+        else if (ch === "}") {
+          innerBrace--;
+          if (innerBrace === 0) break;
+        } else if (ch === "(") innerParen++;
+        else if (ch === ")") innerParen--;
+        else if (ch === "[") innerBracket++;
+        else if (ch === "]") innerBracket--;
+        else if (innerBrace === 1 && innerParen === 0 && innerBracket === 0) {
+          topLevelText += ch;
+        }
+        k++;
+      }
+      const line = src.slice(0, objStart).split(/\r?\n/).length;
+      const topLevelKeys = topLevelText
+        .split(",")
+        .map((part) => part.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "").trim())
+        .filter((part) => part.length > 0)
+        .map((part) => {
+          const keyMatch = part.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::|$)/);
+          return keyMatch ? keyMatch[1] : "";
+        })
+        .filter((kName) => kName.length > 0);
+      out.push({ line, topLevelKeys });
+    }
+    return out;
+  };
   for (const abs of [
     ...walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"])),
     ...walkFiles(MARKETING_DIR, new Set([".md"])),
@@ -3341,6 +3476,12 @@ test("Cycle 17 origin/master v0.5.0 discover/lock/merge/plugin SDK workbench, do
       false,
       `${rel} must not pass force: in ingest({...}); IngestOptions uses forceManifest`
     );
+    for (const ctxCall of extractVerifyContractObjectArgs(content)) {
+      assert.ok(
+        ctxCall.topLevelKeys.includes("target"),
+        `${rel}:${ctxCall.line} verifyContract(contract, { ... }) must include required OracleContext.target`
+      );
+    }
   }
 
   const ecosystemSource = fs.readFileSync(path.join(SITE_SRC_DIR, "data", "ecosystemData.ts"), "utf8");
@@ -3361,8 +3502,8 @@ test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed 
     corpusMdFiles.push(...walkFiles(path.join(MARKETING_DIR, sub), new Set([".md"])));
   }
   assert.ok(
-    corpusMdFiles.length >= 38,
-    `Expected >= 38 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+    corpusMdFiles.length >= 41,
+    `Expected >= 41 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
   );
   for (const abs of corpusMdFiles) {
     const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
@@ -3374,8 +3515,8 @@ test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed 
 
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.ok(
-    allMarketingMdFiles.length >= 39,
-    `Expected >= 39 total marketing/**/*.md files (corpus + README.md), got ${allMarketingMdFiles.length}`
+    allMarketingMdFiles.length >= 42,
+    `Expected >= 42 total marketing/**/*.md files (corpus + README.md), got ${allMarketingMdFiles.length}`
   );
 
   const assetsDir = path.join(ROOT, "assets");
@@ -3383,7 +3524,7 @@ test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed 
     .readdirSync(assetsDir)
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.ok(assetSvgs.length >= 16, `Expected >= 16 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.ok(assetSvgs.length >= 17, `Expected >= 17 .svg files under assets/, got ${assetSvgs.length}`);
   for (const svgName of assetSvgs) {
     assert.ok(
       marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
@@ -3407,15 +3548,15 @@ test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed 
     resolvedRelativeLinks++;
   }
   assert.ok(
-    resolvedRelativeLinks >= 54,
-    `Expected >= 54 resolved relative links in marketing/README.md, got ${resolvedRelativeLinks}`
+    resolvedRelativeLinks >= 58,
+    `Expected >= 58 resolved relative links in marketing/README.md, got ${resolvedRelativeLinks}`
   );
 
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
     comparisonFiles.length,
-    8,
-    `Expected 8 files under marketing/comparisons/, got ${comparisonFiles.length}`
+    9,
+    `Expected 9 files under marketing/comparisons/, got ${comparisonFiles.length}`
   );
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   for (const abs of comparisonFiles) {
@@ -3457,5 +3598,196 @@ test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed 
     assert.equal(pufferyMatch?.[0] ?? null, null, `Found banned puffery term "${pufferyMatch?.[0]}" in ${rel}`);
     assert.equal(staleVersionRe.test(stripped), false, `Found stale v0.4.0 reference in ${rel}`);
     assert.equal(staleCountRe.test(stripped), false, `Found stale count reference in ${rel}`);
+  }
+});
+
+test("Cycle 19 origin/master v0.5.0 --from-tests, fixtures, --fs-diff, --affected/watch --smart, diagnose/flake truth guards", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+
+  const cycle19Docs = [
+    "marketing/guides/test-import-fixtures-and-smart-watch.md",
+    "marketing/comparisons/vs-ai-eval-harnesses.md",
+    "marketing/launches/brownfield-watch-and-test-import-kit.md",
+  ];
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  for (const indexToken of [
+    "guides/test-import-fixtures-and-smart-watch.md",
+    "comparisons/vs-ai-eval-harnesses.md",
+    "launches/brownfield-watch-and-test-import-kit.md",
+    "test-import-watch-smart.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  for (const rel of cycle19Docs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${rel}`
+    );
+    assert.ok(
+      content.includes("test-import-watch-smart.svg"),
+      `${rel} must embed test-import-watch-smart.svg`
+    );
+    assert.match(content, /128\s*\/\s*128/, `${rel} must cite 128 / 128 benchmark parity`);
+    assert.match(content, /\b0\s*\/\s*128\b/, `${rel} must cite 0 / 128 naive baseline`);
+    assert.match(content, /\b0\s+runtime\s+dependencies\b/i, `${rel} must cite 0 runtime dependencies`);
+    assert.ok(content.includes("v0.5.0"), `${rel} must cite v0.5.0`);
+
+    for (const previewToken of [
+      "feat/team-technical",
+      "--serve",
+      "--wait-on",
+      "--domain mcp",
+      "vibecode-anything compare",
+      "vibecode-anything record",
+    ]) {
+      assert.equal(
+        content.includes(previewToken),
+        false,
+        `${rel} must remain strictly origin/master without Preview marker "${previewToken}"`
+      );
+    }
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine);
+      for (const inv of extracted) {
+        assert.equal(
+          inv.previewScoped,
+          false,
+          `${rel}:${inv.line} must remain strictly origin/master without preview-scoped invocation (${inv.raw})`
+        );
+        if (inv.commandOrFlag.startsWith("-")) {
+          assert.ok(
+            masterCli.topFlags.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown top-level CLI flag "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            masterCli.commands.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        }
+        for (const fl of inv.flags) {
+          assert.ok(
+            masterCli.allFlags.has(fl),
+            `${rel}:${inv.line} unknown origin/master CLI flag "--${fl}" (${inv.raw})`
+          );
+        }
+      }
+    }
+  }
+
+  const aiEvalComp = fs.readFileSync(
+    path.join(MARKETING_DIR, "comparisons", "vs-ai-eval-harnesses.md"),
+    "utf8"
+  );
+  assert.ok(
+    aiEvalComp.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+    'vs-ai-eval-harnesses.md must include "When vibecode-anything Does Not Fit (Prerequisites)"'
+  );
+  assert.match(
+    aiEvalComp,
+    /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i,
+    "vs-ai-eval-harnesses.md must document Node.js >= 20"
+  );
+  for (const adapter of ["playwright", "ffmpeg", "sharp", "adb"]) {
+    assert.ok(
+      aiEvalComp.toLowerCase().includes(adapter),
+      `vs-ai-eval-harnesses.md must document optional adapter caveat for "${adapter}"`
+    );
+  }
+
+  // Guard against non-existent origin/master flags across site/src/ and marketing/ (outside Preview-scoped snippets)
+  for (const abs of walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]))) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) => hasSnippetPreviewContext(lines, line);
+    for (const seg of extractTsStringAndCodeSegments(content)) {
+      for (const inv of extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine)) {
+        if (inv.previewScoped) continue;
+        assert.equal(
+          inv.commandOrFlag === "watch" && inv.flags.includes("config"),
+          false,
+          `${rel}:${inv.line} must not use watch --config outside Preview-scoped snippets`
+        );
+        assert.equal(
+          inv.commandOrFlag === "flake" && inv.flags.includes("config"),
+          false,
+          `${rel}:${inv.line} must not use flake --config outside Preview-scoped snippets`
+        );
+        assert.equal(
+          inv.commandOrFlag === "verify" && inv.flags.includes("fs-diff"),
+          false,
+          `${rel}:${inv.line} must not use verify --fs-diff outside Preview-scoped snippets`
+        );
+      }
+    }
+  }
+  for (const abs of walkFiles(MARKETING_DIR, new Set([".md"]))) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    const fileLevelPreview = hasFileLevelPreviewBanner(rel, content);
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) => fileLevelPreview || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      for (const inv of extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine)) {
+        if (inv.previewScoped) continue;
+        assert.equal(
+          inv.commandOrFlag === "watch" && inv.flags.includes("config"),
+          false,
+          `${rel}:${inv.line} must not use watch --config outside Preview-scoped snippets`
+        );
+        assert.equal(
+          inv.commandOrFlag === "flake" && inv.flags.includes("config"),
+          false,
+          `${rel}:${inv.line} must not use flake --config outside Preview-scoped snippets`
+        );
+        assert.equal(
+          inv.commandOrFlag === "verify" && inv.flags.includes("fs-diff"),
+          false,
+          `${rel}:${inv.line} must not use verify --fs-diff outside Preview-scoped snippets`
+        );
+      }
+    }
+  }
+
+  // Validate workbenchData.ts "watch-import" tab & WATCH_IMPORT_SCENARIOS
+  const workbenchSource = fs.readFileSync(path.join(SITE_SRC_DIR, "data", "workbenchData.ts"), "utf8");
+  assert.ok(workbenchSource.includes('"watch-import"'), 'workbenchData.ts must define "watch-import" in WORKBENCH_TABS');
+  assert.ok(workbenchSource.includes("WATCH_IMPORT_SCENARIOS"), "workbenchData.ts must export WATCH_IMPORT_SCENARIOS");
+  for (const token of [
+    "--from-tests",
+    "--fs-diff",
+    "--no-fixtures",
+    "--allow-fixture-commands",
+    "--affected",
+    "watch --smart",
+    "diagnose --brief",
+    "flake --runs",
+    "examples/test-import-and-fixtures/run.ts",
+    "examples/impact-smart-watch-strength/run.ts",
+    "examples/diagnose-and-flake/run.ts",
+  ]) {
+    assert.ok(
+      workbenchSource.includes(token),
+      `workbenchData.ts WATCH_IMPORT_SCENARIOS must cover "${token}"`
+    );
   }
 });
