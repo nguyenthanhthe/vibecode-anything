@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "./errors.js";
 import { splitCommand } from "./exec.js";
-import { isForbiddenObjectKey, isInsideVaultDirectory, isPlainObjectSafe } from "./security.js";
+import { STRICT_CONTROL_CHARS_RE, isForbiddenObjectKey, isInsideVaultDirectory, isPlainObjectSafe } from "./security.js";
 import type { CliProbeSpec, CommandSpec, IngestDomain } from "./types.js";
 
 export const DEFAULT_CONFIG_FILE = path.join(".vibecode", "config.json");
@@ -22,6 +22,9 @@ export interface VibecodeConfig {
   strict?: boolean;
   fsDiff?: boolean;
   timeoutMs?: number;
+  serve?: CommandSpec;
+  waitOn?: string;
+  serveTimeoutMs?: number;
 }
 
 export interface LoadedProjectConfig {
@@ -42,7 +45,7 @@ function validateCommandSpec(value: unknown, fieldName: string): CommandSpec {
     }
     const argv: string[] = [];
     for (let i = 0; i < value.length; i++) {
-      if (typeof value[i] !== "string") {
+      if (!Object.prototype.hasOwnProperty.call(value, i) || typeof value[i] !== "string") {
         throw new VibecodeError("CONFIG_INVALID", `Config field "${fieldName}[${i}]" must be a string.`);
       }
       argv.push(value[i] as string);
@@ -231,6 +234,63 @@ export function loadProjectConfig(cwd = process.cwd(), explicitPath?: string): L
       throw new VibecodeError("CONFIG_INVALID", 'Config field "timeoutMs" must be a positive number.');
     }
     config.timeoutMs = parsed.timeoutMs;
+  }
+  if (parsed.serve !== undefined) {
+    const serveSpec = validateCommandSpec(parsed.serve, "serve");
+    if (typeof serveSpec === "string") {
+      if (STRICT_CONTROL_CHARS_RE.test(serveSpec)) {
+        throw new VibecodeError("CONFIG_INVALID", 'Config field "serve" must not contain control characters.');
+      }
+    } else {
+      for (let i = 0; i < serveSpec.length; i++) {
+        if (STRICT_CONTROL_CHARS_RE.test(serveSpec[i])) {
+          throw new VibecodeError("CONFIG_INVALID", `Config field "serve[${i}]" must not contain control characters.`);
+        }
+      }
+    }
+    config.serve = serveSpec;
+  }
+  if (parsed.waitOn !== undefined) {
+    if (typeof parsed.waitOn !== "string") {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "waitOn" must be a non-empty string.');
+    }
+    if (STRICT_CONTROL_CHARS_RE.test(parsed.waitOn)) {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "waitOn" must not contain control characters.');
+    }
+    const trimmedWaitOn = parsed.waitOn.trim();
+    if (!trimmedWaitOn) {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "waitOn" must not be empty.');
+    }
+    if (!/^(?:http|https|tcp):\/\//i.test(trimmedWaitOn)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        'Config field "waitOn" must use an explicit "http://", "https://", or "tcp://" URL.'
+      );
+    }
+    let parsedWaitOn: URL;
+    try {
+      parsedWaitOn = new URL(trimmedWaitOn);
+    } catch {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "waitOn" is not a valid URL.');
+    }
+    if (parsedWaitOn.username !== "" || parsedWaitOn.password !== "") {
+      throw new VibecodeError("CONFIG_INVALID", 'Config field "waitOn" must not embed userinfo credentials.');
+    }
+    config.waitOn = trimmedWaitOn;
+  }
+  if (parsed.serveTimeoutMs !== undefined) {
+    if (
+      typeof parsed.serveTimeoutMs !== "number" ||
+      !Number.isFinite(parsed.serveTimeoutMs) ||
+      parsed.serveTimeoutMs < 100 ||
+      parsed.serveTimeoutMs > 120_000
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        'Config field "serveTimeoutMs" must be a finite number between 100 and 120000.'
+      );
+    }
+    config.serveTimeoutMs = Math.floor(parsed.serveTimeoutMs);
   }
 
   return { path: resolvedPath, config };

@@ -958,3 +958,21 @@ export type {
   RunningRecordingProxy
 } from "./core/record-proxy.js";
 
+// Managed candidate server lifecycle (--serve / --wait-on / --serve-timeout)
+export {
+  DEFAULT_SERVE_POLL_INTERVAL_MS,
+  DEFAULT_SERVE_TIMEOUT_MS,
+  MAX_SERVE_OUTPUT_TAIL_BYTES,
+  MAX_SERVE_TIMEOUT_MS,
+  MIN_SERVE_TIMEOUT_MS,
+  startManagedServe,
+  validateServeCommand,
+  validateWaitOnTarget,
+  withManagedServe
+} from "./core/serve.js";
+export type {
+  ManagedServeHandle,
+  ManagedServeOptions,
+  WaitOnTarget
+} from "./core/serve.js";
+

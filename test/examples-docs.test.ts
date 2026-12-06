@@ -575,6 +575,62 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-managed-serve/run.ts executes --serve, --wait-on, .vibecode/config.json, record, and mcp stdio verify cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-managed-serve");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-managed-serve failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ingest \+ verify --strict \(--serve \+ --wait-on\) -> ok \(/);
+    assert.match(res.stdout, /2\. \.vibecode\/config\.json verify \+ flake \(--runs 2\) -> ok \(/);
+    assert.match(res.stdout, /3\. record \(--serve \+ --wait-on\) \+ mcp stdio verify -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-v05-test-android/run.ts executes v0.5.0 test, noDefaultProbes, config.json argv, and android parity cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-v05-test-android");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-v05-test-android failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. test \+ noDefaultProbes \+ config\.json argv -> ok \(/);
+    assert.match(res.stdout, /2\. android --device emulator-5554 -> ok \(/);
+    assert.match(res.stdout, /3\. mcp stdio test \+ android verify -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -603,7 +659,9 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "16-schema-load-export", "README.md"),
     path.join(ROOT, "examples", "17-docs-asyncapi-export", "README.md"),
     path.join(ROOT, "examples", "18-proto-ci-export", "README.md"),
-    path.join(ROOT, "examples", "tech-record-proxy", "README.md")
+    path.join(ROOT, "examples", "tech-record-proxy", "README.md"),
+    path.join(ROOT, "examples", "tech-managed-serve", "README.md"),
+    path.join(ROOT, "examples", "tech-v05-test-android", "README.md")
   ];
 
   for (const file of docPaths) {
@@ -645,6 +703,9 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
   assert.match(readme, /node examples\/01-cli-rebuild\/run\.ts/);
   assert.match(readme, /node examples\/02-web-image-rebuild\/run\.ts/);
   assert.match(readme, /node examples\/03-gron-cli-rebuild\/run\.ts/);
+  assert.match(readme, /node examples\/tech-record-proxy\/run\.ts/);
+  assert.match(readme, /node examples\/tech-managed-serve\/run\.ts/);
+  assert.match(readme, /node examples\/tech-v05-test-android\/run\.ts/);
 
   // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.3 flags, MCP tools/resources, and setup
   const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");
@@ -671,6 +732,13 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     "vibecode_status",
     "vibecode_diff",
     "vibecode_doctor",
+    "noDefaultProbes",
+    "device",
+    "test",
+    "android",
+    "serve",
+    "waitOn",
+    "serveTimeoutMs",
     "asyncapi",
     "proto",
     "openrpc",

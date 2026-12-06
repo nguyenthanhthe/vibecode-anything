@@ -69,6 +69,15 @@ When capturing behavioral contracts from a running API or web app rather than a 
 
 Live requests and responses pass through intact to the client and upstream (preserving status codes, headers including `Set-Cookie` arrays, and full body bytes), while stored exchanges and `.vibecode/recorded.har` scrub sensitive headers, query parameters, and `--var` secrets before feeding `ingestFromHar()` to generate `.vibecode/contract.json`, `.vibecode/SPEC.md`, and isolated vault holdouts.
 
+### Managed Candidate Server Lifecycle (`--serve`, `--wait-on`, `--serve-timeout`)
+
+Across `verify`, `flake`, `lock`, `ingest`, `record`, and `run`, `vibecode-anything` can manage the full process lifecycle of a candidate or reference server via `--serve <cmd>`, `--wait-on <url>`, `--serve-timeout <ms>`, or `.vibecode/config.json` (`serve`, `waitOn`, `serveTimeoutMs`):
+
+1. **Pre-flight validation & ordering:** All synchronous CLI/config checks (`loadProjectConfig`, `validateServeCommand`, `validateWaitOnTarget`, `--dry-run` / `--check` short-circuits, static `--from-tests`/`--from-commands`/`--from-har` imports, and `verify --affected` 0-impact early exit) run *before* spawning any child process, failing fast with exit `2` (`CONFIG_INVALID`) and zero orphan processes.
+2. **Shell-free spawn & Windows `.cmd` shim resolution:** `validateServeCommand` rejects unquoted shell chaining/substitution operators, control characters, and unsafe Windows `.cmd`/`.bat` metacharacters, resolves `PATH`/`PATHEXT` shims cleanly, and spawns with `shell: false` (and `detached: true` on POSIX) while attaching `error`/`exit`/`close` listeners synchronously.
+3. **Loopback-only SSRF & anti-DNS-rebinding readiness probes:** `validateWaitOnTarget` allows only `http:`, `https:`, and `tcp:` targets whose addresses resolve exclusively to loopback (`127.0.0.0/8` / `::1`, normalizing `0.0.0.0` / `[::]`), blocking cloud metadata, link-local, RFC1918, and non-canonical numeric IP encodings, and pinning validated loopback IPs during polling (ignoring HTTP `3xx` redirects).
+4. **Secret-redacted tails & idempotent process-tree teardown:** Bounded `stdout`/`stderr` tails (`MAX_SERVE_OUTPUT_TAIL_BYTES = 16 KiB`) and `waitOn` URLs are scrubbed via `redactSensitiveText` + `redactRuntimeVars` on `SERVE_EXITED` / `SERVE_TIMEOUT`. Temporary `SIGINT`/`SIGTERM` handlers and `withManagedServe`'s `finally` hook invoke idempotent `stop()`, terminating the entire process tree (`taskkill /PID <pid> /T /F` on Windows; process-group `SIGTERM` -> `SIGKILL` on POSIX) and destroying pipe streams so the event loop never hangs.
+
 ## Contract Schema (`.vibecode/contract.json`)
 
 The contract (`schemaVersion: "0.2.0"`, default `generator.version: "0.2.0"` emitted by `makeDefaultContract()` across package `v0.2`–`v0.4+`) is the single source of truth shared between Ingestors, Coding Agents, and Oracles:

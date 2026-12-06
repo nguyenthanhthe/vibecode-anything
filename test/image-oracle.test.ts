@@ -17,6 +17,7 @@ import {
   compareRegionsIoU
 } from "../dist/core/visual.js";
 import { verifyInvariant as verifyImageInvariant } from "../dist/oracles/image.js";
+import { ingest as ingestImage } from "../dist/ingestors/image.js";
 import { verifyContract } from "../dist/oracles/index.js";
 import { classifyFailure } from "../dist/diagnostics/diagnose.js";
 import { parseHexColor } from "../dist/core/visual-semantic.js";
@@ -258,24 +259,50 @@ test("M2: non-PNG without sharp returns exact header dims + ADAPTER_MISSING", as
   }
 });
 
+function makeMinimalBaselineJpeg(width: number, height: number): Buffer {
+  const soi = Buffer.from([0xff, 0xd8]);
+  const app0 = Buffer.from([
+    0xff, 0xe0, 0x00, 0x10,
+    0x4a, 0x46, 0x49, 0x46, 0x00,
+    0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00
+  ]);
+  const dqt = Buffer.concat([Buffer.from([0xff, 0xdb, 0x00, 0x43, 0x00]), Buffer.alloc(64, 1)]);
+  const sof0 = Buffer.from([
+    0xff, 0xc0, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x01, 0x01, 0x11, 0x00
+  ]);
+  const dhtDc = Buffer.from([
+    0xff, 0xc4, 0x00, 0x14, 0x00,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x00
+  ]);
+  const dhtAc = Buffer.from([
+    0xff, 0xc4, 0x00, 0x14, 0x10,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x00
+  ]);
+  const sos = Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
+  const blocks = Math.ceil(width / 8) * Math.ceil(height / 8);
+  const scanData = Buffer.alloc(Math.max(1, Math.ceil((blocks * 2) / 8)), 0);
+  const eoi = Buffer.from([0xff, 0xd9]);
+  return Buffer.concat([soi, app0, dqt, sof0, dhtDc, dhtAc, sos, scanData, eoi]);
+}
+
 test("M2 regression: extractLayoutRegions segments 3-tier pricing card and header-only JPEG verify works without sharp", async () => {
   const { renderFrame } = await import("../benchmarks/tasks/03-image-pricing-card/render.ts");
   const card = renderFrame();
   const regions = extractLayoutRegions(card, { maxDepth: 3 });
   assert.ok(regions.length >= 3, `expected >= 3 layout regions, got ${regions.length}`);
 
+  // Part A: valid minimal baseline 123x45 JPEG passes CLI ingest + verify whether sharp is installed or absent.
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-m2-hdr-"));
   try {
-    const sof = Buffer.alloc(19);
-    sof[0] = 0xff; sof[1] = 0xc0;
-    sof.writeUInt16BE(17, 2);
-    sof[4] = 8;
-    sof.writeUInt16BE(45, 5);
-    sof.writeUInt16BE(123, 7);
-    sof[9] = 3;
-    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), sof, Buffer.from([0xff, 0xd9])]);
+    const validJpg = makeMinimalBaselineJpeg(123, 45);
+    assert.deepEqual(readImageDimensions(validJpg), { format: "jpeg", width: 123, height: 45 });
     const refJpg = path.join(tmpDir, "ref.jpg");
-    fs.writeFileSync(refJpg, jpeg);
+    fs.writeFileSync(refJpg, validJpg);
 
     const ingestRes = runCli(["ingest", "--domain", "image", "--source", refJpg, "--force"], tmpDir);
     assert.equal(ingestRes.status, 0, ingestRes.stderr + ingestRes.stdout);
@@ -285,6 +312,44 @@ test("M2 regression: extractLayoutRegions segments 3-tier pricing card and heade
     assert.equal(report.gate.status, "pass");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Part B: 23-byte header-only JPEG explicitly exercises the sharp-absent dimension-only path via DI.
+  const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-m2-hdr-nosharp-"));
+  try {
+    const sof = Buffer.alloc(19);
+    sof[0] = 0xff; sof[1] = 0xc0;
+    sof.writeUInt16BE(17, 2);
+    sof[4] = 8;
+    sof.writeUInt16BE(45, 5);
+    sof.writeUInt16BE(123, 7);
+    sof[9] = 3;
+    const headerOnlyJpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), sof, Buffer.from([0xff, 0xd9])]);
+    const hdrJpg = path.join(tmpDir2, "hdr.jpg");
+    fs.writeFileSync(hdrJpg, headerOnlyJpeg);
+
+    const ingested = await ingestImage({ domain: "image", source: hdrJpg, cwd: tmpDir2 }, { sharp: null });
+    assert.ok(
+      ingested.warnings.some((w) => w.code === "ADAPTER_MISSING"),
+      `expected ADAPTER_MISSING warning, got ${JSON.stringify(ingested.warnings)}`
+    );
+    assert.equal(ingested.invariants.length, 1);
+    assert.equal(ingested.invariants[0].id, "inv-img-dimensions");
+
+    const contract = makeDefaultContract({ name: "hdr-jpg", domain: "image", source: hdrJpg });
+    contract.artifacts = ingested.artifacts;
+    contract.invariants = ingested.invariants;
+
+    const outcome = await verifyImageInvariant(
+      ingested.invariants[0],
+      { target: hdrJpg, cwd: tmpDir2, contract },
+      { sharp: null }
+    );
+    assert.equal(outcome.status, "pass");
+    assert.equal(outcome.score, 1);
+    assert.deepEqual(outcome.metrics?.candidate, { width: 123, height: 45 });
+  } finally {
+    fs.rmSync(tmpDir2, { recursive: true, force: true });
   }
 });
 

@@ -32,6 +32,7 @@ import type { PluginRegistry } from "./plugins/registry.js";
 import type {
   ApiEndpointOption,
   CliProbeSpec,
+  CommandSpec,
   ContractV02,
   Domain,
   IngestOptions,
@@ -46,6 +47,7 @@ import type {
 } from "./core/types.js";
 
 import type { RecordProxyOptions, RecordProxySummary } from "./core/record-proxy.js";
+import type { ManagedServeOptions } from "./core/serve.js";
 import { PACKAGE_VERSION } from "./core/version.js";
 import type { VibecodeConfig } from "./core/config.js";
 
@@ -111,7 +113,10 @@ const VALUE_FLAGS = new Set([
   "target-map",
   "var",
   "config",
-  "device"
+  "device",
+  "serve",
+  "wait-on",
+  "serve-timeout"
 ]);
 const BOOL_FLAGS = new Set([
   "force",
@@ -471,6 +476,7 @@ function sanitizeReportResult(result: InvariantResult): InvariantResult {
 function fail(err: unknown, fallbackCode = 1): void {
   const diag = toDiagnostic(err);
   const code =
+    diag.code === "CONFIG_INVALID" ||
     diag.code === "TARGET_MISSING" ||
     diag.code === "CONTRACT_INVALID" ||
     diag.code === "CONTRACT_NOT_FOUND" ||
@@ -521,6 +527,133 @@ async function loadCliConfig(flags: FlagsMap): Promise<VibecodeConfig | null> {
   return loaded ? loaded.config : null;
 }
 
+type ResolvedCliServeOptions = Pick<ManagedServeOptions, "command" | "waitOn" | "timeoutMs">;
+
+function pickHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function inferWaitOnUrl(
+  rt: { target?: string; targets?: TargetMap } | undefined,
+  fallbackUrls: Array<string | undefined> = []
+): string | undefined {
+  if (rt) {
+    const direct = pickHttpUrl(rt.target);
+    if (direct) return direct;
+    if (rt.targets) {
+      const web = pickHttpUrl(rt.targets.web);
+      if (web) return web;
+      const api = pickHttpUrl(rt.targets.api);
+      if (api) return api;
+      for (const value of Object.values(rt.targets)) {
+        const candidate = pickHttpUrl(value);
+        if (candidate) return candidate;
+      }
+    }
+  }
+  for (const fallback of fallbackUrls) {
+    const candidate = pickHttpUrl(fallback);
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
+async function resolveCliServeOptions(
+  flags: FlagsMap,
+  cfg: VibecodeConfig | null,
+  defaults: { inferredWaitOn?: string } = {}
+): Promise<ResolvedCliServeOptions | null> {
+  let cliServe: string | undefined;
+  if (flags.serve !== undefined) {
+    if (Array.isArray(flags.serve)) {
+      throw new VibecodeError("CONFIG_INVALID", "--serve cannot be specified more than once.");
+    }
+    if (typeof flags.serve !== "string" || !flags.serve.trim()) {
+      throw new VibecodeError("CONFIG_INVALID", "--serve requires a non-empty command string.");
+    }
+    cliServe = flags.serve.trim();
+  }
+
+  let cliWaitOn: string | undefined;
+  if (flags["wait-on"] !== undefined) {
+    if (Array.isArray(flags["wait-on"])) {
+      throw new VibecodeError("CONFIG_INVALID", "--wait-on cannot be specified more than once.");
+    }
+    if (typeof flags["wait-on"] !== "string" || !flags["wait-on"].trim()) {
+      throw new VibecodeError("CONFIG_INVALID", "--wait-on requires a non-empty http://, https://, or tcp:// URL.");
+    }
+    cliWaitOn = flags["wait-on"].trim();
+  }
+
+  let cliServeTimeoutMs: number | undefined;
+  if (flags["serve-timeout"] !== undefined) {
+    if (Array.isArray(flags["serve-timeout"])) {
+      throw new VibecodeError("CONFIG_INVALID", "--serve-timeout cannot be specified more than once.");
+    }
+    if (typeof flags["serve-timeout"] !== "string") {
+      throw new VibecodeError("CONFIG_INVALID", "--serve-timeout must be an integer between 100 and 120000.");
+    }
+    const trimmed = flags["serve-timeout"].trim();
+    if (!/^\d+$/.test(trimmed)) {
+      throw new VibecodeError("CONFIG_INVALID", "--serve-timeout must be an integer between 100 and 120000.");
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isInteger(parsed) || parsed < 100 || parsed > 120_000) {
+      throw new VibecodeError("CONFIG_INVALID", "--serve-timeout must be an integer between 100 and 120000.");
+    }
+    cliServeTimeoutMs = parsed;
+  }
+
+  const serve = cliServe ?? cfg?.serve;
+  if ((cliWaitOn !== undefined || cliServeTimeoutMs !== undefined) && serve === undefined) {
+    throw new VibecodeError("CONFIG_INVALID", "--wait-on and --serve-timeout require --serve or config.serve.");
+  }
+  if (serve === undefined) {
+    return null;
+  }
+
+  const { normalizeServeTimeoutMs, parseWaitOnTargetSyntax, validateServeCommand } = await import("./core/serve.js");
+  validateServeCommand(serve);
+  const waitOn = cliWaitOn ?? cfg?.waitOn ?? defaults.inferredWaitOn;
+  if (waitOn !== undefined) {
+    parseWaitOnTargetSyntax(waitOn);
+  }
+  const timeoutMs = normalizeServeTimeoutMs(cliServeTimeoutMs ?? cfg?.serveTimeoutMs);
+
+  return {
+    command: serve,
+    ...(waitOn !== undefined ? { waitOn } : {}),
+    timeoutMs
+  };
+}
+
+async function runWithOptionalServe<T>(
+  serveOpts: ResolvedCliServeOptions | null,
+  extra: { cwd: string; vars?: Record<string, string> },
+  fn: () => Promise<T>
+): Promise<T> {
+  if (!serveOpts) {
+    return fn();
+  }
+  const { withManagedServe } = await import("./core/serve.js");
+  return withManagedServe(
+    {
+      ...serveOpts,
+      cwd: extra.cwd,
+      ...(extra.vars ? { vars: extra.vars } : {})
+    },
+    async () => fn()
+  );
+}
+
 async function cmdIngest(flags: FlagsMap): Promise<void> {
   const cfg = await loadCliConfig(flags);
   const { formatCommandSpecForDisplay } = await import("./core/config.js");
@@ -553,6 +686,11 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     throw new VibecodeError("TARGET_MISSING", "ingest requires --source <reference>, --from-commands <file>, --from-har <file>, or --from-tests <path>");
   }
   const noSpec = flags["no-spec"] === true;
+  const cliTarget = typeof flags.target === "string" && flags.target.trim() ? flags.target.trim() : undefined;
+  const baseUrl = typeof flags["base-url"] === "string" ? flags["base-url"] : cfg?.baseUrl;
+  const serveOpts = await resolveCliServeOptions(flags, cfg, {
+    inferredWaitOn: inferWaitOnUrl(undefined, [rawSource, baseUrl, cliTarget])
+  });
 
   if (fromTests) {
     const { formatPrettyTestImport, ingestFromTests } = await import("./discovery/test-importer.js");
@@ -640,12 +778,16 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
       ? flags.name.trim()
       : (cfg?.name || path.basename(process.cwd()) || path.basename(effectiveSource) || "unknown");
 
-  const [{ detectDomain, ingest }, { makeDefaultContract }, { writeContract }, specMod] = await Promise.all([
+  const [{ detectDomain, ingest }, { makeDefaultContract }, { resolveWorkspace, writeContract }, specMod] = await Promise.all([
     import("./ingestors/index.js"),
     import("./core/schema.js"),
     import("./core/store.js"),
     noSpec ? Promise.resolve(null) : import("./core/spec-writer.js")
   ]);
+
+  if (flags.force !== true && fs.existsSync(resolveWorkspace(process.cwd()).contractPath)) {
+    throw new VibecodeError("CONTRACT_INVALID", `Contract already exists at ${CONTRACT_FILE}. Use --force to overwrite.`);
+  }
 
   const ingestOptions: IngestOptions = {
     ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomain(rawSource) } : {})),
@@ -658,7 +800,7 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     routes,
     flow,
     endpoints,
-    baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : cfg?.baseUrl,
+    baseUrl,
     sceneThreshold: flags["scene-threshold"] !== undefined ? Number(flags["scene-threshold"]) : undefined,
     maxFrames: flags["max-frames"] !== undefined ? Number(flags["max-frames"]) : undefined,
     noSpec,
@@ -674,9 +816,14 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
     cwd: process.cwd()
   };
 
-  const result = await ingest(ingestOptions, {
-    ...(cfg?.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {})
-  });
+  const isStaticIngest = Boolean(fromCommands || fromHar);
+  const runIngest = () =>
+    ingest(ingestOptions, {
+      ...(cfg?.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {})
+    });
+  const result = !isStaticIngest
+    ? await runWithOptionalServe(serveOpts, { cwd: process.cwd() }, runIngest)
+    : await runIngest();
 
   const contract = makeDefaultContract({ name: contractName, domain: result.domain, source: effectiveSource });
   const invDomains = (result.invariants || []).map((i) => i.domain).filter((d) => VALID_DOMAINS.has(d));
@@ -707,6 +854,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   let rt: RuntimeTargetFlags;
   let cfg: VibecodeConfig | null = null;
   let targetArgv: string[] | undefined;
+  let serveOpts: ResolvedCliServeOptions | null = null;
   try {
     cfg = await loadCliConfig(flags);
     mode = await parseVerifyModeFlag(flags);
@@ -725,6 +873,9 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     if (!rt.targets && cfg?.targets && Object.keys(cfg.targets).length > 0) {
       rt.targets = parseTargetMapEntries([JSON.stringify(cfg.targets)]);
     }
+    serveOpts = await resolveCliServeOptions(flags, cfg, {
+      inferredWaitOn: inferWaitOnUrl(rt)
+    });
   } catch (err: unknown) {
     fail(err, 2);
     return;
@@ -898,7 +1049,11 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   const verifyStartedAt = Date.now();
   let report: ParityReport;
   try {
-    report = await verifyContract(contract, ctx, {});
+    report = await runWithOptionalServe(
+      serveOpts,
+      { cwd: process.cwd(), ...(rt.vars ? { vars: rt.vars } : {}) },
+      () => verifyContract(contract, ctx, {})
+    );
   } catch (err: unknown) {
     if (errorCode(err) === "CONFIG_INVALID") {
       fail(err, 2);
@@ -1122,21 +1277,35 @@ async function cmdReport(flags: FlagsMap): Promise<void> {
 }
 
 async function cmdRun(flags: FlagsMap): Promise<void> {
+  let cfg: VibecodeConfig | null = null;
   let mode: VerifyMode | undefined;
   let concurrency: number | undefined;
   let pluginRegistry: PluginRegistry | undefined;
   let rt: RuntimeTargetFlags;
+  let serveOpts: ResolvedCliServeOptions | null = null;
   try {
+    cfg = await loadCliConfig(flags);
     mode = await parseVerifyModeFlag(flags);
     concurrency = await parseConcurrencyFlag(flags);
     ({ pluginRegistry } = await loadCliPluginRegistry(flags));
     rt = parseRuntimeTargetFlags(flags);
+    if (!rt.target && cfg?.target !== undefined) {
+      const { formatCommandSpecForDisplay } = await import("./core/config.js");
+      rt.target = formatCommandSpecForDisplay(cfg.target);
+    }
+    if (!rt.targets && cfg?.targets && Object.keys(cfg.targets).length > 0) {
+      rt.targets = parseTargetMapEntries([JSON.stringify(cfg.targets)]);
+    }
+    serveOpts = await resolveCliServeOptions(flags, cfg, {
+      inferredWaitOn: inferWaitOnUrl(rt)
+    });
   } catch (err: unknown) {
     fail(err, errorCode(err) === "CONFIG_INVALID" ? 2 : 1);
     return;
   }
   requireTargetOrMap(rt, "run");
-  const headers = parseHeaderFlags(flags);
+  const cliHeaders = parseHeaderFlags(flags);
+  const headers = cfg?.headers || cliHeaders ? { ...(cfg?.headers || {}), ...(cliHeaders || {}) } : undefined;
   const storageState = parseFileFlag(flags, "storage-state");
   let maxIterations: number | undefined;
   if (flags["max-iterations"] !== undefined) {
@@ -1165,11 +1334,17 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
     }
     agent = flags.agent.trim();
   }
+  let source = typeof flags.source === "string" && flags.source.trim() ? flags.source.trim() : undefined;
+  if (!source && cfg?.source !== undefined) {
+    const { formatCommandSpecForDisplay } = await import("./core/config.js");
+    source = formatCommandSpecForDisplay(cfg.source);
+  }
+  const domain = typeof flags.domain === "string" && flags.domain.trim() ? flags.domain.trim() : cfg?.domain;
   const sliceIds = splitCsvFlags(flagList(flags, "slice"));
+  const dryRun = flags["dry-run"] === true;
   const { runClosedLoop } = await import("./core/run.js");
-  let result: Awaited<ReturnType<typeof runClosedLoop>>;
-  try {
-    result = await runClosedLoop({
+  const executeRun = () =>
+    runClosedLoop({
       ...(rt.target ? { target: rt.target } : {}),
       ...(rt.targets ? { targets: rt.targets } : {}),
       ...(rt.vars ? { vars: rt.vars } : {}),
@@ -1179,19 +1354,28 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
       ...(flags["no-fixtures"] === true ? { skipFixtures: true } : {}),
       ...(flags["allow-fixture-commands"] === true ? { allowFixtureCommands: true } : {}),
       cwd: process.cwd(),
-      ...(typeof flags.source === "string" && flags.source.trim() ? { source: flags.source.trim() } : {}),
-      ...(typeof flags.domain === "string" && flags.domain.trim() ? { domain: flags.domain.trim() } : {}),
+      ...(source ? { source } : {}),
+      ...(domain ? { domain } : {}),
       agent,
       ...(maxIterations !== undefined ? { maxIterations } : {}),
       ...(maxMinutes !== undefined ? { maxMinutes } : {}),
       ...(sliceIds.length > 0 ? { sliceIds } : {}),
-      strict: flags.strict === true,
-      dryRun: flags["dry-run"] === true,
+      strict: flags.strict === true || cfg?.strict === true,
+      dryRun,
       forceIngest: flags.force === true,
       ...(flags.cache === true ? { useCache: true } : {}),
       ...(headers !== undefined ? { headers } : {}),
       ...(storageState !== undefined ? { storageState } : {})
     });
+  let result: Awaited<ReturnType<typeof runClosedLoop>>;
+  try {
+    result = !dryRun
+      ? await runWithOptionalServe(
+          serveOpts,
+          { cwd: process.cwd(), ...(rt.vars ? { vars: rt.vars } : {}) },
+          executeRun
+        )
+      : await executeRun();
   } catch (err: unknown) {
     if (errorCode(err) === "CONFIG_INVALID") {
       fail(err, 2);
@@ -1866,7 +2050,9 @@ async function cmdDiscover(flags: FlagsMap, positionals: string[]): Promise<void
 
 async function cmdLock(flags: FlagsMap): Promise<void> {
   const cwd = process.cwd();
+  const cfg = await loadCliConfig(flags);
   if (flags.check === true) {
+    await resolveCliServeOptions(flags, cfg, {});
     const { checkLockStatus, formatPrettyLockCheck } = await import("./discovery/lock.js");
     const status = checkLockStatus(cwd);
     if (flags.pretty === true) {
@@ -1878,7 +2064,6 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
     return;
   }
 
-  const cfg = await loadCliConfig(flags);
   const { formatCommandSpecForDisplay } = await import("./core/config.js");
 
   const cliSource = parseOptionalStringFlag(flags, "source");
@@ -1951,10 +2136,30 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
 
   const holdoutRoutes = flagList(flags, "holdout-route").filter((r): r is string => typeof r === "string");
 
-  const [{ lockProject, formatPrettyLock }, discoverMod] = await Promise.all([
+  const serveOpts = await resolveCliServeOptions(flags, cfg, {
+    inferredWaitOn: inferWaitOnUrl({ target }, [source, baseUrl])
+  });
+
+  const [{ lockProject, formatPrettyLock, resolveLockPath }, { resolveWorkspace }, discoverMod] = await Promise.all([
     import("./discovery/lock.js"),
+    import("./core/store.js"),
     !source ? import("./discovery/discover.js") : Promise.resolve(null)
   ]);
+
+  if (flags.force !== true) {
+    const lockFilePath = resolveLockPath(cwd);
+    const contractFilePath = resolveWorkspace(cwd).contractPath;
+    if (fs.existsSync(lockFilePath) || fs.existsSync(contractFilePath)) {
+      const existing = fs.existsSync(lockFilePath) ? ".vibecode/lock.json" : CONTRACT_FILE;
+      const conflictErr = new VibecodeError(
+        "CONFIG_INVALID",
+        `Refactor lock or contract already exists at ${existing}. Use --force to overwrite.`
+      );
+      process.stderr.write(JSON.stringify(scrubJsonValue({ error: toDiagnostic(conflictErr) }), null, 2) + "\n");
+      process.exitCode = 1;
+      return;
+    }
+  }
 
   let discoverHint: LockDiscoverHint | undefined;
   if (!source && discoverMod) {
@@ -1989,9 +2194,11 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
     ...(discoverHint ? { discoverHint } : {})
   };
 
-  const result = await lockProject(lockOptions, {
-    ...(cfg?.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {})
-  });
+  const result = await runWithOptionalServe(serveOpts, { cwd }, () =>
+    lockProject(lockOptions, {
+      ...(cfg?.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {})
+    })
+  );
   if (flags.pretty === true) {
     process.stdout.write(formatPrettyLock(result, { color: Boolean(process.stdout.isTTY) }) + "\n");
   } else {
@@ -2469,6 +2676,7 @@ async function cmdMock(flags: FlagsMap): Promise<void> {
 }
 
 async function cmdRecord(flags: FlagsMap): Promise<void> {
+  const cfg = await loadCliConfig(flags);
   const varEntries: string[] = [];
   for (const entry of flagList(flags, "var")) {
     if (typeof entry !== "string" || !entry.trim()) {
@@ -2603,9 +2811,13 @@ async function cmdRecord(flags: FlagsMap): Promise<void> {
   validateUpstreamUrl(rawUpstream);
   resolveSafeRecordOutPath(outPath, cwd);
 
+  const serveOpts = await resolveCliServeOptions(flags, cfg, {
+    inferredWaitOn: inferWaitOnUrl(undefined, [rawUpstream])
+  });
+
   const dryRun = flags["dry-run"] === true;
   const noSpec = flags["no-spec"] === true;
-  const strict = flags.strict === true;
+  const strict = flags.strict === true || cfg?.strict === true;
   const pretty = flags.pretty === true;
 
   const recordOptions: RecordProxyOptions = {
@@ -2624,12 +2836,11 @@ async function cmdRecord(flags: FlagsMap): Promise<void> {
     strict
   };
 
-  const handle = await startRecordingProxy(recordOptions);
-
-  let summary: RecordProxySummary;
-  if (dryRun) {
-    summary = await handle.finished;
-  } else {
+  const executeRecord = async (): Promise<RecordProxySummary> => {
+    const handle = await startRecordingProxy(recordOptions);
+    if (dryRun) {
+      return handle.finished;
+    }
     process.stderr.write(scrubOutput(`[RECORD PROXY] listening on ${handle.url} -> ${handle.upstream}\n`));
     const onSignal = (): void => {
       void handle.close("signal").catch(() => {});
@@ -2637,12 +2848,20 @@ async function cmdRecord(flags: FlagsMap): Promise<void> {
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
     try {
-      summary = await handle.finished;
+      return await handle.finished;
     } finally {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
     }
-  }
+  };
+
+  const summary = !dryRun
+    ? await runWithOptionalServe(
+        serveOpts,
+        { cwd, ...(Object.keys(vars).length > 0 ? { vars } : {}) },
+        executeRecord
+      )
+    : await executeRecord();
 
   if (pretty) {
     process.stdout.write(scrubOutput(formatPrettyRecordProxy(summary, { color: Boolean(process.stdout.isTTY) })) + "\n");
@@ -2804,9 +3023,22 @@ async function cmdDiagnose(flags: FlagsMap): Promise<void> {
 }
 
 async function cmdFlake(flags: FlagsMap): Promise<void> {
+  let cfg: VibecodeConfig | null = null;
   let rt: RuntimeTargetFlags;
+  let serveOpts: ResolvedCliServeOptions | null = null;
   try {
+    cfg = await loadCliConfig(flags);
     rt = parseRuntimeTargetFlags(flags);
+    if (!rt.target && cfg?.target !== undefined) {
+      const { formatCommandSpecForDisplay } = await import("./core/config.js");
+      rt.target = formatCommandSpecForDisplay(cfg.target);
+    }
+    if (!rt.targets && cfg?.targets && Object.keys(cfg.targets).length > 0) {
+      rt.targets = parseTargetMapEntries([JSON.stringify(cfg.targets)]);
+    }
+    serveOpts = await resolveCliServeOptions(flags, cfg, {
+      inferredWaitOn: inferWaitOnUrl(rt)
+    });
   } catch (err: unknown) {
     fail(err, 2);
     return;
@@ -2826,7 +3058,8 @@ async function cmdFlake(flags: FlagsMap): Promise<void> {
     }
     runs = parsedRuns;
   }
-  const headers = parseHeaderFlags(flags);
+  const cliHeaders = parseHeaderFlags(flags);
+  const headers = cfg?.headers || cliHeaders ? { ...(cfg?.headers || {}), ...(cliHeaders || {}) } : undefined;
   const storageState = parseFileFlag(flags, "storage-state");
   const sliceArgs = splitCsvFlags(flagList(flags, "slice"));
   const [{ readContract }, { analyzeFlakes, formatPrettyFlake }, slicesMod] = await Promise.all([
@@ -2857,36 +3090,41 @@ async function cmdFlake(flags: FlagsMap): Promise<void> {
 
   const skipFixtures = flags["no-fixtures"] === true;
   const allowFixtureCommands = flags["allow-fixture-commands"] === true;
-  const report = await analyzeFlakes(
-    contract,
-    {
-      ...(runs !== undefined ? { runs } : {}),
-      cwd: process.cwd(),
-      target: target.trim(),
-      ...(rt.targets ? { targets: rt.targets } : {}),
-      ...(rt.vars ? { vars: rt.vars } : {}),
-      ...(skipFixtures ? { skipFixtures: true } : {}),
-      strict: flags.strict === true,
-      ...(invariantIds.length > 0 ? { invariantIds } : {}),
-      ...(headers !== undefined ? { headers } : {}),
-      ...(storageState !== undefined ? { storageState } : {}),
-      revealHoldouts: flags["reveal-holdouts"] === true
-    },
-    allowFixtureCommands
-      ? {
-          verifyContract: async (c: ContractV02, flakeCtx: OracleContext, flakeDeps?: VerifyDeps) => {
-            const { verifyContract } = await import("./oracles/index.js");
-            return verifyContract(
-              c,
-              {
-                ...flakeCtx,
-                allowFixtureCommands: true
-              },
-              flakeDeps
-            );
-          }
-        }
-      : {}
+  const report = await runWithOptionalServe(
+    serveOpts,
+    { cwd: process.cwd(), ...(rt.vars ? { vars: rt.vars } : {}) },
+    () =>
+      analyzeFlakes(
+        contract,
+        {
+          ...(runs !== undefined ? { runs } : {}),
+          cwd: process.cwd(),
+          target: target.trim(),
+          ...(rt.targets ? { targets: rt.targets } : {}),
+          ...(rt.vars ? { vars: rt.vars } : {}),
+          ...(skipFixtures ? { skipFixtures: true } : {}),
+          strict: flags.strict === true || cfg?.strict === true,
+          ...(invariantIds.length > 0 ? { invariantIds } : {}),
+          ...(headers !== undefined ? { headers } : {}),
+          ...(storageState !== undefined ? { storageState } : {}),
+          revealHoldouts: flags["reveal-holdouts"] === true
+        },
+        allowFixtureCommands
+          ? {
+              verifyContract: async (c: ContractV02, flakeCtx: OracleContext, flakeDeps?: VerifyDeps) => {
+                const { verifyContract } = await import("./oracles/index.js");
+                return verifyContract(
+                  c,
+                  {
+                    ...flakeCtx,
+                    allowFixtureCommands: true
+                  },
+                  flakeDeps
+                );
+              }
+            }
+          : {}
+      )
   );
 
   if (flags.pretty === true) {
@@ -2909,23 +3147,23 @@ Commands:
        [--no-spec] [--no-verify] [--no-default-probes] [--device <serial>] [--check] [--pretty]
        [--probe <args>] [--probes <file.json>] [--route <path>] [--crawl-depth <1-3>] [--holdout-route <path>]
        [--endpoints <file.json>] [--base-url <url>] [--header <Key: Value>] [--storage-state <file>]
-       [--env <KEY=VAL>] [--fs-diff]
+       [--env <KEY=VAL>] [--fs-diff] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|test|android|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>]
+  ingest --domain <cli|test|android|web|image|video|api|repo|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
                                                --header <Key: Value>, --storage-state <file>,
                                                --from-commands <file>, --from-har <file>, --from-tests <path>
   verify --target "<command-or-url>" [--config <path>] [--device <serial>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
-         [--affected] [--reveal-holdouts] [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+         [--affected] [--reveal-holdouts] [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Run the differential oracle, parity gate & report.html
                                                --affected verifies only git-changed impacted invariants (fail-closed full fallback);
                                                --target-map routes domains (web=http://localhost:3000, cli=./bin/app; repeatable,
                                                --target optional when given); --var / VIBECODE_VAR_* inject redacted {{vars.*}} secrets
-  run --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
+  run --target "<command-or-url>" [--config <path>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
       [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force]
-      [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+      [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Closed-loop fresh-context agent build & verification
   report [--out <file>] [--badge <file.svg>] [--markdown <file.md>] [--sarif <file.sarif>] [--junit <file.xml>] [--no-report]
                                                Generate visual HTML proof, SVG parity badge, PR Markdown, SARIF 2.1.0, or JUnit XML
@@ -2954,7 +3192,7 @@ Commands:
   export-server [--format <node-http|express-ts|python-http>] [--out <file>] [--name <title>] [--port <n>] [--strict] [--pretty]
                                                Generate runnable Node HTTP, Express TypeScript, or Python HTTP server scaffolds
   mock [--port <n>] [--dry-run] [--pretty]     Serve a deterministic HTTP/web mock server from .vibecode/contract.json
-  record --upstream <url> [--port <n>] [--out <file.har>] [--max-requests <n>] [--max-minutes <m>] [--route <prefix>] [--redact-header <name>] [--var <KEY=VAL>] [--name <id>] [--no-spec] [--dry-run] [--pretty] [--strict]
+  record --upstream <url> [--config <path>] [--port <n>] [--out <file.har>] [--max-requests <n>] [--max-minutes <m>] [--route <prefix>] [--redact-header <name>] [--var <KEY=VAL>] [--name <id>] [--no-spec] [--dry-run] [--pretty] [--strict] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Record live HTTP/API traffic to HAR 1.2 & auto-ingest contract + SPEC.md
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
@@ -2965,8 +3203,8 @@ Commands:
   diff [--invariant <id>] [--baseline <report.json>] [--reveal-holdouts] [--strict] [--pretty]
                                                Compare vs baseline report or show last result/diff
   diagnose [--brief] [--strict] [--pretty]     Root-cause failure triage, spatial heatmap & minimal repair brief
-  flake --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict]
-        [--reveal-holdouts] [--no-fixtures] [--allow-fixture-commands] [--pretty] [--header <Key: Value>] [--storage-state <file>]
+  flake --target "<command-or-url>" [--config <path>] [--target-map <domain=target>] [--var <KEY=VAL>] [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict]
+        [--reveal-holdouts] [--no-fixtures] [--allow-fixture-commands] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Run multi-pass flake & nondeterminism detection with normalize hints
   lint [--strength] [--strict] [--pretty]      Audit .vibecode/contract.json for secret leaks, weak checks, slice issues & oracle strength
   doctor [--scope project|global] [--strict] [--antigravity-dir <dir>] [--pretty]

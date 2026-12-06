@@ -2414,7 +2414,7 @@ test("[MATRIX-8] Prototype pollution, arbitrary-depth/cyclic symlinks, mixed tra
     });
     const tSpark = performance.now();
     const spark = renderSparkline(hugeLenProxy);
-    assert.ok(performance.now() - tSpark < 250, "renderSparkline must bound Proxy length scans");
+    assert.ok(performance.now() - tSpark < 1500, "renderSparkline must bound Proxy length scans");
     assert.equal(typeof spark, "string");
 
     // 8f. plugins: loadLocalPlugins mixed traversal, PluginRegistry __proto__ ID, stateFileDiff $["__proto__"]

@@ -31,6 +31,7 @@ import { analyzeTrends, appendTrendEntry, MAX_TREND_ENTRIES, readTrendEntries, t
 import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
 import {
+  STRICT_CONTROL_CHARS_RE,
   defineOwnProp,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
@@ -114,6 +115,8 @@ const PROBES_SCHEMA = {
 const DOMAIN_ENUM = [
   "cli",
   "script",
+  "test",
+  "android",
   "web",
   "url",
   "api",
@@ -189,6 +192,14 @@ const TOOLS = [
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard baseline failures." },
         noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md (default false)." },
         noVerify: { type: "boolean", description: "Skip baseline self-verification when creating the lock (default false)." },
+        noDefaultProbes: {
+          type: "boolean",
+          description: "Disable default --help/--version probes for cli/script ingest so probes run explicitly."
+        },
+        device: {
+          type: "string",
+          description: "Optional Android ADB device serial (e.g. emulator-5554 or 192.168.1.188:5555) for android domain."
+        },
         probes: PROBES_SCHEMA,
         routes: { type: "array", items: { type: "string" } },
         endpoints: { type: "array" },
@@ -226,6 +237,14 @@ const TOOLS = [
         sceneThreshold: { type: "number" },
         maxFrames: { type: "integer" },
         noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md on ingest (default false)." },
+        noDefaultProbes: {
+          type: "boolean",
+          description: "Disable default --help/--version probes for cli/script ingest so probes run explicitly."
+        },
+        device: {
+          type: "string",
+          description: "Optional Android ADB device serial (e.g. emulator-5554 or 192.168.1.188:5555) for android domain."
+        },
         crawlDepth: { type: "integer", minimum: 1, maximum: 3, description: "Same-origin web BFS crawl depth (1..3, default 1)." },
         holdoutRoutes: { type: "array", items: { type: "string" }, description: "Additional web routes stored as hidden holdouts." },
         crop: { type: "string" },
@@ -481,6 +500,8 @@ const ALLOWED_INGEST_KEYS: ReadonlySet<string> = new Set([
   "sceneThreshold",
   "maxFrames",
   "noSpec",
+  "noDefaultProbes",
+  "device",
   "crawlDepth",
   "holdoutRoutes",
   "crop",
@@ -1576,12 +1597,134 @@ function assertNotDisallowedUrlScheme(rawValue: string, fieldName: string): void
   }
 }
 
+const ANDROID_PACKAGE_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
+const ANDROID_ACTIVITY_NAME_RE = /^[A-Za-z0-9_.$]+$/;
+const ANDROID_DEVICE_SERIAL_RE = /^[A-Za-z0-9][A-Za-z0-9._:+-]*$/;
+
+function validateMcpDevice(rawDevice: unknown, fieldName: string): string | undefined {
+  if (rawDevice === undefined) return undefined;
+  if (typeof rawDevice !== "string" || !rawDevice.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty Android device serial string.`);
+  }
+  const trimmed = rawDevice.trim();
+  if (STRICT_CONTROL_CHARS_RE.test(trimmed) || !ANDROID_DEVICE_SERIAL_RE.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `Invalid ${fieldName} serial: ${redactMcpText(trimmed)}`);
+  }
+  return trimmed;
+}
+
+function validateMcpAndroidComponent(component: string, fieldName: string): void {
+  const slashIdx = component.indexOf("/");
+  if (slashIdx >= 0) {
+    const packageName = component.slice(0, slashIdx).trim();
+    const activity = component.slice(slashIdx + 1).trim();
+    if (!ANDROID_PACKAGE_NAME_RE.test(packageName)) {
+      throw new VibecodeError("CONTRACT_INVALID", `Invalid Android package name in ${fieldName}: ${redactMcpText(packageName)}`);
+    }
+    if (!activity || activity.includes("..") || !ANDROID_ACTIVITY_NAME_RE.test(activity)) {
+      throw new VibecodeError("CONTRACT_INVALID", `Invalid Android activity name in ${fieldName}: ${redactMcpText(activity)}`);
+    }
+    return;
+  }
+  if (!ANDROID_PACKAGE_NAME_RE.test(component)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `Invalid Android ${fieldName} "${redactMcpText(component)}". Expected <package>, <package>/<activity>, or <path.apk>[::<package>[/<activity>]].`
+    );
+  }
+}
+
+function validateMcpAndroidSpec(rootDir: string, rawValue: string, fieldName: string): void {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return;
+  if (STRICT_CONTROL_CHARS_RE.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain control characters.`);
+  }
+  assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  assertNotDisallowedUrlScheme(trimmed, fieldName);
+  if (trimmed.includes("::")) {
+    const idx = trimmed.indexOf("::");
+    const apkPath = trimmed.slice(0, idx).trim();
+    const component = trimmed.slice(idx + 2).trim();
+    if (!apkPath) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} APK path before '::' must not be empty.`);
+    }
+    assertMcpPathContainedInWorkspace(rootDir, apkPath, fieldName);
+    if (!component) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must include <package>[/<activity>] after '::'.`);
+    }
+    validateMcpAndroidComponent(component, fieldName);
+    return;
+  }
+  if (/\.apk$/i.test(trimmed)) {
+    assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+    return;
+  }
+  validateMcpAndroidComponent(trimmed, fieldName);
+}
+
+function validateMcpTestCommand(rootDir: string, rawValue: string, fieldName: string): void {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return;
+  if (STRICT_CONTROL_CHARS_RE.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain control characters.`);
+  }
+  assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  assertNotDisallowedUrlScheme(trimmed, fieldName);
+  if (/[\r\n]/.test(trimmed)) return;
+  const tokens = splitCommand(trimmed);
+  if (tokens.length !== 1) return;
+  const candidate = path.resolve(rootDir, expandLeadingTilde(trimmed, rootDir));
+  const baseRoot = path.resolve(rootDir);
+  const realBase = safeRealpath(baseRoot);
+  const realCandidate = safeRealpathOrNearestAncestor(candidate);
+  const existsOrSymlinkOnDisk = lstatExists(candidate) || fs.existsSync(candidate);
+  const containsTraversal =
+    PATH_TRAVERSAL_SEGMENT_RE.test(trimmed) ||
+    hasCrossPlatformPathEscape(trimmed) ||
+    /^~(?:[+-]|[A-Za-z0-9._-]+)?(?:[\\/]|$)/.test(trimmed);
+  if (existsOrSymlinkOnDisk) {
+    if (isInsideOrEqualDir(candidate, baseRoot) && !isInsideOrEqualDir(realCandidate, realBase)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
+    if (!isInsideOrEqualDir(candidate, baseRoot)) {
+      let isDir = false;
+      let isExecutableFile = false;
+      try {
+        const st = fs.statSync(candidate);
+        isDir = st.isDirectory();
+        isExecutableFile =
+          st.isFile() &&
+          (process.platform === "win32" ? /\.(exe|cmd|bat|com)$/i.test(candidate) : (st.mode & 0o111) !== 0);
+      } catch {
+        // Broken symlink outside workspace.
+      }
+      const ext = path.extname(candidate).toLowerCase();
+      if (isDir || NON_EXEC_DATA_EXTS.has(ext) || !isExecutableFile) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+      }
+    }
+    return;
+  }
+  if (containsTraversal || !isInsideOrEqualDir(candidate, baseRoot) || !isInsideOrEqualDir(realCandidate, realBase)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+}
+
 function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: string | undefined, fieldName: string): void {
   const trimmed = rawSource.trim();
   if (!trimmed) return;
   assertNoVaultAccessInText(rootDir, trimmed, fieldName);
   assertNotDisallowedUrlScheme(trimmed, fieldName);
   const domain = explicitDomain?.toLowerCase();
+  if (domain === "android") {
+    validateMcpAndroidSpec(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (domain === "test") {
+    validateMcpTestCommand(rootDir, trimmed, fieldName);
+    return;
+  }
   if (domain !== "cli" && domain !== "script" && isPureHttpUrlToken(trimmed)) {
     try {
       parseSafeHttpBaseUrl(trimmed, { allowWs: domain === "api" });
@@ -1749,14 +1892,17 @@ function collectTargetConsumingDomains(
   const targetDomains = new Set<string>();
   for (const inv of evaluated) {
     const t = String(inv.type || "").toLowerCase();
+    const dom = String(inv.domain || "").toLowerCase();
     if (t === "repo_exports") {
       targetDomains.add("repo");
     } else if (t === "image_layout" || t === "image_perceptual") {
       targetDomains.add("image");
     } else if (t === "video_timeline") {
       targetDomains.add("video");
+    } else if (t === "android_app" || t === "android_visual") {
+      targetDomains.add("android");
     } else if (t === "command") {
-      targetDomains.add("cli");
+      targetDomains.add(dom === "test" ? "test" : "cli");
     } else if (t.startsWith("web_")) {
       targetDomains.add("web");
     } else if (t === "http" || t === "http_workflow" || t === "http_stream" || t === "ws_protocol" || t === "perf_budget") {
@@ -1765,8 +1911,7 @@ function collectTargetConsumingDomains(
       // Plugin invariants consume input.path/workspace rather than treating fallback target as a repo directory.
       continue;
     }
-    const dom = String(inv.domain || "").toLowerCase();
-    if (dom === "rea" || dom === "cli-anything") {
+    if (dom === "rea" || dom === "cli-anything" || dom === "android" || dom === "test") {
       targetDomains.add(dom);
     }
   }
@@ -1792,6 +1937,14 @@ function validateMcpTargetForDomain(
   const lowerDomain = domain.toLowerCase();
   if (lowerDomain === "repo") {
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (lowerDomain === "android") {
+    validateMcpAndroidSpec(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (lowerDomain === "test") {
+    validateMcpTestCommand(rootDir, trimmed, fieldName);
     return;
   }
   if (STRICT_PATH_DOMAINS.has(lowerDomain) && !isPureHttpUrlToken(trimmed)) {
@@ -1822,6 +1975,10 @@ function validateMcpFallbackTargetForContract(
     Boolean(overriddenTargets && Object.prototype.hasOwnProperty.call(overriddenTargets, d));
   if (targetDomains.has("repo") && !isOverridden("repo")) {
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
+  } else if (targetDomains.has("android") && !isOverridden("android")) {
+    validateMcpTargetForDomain(rootDir, "android", trimmed, fieldName);
+  } else if (targetDomains.has("test") && !isOverridden("test")) {
+    validateMcpTargetForDomain(rootDir, "test", trimmed, fieldName);
   } else if (
     ((targetDomains.has("image") && !isOverridden("image")) ||
       (targetDomains.has("video") && !isOverridden("video")) ||
@@ -2536,12 +2693,17 @@ export function createMcpServer({
     }
 
     const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
+    const noDefaultProbes = parseMcpBoolean(args.noDefaultProbes, "noDefaultProbes");
+    const device = validateMcpDevice(args.device, "device");
     const force = parseMcpBoolean(args.force, "force") === true;
     const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
     const trimmedTarget = typeof args.target === "string" && args.target.trim() ? args.target.trim() : undefined;
     if (trimmedTarget) {
       assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
       assertNotDisallowedUrlScheme(trimmedTarget, "target");
+      if (explicitDomain) {
+        validateMcpTargetForDomain(rootDir, explicitDomain, trimmedTarget, "target");
+      }
     }
     const baseUrl = typeof args.baseUrl === "string" && args.baseUrl.trim() ? args.baseUrl.trim() : undefined;
     if (baseUrl) {
@@ -2646,6 +2808,8 @@ export function createMcpServer({
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
         maxFrames: typeof args.maxFrames === "number" ? args.maxFrames : undefined,
         noSpec,
+        ...(noDefaultProbes === true ? { noDefaultProbes: true } : {}),
+        ...(device !== undefined ? { device } : {}),
         ...(crawlDepth !== undefined ? { crawlDepth } : {}),
         ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
         ...(crop !== undefined ? { crop } : {}),
@@ -3055,6 +3219,8 @@ export function createMcpServer({
       "strict",
       "noSpec",
       "noVerify",
+      "noDefaultProbes",
+      "device",
       "probes",
       "routes",
       "endpoints",
@@ -3109,6 +3275,8 @@ export function createMcpServer({
     const strict = parseMcpBoolean(args.strict, "strict") === true;
     const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
     const noVerify = parseMcpBoolean(args.noVerify, "noVerify") === true;
+    const noDefaultProbes = parseMcpBoolean(args.noDefaultProbes, "noDefaultProbes") === true;
+    const device = validateMcpDevice(args.device, "device");
     const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState =
@@ -3180,6 +3348,8 @@ export function createMcpServer({
     if (target) {
       if (effectiveDomain === "repo") {
         resolveMcpContainedDir(rootDir, target, "target");
+      } else if (effectiveDomain === "android" || effectiveDomain === "test") {
+        validateMcpTargetForDomain(rootDir, effectiveDomain, target, "target");
       } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !isPureHttpUrlToken(target)) {
         if (/^file:\/\//i.test(target)) {
           throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
@@ -3198,6 +3368,8 @@ export function createMcpServer({
       strict,
       noSpec,
       noVerify,
+      ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+      ...(device !== undefined ? { device } : {}),
       ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | CliProbeSpec> } : {}),
       ...(Array.isArray(args.routes) ? { routes: args.routes as Array<string | WebRouteOption> } : {}),
       ...(Array.isArray(args.endpoints) ? { endpoints: args.endpoints as Array<string | ApiEndpointOption> } : {}),

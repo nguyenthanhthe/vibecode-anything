@@ -805,6 +805,65 @@ console.log({ harEntries: har.entryCount });
 
 ---
 
+### Managed Candidate Server Lifecycle (`startManagedServe`, `withManagedServe`, `VibecodeConfig`)
+
+Boot an ephemeral candidate or reference server cleanly around verification/ingestion without leaking orphan processes, shell-injection risks, or secret tails. `validateServeCommand` rejects unquoted shell chaining operators, control characters, and unsafe Windows `.cmd`/`.bat` shims, while `validateWaitOnTarget` enforces loopback-only `http:`/`https:`/`tcp:` readiness probes with DNS-rebinding pinning and non-canonical IP rejection (`CONFIG_INVALID`):
+
+```ts
+import {
+  DEFAULT_SERVE_POLL_INTERVAL_MS,
+  DEFAULT_SERVE_TIMEOUT_MS,
+  MAX_SERVE_OUTPUT_TAIL_BYTES,
+  MAX_SERVE_TIMEOUT_MS,
+  MIN_SERVE_TIMEOUT_MS,
+  loadProjectConfig,
+  startManagedServe,
+  validateServeCommand,
+  validateWaitOnTarget,
+  verifyContract,
+  withManagedServe,
+  type ManagedServeHandle,
+  type ManagedServeOptions,
+  type VibecodeConfig,
+  type WaitOnTarget
+} from "vibecode-anything";
+
+// 1. Optional: load .vibecode/config.json (supports serve, waitOn, serveTimeoutMs)
+const loaded = loadProjectConfig(process.cwd());
+const cfg: VibecodeConfig = loaded?.config ?? {};
+
+// 2. Validate command and readiness target up front
+const argv = validateServeCommand(cfg.serve ?? ["node", "./dist/server.js"]);
+const waitOnTarget: WaitOnTarget = await validateWaitOnTarget(cfg.waitOn ?? "http://127.0.0.1:4000/health");
+console.log({ argv, waitOn: waitOnTarget.normalized, defaultTimeout: DEFAULT_SERVE_TIMEOUT_MS });
+
+// 3. Scoped lifecycle helper: starts server, polls waitOn, guarantees process-tree stop() in finally
+const serveOpts: ManagedServeOptions = {
+  command: argv,
+  waitOn: waitOnTarget.normalized,
+  timeoutMs: cfg.serveTimeoutMs ?? DEFAULT_SERVE_TIMEOUT_MS,
+  pollIntervalMs: DEFAULT_SERVE_POLL_INTERVAL_MS,
+  cwd: process.cwd(),
+  vars: { API_TOKEN: "secret-runtime-token" }
+};
+
+const report = await withManagedServe(serveOpts, async (handle: ManagedServeHandle) => {
+  console.log({ pid: handle.pid, readyMs: handle.readyDurationMs, tailLimit: MAX_SERVE_OUTPUT_TAIL_BYTES });
+  return verifyContract(contract, { target: "http://127.0.0.1:4000", cwd: process.cwd() });
+});
+console.log(report.gate.status);
+
+// 4. Or control start/stop manually when orchestrating custom phases
+const handle = await startManagedServe(serveOpts);
+try {
+  console.log("Tail:", handle.getOutputTail());
+} finally {
+  await handle.stop(); // idempotent process-tree teardown (bounds: MIN_SERVE_TIMEOUT_MS..MAX_SERVE_TIMEOUT_MS)
+}
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 | Category | Exported Functions & Constants | Key Exported Types |
@@ -825,5 +884,6 @@ console.log({ harEntries: har.entryCount });
 | **Test-Suite Importer** | `MAX_IMPORT_TEST_FILES`, `MAX_IMPORT_TEST_FILE_BYTES`, `MAX_IMPORT_INVARIANTS`, `MAX_IMPORT_SCAN_DEPTH`, `detectTestFramework`, `parseTestSuiteText`, `scanTestSuitePath`, `buildContractFromTests`, `ingestFromTests`, `formatPrettyTestImport` | `TestFramework`, `ImportedTestCase`, `ParsedTestFile`, `ImportTestsOptions`, `ImportTestsResult` |
 | **Stateful Fixtures & Rollback** | `MAX_FIXTURE_SEED_FILES`, `MAX_FIXTURE_SEED_BYTES`, `MAX_FIXTURE_SNAPSHOT_PATHS`, `MAX_FIXTURE_SNAPSHOT_FILES`, `MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES`, `MAX_FIXTURE_HOOKS`, `DEFAULT_FIXTURE_HOOK_TIMEOUT_MS`, `MAX_FIXTURE_HOOK_TIMEOUT_MS`, `isSensitiveHeaderName`, `validateContractFixtures`, `captureWorkspaceSnapshots`, `restoreWorkspaceSnapshots`, `runWithFixtures`, `formatPrettyFixtureSummary` | `FixtureSeedFile`, `FixtureHttpHook`, `FixtureCommandHook`, `ContractFixtures`, `FixturePhaseKind`, `FixturePhaseRecord`, `FixtureRunSummary`, `FixtureExecutionOptions`, `FixtureValidationResult`, `WorkspaceSnapshotFileEntry`, `WorkspaceSnapshotDirEntry`, `WorkspaceSnapshotEntry`, `WorkspaceSnapshot`, `RestoreWorkspaceSnapshotsResult`, `FormatPrettyFixtureSummaryOptions` |
 | **Recording Proxy (`record-proxy`)** | `DEFAULT_RECORD_OUT_PATH`, `DEFAULT_RECORD_HOST`, `DEFAULT_RECORD_UPSTREAM_TIMEOUT_MS`, `MAX_RECORD_BODY_BYTES`, `MAX_RECORD_REQUESTS`, `RECORD_LOOP_GUARD_HEADER`, `isBlockedUpstreamIp`, `validateUpstreamUrl`, `resolveSafeRecordOutPath`, `normalizeRoutePrefixes`, `createRecordingProxy`, `startRecordingProxy`, `buildHarFromRecorded`, `formatPrettyRecordProxy` | `RecordProxyStopReason`, `RecordProxyOptions`, `RecordedExchange`, `RecordProxySummary`, `CreatedRecordingProxy`, `RunningRecordingProxy`, `BuildRecordedHarOptions`, `BuildRecordedHarResult`, `FormatPrettyRecordProxyOptions` |
+| **Managed Candidate Server (`serve`) & Project Config** | `DEFAULT_SERVE_TIMEOUT_MS`, `MIN_SERVE_TIMEOUT_MS`, `MAX_SERVE_TIMEOUT_MS`, `DEFAULT_SERVE_POLL_INTERVAL_MS`, `MAX_SERVE_OUTPUT_TAIL_BYTES`, `validateServeCommand`, `validateWaitOnTarget`, `startManagedServe`, `withManagedServe`, `DEFAULT_CONFIG_FILE`, `loadProjectConfig`, `resolveCommandTokens`, `formatCommandSpecForDisplay` | `ManagedServeOptions`, `ManagedServeHandle`, `WaitOnTarget`, `VibecodeConfig`, `LoadedProjectConfig` |
 | **Security Helpers** | `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower`, `stripTerminalEscapes`, `redactSensitiveText`, `hasCrossPlatformPathEscape` | — |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |
