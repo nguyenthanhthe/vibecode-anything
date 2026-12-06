@@ -52,3 +52,52 @@ node dist/cli.js mcp
 
 - Highlight the **`record` <-> `mock` symmetry** (*"Capture reality with `record`, verify parity with `verify --strict`, replay offline with `mock`"*) and **Day-1 zero-spec onboarding** for REST/SPA developers who do not yet have OpenAPI specs or HAR exports.
 - Emphasize built-in **SSRF / DNS-rebinding protection**, loop detection (`x-vibecode-record-hop`), and **automatic secret scrubbing** (`Authorization`, `Cookie`, `Set-Cookie`, `--redact-header`, query tokens, and `--var` secrets) across W3C HAR 1.2, `.vibecode/contract.json`, `.vibecode/SPEC.md`, and terminal output while forwarding live traffic intact.
+
+---
+
+## `[SHIP-T2M-C2]` Managed Candidate Server Lifecycle (`--serve`), MCP `v0.5.0` Parity & `0`-Failure Test Suite
+
+- **Cycle ID:** Cycle 2 (`[SHIP-T2M-C2]`)
+- **Commit SHA:** `7b87d2d` (feature commit on `feat/team-technical`)
+- **Branch:** `feat/team-technical`
+
+### Developer Hook
+
+> "Stop wiring brittle background-server bash scripts into CI and agent loops: pass `--serve`, `--wait-on`, and `--serve-timeout` (or `.vibecode/config.json`) directly to `verify`, `flake`, `lock`, `ingest`, `record`, or `run` — `vibecode-anything` boots your server shell-free, polls loopback-only readiness with DNS-rebinding protection, scrubs secrets on crashes, and tears down the entire process tree automatically."
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Boot a candidate server, wait on loopback HTTP readiness, verify strictly, and tear down process tree
+node dist/cli.js verify --target http://127.0.0.1:4000 --serve "node ./dist/server.js" --wait-on http://127.0.0.1:4000/health --serve-timeout 15000 --strict
+
+# Or drive managed serve + argv arrays cleanly from .vibecode/config.json across verify/flake/lock/ingest/record/run
+node dist/cli.js verify --config .vibecode/config.json --strict
+node dist/cli.js flake --config .vibecode/config.json --runs 3
+node dist/cli.js record --upstream http://127.0.0.1:4000 --serve "node ./dist/server.js" --wait-on http://127.0.0.1:4000/health --max-requests 5
+
+# Run the self-contained offline Cycle 2 walkthroughs (zero .vibecode/ residue)
+node examples/tech-managed-serve/run.ts
+node examples/tech-v05-test-android/run.ts
+
+# Drive v0.5.0 test/android + noDefaultProbes/device parity over stdio JSON-RPC 2.0 MCP
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Full test suite (`npm test`):** **`1177/1178` passed, `0` failed**, `1` skipped (`211.56s`) on Windows with global `sharp` installed.
+- **Typecheck & build gates:** `npm run typecheck` (`5.85s`), `npm run typecheck:all` (`5.80s`), and `npm run build` (`2.38s`) all exit `0`.
+- **Benchmark suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, replay `--cache` **`1.58x`** (`13/17` cached, `4` live, `128.25s`).
+- **Offline walkthroughs:** `examples/tech-managed-serve/run.ts` (`exit 0`, `33.06s`) and `examples/tech-v05-test-android/run.ts` (`exit 0`, `25.10s`) pass cleanly with zero `.vibecode/` residue.
+- **Footprint & Skill parity:** **`0` runtime dependencies** (`"dependencies": {}`), `skills/vibecode-anything/SKILL.md` strictly **`77` lines** (`+0` net lines, `< 80`).
+
+### Closed `[REQ-M2T-...]` Tickets & Adopted README Proposals
+
+- **Closed `[REQ-M2T-003]`:** Fixed `test/image-oracle.test.ts:261` (valid minimal baseline JPEG for the CLI `ingest` + `verify` path plus explicit `{ sharp: null }` DI sub-check for the 23-byte header-only JPEG) and stabilized Windows parallel `node --test` contention ceilings across `test/cycle12-consolidation-gauntlet.test.ts`, `test/adversarial-cross-cycle.test.ts`, `test/adversarial-discovery-lock.test.ts`, `test/security-core.test.ts`, and `test/adversarial-perf-trends.test.ts`, restoring **`0` failures (`1177/1178`)** on `npm test`.
+- **Partial `[REQ-M2T-001]` & `[REQ-M2T-002]`:** Adopted safe `v0.5.0` hero/table/command updates from `origin/feat/team-marketing:marketing/readme-proposals/README-hero-v05.md` into `README.md` (preserving `assets/architecture-v04.svg` until `assets/architecture-v05.svg` merges to `master`; leaving `test/pages-site.test.ts` at `v0.4.0` while quarantined `docs/index.html` on `feat/team-technical` remains at `v0.4.0`), and shipped offline `examples/tech-v05-test-android/run.ts` exercising `--domain test`, `--domain android --device emulator-5554`, `--no-default-probes`, `.vibecode/config.json` argv arrays, and stdio MCP `vibecode_ingest`/`vibecode_verify`.
+
+### Concrete Marketing Angle
+
+- **Zero-Glue Server Lifecycle (`--serve` + `--wait-on`):** Position `vibecode-anything` as a single atomic command that replaces fragile `start-server-and-test` / `& kill $PID` CI wrappers — booting candidate servers shell-free (including Windows `.cmd` shims), enforcing loopback-only SSRF & DNS-rebinding guards on `--wait-on`, redacting secrets from `SERVE_EXITED`/`SERVE_TIMEOUT` crash tails, and killing the full process tree on pass, fail, timeout, or `SIGINT`.
+- **Full `v0.5.0` + `0`-Failure Windows Reliability Story:** Showcase `8` core domains (`cli`, `test`, `android`, `web`, `image`, `video`, `api`, `repo`), `10` MCP tools with `test`/`android`/`device`/`noDefaultProbes` parity, `1177/1178` passing tests (`0` failures) on Windows + `sharp`, and `128/128` (`100%`) differential oracle accuracy with `0` runtime dependencies.
