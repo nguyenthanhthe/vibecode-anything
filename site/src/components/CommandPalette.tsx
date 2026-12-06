@@ -135,8 +135,8 @@ export function CommandPalette({
         id: "nav-visual-arch",
         group: "Navigation",
         label: "Jump to Visual Proof Architecture Diagrams",
-        detail: "4 v0.5.0 GA diagrams + 6 feat/team-technical [SHIP-T2M-C1..C6] previews",
-        keywords: "diagram svg architecture capabilities record mock mcp redteam config preview",
+        detail: "4 v0.5.0 GA diagrams + 7 feat/team-technical [SHIP-T2M-C1..C7] previews",
+        keywords: "diagram svg architecture capabilities record mock mcp redteam config stream ws preview",
         action: () => navigateToSection("#visual-architecture"),
       },
       {
@@ -151,8 +151,8 @@ export function CommandPalette({
         id: "nav-case-studies",
         group: "Navigation",
         label: "Jump to Reproducible Case Studies",
-        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, Cycle 3, Cycle 5 MCP & Cycle 6 Previews",
-        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood mcp cycle6 redteam config argv",
+        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, Cycle 3, Cycle 5 MCP, Cycle 6 & Cycle 7 Stream Previews",
+        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood mcp cycle6 cycle7 redteam config argv stream ws",
         action: () => navigateToSection("#case-studies"),
       },
       {
@@ -229,6 +229,22 @@ export function CommandPalette({
           if (onSelectCaseStudy) {
             skipRestoreFocusRef.current = true;
             onSelectCaseStudy("preview-cycle6-redteam");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
+      },
+      {
+        id: "nav-case-preview-cycle7",
+        group: "Navigation",
+        label: "Case Study: Preview Cycle 7 Stream & WS (feat/team-technical @ 3f9767f)",
+        detail: "Preview · feat/team-technical @ 3f9767f (not yet merged to master) — examples/tech-stream-differential/run.ts (--domain stream & mock --strict-query)",
+        keywords: "case study preview cycle7 stream ws sse ndjson mock strict-query feat/team-technical 3f9767f",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("preview-cycle7-stream");
             onClose();
           } else {
             navigateToSection("#case-studies");
@@ -810,6 +826,37 @@ export function CommandPalette({
           copyCommand(
             "copy-run-config-preview",
             "vibecode-anything run --config .vibecode/config.json --strict"
+          ),
+      },
+      {
+        id: "copy-compare-stream-preview",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything compare --domain stream ...",
+        detail: "Preview · feat/team-technical @ 3f9767f (not yet merged to master) — live SSE/NDJSON/WS stream diff",
+        keywords: "copy compare stream domain sse ndjson ws normalize preview 3f9767f",
+        // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+        copyText:
+          'vibecode-anything compare --domain stream --ref "http://localhost:3001/events" --target "http://localhost:3002/events" --normalize timestamps,trim --pretty',
+        action: () =>
+          // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+          copyCommand(
+            "copy-compare-stream-preview",
+            'vibecode-anything compare --domain stream --ref "http://localhost:3001/events" --target "http://localhost:3002/events" --normalize timestamps,trim --pretty'
+          ),
+      },
+      {
+        id: "copy-mock-strict-query-preview",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything mock --port 0 --strict-query --pretty",
+        detail: "Preview · feat/team-technical @ 3f9767f (not yet merged to master) — strict-query HTTP/SSE/NDJSON/WS mock",
+        keywords: "copy mock strict-query port sse ws preview 3f9767f",
+        // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+        copyText: "vibecode-anything mock --port 0 --strict-query --pretty",
+        action: () =>
+          // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+          copyCommand(
+            "copy-mock-strict-query-preview",
+            "vibecode-anything mock --port 0 --strict-query --pretty"
           ),
       },
       {

@@ -115,8 +115,9 @@ function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
         techCli.allFlags.has("serve-timeout") &&
         techCli.allFlags.has("ref") &&
         techCli.allFlags.has("normalize") &&
-        techCli.allFlags.has("save"),
-      "Expected origin/feat/team-technical:src/cli.ts to define --serve, --wait-on, --serve-timeout, --ref, --normalize, and --save flags"
+        techCli.allFlags.has("save") &&
+        techCli.allFlags.has("strict-query"),
+      "Expected origin/feat/team-technical:src/cli.ts to define --serve, --wait-on, --serve-timeout, --ref, --normalize, --save, and --strict-query flags"
     );
     return techCli;
   }
@@ -127,6 +128,7 @@ function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
     ...masterCli.valueFlags,
     "upstream",
     "max-requests",
+    "max-frames",
     "redact-header",
     "serve",
     "wait-on",
@@ -134,7 +136,7 @@ function loadTechnicalPreviewSurface(masterCli: CliSurface): CliSurface {
     "ref",
     "normalize",
   ]);
-  const boolFlags = new Set([...masterCli.boolFlags, "save"]);
+  const boolFlags = new Set([...masterCli.boolFlags, "save", "strict-query"]);
   return {
     commands,
     topFlags: new Set(masterCli.topFlags),
@@ -198,6 +200,8 @@ function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
     "marketing/guides/mcp-differential-preview.md",
     "marketing/launches/mcp-differential-teaser.md",
     "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
+    "marketing/guides/stream-ws-differential-preview.md",
+    "marketing/launches/stream-ws-differential-teaser.md",
   ]);
   if (!allowedFiles.has(rel)) return false;
   const header = content.split(/\r?\n/).slice(0, 15).join("\n");
@@ -715,6 +719,8 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/guides/mcp-differential-preview.md",
     "marketing/launches/mcp-differential-teaser.md",
     "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
+    "marketing/guides/stream-ws-differential-preview.md",
+    "marketing/launches/stream-ws-differential-teaser.md",
   ];
   for (const rel of previewDocs) {
     const abs = path.join(ROOT, rel);
@@ -858,6 +864,71 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
             inv.flags.includes("serve-timeout")
         ),
         `Expected ${rel} to document a valid preview \`vibecode-anything record --serve ... --wait-on ... --serve-timeout ...\` invocation`
+      );
+    } else if (rel === "marketing/guides/stream-ws-differential-preview.md") {
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "compare" &&
+            inv.flags.includes("domain") &&
+            inv.flags.includes("ref") &&
+            inv.flags.includes("target")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything compare --domain stream --ref ... --target ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "ingest" &&
+            inv.flags.includes("domain") &&
+            inv.flags.includes("source")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything ingest --domain stream --source ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "mock" &&
+            inv.flags.includes("strict-query")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything mock --strict-query\` invocation`
+      );
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.commandOrFlag === "record"),
+        `Expected ${rel} to document a valid preview \`vibecode-anything record\` invocation`
+      );
+      assert.ok(
+        invocations.some((inv) => inv.file === rel && inv.previewScoped && inv.commandOrFlag === "export-tests"),
+        `Expected ${rel} to document a valid preview \`vibecode-anything export-tests\` invocation`
+      );
+    } else if (rel === "marketing/launches/stream-ws-differential-teaser.md") {
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "compare" &&
+            inv.flags.includes("domain") &&
+            inv.flags.includes("ref") &&
+            inv.flags.includes("target")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything compare --domain stream --ref ... --target ...\` invocation`
+      );
+      assert.ok(
+        invocations.some(
+          (inv) =>
+            inv.file === rel &&
+            inv.previewScoped &&
+            inv.commandOrFlag === "mock" &&
+            inv.flags.includes("strict-query")
+        ),
+        `Expected ${rel} to document a valid preview \`vibecode-anything mock --strict-query\` invocation`
       );
     } else {
       assert.ok(
@@ -2773,10 +2844,12 @@ test("Cycle 14 origin/master v0.5.0 API ingestors, mock sandbox, lint --strength
     );
   }
 
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+
   for (const [label, src] of [
     ["site/src/data/workbenchData.ts", workbenchData],
     ["site/src/components/ConfigExportWorkbench.tsx", workbenchComp],
-    ["site/src/components/CommandPalette.tsx", paletteSource],
   ]) {
     const badMockFlag = src.match(/\bmock\b[^\n]*--(?:strict-query|host)\b/);
     assert.equal(
@@ -2784,6 +2857,42 @@ test("Cycle 14 origin/master v0.5.0 API ingestors, mock sandbox, lint --strength
       null,
       `${label} must not invent CLI flags (--strict-query or --host) on \`vibecode-anything mock\`: ${badMockFlag?.[0] ?? ""}`
     );
+  }
+
+  const badPaletteMockHost = paletteSource.match(/\bmock\b[^\n]*--host\b/);
+  assert.equal(
+    badPaletteMockHost?.[0] ?? null,
+    null,
+    `site/src/components/CommandPalette.tsx must not invent --host on \`vibecode-anything mock\`: ${badPaletteMockHost?.[0] ?? ""}`
+  );
+  const paletteLines = paletteSource.split(/\r?\n/);
+  const isPalettePreviewAtLine = (line: number) => hasSnippetPreviewContext(paletteLines, line);
+  for (const seg of extractTsStringAndCodeSegments(paletteSource)) {
+    const singleQuotedCmds = [...seg.text.matchAll(/'(vibecode(?:-anything)?\s+[^']+)'/g)];
+    const cmds = singleQuotedCmds.length > 0 ? singleQuotedCmds.map((m) => m[1]) : [seg.text];
+    for (const cmdText of cmds) {
+      for (const inv of extractInvocationsFromCommandText(
+        "site/src/components/CommandPalette.tsx",
+        cmdText,
+        seg.line,
+        previewCli,
+        isPalettePreviewAtLine
+      )) {
+        if (inv.commandOrFlag !== "mock") continue;
+        assert.equal(
+          inv.flags.includes("host"),
+          false,
+          `site/src/components/CommandPalette.tsx:${inv.line} must not pass --host to mock (${inv.raw})`
+        );
+        if (inv.flags.includes("strict-query")) {
+          assert.equal(
+            inv.previewScoped,
+            true,
+            `site/src/components/CommandPalette.tsx:${inv.line} mock --strict-query must carry explicit Preview · feat/team-technical scope (${inv.raw})`
+          );
+        }
+      }
+    }
   }
 
   const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
@@ -2796,7 +2905,6 @@ test("Cycle 14 origin/master v0.5.0 API ingestors, mock sandbox, lint --strength
     assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
   }
 
-  const masterCli = loadCliSurface();
   const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
   const cycle14Docs = [
     "marketing/guides/api-ingestors-mock-and-lint.md",
@@ -3969,8 +4077,8 @@ test("Cycle 20 origin/master v0.5.0 contract-to-stack codegen, validators, load,
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.equal(
     allMarketingMdFiles.length,
-    45,
-    `Expected 45 total marketing/**/*.md files in Cycle 20, got ${allMarketingMdFiles.length}`
+    47,
+    `Expected 47 total marketing/**/*.md files in Cycle 20+, got ${allMarketingMdFiles.length}`
   );
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
@@ -3978,8 +4086,8 @@ test("Cycle 20 origin/master v0.5.0 contract-to-stack codegen, validators, load,
     .sort();
   assert.equal(
     assetSvgs.length,
-    18,
-    `Expected 18 .svg files under assets/ in Cycle 20, got ${assetSvgs.length}`
+    19,
+    `Expected 19 .svg files under assets/ in Cycle 20+, got ${assetSvgs.length}`
   );
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
@@ -4120,7 +4228,7 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
   const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
 
-  // 1. 100% marketing/README.md indexing: 44 corpus .md + 45 total .md + 18 assets/*.svg
+  // 1. 100% marketing/README.md indexing: 46 corpus .md + 47 total .md + 19 assets/*.svg
   const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
   const corpusMdFiles: string[] = [];
   for (const sub of indexedSubdirs) {
@@ -4128,8 +4236,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   }
   assert.equal(
     corpusMdFiles.length,
-    44,
-    `Expected exact 44 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+    46,
+    `Expected exact 46 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
   );
   for (const abs of corpusMdFiles) {
     const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
@@ -4142,15 +4250,15 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.equal(
     allMarketingMdFiles.length,
-    45,
-    `Expected exact 45 total marketing/**/*.md files (44 corpus + README.md), got ${allMarketingMdFiles.length}`
+    47,
+    `Expected exact 47 total marketing/**/*.md files (46 corpus + README.md), got ${allMarketingMdFiles.length}`
   );
 
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.equal(assetSvgs.length, 18, `Expected exact 18 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.equal(assetSvgs.length, 19, `Expected exact 19 .svg files under assets/, got ${assetSvgs.length}`);
   for (const svgName of assetSvgs) {
     assert.ok(
       marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
@@ -4181,8 +4289,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
     }
   }
   assert.ok(
-    readmeResolvedLinks >= 62,
-    `Expected >= 62 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
+    readmeResolvedLinks >= 65,
+    `Expected >= 65 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
   );
 
   // 3. 10/10 comparisons enforce "When vibecode-anything Does Not Fit (Prerequisites)", Node.js >= 20, and runnable top-15 command
@@ -4272,6 +4380,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
     "marketing/guides/mcp-differential-preview.md",
     "marketing/launches/mcp-differential-teaser.md",
     "marketing/guides/cycle6-redteam-and-config-argv-preview.md",
+    "marketing/guides/stream-ws-differential-preview.md",
+    "marketing/launches/stream-ws-differential-teaser.md",
   ];
   for (const rel of previewBadgedMdFiles) {
     const abs = path.join(ROOT, rel);
@@ -4281,6 +4391,164 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
       hasFileLevelPreviewBanner(rel, content),
       true,
       `${rel} must carry an explicit top-15-line Preview banner referencing feat/team-technical (not yet merged)`
+    );
+  }
+});
+
+test("Cycle 22 [SHIP-T2M-C7] stream/WS differential preview, mock --strict-query, case study, README index, and docs/index.html v0.5.0 isolation", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+
+  const cycle22PreviewDocs = [
+    "marketing/guides/stream-ws-differential-preview.md",
+    "marketing/launches/stream-ws-differential-teaser.md",
+  ];
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  for (const indexToken of [
+    "guides/stream-ws-differential-preview.md",
+    "launches/stream-ws-differential-teaser.md",
+    "stream-ws-differential-preview.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  for (const rel of cycle22PreviewDocs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    assert.equal(
+      hasFileLevelPreviewBanner(rel, content),
+      true,
+      `${rel} must carry explicit top-15-line Preview banner referencing feat/team-technical (not yet merged)`
+    );
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(top15, actionableRe, `${rel} must include runnable command in top 15 non-empty lines`);
+    assert.ok(
+      top15.includes("examples/tech-stream-differential/run.ts") ||
+        top15.includes("compare --domain stream"),
+      `${rel} top 15 lines must include examples/tech-stream-differential/run.ts or compare --domain stream`
+    );
+    assert.ok(
+      content.includes("stream-ws-differential-preview.svg"),
+      `${rel} must embed stream-ws-differential-preview.svg`
+    );
+    for (const metricToken of ["3f9767f", "1303/1304", "20/20", "2.78x"]) {
+      assert.ok(content.includes(metricToken), `${rel} must cite "${metricToken}"`);
+    }
+    assert.match(content, /128\s*\/\s*128/, `${rel} must cite 128/128 benchmark parity`);
+    assert.match(content, /\b0\s*\/\s*128\b/, `${rel} must cite 0/128 naive baseline`);
+    assert.match(content, /\b0\s+runtime\s+dependencies\b/i, `${rel} must cite 0 runtime dependencies`);
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    let previewCmdCount = 0;
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      for (const inv of extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine)) {
+        assert.equal(
+          inv.previewScoped,
+          true,
+          `${rel}:${inv.line} preview invocation must be preview-scoped (${inv.raw})`
+        );
+        previewCmdCount++;
+        if (inv.commandOrFlag.startsWith("-")) {
+          assert.ok(
+            previewCli.topFlags.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown preview top-level flag "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            previewCli.commands.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown preview CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        }
+        for (const fl of inv.flags) {
+          assert.ok(
+            previewCli.allFlags.has(fl),
+            `${rel}:${inv.line} unknown preview CLI flag "--${fl}" (${inv.raw})`
+          );
+        }
+      }
+    }
+    assert.ok(previewCmdCount >= 2, `Expected >= 2 preview CLI invocations in ${rel}, got ${previewCmdCount}`);
+  }
+
+  // Validate caseStudiesData.ts "preview-cycle7-stream" entry & preview scoping
+  const caseDataPath = path.join(SITE_SRC_DIR, "data", "caseStudiesData.ts");
+  const caseDataSource = fs.readFileSync(caseDataPath, "utf8");
+  const c7Start = caseDataSource.indexOf('id: "preview-cycle7-stream"');
+  assert.ok(c7Start !== -1, 'caseStudiesData.ts must define "preview-cycle7-stream"');
+  const c7Slice = caseDataSource.slice(c7Start);
+  for (const requiredToken of [
+    'branchScope: "preview"',
+    "3f9767f",
+    "feat/team-technical",
+    "not yet merged",
+    "examples/tech-stream-differential/run.ts",
+    "compare --domain stream",
+    "mock --port 0 --strict-query",
+    "1303/1304",
+    "20/20",
+    "2.78x",
+    "128/128",
+    "0/128",
+  ]) {
+    assert.ok(
+      c7Slice.includes(requiredToken),
+      `caseStudiesData.ts preview-cycle7-stream must include "${requiredToken}"`
+    );
+  }
+  const caseDataLines = caseDataSource.split(/\r?\n/);
+  const c7StartLine = caseDataSource.slice(0, c7Start).split(/\r?\n/).length;
+  const isCasePreviewAtLine = (line: number) => hasSnippetPreviewContext(caseDataLines, line);
+  for (const seg of extractTsStringAndCodeSegments(c7Slice)) {
+    for (const inv of extractInvocationsFromCommandText(
+      "site/src/data/caseStudiesData.ts",
+      seg.text,
+      c7StartLine + seg.line - 1,
+      previewCli,
+      isCasePreviewAtLine
+    )) {
+      assert.equal(
+        inv.previewScoped,
+        true,
+        `caseStudiesData.ts:${inv.line} preview-cycle7-stream CLI invocation must carry Preview scope (${inv.raw})`
+      );
+      if (!inv.commandOrFlag.startsWith("-")) {
+        assert.ok(
+          previewCli.commands.has(inv.commandOrFlag),
+          `caseStudiesData.ts:${inv.line} unknown preview CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+        );
+      }
+      for (const fl of inv.flags) {
+        assert.ok(
+          previewCli.allFlags.has(fl),
+          `caseStudiesData.ts:${inv.line} unknown preview CLI flag "--${fl}" (${inv.raw})`
+        );
+      }
+    }
+  }
+
+  // docs/index.html remains strictly origin/master isolated (no Cycle 7 Preview leaks)
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const forbidden of [
+    "3f9767f",
+    "--domain stream",
+    "--strict-query",
+    "stream-ws-differential-preview",
+    "feat/team-technical",
+  ]) {
+    assert.equal(
+      docsHtml.includes(forbidden),
+      false,
+      `docs/index.html must remain strictly origin/master without Preview token "${forbidden}"`
     );
   }
 });

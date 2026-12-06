@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything Zero-Dep Streaming &amp; WebSocket Differential Engine (Preview · feat/team-technical @ 3f9767f)</title>
+  <desc id="desc">Preview architecture diagram for [SHIP-T2M-C7] on feat/team-technical @ 3f9767f showing the 4-stage --domain stream differential pipeline: 01 Stream &amp; WS Ingest (SSE text/event-stream, NDJSON application/x-ndjson, RFC 6455 ws:// and wss:// auto-detection, ingest --domain stream --max-frames 10 with 4000ms / 20 events / 1 MiB / 2 MiB / 4096 fragments bounds); 02 Live compare --domain stream (compare --domain stream --ref ... --target ... --normalize crlf,ansi,timestamps,paths,trim --pretty, http_stream + ws_protocol parity, discover streamHints + slice-stream, stdio MCP vibecode_compare); 03 Record, Strict Mock &amp; Export (record --upstream ... --max-requests 1 bounded stream capture, mock --port 0 --strict-query --pretty [REQ-M2T-010] 404 query mismatch, verify --strict, export-tests --format node-test); and 04 Red-Team &amp; Proof (20/20 adversarial-cycle7-stream.test.ts, SSRF/pinned-DNS, API key + VIBECODE_VAULT_DIR scrubbing, prototype-safe queryJsonPath, single-LF SSE truncation, RFC 6455 close codes, 1303/1304 npm test, 128/128 vs 0/128 at 2.78x cache, 8/8 examples/tech-* 2.94s, 10 domains, 33 CLI, 11 MCP tools, 0 runtime dependencies).</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="cycleStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowCycle" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#F59E0B"/>
+  <text x="40" y="35" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">Stream &amp; WebSocket Differential</text>
+
+  <!-- Preview Badge -->
+  <rect x="304" y="18" width="272" height="23" rx="11.5" fill="#451A03" stroke="#F59E0B" stroke-width="1"/>
+  <text x="440" y="33" text-anchor="middle" class="mono" font-size="10.0" font-weight="700" fill="#FDE68A">PREVIEW · feat/team-technical @ 3f9767f</text>
+
+  <!-- Header Right Badges -->
+  <rect x="650" y="19" width="154" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="727" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#A7F3D0">1303/1304 npm test</text>
+
+  <rect x="812" y="19" width="130" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="877" y="33.5" text-anchor="middle" class="mono" font-size="9.8" fill="#CBD5E1">20/20 red-team</text>
+
+  <rect x="950" y="19" width="146" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1023" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E0F2FE">Not yet on master</text>
+
+  <!-- STAGE 1: STREAM AND WS INGEST -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">01</text>
+  <text x="74" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Stream &amp; WS Ingest</text>
+  <text x="38" y="125" class="mono" font-size="8.0" fill="#94A3B8">--domain stream · ws:// · wss://</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="52" rx="8" fill="#070C16" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="46" y="161" class="mono" font-size="8.2" font-weight="700" fill="#FDE68A">SSE, NDJSON &amp; RFC 6455</text>
+  <text x="46" y="176" class="mono" font-size="7.8" fill="#CBD5E1">text/event-stream · x-ndjson</text>
+  <text x="46" y="189" class="mono" font-size="7.8" fill="#94A3B8">ws:// &amp; wss:// auto-detected</text>
+
+  <rect x="36" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Bounded Frame Capture</text>
+  <text x="46" y="235" class="mono" font-size="7.8" fill="#7DD3FC">ingest --domain stream</text>
+  <text x="46" y="247" class="mono" font-size="7.8" fill="#94A3B8">--max-frames 10 · 4s timeout</text>
+
+  <rect x="36" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Memory &amp; Fragment Caps</text>
+  <text x="46" y="294" class="mono" font-size="7.8" fill="#6EE7B7">20 events · 1 MiB SSE cap</text>
+  <text x="46" y="306" class="mono" font-size="7.8" fill="#94A3B8">2 MiB WS msg · 4096 fragments</text>
+
+  <rect x="36" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="46" y="337" class="mono" font-size="7.8" fill="#CBD5E1">src/ingestors/stream.ts</text>
+  <text x="46" y="350" class="mono" font-size="7.8" fill="#94A3B8">10 domains (+stream) · 0 deps</text>
+
+  <!-- Connector 1 to 2 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 2: LIVE COMPARE AND NORMALIZE -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#1E1B4B"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#A5B4FC">02</text>
+  <text x="348" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Live compare --domain</text>
+  <text x="312" y="125" class="mono" font-size="8.0" fill="#94A3B8">compare --domain stream · MCP</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="52" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.1"/>
+  <text x="320" y="161" class="mono" font-size="8.2" font-weight="700" fill="#7DD3FC">Zero-Residue Stream A/B</text>
+  <text x="320" y="176" class="mono" font-size="7.8" fill="#E0F2FE">compare --domain stream --ref</text>
+  <text x="320" y="189" class="mono" font-size="7.8" fill="#94A3B8">--target ws:// auto-detects</text>
+
+  <rect x="310" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Volatile Field Normalization</text>
+  <text x="320" y="235" class="mono" font-size="7.8" fill="#CBD5E1">--normalize crlf,ansi,paths</text>
+  <text x="320" y="247" class="mono" font-size="7.8" fill="#94A3B8">timestamps,trim leaf parity</text>
+
+  <rect x="310" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Ordered &amp; Terminal Events</text>
+  <text x="320" y="294" class="mono" font-size="7.8" fill="#6EE7B7">http_stream + ws_protocol</text>
+  <text x="320" y="306" class="mono" font-size="7.8" fill="#94A3B8">discover streamHints + slice</text>
+
+  <rect x="310" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="320" y="337" class="mono" font-size="7.8" fill="#CBD5E1">vibecode_compare (domain)</text>
+  <text x="320" y="350" class="mono" font-size="7.8" fill="#94A3B8">33 CLI · 11 stdio MCP tools</text>
+
+  <!-- Connector 2 to 3 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 3: RECORD, STRICT MOCK AND EXPORT -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">03</text>
+  <text x="622" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Record, Mock &amp; Export</text>
+  <text x="586" y="125" class="mono" font-size="8.0" fill="#94A3B8">record · mock --strict-query</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="52" rx="8" fill="#092119" stroke="#10B981" stroke-width="1.1"/>
+  <text x="594" y="161" class="mono" font-size="8.2" font-weight="700" fill="#A7F3D0">mock --strict-query</text>
+  <text x="594" y="176" class="mono" font-size="7.8" fill="#6EE7B7">[REQ-M2T-010] CLI parity flag</text>
+  <text x="594" y="189" class="mono" font-size="7.8" fill="#94A3B8">HTTP/SSE/NDJSON + WS 404 guard</text>
+
+  <rect x="584" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Bounded Stream Record</text>
+  <text x="594" y="235" class="mono" font-size="7.8" fill="#CBD5E1">record --max-requests 1</text>
+  <text x="594" y="247" class="mono" font-size="7.8" fill="#94A3B8">No hang on open SSE/NDJSON</text>
+
+  <rect x="584" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Standalone Test Export</text>
+  <text x="594" y="294" class="mono" font-size="7.8" fill="#FDE68A">export-tests --format node-test</text>
+  <text x="594" y="306" class="mono" font-size="7.8" fill="#94A3B8">http_stream zero-dep assertions</text>
+
+  <rect x="584" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="594" y="337" class="mono" font-size="7.8" fill="#5EEAD4">verify --strict · wsRoutes</text>
+  <text x="594" y="350" class="mono" font-size="7.8" fill="#94A3B8">404 on ?channel=wrong mismatch</text>
+
+  <!-- Connector 3 to 4 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- STAGE 4: RED-TEAM AND PROOF -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">04</text>
+  <text x="896" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Red-Team &amp; Proof</text>
+  <text x="860" y="125" class="mono" font-size="8.0" fill="#94A3B8">20/20 locks · 1303/1304 tests</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="52" rx="8" fill="#070C16" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <text x="868" y="161" class="mono" font-size="8.2" font-weight="700" fill="#7DD3FC">SSRF, DNS Pin &amp; Vault Scrub</text>
+  <text x="868" y="176" class="mono" font-size="7.8" fill="#CBD5E1">VIBECODE_VAULT_DIR + API keys</text>
+  <text x="868" y="189" class="mono" font-size="7.8" fill="#94A3B8">prototype-safe queryJsonPath</text>
+
+  <rect x="858" y="203" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Stream Truncation &amp; WS</text>
+  <text x="868" y="235" class="mono" font-size="7.8" fill="#6EE7B7">single-LF SSE trunc detected</text>
+  <text x="868" y="247" class="mono" font-size="7.8" fill="#94A3B8">RFC 6455 close + fast teardown</text>
+
+  <rect x="858" y="262" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Benchmarks &amp; Dogfood</text>
+  <text x="868" y="294" class="mono" font-size="7.8" fill="#CBD5E1">128/128 vs 0/128 · 2.78x cache</text>
+  <text x="868" y="306" class="mono" font-size="7.8" fill="#94A3B8">8/8 examples/tech-* (2.94s)</text>
+
+  <rect x="858" y="321" width="226" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="868" y="337" class="mono" font-size="7.8" fill="#E2E8F0">SKILL.md 77 lines · 0 deps</text>
+  <text x="868" y="350" class="mono" font-size="7.8" fill="#7DD3FC">5/5 Gate 2 · 8/8 stream tests</text>
+
+  <!-- Lifecycle Loop Strip (Stage 4 to Stage 1) -->
+  <path d="M971 375 V412 Q971 420 963 420 H154 Q146 420 146 412 V379" fill="none" stroke="url(#cycleStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowCycle)"/>
+  <rect x="195" y="407" width="730" height="24" rx="12" fill="#0B1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="9.0" font-weight="600" fill="#E2E8F0">ingest --domain stream -&gt; compare --domain stream -&gt; record + mock --strict-query -&gt; export-tests</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">Preview feature from origin/feat/team-technical @ 3f9767f ([SHIP-T2M-C7])</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>

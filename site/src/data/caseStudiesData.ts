@@ -5,7 +5,8 @@ export type CaseStudyId =
   | "ex14-caught-cheating"
   | "preview-cycle3-dogfood"
   | "preview-cycle5-mcp"
-  | "preview-cycle6-redteam";
+  | "preview-cycle6-redteam"
+  | "preview-cycle7-stream";
 
 export interface CaseStudyStep {
   title: string;
@@ -342,6 +343,57 @@ export const CASE_STUDIES: CaseStudyItem[] = [
           'vibecode-anything record --upstream http://127.0.0.1:4000 --serve "node server.js" --wait-on http://127.0.0.1:4000/health --serve-timeout 8000 --port 0 --max-requests 3 && vibecode-anything mock --port 0 --dry-run && vibecode-anything verify --target http://127.0.0.1:4000 --strict && vibecode-anything lint --strength && vibecode-anything diagnose --brief && vibecode-anything export-mcp --format node-mjs --out reports/mcp-server.mjs --base-url http://127.0.0.1:4000 && vibecode-anything report --sarif reports/report.sarif --junit reports/report.xml --badge reports/badge.svg --markdown reports/pr-summary.md --out reports/report.html',
         expected:
           "Completes the end-to-end offline dogfood pipeline with secret-scrubbed holdouts, Repair Brief diagnostics, generated MCP server export, and 5 clean report artifacts.",
+      },
+    ],
+  },
+  {
+    id: "preview-cycle7-stream",
+    title: "Preview · Cycle 7 Stream & WS ([SHIP-T2M-C7])",
+    examplePath: "examples/tech-stream-differential/",
+    branchScope: "preview",
+    badgeLabel: "Preview · feat/team-technical @ 3f9767f (not yet merged to master)",
+    // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+    runCommand: "node examples/tech-stream-differential/run.ts",
+    summary:
+      "Preview · feat/team-technical @ 3f9767f (not yet merged to master): exercises zero-dep --domain stream (10th core domain) for SSE, NDJSON, and RFC 6455 WebSocket (ws:// / wss:// auto-detection), compare --domain stream, ingest --domain stream --max-frames 10, mock --port 0 --strict-query ([REQ-M2T-010] CLI parity), bounded streaming record, executable node-test export-tests, discover streamHints / slice-stream, and stdio MCP vibecode_compare, backed by 20/20 red-team locks in test/adversarial-cycle7-stream.test.ts, 8/8 test/stream-domain.test.ts, 1303/1304 npm test, 128/128 (2.78x --cache), and 8/8 examples/tech-*/run.ts (2.94s).",
+    proofMetrics: [
+      "Preview · feat/team-technical @ 3f9767f (not yet merged to master)",
+      "20/20 red-team stream/WS · 8/8 stream-domain · 1303/1304 npm test",
+      "128/128 vs 0/128 (2.78x cache) · 10 domains · 33 CLI · 11 MCP · 0 deps",
+      "mock --strict-query ([REQ-M2T-010]) · 8/8 examples/tech-* (2.94s)",
+    ],
+    steps: [
+      // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+      {
+        title: "1. Diff live SSE streams with compare --domain stream",
+        command:
+          'vibecode-anything compare --domain stream --ref "http://localhost:3001/events" --target "http://localhost:3002/events" --normalize timestamps,trim --pretty',
+        expected:
+          "Normalizes volatile SSE timestamps, catches semantic event/status drift at exit 1, and passes fixed targets at exit 0 with zero .vibecode/ residue.",
+      },
+      // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+      {
+        title: "2. Auto-detect ws:// RFC 6455 WebSocket parity & ingest frames",
+        command:
+          'vibecode-anything compare --ref "ws://localhost:3001/ws" --target "ws://localhost:3002/ws" --normalize crlf,ansi,timestamps,trim --pretty && vibecode-anything ingest --domain stream --source "http://localhost:3001/events" --max-frames 10 --pretty',
+        expected:
+          "Auto-detects ws:// and wss:// as domain=stream, validates RFC 6455 close codes and bounded frame limits (1 MiB SSE / 2 MiB WS), and compiles http_stream / ws_protocol invariants.",
+      },
+      // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+      {
+        title: "3. Record bounded stream -> mock --strict-query -> verify -> export-tests",
+        command:
+          'vibecode-anything record --upstream http://localhost:3001 --max-requests 1 --pretty && vibecode-anything mock --port 0 --strict-query --pretty && vibecode-anything verify --target http://localhost:3001 --strict && vibecode-anything export-tests --format node-test --target http://localhost:3001',
+        expected:
+          "Captures bounded SSE traffic without hanging, rejects mismatched mock queries with 404 under --strict-query ([REQ-M2T-010]), verifies --strict, and emits zero-dep node --test http_stream checks.",
+      },
+      // Preview · feat/team-technical @ 3f9767f (not yet merged to master)
+      {
+        title: "4. Discover streamHints / slice-stream & stdio MCP vibecode_compare",
+        command:
+          'vibecode-anything discover --dir . --pretty && vibecode-anything mcp',
+        expected:
+          "Emits suggestedDomains: [\"stream\"], streamHints, and slice-stream, and executes stdio MCP vibecode_compare with domain=\"stream\" cleanly.",
       },
     ],
   },

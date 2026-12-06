@@ -753,3 +753,38 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `190/190` buttons with explicit `type=`, `157/157` DOM SVGs with `aria-hidden` or `role`, `30` standalone/inline SVGs with **`1,243` `<text>` nodes and `0` `getBBox()` overflows**, and `223` relative links with `0` broken): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C22] Cycle 22 — `[SHIP-T2M-C7]` Preview Showcase: Zero-Dep `--domain stream` SSE/NDJSON/WebSocket Differential Engine & `mock --strict-query` (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Preview Source Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `3f9767f` / sync `919c2a1` (`[SHIP-T2M-C7]`)
+- **Truth Scope:** Every `[SHIP-T2M-C7]` claim (`--domain stream`, `compare --domain stream`, `mock --strict-query`, `record`, `10` domains, `33` CLI, `11` MCP, `1303/1304` `npm test`, `20/20` `adversarial-cycle7-stream.test.ts`, `8/8` `examples/tech-*`) is explicitly badged **`Preview · feat/team-technical @ 3f9767f (not yet merged to master)`**; `origin/master` `v0.5.0` GA assertions and `docs/index.html` remain strictly untouched.
+
+### Cycle 22 Deliverables (M1 + M2 + M3)
+
+#### M1 — 8th Case Study (`"preview-cycle7-stream"`), `CommandPalette` & `VisualArchitectureStrip` (`site/src/`)
+- **`site/src/data/caseStudiesData.ts`, `site/src/App.tsx` & `site/src/components/CaseStudiesShowcase.tsx`:** Added 8th Case Study `"preview-cycle7-stream"` (`#case=preview-cycle7-stream` in `VALID_CASE_IDS`) with explicit `Preview · feat/team-technical @ 3f9767f (not yet merged to master)` badge, 4-step walkthrough grounded in `examples/tech-stream-differential/run.ts` (`compare --domain stream` SSE, `ws://` auto-detected `compare`, `record` -> `mock --strict-query` -> `verify --strict` -> `export-tests --format node-test`, `discover` `streamHints` + stdio MCP `vibecode_compare`), and `CaseStudiesShowcase.tsx` subtitle update (`Cycle 7 Stream & WS (@ 3f9767f)`).
+- **`site/src/components/CommandPalette.tsx`:** Added `nav-case-preview-cycle7` (`#case=preview-cycle7-stream`) and quick-copy entries `copy-compare-stream-preview` and `copy-mock-strict-query-preview` guarded by `// Preview · feat/team-technical @ 3f9767f (not yet merged to master)` comments.
+- **`site/src/components/VisualArchitectureStrip.tsx`:** Updated Preview header (`[SHIP-T2M-C1]` through `[SHIP-T2M-C7]`) and added 7th Preview `<figure>` (`stream-ws-differential-preview.svg`, `lg:col-span-2`, `width={1120}`, `height={460}`, `loading="lazy"`, explicit Preview `<figcaption>` + JSX comment) while keeping exact `2` `lg:grid-cols-2` grids (`0` `lg:grid-cols-3`) and `11` `<img>` tags (`4` Live + `7` Preview).
+
+#### M2 — Preview SVG, Guide, Launch Teaser, Index & Sync (`assets/`, `site/public/`, `marketing/`, `comms/`, `docs/`)
+- **`assets/stream-ws-differential-preview.svg` & `site/public/stream-ws-differential-preview.svg`:** Created byte-for-byte identical LF-normalized `15,823`-byte `1120x460` 4-stage pipeline SVGs (`01 Stream & WS Ingest` -> `02 Live compare --domain` -> `03 Record, Mock & Export` -> `04 Red-Team & Proof`), badged `PREVIEW · feat/team-technical @ 3f9767f`, `1303/1304 npm test`, `20/20 red-team`, `Not yet on master`, with `64` `<text>` elements, `0` Chrome `getBBox()` overflows, `19` dense `.mono` rows `< 8.5` (`7.8`), `0` XML `--` comments, and `>= #94a3b8` text contrast.
+- **`marketing/guides/stream-ws-differential-preview.md` & `marketing/launches/stream-ws-differential-teaser.md`:** Added `[SHIP-T2M-C7]` Preview guide and launch teaser—both containing top-15-line `> [!IMPORTANT]` Preview banners (`Preview · feat/team-technical @ 3f9767f`, not yet merged into `master`), runnable `node examples/tech-stream-differential/run.ts` + `vibecode-anything compare --domain stream` commands, `mock --port 0 --strict-query --pretty`, `record --max-requests 1`, `export-tests --format node-test`, `discover` `streamHints`/`slice-stream`, stdio MCP `vibecode_compare`, `20/20` red-team locks, `1303/1304` `npm test`, `128/128` vs `0/128` (`2.78x` `--cache`), `8/8` `examples/tech-*` (`2.94s`), `10` domains, `33` CLI, `11` MCP tools, and `0 runtime dependencies`.
+- **`marketing/README.md` & `comms/marketing-to-tech.md`:** Indexed both new Preview `.md` files and `../assets/stream-ws-differential-preview.svg` in `marketing/README.md` (`47` total `.md`, `19` `assets/*.svg`, `65` resolving links `0` broken) and appended `## [MKT-C22] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-013]` (`[REQ-M2T-006]` TOP PRIORITY, `[REQ-M2T-010]` CLI `--strict-query` addressed on `3f9767f`) and adding `[REQ-M2T-014]`.
+
+#### M3 — Permanent Cycle 22 `[SHIP-T2M-C7]` Truth, Preview Scoping & SEO Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Updated `loadTechnicalPreviewSurface()` (`--strict-query`, `--max-frames`), registered `stream-ws-differential-preview.md` & `stream-ws-differential-teaser.md` in `hasFileLevelPreviewBanner` & `previewDocs` with explicit command assertions, preserved Cycle 14 preview-scoped `mock --strict-query` guard, updated corpus counts (`46` corpus `.md`, `47` total `.md`, `19` SVGs), and added Cycle 22 `[SHIP-T2M-C7]` truth + `docs/index.html` isolation checks.
+- **`test/marketing-site-seo.test.ts`:** Updated `CASE_STUDIES`/`VALID_CASE_IDS` (`7 -> 8`), `assets/` (`18 -> 19`), `site/public/` (`18 -> 19`), and mirrored SVG (`16 -> 17`) counts, and added Cycle 22 checks for `"preview-cycle7-stream"`, `CaseStudiesShowcase.tsx`, `CommandPalette.tsx`, `VisualArchitectureStrip.tsx`, `stream-ws-differential-preview.svg`, `docs/index.html <= 85,500` B, and `< 40,960`-B entry JS.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run typecheck`, `npm run typecheck:all`, `npm run build`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`39,165` bytes** `/` and **`39,237` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` heavy `modulepreload`s; `docs/index.html` untouched at **`85,287` bytes**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`72 / 72` passed** (`0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#case=preview-cycle7-stream`, `Ctrl+K`, `getBBox()` across `assets/stream-ws-differential-preview.svg` `64` `<text>` / `0` overflows, and `259` relative links `0` broken): **PASS** (`0` blocking issues).

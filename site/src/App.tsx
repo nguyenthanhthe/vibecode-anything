@@ -106,6 +106,7 @@ export const VALID_CASE_IDS = [
   "preview-cycle3-dogfood",
   "preview-cycle5-mcp",
   "preview-cycle6-redteam",
+  "preview-cycle7-stream",
 ] as const satisfies readonly CaseStudyId[];
 
 export const VALID_REPORT_IDS = [
