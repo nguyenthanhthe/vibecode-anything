@@ -788,3 +788,40 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#case=preview-cycle7-stream`, `Ctrl+K`, `getBBox()` across `assets/stream-ws-differential-preview.svg` `64` `<text>` / `0` overflows, and `259` relative links `0` broken): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C23] Cycle 23 — `origin/master` `v0.5.0` Visual Reskin (`--mode reskin`), WCAG 2.1 AA/AAA Contrast, Responsive Breakpoints & `3x3` Spatial Heatmap Proof Cluster (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Truth Scope:** **Strictly `origin/master` (`v0.5.0` GA)** — zero Preview commands/flags/domains/metrics in Cycle 23 files (`OraclePlayground.tsx`, `ex-reskin-wcag`, `reskin-wcag-spatial-proof.svg`, `reskin-wcag-and-spatial-triage.md`, `vs-visual-regression-and-a11y.md`, `visual-reskin-wcag-kit.md`); `docs/index.html` untouched at `85,287` bytes.
+
+### Cycle 23 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive `3x3` Spatial Diff Heatmap, `"ex-reskin-wcag"` Case Study, `VisualArchitectureStrip` & `CommandPalette` (`site/src/`)
+- **`site/src/components/OraclePlayground.tsx`:** Enhanced `VisualComparisonStage` (`web`, `media`, and `android`) with an interactive `3x3` spatial diff heatmap (`visual-spatial-grid`, `visual-spatial-cell-top-left..bottom-right`), `--mode reskin` WCAG 2.1 AA contrast pill (`visual-wcag-pill`: `7.83:1 AA PASS` vs `1.41:1 < 4.5:1 AA`), and `diagnose --brief` callout (`visual-diagnose-callout`: `COLOR_CONTRAST_FAIL` / `LAYOUT_SHIFT`), preserving all `6` `640x260` `aria-hidden="true"` SVGs, `110x110` `role="img"` `ParityGauge` SVG, `aria-pressed`, explicit `type="button"`, `copyTimerRef` vs `timersRef` separation, and strict `origin/master` `v0.5.0` purity.
+- **`site/src/data/caseStudiesData.ts`, `site/src/App.tsx` & `site/src/components/CaseStudiesShowcase.tsx`:** Added 9th Case Study `"ex-reskin-wcag"` (`#case=ex-reskin-wcag` in `VALID_CASE_IDS`, `5` Live `origin/master` + `4` Preview = `9` total) grounded in `examples/reskin-wcag-responsive/run.ts` (`ssim=0.225`, `regionIoU=1.00`, `wcagAA=7.83:1`, `worstContrast=1.41:1` `COLOR_CONTRAST_FAIL`, `390x844`/`768x1024`/`1440x900` `/broken-mobile` `HORIZONTAL_OVERFLOW` + `MISSING_VIEWPORT_META` vs `3/3` `/responsive`, `--mode functional --strict` `visualSkipped=3` / `behavioralPassed=2/2`, `128/128` vs `0/128`), and updated `CaseStudiesShowcase.tsx` intro copy to `five live origin/master`.
+- **`site/src/components/VisualArchitectureStrip.tsx` & `site/src/components/CommandPalette.tsx`:** Added 5th Live `origin/master` `<figure>` (`reskin-wcag-spatial-proof.svg`, `width={1120}`, `height={460}`, `aspectRatio: "1120 / 460"`, `loading="lazy"`) making `12` `<img>` tags (`5` Live + `7` Preview) across `2` `lg:grid-cols-2` grids (`0` `lg:grid-cols-3`); wired `nav-case-ex-reskin-wcag`, `copy-reskin-wcag-verify`, and `copy-diagnose-brief-reskin` in `CommandPalette.tsx`.
+
+#### M2 — Visual Proof SVG, Guide, 11th Comparison, Launch Kit, Index & Sync (`assets/`, `site/public/`, `marketing/`, `comms/`, `docs/`)
+- **`assets/reskin-wcag-spatial-proof.svg` & `site/public/reskin-wcag-spatial-proof.svg`:** Created byte-identical LF-normalized `15,618`-byte `1120x460` 4-stage diagram (`01 --mode reskin & Tokens` -> `02 WCAG 2.1 AA/AAA Audit` -> `03 3x3 Spatial Heatmap` -> `04 Responsive & diagnose`), badged `v0.5.0 · origin/master`, `0 Deps · Node 20+`, `128/128 Caught`, `31 CLI · 10 MCP`, with `64` `<text>` elements / `0` Chrome `getBBox()` overflows (`minRightMarginPx=8`), `32` dense `.mono` rows `< 8.5` (`7.8`, `maxRowLen=34`), `0` XML `--` comments, and `>= #94a3b8` text contrast.
+- **`marketing/guides/reskin-wcag-and-spatial-triage.md`:** Documents all `4` verify modes (`exact`, `reskin`, `structural`, `functional`), pure-Node WCAG 2.1 AA/AAA (`4.5:1`/`3.0:1`/`7.0:1`), `extractDesignTokens` (`luminance < 0.35 -> "dark"`, repaired surgically at Gate 2), `DEFAULT_RESPONSIVE_VIEWPORTS` (`390x844`, `768x1024`, `1440x900`) + all `6` `ResponsiveIssueKind` codes, `3x3` spatial heatmap + `computeBBoxShiftVectors` + `diagnose --brief`, and a `tsc --strict`-verified TypeScript SDK snippet importing only verified `"vibecode-anything"` exports.
+- **`marketing/comparisons/vs-visual-regression-and-a11y.md` & `marketing/launches/visual-reskin-wcag-kit.md`:** 11th comparison contrasting `vibecode-anything` `v0.5.0` vs Chromatic, Percy, BackstopJS, `axe-core`, and Playwright screenshots (with `## When vibecode-anything Does Not Fit (Prerequisites)` citing `Node.js >= 20`, `0 runtime dependencies`, optional `Playwright`/`sharp`/`ffmpeg`/`adb`, and honest `axe-core`/Storybook caveats), plus 5-step launch kit (`@v0.4.0` Action pin, `128 / 128` vs `0 / 128`).
+- **`marketing/README.md` & `comms/marketing-to-tech.md`:** Indexed all `4` new assets (`50` `.md`, `20` `assets/*.svg`, `0` broken links across `278` links) and appended `## [MKT-C23] -> Tech & Orca Sync` carrying forward `[REQ-M2T-001]`..`[REQ-M2T-014]` (`[REQ-M2T-006]` TOP PRIORITY) and adding `[REQ-M2T-015]`.
+
+#### M3 — Permanent Cycle 23 Truth, Luminance Polarity, `tsc --strict` SDK & SEO Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- **`test/marketing-truth.test.ts`:** Registered all `3` Cycle 23 `.md` files + `OraclePlayground.tsx` in `STRICT_MASTER_ONLY_FILES`, updated corpus counts (`49` corpus `.md`, `50` total `.md`, `20` `assets/*.svg`, `11/11` comparisons, `>= 69` README links), and added Cycle 23 truth, `theme` luminance polarity (`luminance < 0.35 -> "dark"`), `tsc --strict` SDK compile, and `caseStudiesData.ts` `"ex-reskin-wcag"` guards.
+- **`test/marketing-site-seo.test.ts`:** Updated `CASE_STUDIES`/`VALID_CASE_IDS` (`8 -> 9`), `assets/` (`19 -> 20`), `site/public/` (`19 -> 20`), and mirrored SVG (`17 -> 18`) counts, and added Cycle 23 checks for `"ex-reskin-wcag"`, `OraclePlayground.tsx` `3x3` spatial/WCAG hooks, `CommandPalette.tsx`, `VisualArchitectureStrip.tsx` (`12` `<img>` tags), `reskin-wcag-spatial-proof.svg`, `docs/index.html <= 85,500` B, and `< 40,960`-B entry JS.
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck, Tests & Offline Repro:**
+  - `npm run typecheck`, `npm run typecheck:all`, `npm run build`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS **`39,182` bytes** `/` and **`39,254` bytes** `/vibecode-anything/` (strictly `< 40,960` bytes / `40 KiB`), `0` heavy `modulepreload`s; `docs/index.html` untouched at **`85,287` bytes**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`74 / 74` passed** (`0` failed, `0` skipped).
+  - Offline repro (`node examples/reskin-wcag-responsive/run.ts`): exit `0`; `tsc --strict` SDK snippet compile: exit `0`.
+- **Gate 2 — Repair, Cold-Start Review & Empirical Challenger Chrome QA:**
+  - **Gate 2 Repair Applied:** Fixed `marketing/guides/reskin-wcag-and-spatial-triage.md:51` `theme` luminance polarity (`"dark"` when `luminance < 0.35` else `"light"`, matching `src/core/visual-semantic.ts:267`) and locked it with a permanent regression guard in `test/marketing-truth.test.ts`.
+  - Cold-Start Reviewer: **PASS** (`0` blocking issues).
+  - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#case=ex-reskin-wcag`, `#playground=web` `3x3` grid + WCAG pill, `Ctrl+K`, `reskin-wcag-spatial-proof.svg` `64` `<text>` / `0` `getBBox()` overflows / `minRightMarginPx=8`, and `278` relative links `0` broken): **PASS** (`0` blocking issues).

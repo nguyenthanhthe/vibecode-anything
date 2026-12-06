@@ -135,8 +135,8 @@ export function CommandPalette({
         id: "nav-visual-arch",
         group: "Navigation",
         label: "Jump to Visual Proof Architecture Diagrams",
-        detail: "4 v0.5.0 GA diagrams + 7 feat/team-technical [SHIP-T2M-C1..C7] previews",
-        keywords: "diagram svg architecture capabilities record mock mcp redteam config stream ws preview",
+        detail: "5 v0.5.0 GA diagrams + 7 feat/team-technical [SHIP-T2M-C1..C7] previews",
+        keywords: "diagram svg architecture capabilities reskin wcag spatial record mock mcp redteam config stream ws preview",
         action: () => navigateToSection("#visual-architecture"),
       },
       {
@@ -151,8 +151,8 @@ export function CommandPalette({
         id: "nav-case-studies",
         group: "Navigation",
         label: "Jump to Reproducible Case Studies",
-        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, Cycle 3, Cycle 5 MCP, Cycle 6 & Cycle 7 Stream Previews",
-        keywords: "case studies walkthrough examples offline repro cli web image gron dogfood mcp cycle6 cycle7 redteam config argv stream ws",
+        detail: "Offline walkthroughs: 01 CLI, 02 Web/Image, 03 gron, 14 Anti-Cheat, 05 Reskin/WCAG, Cycle 3, Cycle 5 MCP, Cycle 6 & Cycle 7 Stream Previews",
+        keywords: "case studies walkthrough examples offline repro cli web image gron reskin wcag responsive dogfood mcp cycle6 cycle7 redteam config argv stream ws",
         action: () => navigateToSection("#case-studies"),
       },
       {
@@ -181,6 +181,22 @@ export function CommandPalette({
           if (onSelectCaseStudy) {
             skipRestoreFocusRef.current = true;
             onSelectCaseStudy("ex14-caught-cheating");
+            onClose();
+          } else {
+            navigateToSection("#case-studies");
+          }
+        },
+      },
+      {
+        id: "nav-case-ex-reskin-wcag",
+        group: "Navigation",
+        label: "Case Study: 05 Reskin, WCAG 2.1 & Responsive",
+        detail: "examples/reskin-wcag-responsive/run.ts — #case=ex-reskin-wcag (--mode reskin, 7.83:1 AA, 390x844/768x1024/1440x900)",
+        keywords: "case study 05 reskin wcag aa aaa contrast responsive 390x844 spatial heatmap",
+        action: () => {
+          if (onSelectCaseStudy) {
+            skipRestoreFocusRef.current = true;
+            onSelectCaseStudy("ex-reskin-wcag");
             onClose();
           } else {
             navigateToSection("#case-studies");
@@ -940,6 +956,33 @@ export function CommandPalette({
         keywords: "copy diagnose brief triage",
         copyText: "vibecode-anything diagnose --brief --pretty",
         action: () => copyCommand("copy-diagnose", "vibecode-anything diagnose --brief --pretty"),
+      },
+      {
+        id: "copy-reskin-wcag-verify",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything verify --target ./cand-dark.png --mode reskin --strict --pretty",
+        detail: "Verify theme reskin via regionIoU + WCAG 2.1 AA contrast without pixel-lock false failures",
+        keywords: "copy verify reskin wcag contrast region iou theme migration",
+        copyText: "vibecode-anything verify --target ./cand-dark.png --mode reskin --strict --pretty",
+        action: () =>
+          copyCommand(
+            "copy-reskin-wcag-verify",
+            "vibecode-anything verify --target ./cand-dark.png --mode reskin --strict --pretty"
+          ),
+      },
+      {
+        id: "copy-diagnose-brief-reskin",
+        group: "Quick-Copy CLI",
+        label: "Copy: verify --mode reskin --strict && diagnose --brief",
+        detail: "Verify reskin contrast/layout and emit 3x3 spatial heatmap + COLOR_CONTRAST_FAIL repair brief",
+        keywords: "copy diagnose brief reskin color contrast fail layout shift spatial heatmap",
+        copyText:
+          "vibecode-anything verify --target ./cand-dark.png --mode reskin --strict && vibecode-anything diagnose --brief",
+        action: () =>
+          copyCommand(
+            "copy-diagnose-brief-reskin",
+            "vibecode-anything verify --target ./cand-dark.png --mode reskin --strict && vibecode-anything diagnose --brief"
+          ),
       },
       {
         id: "copy-flake",

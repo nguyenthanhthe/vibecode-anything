@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PACKAGE_VERSION } from "../dist/core/version.js";
@@ -175,6 +176,9 @@ const STRICT_MASTER_ONLY_FILES = [
   "marketing/guides/contract-to-stack-codegen-and-load.md",
   "marketing/comparisons/vs-openapi-generator-and-codegen.md",
   "marketing/launches/contract-to-stack-codegen-kit.md",
+  "marketing/guides/reskin-wcag-and-spatial-triage.md",
+  "marketing/comparisons/vs-visual-regression-and-a11y.md",
+  "marketing/launches/visual-reskin-wcag-kit.md",
   "site/src/data/ecosystemData.ts",
   "site/src/data/quickstartData.ts",
   "site/src/data/workbenchData.ts",
@@ -187,6 +191,7 @@ const STRICT_MASTER_ONLY_FILES = [
   "site/src/components/ReportExplorerShowcase.tsx",
   "site/src/components/GoldfishMcpShowcase.tsx",
   "site/src/components/MultiDomainMatrixShowcase.tsx",
+  "site/src/components/OraclePlayground.tsx",
   "docs/index.html",
 ] as const;
 
@@ -2688,13 +2693,14 @@ test("Cycle 12 periodic audit: all 6 marketing/comparisons/*.md files enforce No
     "marketing/comparisons/vs-self-written-tests.md",
     "marketing/comparisons/vs-single-domain-tools.md",
     "marketing/comparisons/vs-snapshot-and-e2e.md",
+    "marketing/comparisons/vs-visual-regression-and-a11y.md",
     "marketing/comparisons/vs-wiremock-and-prism.md",
   ];
 
   const actualComparisons = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]))
     .map((f) => path.relative(ROOT, f).replace(/\\/g, "/"))
     .sort();
-  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 10 marketing/comparisons/*.md files");
+  assert.deepEqual(actualComparisons, expectedComparisons.slice().sort(), "Expected exact 11 marketing/comparisons/*.md files");
 
   for (const rel of expectedComparisons) {
     const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -3037,8 +3043,8 @@ test("Cycle 15 periodic audit: 100% marketing/**/*.md + assets/*.svg indexed in 
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
     comparisonFiles.length,
-    10,
-    `Expected 10 files under marketing/comparisons/, got ${comparisonFiles.length}`
+    11,
+    `Expected 11 files under marketing/comparisons/, got ${comparisonFiles.length}`
   );
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   for (const abs of comparisonFiles) {
@@ -3816,8 +3822,8 @@ test("Cycle 18 periodic audit: 100% >=38 corpus .md + >=16 assets/*.svg indexed 
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
   assert.equal(
     comparisonFiles.length,
-    10,
-    `Expected 10 files under marketing/comparisons/, got ${comparisonFiles.length}`
+    11,
+    `Expected 11 files under marketing/comparisons/, got ${comparisonFiles.length}`
   );
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   for (const abs of comparisonFiles) {
@@ -4075,25 +4081,22 @@ test("Cycle 20 origin/master v0.5.0 contract-to-stack codegen, validators, load,
   }
 
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
-  assert.equal(
-    allMarketingMdFiles.length,
-    47,
-    `Expected 47 total marketing/**/*.md files in Cycle 20+, got ${allMarketingMdFiles.length}`
+  assert.ok(
+    allMarketingMdFiles.length >= 47,
+    `Expected >= 47 total marketing/**/*.md files in Cycle 20+, got ${allMarketingMdFiles.length}`
   );
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.equal(
-    assetSvgs.length,
-    19,
-    `Expected 19 .svg files under assets/ in Cycle 20+, got ${assetSvgs.length}`
+  assert.ok(
+    assetSvgs.length >= 19,
+    `Expected >= 19 .svg files under assets/ in Cycle 20+, got ${assetSvgs.length}`
   );
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
-  assert.equal(
-    comparisonFiles.length,
-    10,
-    `Expected 10 files under marketing/comparisons/ in Cycle 20, got ${comparisonFiles.length}`
+  assert.ok(
+    comparisonFiles.length >= 10,
+    `Expected >= 10 files under marketing/comparisons/ in Cycle 20+, got ${comparisonFiles.length}`
   );
 
   for (const rel of cycle20Docs) {
@@ -4228,7 +4231,7 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
   const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
 
-  // 1. 100% marketing/README.md indexing: 46 corpus .md + 47 total .md + 19 assets/*.svg
+  // 1. 100% marketing/README.md indexing: 49 corpus .md + 50 total .md + 20 assets/*.svg
   const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
   const corpusMdFiles: string[] = [];
   for (const sub of indexedSubdirs) {
@@ -4236,8 +4239,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   }
   assert.equal(
     corpusMdFiles.length,
-    46,
-    `Expected exact 46 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+    49,
+    `Expected exact 49 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
   );
   for (const abs of corpusMdFiles) {
     const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
@@ -4250,15 +4253,15 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.equal(
     allMarketingMdFiles.length,
-    47,
-    `Expected exact 47 total marketing/**/*.md files (46 corpus + README.md), got ${allMarketingMdFiles.length}`
+    50,
+    `Expected exact 50 total marketing/**/*.md files (49 corpus + README.md), got ${allMarketingMdFiles.length}`
   );
 
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.equal(assetSvgs.length, 19, `Expected exact 19 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.equal(assetSvgs.length, 20, `Expected exact 20 .svg files under assets/, got ${assetSvgs.length}`);
   for (const svgName of assetSvgs) {
     assert.ok(
       marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
@@ -4266,7 +4269,7 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
     );
   }
 
-  // 2. Zero broken relative links across ALL 45 marketing/**/*.md files (>= 62 resolved links in marketing/README.md)
+  // 2. Zero broken relative links across ALL 50 marketing/**/*.md files (>= 69 resolved links in marketing/README.md)
   let readmeResolvedLinks = 0;
   for (const abs of allMarketingMdFiles) {
     const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
@@ -4289,13 +4292,13 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
     }
   }
   assert.ok(
-    readmeResolvedLinks >= 65,
-    `Expected >= 65 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
+    readmeResolvedLinks >= 69,
+    `Expected >= 69 resolved relative links in marketing/README.md, got ${readmeResolvedLinks}`
   );
 
-  // 3. 10/10 comparisons enforce "When vibecode-anything Does Not Fit (Prerequisites)", Node.js >= 20, and runnable top-15 command
+  // 3. 11/11 comparisons enforce "When vibecode-anything Does Not Fit (Prerequisites)", Node.js >= 20, and runnable top-15 command
   const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
-  assert.equal(comparisonFiles.length, 10, `Expected 10 files under marketing/comparisons/, got ${comparisonFiles.length}`);
+  assert.equal(comparisonFiles.length, 11, `Expected 11 files under marketing/comparisons/, got ${comparisonFiles.length}`);
   const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
   const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
   for (const abs of comparisonFiles) {
@@ -4537,6 +4540,294 @@ test("Cycle 22 [SHIP-T2M-C7] stream/WS differential preview, mock --strict-query
   }
 
   // docs/index.html remains strictly origin/master isolated (no Cycle 7 Preview leaks)
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const forbidden of [
+    "3f9767f",
+    "--domain stream",
+    "--strict-query",
+    "stream-ws-differential-preview",
+    "feat/team-technical",
+  ]) {
+    assert.equal(
+      docsHtml.includes(forbidden),
+      false,
+      `docs/index.html must remain strictly origin/master without Preview token "${forbidden}"`
+    );
+  }
+});
+
+test("Cycle 23 [MKT-C23] origin/master v0.5.0 --mode reskin, WCAG 2.1 AA/AAA, responsive breakpoints, 3x3 spatial triage, tsc --strict SDK snippet & README parity", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+
+  const cycle23Docs = [
+    "marketing/guides/reskin-wcag-and-spatial-triage.md",
+    "marketing/comparisons/vs-visual-regression-and-a11y.md",
+    "marketing/launches/visual-reskin-wcag-kit.md",
+  ];
+
+  // 1. marketing/README.md indexes all 4 new Cycle 23 assets with 0 broken links
+  const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
+  const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
+  for (const indexToken of [
+    "guides/reskin-wcag-and-spatial-triage.md",
+    "comparisons/vs-visual-regression-and-a11y.md",
+    "launches/visual-reskin-wcag-kit.md",
+    "reskin-wcag-spatial-proof.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+
+  for (const match of marketingReadme.replace(/```[\s\S]*?```/g, "").matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+    const rawTarget = match[1].trim().replace(/\s+["'][^"']*["']\s*$/, "");
+    if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+    const cleanPath = rawTarget.split("#")[0].split("?")[0];
+    if (!cleanPath) continue;
+    const resolved = path.resolve(MARKETING_DIR, cleanPath);
+    assert.equal(fs.existsSync(resolved), true, `Broken relative link in marketing/README.md: "${rawTarget}"`);
+  }
+
+  // 2. All 3 Cycle 23 markdown docs stay strictly origin/master v0.5.0
+  for (const rel of cycle23Docs) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(top15, actionableRe, `${rel} must include runnable command in top 15 non-empty lines`);
+    assert.ok(
+      top15.includes("examples/reskin-wcag-responsive/run.ts"),
+      `${rel} top 15 non-empty lines must cite examples/reskin-wcag-responsive/run.ts`
+    );
+    assert.ok(
+      content.includes("reskin-wcag-spatial-proof.svg"),
+      `${rel} must embed reskin-wcag-spatial-proof.svg`
+    );
+    assert.match(content, /128\s*\/\s*128/, `${rel} must cite 128 / 128 benchmark parity`);
+    assert.match(content, /\b0\s*\/\s*128\b/, `${rel} must cite 0 / 128 naive baseline`);
+    assert.match(content, /\b0\s+runtime\s+dependencies\b/i, `${rel} must cite 0 runtime dependencies`);
+    assert.ok(content.includes("v0.5.0"), `${rel} must cite v0.5.0`);
+    assert.ok(content.includes("--mode reskin"), `${rel} must reference --mode reskin`);
+    assert.ok(content.includes("COLOR_CONTRAST_FAIL"), `${rel} must reference COLOR_CONTRAST_FAIL`);
+    for (const vp of ["390x844", "768x1024", "1440x900"]) {
+      assert.ok(content.includes(vp), `${rel} must reference viewport ${vp}`);
+    }
+
+    for (const previewToken of [
+      "feat/team-technical",
+      "--serve",
+      "--wait-on",
+      "--serve-timeout",
+      "--ref",
+      "--normalize",
+      "--save",
+      "--domain mcp",
+      "--domain stream",
+      "--strict-query",
+      "vibecode-anything compare",
+      "vibecode-anything record",
+    ]) {
+      assert.equal(
+        content.includes(previewToken),
+        false,
+        `${rel} must remain strictly origin/master without Preview token "${previewToken}"`
+      );
+    }
+
+    const lines = content.split(/\r?\n/);
+    const isPreviewAtLine = (line: number) =>
+      hasFileLevelPreviewBanner(rel, content) || hasSnippetPreviewContext(lines, line);
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      for (const inv of extractInvocationsFromCommandText(rel, seg.text, seg.line, previewCli, isPreviewAtLine)) {
+        assert.equal(
+          inv.previewScoped,
+          false,
+          `${rel}:${inv.line} must remain strictly origin/master without preview-scoped invocation (${inv.raw})`
+        );
+        if (inv.commandOrFlag.startsWith("-")) {
+          assert.ok(
+            masterCli.topFlags.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown top-level CLI flag "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        } else {
+          assert.ok(
+            masterCli.commands.has(inv.commandOrFlag),
+            `${rel}:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+          );
+        }
+        for (const fl of inv.flags) {
+          assert.ok(
+            masterCli.allFlags.has(fl),
+            `${rel}:${inv.line} unknown origin/master CLI flag "--${fl}" (${inv.raw})`
+          );
+        }
+      }
+    }
+  }
+
+  // 3. Real tsc --strict compile check on the TypeScript SDK snippet in marketing/guides/reskin-wcag-and-spatial-triage.md
+  const guideContent = fs.readFileSync(
+    path.join(MARKETING_DIR, "guides", "reskin-wcag-and-spatial-triage.md"),
+    "utf8"
+  );
+  // Permanent regression guard: theme luminance polarity ("dark" when luminance < 0.35 else "light")
+  assert.match(
+    guideContent,
+    /`theme`\s*\(`"dark"`\s+when\s+`luminance\s*<\s*0\.35`\s+else\s+`"light"`\)/,
+    'marketing/guides/reskin-wcag-and-spatial-triage.md must document theme as "dark" when luminance < 0.35 else "light"'
+  );
+  assert.equal(
+    /`theme`\s*\(`"light"`\s+when\s+`luminance\s*<\s*0\.35`/.test(guideContent),
+    false,
+    'marketing/guides/reskin-wcag-and-spatial-triage.md must not invert theme polarity ("light" when luminance < 0.35)'
+  );
+  const tsFenceMatch = guideContent.match(/```ts\r?\n([\s\S]*?)```/);
+  assert.ok(tsFenceMatch, "marketing/guides/reskin-wcag-and-spatial-triage.md must include a ```ts SDK snippet");
+  const tsSnippet = tsFenceMatch[1];
+  for (const sdkSym of ["auditWcagContrast", "computeSpatialQuadrantHeatmap", "diagnoseReport"]) {
+    assert.ok(tsSnippet.includes(sdkSym), `Cycle 23 TS SDK snippet must import/use "${sdkSym}"`);
+  }
+  const distIndexDts = path.join(ROOT, "dist", "index.d.ts");
+  assert.equal(fs.existsSync(distIndexDts), true, "Expected built dist/index.d.ts for tsc --strict SDK snippet check");
+  const tscBin = path.join(ROOT, "node_modules", "typescript", "bin", "tsc");
+  assert.equal(fs.existsSync(tscBin), true, "Expected node_modules/typescript/bin/tsc to exist");
+
+  const tmpTscDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-c23-tsc-"));
+  try {
+    const snippetPath = path.join(tmpTscDir, "snippet.mts");
+    const tsconfigPath = path.join(tmpTscDir, "tsconfig.json");
+    fs.writeFileSync(snippetPath, tsSnippet, "utf8");
+    fs.writeFileSync(
+      tsconfigPath,
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true,
+            types: ["node"],
+            paths: {
+              "vibecode-anything": [distIndexDts.replace(/\\/g, "/")],
+            },
+            typeRoots: [path.join(ROOT, "node_modules", "@types").replace(/\\/g, "/")],
+          },
+          files: [snippetPath.replace(/\\/g, "/")],
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    execFileSync(process.execPath, [tscBin, "-p", tsconfigPath], {
+      cwd: tmpTscDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } finally {
+    fs.rmSync(tmpTscDir, { recursive: true, force: true });
+  }
+
+  // 4. 11/11 marketing/comparisons/*.md prerequisite guard + vs-visual-regression-and-a11y.md adapter caveats
+  const comparisonFiles = walkFiles(path.join(MARKETING_DIR, "comparisons"), new Set([".md"]));
+  assert.equal(comparisonFiles.length, 11, `Expected 11 marketing/comparisons/*.md files, got ${comparisonFiles.length}`);
+  const nodeReqRe = /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i;
+  for (const abs of comparisonFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
+    const content = fs.readFileSync(abs, "utf8");
+    assert.ok(
+      content.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+      `${rel} must include "When vibecode-anything Does Not Fit (Prerequisites)"`
+    );
+    assert.match(content, nodeReqRe, `${rel} must document Node.js >= 20`);
+  }
+  const visualComp = fs.readFileSync(
+    path.join(MARKETING_DIR, "comparisons", "vs-visual-regression-and-a11y.md"),
+    "utf8"
+  );
+  for (const adapter of ["playwright", "ffmpeg", "sharp", "adb", "axe-core"]) {
+    assert.ok(
+      visualComp.toLowerCase().includes(adapter),
+      `vs-visual-regression-and-a11y.md must document caveat for "${adapter}"`
+    );
+  }
+
+  // 5. caseStudiesData.ts "ex-reskin-wcag" master scope, CLI validity & exact offline metrics
+  const caseDataSource = fs.readFileSync(path.join(SITE_SRC_DIR, "data", "caseStudiesData.ts"), "utf8");
+  const c23Start = caseDataSource.indexOf('id: "ex-reskin-wcag"');
+  const nextCaseIdx = caseDataSource.indexOf('id: "preview-cycle3-dogfood"');
+  assert.ok(c23Start !== -1 && nextCaseIdx !== -1 && c23Start < nextCaseIdx, 'caseStudiesData.ts must define "ex-reskin-wcag"');
+  const c23Slice = caseDataSource.slice(c23Start, nextCaseIdx);
+  for (const requiredToken of [
+    'branchScope: "master"',
+    "examples/reskin-wcag-responsive/run.ts",
+    "ssim=0.225",
+    "regionIoU=1.00",
+    "wcagAA=7.83:1",
+    "1.41:1",
+    "COLOR_CONTRAST_FAIL",
+    "390x844",
+    "768x1024",
+    "1440x900",
+    "visualSkipped=3",
+    "behavioralPassed=2/2",
+    "128/128",
+    "0/128",
+  ]) {
+    assert.ok(
+      c23Slice.includes(requiredToken),
+      `caseStudiesData.ts ex-reskin-wcag must include "${requiredToken}"`
+    );
+  }
+  const caseDataLines = caseDataSource.split(/\r?\n/);
+  const c23StartLine = caseDataSource.slice(0, c23Start).split(/\r?\n/).length;
+  const isCasePreviewAtLine = (line: number) => hasSnippetPreviewContext(caseDataLines, line);
+  for (const seg of extractTsStringAndCodeSegments(c23Slice)) {
+    for (const inv of extractInvocationsFromCommandText(
+      "site/src/data/caseStudiesData.ts",
+      seg.text,
+      c23StartLine + seg.line - 1,
+      previewCli,
+      isCasePreviewAtLine
+    )) {
+      assert.equal(
+        inv.previewScoped,
+        false,
+        `caseStudiesData.ts:${inv.line} ex-reskin-wcag CLI invocation must be origin/master (${inv.raw})`
+      );
+      if (inv.commandOrFlag.startsWith("-")) {
+        assert.ok(
+          masterCli.topFlags.has(inv.commandOrFlag),
+          `caseStudiesData.ts:${inv.line} unknown origin/master top-level flag "${inv.commandOrFlag}"`
+        );
+      } else {
+        assert.ok(
+          masterCli.commands.has(inv.commandOrFlag),
+          `caseStudiesData.ts:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}"`
+        );
+      }
+      for (const fl of inv.flags) {
+        assert.ok(
+          masterCli.allFlags.has(fl),
+          `caseStudiesData.ts:${inv.line} unknown origin/master CLI flag "--${fl}"`
+        );
+      }
+    }
+  }
+
+  // 6. docs/index.html untouched (<= 85,500 B) and free of Preview tokens
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
   const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
   for (const forbidden of [
     "3f9767f",

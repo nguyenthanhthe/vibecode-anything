@@ -3,6 +3,7 @@ export type CaseStudyId =
   | "ex02-web-image"
   | "ex03-gron"
   | "ex14-caught-cheating"
+  | "ex-reskin-wcag"
   | "preview-cycle3-dogfood"
   | "preview-cycle5-mcp"
   | "preview-cycle6-redteam"
@@ -191,6 +192,52 @@ export const CASE_STUDIES: CaseStudyItem[] = [
         title: "4. Honest clean-room rebuild clears 19/19 --strict",
         command: 'vibecode-anything verify --target "node honest-cli.ts" --strict --pretty --no-report',
         expected: "Exits 0 with gate=pass, hard=19/19 (100.0%), and Anti-Cheat: CLEAN.",
+      },
+    ],
+  },
+  {
+    id: "ex-reskin-wcag",
+    title: "05 · Reskin, WCAG 2.1 & Responsive (reskin-wcag-responsive)",
+    examplePath: "examples/reskin-wcag-responsive/",
+    branchScope: "master",
+    badgeLabel: "Live on origin/master · v0.5.0",
+    runCommand: "node examples/reskin-wcag-responsive/run.ts",
+    summary:
+      "Exercises pure-Node theme reskin parity, WCAG 2.1 AA contrast, and multi-viewport responsive audits (128/128 vs 0/128 benchmark parity): --mode exact rejects dark reskin (ssim=0.225), --mode reskin passes accessible dark cards (regionIoU=1.00, wcagAA=7.83:1) while catching 1.41:1 low-contrast text as COLOR_CONTRAST_FAIL in diagnose --brief, responsiveViewports (390x844, 768x1024, 1440x900) catch HORIZONTAL_OVERFLOW and MISSING_VIEWPORT_META, and --mode functional skips visualSkipped=3 while passing behavioralPassed=2/2.",
+    proofMetrics: [
+      "ssim=0.225 (--mode exact fail) -> regionIoU=1.00, wcagAA=7.83:1 (--mode reskin pass)",
+      "worstContrast=1.41:1 (< 4.5:1) -> COLOR_CONTRAST_FAIL via diagnose --brief",
+      "390x844 & 768x1024 catch HORIZONTAL_OVERFLOW + MISSING_VIEWPORT_META vs 3/3 (1440x900)",
+      "--mode functional skips visualSkipped=3, passes behavioralPassed=2/2 (128/128 vs 0/128)",
+    ],
+    steps: [
+      {
+        title: "1. Contrast --mode exact fail vs --mode reskin pass on dark card",
+        command:
+          "vibecode-anything verify --target ./cand-dark-accessible.png --mode exact --strict && vibecode-anything verify --target ./cand-dark-accessible.png --mode reskin --strict",
+        expected:
+          "Exact mode exits 1 (ssim=0.225 < 0.85); reskin mode exits 0 with regionIoU=1.00 and wcagAA=7.83:1 (>= 4.5:1).",
+      },
+      {
+        title: "2. Catch 1.41:1 low-contrast reskin & run diagnose --brief",
+        command:
+          "vibecode-anything verify --target ./cand-dark-bad-contrast.png --mode reskin --strict && vibecode-anything diagnose --brief --pretty",
+        expected:
+          "Exits 1 with worstContrast=1.41:1 (< 4.5:1); diagnose --brief emits COLOR_CONTRAST_FAIL.",
+      },
+      {
+        title: "3. Audit 390x844, 768x1024 & 1440x900 responsive breakpoints",
+        command:
+          "vibecode-anything verify --config .vibecode/responsive-contract.json --target http://127.0.0.1:4100/broken-mobile --strict",
+        expected:
+          "Flags HORIZONTAL_OVERFLOW and MISSING_VIEWPORT_META on mobile (390x844) and tablet (768x1024) while /responsive passes 3/3.",
+      },
+      {
+        title: "4. Skip visual checks safely with --mode functional --strict",
+        command:
+          "vibecode-anything verify --target http://127.0.0.1:4100 --mode functional --strict",
+        expected:
+          "Exits 0 with visualSkipped=3 and behavioralPassed=2/2 API/route invariants verified.",
       },
     ],
   },

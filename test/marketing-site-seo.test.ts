@@ -939,7 +939,7 @@ test("Cycle 7 CaseStudiesShowcase, #case= deep-linking, 3-up VisualArchitectureS
   const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
     .map((m) => m[1])
     .sort();
-  assert.equal(dataCaseIds.length, 8, `Expected 8 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.equal(dataCaseIds.length, 9, `Expected 9 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
   assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
 
   assert.ok(appSource.includes("#case="), "site/src/App.tsx must support #case= URL hash deep-linking");
@@ -2175,7 +2175,7 @@ test("Cycle 16 [SHIP-T2M-C6] red-team & config argv preview wiring, cycle6-redte
   const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
   assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS in App.tsx");
   const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(appCaseIds.length, 8, `Expected 8 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
+  assert.equal(appCaseIds.length, 9, `Expected 9 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
   assert.ok(
     appCaseIds.includes("preview-cycle6-redteam"),
     'App.tsx VALID_CASE_IDS must include "preview-cycle6-redteam"'
@@ -2528,8 +2528,8 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
   // 3. Dynamic all-16 SVG parity, XML comment safety, contrast & site/dist/ mirror check
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 19, `Expected 19 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 19, `Expected 19 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 20, `Expected 20 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 20, `Expected 20 SVGs in site/public/, got ${publicSvgs.length}`);
 
   let mirroredCount = 0;
   for (const assetPath of assetSvgs) {
@@ -2544,7 +2544,7 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
       );
     }
   }
-  assert.equal(mirroredCount, 17, `Expected 17 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 18, `Expected 18 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -3026,8 +3026,8 @@ test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferr
   // 3. Dynamic all-18 SVG parity (including site/public/og-image.svg + 16 mirrored SVGs), contrast, XML comments & XSS safety
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 19, `Expected 19 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 19, `Expected 19 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 20, `Expected 20 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 20, `Expected 20 SVGs in site/public/, got ${publicSvgs.length}`);
   assert.equal(
     fs.existsSync(path.join(SITE_PUBLIC_DIR, "og-image.svg")),
     true,
@@ -3047,7 +3047,7 @@ test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferr
       );
     }
   }
-  assert.equal(mirroredCount, 17, `Expected 17 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 18, `Expected 18 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -3131,7 +3131,7 @@ test("Cycle 22 [SHIP-T2M-C7] preview-cycle7-stream wiring, stream-ws-differentia
   const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
   assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS in App.tsx");
   const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(appCaseIds.length, 8, `Expected 8 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
+  assert.equal(appCaseIds.length, 9, `Expected 9 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
   assert.ok(appCaseIds.includes("preview-cycle7-stream"), 'App.tsx VALID_CASE_IDS must include "preview-cycle7-stream"');
 
   const caseDataBlock = caseDataSource.match(/export const CASE_STUDIES:\s*CaseStudyItem\[\]\s*=\s*\[([\s\S]*?)\n\];/);
@@ -3139,7 +3139,7 @@ test("Cycle 22 [SHIP-T2M-C7] preview-cycle7-stream wiring, stream-ws-differentia
   const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
     .map((m) => m[1])
     .sort();
-  assert.equal(dataCaseIds.length, 8, `Expected 8 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.equal(dataCaseIds.length, 9, `Expected 9 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
   assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
 
   assert.ok(caseCompSource.includes("3f9767f"), "CaseStudiesShowcase.tsx must reference 3f9767f");
@@ -3287,6 +3287,192 @@ test("Cycle 22 [SHIP-T2M-C7] preview-cycle7-stream wiring, stream-ws-differentia
     assert.ok(
       entrySize < 40_960,
       `Cycle 22 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 23 [MKT-C23] ex-reskin-wcag wiring, OraclePlayground 3x3 spatial heatmap & WCAG pill, reskin-wcag-spatial-proof.svg a11y/bounds/parity, docs/index.html <= 85.5 KB, and entry JS < 40 KiB", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const caseDataSource = fs.readFileSync(path.join(siteSrcDir, "data", "caseStudiesData.ts"), "utf8");
+  const caseCompSource = fs.readFileSync(path.join(siteSrcDir, "components", "CaseStudiesShowcase.tsx"), "utf8");
+  const playgroundSource = fs.readFileSync(path.join(siteSrcDir, "components", "OraclePlayground.tsx"), "utf8");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+  const stripSource = fs.readFileSync(path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx"), "utf8");
+
+  // 1. VALID_CASE_IDS (9) === CASE_STUDIES IDs (9), including "ex-reskin-wcag"
+  const validCaseIdsMatch = appSource.match(/export const VALID_CASE_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validCaseIdsMatch, "Expected VALID_CASE_IDS in App.tsx");
+  const appCaseIds = [...validCaseIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.equal(appCaseIds.length, 9, `Expected 9 VALID_CASE_IDS entries in App.tsx, got ${appCaseIds.length}`);
+  assert.ok(appCaseIds.includes("ex-reskin-wcag"), 'App.tsx VALID_CASE_IDS must include "ex-reskin-wcag"');
+
+  const caseDataBlock = caseDataSource.match(/export const CASE_STUDIES:\s*CaseStudyItem\[\]\s*=\s*\[([\s\S]*?)\n\];/);
+  assert.ok(caseDataBlock, "Expected CASE_STUDIES export in site/src/data/caseStudiesData.ts");
+  const dataCaseIds = [...caseDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.equal(dataCaseIds.length, 9, `Expected 9 CASE_STUDIES entries in caseStudiesData.ts, got ${dataCaseIds.length}`);
+  assert.deepEqual(appCaseIds, dataCaseIds, "VALID_CASE_IDS in App.tsx must match CASE_STUDIES IDs in caseStudiesData.ts");
+
+  assert.match(caseCompSource, /\bfive\s+live\b/i, "CaseStudiesShowcase.tsx must reference five live origin/master examples");
+  assert.ok(
+    caseCompSource.includes("CASE_STUDIES.map") && caseCompSource.includes("case-study-tab-"),
+    "CaseStudiesShowcase.tsx must render CASE_STUDIES tabs including ex-reskin-wcag"
+  );
+
+  // 2. OraclePlayground.tsx 3x3 spatial heatmap, WCAG pill, diagnose callout, and preserved SVG invariants
+  for (const playgroundToken of [
+    "visual-spatial-grid",
+    "visual-spatial-cell-",
+    "visual-wcag-pill",
+    "visual-diagnose-callout",
+    "COLOR_CONTRAST_FAIL",
+    "LAYOUT_SHIFT",
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "middle-center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+  ]) {
+    assert.ok(playgroundSource.includes(playgroundToken), `OraclePlayground.tsx must expose "${playgroundToken}"`);
+  }
+  const stage640Svgs = [...playgroundSource.matchAll(/<svg\b[^>]*viewBox=["']0 0 640 260["'][^>]*>/g)].map((m) => m[0]);
+  assert.equal(stage640Svgs.length, 6, `Expected 6 640x260 mockup SVGs in OraclePlayground.tsx, got ${stage640Svgs.length}`);
+  for (const svgTag of stage640Svgs) {
+    assert.match(svgTag, /\baria-hidden=["']true["']/, `640x260 mockup SVG must declare aria-hidden="true": ${svgTag}`);
+  }
+  const gaugeSvgs = [...playgroundSource.matchAll(/<svg\b[^>]*viewBox=["']0 0 110 110["'][^>]*>/g)].map((m) => m[0]);
+  assert.equal(gaugeSvgs.length, 1, `Expected 1 110x110 ParityGauge SVG in OraclePlayground.tsx, got ${gaugeSvgs.length}`);
+  assert.match(gaugeSvgs[0], /\brole=["']img["']/, `110x110 ParityGauge SVG must declare role="img": ${gaugeSvgs[0]}`);
+
+  // 3. CommandPalette.tsx wiring
+  for (const paletteToken of [
+    "nav-case-ex-reskin-wcag",
+    "ex-reskin-wcag",
+    "copy-reskin-wcag-verify",
+    "copy-diagnose-brief-reskin",
+  ]) {
+    assert.ok(paletteSource.includes(paletteToken), `CommandPalette.tsx must wire "${paletteToken}"`);
+  }
+
+  // 4. VisualArchitectureStrip.tsx renders reskin-wcag-spatial-proof.svg + 12 <img> tags + 2 lg:grid-cols-2 + 0 lg:grid-cols-3
+  assert.ok(
+    stripSource.includes("reskin-wcag-spatial-proof.svg"),
+    "VisualArchitectureStrip.tsx must render reskin-wcag-spatial-proof.svg"
+  );
+  const grid2Matches = stripSource.match(/\blg:grid-cols-2\b/g) ?? [];
+  assert.equal(grid2Matches.length, 2, `Expected exact 2 lg:grid-cols-2 grids in VisualArchitectureStrip.tsx, got ${grid2Matches.length}`);
+  assert.equal(/\blg:grid-cols-3\b/.test(stripSource), false, "VisualArchitectureStrip.tsx must keep 0 lg:grid-cols-3 grids");
+  const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.equal(
+    stripImgTags.length,
+    12,
+    `Expected exact 12 <img> tags (5 Live + 7 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
+  );
+  const c23ImgMatch = stripSource.match(/<img\b[^>]*reskin-wcag-spatial-proof\.svg[\s\S]*?\/>/);
+  assert.ok(c23ImgMatch, "Expected <img> tag for reskin-wcag-spatial-proof.svg in VisualArchitectureStrip.tsx");
+  assert.match(c23ImgMatch[0], /\bwidth=\{?1120\}?/, "reskin-wcag-spatial-proof.svg <img> must declare width={1120}");
+  assert.match(c23ImgMatch[0], /\bheight=\{?460\}?/, "reskin-wcag-spatial-proof.svg <img> must declare height={460}");
+  assert.match(c23ImgMatch[0], /\baspectRatio\s*:/, "reskin-wcag-spatial-proof.svg <img> must declare aspectRatio");
+  assert.match(c23ImgMatch[0], /\bloading=["']lazy["']/, 'reskin-wcag-spatial-proof.svg <img> must declare loading="lazy"');
+
+  // 5. reskin-wcag-spatial-proof.svg parity, metadata, zero Preview/low-contrast/XML--, and dense .mono font-size < 8.5
+  const assetSvgPath = path.join(ASSETS_DIR, "reskin-wcag-spatial-proof.svg");
+  const publicSvgPath = path.join(SITE_PUBLIC_DIR, "reskin-wcag-spatial-proof.svg");
+  assert.equal(fs.existsSync(assetSvgPath), true, "Expected assets/reskin-wcag-spatial-proof.svg to exist");
+  assert.equal(fs.existsSync(publicSvgPath), true, "Expected site/public/reskin-wcag-spatial-proof.svg to exist");
+  const assetSvgNorm = fs.readFileSync(assetSvgPath, "utf8").replace(/\r\n/g, "\n");
+  const publicSvgNorm = fs.readFileSync(publicSvgPath, "utf8").replace(/\r\n/g, "\n");
+  assert.equal(
+    publicSvgNorm,
+    assetSvgNorm,
+    "site/public/reskin-wcag-spatial-proof.svg must be byte-identical (LF-normalized) to assets/reskin-wcag-spatial-proof.svg"
+  );
+  const distSvgPath = path.join(SITE_DIR, "dist", "reskin-wcag-spatial-proof.svg");
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    assert.equal(fs.existsSync(distSvgPath), true, "Expected site/dist/reskin-wcag-spatial-proof.svg when built");
+    const distSvgNorm = fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n");
+    assert.equal(
+      distSvgNorm,
+      assetSvgNorm,
+      "site/dist/reskin-wcag-spatial-proof.svg must be byte-identical (LF-normalized) to assets/reskin-wcag-spatial-proof.svg"
+    );
+  }
+
+  assert.match(assetSvgNorm, /viewBox=["']0 0 1120 460["']/, 'reskin-wcag-spatial-proof.svg must declare viewBox="0 0 1120 460"');
+  assert.match(assetSvgNorm, /\bwidth=["']1120["']/, 'reskin-wcag-spatial-proof.svg must declare width="1120"');
+  assert.match(assetSvgNorm, /\bheight=["']460["']/, 'reskin-wcag-spatial-proof.svg must declare height="460"');
+  assert.match(assetSvgNorm, /\brole=["']img["']/, 'reskin-wcag-spatial-proof.svg must declare role="img"');
+  assert.match(assetSvgNorm, /<title\b/, "reskin-wcag-spatial-proof.svg must declare <title>");
+  assert.match(assetSvgNorm, /<desc\b/, "reskin-wcag-spatial-proof.svg must declare <desc>");
+  assert.ok(assetSvgNorm.includes("v0.5.0"), "reskin-wcag-spatial-proof.svg must reference v0.5.0");
+  assert.equal(/\bPreview\b/i.test(assetSvgNorm), false, "reskin-wcag-spatial-proof.svg must not contain Preview");
+  assert.equal(assetSvgNorm.includes("feat/team-technical"), false, "reskin-wcag-spatial-proof.svg must not contain feat/team-technical");
+  assert.equal(
+    /#(?:475569|64748b)/i.test(assetSvgNorm),
+    false,
+    "reskin-wcag-spatial-proof.svg must not use low-contrast #475569/#64748b"
+  );
+  for (const commentMatch of assetSvgNorm.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.equal(
+      commentMatch[1].includes("--"),
+      false,
+      `reskin-wcag-spatial-proof.svg XML comment must not contain "--": <!--${commentMatch[1]}-->`
+    );
+  }
+
+  const c23MonoTexts = [...assetSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    c23MonoTexts.length >= 4,
+    `Expected >= 4 dense .mono rows in reskin-wcag-spatial-proof.svg, got ${c23MonoTexts.length}`
+  );
+  for (const m of c23MonoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense .mono SVG row "${m[2].trim()}" in reskin-wcag-spatial-proof.svg must keep font-size < 8.5, got ${fontSize}`
+    );
+  }
+
+  // 6. docs/index.html <= 85,500 B & entry JS < 40,960 B with 0 heavy modulepreloads
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 23 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 23 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 23 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
     );
   }
 });

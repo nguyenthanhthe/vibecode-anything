@@ -151,6 +151,39 @@ export function VisualArchitectureStrip() {
                 <code className="font-mono text-emerald-300">flake</code>.
               </figcaption>
             </figure>
+
+            <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5 lg:col-span-2">
+              <div>
+                <div className="flex items-center justify-between gap-2 pb-3">
+                  <span className="font-mono text-xs font-semibold text-cyan-300">
+                    Visual Reskin, WCAG 2.1 AA/AAA, Responsive &amp; 3x3 Spatial Triage
+                  </span>
+                  <span className="rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                    Live on master
+                  </span>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
+                  <img
+                    src={`${baseUrl}reskin-wcag-spatial-proof.svg`}
+                    alt="vibecode-anything v0.5.0 proof diagram showing --mode reskin layout IoU parity (ssim=0.225 to regionIoU=1.00), WCAG 2.1 AA/AAA contrast audit (7.83:1 pass vs 1.41:1 COLOR_CONTRAST_FAIL), 3x3 spatial quadrant heatmap, and 390x844/768x1024/1440x900 responsive verification"
+                    width={1120}
+                    height={460}
+                    style={{ aspectRatio: "1120 / 460" }}
+                    loading="lazy"
+                    className="h-auto w-full object-contain"
+                  />
+                </div>
+              </div>
+              <figcaption className="mt-3 text-xs leading-relaxed text-slate-400">
+                Verifies dark/light theme migrations via{" "}
+                <code className="font-mono text-cyan-300">--mode reskin</code>, pure-Node WCAG 2.1
+                AA/AAA contrast, <code className="font-mono text-emerald-300">390x844</code> /{" "}
+                <code className="font-mono text-emerald-300">768x1024</code> /{" "}
+                <code className="font-mono text-emerald-300">1440x900</code> responsive breakpoints,
+                and <code className="font-mono text-cyan-300">3x3</code> spatial heatmaps in{" "}
+                <code className="font-mono text-emerald-300">diagnose --brief</code>.
+              </figcaption>
+            </figure>
           </div>
         </div>
 

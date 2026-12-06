@@ -103,6 +103,7 @@ export const VALID_CASE_IDS = [
   "ex02-web-image",
   "ex03-gron",
   "ex14-caught-cheating",
+  "ex-reskin-wcag",
   "preview-cycle3-dogfood",
   "preview-cycle5-mcp",
   "preview-cycle6-redteam",
