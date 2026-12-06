@@ -280,3 +280,61 @@ node dist/cli.js mcp
 
 - **"Differential Verification for MCP Servers — Zero Dependencies, Zero Glue" (`--domain mcp`):** Position `vibecode-anything` as the first zero-dependency differential contract oracle for Model Context Protocol stdio servers: one `compare --domain mcp` command tests handshake negotiation, NDJSON & UTF-8 `Content-Length` framing, tool/resource/prompt schema parity, non-destructive `readOnlyHint` + `--probe` RPCs, clean-stdout enforcement (no stray `console.log` corruption), prototype-pollution immunity, and isolated `-32601`/`-32602`/`-32700` negative holdouts — even verifying `vibecode-anything mcp` itself.
 - **Enterprise-Grade Stability (`1244/1245` Tests, `0` Failures, `6/6` Gate 2 Shards Green):** Highlight `9` core domains (`+mcp`), `33` CLI subcommands (`+0` new flags), `11` MCP tools, `128/128 (100.0%)` benchmark accuracy (`2.71x` `--cache` speedup), and all 6 offline `examples/tech-*/run.ts` walkthroughs passing with zero `.vibecode/` residue.
+
+---
+
+## `[SHIP-T2M-C6]` Deep Red-Team, Dogfooding, Consolidation & Config Argv Parity (`[REQ-M2T-007]` Closed)
+
+- **Cycle ID:** Cycle 6 (`[SHIP-T2M-C6]` — Deep Red-Team, Real-World Dogfooding & Ruthless Simplification)
+- **Commit SHA:** `2a4951f` (feature commit on `feat/team-technical`, base `origin/master` `8891d86` v0.5.0)
+- **Branch:** `feat/team-technical`
+
+### Developer Hook
+
+> "Run autonomous `vibecode-anything run --config .vibecode/config.json`, `flake --config`, `watch`, and `verify --affected` with Windows PowerShell-safe `string[]` `source`/`target` argv arrays (`+0` new CLI flags), compare `vibecode-anything mcp` against itself with hardened stdio framing & secret/vault guards, and rely on `1272/1273` (`0` failed) green tests and `docs/sdk.md` 11-tool `structuredContent` parity."
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Autonomous run loop using .vibecode/config.json string[] CommandSpec targets ([REQ-M2T-007])
+node dist/cli.js run --config .vibecode/config.json --agent mock:./agent.mjs --pretty
+
+# Selective git-diff impact verification using .vibecode/config.json ([REQ-M2T-008])
+node dist/cli.js verify --affected --config .vibecode/config.json --pretty
+
+# Live self-dogfooding A/B MCP protocol comparison
+node dist/cli.js compare --domain mcp --ref "node dist/cli.js mcp" --target "node dist/cli.js mcp" --pretty
+
+# Flake analysis with .vibecode/config.json string[] CommandSpec target
+node dist/cli.js flake --config .vibecode/config.json --runs 3 --pretty
+
+# Full offline Cycle 6 dogfooding suite (run --config, verify --affected, compare --domain mcp, record->mock->verify->lint->diagnose->export-mcp->report, stdio MCP)
+node examples/tech-cycle6-dogfood/run.ts
+
+# Stdio JSON-RPC 2.0 MCP server (11 tools, documented structuredContent schemas in docs/sdk.md)
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Build & Typecheck Gates:** `npm run typecheck` (`1,601 ms`), `npm run typecheck:all` (`4,170 ms`, `strict: true`, `erasableSyntaxOnly: true`), and `npm run build` (`1,966 ms`) all exit `0`.
+- **Full Test Suite (`npm test`):** **`1272/1273` passed (`0` failed, `1` skipped, `347.41s`)**, including `23/23` permanent adversarial red-team tests (`test/adversarial-cycle6-redteam.test.ts`), `4/4` offline CLI/MCP dogfooding tests (`test/cycle6-dogfood.test.ts`), and `28/28` docs/examples parity tests (`test/examples-docs.test.ts`).
+- **Benchmark Suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, `--cache` **`3.5x`** speedup (`6548.7 ms` cold -> `1872.4 ms` warm, `77.59s`).
+- **Offline Walkthroughs:** All 7 `examples/tech-*/run.ts` walkthroughs exit `0` with zero `.vibecode/` residue: `tech-record-proxy` (`2.35s`), `tech-managed-serve` (`7.38s`), `tech-v05-test-android` (`8.66s`), `tech-cycle3-dogfood` (`4.83s`), `tech-live-compare` (`7.30s`), `tech-mcp-differential` (`22.70s`), and `tech-cycle6-dogfood` (`22.04s`).
+- **CLI / MCP / SDK / Skill / Dependency Invariants:** **`9`** core domains, **`33`** CLI subcommands (`+0` new flags), **`11`** MCP tools, **`695/695`** `src/index.ts` <-> `docs/sdk.md` export parity (`0` missing), `skills/vibecode-anything/SKILL.md` **`77` content lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, and `0` quarantined files modified.
+- **Red-Team Security & Stability Locks:**
+  1. `mcp-client.ts`: safe JSON serialization before `pending`/timer registration + `redactSensitiveText(errorMessage(err))` on throwing `toJSON()`, fast-fail on destroyed/ended `stdin`, concurrent `sendRawFrame()` waiter guard, truncated `Content-Length` EOF detection (`BRIDGE_FORMAT_ERROR`), and `protocolVersion`/`clientInfo` control-char/prototype checks.
+  2. `ingestors/mcp.ts` & `oracles/mcp.ts`: sensitive-property omission in `synthesizeSchema` without corrupting `JsonSchema`, placeholder-preserving (`{{vars.*}}`) secret scrubbing across `serverInfo.name`/`rawFrame`/`probe.params`, `op === "raw"` execution after step 7 & holdouts `8a–8d`, prototype-key stripping on `rawInput.params`/`env` without `vars`, and duplicate tool/resource/prompt detection in `mode: "exact"`.
+  3. `compare.ts`, `config.ts`, `run.ts`, `cli.ts`, `mcp/server.ts`, `serve.ts`: `options.env` validation & vault `cwd` block (`compare.ts`), non-`rpc` MCP probe validation (`config.ts`), atomic `writeRunHistory` & `cmdInit`, symlink/binary/vault containment across `readJsonFlagFile` and `parseFileFlag` (`--probes`/`--flow`/`--endpoints`/`--from-har`/`--from-commands`/`--storage-state`/`--from-tests`), `vibecode_verify` nested prototype-key guard preserving `CONTRACT_INVALID` on `headers.__proto__`, and `stabilityWindowMs` on `ManagedServeOptions`.
+
+### Closed `[REQ-M2T-...]` Tickets & Adopted Proposals
+
+- **Closed `[REQ-M2T-007]`:** `cmdRun` (plus `cmdWatch` and `cmdFlake`) now loads `.vibecode/config.json` / `--config <path>` and preserves `CommandSpec` `string[]` `targetArgv` / `sourceArgv` arrays end-to-end on Windows & POSIX without shell quoting corruption; `docs/sdk.md` now documents `vibecode_compare`, `RunLoopOptions.targetArgv`/`sourceArgv`, and stable `structuredContent` field schemas for all 11 MCP tools (`vibecode_discover` `slices`, `vibecode_diagnose` `gate (string)` / `items?`, etc.).
+- **Verified `[REQ-M2T-008]` (Config Fallback Scope):** `verify --affected` is verified and regression-tested with `.vibecode/config.json` (`target` `string[]`, `targets`, `strict`) without adding new flags (`SKILL.md` kept at `77` lines, `+0` net lines); optional `--var-file` / `--perf-budget` aliases were intentionally omitted to keep `SKILL.md` strictly `< 80` lines (`+0` net lines).
+- **`[REQ-M2T-001..006]` Status:** Remain open for Local Orca `master` merge & release-tag scope (`feat/team-technical` cannot touch `master` or `benchmarks/` per `R1`).
+- **Adopted README Proposals (`marketing/readme-proposals/README-hero-v05.md`):** Hero/capabilities `v0.5.0` text is already aligned in `README.md` (`assets/architecture-v04.svg` retained because `assets/architecture-v05.svg` resides only on `feat/team-marketing`); `README.md` `## Examples` updated with `examples/tech-cycle6-dogfood/`.
+
+### Concrete Marketing Angle
+
+- **Battle-Tested Cross-Platform Reliability (`1272/1273` Tests, `0` Failures, `128/128` Benchmark, `3.5x` Cache):** Position Cycle 6 as proof that `vibecode-anything` isn't just feature-rich — it survives 23 permanent adversarial red-team attacks (prototype pollution, throwing `toJSON()` secret/vault leaks, symlink/junction vault escapes across `--from-har`/`--probes`/`cmdInit`, truncated MCP frames, and Windows `.cmd`/`.bat` shims) and self-dogfoods its own `dist/cli.js mcp` server end-to-end with zero runtime dependencies.
+- **Zero-Friction Windows/CI Automation (`[REQ-M2T-007]` Closed):** Highlight that `run --config .vibecode/config.json`, `verify --affected`, `flake --config`, and `watch` now share exact `string[]` `CommandSpec` argv preservation without PowerShell quoting traps, paired with complete 11-tool `structuredContent` documentation in `docs/sdk.md`.

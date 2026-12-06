@@ -158,3 +158,36 @@ This log records each autonomous engineering cycle on branch `feat/team-technica
   3. Preserved ANSI-containing MCP reference output (`isSecretFreeText` in `src/ingestors/mcp.ts`), added `--var` interpolation during `compare --domain mcp` ingestion, and applied `normalizeJsonLeaves` on `jsonSubset`/`jsonPaths`.
   4. Added `MAX_MCP_TIMEOUT_MS` SDK re-export parity (`src/index.ts`), deep `expected.tools[]` tampering detection in `diffContracts()` (`src/core/compose.ts`), and Windows parallel CPU-contention margin stabilization in `test/perf-trends-e2e.test.ts` and `test/server-export.test.ts`.
   5. Verified all 6 Gate 2 shards (4 Reviewers + 2 Challengers) passed with `0` blocking issues on feature commit `1c6bb6a`.
+
+---
+
+## Cycle 6 — Deep Red-Team, Real-World Dogfooding & Ruthless Simplification (`[SHIP-T2M-C6]`)
+
+- **Cycle:** Cycle 6 (`feat/team-technical`, feature commit `2a4951f`, base `origin/master` `8891d86` v0.5.0)
+- **Capability Cluster:** Mandatory 3rd-Cycle Deep Red-Team, Real-World Dogfooding & Consolidation — closing `[REQ-M2T-007]` (`cmdRun`/`cmdWatch`/`cmdFlake` full `CommandSpec` `string[]` argv & `.vibecode/config.json` parity + `docs/sdk.md` 11-tool `structuredContent` schemas + `vibecode_compare` docs), verifying `[REQ-M2T-008]` (`verify --affected --config .vibecode/config.json`), centralizing shared security/process/var helpers (`assertNoForbiddenObjectKeysDeep`, `interpolateRuntimeVars`, `validateWindowsCmdShimTokens`, `readEnvCaseInsensitive`, `appendBoundedTail`, `waitCloseBounded`, `extractMcpText`) & deduplicating CLI command plumbing (`-61` net in `src/cli.ts`), hardening `mcp-client.ts`/`ingestors/mcp.ts`/`oracles/mcp.ts`/`compare.ts`/`config.ts`/`run.ts`/`cli.ts`/`mcp/server.ts`, and locking `23/23` permanent adversarial tests + offline self-dogfooding (`examples/tech-cycle6-dogfood/run.ts`).
+
+### Squad & Disjoint Ownership
+
+| Role | Exclusive Owned Files / Scope |
+| :--- | :--- |
+| **Worker 1 (Core Builder 1)** | `src/core/{security,exec,target-map,config,serve,mcp-client,run,watch}.ts`, `src/diagnostics/flake.ts` |
+| **Worker 2 (Core Builder 2)** | `src/cli.ts`, `src/ingestors/mcp.ts`, `src/oracles/mcp.ts`, `src/core/compare.ts`, `src/mcp/server.ts`, `docs/sdk.md` |
+| **Worker 3 (Adversarial Red-Team Worker)** | `test/adversarial-cycle6-redteam.test.ts` (`23/23` passing), plus Windows parallel CPU-contention margin stabilization in `test/adversarial-{cycle2-serve,diagnostics,importer-fixtures,target-uistates,visual-responsive}.test.ts` and `test/security-core.test.ts` |
+| **Worker 4 (Dogfood / Integration Worker)** | `examples/tech-cycle6-dogfood/{run.ts,README.md}`, `test/cycle6-dogfood.test.ts` (`4/4` passing), `examples/README.md`, `README.md` (`## Examples`), `test/examples-docs.test.ts` (`28/28` passing) |
+
+### Gate 1 & Gate 2 Verification Evidence
+
+- **`npm run typecheck`:** `exit 0` (`1,601 ms`)
+- **`npm run typecheck:all`:** `exit 0` (`4,170 ms`, `strict: true`, `erasableSyntaxOnly: true`)
+- **`npm run build`:** `exit 0` (`1,966 ms`)
+- **`npm test`:** `exit 0` (`1272/1273` passed, `0` failed, `1` skipped, `347.41s`), including `23/23` permanent adversarial red-team tests (`test/adversarial-cycle6-redteam.test.ts`), `4/4` offline CLI/MCP dogfood tests (`test/cycle6-dogfood.test.ts`), and `28/28` docs/examples parity tests (`test/examples-docs.test.ts`)
+- **`npm run bench`:** `exit 0` (`77.59s`) — Oracle **`128/128 (100.0%)`** vs Naive Baseline **`0/128 (0.0%)`**, `--cache` **`3.5x`** speedup (`6548.7 ms` cold -> `1872.4 ms` warm)
+- **Offline Walkthroughs:** All 7 `examples/tech-*/run.ts` exit `0` sequentially with zero `.vibecode/` residue: `tech-record-proxy` (`2.35s`), `tech-managed-serve` (`7.38s`), `tech-v05-test-android` (`8.66s`), `tech-cycle3-dogfood` (`4.83s`), `tech-live-compare` (`7.30s`), `tech-mcp-differential` (`22.70s`), and `tech-cycle6-dogfood` (`22.04s`)
+- **CLI / MCP / SDK / Skill / Dependency Invariants:** **`9`** core domains, **`33`** CLI subcommands (`+0` new flags), **`11`** MCP tools, **`695/695`** `src/index.ts` <-> `docs/sdk.md` export parity (`0` missing), `skills/vibecode-anything/SKILL.md` **`77` content lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, `0` quarantined files modified.
+- **Gate 1 & Gate 2 Red-Team Fixes Locked:**
+  1. Consolidated shared helpers (`assertNoForbiddenObjectKeysDeep` & `interpolateRuntimeVars` in `src/core/security.ts`; `validateWindowsCmdShimTokens`, `readEnvCaseInsensitive`, `appendBoundedTail`, `waitCloseBounded` in `src/core/exec.ts`; `extractMcpText` in `src/core/mcp-client.ts`; `runStandardContractExport`, `resolveCliRuntimeTargets`, `mergeCliHeaders`, `resolveScopeInvariantIds`, `readJsonFlagFile`, `parseIntFlag` in `src/cli.ts`, trimming `src/cli.ts` `-61` net lines).
+  2. Hardened `src/core/mcp-client.ts`: safe JSON serialization before registering `pending`/timer + `redactSensitiveText(errorMessage(err))` on throwing `toJSON()`, fast-fail on closed/destroyed `stdin`, concurrent `sendRawFrame()` waiter guard, truncated `Content-Length` EOF detection (`BRIDGE_FORMAT_ERROR`) without false positives on trailing whitespace, and `protocolVersion`/`clientInfo` control-char/prototype guards.
+  3. Hardened `src/ingestors/mcp.ts` & `src/oracles/mcp.ts`: omit sensitive properties directly inside `synthesizeSchema` without corrupting `JsonSchema`, scrub `serverInfo.name`/`rawFrame`/`probe.params` while preserving `{{vars.*}}`, run explicit `op === "raw"` probes after step 7 & holdouts `8a–8d`, strip `__proto__` from `rawInput.params`/`env` even without `vars`, and fail on duplicate `list_tools`/`list_resources`/`list_prompts` entries in `mode: "exact"`.
+  4. Hardened `src/core/compare.ts`, `src/core/config.ts`, `src/core/run.ts`, `src/cli.ts`, `src/mcp/server.ts`, `src/core/serve.ts`: `options.env` validation & `extraSecrets` capture (`skipVarPlaceholders: true`) + vault `cwd` block (`compare.ts`), non-`rpc` MCP probe validation in `config.ts`, atomic `writeRunHistory` (`run.ts`) & `cmdInit` (`cli.ts`), symlink/binary/vault containment in `readJsonFlagFile` & `parseFileFlag` (`--probes`/`--flow`/`--endpoints`/`--from-har`/`--from-commands`/`--storage-state`/`--from-tests`), `vibecode_verify` nested prototype-key check preserving `CONTRACT_INVALID` on `headers.__proto__` (`mcp/server.ts`), and `stabilityWindowMs` on `ManagedServeOptions` (`serve.ts`).
+  5. Closed `[REQ-M2T-007]` (`cmdRun`/`cmdWatch`/`cmdFlake` `targetArgv`/`sourceArgv`/`ingestTimeoutMs` + 11-tool `structuredContent` schemas in `docs/sdk.md`) and verified `[REQ-M2T-008]` (`verify --affected --config .vibecode/config.json`).
+  6. Verified all Gate 2 shards (3 Reviewers + 2 Challengers) passed with `0` blocking issues on the final tree (`2a4951f`).
