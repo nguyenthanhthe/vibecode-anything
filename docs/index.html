@@ -991,6 +991,21 @@ Assemble flag-scoped <code class="inline-code">lock</code>/<code class="inline-c
 Step through fresh-context convergence, plateau/tamper halts, and live JSON-RPC 2.0 traces in the <a href="https://nguyenthanhthe.github.io/vibecode-anything/#goldfish-loop" target="_blank" rel="noopener noreferrer">Goldfish &amp; MCP Simulator</a> or inspect <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/04-autonomous-run-loop" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/04-autonomous-run-loop/</code></a>.
 </p>
 </div>
+<div class="eco-card" style="margin-top: 16px;" id="multidomain-impact-proof">
+<div class="code-head" style="margin: -4px -4px 12px; border-radius: 10px;">
+<div class="code-meta">
+<span class="code-title">Multi-Domain --target-map, --affected &amp; Trends</span>
+<span class="code-tag">--var · SSE/WS · WCAG Reskin · perf_budget</span>
+</div>
+<button type="button" class="btn-copy" data-copy-target="code-multidomain-impact" aria-label="Copy multi-domain target-map and impact commands"><span>Copy snippet</span></button>
+</div>
+<pre class="code-block" id="code-multidomain-impact"><span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--target-map</span> api=http://127.0.0.1:4001 <span class="tok-flag">--target-map</span> cli="node cli.mjs" <span class="tok-flag">--var</span> ADMIN_PASS=demo <span class="tok-flag">--concurrency</span> 4 <span class="tok-flag">--strict</span>
+<span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--affected</span> <span class="tok-flag">--target-map</span> api=http://127.0.0.1:4030 <span class="tok-flag">--target-map</span> cli="node cli.mjs" <span class="tok-flag">--strict</span>
+<span class="tok-cmd">vibecode-anything</span> status <span class="tok-flag">--trends</span> <span class="tok-flag">--pretty</span></pre>
+<p style="margin-top: 10px;">
+Inspect all 5 workflows in the <a href="https://nguyenthanhthe.github.io/vibecode-anything/#multidomain-matrix" target="_blank" rel="noopener noreferrer">Multi-Domain Matrix</a> or <a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/multidomain-vars-uistates" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/multidomain-vars-uistates/</code></a>.
+</p>
+</div>
 <div class="demo-banner">
 <div>
 <h3>See a real differential proof report in your browser</h3>

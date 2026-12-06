@@ -83,6 +83,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
+    "multidomain-target-map.svg",
   ];
   for (const name of requiredPublic) {
     const filePath = path.join(SITE_PUBLIC_DIR, name);
@@ -101,6 +102,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
+    "multidomain-target-map.svg",
     "report-preview.svg",
   ];
   for (const name of requiredAssets) {
@@ -119,6 +121,7 @@ test("site/public/ and assets/ required files exist, og-image.png decodes to 120
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
+    "multidomain-target-map.svg",
   ];
   for (const name of mirroredSvgs) {
     const assetNorm = fs.readFileSync(path.join(ASSETS_DIR, name), "utf8").replace(/\r\n/g, "\n");
@@ -257,6 +260,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
       "report-artifacts-anatomy.svg",
       "live-compare-preview.svg",
       "goldfish-mcp-loop.svg",
+      "multidomain-target-map.svg",
     ]) {
       const distSvgPath = path.join(SITE_DIR, "dist", svgName);
       assert.equal(fs.existsSync(distSvgPath), true, `site/dist/${svgName} must exist`);
@@ -274,6 +278,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "ci-vault-export-gate.svg",
     "report-artifacts-anatomy.svg",
     "goldfish-mcp-loop.svg",
+    "multidomain-target-map.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, v05Svg), "utf8");
@@ -291,6 +296,7 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     "report-artifacts-anatomy.svg",
     "live-compare-preview.svg",
     "goldfish-mcp-loop.svg",
+    "multidomain-target-map.svg",
     "report-preview.svg",
   ]) {
     const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
@@ -480,6 +486,7 @@ test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist acce
     "CaseStudiesShowcase.tsx",
     "ReportExplorerShowcase.tsx",
     "GoldfishMcpShowcase.tsx",
+    "MultiDomainMatrixShowcase.tsx",
   ]) {
     const src = fs.readFileSync(path.join(siteSrcDir, "components", tabComponent), "utf8");
     for (const required of [
@@ -638,6 +645,7 @@ test("Cycle 6 bundle split, preload budget, and deep-link ID parity in site/src/
     "ConfigExportWorkbench",
     "ReportExplorerShowcase",
     "GoldfishMcpShowcase",
+    "MultiDomainMatrixShowcase",
     "EcosystemHub",
     "Footer",
     "CommandPalette",
@@ -1383,5 +1391,200 @@ test("Cycle 10 GoldfishMcpShowcase, #loop= deep-linking, goldfish-mcp-loop.svg b
   assert.ok(
     docsHtml.includes("examples/04-autonomous-run-loop"),
     "docs/index.html must link to examples/04-autonomous-run-loop"
+  );
+});
+
+test("Cycle 11 MultiDomainMatrixShowcase, #matrix= deep-linking, multidomain-target-map.svg bounds, bundle split, and docs/index.html #multidomain-impact-proof", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const matrixCompPath = path.join(siteSrcDir, "components", "MultiDomainMatrixShowcase.tsx");
+  const matrixDataPath = path.join(siteSrcDir, "data", "multiDomainMatrixData.ts");
+  const appPath = path.join(siteSrcDir, "App.tsx");
+  const palettePath = path.join(siteSrcDir, "components", "CommandPalette.tsx");
+  const quickstartPath = path.join(siteSrcDir, "components", "QuickstartStrip.tsx");
+  const navbarPath = path.join(siteSrcDir, "components", "Navbar.tsx");
+
+  assert.equal(fs.existsSync(matrixCompPath), true, "Expected site/src/components/MultiDomainMatrixShowcase.tsx to exist");
+  assert.equal(fs.existsSync(matrixDataPath), true, "Expected site/src/data/multiDomainMatrixData.ts to exist");
+
+  const appSource = fs.readFileSync(appPath, "utf8");
+  assert.match(
+    appSource,
+    /const\s+MultiDomainMatrixShowcase\s*=\s*lazy\(/,
+    "App.tsx must lazy-load MultiDomainMatrixShowcase"
+  );
+  assert.match(
+    appSource,
+    /<Suspense\b[\s\S]*?<MultiDomainMatrixShowcase\b/,
+    "App.tsx must wrap MultiDomainMatrixShowcase in <Suspense>"
+  );
+
+  const validMatrixIdsMatch = appSource.match(/export const VALID_MATRIX_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validMatrixIdsMatch, "Expected VALID_MATRIX_IDS export in site/src/App.tsx");
+  const appMatrixIds = [...validMatrixIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+
+  const matrixDataSource = fs.readFileSync(matrixDataPath, "utf8");
+  const matrixDataBlock = matrixDataSource.match(
+    /export const MULTIDOMAIN_MATRIX_SCENARIOS:\s*MultiDomainMatrixScenario\[\]\s*=\s*\[([\s\S]*?)\n\];/
+  );
+  assert.ok(matrixDataBlock, "Expected MULTIDOMAIN_MATRIX_SCENARIOS export in site/src/data/multiDomainMatrixData.ts");
+  const dataMatrixIds = [...matrixDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.equal(
+    dataMatrixIds.length,
+    5,
+    `Expected 5 MULTIDOMAIN_MATRIX_SCENARIOS entries in multiDomainMatrixData.ts, got ${dataMatrixIds.length}`
+  );
+  assert.deepEqual(
+    appMatrixIds,
+    dataMatrixIds,
+    "VALID_MATRIX_IDS in App.tsx must match MULTIDOMAIN_MATRIX_SCENARIOS IDs in multiDomainMatrixData.ts"
+  );
+
+  assert.ok(appSource.includes("#matrix="), "site/src/App.tsx must support #matrix= URL hash deep-linking");
+  const plainHashesMatch = appSource.match(/const PLAIN_SECTION_HASHES\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(plainHashesMatch, "Expected PLAIN_SECTION_HASHES in site/src/App.tsx");
+  assert.ok(
+    plainHashesMatch[1].includes('"multidomain-matrix"'),
+    'PLAIN_SECTION_HASHES in site/src/App.tsx must include "multidomain-matrix"'
+  );
+  assert.ok(
+    appSource.includes("onSelectMatrixMode"),
+    "App.tsx must wire onSelectMatrixMode into CommandPalette"
+  );
+
+  const paletteSource = fs.readFileSync(palettePath, "utf8");
+  assert.ok(paletteSource.includes("onSelectMatrixMode"), "CommandPalette.tsx must accept onSelectMatrixMode");
+  assert.ok(paletteSource.includes("#multidomain-matrix"), "CommandPalette.tsx must include #multidomain-matrix jump");
+  for (const matrixId of ["target-map-vars", "streams-ws", "perf-trends", "reskin-wcag", "impact-plugins"]) {
+    assert.ok(paletteSource.includes(matrixId), `CommandPalette.tsx must include matrix mode "${matrixId}"`);
+  }
+
+  const quickstartSource = fs.readFileSync(quickstartPath, "utf8");
+  assert.ok(
+    quickstartSource.includes("quickstart-multidomain-link"),
+    'QuickstartStrip.tsx must expose data-testid="quickstart-multidomain-link"'
+  );
+  assert.ok(
+    quickstartSource.includes('href="#multidomain-matrix"'),
+    'QuickstartStrip.tsx must link to href="#multidomain-matrix"'
+  );
+
+  const navbarSource = fs.readFileSync(navbarPath, "utf8");
+  const navLinksMatch = navbarSource.match(/const NAV_LINKS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(navLinksMatch, "Expected NAV_LINKS in Navbar.tsx");
+  const navLinksCount = [...navLinksMatch[1].matchAll(/\{\s*href:/g)].length;
+  assert.equal(navLinksCount, 8, `Navbar.tsx must remain at 8 NAV_LINKS (65px single-row), got ${navLinksCount}`);
+
+  const matrixCompSource = fs.readFileSync(matrixCompPath, "utf8");
+  assert.match(
+    matrixCompSource,
+    /\bid=["']multidomain-matrix["']/,
+    'MultiDomainMatrixShowcase.tsx must expose id="multidomain-matrix"'
+  );
+  assert.match(
+    matrixCompSource,
+    /\bscroll-mt-(?:20|\d+)\b/,
+    "MultiDomainMatrixShowcase.tsx must retain scroll-mt-20 on #multidomain-matrix"
+  );
+  for (const hook of [
+    "multidomain-matrix-section",
+    "multidomain-matrix-tab-",
+    "multidomain-copy-link",
+    "multidomain-copy-cmd",
+    "multidomain-check-",
+  ]) {
+    assert.ok(
+      matrixCompSource.includes(hook),
+      `MultiDomainMatrixShowcase.tsx must expose data-testid hook "${hook}"`
+    );
+  }
+  assert.equal(
+    /multidomain-check-\$\{idx\}/.test(matrixCompSource),
+    false,
+    "MultiDomainMatrixShowcase.tsx must use 1-based multidomain-check- data-testid hooks (not 0-based ${idx})"
+  );
+
+  const svgImgTags = [...matrixCompSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  const matrixSvgImg = svgImgTags.find((tag) => tag.includes("multidomain-target-map.svg"));
+  assert.ok(matrixSvgImg, "MultiDomainMatrixShowcase.tsx must embed multidomain-target-map.svg");
+  assert.match(matrixSvgImg, /\bwidth=\{?\d+\}?/, "multidomain-target-map.svg <img> must declare width");
+  assert.match(matrixSvgImg, /\bheight=\{?\d+\}?/, "multidomain-target-map.svg <img> must declare height");
+  assert.match(matrixSvgImg, /\baspectRatio\s*:/, "multidomain-target-map.svg <img> must declare aspectRatio");
+
+  // SVG bounds & origin/master purity for assets/multidomain-target-map.svg
+  const matrixSvgPath = path.join(ASSETS_DIR, "multidomain-target-map.svg");
+  const matrixSvgNorm = fs.readFileSync(matrixSvgPath, "utf8").replace(/\r\n/g, "\n");
+  assert.match(matrixSvgNorm, /viewBox=["']0 0 1120 460["']/, "multidomain-target-map.svg must use viewBox 0 0 1120 460");
+  assert.match(matrixSvgNorm, /\bwidth=["']1120["']/, "multidomain-target-map.svg must declare width=1120");
+  assert.match(matrixSvgNorm, /\bheight=["']460["']/, "multidomain-target-map.svg must declare height=460");
+  assert.match(matrixSvgNorm, /\brole=["']img["']/, 'multidomain-target-map.svg must declare role="img"');
+  assert.match(matrixSvgNorm, /<title\b/, "multidomain-target-map.svg must declare <title>");
+  assert.match(matrixSvgNorm, /<desc\b/, "multidomain-target-map.svg must declare <desc>");
+  assert.equal(/\bPreview\b/i.test(matrixSvgNorm), false, "multidomain-target-map.svg must not claim Preview");
+  assert.equal(
+    matrixSvgNorm.includes("feat/team-technical"),
+    false,
+    "multidomain-target-map.svg must not reference feat/team-technical"
+  );
+
+  const monoTexts = [...matrixSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    monoTexts.length >= 4,
+    `Expected >= 4 dense mono column rows in multidomain-target-map.svg, got ${monoTexts.length}`
+  );
+  for (const m of monoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense mono SVG row "${m[2].trim()}" must keep font-size < 8.5 to avoid column overflow, got ${fontSize}`
+    );
+  }
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const tag of preloads) {
+      assert.equal(
+        /(?:three|gsap)-/i.test(tag),
+        false,
+        `site/dist/index.html must not eagerly modulepreload three- or gsap- chunks: ${tag}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const jsFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".js"));
+    const entryFiles = jsFiles.filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 46_080,
+      `Entry bundle ${entryFiles[0]} must be strictly < 46,080 bytes (45 KiB), got ${entrySize} bytes`
+    );
+    assert.equal(
+      jsFiles.some((f) => /^MultiDomainMatrixShowcase-.*\.js$/i.test(f)),
+      true,
+      "Expected async MultiDomainMatrixShowcase-*.js chunk in site/dist/assets/"
+    );
+  }
+
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(docsStat.size > 0 && docsStat.size < 90_500, `docs/index.html must be < 90,500 bytes, got ${docsStat.size}`);
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.ok(docsHtml.includes('id="multidomain-impact-proof"'), 'docs/index.html must expose #multidomain-impact-proof');
+  assert.ok(
+    docsHtml.includes('data-copy-target="code-multidomain-impact"'),
+    'docs/index.html must expose data-copy-target="code-multidomain-impact"'
+  );
+  assert.ok(
+    docsHtml.includes("examples/multidomain-vars-uistates"),
+    "docs/index.html must link to examples/multidomain-vars-uistates"
   );
 });

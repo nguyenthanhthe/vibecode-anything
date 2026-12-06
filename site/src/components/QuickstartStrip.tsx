@@ -43,14 +43,24 @@ export function QuickstartStrip({ onSelectPresetDomain }: QuickstartStripProps) 
             <span className="font-mono text-xs text-slate-400">
               0 runtime dependencies · Pure Node.js &gt;=20
             </span>
-            <a
-              href="#report-explorer"
-              data-testid="quickstart-report-explorer-link"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-950/25 px-3 py-1.5 font-mono text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-300/70 hover:bg-cyan-950/45"
-            >
-              <span>Open CLI Wizard &amp; Report Explorer</span>
-              <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </a>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="#report-explorer"
+                data-testid="quickstart-report-explorer-link"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-950/25 px-3 py-1.5 font-mono text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-300/70 hover:bg-cyan-950/45"
+              >
+                <span>Open CLI Wizard &amp; Report Explorer</span>
+                <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+              <a
+                href="#multidomain-matrix"
+                data-testid="quickstart-multidomain-link"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-950/25 px-3 py-1.5 font-mono text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-300/70 hover:bg-emerald-950/45"
+              >
+                <span>Explore --target-map &amp; Impact Matrix</span>
+                <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            </div>
           </div>
         </div>
 

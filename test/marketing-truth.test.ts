@@ -675,25 +675,30 @@ test("CLI commands and flags across site/src/, docs/index.html, and marketing/ m
     "marketing/comparisons/vs-llm-as-judge.md",
     "marketing/comparisons/vs-snapshot-and-e2e.md",
     "marketing/comparisons/vs-property-based-and-fuzzing.md",
+    "marketing/comparisons/vs-postman-pact-and-openapi.md",
     "marketing/launches/devto-architecture-deepdive.md",
     "marketing/launches/product-hunt.md",
     "marketing/launches/video-and-linkedin-kit.md",
     "marketing/launches/newsletter-and-podcast-pitch.md",
     "marketing/launches/github-discussions-and-changelog.md",
+    "marketing/launches/discord-and-dev-communities.md",
     "marketing/guides/mcp-agent-loop-playbook.md",
     "marketing/guides/agent-prompt-pack.md",
     "marketing/guides/github-actions-sarif-and-badges.md",
     "marketing/guides/goldfish-autonomous-run-loop.md",
     "marketing/guides/visual-image-video-parity.md",
+    "marketing/guides/fullstack-target-map-and-streams.md",
     "site/src/data/quickstartData.ts",
     "site/src/data/workbenchData.ts",
     "site/src/data/benchmarkData.ts",
     "site/src/data/reportExplorerData.ts",
     "site/src/data/goldfishMcpData.ts",
+    "site/src/data/multiDomainMatrixData.ts",
     "site/src/components/ConfigExportWorkbench.tsx",
     "site/src/components/BenchmarkArena.tsx",
     "site/src/components/ReportExplorerShowcase.tsx",
     "site/src/components/GoldfishMcpShowcase.tsx",
+    "site/src/components/MultiDomainMatrixShowcase.tsx",
     "docs/index.html",
   ];
   for (const rel of strictMasterOnlyFiles) {
@@ -2160,4 +2165,249 @@ test("Cycle 10 Goldfish loop + stdio MCP trace data, run flag scoping, and origi
     false,
     "marketing/guides/visual-image-video-parity.md must not conflate AA/AAA under 4.5:1 / 3.0:1"
   );
+});
+
+test("Cycle 11 multi-domain target-map matrix, stream/perf/reskin/impact truth, and marketing kits uphold origin/master", async () => {
+  const masterCli = loadCliSurface();
+
+  const matrixDataPath = path.join(SITE_SRC_DIR, "data", "multiDomainMatrixData.ts");
+  assert.equal(fs.existsSync(matrixDataPath), true, "Expected site/src/data/multiDomainMatrixData.ts to exist");
+  const matrixSource = fs.readFileSync(matrixDataPath, "utf8");
+
+  const matrixMod = (await import(pathToFileURL(matrixDataPath).href)) as {
+    MULTIDOMAIN_MATRIX_SCENARIOS?: Array<{
+      id: string;
+      command?: string;
+      secondaryCommand?: string;
+      remediationCommand?: string;
+      checks?: Array<{
+        step?: number;
+        label?: string;
+        domainOrOracle?: string;
+        status?: string;
+        summary?: string;
+        output?: string;
+      }>;
+      [key: string]: unknown;
+    }>;
+  };
+
+  assert.ok(
+    Array.isArray(matrixMod.MULTIDOMAIN_MATRIX_SCENARIOS),
+    "site/src/data/multiDomainMatrixData.ts must export MULTIDOMAIN_MATRIX_SCENARIOS array"
+  );
+  const scenarios = matrixMod.MULTIDOMAIN_MATRIX_SCENARIOS;
+  const expectedIds = ["target-map-vars", "streams-ws", "perf-trends", "reskin-wcag", "impact-plugins"];
+  assert.deepEqual(
+    scenarios.map((s) => s.id),
+    expectedIds,
+    `MULTIDOMAIN_MATRIX_SCENARIOS must define exact 5 IDs in order: ${expectedIds.join(", ")}`
+  );
+
+  // Verify App.tsx VALID_MATRIX_IDS matches MULTIDOMAIN_MATRIX_SCENARIOS
+  const appSource = fs.readFileSync(path.join(SITE_SRC_DIR, "App.tsx"), "utf8");
+  const validMatrixIdsMatch = appSource.match(/export const VALID_MATRIX_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validMatrixIdsMatch, "Expected VALID_MATRIX_IDS export in site/src/App.tsx");
+  const appMatrixIds = [...validMatrixIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(
+    appMatrixIds,
+    expectedIds,
+    "VALID_MATRIX_IDS in App.tsx must match MULTIDOMAIN_MATRIX_SCENARIOS IDs"
+  );
+
+  const inventedFlags = new Set(["var-file", "perf-budget", "trend"]);
+  for (const scenario of scenarios) {
+    assert.ok(
+      typeof scenario.command === "string" && scenario.command.trim().length > 0,
+      `Scenario "${scenario.id}" must define non-empty command`
+    );
+    assert.ok(
+      Array.isArray(scenario.checks) && scenario.checks.length >= 2,
+      `Scenario "${scenario.id}" must define >= 2 checks`
+    );
+    scenario.checks.forEach((chk, idx) => {
+      assert.equal(
+        chk.step,
+        idx + 1,
+        `Scenario "${scenario.id}" check[${idx}].step must be 1-based (${idx + 1}), got ${chk.step}`
+      );
+    });
+
+    for (const cmdField of [scenario.command, scenario.secondaryCommand, scenario.remediationCommand]) {
+      if (!cmdField) continue;
+      const extracted = extractInvocationsFromCommandText(
+        "site/src/data/multiDomainMatrixData.ts",
+        cmdField,
+        1,
+        masterCli,
+        () => false
+      );
+      for (const inv of extracted) {
+        assert.equal(inv.previewScoped, false, `multiDomainMatrixData.ts must not use preview-scoped command: ${inv.raw}`);
+        assert.ok(
+          inv.commandOrFlag.startsWith("-") ? masterCli.topFlags.has(inv.commandOrFlag) : masterCli.commands.has(inv.commandOrFlag),
+          `Unknown CLI command "${inv.commandOrFlag}" in multiDomainMatrixData.ts (${inv.raw})`
+        );
+        for (const fl of inv.flags) {
+          assert.equal(inventedFlags.has(fl), false, `multiDomainMatrixData.ts uses non-existent --${fl} flag (${inv.raw})`);
+          assert.ok(masterCli.allFlags.has(fl), `Unknown CLI flag --${fl} in multiDomainMatrixData.ts (${inv.raw})`);
+        }
+        if (inv.commandOrFlag === "verify" && !inv.flags.includes("help") && !inv.flags.includes("h")) {
+          assert.ok(
+            inv.flags.includes("target") || inv.flags.includes("target-map") || inv.flags.includes("config"),
+            `\`verify\` invocation in multiDomainMatrixData.ts must include --target, --target-map, or --config (${inv.raw})`
+          );
+        }
+      }
+    }
+  }
+
+  // Ensure Cycle 11 site/src/ and marketing/ files make zero invented flag invocations or base64-scrubbing claims
+  const cycle11TextFiles = [
+    "site/src/data/multiDomainMatrixData.ts",
+    "site/src/components/MultiDomainMatrixShowcase.tsx",
+    "marketing/guides/fullstack-target-map-and-streams.md",
+    "marketing/comparisons/vs-postman-pact-and-openapi.md",
+    "marketing/launches/discord-and-dev-communities.md",
+  ];
+  for (const rel of cycle11TextFiles) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const segments = rel.endsWith(".md") ? extractMarkdownCodeSegments(content) : extractTsStringAndCodeSegments(content);
+    for (const seg of segments) {
+      const extracted = extractInvocationsFromCommandText(rel, seg.text, seg.line, masterCli, () => false);
+      for (const inv of extracted) {
+        assert.equal(inv.previewScoped, false, `${rel}:${inv.line} must not be preview-scoped (${inv.raw})`);
+        for (const fl of inv.flags) {
+          assert.equal(inventedFlags.has(fl), false, `${rel}:${inv.line} must not invoke non-existent --${fl} (${inv.raw})`);
+        }
+        if (inv.commandOrFlag === "verify" && inv.flags.length > 0 && !inv.flags.includes("help") && !inv.flags.includes("h")) {
+          assert.ok(
+            inv.flags.includes("target") || inv.flags.includes("target-map") || inv.flags.includes("config"),
+            `${rel}:${inv.line} \`verify\` invocation must include --target, --target-map, or --config (${inv.raw})`
+          );
+        }
+      }
+    }
+    for (const line of content.split(/\r?\n/)) {
+      if (/\bbase64\b/i.test(line) && !/\b(?:not|never|no|without)\b[^.\n]*\bbase64\b/i.test(line)) {
+        assert.equal(
+          /(?:scrub|redact|strip|encode|variant)/i.test(line),
+          false,
+          `${rel} must not claim base64 scrubbing for --var redaction: ${line.trim()}`
+        );
+      }
+    }
+  }
+  assert.equal(
+    /--(?:var-file|perf-budget|trend)\b/.test(matrixSource),
+    false,
+    "multiDomainMatrixData.ts must not mention non-existent --var-file, --perf-budget, or --trend flags"
+  );
+
+  // Check docs/index.html #code-multidomain-impact and CommandPalette.tsx verify --affected snippets
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  const impactPreMatch = docsHtml.match(/<pre\b[^>]*id=["']code-multidomain-impact["'][^>]*>([\s\S]*?)<\/pre>/i);
+  assert.ok(impactPreMatch, 'Expected <pre id="code-multidomain-impact"> in docs/index.html');
+  const impactPreText = decodeHtmlEntities(impactPreMatch[1].replace(/<[^>]+>/g, ""));
+  const impactVerifyInvs = extractInvocationsFromCommandText("docs/index.html", impactPreText, 1, masterCli, () => false).filter(
+    (inv) => inv.commandOrFlag === "verify"
+  );
+  assert.ok(
+    impactVerifyInvs.some((inv) => inv.flags.includes("affected")),
+    "docs/index.html #code-multidomain-impact must demonstrate `vibecode-anything verify --affected`"
+  );
+  for (const inv of impactVerifyInvs) {
+    assert.ok(
+      inv.flags.includes("target-map") || inv.flags.includes("target") || inv.flags.includes("config"),
+      `docs/index.html #code-multidomain-impact verify command must include --target-map, --target, or --config (${inv.raw})`
+    );
+  }
+
+  const paletteSource = fs.readFileSync(path.join(SITE_SRC_DIR, "components", "CommandPalette.tsx"), "utf8");
+  const affectedSnippets = [...paletteSource.matchAll(/["'`]([^"'`\n]*\bverify\b[^"'`\n]*--affected[^"'`\n]*)["'`]/g)].map(
+    (m) => m[1]
+  );
+  assert.ok(affectedSnippets.length >= 1, "Expected `verify --affected` snippet in CommandPalette.tsx");
+  for (const snippet of affectedSnippets) {
+    assert.match(
+      snippet,
+      /\s--(?:target-map|target|config)\b/,
+      `CommandPalette.tsx verify --affected snippet must include --target-map, --target, or --config: ${snippet}`
+    );
+  }
+
+  // Verify Cycle 11 marketing/ guides, comparisons & launch kit
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  const cycle11Docs: Array<{ rel: string; requiredTokens: string[] }> = [
+    {
+      rel: "marketing/guides/fullstack-target-map-and-streams.md",
+      requiredTokens: [
+        "examples/multidomain-vars-uistates/run.ts",
+        "examples/stateful-stream-ws/run.ts",
+        "--target-map",
+        "[REDACTED_VAR]",
+        "ws_protocol",
+        "perf_budget",
+        "status --trends",
+        "--mode reskin",
+        "--affected",
+        "multidomain-target-map.svg",
+      ],
+    },
+    {
+      rel: "marketing/comparisons/vs-postman-pact-and-openapi.md",
+      requiredTokens: [
+        "When vibecode-anything Does Not Fit (Prerequisites)",
+        "128 / 128",
+        "0 / 128",
+        "0 runtime dependencies",
+        "--target-map",
+        "ws_protocol",
+        "perf_budget",
+      ],
+    },
+    {
+      rel: "marketing/launches/discord-and-dev-communities.md",
+      requiredTokens: [
+        "128 / 128",
+        "0 / 128",
+        "0 runtime dependencies",
+        "--target-map",
+        "nguyenthanhthe/vibecode-anything@v0.4.0",
+      ],
+    },
+  ];
+
+  const marketingReadme = fs.readFileSync(path.join(MARKETING_DIR, "README.md"), "utf8");
+  assert.ok(
+    marketingReadme.includes("multidomain-target-map.svg"),
+    "marketing/README.md must index assets/multidomain-target-map.svg"
+  );
+
+  for (const docSpec of cycle11Docs) {
+    const abs = path.join(ROOT, docSpec.rel);
+    assert.equal(fs.existsSync(abs), true, `Expected ${docSpec.rel} to exist`);
+    const content = fs.readFileSync(abs, "utf8");
+    const top15 = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 15)
+      .join("\n");
+    assert.match(
+      top15,
+      actionableRe,
+      `Expected concrete runnable command or repo verification path in first 15 non-empty lines of ${docSpec.rel}`
+    );
+    for (const tok of docSpec.requiredTokens) {
+      assert.ok(content.includes(tok), `${docSpec.rel} must include "${tok}"`);
+    }
+    const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
+    assert.ok(
+      marketingReadme.includes(relFromMarketing),
+      `marketing/README.md must link to "${relFromMarketing}"`
+    );
+  }
 });

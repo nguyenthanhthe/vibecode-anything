@@ -11,6 +11,7 @@ import type { WorkbenchTabId } from "./data/workbenchData";
 import type { CaseStudyId } from "./data/caseStudiesData";
 import type { ReportTabId } from "./data/reportExplorerData";
 import type { GoldfishLoopId } from "./data/goldfishMcpData";
+import type { MultiDomainMatrixId } from "./data/multiDomainMatrixData";
 
 const PipelineShowcase = lazy(() =>
   import("./components/PipelineShowcase").then((m) => ({ default: m.PipelineShowcase }))
@@ -54,6 +55,11 @@ const EcosystemHub = lazy(() =>
 );
 const GoldfishMcpShowcase = lazy(() =>
   import("./components/GoldfishMcpShowcase").then((m) => ({ default: m.GoldfishMcpShowcase }))
+);
+const MultiDomainMatrixShowcase = lazy(() =>
+  import("./components/MultiDomainMatrixShowcase").then((m) => ({
+    default: m.MultiDomainMatrixShowcase,
+  }))
 );
 const Footer = lazy(() =>
   import("./components/Footer").then((m) => ({ default: m.Footer }))
@@ -108,12 +114,21 @@ export const VALID_LOOP_IDS = [
   "mcp-stdio-trace",
 ] as const satisfies readonly GoldfishLoopId[];
 
+export const VALID_MATRIX_IDS = [
+  "target-map-vars",
+  "streams-ws",
+  "perf-trends",
+  "reskin-wcag",
+  "impact-plugins",
+] as const satisfies readonly MultiDomainMatrixId[];
+
 const VALID_DOMAINS = new Set<DomainKey>(VALID_DOMAIN_IDS);
 const VALID_CHEAT_CASES = new Set<CheatCaseId>(VALID_CHEAT_IDS);
 const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(VALID_WORKBENCH_IDS);
 const VALID_CASE_STUDIES = new Set<CaseStudyId>(VALID_CASE_IDS);
 const VALID_REPORTS = new Set<ReportTabId>(VALID_REPORT_IDS);
 const VALID_LOOPS = new Set<GoldfishLoopId>(VALID_LOOP_IDS);
+const VALID_MATRICES = new Set<MultiDomainMatrixId>(VALID_MATRIX_IDS);
 
 const PLAIN_SECTION_HASHES = new Set([
   "hero",
@@ -129,6 +144,7 @@ const PLAIN_SECTION_HASHES = new Set([
   "report-explorer",
   "ecosystem",
   "goldfish-loop",
+  "multidomain-matrix",
 ]);
 
 type ParsedDeepLink =
@@ -138,6 +154,7 @@ type ParsedDeepLink =
   | { kind: "workbench"; tab: WorkbenchTabId }
   | { kind: "report"; tab: ReportTabId }
   | { kind: "loop"; loopId: GoldfishLoopId }
+  | { kind: "matrix"; matrixId: MultiDomainMatrixId }
   | { kind: "section"; selector: string }
   | null;
 
@@ -167,6 +184,10 @@ function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
   if (trimmed.startsWith("loop=")) {
     const candidate = trimmed.slice("loop=".length) as GoldfishLoopId;
     return VALID_LOOPS.has(candidate) ? { kind: "loop", loopId: candidate } : null;
+  }
+  if (trimmed.startsWith("matrix=")) {
+    const candidate = trimmed.slice("matrix=".length) as MultiDomainMatrixId;
+    return VALID_MATRICES.has(candidate) ? { kind: "matrix", matrixId: candidate } : null;
   }
   if (PLAIN_SECTION_HASHES.has(trimmed)) {
     return { kind: "section", selector: `#${trimmed}` };
@@ -245,6 +266,11 @@ export function App() {
     if (typeof window === "undefined") return "converge-cli";
     const parsed = parseDeepLinkHash(window.location.hash);
     return parsed?.kind === "loop" ? parsed.loopId : "converge-cli";
+  });
+  const [activeMatrixId, setActiveMatrixId] = useState<MultiDomainMatrixId>(() => {
+    if (typeof window === "undefined") return "target-map-vars";
+    const parsed = parseDeepLinkHash(window.location.hash);
+    return parsed?.kind === "matrix" ? parsed.matrixId : "target-map-vars";
   });
   const [bugByDomain, setBugByDomain] = useState<Record<DomainKey, boolean>>(INITIAL_DOMAIN_BUGS);
   const [runSignal, setRunSignal] = useState(0);
@@ -413,6 +439,9 @@ export function App() {
       } else if (parsed.kind === "loop") {
         setActiveLoopId(parsed.loopId);
         runScroll("#goldfish-loop");
+      } else if (parsed.kind === "matrix") {
+        setActiveMatrixId(parsed.matrixId);
+        runScroll("#multidomain-matrix");
       } else if (parsed.kind === "section") {
         runScroll(parsed.selector);
       }
@@ -499,6 +528,17 @@ export function App() {
   const handleSelectLoopFromPalette = (loopId: GoldfishLoopId) => {
     handleSelectLoopId(loopId);
     scrollToSection("#goldfish-loop");
+  };
+
+  const handleSelectMatrixId = (matrixId: MultiDomainMatrixId) => {
+    if (!VALID_MATRICES.has(matrixId)) return;
+    setActiveMatrixId(matrixId);
+    window.history.replaceState(null, "", `#matrix=${matrixId}`);
+  };
+
+  const handleSelectMatrixFromPalette = (matrixId: MultiDomainMatrixId) => {
+    handleSelectMatrixId(matrixId);
+    scrollToSection("#multidomain-matrix");
   };
 
   const handleToggleDomainBug = (domain: DomainKey) => {
@@ -707,6 +747,18 @@ export function App() {
           >
             <GoldfishMcpShowcase activeId={activeLoopId} onSelectId={handleSelectLoopId} />
           </Suspense>
+
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="multidomain-matrix"
+                minHeight="780px"
+                label="Loading Multi-Domain Target-Map & Impact Matrix"
+              />
+            }
+          >
+            <MultiDomainMatrixShowcase activeId={activeMatrixId} onSelectId={handleSelectMatrixId} />
+          </Suspense>
         </main>
 
         <Suspense
@@ -737,6 +789,7 @@ export function App() {
               onSelectCaseStudy={handleSelectCaseStudyFromPalette}
               onSelectReportTab={handleSelectReportTabFromPalette}
               onSelectLoopMode={handleSelectLoopFromPalette}
+              onSelectMatrixMode={handleSelectMatrixFromPalette}
             />
           </Suspense>
         )}

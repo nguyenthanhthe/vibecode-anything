@@ -358,3 +358,40 @@
   - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`46 / 46` passed** (`17/17` `marketing-truth` + `17/17` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Headless Chrome QA at `1440x900`, `1024x768`, `375x812`, `65px` single-row `Navbar`, `#goldfish-loop` WAI-ARIA tabs/steppers/deep-links, `Ctrl+K` jump, and standalone `docs/index.html` `#goldfish-mcp-proof`: **PASS** (with WCAG AA/AAA threshold wording in `marketing/guides/visual-image-video-parity.md` verified against `src/core/visual-semantic.ts:310-312`).
+
+
+---
+
+## [MKT-C11] Cycle 11 — Interactive Multi-Domain `--target-map`, Streams, Perf/Reskin & `--affected` Matrix, SVG & Distribution Kits (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 10 `7389123`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `bf505cc` / `0921c75` (Cycle 11 strictly targets GA `origin/master` `v0.5.0`)
+
+### Cycle 11 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive Multi-Domain `--target-map`, Streams, Perf/Reskin & `--affected` Matrix (`site/src/**`, `docs/index.html`)
+- **Pure-TS Multi-Domain Matrix Data Module (`site/src/data/multiDomainMatrixData.ts`):** Added `5` GA `origin/master` `v0.5.0` scenarios (`target-map-vars`, `streams-ws`, `perf-trends`, `reskin-wcag`, `impact-plugins`) with verifiable CLI commands, expected invariants/check outputs, and zero invented flags.
+- **Lazy WAI-ARIA Matrix Showcase (`site/src/components/MultiDomainMatrixShowcase.tsx`):** Added lazy-loaded `#multidomain-matrix` section with WAI-ARIA `tablist`/`tabpanel` navigation, `1`-based check rows (`multidomain-check-1..`), `#matrix=` deep-link copy, and `multidomain-target-map.svg` embed.
+- **App, Command Palette, Quickstart & GitHub Pages Wiring (`site/src/App.tsx`, `CommandPalette.tsx`, `QuickstartStrip.tsx`, `docs/index.html`):** Wired `VALID_MATRIX_IDS` + `#matrix=` deep-linking in `site/src/App.tsx`, `#matrix=` jumps + `verify --affected --target-map ...` + `status --trends --pretty` in `site/src/components/CommandPalette.tsx`, `quickstart-multidomain-link` in `site/src/components/QuickstartStrip.tsx`, and `#multidomain-impact-proof` in `docs/index.html` (`89,957 / 90,500` bytes).
+
+#### M2 — Visual Proof SVG, Multi-Domain Guides, Comparison, Launch Kit & Sync (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **Multi-Domain Target-Map SVG (`assets/multidomain-target-map.svg` + byte-for-byte mirror `site/public/multidomain-target-map.svg`):** Added `15,902`-byte `viewBox="0 0 1120 460"` diagram (`66` `<text>` elements, `0` headless Chrome `getBBox()` overflows, minimum text contrast `5.67:1`).
+- **Strict `origin/master` `v0.5.0` Guides, Comparison & Launch Kit (`marketing/`):**
+  - `marketing/guides/fullstack-target-map-and-streams.md`: Grounded walkthrough covering `examples/multidomain-vars-uistates/run.ts`, `examples/stateful-stream-ws/run.ts`, `--target-map`, `[REDACTED_VAR]` scrubbing, `ws_protocol`, `perf_budget`, `status --trends`, `--mode reskin`, `--affected`, and `multidomain-target-map.svg`.
+  - `marketing/comparisons/vs-postman-pact-and-openapi.md`: Engineering comparison vs Postman/Newman, Pact, and OpenAPI schema validators with `## When vibecode-anything Does Not Fit (Prerequisites)`, `128 / 128` vs `0 / 128`, `0 runtime dependencies`, `--target-map`, `ws_protocol`, and `perf_budget`.
+  - `marketing/launches/discord-and-dev-communities.md`: Copy-ready Discord/community posts grounded in `128 / 128` vs `0 / 128`, `0 runtime dependencies`, `--target-map`, and `nguyenthanhthe/vibecode-anything@v0.4.0`.
+- **Index & Tech Sync (`marketing/README.md`, `comms/marketing-to-tech.md`):** Indexed all Cycle 11 guides/comparisons/launch kits + `../assets/multidomain-target-map.svg` and appended `## [MKT-C11] -> Tech & Orca Sync`.
+
+#### M3 — Cycle 11 Truth & SEO/A11y Regression Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Added Cycle 11 `strictMasterOnlyFiles` and command-flag scoping guards (disallowing invented `--var-file`, `--perf-budget`, `--trend`, and base64-scrubbing claims; enforcing `--target-map`/`--target`/`--config` on `verify --affected` snippets), `multidomain-target-map.svg` mirror/contrast/bounds checks, `#matrix=` deep-linking, WAI-ARIA `tablist` + `1`-based `multidomain-check-1..`, `quickstart-multidomain-link`, and `docs/index.html` `#multidomain-impact-proof` (`< 90,500` bytes).
+
+### Verification Evidence (Gate 1 & Gate 2 on Final Tree)
+
+- **Gate 1 — Build, Typecheck & Tests:**
+  - `npm run build`, `npm run typecheck`, `npm run typecheck:all`, `npm --prefix site run typecheck`, `npm --prefix site run build`, and `VITE_BASE_PATH="/vibecode-anything/" npm --prefix site run build`: all exit `0`.
+  - `site/` bundle split: entry JS `index-Bh-ke9xk.js` (`44,506` bytes) / `index-PF6M-YSM.js` (`44,578` bytes, `< 46,080` bytes), `MultiDomainMatrixShowcase-H1EanOtF.js` (`24,922` bytes async chunk), **`0` `three-` / `gsap-` / `lenis-` requests** under `prefers-reduced-motion: reduce`.
+  - `docs/index.html`: **`89,957 / 90,500` bytes** (`543` bytes headroom).
+  - `assets/multidomain-target-map.svg` (`15,902` bytes === `site/public/multidomain-target-map.svg`, `viewBox="0 0 1120 460"`, `66` `<text>` elements): **`0` `getBBox()` overflows**, minimum contrast **`5.67:1`**.
+  - Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-truth.test.ts ./test/marketing-site-seo.test.ts`): **`48 / 48` passed** (`18/18` `marketing-truth` + `18/18` `marketing-site-seo` + `3/3` `pages-site` + `2/2` `demo-report` + `7/7` `v05-features`; `0` failed, `0` skipped).
+- **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
+  - Headless Chrome QA at `1440x900`, `1024x768`, `375x812` (`65px` single-row `Navbar`, `snapBackDeltaPx=0`) & standalone `docs/index.html`: **PASS**.

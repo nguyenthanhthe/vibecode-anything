@@ -17,6 +17,7 @@ import type { WorkbenchTabId } from "../data/workbenchData";
 import type { CaseStudyId } from "../data/caseStudiesData";
 import type { ReportTabId } from "../data/reportExplorerData";
 import type { GoldfishLoopId } from "../data/goldfishMcpData";
+import type { MultiDomainMatrixId } from "../data/multiDomainMatrixData";
 
 interface CommandItem {
   id: string;
@@ -43,6 +44,7 @@ interface CommandPaletteProps {
   onSelectCaseStudy?: (caseId: CaseStudyId) => void;
   onSelectReportTab?: (tab: ReportTabId) => void;
   onSelectLoopMode?: (id: GoldfishLoopId) => void;
+  onSelectMatrixMode?: (id: MultiDomainMatrixId) => void;
 }
 
 export function CommandPalette({
@@ -60,6 +62,7 @@ export function CommandPalette({
   onSelectCaseStudy,
   onSelectReportTab,
   onSelectLoopMode,
+  onSelectMatrixMode,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -421,6 +424,94 @@ export function CommandPalette({
           }
         },
       },
+      {
+        id: "nav-multidomain-matrix",
+        group: "Navigation",
+        label: "Jump to Multi-Domain Target-Map & Impact Matrix",
+        detail: "--target-map, --var redaction, SSE/WS streams, WCAG reskin, perf_budget & --affected",
+        keywords: "multidomain matrix target-map var stream ws perf reskin wcag affected plugins",
+        action: () => navigateToSection("#multidomain-matrix"),
+      },
+      {
+        id: "nav-matrix-target-map",
+        group: "Navigation",
+        label: "Matrix: --target-map & Secret-Safe --var",
+        detail: "examples/multidomain-vars-uistates — cli/api/web/repo routing + [REDACTED_VAR]",
+        keywords: "matrix target-map var redaction ui states static",
+        action: () => {
+          if (onSelectMatrixMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectMatrixMode("target-map-vars");
+            onClose();
+          } else {
+            navigateToSection("#multidomain-matrix");
+          }
+        },
+      },
+      {
+        id: "nav-matrix-streams-ws",
+        group: "Navigation",
+        label: "Matrix: Stateful SSE / NDJSON & RFC 6455 WebSocket",
+        detail: "examples/stateful-stream-ws — http_stream, ws_protocol & finallySteps cleanup",
+        keywords: "matrix streams ws sse ndjson websocket finallysteps",
+        action: () => {
+          if (onSelectMatrixMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectMatrixMode("streams-ws");
+            onClose();
+          } else {
+            navigateToSection("#multidomain-matrix");
+          }
+        },
+      },
+      {
+        id: "nav-matrix-perf-trends",
+        group: "Navigation",
+        label: "Matrix: perf_budget & status --trends",
+        detail: "examples/perf-budget-and-trends — uncached p95Ms/maxBytes + trends.ndjson sparkline",
+        keywords: "matrix perf budget trends sparkline p95 latency",
+        action: () => {
+          if (onSelectMatrixMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectMatrixMode("perf-trends");
+            onClose();
+          } else {
+            navigateToSection("#multidomain-matrix");
+          }
+        },
+      },
+      {
+        id: "nav-matrix-reskin-wcag",
+        group: "Navigation",
+        label: "Matrix: --mode reskin WCAG 2.1 & Responsive Audit",
+        detail: "examples/reskin-wcag-responsive — 4.5:1 AA / 7.0:1 AAA + 390x844/768x1024/1440x900",
+        keywords: "matrix reskin wcag contrast responsive viewport functional",
+        action: () => {
+          if (onSelectMatrixMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectMatrixMode("reskin-wcag");
+            onClose();
+          } else {
+            navigateToSection("#multidomain-matrix");
+          }
+        },
+      },
+      {
+        id: "nav-matrix-impact-plugins",
+        group: "Navigation",
+        label: "Matrix: --affected Impact, watch --smart & Plugins",
+        detail: "66.7% reverse-import reduction, --concurrency 1..8 & builtin-svg-a11y",
+        keywords: "matrix affected impact watch smart concurrency plugin",
+        action: () => {
+          if (onSelectMatrixMode) {
+            skipRestoreFocusRef.current = true;
+            onSelectMatrixMode("impact-plugins");
+            onClose();
+          } else {
+            navigateToSection("#multidomain-matrix");
+          }
+        },
+      },
 
       // Oracle Simulation
       {
@@ -580,6 +671,43 @@ export function CommandPalette({
         keywords: "copy mcp stdio json-rpc server",
         copyText: "vibecode-anything mcp",
         action: () => copyCommand("copy-mcp", "vibecode-anything mcp"),
+      },
+      {
+        id: "copy-target-map-var",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything verify --target-map ... --var ...",
+        detail: "Route cli/api/web domains with secret-redacted --var and --concurrency 4",
+        keywords: "copy verify target-map var concurrency strict",
+        copyText:
+          'vibecode-anything verify --target-map cli="node cli.mjs" --target-map api="http://127.0.0.1:4001" --target-map web="http://127.0.0.1:4002" --var ADMIN_PASS=demo-secret --concurrency 4 --strict',
+        action: () =>
+          copyCommand(
+            "copy-target-map-var",
+            'vibecode-anything verify --target-map cli="node cli.mjs" --target-map api="http://127.0.0.1:4001" --target-map web="http://127.0.0.1:4002" --var ADMIN_PASS=demo-secret --concurrency 4 --strict'
+          ),
+      },
+      {
+        id: "copy-verify-affected",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything verify --affected --target-map ...",
+        detail: "Run transitive reverse-import impact selection across mapped targets",
+        keywords: "copy verify affected target-map impact strict",
+        copyText:
+          'vibecode-anything verify --affected --target-map api=http://127.0.0.1:4030 --target-map cli="node cli.mjs" --strict',
+        action: () =>
+          copyCommand(
+            "copy-verify-affected",
+            'vibecode-anything verify --affected --target-map api=http://127.0.0.1:4030 --target-map cli="node cli.mjs" --strict'
+          ),
+      },
+      {
+        id: "copy-status-trends",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything status --trends --pretty",
+        detail: "Inspect .vibecode/trends.ndjson sparkline & hotspot counts",
+        keywords: "copy status trends pretty sparkline",
+        copyText: "vibecode-anything status --trends --pretty",
+        action: () => copyCommand("copy-status-trends", "vibecode-anything status --trends --pretty"),
       },
       {
         id: "copy-doctor",
