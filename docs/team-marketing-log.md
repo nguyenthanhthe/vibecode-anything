@@ -75,3 +75,38 @@
 - Targeted test gate (`npm run build && tsc -p tsconfig.check.json --noEmit && node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-*.test.ts`): `25 / 25` passed (`0` failed, `0` skipped).
 - Full test suite (`node --test --test-concurrency=4 ./test/*.test.ts`): `1,149 / 1,151` passed (`1` skipped, `1` pre-existing quarantined baseline failure in `test/image-oracle.test.ts:261` tracked under `[REQ-M2T-003]`, `0` marketing/pages/demo/v0.5.0 failures).
 - Visual & deployment QA: Verified headless Chromium at `1440x900` desktop and `375x812` mobile viewports plus `VITE_BASE_PATH="/vibecode-anything/"` Pages build (`#quickstart`, `#playground=test`, `#cheat=cheat-stub`, `visual-architecture-strip`, zero console/page errors, zero broken SVGs).
+
+
+---
+
+## [MKT-C3] Cycle 3 — Cold-Stranger Conversion Audit, Bundle Splitting, WCAG A11y, SVG Visual QA & Anti-Fluff Pruning (2026-12-06)
+
+- **Branch:** `feat/team-marketing` (base: Cycle 2 `cb88139`, branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Upstream Technical Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `16954f3` / `a9b6364` (`[SHIP-T2M-C1]` `vibecode-anything record`)
+
+### Cycle 3 Deliverables (M1 + M2 + M3)
+
+#### M1 — Bundle Code-Splitting, WCAG A11y & `docs/index.html` Headroom Recovery (`site/src/**`, `docs/index.html`)
+- **Lazy WebGL Splitting (`site/src/components/OracleWebGLCanvas.tsx` + `ThreeOracleHero.tsx`):** Extracted `Three.js` and GLSL shaders into lazy-loaded `OracleWebGLCanvas.tsx` behind `<Suspense fallback={<OracleFallbackSvg .../>}>`, removing the `468.76 kB` `three-*.js` chunk from `site/dist/index.html` `<link rel="modulepreload">`.
+- **WCAG AA Contrast & WAI-ARIA Tablists (`site/src/components/`):** Eliminated all visible `text-slate-500` / `text-slate-600` labels/placeholders across `BenchmarkArena.tsx`, `CaughtCheatingShowcase.tsx`, `CommandPalette.tsx`, `InteractiveTerminal.tsx`, and `PipelineShowcase.tsx` (upgraded to `text-slate-400` / `text-slate-300`); wired `id`, `aria-controls`, `role="tabpanel"`, `aria-labelledby`, and `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation across `EcosystemHub.tsx` and `OraclePlayground.tsx`.
+- **`docs/index.html` Headroom Recovery:** Trimmed redundant non-`<pre>` indentation/comments while preserving `<pre>` blocks and all `test/pages-site.test.ts` assertions verbatim (`91,192` -> `79,343` bytes, recovering `11,849` bytes and leaving `12,817` bytes headroom below `92,160`).
+
+#### M2 — SVG Visual QA, Anti-Fluff Pruning, `marketing/README.md` & Tech Comms (`assets/`, `site/public/`, `marketing/`, `comms/`)
+- **SVG Visual QA & Contrast Upgrade:**
+  - Fixed Column 5 right-edge alignment in `assets/architecture-v05.svg` (`x="920"`, `font-size="8"`, verified via headless Chrome `getBBox()` with `max right = 1067 <= 1086` inner card edge, `0` overflows).
+  - Upgraded all `28` low-contrast `<text>` elements (`#64748b` / `#475569`) across `assets/architecture-v05.svg` (`10`), `assets/v05-capabilities-card.svg` (`6`), `assets/record-mock-symmetry.svg` (`7`), and `assets/report-preview.svg` (`5`, preserving decorative wireframe `<rect>` bars) to `#94a3b8` / `#94A3B8`.
+  - Mirrored `architecture-v05.svg`, `v05-capabilities-card.svg`, and `record-mock-symmetry.svg` byte-for-byte into `site/public/`.
+- **`marketing/README.md` & Anti-Fluff Pruning:**
+  - Created `marketing/README.md` indexing all `marketing/{launches,comparisons,guides,readme-proposals}/` documents by branch scope (`origin/master v0.5.0` vs `Preview · feat/team-technical @ a9b6364`) and all `assets/*.svg` diagrams.
+  - Verified zero banned buzzwords across `marketing/**/*.md` and surfaced concrete runnable commands (`npx vibecode-anything setup`, `node benchmarks/run.ts`, `node examples/14-caught-ai-cheating/run.ts --pretty`, `examples/02-web-image-rebuild/`) within the first 15 non-empty lines of every launch, comparison, and guide file (including `show-hn.md`, `reddit-launches.md`, `vs-llm-as-judge.md`, `vs-single-domain-tools.md`), plus `npx vibecode-anything setup` inside `marketing/readme-proposals/README-hero-v05.md`'s hero block.
+- **Tech & Orca Sync:** Appended `## [MKT-C3] -> Tech & Orca Sync` to `comms/marketing-to-tech.md`.
+
+#### M3 — Cycle 3 Audit-Enforcing Tests (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Enforced zero-hype regex across `marketing/**/*.md` and comment-stripped `site/src/data/*.ts` / `site/src/components/*.tsx`, early-actionable-value checks on `marketing/{launches,comparisons,guides}/**/*.md` + `README-hero-v05.md`, `marketing/README.md` completeness/link checks, `docs/index.html` `< 90,500`-byte ceiling, `ThreeOracleHero.tsx` lazy-loading + zero `three-` `modulepreload` in `site/dist/index.html`, zero `text-slate-(500|600)` contrast violations, WAI-ARIA tablist checks, and zero `#475569`/`#64748b` `<text>` elements across the 4 audited SVGs.
+
+### Verification Evidence (Cycle 3)
+
+- `npm --prefix site run typecheck && npm --prefix site run build`: exit `0` (`dist/index.html 4.33 kB`, `index.css 54.73 kB`, `OracleWebGLCanvas 7.62 kB` lazy chunk, `index.js 231.76 kB`, `three 468.76 kB` lazy chunk excluded from `modulepreload`).
+- `docs/index.html` byte-size gate: `79,343 / 90,500` bytes (`12,817` bytes headroom below `92,160`).
+- Targeted test gate (`node --test ./test/pages-site.test.ts ./test/demo-report.test.ts ./test/v05-features.test.ts ./test/marketing-*.test.ts`): `28 / 28` passed (`0` failed, `0` skipped).
+- Territory check (`git status --short`): zero edits to quarantined Technical or Local Orca files; `docs/demo/index.html` untouched; zero tracked `site/dist/` or `.vibecode/` residue.

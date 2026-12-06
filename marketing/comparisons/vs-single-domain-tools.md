@@ -1,6 +1,6 @@
 # Honest Comparison: `vibecode-anything` vs. Single-Domain Tools
 
-`vibecode-anything` is not a replacement for every testing framework. If a single-domain tool already fits your workflow and you review tests yourself, keep using it. This comparison spells out where single-domain tools are simpler versus where a multi-domain differential contract + external holdout vault pays for itself.
+`vibecode-anything` is not a replacement for every testing framework. If a single-domain tool already fits your workflow and you review tests yourself, keep using it. This comparison spells out where single-domain tools are simpler versus where a multi-domain differential contract + external holdout vault pays for itself (reproducible via `node benchmarks/run.ts` and `examples/02-web-image-rebuild/`).
 
 ---
 

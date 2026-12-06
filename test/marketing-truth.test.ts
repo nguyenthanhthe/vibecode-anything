@@ -808,3 +808,115 @@ test("Cycle 2 site/src/ exposes QuickstartStrip, VisualArchitectureStrip, deep-l
     );
   }
 });
+
+function stripTsAndJsxComments(source: string): string {
+  // Strip JSX comments {/* ... */} first (outside strings/comments in normal TSX)
+  const withoutJsxComments = source.replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+  let out = "";
+  let i = 0;
+  while (i < withoutJsxComments.length) {
+    const ch = withoutJsxComments[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < withoutJsxComments.length) {
+        const c = withoutJsxComments[i];
+        out += c;
+        if (c === "\\" && i + 1 < withoutJsxComments.length) {
+          out += withoutJsxComments[++i];
+          i++;
+          continue;
+        }
+        i++;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === "/" && withoutJsxComments[i + 1] === "/") {
+      const end = withoutJsxComments.indexOf("\n", i);
+      if (end === -1) break;
+      i = end;
+      continue;
+    }
+    if (ch === "/" && withoutJsxComments[i + 1] === "*") {
+      const end = withoutJsxComments.indexOf("*/", i + 2);
+      if (end === -1) break;
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+test("Cycle 3 anti-fluff zero-hype enforcement across marketing/**/*.md and comment-stripped site/src/**", () => {
+  const fluffRe =
+    /\b(?:game-changer|revolutionary|unlocks?|supercharges?|seamless(?:ly)?|blazing(?:ly)?|next-gen|empowers?|effortless(?:ly)?|cutting-edge|paradigm|silver\s+bullet|best-in-class|enterprise-grade)\b/i;
+
+  const mdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md files");
+  for (const file of mdFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    const match = content.match(fluffRe);
+    assert.equal(match?.[0] ?? null, null, `Found banned hype/fluff term "${match?.[0]}" in ${rel}`);
+  }
+
+  const siteFiles = walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]));
+  assert.ok(siteFiles.length > 0, "Expected site/src/**/*.{ts,tsx} files");
+  for (const file of siteFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const stripped = stripTsAndJsxComments(fs.readFileSync(file, "utf8"));
+    const match = stripped.match(fluffRe);
+    assert.equal(match?.[0] ?? null, null, `Found banned hype/fluff term "${match?.[0]}" in ${rel}`);
+  }
+});
+
+test("Cycle 3 early actionable value and marketing/README.md completeness", () => {
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+  for (const subdir of ["launches", "comparisons", "guides"]) {
+    const files = walkFiles(path.join(MARKETING_DIR, subdir), new Set([".md"]));
+    assert.ok(files.length > 0, `Expected markdown files under marketing/${subdir}/`);
+    for (const file of files) {
+      const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+      const nonEmptyLines = fs
+        .readFileSync(file, "utf8")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+      const top15 = nonEmptyLines.slice(0, 15).join("\n");
+      assert.match(
+        top15,
+        actionableRe,
+        `Expected a concrete runnable command or repo verification path in first 15 non-empty lines of ${rel}`
+      );
+    }
+  }
+
+  const heroProposalPath = path.join(MARKETING_DIR, "readme-proposals", "README-hero-v05.md");
+  assert.equal(fs.existsSync(heroProposalPath), true, "Expected marketing/readme-proposals/README-hero-v05.md");
+  const heroProposal = fs.readFileSync(heroProposalPath, "utf8");
+  const heroEnd = heroProposal.indexOf("## 2.");
+  const heroBlock = heroEnd !== -1 ? heroProposal.slice(0, heroEnd) : heroProposal.slice(0, 1500);
+  assert.ok(
+    heroBlock.includes("npx vibecode-anything setup"),
+    "marketing/readme-proposals/README-hero-v05.md must include `npx vibecode-anything setup` in its hero block"
+  );
+
+  const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
+  assert.equal(fs.existsSync(marketingReadmePath), true, "Expected marketing/README.md index to exist");
+  const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
+  for (const subdir of ["launches", "comparisons", "guides", "readme-proposals"]) {
+    const files = walkFiles(path.join(MARKETING_DIR, subdir), new Set([".md"]));
+    assert.ok(files.length > 0, `Expected files in marketing/${subdir}/`);
+    for (const file of files) {
+      const relFromMarketing = path.relative(MARKETING_DIR, file).replace(/\\/g, "/");
+      assert.ok(
+        marketingReadme.includes(relFromMarketing),
+        `marketing/README.md must link to "${relFromMarketing}"`
+      );
+    }
+  }
+});

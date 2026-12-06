@@ -1,0 +1,59 @@
+# Marketing & Developer Distribution Index (`vibecode-anything`)
+
+Quick local verification against `origin/master` (`v0.5.0`, `0` runtime dependencies):
+
+```bash
+npx vibecode-anything setup
+node examples/14-caught-ai-cheating/run.ts --pretty
+node benchmarks/run.ts
+```
+
+Every document in this directory separates verified **`origin/master` (`v0.5.0`)** capabilities (`31` CLI subcommands, `77` flags, `10` stdio MCP tools, `12` zero-dep exporters, `128 / 128` mutants caught vs `0 / 128` naive baseline) from **`Preview · feat/team-technical @ a9b6364`** drafts (`record` live HTTP proxy, not yet merged to `master`).
+
+---
+
+## Launch Kits (`marketing/launches/`)
+
+| Document | Branch Scope | Summary |
+| :--- | :--- | :--- |
+| [Show HN Draft](launches/show-hn.md) | `origin/master` `v0.5.0` | Skeptical-engineer Show HN post with offline `examples/14-caught-ai-cheating/run.ts` & `benchmarks/run.ts` repro |
+| [Reddit Launch Posts](launches/reddit-launches.md) | `origin/master` `v0.5.0` | Targeted posts for `r/typescript`, `r/node`, and `r/LocalLLaMA` |
+| [Social Launch Thread](launches/social-thread.md) | `origin/master` `v0.5.0` | 5-part X/Mastodon/Bluesky thread referencing `caught-cheating-ab.png`, `architecture-v05.svg`, and `v05-capabilities-card.svg` |
+| [Record Proxy Launch Teaser](launches/record-proxy-teaser.md) | `Preview · feat/team-technical @ a9b6364` | Changelog spotlight & social teaser for `[SHIP-T2M-C1]` `vibecode-anything record` (not yet merged to `master`) |
+
+---
+
+## Engineering Comparisons (`marketing/comparisons/`)
+
+| Document | Branch Scope | Summary |
+| :--- | :--- | :--- |
+| [vs. Self-Written Workspace Tests](comparisons/vs-self-written-tests.md) | `origin/master` `v0.5.0` | How `~/.vibecode-vault/` + anti-cheat gates catch `STUB_CONSTANT_OUTPUT`, `HOLDOUT_OVERFIT_SUSPECTED`, and `CONTRACT_TAMPERED` |
+| [vs. Single-Domain Tools](comparisons/vs-single-domain-tools.md) | `origin/master` `v0.5.0` | Honest matrix contrasting Playwright-only / OpenAPI-only / pixel-diff tools against multi-domain differential contracts |
+| [vs. LLM-as-Judge Evals](comparisons/vs-llm-as-judge.md) | `origin/master` `v0.5.0` | Deterministic differential contracts + vault holdouts vs stochastic LLM-as-judge eval loops (including when prose judges fit) |
+
+---
+
+## Guides & Playbooks (`marketing/guides/`)
+
+| Document | Branch Scope | Summary |
+| :--- | :--- | :--- |
+| [Brownfield Test Runner, Config & Android Quickstart](guides/brownfield-test-and-android-quickstart.md) | `origin/master` `v0.5.0` | `--domain test`, `--no-default-probes`, `.vibecode/config.json` `string[]` argv arrays, `--domain android --device`, and `setup --update` |
+| [CI Parity Gates & Exporters Playbook](guides/ci-parity-and-exporters-playbook.md) | `origin/master` `v0.5.0` | `action.yml` PR gates, `diff --baseline`, `report`, `lint --strength`, `flake`, and all `12` zero-dep exporters |
+| [Record Proxy Preview Guide](guides/record-proxy-preview.md) | `Preview · feat/team-technical @ a9b6364` | Day-1 zero-spec API capture with `vibecode-anything record`, `record` <-> `mock` symmetry, SSRF/loop guards, and secret scrubbing (not yet merged to `master`) |
+
+---
+
+## README Proposals (`marketing/readme-proposals/`)
+
+| Document | Branch Scope | Summary |
+| :--- | :--- | :--- |
+| [README Hero & Capabilities v0.5.0 Proposal](readme-proposals/README-hero-v05.md) | `origin/master` `v0.5.0` | Copy-ready `README.md` hero, capability table, and `architecture-v05.svg` / `v05-capabilities-card.svg` diff proposal for Technical/Orca |
+
+---
+
+## Visual Proof Assets (`assets/`)
+
+- [v0.5.0 Closed-Loop Architecture SVG](../assets/architecture-v05.svg)
+- [v0.5.0 Capabilities Comparison Card SVG](../assets/v05-capabilities-card.svg)
+- [Visual Proof Report Preview SVG](../assets/report-preview.svg)
+- [Record <-> Mock Symmetry Preview SVG](../assets/record-mock-symmetry.svg) (`Preview · feat/team-technical @ a9b6364`)

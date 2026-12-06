@@ -139,7 +139,7 @@ export function BenchmarkArena() {
                       <span className="font-bold text-emerald-400">
                         {cat.oracleCaught}/{cat.mutants}
                       </span>
-                      <span className="mx-1.5 text-slate-600">vs</span>
+                      <span className="mx-1.5 text-slate-400">vs</span>
                       <span className="text-rose-400">
                         {cat.naiveCaught}/{cat.mutants}
                       </span>

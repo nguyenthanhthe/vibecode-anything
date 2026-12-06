@@ -454,7 +454,7 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Navigate, inject subtle bugs, toggle 3D shader, or copy CLI commands..."
-            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
           <button
             type="button"
@@ -508,7 +508,7 @@ export function CommandPalette({
                         <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                       )
                     ) : (
-                      <span className="font-mono text-[10px] text-slate-500">{item.group}</span>
+                      <span className="font-mono text-[10px] text-slate-400">{item.group}</span>
                     )}
                   </div>
                 </button>

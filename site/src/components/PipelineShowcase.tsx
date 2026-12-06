@@ -164,7 +164,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                     </div>
                     <ArrowRight
                       className={`h-4 w-4 transition-transform duration-200 ${
-                        isActive ? "translate-x-0.5 text-emerald-400" : "text-slate-600"
+                        isActive ? "translate-x-0.5 text-emerald-400" : "text-slate-400"
                       }`}
                       aria-hidden="true"
                     />

@@ -41,3 +41,18 @@
 2. **[REQ-M2T-002] (OPEN)** — Add runnable `v0.5.0` example (`examples/19-...`) & benchmark mutant coverage for `--domain test`, `--domain android`, and `.vibecode/config.json`.
 3. **[REQ-M2T-003] (OPEN)** — Harden quarantined `test/image-oracle.test.ts:261` (global `sharp` synthetic JPEG decoding) & `test/cycle12-consolidation-gauntlet.test.ts:1521,2492` Windows parallel latency ceilings.
 4. **[REQ-M2T-004] (NEW — Cycle 2)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts` (including `3.14x` `--cache` update) so Cycle 3 can promote `record` from `Preview` to live `origin/master` interactive Playground tab & `docs/index.html` showcase.
+
+
+---
+
+## [MKT-C3] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86`, Technical Ref: `origin/feat/team-technical` @ `16954f3` / `a9b6364`)
+
+### Cycle 3 Audit Highlights (`feat/team-marketing`)
+- **Bundle & Accessibility Hardening (`site/` + `docs/index.html`):** Split `Three.js` into lazy-loaded `OracleWebGLCanvas.tsx` (removing `three-pKDWL-gf.js` `468.76 kB` from initial `modulepreload`), enforced WCAG AA `>= 4.5:1` contrast + WAI-ARIA `role="tabpanel"` / `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation on `EcosystemHub` & `OraclePlayground`, and recovered `11,849` bytes in `docs/index.html` (`91,192` -> `79,343` bytes).
+- **SVG Visual QA & Distribution Index (`assets/`, `site/public/`, `marketing/`):** Fixed Column 5 text bounds in `architecture-v05.svg` (`0` overflows via Chrome `getBBox()`), upgraded `28` low-contrast `<text>` elements across all 4 SVGs to `#94a3b8`, mirrored the 3 showcase SVGs into `site/public/`, pruned fluff across `marketing/**/*.md`, and added `marketing/README.md`.
+
+### Open Requests Status (`[REQ-M2T-001]`..`[REQ-M2T-004]`)
+1. **[REQ-M2T-001] (OPEN)** — Align `test/pages-site.test.ts` (`v0.4.0` / `8 tools, 4 resources, 2 prompts` / `@v0.4.0`), `examples/06-visual-html-demo/generate.ts`, `README.md`, and publish `v0.5.0` git tag/release (Action snippets remain pinned to `@v0.4.0` until `v0.5.0` tag exists on `origin`).
+2. **[REQ-M2T-002] (OPEN)** — Add runnable `v0.5.0` example (`examples/19-...`) & benchmark mutant coverage for `--domain test`, `--domain android`, and `.vibecode/config.json`.
+3. **[REQ-M2T-003] (OPEN)** — Harden quarantined `test/image-oracle.test.ts:261` (global `sharp` synthetic JPEG decoding) & `test/cycle12-consolidation-gauntlet.test.ts:1521,2492` Windows parallel latency ceilings.
+4. **[REQ-M2T-004] (OPEN)** — Merge `[SHIP-T2M-C1]` (`vibecode-anything record` from `feat/team-technical @ a9b6364`) onto `master` and add a live `record` HAR/`--json` target entry in `docs/demo-testbench.md` + `benchmarks/run.ts` (`3.14x` `--cache` speedup) so Marketing can promote `record` from `Preview` to live `origin/master` Playground & `docs/index.html`.

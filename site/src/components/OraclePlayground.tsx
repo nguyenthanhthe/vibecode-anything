@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
 import {
   AlertTriangle,
@@ -512,6 +512,25 @@ export function OraclePlayground({
   const [runCount, setRunCount] = useState(1);
   const [copiedLink, setCopiedLink] = useState(false);
   const timersRef = useRef<number[]>([]);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % DOMAIN_SCENARIOS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + DOMAIN_SCENARIOS.length) % DOMAIN_SCENARIOS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = DOMAIN_SCENARIOS.length - 1;
+    }
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      onSelectDomain(DOMAIN_SCENARIOS[nextIndex].id);
+      tabRefs.current[nextIndex]?.focus();
+    }
+  };
 
   const handleCopyLink = async () => {
     window.history.replaceState(null, "", `#playground=${activeDomain}`);
@@ -618,17 +637,24 @@ export function OraclePlayground({
           role="tablist"
           aria-label="Differential oracle verification domains"
         >
-          {DOMAIN_SCENARIOS.map((item) => {
+          {DOMAIN_SCENARIOS.map((item, idx) => {
             const selected = item.id === activeDomain;
             const itemHasBug = bugByDomain[item.id];
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
                 type="button"
                 role="tab"
+                id={`playground-tab-${item.id}`}
                 aria-selected={selected}
+                aria-controls="playground-panel"
+                tabIndex={selected ? 0 : -1}
                 data-testid={`playground-tab-${item.id}`}
                 onClick={() => onSelectDomain(item.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={`relative flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm ${
                   selected ? "text-slate-950" : "text-slate-300 hover:text-white"
                 }`}
@@ -659,7 +685,13 @@ export function OraclePlayground({
         </div>
 
         {/* Control Deck */}
-        <div className="glass-panel mt-5 rounded-2xl p-5 sm:p-6">
+        <div
+          id="playground-panel"
+          role="tabpanel"
+          aria-labelledby={`playground-tab-${scenario.id}`}
+          tabIndex={0}
+          className="glass-panel mt-5 rounded-2xl p-5 sm:p-6"
+        >
           <div className="flex flex-col justify-between gap-4 border-b border-slate-800/80 pb-5 lg:flex-row lg:items-center">
             <div>
               <div className="flex flex-wrap items-center gap-2.5">

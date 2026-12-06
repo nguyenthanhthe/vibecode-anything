@@ -208,12 +208,27 @@ test("site/index.html (and site/dist/index.html if built) contains canonical, OG
     assert.equal(svg.includes("v0.5.0"), true, `assets/${v05Svg} must reference v0.5.0`);
     assert.equal(/\bv0\.4\.0\b|\b8\s+tools\b/i.test(svg), false, `assets/${v05Svg} must not contain stale v0.4.0 or 8 tools`);
   }
+
+  for (const auditedSvg of [
+    "architecture-v05.svg",
+    "v05-capabilities-card.svg",
+    "record-mock-symmetry.svg",
+    "report-preview.svg",
+  ]) {
+    const svg = fs.readFileSync(path.join(ASSETS_DIR, auditedSvg), "utf8");
+    const lowContrastMatch = svg.match(/<text\b[^>]*\bfill=["']#(?:475569|64748b)["'][^>]*>/i);
+    assert.equal(
+      lowContrastMatch?.[0] ?? null,
+      null,
+      `assets/${auditedSvg} must not use low-contrast #475569/#64748b on <text>: ${lowContrastMatch?.[0] ?? ""}`
+    );
+  }
 });
 
-test("docs/index.html stays under 92,160 bytes with zero external assets, and all relative links in docs/index.html and marketing/**/*.md resolve", () => {
+test("docs/index.html stays under 90,500 bytes with zero external assets, and all relative links in docs/index.html and marketing/**/*.md resolve", () => {
   assert.equal(fs.existsSync(DOCS_INDEX_PATH), true, "Expected docs/index.html to exist");
   const stat = fs.statSync(DOCS_INDEX_PATH);
-  assert.ok(stat.size > 0 && stat.size < 92_160, `docs/index.html must be < 92,160 bytes, got ${stat.size}`);
+  assert.ok(stat.size > 0 && stat.size < 90_500, `docs/index.html must be < 90,500 bytes, got ${stat.size}`);
 
   const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
   assert.equal(/<script\b[^>]*\bsrc\s*=/i.test(docsHtml), false, "docs/index.html must not load external <script src>");
@@ -326,5 +341,64 @@ test("site/src/ includes Cycle 2 data-testid attributes and URL hash deep-linkin
     "#cheat=",
   ]) {
     assert.ok(combinedSiteSource.includes(token), `Expected "${token}" in site/src/`);
+  }
+});
+
+test("Cycle 3 bundle code-splitting, WCAG AA contrast, and WAI-ARIA tablist accessibility in site/", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const heroPath = path.join(siteSrcDir, "components", "ThreeOracleHero.tsx");
+  const webglCanvasPath = path.join(siteSrcDir, "components", "OracleWebGLCanvas.tsx");
+  assert.equal(fs.existsSync(webglCanvasPath), true, "Expected site/src/components/OracleWebGLCanvas.tsx to exist");
+
+  const heroSource = fs.readFileSync(heroPath, "utf8");
+  assert.equal(/\bfrom\s+["']three["']/.test(heroSource), false, "ThreeOracleHero.tsx must not statically import three");
+  assert.match(heroSource, /\blazy\s*\(/, "ThreeOracleHero.tsx must lazy-load OracleWebGLCanvas via React.lazy");
+  assert.match(heroSource, /<\s*Suspense\b/, "ThreeOracleHero.tsx must wrap lazy canvas in <Suspense>");
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const tag of preloads) {
+      assert.equal(
+        /three-/i.test(tag),
+        false,
+        `site/dist/index.html must not eagerly modulepreload three-*.js: ${tag}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    assert.equal(fs.existsSync(distAssetsDir), true, "Expected site/dist/assets/ to exist");
+    const assetFiles = fs.readdirSync(distAssetsDir);
+    assert.equal(
+      assetFiles.some((f) => /^three-.*\.js$/i.test(f)),
+      true,
+      "Expected async three-*.js chunk to still be emitted in site/dist/assets/"
+    );
+  }
+
+  for (const file of walkFiles(siteSrcDir, new Set([".ts", ".tsx"]))) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    const lowContrastMatch = content.match(/\b(?:placeholder:)?text-slate-(?:500|600)\b/);
+    assert.equal(
+      lowContrastMatch?.[0] ?? null,
+      null,
+      `WCAG AA contrast regression "${lowContrastMatch?.[0]}" found in ${rel} (use text-slate-400 or lighter)`
+    );
+  }
+
+  for (const tabComponent of ["EcosystemHub.tsx", "OraclePlayground.tsx"]) {
+    const src = fs.readFileSync(path.join(siteSrcDir, "components", tabComponent), "utf8");
+    for (const required of [
+      'role="tablist"',
+      "aria-controls",
+      'role="tabpanel"',
+      "aria-labelledby",
+      "ArrowLeft",
+      "ArrowRight",
+      "Home",
+      "End",
+    ]) {
+      assert.ok(src.includes(required), `${tabComponent} must implement WAI-ARIA tablist attribute/key "${required}"`);
+    }
   }
 });

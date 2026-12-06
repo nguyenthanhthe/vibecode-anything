@@ -1,6 +1,6 @@
 # Reddit Launch Kit (`r/typescript`, `r/node`, `r/LocalLLaMA`)
 
-Every post below uses verified `v0.5.0` CLI subcommands, flags, MCP tool counts, and reproducible local commands from the repository.
+Every post below uses verified `v0.5.0` CLI subcommands, flags, MCP tool counts, and reproducible local commands from the repository (`npx vibecode-anything setup`, `node benchmarks/run.ts`, `node examples/14-caught-ai-cheating/run.ts --pretty`).
 
 ---
 

@@ -5,6 +5,7 @@
 - **Title:** `Show HN: vibecode-anything – Differential oracle with out-of-repo holdouts for AI agents`
 - **Target URL:** `https://github.com/nguyenthanhthe/vibecode-anything`
 - **Live Showcase:** `https://nguyenthanhthe.github.io/vibecode-anything/`
+- **Local Proof (`origin/master` `v0.5.0`):** `node examples/14-caught-ai-cheating/run.ts --pretty` · `node benchmarks/run.ts`
 
 ## Opening Comment (Skeptical-Engineer First Person)
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
 import { Check, CheckCircle2, Copy, Plug, Wrench } from "lucide-react";
 import {
@@ -10,8 +10,27 @@ import {
 export function EcosystemHub() {
   const [activeTabId, setActiveTabId] = useState<EcosystemTabId>("claude-code");
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const activeTab = ECOSYSTEM_TABS.find((t) => t.id === activeTabId) ?? ECOSYSTEM_TABS[0];
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % ECOSYSTEM_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + ECOSYSTEM_TABS.length) % ECOSYSTEM_TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = ECOSYSTEM_TABS.length - 1;
+    }
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      setActiveTabId(ECOSYSTEM_TABS[nextIndex].id);
+      tabRefs.current[nextIndex]?.focus();
+    }
+  };
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -46,16 +65,23 @@ export function EcosystemHub() {
           role="tablist"
           aria-label="Ecosystem integrations"
         >
-          {ECOSYSTEM_TABS.map((tab) => {
+          {ECOSYSTEM_TABS.map((tab, idx) => {
             const active = tab.id === activeTabId;
             return (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
                 type="button"
                 role="tab"
+                id={`ecosystem-tab-${tab.id}`}
                 aria-selected={active}
+                aria-controls="ecosystem-panel"
+                tabIndex={active ? 0 : -1}
                 data-testid={`ecosystem-tab-${tab.id}`}
                 onClick={() => setActiveTabId(tab.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={`relative rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm ${
                   active ? "text-slate-950" : "text-slate-300 hover:text-white"
                 }`}
@@ -74,7 +100,13 @@ export function EcosystemHub() {
         </div>
 
         {/* Tab Panel */}
-        <div className="glass-panel mt-5 rounded-2xl p-5 sm:p-8">
+        <div
+          id="ecosystem-panel"
+          role="tabpanel"
+          aria-labelledby={`ecosystem-tab-${activeTab.id}`}
+          tabIndex={0}
+          className="glass-panel mt-5 rounded-2xl p-5 sm:p-8"
+        >
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
             {/* Left Info + One-Click Install */}
             <div className="flex flex-col justify-between lg:col-span-5">

@@ -99,7 +99,7 @@
 
   <rect x="36" y="320" width="220" height="40" rx="7" fill="#091521" stroke="#334155"/>
   <text x="48" y="337" class="mono" font-size="9" fill="#CBD5E1">Forwards live traffic intact</text>
-  <text x="48" y="351" class="mono" font-size="8.5" fill="#64748B">Writes redacted artifacts only</text>
+  <text x="48" y="351" class="mono" font-size="8.5" fill="#94A3B8">Writes redacted artifacts only</text>
 
   <!-- Connector 1 -> 2 -->
   <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
@@ -120,7 +120,7 @@
   <rect x="310" y="200" width="220" height="50" rx="8" fill="#0B1322" stroke="#26334D"/>
   <text x="322" y="218" class="mono" font-size="10" font-weight="700" fill="#E2E8F0">contract.json + SPEC.md</text>
   <text x="322" y="234" class="mono" font-size="8.8" fill="#94A3B8">Deterministic HTTP invariants</text>
-  <text x="322" y="245" class="mono" font-size="8.5" fill="#64748B">Zero LLM · --no-spec optional</text>
+  <text x="322" y="245" class="mono" font-size="8.5" fill="#94A3B8">Zero LLM · --no-spec optional</text>
 
   <rect x="310" y="258" width="220" height="62" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.2"/>
   <g transform="translate(320, 268)">
@@ -154,7 +154,7 @@
   <rect x="584" y="204" width="220" height="50" rx="8" fill="#0B1322" stroke="#1E293B"/>
   <text x="596" y="222" class="mono" font-size="9.8" font-weight="700" fill="#E2E8F0">export-tests --format node-test</text>
   <text x="596" y="238" class="mono" font-size="8.8" fill="#94A3B8">Zero-dep regression tests (exit 0)</text>
-  <text x="596" y="249" class="mono" font-size="8.5" fill="#64748B">Holdouts &amp; secrets stripped</text>
+  <text x="596" y="249" class="mono" font-size="8.5" fill="#94A3B8">Holdouts &amp; secrets stripped</text>
 
   <rect x="584" y="262" width="220" height="50" rx="8" fill="#0B1322" stroke="#1E293B"/>
   <text x="596" y="280" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">MCP + Anti-Cheat Guard</text>
@@ -163,7 +163,7 @@
 
   <rect x="584" y="320" width="220" height="40" rx="7" fill="#091521" stroke="#334155"/>
   <text x="596" y="337" class="mono" font-size="9" fill="#5EEAD4">.vibecode/report.html</text>
-  <text x="596" y="351" class="mono" font-size="8.5" fill="#64748B">Self-contained offline parity proof</text>
+  <text x="596" y="351" class="mono" font-size="8.5" fill="#94A3B8">Self-contained offline parity proof</text>
 
   <!-- Connector 3 -> 4 -->
   <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
@@ -185,7 +185,7 @@
   <rect x="858" y="202" width="226" height="50" rx="8" fill="#0B1322" stroke="#1E293B"/>
   <text x="870" y="220" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Zero External Upstream Needed</text>
   <text x="870" y="236" class="mono" font-size="8.8" fill="#94A3B8">Offline frontend &amp; CI test fixture</text>
-  <text x="870" y="247" class="mono" font-size="8.5" fill="#64748B">404 safety on unrecorded routes</text>
+  <text x="870" y="247" class="mono" font-size="8.5" fill="#94A3B8">404 safety on unrecorded routes</text>
 
   <rect x="858" y="260" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
   <text x="870" y="278" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">12 Export Targets Ready</text>
@@ -202,6 +202,6 @@
   <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E2E8F0">Capture with record -&gt; Gate with verify --strict -&gt; Replay offline with mock</text>
 
   <!-- Footer -->
-  <text x="24" y="446" class="mono" font-size="9.5" fill="#64748B">Preview feature from origin/feat/team-technical @ a9b6364 ([SHIP-T2M-C1])</text>
-  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#64748B">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">Preview feature from origin/feat/team-technical @ a9b6364 ([SHIP-T2M-C1])</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
 </svg>

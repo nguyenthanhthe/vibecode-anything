@@ -78,33 +78,33 @@
   <text x="454" y="203" class="mono" font-size="11.5" font-weight="700" fill="#34D399">--domain test</text>
   <text x="454" y="221" class="sans" font-size="11" fill="#E2E8F0">Executes test suite once, 0 extra flags</text>
   <text x="454" y="238" class="mono" font-size="9.5" fill="#94A3B8">exitCode === 0 + extractTestSummary()</text>
-  <text x="454" y="253" class="mono" font-size="9.5" fill="#64748B">Strips volatile timings &amp; timestamps</text>
+  <text x="454" y="253" class="mono" font-size="9.5" fill="#94A3B8">Strips volatile timings &amp; timestamps</text>
 
   <rect x="724" y="182" width="270" height="82" rx="8" fill="#091521" stroke="#1E293B"/>
   <text x="738" y="203" class="mono" font-size="11.5" font-weight="700" fill="#34D399">--domain android --device</text>
   <text x="738" y="221" class="sans" font-size="11" fill="#E2E8F0">ADB APK install, launch &amp; pidof check</text>
   <text x="738" y="238" class="mono" font-size="9.5" fill="#94A3B8">logcat AndroidRuntime:E + uiautomator XML</text>
-  <text x="738" y="253" class="mono" font-size="9.5" fill="#64748B">Windows-safe screencap + adb pull parity</text>
+  <text x="738" y="253" class="mono" font-size="9.5" fill="#94A3B8">Windows-safe screencap + adb pull parity</text>
 
   <!-- Row 2 -->
   <rect x="440" y="274" width="268" height="82" rx="8" fill="#091521" stroke="#1E293B"/>
   <text x="454" y="295" class="mono" font-size="11.5" font-weight="700" fill="#38BDF8">.vibecode/config.json</text>
   <text x="454" y="313" class="sans" font-size="11" fill="#E2E8F0">CommandSpec string[] argv arrays</text>
   <text x="454" y="330" class="mono" font-size="9.5" fill="#94A3B8">--config &lt;path&gt; · noDefaultProbes</text>
-  <text x="454" y="345" class="mono" font-size="9.5" fill="#64748B">Eliminates PowerShell quoting hazards</text>
+  <text x="454" y="345" class="mono" font-size="9.5" fill="#94A3B8">Eliminates PowerShell quoting hazards</text>
 
   <rect x="724" y="274" width="270" height="82" rx="8" fill="#091521" stroke="#1E293B"/>
   <text x="738" y="295" class="mono" font-size="11.5" font-weight="700" fill="#38BDF8">--no-default-probes</text>
   <text x="738" y="313" class="sans" font-size="11" fill="#E2E8F0">Skips --help / -h / --version guesses</text>
   <text x="738" y="330" class="mono" font-size="9.5" fill="#94A3B8">Runs only explicit --probe / config probes</text>
-  <text x="738" y="345" class="mono" font-size="9.5" fill="#64748B">Clean ingest for strict binaries &amp; wrappers</text>
+  <text x="738" y="345" class="mono" font-size="9.5" fill="#94A3B8">Clean ingest for strict binaries &amp; wrappers</text>
 
   <!-- Row 3 -->
   <rect x="440" y="366" width="268" height="86" rx="8" fill="#091521" stroke="#1E293B"/>
   <text x="454" y="387" class="mono" font-size="11.5" font-weight="700" fill="#FBBF24">setup --update &amp; doctor</text>
   <text x="454" y="405" class="sans" font-size="11" fill="#E2E8F0">Detects stale SKILL.md version drift</text>
   <text x="454" y="422" class="mono" font-size="9.5" fill="#94A3B8">Refreshes registered MCP + SKILL.md</text>
-  <text x="454" y="437" class="mono" font-size="9.5" fill="#64748B">Also ships native --version / -v</text>
+  <text x="454" y="437" class="mono" font-size="9.5" fill="#94A3B8">Also ships native --version / -v</text>
 
   <rect x="724" y="366" width="270" height="86" rx="8" fill="#0C192C" stroke="#38BDF8" stroke-opacity="0.5"/>
   <text x="738" y="387" class="mono" font-size="11.5" font-weight="700" fill="#7DD3FC">~/.vibecode-vault/ + Anti-Cheat</text>
@@ -113,6 +113,6 @@
   <text x="738" y="437" class="mono" font-size="9.5" fill="#6EE7B7">10 MCP tools · 31 CLI subcommands</text>
 
   <!-- Footer -->
-  <text x="28" y="497" class="mono" font-size="11" fill="#64748B">MIT · Node.js &gt;=20 · CLI · TypeScript SDK · GitHub Action · 12 Exporters</text>
+  <text x="28" y="497" class="mono" font-size="11" fill="#94A3B8">MIT · Node.js &gt;=20 · CLI · TypeScript SDK · GitHub Action · 12 Exporters</text>
   <text x="1012" y="497" text-anchor="end" class="mono" font-size="11" fill="#7DD3FC">https://nguyenthanhthe.github.io/vibecode-anything/</text>
 </svg>

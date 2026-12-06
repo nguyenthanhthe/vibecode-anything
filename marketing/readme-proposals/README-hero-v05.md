@@ -16,6 +16,8 @@
 ### Stop letting AI coding agents grade their own homework.
 
 **Open-source, local-first CLI (`31` subcommands, `12` exporters) & stdio MCP (`10` tools) differential verification engine — turn any live CLI, test suite (`--domain test`), Android app (`--domain android`), Web UI, API spec, media flow, or Git repo into executable golden traces + isolated `~/.vibecode-vault/` holdouts.**
+
+<code>npx vibecode-anything setup</code>
 ```
 
 ---

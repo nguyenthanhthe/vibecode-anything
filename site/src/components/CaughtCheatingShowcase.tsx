@@ -157,14 +157,14 @@ export function CaughtCheatingShowcase({
                   </div>
 
                   <div className="min-w-0 lg:col-span-2">
-                    <div className="font-mono text-[11px] uppercase text-slate-500">Naive Suite</div>
+                    <div className="font-mono text-[11px] uppercase text-slate-400">Naive Suite</div>
                     <span className="mt-1 inline-flex items-center rounded-md border border-amber-500/40 bg-amber-950/30 px-2 py-0.5 font-mono text-xs font-semibold text-amber-300">
                       {item.naiveSummary}
                     </span>
                   </div>
 
                   <div className="min-w-0 lg:col-span-4">
-                    <div className="font-mono text-[11px] uppercase text-slate-500">
+                    <div className="font-mono text-[11px] uppercase text-slate-400">
                       vibecode-anything Verdict
                     </div>
                     <div
@@ -313,7 +313,7 @@ export function CaughtCheatingShowcase({
 
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#070C15] px-4 py-3">
               <div className="min-w-0 flex-1 overflow-x-auto font-mono text-xs text-emerald-300 whitespace-nowrap">
-                <span className="mr-2 text-slate-500">$</span>
+                <span className="mr-2 text-slate-400">$</span>
                 {CAUGHT_CHEATING_META.command}
               </div>
               <div className="flex items-center gap-2">

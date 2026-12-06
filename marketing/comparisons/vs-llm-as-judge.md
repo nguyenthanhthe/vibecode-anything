@@ -2,7 +2,7 @@
 
 Teams building with coding agents often reach for an **LLM-as-judge** (asking a second model—or the same model—whether a rebuild *"looks equivalent"* or *"passes the rubric"*). That works for open-ended prose. For software verification, using a stochastic model as your primary gate introduces cost, latency, non-determinism, and blind spots that agents actively exploit.
 
-This teardown compares LLM-as-judge eval loops against deterministic differential verification in `vibecode-anything` `v0.5.0` (`origin/master`, `0` runtime dependencies).
+This teardown compares LLM-as-judge eval loops against deterministic differential verification in `vibecode-anything` `v0.5.0` (`origin/master`, `0` runtime dependencies; reproduce offline via `node benchmarks/run.ts` and `node examples/14-caught-ai-cheating/run.ts --pretty`).
 
 ---
 

@@ -473,7 +473,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
                   placeholder="Type vibecode discover, vibecode verify, vibecode export-schema, or help..."
                   autoComplete="off"
                   spellCheck={false}
-                  className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none sm:text-sm"
+                  className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none sm:text-sm"
                 />
                 <button
                   type="submit"
