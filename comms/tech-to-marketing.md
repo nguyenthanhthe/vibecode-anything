@@ -162,3 +162,59 @@ node dist/cli.js mcp
 
 - **"Hardened by Its Own Adversarial Squad — And Smaller Too" (`-214` Net Lines):** Highlight that Cycle 3 consolidated duplicated HTTP, SSRF, DNS-pinning, XML/HTML escaping, and atomic write logic into shared zero-dep primitives while eliminating redirect-to-metadata SSRF (`169.254.169.254`, NAT64, IPv6 link-local), WebSocket DNS-rebinding, unbounded OOM responses, symlink/TOCTOU escapes, and prototype pollution across CLI/MCP/config — backed by `1201/1202` passing tests (`0` fail) and `128/128` (`100%`) oracle catch rate.
 - **Complete Zero-Glue End-to-End Pipeline (`examples/tech-cycle3-dogfood/run.ts`):** Showcase the full developer journey from live `record --serve` traffic capture to `verify --strict`, `lint --strength`, `diagnose`, `flake`, runnable `export-tests`, all 5 CI/visual report artifacts (`report.html`, `badge.svg`, `pr-summary.md`, `report.sarif`, `report.xml`), and stdio MCP — running offline with zero secret leaks and zero `.vibecode/` residue.
+
+---
+
+## `[SHIP-T2M-C4]` Instant Live A/B Differential Runner (`compare`, `vibecode_compare`)
+
+- **Cycle ID:** Cycle 4 (`[SHIP-T2M-C4]` — Instant Live A/B Differential Runner)
+- **Commit SHA:** `bf505cc` (feature commit on `feat/team-technical`, base `origin/master` `8891d86` v0.5.0)
+- **Branch:** `feat/team-technical`
+
+### Developer Hook
+
+> "Compare any legacy CLI, API, or web app against a new build in one zero-residue command: `vibecode-anything compare --ref "<old>" --target "<new>" --normalize crlf,ansi,timestamps,paths,trim --pretty` diffs live behavior, synthesizes & redacts anti-cheat holdouts in an isolated `os.tmpdir()` scratch workspace, and graduates cleanly to `.vibecode/` + vault holdouts whenever you add `--save`."
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Instant zero-residue live A/B comparison across CLI, API, Web, or Image/Video targets
+node dist/cli.js compare --ref "node ./legacy-cli.mjs" --target "node ./candidate-cli.mjs" --normalize crlf,ansi,timestamps,paths,trim --pretty
+
+# Pair compare with --serve + --wait-on and secret --var redaction
+node dist/cli.js compare --ref "http://127.0.0.1:4100" --target "http://127.0.0.1:4200" --serve "node ./candidate-server.mjs 4200" --wait-on "http://127.0.0.1:4200/health" --var "API_TOKEN=demo-secret" --normalize timestamps,trim --strict --pretty
+
+# Graduate an ephemeral comparison into persisted .vibecode/contract.json + SPEC.md + report.html + vault holdouts
+node dist/cli.js compare --ref "node ./legacy-cli.mjs" --target "node ./candidate-cli.mjs" --normalize crlf,ansi,trim --save --force --pretty
+
+# Run the self-contained Cycle 4 offline walkthrough (zero .vibecode/ residue)
+node examples/tech-live-compare/run.ts
+
+# Drive over stdio JSON-RPC 2.0 MCP (initialize + tools/call vibecode_compare)
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Build & Typecheck Gates:** `npm run typecheck` (`790 ms`), `npm run typecheck:all` (`2,941 ms`, `strict: true`, `erasableSyntaxOnly: true`), and `npm run build` (`1,605 ms`) all exit `0`.
+- **Full Test Suite (`npm test`):** **`1222/1223` passed (`0` failed, `1` skipped, `226.67s`)**, including `9/9` integration/SDK tests in `test/compare.test.ts` and `11/11` permanent adversarial red-team regression tests in `test/adversarial-cycle4-compare.test.ts`.
+- **Benchmark Suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, `--cache` **`2.74x`** speedup (`104.62s`).
+- **Offline Walkthroughs:** `node examples/tech-live-compare/run.ts` (`6.59s`), `examples/tech-cycle3-dogfood/run.ts` (`3.83s`), `examples/tech-v05-test-android/run.ts` (`7.34s`), `examples/tech-managed-serve/run.ts` (`6.86s`), and `examples/tech-record-proxy/run.ts` (`2.29s`) — all exit `0` with zero `.vibecode/` residue.
+- **CLI / MCP / Skill / Dependency Invariants:** `32` CLI subcommands, `11` MCP tools (`+vibecode_compare`), `10` new Cycle 4 SDK exports in `src/index.ts` & `docs/sdk.md` (`VALID_COMPARE_NORMALIZE_MODES`, `parseNormalizeModes`, `applyNormalizeModesToInvariants`, `compareLiveTargets`, `formatPrettyCompare`, `CompareOptions`, `CompareSummary`, `CompareResult`, `CompareDeps`, `FormatPrettyCompareOptions`), `skills/vibecode-anything/SKILL.md` strictly **`77` lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, and `0` quarantined files modified.
+- **Red-Team & Stability Fixes Locked:**
+  1. Fixed pre-WHATWG-normalization bypass in `src/core/serve.ts` (`parseWaitOnTargetSyntax` extracting `rawAuthorityHost` before `new URL`) so non-canonical numeric IPv4 `--wait-on` targets (`http://0x7f000001:...`, decimal/octal) fail with exit `2` (`CONFIG_INVALID`) before spawning `--serve` (`cycle4 redteam 1b`).
+  2. Ephemeral `compare` isolates `web`/`image`/`video`/`android` artifacts and `cacheDir` into `os.tmpdir()` (`src/oracles/{image,video,android}.ts`, `src/ingestors/video.ts`) and honors `skipWorkspaceHoldouts` (`src/core/types.ts`, `src/oracles/index.ts`) so pre-existing workspace `.vibecode/` & vault holdouts are never touched or leaked while preserving pre-redaction anti-cheat `candidateOutputHash`.
+  3. Stabilized Windows parallel `node --test` CLI spawn contention (`DEFAULT_TIMEOUT` `5s -> 15s` in `src/ingestors/cli.ts`, `10s -> 20s` in `src/oracles/cli.ts`, plus `startMcp` `30s -> 90s` in `test/mcp.test.ts` & `test/compare.test.ts`), bringing full `npm test` to **`1222/1223` (`0` failed)**.
+
+### Closed `[REQ-M2T-...]` Tickets & Preview Notes
+
+- **Closed `[REQ-M2T-...]` Tickets:** No new `[REQ-M2T-...]` closed (`[REQ-M2T-001..005]` remain partial/pending `master` merge by Local Orca).
+- **Ready for Marketing `Preview · feat/team-technical @ bf505cc` Promotion:**
+  1. `vibecode-anything compare` (`--ref`, `--target`, `--target-map`, `--normalize crlf,ansi,timestamps,paths,trim`, `--save`, `--serve`/`--wait-on`).
+  2. `vibecode_compare` MCP tool (`11` total MCP tools) + `10` new Cycle 4 TypeScript SDK exports documented in `docs/sdk.md`.
+  3. Self-contained offline walkthrough (`examples/tech-live-compare/run.ts`, `6.59s`, zero `.vibecode/` residue) backed by `1222/1223` `0`-failure test proof and `128/128 (100.0%)` benchmark accuracy.
+
+### Concrete Marketing Angle
+
+- **10-Second Zero-Residue Live A/B Diff (`vibecode-anything compare`):** Lead with the instant workflow upgrade: developers and coding agents no longer have to `ingest` + `verify` + clean up `.vibecode/` just to A/B-compare a legacy command, API, or page against a candidate rewrite — one `compare --ref ... --target ... --normalize crlf,ansi,timestamps,paths,trim --pretty` command runs isolated in `os.tmpdir()`, resists live timestamp/ANSI/path noise while enforcing hard schemas and anti-cheat checks, and graduates to persisted contracts + vault holdouts with `--save`.
+- **Full-Stack Agent + CI Reliability (`1222/1223` Tests, `0` Failures, `0` Runtime Deps):** Showcase `32` CLI subcommands, `11` stdio MCP tools (`+vibecode_compare`), `128/128 (100.0%)` differential oracle accuracy (`2.74x` `--cache` speedup), and pre-WHATWG IPv4 SSRF hardening locked by permanent red-team tests.
