@@ -23,7 +23,7 @@ import type {
   JsonSchema
 } from "../core/types.js";
 
-const DEFAULT_TIMEOUT = 5000;
+const DEFAULT_TIMEOUT = 15_000;
 const MAX_SUBCOMMANDS = 12;
 const MAX_HOLDOUT_PROBES = 8;
 const MAX_VALUE_FLAG_PROBES = 4;

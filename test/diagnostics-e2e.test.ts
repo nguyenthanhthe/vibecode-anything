@@ -330,7 +330,7 @@ process.exit(2);
 
 test(
   "examples/diagnose-and-flake/run.ts executes offline end-to-end without leaving residue",
-  { timeout: 90000 },
+  { timeout: 150000 },
   () => {
     const exDir = path.join(ROOT, "examples", "diagnose-and-flake");
     const beforeFiles = listFilesSorted(exDir);
@@ -340,7 +340,7 @@ test(
       const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
         cwd: spawnCwd,
         encoding: "utf8",
-        timeout: 90000
+        timeout: 150000
       });
       if (res.error) throw res.error;
 

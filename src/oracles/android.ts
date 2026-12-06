@@ -19,7 +19,7 @@ import {
   isPathWithinDir,
   redactSensitiveText
 } from "../core/security.js";
-import { artifactPath, resolveWorkspace } from "../core/store.js";
+import { resolveWorkspace } from "../core/store.js";
 import {
   computeDHash,
   computePixelDiff,
@@ -68,6 +68,20 @@ function resolveAndroidTargetSpec(invariant: Invariant, ctx: OracleContext): {
   };
 }
 
+function resolveSafeArtifactsDir(ctx: OracleContext): string {
+  const raw = ctx.artifactsDir;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(raw) || isInsideVaultDirectory(raw)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Artifacts directory must remain inside workspace and outside vault directories."
+      );
+    }
+    return path.resolve(raw);
+  }
+  return resolveWorkspace(ctx.cwd).artifactsDir;
+}
+
 function resolveReferenceArtifactPath(invariant: Invariant, ctx: OracleContext): string {
   const refKey = invariant.input?.referenceArtifact;
   if (!refKey || typeof refKey !== "string" || isForbiddenObjectKey(refKey)) {
@@ -86,13 +100,27 @@ function resolveReferenceArtifactPath(invariant: Invariant, ctx: OracleContext):
   ) {
     throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts.");
   }
-  const { artifactsDir } = resolveWorkspace(ctx.cwd);
-  const abs = artifactPath(rel, ctx.cwd);
+  const artifactsDir = resolveSafeArtifactsDir(ctx);
+  const abs = path.join(artifactsDir, ...rel.replace(/\\/g, "/").split("/"));
   if (!isPathWithinDir(abs, artifactsDir, { allowEqual: false }) || isInsideVaultDirectory(abs)) {
-    throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts.");
+    throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts and outside vault directories.");
   }
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
     throw new VibecodeError("CONTRACT_NOT_FOUND", `Reference artifact missing on disk: ${redactSensitiveText(rel)}`);
+  }
+  try {
+    const realArtifacts = fs.realpathSync(artifactsDir);
+    const realAbs = fs.realpathSync(abs);
+    if (
+      !isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) ||
+      isInsideVaultDirectory(realArtifacts) ||
+      isInsideVaultDirectory(realAbs)
+    ) {
+      throw new VibecodeError("CONFIG_INVALID", "Reference artifact symlink must remain inside .vibecode/artifacts and outside vault directories.");
+    }
+  } catch (err: unknown) {
+    if (err instanceof VibecodeError) throw err;
+    throw new VibecodeError("CONFIG_INVALID", "Reference artifact path could not be verified safely.");
   }
   return abs;
 }

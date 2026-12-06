@@ -55,6 +55,7 @@ export async function verifyInvariant(
     throw new VibecodeError("CONFIG_INVALID", "CLI invariant input.cwd must not point inside a holdout vault directory.");
   }
 
+  const timeoutMs = input.timeoutMs || 20_000;
   let run: CommandExecResult;
   let actualEffects: FsEffectEntry[] | null = null;
   if (useFsDiff) {
@@ -65,7 +66,7 @@ export async function verifyInvariant(
         stdin: input.stdin,
         env,
         cwd: fsSandbox,
-        timeoutMs: input.timeoutMs || 10000,
+        timeoutMs,
         shell: input.shell === true
       });
       const after = takeFsSnapshot(fsSandbox);
@@ -78,7 +79,7 @@ export async function verifyInvariant(
       stdin: input.stdin,
       env,
       cwd,
-      timeoutMs: input.timeoutMs || 10000,
+      timeoutMs,
       shell: input.shell === true
     });
   }
@@ -89,7 +90,7 @@ export async function verifyInvariant(
   const stderr = normalizeText(run.stderr, modes);
 
   if (run.timedOut) {
-    failures.push(`TIMEOUT: command exceeded ${input.timeoutMs || 10000}ms`);
+    failures.push(`TIMEOUT: command exceeded ${timeoutMs}ms`);
   }
   if (run.error && run.exitCode === null) {
     failures.push(`EXEC_ERROR: ${run.error.message}`);

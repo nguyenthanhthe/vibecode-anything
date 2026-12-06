@@ -10,7 +10,7 @@ import {
   redactSensitiveText,
   resolveSafeTargetUrl
 } from "../core/security.js";
-import { artifactPath, ensureDir, resolveWorkspace } from "../core/store.js";
+import { ensureDir, resolveWorkspace } from "../core/store.js";
 import { readImageDimensions } from "../core/png.js";
 import {
   decodeImage,
@@ -84,6 +84,34 @@ function assertValidPngHeaderIfPng(filePath: string): void {
   }
 }
 
+function resolveSafeArtifactsDir(ctx: OracleContext): string {
+  const raw = ctx.artifactsDir;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(raw) || isInsideVaultDirectory(raw)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Artifacts directory must remain inside workspace and outside vault directories."
+      );
+    }
+    return path.resolve(raw);
+  }
+  return resolveWorkspace(ctx.cwd).artifactsDir;
+}
+
+function resolveSafeCacheDir(ctx: OracleContext): string {
+  const raw = ctx.cacheDir;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(raw) || isInsideVaultDirectory(raw)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Cache directory must remain outside vault directories and contain no control characters."
+      );
+    }
+    return path.resolve(raw);
+  }
+  return resolveWorkspace(ctx.cwd).cacheDir;
+}
+
 function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: string; rel: string; abs: string } {
   const refKey = invariant.input?.referenceArtifact;
   if (!refKey || typeof refKey !== "string" || isForbiddenObjectKey(refKey)) {
@@ -102,8 +130,8 @@ function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: s
   ) {
     throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts and outside vault directories.");
   }
-  const { artifactsDir } = resolveWorkspace(ctx.cwd);
-  const abs = artifactPath(rel, ctx.cwd);
+  const artifactsDir = resolveSafeArtifactsDir(ctx);
+  const abs = path.join(artifactsDir, ...rel.replace(/\\/g, "/").split("/"));
   if (!isPathWithinDir(abs, artifactsDir, { allowEqual: false }) || isInsideVaultDirectory(abs)) {
     throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts and outside vault directories.");
   }
@@ -113,7 +141,11 @@ function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: s
   try {
     const realArtifacts = fs.realpathSync(artifactsDir);
     const realAbs = fs.realpathSync(abs);
-    if (!isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) || isInsideVaultDirectory(realAbs)) {
+    if (
+      !isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) ||
+      isInsideVaultDirectory(realArtifacts) ||
+      isInsideVaultDirectory(realAbs)
+    ) {
       throw new VibecodeError("CONFIG_INVALID", "Reference artifact symlink must remain inside .vibecode/artifacts and outside vault directories.");
     }
   } catch (err: unknown) {
@@ -143,7 +175,7 @@ async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: Verif
     const page = await browser.newPage({ viewport });
     try {
       await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
-      const outDir = path.join(ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache"), "captures");
+      const outDir = path.join(resolveSafeCacheDir(ctx), "captures");
       ensureDir(outDir);
       const outPath = path.join(outDir, `${invariantSafeName(ctx.currentInvariantId || "capture")}.png`);
       await page.screenshot({ path: outPath, fullPage: false });
@@ -191,7 +223,7 @@ async function resolveCandidatePath(invariant: Invariant, ctx: OracleContext, de
 }
 
 function writeDiffArtifact(diffMask: RgbaImage, invariant: Invariant, ctx: OracleContext): string {
-  const cacheDir = ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache");
+  const cacheDir = resolveSafeCacheDir(ctx);
   const diffDir = path.join(cacheDir, "diffs");
   ensureDir(diffDir);
   const file = path.join(diffDir, `${invariantSafeName(invariant.id)}.png`);

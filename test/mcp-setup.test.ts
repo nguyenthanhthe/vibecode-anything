@@ -174,6 +174,7 @@ test("M5: stdio MCP server runs initialize → tools → resources with clean JS
     assert.deepEqual(
       list.result.tools.map((t) => t.name).sort(),
       [
+        "vibecode_compare",
         "vibecode_diagnose",
         "vibecode_diff",
         "vibecode_discover",

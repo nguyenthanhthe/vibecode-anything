@@ -52,6 +52,7 @@ import {
   safeReadPlainObject
 } from "../core/security.js";
 import { normalizeConcurrency } from "../core/scheduler.js";
+import { compareLiveTargets, parseNormalizeModes } from "../core/compare.js";
 import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
 import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
 import { PACKAGE_VERSION } from "../core/version.js";
@@ -67,6 +68,7 @@ import type {
   McpServerInstance,
   McpServerOptions,
   McpToolResult,
+  NormalizeMode,
   ParityReport,
   VerifyMode,
   WebFlowOption,
@@ -466,8 +468,136 @@ const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "vibecode_compare",
+    description:
+      "Compare a live reference (ref) against a live candidate target (target or targets) with zero .vibecode/ residue unless save=true. Supports normalize (crlf, ansi, timestamps, paths, trim) and optional contract persistence.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref: {
+          type: "string",
+          description: "Reference command, URL, repo path, spec file, image, or video to compare against."
+        },
+        target: {
+          type: "string",
+          description: "Candidate target command or URL (optional when targets is given)."
+        },
+        targets: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Per-domain candidate targets, e.g. { \"web\": \"http://localhost:3000\", \"cli\": \"node ./bin/app.mjs\" }; target is the fallback."
+        },
+        domain: {
+          type: "string",
+          enum: DOMAIN_ENUM
+        },
+        name: { type: "string" },
+        probes: PROBES_SCHEMA,
+        noDefaultProbes: {
+          type: "boolean",
+          description: "Disable default --help/--version probes for cli/script ingest so probes run explicitly."
+        },
+        routes: { type: "array", items: { type: "string" } },
+        crawlDepth: {
+          type: "integer",
+          minimum: 1,
+          maximum: 3,
+          description: "Same-origin web BFS crawl depth (1..3, default 1)."
+        },
+        holdoutRoutes: {
+          type: "array",
+          items: { type: "string" },
+          description: "Additional web routes evaluated as hidden holdouts."
+        },
+        endpoints: { type: "array" },
+        baseUrl: { type: "string" },
+        normalize: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["crlf", "ansi", "timestamps", "paths", "trim"]
+          },
+          description: "Live comparison normalization modes (crlf, ansi, timestamps, paths, trim)."
+        },
+        mode: {
+          type: "string",
+          enum: ["exact", "structural", "functional", "reskin"],
+          description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
+        },
+        concurrency: {
+          type: "integer",
+          minimum: 1,
+          maximum: 8,
+          description: "Bounded parallel invariant worker count (1..8, default 1; deterministic result ordering)."
+        },
+        strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
+        save: {
+          type: "boolean",
+          description: "Persist .vibecode/contract.json, .vibecode/SPEC.md, external vault holdouts, .vibecode/last-report.json, and .vibecode/report.html (default false: zero residue)."
+        },
+        force: { type: "boolean", description: "Overwrite an existing .vibecode/contract.json when save=true (default false)." },
+        noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md when save=true (default false)." },
+        noReport: { type: "boolean", description: "Skip generating .vibecode/report.html when save=true (default false)." },
+        headers: { type: "object", additionalProperties: { type: "string" } },
+        storageState: { type: "string" },
+        vars: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Runtime workflow secrets for {{vars.NAME}} templates; redacted from all output."
+        },
+        device: {
+          type: "string",
+          description: "Optional Android ADB device serial (e.g. emulator-5554 or 192.168.1.188:5555) for android domain."
+        },
+        fsDiff: { type: "boolean" }
+      },
+      required: ["ref"],
+      additionalProperties: false
+    }
   }
 ];
+
+const COMPARE_API_SUB_DOMAINS: ReadonlySet<string> = new Set([
+  "curl",
+  "postman",
+  "graphql",
+  "http-file",
+  "insomnia",
+  "bruno",
+  "asyncapi",
+  "proto",
+  "openrpc"
+]);
+
+const ALLOWED_COMPARE_KEYS: ReadonlySet<string> = new Set([
+  "ref",
+  "target",
+  "targets",
+  "domain",
+  "name",
+  "probes",
+  "noDefaultProbes",
+  "routes",
+  "crawlDepth",
+  "holdoutRoutes",
+  "endpoints",
+  "baseUrl",
+  "normalize",
+  "mode",
+  "concurrency",
+  "strict",
+  "save",
+  "force",
+  "noSpec",
+  "noReport",
+  "headers",
+  "storageState",
+  "vars",
+  "device",
+  "fsDiff"
+]);
 
 const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
   "target",
@@ -3273,6 +3403,333 @@ export function createMcpServer({
     };
   }
 
+  function normalizeCompareTargetDomain(domain: string): string {
+    const lower = domain.toLowerCase();
+    return COMPARE_API_SUB_DOMAINS.has(lower) ? "api" : lower;
+  }
+
+  async function toolCompare(args: Record<string, unknown> = {}) {
+    if (!isPlainObjectSafe(args)) {
+      throw new VibecodeError("CONFIG_INVALID", "vibecode_compare arguments must be an object.");
+    }
+    if (Object.prototype.hasOwnProperty.call(args, "revealHoldouts")) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "revealHoldouts is CLI-only (--reveal-holdouts) and not permitted over MCP."
+      );
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "plugin") ||
+      Object.prototype.hasOwnProperty.call(args, "plugins") ||
+      Object.prototype.hasOwnProperty.call(args, "pluginRegistry")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
+      );
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "allowFixtureCommands") ||
+      Object.prototype.hasOwnProperty.call(args, "allowCommandHooks")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Fixture command hooks are CLI-only (--allow-fixture-commands) and not permitted over MCP."
+      );
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (isForbiddenObjectKey(key) || !ALLOWED_COMPARE_KEYS.has(key)) {
+        throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_compare argument: ${redactMcpText(key)}`);
+      }
+    }
+
+    const rawVars = args.vars !== undefined ? validateRuntimeVarsObject(args.vars) : undefined;
+    const vars = rawVars && Object.keys(rawVars).length > 0 ? rawVars : undefined;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
+          throw new VibecodeError("CONTRACT_INVALID", "vars cannot override VIBECODE_VAULT_DIR.");
+        }
+        assertNoVaultAccessInText(rootDir, v, `vars.${k}`);
+      }
+    }
+
+    try {
+      assertNoForbiddenMcpKeysDeep(args, "vibecode_compare");
+
+      let targets: TargetMap | undefined;
+      if (args.targets !== undefined) {
+        const rawTargets = validateTargetMapObject(args.targets);
+        if (Object.keys(rawTargets).length === 0) {
+          throw new VibecodeError(
+            "TARGET_MISSING",
+            "vibecode_compare targets must be a non-empty domain map when provided."
+          );
+        }
+        targets = rawTargets;
+        for (const [dom, mappedTarget] of Object.entries(targets)) {
+          if (typeof mappedTarget === "string") {
+            validateMcpTargetForDomain(
+              rootDir,
+              normalizeCompareTargetDomain(dom),
+              mappedTarget,
+              `targets.${dom}`
+            );
+          }
+        }
+      }
+
+      const payload = await toolCompareWithRuntime(args, targets, vars);
+      return vars ? redactRuntimeVarsDeep(payload, vars) : payload;
+    } catch (err: unknown) {
+      const rawMsg = errorMessage(err);
+      const scrubbedMsg = redactMcpText(vars ? redactRuntimeVars(rawMsg, vars) : rawMsg);
+      throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", scrubbedMsg);
+    }
+  }
+
+  async function toolCompareWithRuntime(
+    args: Record<string, unknown>,
+    targets?: TargetMap,
+    vars?: Record<string, string>
+  ) {
+    if (typeof args.ref !== "string" || !args.ref.trim()) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_compare requires a non-empty ref string.");
+    }
+    const rawRef = args.ref.trim();
+
+    if (args.target !== undefined && typeof args.target !== "string") {
+      throw new VibecodeError("CONFIG_INVALID", "vibecode_compare target must be a string.");
+    }
+    const trimmedTarget = typeof args.target === "string" ? args.target.trim() : "";
+    if (!trimmedTarget && !targets) {
+      throw new VibecodeError(
+        "TARGET_MISSING",
+        "vibecode_compare requires a target command or URL (or a non-empty targets domain map)."
+      );
+    }
+
+    if (args.domain !== undefined && typeof args.domain !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_compare domain must be a string.");
+    }
+    const explicitDomain =
+      typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+
+    if (args.name !== undefined && typeof args.name !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_compare name must be a string.");
+    }
+    const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+
+    if (args.probes !== undefined && !Array.isArray(args.probes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "probes must be an array.");
+    }
+    validateMcpProbes(rootDir, args.probes);
+
+    if (args.routes !== undefined && !Array.isArray(args.routes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "routes must be an array.");
+    }
+    if (args.holdoutRoutes !== undefined && !Array.isArray(args.holdoutRoutes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "holdoutRoutes must be an array.");
+    }
+    const holdoutRoutes = Array.isArray(args.holdoutRoutes)
+      ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
+      : [];
+    for (let i = 0; i < holdoutRoutes.length; i++) {
+      assertNoVaultAccessInText(rootDir, holdoutRoutes[i], `holdoutRoutes[${i}]`);
+      assertNotDisallowedUrlScheme(holdoutRoutes[i], `holdoutRoutes[${i}]`);
+    }
+
+    if (args.endpoints !== undefined && args.endpoints !== null && !Array.isArray(args.endpoints)) {
+      throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
+    }
+
+    let crawlDepth: number | undefined;
+    if (args.crawlDepth !== undefined) {
+      if (
+        typeof args.crawlDepth !== "number" ||
+        !Number.isInteger(args.crawlDepth) ||
+        args.crawlDepth < 1 ||
+        args.crawlDepth > 3
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "crawlDepth must be an integer between 1 and 3.");
+      }
+      crawlDepth = args.crawlDepth;
+    }
+
+    let baseUrl: string | undefined;
+    if (args.baseUrl !== undefined) {
+      if (typeof args.baseUrl !== "string" || !args.baseUrl.trim()) {
+        throw new VibecodeError("CONTRACT_INVALID", "baseUrl must be a non-empty HTTP(S) URL.");
+      }
+      const trimmedBaseUrl = args.baseUrl.trim();
+      assertNoVaultAccessInText(rootDir, trimmedBaseUrl, "baseUrl");
+      assertNotDisallowedUrlScheme(trimmedBaseUrl, "baseUrl");
+      try {
+        validateMcpHttpUrl(trimmedBaseUrl, "baseUrl", {
+          allowWs: explicitDomain?.toLowerCase() === "api",
+          errorCode: "CONTRACT_INVALID"
+        });
+      } catch (err: unknown) {
+        throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
+      }
+      baseUrl = trimmedBaseUrl;
+    }
+
+    const headers = parseMcpStringRecord(args.headers, "headers");
+    const storageState =
+      args.storageState === undefined
+        ? undefined
+        : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
+    const device = validateMcpDevice(args.device, "device");
+    const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
+    const noDefaultProbes = parseMcpBoolean(args.noDefaultProbes, "noDefaultProbes") === true;
+    const strict = parseMcpBoolean(args.strict, "strict") === true;
+    const save = parseMcpBoolean(args.save, "save") === true;
+    const force = parseMcpBoolean(args.force, "force") === true;
+    const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
+    const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
+
+    let normalize: NormalizeMode[] | undefined;
+    if (args.normalize !== undefined) {
+      if (!Array.isArray(args.normalize)) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          "normalize must be an array of modes (crlf, ansi, timestamps, paths, trim)."
+        );
+      }
+      normalize = parseNormalizeModes(args.normalize);
+    }
+
+    let mode: VerifyMode | undefined;
+    if (args.mode !== undefined) {
+      if (typeof args.mode !== "string" || !VALID_VERIFY_MODES.has(args.mode.trim())) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          `Invalid verify mode: ${redactMcpText(String(args.mode))} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+        );
+      }
+      mode = args.mode.trim() as VerifyMode;
+    }
+
+    let concurrency: number | undefined;
+    if (args.concurrency !== undefined) {
+      if (args.concurrency === null) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          "Invalid verify concurrency null: expected an integer between 1 and 8."
+        );
+      }
+      concurrency = normalizeConcurrency(args.concurrency);
+    }
+
+    validateMcpSource(rootDir, rawRef, explicitDomain, "ref");
+
+    const effectiveDomain =
+      explicitDomain ??
+      (Array.isArray(args.endpoints) && args.endpoints.length > 0
+        ? "api"
+        : detectDomainInWorkspace(rootDir, rawRef));
+
+    if (trimmedTarget) {
+      assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
+      assertNotDisallowedUrlScheme(trimmedTarget, "target");
+      validateMcpTargetForDomain(
+        rootDir,
+        normalizeCompareTargetDomain(effectiveDomain),
+        trimmedTarget,
+        "target"
+      );
+      if (
+        isPureHttpUrlToken(trimmedTarget, { allowWs: true }) ||
+        /^(?:https?|wss?):\/\//i.test(trimmedTarget)
+      ) {
+        try {
+          validateMcpHttpUrl(trimmedTarget, "target", { allowWs: true, errorCode: "CONFIG_INVALID" });
+        } catch (err: unknown) {
+          throw new VibecodeError("CONFIG_INVALID", `target: ${redactMcpText(errorMessage(err))}`);
+        }
+      }
+    }
+
+    const result = await compareLiveTargets(
+      {
+        ref: rawRef,
+        ...(trimmedTarget ? { target: trimmedTarget } : {}),
+        ...(targets ? { targets } : {}),
+        ...(explicitDomain ? { domain: explicitDomain } : {}),
+        ...(name ? { name } : {}),
+        cwd: rootDir,
+        ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | CliProbeSpec> } : {}),
+        ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+        ...(device !== undefined ? { device } : {}),
+        ...(Array.isArray(args.routes) ? { routes: args.routes as Array<string | WebRouteOption> } : {}),
+        ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+        ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
+        ...(Array.isArray(args.endpoints)
+          ? { endpoints: args.endpoints as Array<string | ApiEndpointOption> }
+          : {}),
+        ...(baseUrl !== undefined ? { baseUrl } : {}),
+        ...(fsDiff ? { fsDiff: true } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(storageState !== undefined ? { storageState } : {}),
+        ...(vars ? { vars } : {}),
+        ...(normalize && normalize.length > 0 ? { normalize } : {}),
+        ...(mode ? { mode } : {}),
+        ...(concurrency !== undefined ? { concurrency } : {}),
+        pluginRegistry: undefined,
+        strict,
+        revealHoldouts: false,
+        save,
+        force,
+        noSpec,
+        noReport
+      },
+      {
+        ...(deps.ingestDeps ? { ingestDeps: deps.ingestDeps } : {}),
+        ...(deps.verifyDeps ? { verifyDeps: deps.verifyDeps } : {})
+      }
+    );
+
+    const scrubbedGate = result.gate
+      ? {
+          ...result.gate,
+          reasons: Array.isArray(result.gate.reasons)
+            ? result.gate.reasons.map((r) => redactMcpText(r))
+            : result.gate.reasons
+        }
+      : result.gate;
+
+    const scrubbedAntiCheat = result.antiCheat
+      ? {
+          ...result.antiCheat,
+          reasons: Array.isArray(result.antiCheat.reasons)
+            ? result.antiCheat.reasons.map((r) => redactMcpText(r))
+            : result.antiCheat.reasons
+        }
+      : undefined;
+
+    const scrubbedWarnings = (result.warnings || []).map((w) =>
+      typeof w === "string" ? redactMcpText(w) : redactMcpDiagnostic(w)
+    );
+
+    const scrubbedResults = (result.results || []).map((r) =>
+      isHoldoutResultRecord(r) ? sanitizeHoldoutResultForMcp(r) : sanitizeVisibleResultForMcp(r)
+    );
+
+    return {
+      ...result,
+      ref: redactMcpText(result.ref),
+      target: redactMcpText(result.target),
+      ...(result.contractPath ? { contractPath: redactMcpText(result.contractPath) } : {}),
+      ...(result.specPath ? { specPath: redactMcpText(result.specPath) } : {}),
+      ...(result.reportHtmlPath ? { reportHtmlPath: redactMcpText(result.reportHtmlPath) } : {}),
+      gate: scrubbedGate,
+      ...(scrubbedAntiCheat ? { antiCheat: scrubbedAntiCheat } : {}),
+      warnings: scrubbedWarnings,
+      results: scrubbedResults
+    };
+  }
+
   async function toolDoctor(args: Record<string, unknown> = {}) {
     if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_doctor arguments must be an object.");
@@ -4385,6 +4842,8 @@ export function createMcpServer({
         return toolFlake(args);
       case "vibecode_report":
         return toolReport(args);
+      case "vibecode_compare":
+        return toolCompare(args);
       default:
         throw new VibecodeError("UNSUPPORTED_FORMAT", `Unknown tool: ${name}`);
     }

@@ -864,6 +864,54 @@ try {
 
 ---
 
+### Instant Live A/B Differential Comparison (`compareLiveTargets`, `parseNormalizeModes`, `applyNormalizeModesToInvariants`, `formatPrettyCompare`)
+
+Compare a live reference (`ref`) and candidate (`target` or `targets`) side-by-side in one zero-residue call (`save: false` by default, using isolated `os.tmpdir()` scratch artifacts/cache so `.vibecode/` is untouched unless `save: true` is passed):
+
+```ts
+import {
+  VALID_COMPARE_NORMALIZE_MODES,
+  applyNormalizeModesToInvariants,
+  compareLiveTargets,
+  formatPrettyCompare,
+  parseNormalizeModes,
+  type CompareDeps,
+  type CompareOptions,
+  type CompareResult,
+  type CompareSummary,
+  type FormatPrettyCompareOptions
+} from "vibecode-anything";
+
+// 1. Validate & deduplicate normalization modes ("crlf" | "ansi" | "timestamps" | "paths" | "trim")
+const normalize = parseNormalizeModes(["crlf", "ansi", "timestamps", "trim"]);
+console.log("Supported modes:", [...VALID_COMPARE_NORMALIZE_MODES]);
+
+// 2. Optionally normalize an existing invariant array immutably
+const normalizedInvariants = applyNormalizeModesToInvariants([], normalize);
+console.log("Normalized count:", normalizedInvariants.length);
+
+// 3. Run ephemeral live A/B comparison (zero .vibecode/ residue unless save: true)
+const compareOpts: CompareOptions = {
+  ref: "node ./legacy-cli.mjs",
+  target: "node ./candidate-cli.mjs",
+  cwd: process.cwd(),
+  normalize,
+  mode: "exact",
+  strict: true,
+  save: false
+};
+const compareDeps: CompareDeps = {};
+
+const cmpResult: CompareResult = await compareLiveTargets(compareOpts, compareDeps);
+const cmpSummary: CompareSummary = cmpResult.summary;
+const prettyOpts: FormatPrettyCompareOptions = { color: false, maxDiffLines: 12 };
+
+console.log(formatPrettyCompare(cmpResult, prettyOpts));
+console.log({ ok: cmpResult.ok, parity: cmpSummary.parity, saved: cmpResult.saved });
+```
+
+---
+
 ## Complete Exports Reference (`src/index.ts`)
 
 All symbols below are exported from the public `"vibecode-anything"` entry point (`src/index.ts`). Internal core modules (such as `src/core/net-security.ts` and `src/core/http-client.ts`) are internal engine primitives and are not exported from `"vibecode-anything"`.
@@ -889,6 +937,7 @@ All symbols below are exported from the public `"vibecode-anything"` entry point
 | **Stateful Fixtures & Rollback** | `MAX_FIXTURE_SEED_FILES`, `MAX_FIXTURE_SEED_BYTES`, `MAX_FIXTURE_SNAPSHOT_PATHS`, `MAX_FIXTURE_SNAPSHOT_FILES`, `MAX_FIXTURE_SNAPSHOT_TOTAL_BYTES`, `MAX_FIXTURE_HOOKS`, `DEFAULT_FIXTURE_HOOK_TIMEOUT_MS`, `MAX_FIXTURE_HOOK_TIMEOUT_MS`, `isSensitiveHeaderName`, `validateContractFixtures`, `captureWorkspaceSnapshots`, `restoreWorkspaceSnapshots`, `runWithFixtures`, `formatPrettyFixtureSummary` | `FixtureSeedFile`, `FixtureHttpHook`, `FixtureCommandHook`, `ContractFixtures`, `FixturePhaseKind`, `FixturePhaseRecord`, `FixtureRunSummary`, `FixtureExecutionOptions`, `FixtureValidationResult`, `WorkspaceSnapshotFileEntry`, `WorkspaceSnapshotDirEntry`, `WorkspaceSnapshotEntry`, `WorkspaceSnapshot`, `RestoreWorkspaceSnapshotsResult`, `FormatPrettyFixtureSummaryOptions` |
 | **Recording Proxy (`record-proxy`)** | `DEFAULT_RECORD_OUT_PATH`, `DEFAULT_RECORD_HOST`, `DEFAULT_RECORD_UPSTREAM_TIMEOUT_MS`, `MAX_RECORD_BODY_BYTES`, `MAX_RECORD_REQUESTS`, `RECORD_LOOP_GUARD_HEADER`, `isBlockedUpstreamIp`, `validateUpstreamUrl`, `resolveSafeRecordOutPath`, `normalizeRoutePrefixes`, `createRecordingProxy`, `startRecordingProxy`, `buildHarFromRecorded`, `formatPrettyRecordProxy` | `RecordProxyStopReason`, `RecordProxyOptions`, `RecordedExchange`, `RecordProxySummary`, `CreatedRecordingProxy`, `RunningRecordingProxy`, `BuildRecordedHarOptions`, `BuildRecordedHarResult`, `FormatPrettyRecordProxyOptions` |
 | **Managed Candidate Server (`serve`) & Project Config** | `DEFAULT_SERVE_TIMEOUT_MS`, `MIN_SERVE_TIMEOUT_MS`, `MAX_SERVE_TIMEOUT_MS`, `DEFAULT_SERVE_POLL_INTERVAL_MS`, `MAX_SERVE_OUTPUT_TAIL_BYTES`, `validateServeCommand`, `validateWaitOnTarget`, `startManagedServe`, `withManagedServe`, `DEFAULT_CONFIG_FILE`, `loadProjectConfig`, `resolveCommandTokens`, `formatCommandSpecForDisplay` | `ManagedServeOptions`, `ManagedServeHandle`, `WaitOnTarget`, `VibecodeConfig`, `LoadedProjectConfig` |
+| **Live A/B Comparison (`compare`)** | `VALID_COMPARE_NORMALIZE_MODES`, `parseNormalizeModes`, `applyNormalizeModesToInvariants`, `compareLiveTargets`, `formatPrettyCompare` | `CompareOptions`, `CompareSummary`, `CompareResult`, `CompareDeps`, `FormatPrettyCompareOptions` |
 | **Android ADB Helpers** | `ANDROID_REMOTE_SCREENCAP`, `ANDROID_REMOTE_UI_XML`, `captureAndroidScreenshot`, `captureAndroidUiXml`, `createDefaultAdbExec`, `hasFatalAndroidCrash`, `parseAdbDevices`, `parseAndroidSourceSpec`, `parseUiAutomatorXml`, `resolveAndroidDevice` | `AdbDeviceEntry`, `AndroidCrashCheckResult`, `AndroidSourceSpec`, `UiAutomatorSummary` |
 | **Security Helpers** | `FORBIDDEN_OBJECT_KEYS`, `isForbiddenObjectKey`, `asciiLower`, `stripTerminalEscapes`, `redactSensitiveText`, `hasCrossPlatformPathEscape` | — |
 | **Errors & Diagnostics** | `ERROR_CODES`, `VibecodeError`, `errorCode`, `errorMessage`, `toDiagnostic` | `ErrorCode`, `VibecodeErrorOptions`, `Diagnostic` |

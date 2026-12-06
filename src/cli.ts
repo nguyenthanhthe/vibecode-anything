@@ -122,11 +122,14 @@ const VALUE_FLAGS = new Set([
   "device",
   "serve",
   "wait-on",
-  "serve-timeout"
+  "serve-timeout",
+  "ref",
+  "normalize"
 ]);
 const BOOL_FLAGS = new Set([
   "force",
   "strict",
+  "save",
   "dry-run",
   "local",
   "fs-diff",
@@ -311,7 +314,11 @@ function parseHeaderFlags(flags: FlagsMap): Record<string, string> | undefined {
   return headers;
 }
 
-function parseFileFlag(flags: FlagsMap, flagName: string, options: { allowDirectory?: boolean } = {}): string | undefined {
+function parseFileFlag(
+  flags: FlagsMap,
+  flagName: string,
+  options: { allowDirectory?: boolean; missingErrorCode?: "CONTRACT_INVALID" | "NOT_FOUND" } = {}
+): string | undefined {
   const raw = flags[flagName];
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || !raw.trim()) {
@@ -326,7 +333,7 @@ function parseFileFlag(flags: FlagsMap, flagName: string, options: { allowDirect
     st = fs.statSync(resolved);
   } catch {
     throw new VibecodeError(
-      "CONTRACT_INVALID",
+      options.missingErrorCode ?? "CONTRACT_INVALID",
       `--${flagName} ${options.allowDirectory ? "path" : "file"} does not exist: ${raw.trim()}`
     );
   }
@@ -1913,6 +1920,301 @@ async function cmdDiff(flags: FlagsMap): Promise<void> {
   emit(sanitized);
 }
 
+function assertNoForbiddenObjectKeysDeep(value: unknown, fieldPath: string, depth = 0): void {
+  if (depth > 16 || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        assertNoForbiddenObjectKeysDeep(value[i], `${fieldPath}[${i}]`, depth + 1);
+      }
+    }
+    return;
+  }
+  if (!isPlainObjectSafe(value)) {
+    throw new VibecodeError("CONFIG_INVALID", `${fieldPath} must contain only plain objects.`);
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (isForbiddenObjectKey(key)) {
+      throw new VibecodeError("CONFIG_INVALID", `${fieldPath} contains forbidden key: ${key}`);
+    }
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc || !("value" in desc)) {
+      throw new VibecodeError("CONFIG_INVALID", `${fieldPath}.${key} must be a plain data property.`);
+    }
+    assertNoForbiddenObjectKeysDeep(desc.value, `${fieldPath}.${key}`, depth + 1);
+  }
+}
+
+const SINGLE_COMPARE_VALUE_FLAGS = [
+  "ref",
+  "source",
+  "target",
+  "domain",
+  "name",
+  "config",
+  "mode",
+  "concurrency",
+  "crawl-depth",
+  "base-url",
+  "storage-state",
+  "flow",
+  "endpoints",
+  "probes",
+  "device",
+  "serve",
+  "wait-on",
+  "serve-timeout"
+] as const;
+
+async function cmdCompare(flags: FlagsMap): Promise<void> {
+  for (const key of SINGLE_COMPARE_VALUE_FLAGS) {
+    if (Array.isArray(flags[key])) {
+      throw new VibecodeError("CONFIG_INVALID", `--${key} cannot be specified more than once.`);
+    }
+  }
+
+  const cfg = await loadCliConfig(flags);
+  const [{ formatCommandSpecForDisplay }, { compareLiveTargets, formatPrettyCompare, parseNormalizeModes }] =
+    await Promise.all([import("./core/config.js"), import("./core/compare.js")]);
+
+  const cliRef =
+    flags.ref !== undefined
+      ? parseOptionalStringFlag(flags, "ref")
+      : flags.source !== undefined
+        ? parseOptionalStringFlag(flags, "source")
+        : undefined;
+  const cfgSource = !cliRef && cfg?.source !== undefined ? cfg.source : undefined;
+  const refArgv = Array.isArray(cfgSource) ? [...cfgSource] : undefined;
+  const rawRef = cliRef || (cfgSource !== undefined ? formatCommandSpecForDisplay(cfgSource) : "");
+
+  if (flags.target !== undefined) {
+    parseOptionalStringFlag(flags, "target");
+  }
+  const rt = parseRuntimeTargetFlags(flags);
+  let targetArgv: string[] | undefined;
+  if (!rt.target && cfg?.target !== undefined) {
+    if (Array.isArray(cfg.target)) {
+      targetArgv = [...cfg.target];
+      rt.target = formatCommandSpecForDisplay(cfg.target);
+    } else {
+      rt.target = cfg.target;
+    }
+  }
+  if (!rt.targets && cfg?.targets && Object.keys(cfg.targets).length > 0) {
+    rt.targets = parseTargetMapEntries([JSON.stringify(cfg.targets)]);
+  }
+
+  if (!rawRef && !refArgv) {
+    throw new VibecodeError("TARGET_MISSING", 'Missing --ref "<command-or-url>" for live comparison.');
+  }
+  if (!rt.target && !targetArgv && !rt.targets) {
+    throw new VibecodeError(
+      "TARGET_MISSING",
+      'Missing --target "<command-or-url>" (or --target-map <domain=target>) for live comparison.'
+    );
+  }
+
+  const domain = parseOptionalStringFlag(flags, "domain") ?? cfg?.domain;
+  const name = parseOptionalStringFlag(flags, "name") ?? cfg?.name;
+  const baseUrl = parseOptionalStringFlag(flags, "base-url") ?? cfg?.baseUrl;
+  const device = parseOptionalStringFlag(flags, "device") ?? cfg?.device;
+  const cliEnv = parseEnvFlags(flags);
+  const env = cfg?.env || cliEnv ? { ...(cfg?.env || {}), ...(cliEnv || {}) } : undefined;
+  const cliHeaders = parseHeaderFlags(flags);
+  const headers = cfg?.headers || cliHeaders ? { ...(cfg?.headers || {}), ...(cliHeaders || {}) } : undefined;
+  const storageState = parseFileFlag(flags, "storage-state");
+  const fsDiff = flags["fs-diff"] === true || cfg?.fsDiff === true;
+  const noDefaultProbes = flags["no-default-probes"] === true || cfg?.noDefaultProbes === true;
+  const mode = await parseVerifyModeFlag(flags);
+  const concurrency = await parseConcurrencyFlag(flags);
+
+  const rawNormalizeList = flagList(flags, "normalize");
+  for (const entry of rawNormalizeList) {
+    if (typeof entry !== "string") {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "--normalize requires a comma-separated mode list (crlf, ansi, timestamps, paths, trim)."
+      );
+    }
+  }
+  const normalizeModes =
+    rawNormalizeList.length > 0 ? parseNormalizeModes(rawNormalizeList as string[]) : [];
+
+  const probes: Array<string | string[] | CliProbeSpec> = [];
+  for (const entry of flagList(flags, "probe")) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new VibecodeError("CONFIG_INVALID", "--probe requires a non-empty argument string.");
+    }
+    probes.push(entry);
+  }
+  if (flags.probes !== undefined) {
+    const probesFile = parseFileFlag(flags, "probes", { missingErrorCode: "NOT_FOUND" })!;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(probesFile, "utf8"));
+    } catch (err: unknown) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Invalid JSON in --probes file: ${(err as Error)?.message ?? String(err)}`
+      );
+    }
+    assertNoForbiddenObjectKeysDeep(parsed, "--probes");
+    if (!Array.isArray(parsed)) {
+      throw new VibecodeError("CONFIG_INVALID", "--probes file must contain a JSON array");
+    }
+    for (const p of parsed) probes.push(p as string | string[] | CliProbeSpec);
+  }
+  if (probes.length === 0 && Array.isArray(cfg?.probes)) {
+    for (const p of cfg.probes) probes.push(p);
+  }
+
+  const routes: Array<string | WebRouteOption> = [];
+  for (const entry of flagList(flags, "route")) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new VibecodeError("CONFIG_INVALID", "--route requires a non-empty route path.");
+    }
+    routes.push(entry);
+  }
+  const holdoutRoutes: string[] = [];
+  for (const entry of flagList(flags, "holdout-route")) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new VibecodeError("CONFIG_INVALID", "--holdout-route requires a non-empty route path.");
+    }
+    holdoutRoutes.push(entry);
+  }
+
+  let crawlDepth: number | undefined;
+  if (flags["crawl-depth"] !== undefined) {
+    if (typeof flags["crawl-depth"] !== "string" || !/^\d+$/.test(flags["crawl-depth"].trim())) {
+      throw new VibecodeError("CONFIG_INVALID", "--crawl-depth must be an integer between 1 and 3");
+    }
+    const parsedDepth = Number.parseInt(flags["crawl-depth"].trim(), 10);
+    if (!Number.isInteger(parsedDepth) || parsedDepth < 1 || parsedDepth > 3) {
+      throw new VibecodeError("CONFIG_INVALID", "--crawl-depth must be an integer between 1 and 3");
+    }
+    crawlDepth = parsedDepth;
+  }
+
+  let flow: WebFlowOption | null | undefined;
+  if (flags.flow !== undefined) {
+    const flowFile = parseFileFlag(flags, "flow", { missingErrorCode: "NOT_FOUND" })!;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(flowFile, "utf8"));
+    } catch (err: unknown) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Invalid JSON in --flow file: ${(err as Error)?.message ?? String(err)}`
+      );
+    }
+    assertNoForbiddenObjectKeysDeep(parsed, "--flow");
+    if (!isPlainObjectSafe(parsed)) {
+      throw new VibecodeError("CONFIG_INVALID", "--flow file must contain a JSON object");
+    }
+    flow = parsed as unknown as WebFlowOption;
+  }
+
+  let endpoints: Array<string | ApiEndpointOption> | null | undefined;
+  if (flags.endpoints !== undefined) {
+    const endpointsFile = parseFileFlag(flags, "endpoints", { missingErrorCode: "NOT_FOUND" })!;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(endpointsFile, "utf8"));
+    } catch (err: unknown) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        `Invalid JSON in --endpoints file: ${(err as Error)?.message ?? String(err)}`
+      );
+    }
+    assertNoForbiddenObjectKeysDeep(parsed, "--endpoints");
+    const parsedObj = isPlainObjectSafe(parsed) ? parsed : null;
+    if (!Array.isArray(parsed) && !(parsedObj && Array.isArray(parsedObj.endpoints))) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "--endpoints file must contain a JSON array or an object with an endpoints array"
+      );
+    }
+    endpoints = Array.isArray(parsed)
+      ? (parsed as Array<string | ApiEndpointOption>)
+      : (parsedObj!.endpoints as Array<string | ApiEndpointOption>);
+  }
+
+  const { pluginRegistry } = await loadCliPluginRegistry(flags);
+
+  const save = flags.save === true;
+  const force = flags.force === true;
+  if (save && !force) {
+    const { resolveWorkspace } = await import("./core/store.js");
+    if (fs.existsSync(resolveWorkspace(process.cwd()).contractPath)) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Contract already exists at ${CONTRACT_FILE}. Use --force to overwrite.`
+      );
+    }
+  }
+
+  const serveOpts = await resolveCliServeOptions(flags, cfg, {
+    inferredWaitOn: inferWaitOnUrl(rt)
+  });
+
+  const result = await runWithOptionalServe(
+    serveOpts,
+    { cwd: process.cwd(), ...(rt.vars ? { vars: rt.vars } : {}) },
+    () =>
+      compareLiveTargets(
+        {
+          ...(rawRef ? { ref: rawRef } : {}),
+          ...(refArgv ? { refArgv } : {}),
+          ...(rt.target ? { target: rt.target } : {}),
+          ...(targetArgv ? { targetArgv } : {}),
+          ...(rt.targets ? { targets: rt.targets } : {}),
+          ...(domain ? { domain } : {}),
+          ...(name ? { name } : {}),
+          cwd: process.cwd(),
+          ...(probes.length > 0 ? { probes } : {}),
+          ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+          ...(device ? { device } : {}),
+          ...(routes.length > 0 ? { routes } : {}),
+          ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+          ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
+          ...(flow !== undefined ? { flow } : {}),
+          ...(endpoints !== undefined ? { endpoints } : {}),
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(env ? { env } : {}),
+          ...(fsDiff ? { fsDiff: true } : {}),
+          ...(headers ? { headers } : {}),
+          ...(storageState ? { storageState } : {}),
+          ...(rt.vars ? { vars: rt.vars } : {}),
+          ...(normalizeModes.length > 0 ? { normalize: normalizeModes } : {}),
+          ...(mode ? { mode } : {}),
+          ...(concurrency !== undefined ? { concurrency } : {}),
+          ...(pluginRegistry ? { pluginRegistry } : {}),
+          strict: flags.strict === true || cfg?.strict === true,
+          revealHoldouts: flags["reveal-holdouts"] === true,
+          save,
+          force,
+          noSpec: flags["no-spec"] === true,
+          noReport: flags["no-report"] === true
+        },
+        cfg?.timeoutMs !== undefined ? { ingestDeps: { timeoutMs: cfg.timeoutMs } } : {}
+      )
+  );
+
+  if (flags.pretty === true) {
+    process.stdout.write(
+      scrubOutput(formatPrettyCompare(result, { color: Boolean(process.stdout.isTTY) })) + "\n"
+    );
+  } else {
+    emit(result);
+  }
+  process.exitCode =
+    result.gate.status === "incomplete"
+      ? 2
+      : result.gate.passed
+        ? 0
+        : 1;
+}
+
 function formatLintStrengthBanner(lintOk: boolean, strengthOk: boolean, exitCode: number, color: boolean): string {
   const combinedOk = lintOk && strengthOk;
   const label = combinedOk ? "PASS" : "FAIL";
@@ -3176,6 +3478,13 @@ Commands:
   status [--trends] [--pretty]                 Show contract metadata, adapters, slices, last report & verification trends
   diff [--invariant <id>] [--baseline <report.json>] [--reveal-holdouts] [--strict] [--pretty]
                                                Compare vs baseline report or show last result/diff
+  compare --ref "<cmd-or-url>" [--target "<cmd-or-url>"] [--target-map <domain=target>] [--domain <d>] [--name <id>] [--config <path>]
+          [--probe <args>] [--probes <file.json>] [--no-default-probes] [--device <serial>] [--route <path>] [--crawl-depth <1-3>]
+          [--holdout-route <path>] [--flow <file.json>] [--endpoints <file.json>] [--base-url <url>] [--env <KEY=VAL>] [--fs-diff]
+          [--header <Key: Value>] [--storage-state <file>] [--var <KEY=VAL>] [--normalize <crlf,ansi,timestamps,paths,trim>]
+          [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>]
+          [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>] [--strict] [--save] [--force] [--no-spec] [--no-report] [--reveal-holdouts] [--pretty]
+                                               Instant zero-residue A/B live comparison (persist contract + holdouts only with --save)
   diagnose [--brief] [--strict] [--pretty]     Root-cause failure triage, spatial heatmap & minimal repair brief
   flake --target "<command-or-url>" [--config <path>] [--target-map <domain=target>] [--var <KEY=VAL>] [--runs <2-10>] [--invariant <id>] [--slice <id>] [--strict]
         [--reveal-holdouts] [--no-fixtures] [--allow-fixture-commands] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
@@ -3227,6 +3536,7 @@ async function main(): Promise<void> {
     else if (command === "watch") await cmdWatch(flags);
     else if (command === "status") await cmdStatus(flags);
     else if (command === "diff") await cmdDiff(flags);
+    else if (command === "compare") await cmdCompare(flags);
     else if (command === "diagnose") await cmdDiagnose(flags);
     else if (command === "flake") await cmdFlake(flags);
     else if (command === "lint") await cmdLint(flags);

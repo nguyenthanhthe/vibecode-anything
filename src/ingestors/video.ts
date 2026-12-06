@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { VibecodeError } from "../core/errors.js";
+import { STRICT_CONTROL_CHARS_RE, isInsideVaultDirectory } from "../core/security.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim } from "../core/exec.js";
 import { findFfmpeg } from "../core/adapters.js";
 import {
@@ -402,11 +403,12 @@ export function extractVideoFrames(
   absSource: string,
   {
     cwd,
+    cacheDir,
     sceneThreshold = 0.18,
     maxFrames = 12,
     cacheKey = "ingest",
     crop
-  }: { cwd?: string; sceneThreshold?: number; maxFrames?: number; cacheKey?: string; crop?: string },
+  }: { cwd?: string; cacheDir?: string; sceneThreshold?: number; maxFrames?: number; cacheKey?: string; crop?: string },
   adapter: FfmpegAdapter | null
 ): { frames: FfmpegFrame[]; durationMs: number } {
   const normalizedCrop = parseCropFilter(crop);
@@ -445,8 +447,19 @@ export function extractVideoFrames(
     timestamps = normalizedSceneTs.slice(0, effectiveMaxFrames);
   }
 
-  const { cacheDir } = resolveWorkspace(cwd);
-  const outDir = path.join(cacheDir, "video-frames", String(cacheKey).replace(/[^A-Za-z0-9_.-]+/g, "-"));
+  let effectiveCacheDir: string;
+  if (typeof cacheDir === "string" && cacheDir.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(cacheDir) || isInsideVaultDirectory(cacheDir)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Cache directory must remain outside vault directories and contain no control characters."
+      );
+    }
+    effectiveCacheDir = path.resolve(cacheDir);
+  } else {
+    effectiveCacheDir = resolveWorkspace(cwd).cacheDir;
+  }
+  const outDir = path.join(effectiveCacheDir, "video-frames", String(cacheKey).replace(/[^A-Za-z0-9_.-]+/g, "-"));
   cleanStaleFrames(outDir);
   const frames = adapter.extractFrames(absSource, timestamps, outDir, { crop: normalizedCrop }) || [];
   if (frames.length === 0) {

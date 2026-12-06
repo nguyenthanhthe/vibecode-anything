@@ -11,7 +11,7 @@ import {
   redactSensitiveText
 } from "../core/security.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
-import { artifactPath, ensureDir, resolveWorkspace } from "../core/store.js";
+import { ensureDir, resolveWorkspace } from "../core/store.js";
 import { readImageDimensions } from "../core/png.js";
 import { decodeImage, computeSSIM, computeDHash, hammingDistanceHex, comparePalettes, bboxIoU } from "../core/visual.js";
 import {
@@ -122,6 +122,34 @@ function resolvePlaywright(candidate: unknown): PlaywrightLike | null {
   return null;
 }
 
+function resolveSafeArtifactsDir(ctx: OracleContext): string {
+  const raw = ctx.artifactsDir;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(raw) || isInsideVaultDirectory(raw)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Artifacts directory must remain inside workspace and outside vault directories."
+      );
+    }
+    return path.resolve(raw);
+  }
+  return resolveWorkspace(ctx.cwd).artifactsDir;
+}
+
+function resolveSafeCacheDir(ctx: OracleContext): string {
+  const raw = ctx.cacheDir;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(raw) || isInsideVaultDirectory(raw)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Cache directory must remain outside vault directories and contain no control characters."
+      );
+    }
+    return path.resolve(raw);
+  }
+  return resolveWorkspace(ctx.cwd).cacheDir;
+}
+
 async function launchVideoBrowser(pw: PlaywrightLike): Promise<PlaywrightBrowserLike> {
   try {
     return await launchBrowser(pw, {
@@ -172,7 +200,7 @@ async function captureUrlCandidateFrames(
     0;
   const captureCount = Math.max(stateCount, 8);
 
-  const cacheDir = ctx.cacheDir || resolveWorkspace(ctx.cwd).cacheDir;
+  const cacheDir = resolveSafeCacheDir(ctx);
   const outDir = path.join(cacheDir, "video-url-frames", shortHash(targetUrl));
   ensureDir(outDir);
   for (const entry of fs.readdirSync(outDir)) {
@@ -293,10 +321,12 @@ export async function loadCandidateFrames(
     const adapter = resolveFfmpegAdapter(deps);
     if (!adapter) throw ffmpegMissingError();
     try {
+      const cacheDir = resolveSafeCacheDir(ctx);
       const { frames } = extractVideoFrames(
         abs,
         {
           cwd: ctx.cwd,
+          cacheDir,
           sceneThreshold: 0.18,
           maxFrames: 48,
           cacheKey: `verify-${ctx.currentInvariantId || "video"}-${shortHash(abs)}`
@@ -358,8 +388,8 @@ function resolveReferenceState(state: VideoStateExpected, ctx: OracleContext): s
   ) {
     throw new VibecodeError("CONFIG_INVALID", "Keyframe artifact path must remain inside .vibecode/artifacts and outside vault directories.");
   }
-  const { artifactsDir } = resolveWorkspace(ctx.cwd);
-  const abs = artifactPath(rel, ctx.cwd);
+  const artifactsDir = resolveSafeArtifactsDir(ctx);
+  const abs = path.join(artifactsDir, ...rel.replace(/\\/g, "/").split("/"));
   if (!isPathWithinDir(abs, artifactsDir, { allowEqual: false }) || isInsideVaultDirectory(abs)) {
     throw new VibecodeError("CONFIG_INVALID", "Keyframe artifact path must remain inside .vibecode/artifacts and outside vault directories.");
   }
@@ -369,7 +399,11 @@ function resolveReferenceState(state: VideoStateExpected, ctx: OracleContext): s
   try {
     const realArtifacts = fs.realpathSync(artifactsDir);
     const realAbs = fs.realpathSync(abs);
-    if (!isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) || isInsideVaultDirectory(realAbs)) {
+    if (
+      !isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) ||
+      isInsideVaultDirectory(realArtifacts) ||
+      isInsideVaultDirectory(realAbs)
+    ) {
       throw new VibecodeError("CONFIG_INVALID", "Keyframe artifact symlink must remain inside .vibecode/artifacts and outside vault directories.");
     }
   } catch (err: unknown) {

@@ -274,7 +274,7 @@ export async function verifyContract(
   }
   const concurrency = normalizeConcurrency(ctx.concurrency);
   const mergedInvariants: Invariant[] = [...(contract.invariants || [])];
-  if (ctx.cwd) {
+  if (ctx.cwd && !ctx.skipWorkspaceHoldouts) {
     const seen = new Set(mergedInvariants.map((inv) => inv.id));
     for (const inv of readHoldouts(ctx.cwd)) {
       if (!seen.has(inv.id)) {

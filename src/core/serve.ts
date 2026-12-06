@@ -316,6 +316,14 @@ export function parseWaitOnTargetSyntax(raw: string): WaitOnTarget {
   if (authority.includes("\\") || authority.includes("@")) {
     throw new VibecodeError("CONFIG_INVALID", "waitOn target authority must not contain backslashes or userinfo.");
   }
+  const rawAuthorityHost = (() => {
+    if (authority.startsWith("[")) {
+      const closeBracket = authority.indexOf("]");
+      return closeBracket > 0 ? authority.slice(1, closeBracket) : authority;
+    }
+    const colonIdx = authority.indexOf(":");
+    return colonIdx === -1 ? authority : authority.slice(0, colonIdx);
+  })();
 
   let parsed: URL;
   try {
@@ -357,7 +365,7 @@ export function parseWaitOnTargetSyntax(raw: string): WaitOnTarget {
     if (parsed.pathname !== "" || parsed.search !== "" || parsed.hash !== "") {
       throw new VibecodeError("CONFIG_INVALID", "tcp:// waitOn target must not include a path, query, or hash.");
     }
-    if (isNonCanonicalNumericIpv4Host(rawHost)) {
+    if (isNonCanonicalNumericIpv4Host(rawAuthorityHost) || isNonCanonicalNumericIpv4Host(rawHost)) {
       throw new VibecodeError(
         "CONFIG_INVALID",
         "tcp:// waitOn target must not use non-canonical numeric IPv4 encodings."
@@ -389,7 +397,7 @@ export function parseWaitOnTargetSyntax(raw: string): WaitOnTarget {
   }
 
   // http: or https:
-  if (isNonCanonicalNumericIpv4Host(rawHost)) {
+  if (isNonCanonicalNumericIpv4Host(rawAuthorityHost) || isNonCanonicalNumericIpv4Host(rawHost)) {
     throw new VibecodeError(
       "CONFIG_INVALID",
       "waitOn target must not use non-canonical numeric IPv4 encodings."

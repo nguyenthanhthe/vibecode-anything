@@ -976,3 +976,20 @@ export type {
   WaitOnTarget
 } from "./core/serve.js";
 
+// Instant live A/B differential comparison (compare / vibecode_compare)
+export {
+  VALID_COMPARE_NORMALIZE_MODES,
+  applyNormalizeModesToInvariants,
+  compareLiveTargets,
+  formatPrettyCompare,
+  parseNormalizeModes
+} from "./core/compare.js";
+export type {
+  CompareDeps,
+  CompareOptions,
+  CompareResult,
+  CompareSummary,
+  FormatPrettyCompareOptions
+} from "./core/compare.js";
+
+

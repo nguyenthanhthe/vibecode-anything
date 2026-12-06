@@ -990,6 +990,8 @@ export interface OracleContext {
   storageState?: string;
   skipFixtures?: boolean;
   allowFixtureCommands?: boolean;
+  /** Skip loading pre-existing workspace/vault holdouts while still verifying & redacting contract-inline holdouts. */
+  skipWorkspaceHoldouts?: boolean;
 }
 
 export interface VerifyDeps {
