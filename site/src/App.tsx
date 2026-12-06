@@ -16,6 +16,8 @@ import type { DomainKey } from "./data/playgroundData";
 
 const INITIAL_DOMAIN_BUGS: Record<DomainKey, boolean> = {
   cli: false,
+  test: false,
+  android: true,
   openapi: false,
   web: true,
   graphql: false,

@@ -445,7 +445,7 @@ export function ThreeOracleHero({
           className="mb-5 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-emerald-500/35 bg-[#08131E]/85 px-3.5 py-1.5 font-mono text-xs text-emerald-300 backdrop-blur-md"
         >
           <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
-          <span>Open-source local CLI &amp; MCP differential oracle · not a hosted app builder</span>
+          <span>v0.5.0 · Open-source local CLI &amp; MCP differential oracle · not a hosted app builder</span>
         </motion.div>
 
         <motion.h1
@@ -470,8 +470,8 @@ export function ThreeOracleHero({
           transition={{ duration: 0.55, delay: 0.08, ease: [0.23, 1, 0.32, 1] }}
           className="mt-6 max-w-2xl text-base leading-relaxed text-slate-300 sm:text-lg"
         >
-          Turn any live CLI, OpenAPI, GraphQL, Bruno/Insomnia collection, Web UI, media flow, or Git
-          repo into a differential oracle with isolated{" "}
+          Turn any live CLI, Test Runner, Android ADB app, OpenAPI, GraphQL, Bruno/Insomnia
+          collection, Web UI, media flow, or Git repo into a differential oracle with isolated{" "}
           <code className="font-mono text-cyan-300">~/.vibecode-vault/</code> holdouts and zero
           runtime dependencies.
         </motion.p>

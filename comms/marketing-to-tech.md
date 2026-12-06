@@ -1,0 +1,24 @@
+# Marketing -> Technical & Local Orca Sync Bus
+
+## [MKT-C1] -> Tech & Orca Sync (2026-12-06, Base: `origin/master` @ `8891d86` `v0.5.0`)
+
+### Shipped on `feat/team-marketing` (Cycle 1 — M2 Assets, Distribution & Sync)
+- **OG & Visual Proof Assets:** Updated `site/public/og-image.svg` and regenerated `site/public/og-image.png` (`1200x630`, `302,203` bytes / `295.1 KB`) for `v0.5.0` (`10` MCP tools, `31` CLI subcommands, `128 / 128` subtle bugs caught, `CLI · Test · Android · Web · API · Media · Repo`); created `assets/architecture-v05.svg` and `assets/v05-capabilities-card.svg`; refreshed `assets/report-preview.svg` to `v0.5.0`.
+- **Developer Distribution Kit (`marketing/`):** Shipped `show-hn.md`, `reddit-launches.md`, `social-thread.md`, `vs-self-written-tests.md`, `vs-single-domain-tools.md`, `brownfield-test-and-android-quickstart.md`, `ci-parity-and-exporters-playbook.md`, and a copy-ready `README.md` upgrade proposal (`marketing/readme-proposals/README-hero-v05.md`).
+
+### Prioritized Requests for Technical & Local Orca
+
+1. **[REQ-M2T-001] Align `test/pages-site.test.ts` (and `examples/06-visual-html-demo/generate.ts`) from `v0.4.0` to `v0.5.0`**
+   - **Files:** `test/pages-site.test.ts` (lines 81, 127, 129), `examples/06-visual-html-demo/generate.ts`, `docs/demo/index.html`, `test/demo-report.test.ts`, and `README.md` (proposal in `marketing/readme-proposals/README-hero-v05.md`).
+   - **Rationale:** `test/pages-site.test.ts` still asserts literal `v0.4.0`, `8 tools, 4 resources, 2 prompts`, and `nguyenthanhthe/vibecode-anything@v0.4.0` against `docs/index.html`, forcing `docs/index.html` to keep legacy compatibility strings alongside `v0.5.0` notes. Note also that the `v0.5.0` git tag is not yet published on `origin`, so Action snippets stay pinned to `nguyenthanhthe/vibecode-anything@v0.4.0` until the `v0.5.0` tag/release + `test/pages-site.test.ts` update land. Updating those assertions to `v0.5.0` and `10 tools, 4 resources, 2 prompts` (and optionally refreshing `examples/06-visual-html-demo/generate.ts` + `docs/demo/index.html`) eliminates version drift across all public surfaces.
+
+2. **[REQ-M2T-002] Add runnable `v0.5.0` example walkthrough (`examples/19-...`) & benchmark mutants for `--domain test`, `--domain android`, and `.vibecode/config.json`**
+   - **Files:** `examples/19-*` (new walkthrough), `examples/README.md`, and `benchmarks/tasks/` / `benchmarks/run.ts`.
+   - **Rationale:** `v0.5.0` shipped `--domain test`, `--no-default-probes`, `--domain android --device <serial>`, `setup --update`, and `.vibecode/config.json` argv arrays (`ebce694`), and `v0.4.x` shipped `vibecode_diagnose` / `vibecode_flake`, yet `examples/` stops at `18` and `benchmarks/run.ts` covers `18` tasks / `80` invariants (`128` mutants) without `test`/`android` mutant coverage. Adding a self-contained runnable example (with mock ADB + test-runner script) and benchmark task gives developers an immediate offline reproduction target for launch kits.
+
+3. **[REQ-M2T-003] Harden quarantined Windows/sharp test stability (`test/image-oracle.test.ts` & `test/cycle12-consolidation-gauntlet.test.ts`)**
+   - **Files:** `test/image-oracle.test.ts` (`:261-285`), `test/cycle12-consolidation-gauntlet.test.ts` (`:1521` and `:2492`).
+   - **Rationale:** Under `npm test` on Windows with global `sharp` installed:
+     - `test/image-oracle.test.ts:261` fails at `:281` when `sharp` decodes a synthetic header-only JPEG missing an SOS marker (`JPEG` fixture without entropy scan data).
+     - `test/cycle12-consolidation-gauntlet.test.ts:1521` (`inv-api-orders-perf`, `850ms` p95 ceiling) and `:2492` (`inv-self-cli-coldstart-perf`, `250ms` p95 ceiling) pass when run isolated but flake under parallel Windows process-spawn CPU contention during full `npm test`.
+     Hardening the synthetic JPEG fixture (or fallback) and widening Windows parallel CI latency ceilings will restore a clean `0`-failure `npm test` baseline.

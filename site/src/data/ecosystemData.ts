@@ -65,9 +65,21 @@ export const MCP_TOOLS: McpToolSpec[] = [
   },
   {
     name: "vibecode_doctor",
-    purpose: "Verify Node >=20 runtime, optional Playwright/sharp/ffmpeg adapters, and MCP registration health",
+    purpose: "Verify Node >=20 runtime, optional Playwright/sharp/ffmpeg/adb adapters, SKILL.md drift, and MCP registration health",
     params: "{ scope?, antigravityDir?, strict? }",
-    safetyNote: "Reports graceful fallback capability when optional adapters are absent",
+    safetyNote: "Detects stale SKILL.md version drift; refresh via setup --update",
+  },
+  {
+    name: "vibecode_diagnose",
+    purpose: "Run root-cause failure triage with 3x3 spatial pixel-diff heatmaps, bbox shift vectors, and a compact repair brief",
+    params: "{ includeVisualHeatmap?, maxBriefChars?, briefOnly?, includeStrength? }",
+    safetyNote: "Strictly redacts holdout details and secrets before returning repairBrief",
+  },
+  {
+    name: "vibecode_flake",
+    purpose: "Run multi-pass differential verification (bypassing cache) to isolate flaky invariants and suggest normalize rules",
+    params: "{ target?, targets?, vars?, runs?, invariantIds?, sliceIds?, strict? }",
+    safetyNote: "Holdouts always redacted; CLI-only custom plugins blocked over MCP",
   },
   {
     name: "vibecode_report",
@@ -136,14 +148,17 @@ export const ECOSYSTEM_TABS: EcosystemTab[] = [
     code: `# Auto-install MCP config + skills/vibecode-anything/SKILL.md
 vibecode-anything setup --clients antigravity --scope project
 
-# Check environment & MCP wiring health
+# Refresh all registered MCP + SKILL.md configs across project & global scopes:
+# vibecode-anything setup --update --pretty
+
+# Check environment, ADB/Playwright adapters & SKILL.md version drift:
 vibecode-anything doctor --strict --pretty
 
 # Run closed-loop rebuild using Antigravity CLI
 vibecode-anything run --target "node ./candidate.ts" --agent agy --max-iterations 5 --strict`,
     highlights: [
-      "Supports custom --antigravity-dir targeting for workspace or global config",
-      "Zero stdout noise on JSON-RPC 2.0 stdio transport",
+      "Supports --antigravity-dir targeting plus setup --update idempotent refresh",
+      "doctor detects stale SKILL.md version drift across project & global scopes",
       "Prompts vibecode_rebuild_slice & vibecode_fix_failures ready out of the box",
     ],
   },
@@ -189,18 +204,19 @@ vibecode-anything setup --clients all --scope project`,
   {
     id: "mcp",
     label: "MCP Server",
-    tagline: "Newline-delimited JSON-RPC 2.0 over stdio: 8 tools, 4 live resources, 2 workflow prompts.",
+    tagline: "Newline-delimited JSON-RPC 2.0 over stdio: 10 tools, 4 live resources, 2 workflow prompts.",
     installCmd: "vibecode-anything mcp",
-    configTitle: "MCP Capabilities Manifest",
+    configTitle: "MCP Capabilities Manifest + .vibecode/config.json",
     language: "text",
     code: `Transport:  stdio (newline-delimited JSON-RPC 2.0, zero stdout log noise)
-Tools (8):  vibecode_discover · vibecode_lock · vibecode_ingest · vibecode_verify · vibecode_status · vibecode_diff · vibecode_doctor · vibecode_report
+Tools (10): vibecode_discover · vibecode_lock · vibecode_ingest · vibecode_verify · vibecode_status · vibecode_diff · vibecode_doctor · vibecode_diagnose · vibecode_flake · vibecode_report
 Resources:  vibecode://contract · vibecode://spec · vibecode://last-report · vibecode://report
 Prompts:    vibecode_rebuild_slice · vibecode_fix_failures
+Config:     .vibecode/config.json (--config) supports argv string[] for --domain test & --domain android
 Security:   ~/.vibecode-vault/ holdouts are strictly isolated from MCP reads`,
     highlights: [
       "Zero runtime dependencies — pure Node.js >=20 stdio server",
-      "vibecode_discover & vibecode_lock enable instant refactor safety locks",
+      "vibecode_diagnose & vibecode_flake triage failures and nondeterminism directly in-agent",
       "vibecode://report returns self-contained HTML visual proof directly",
     ],
   },

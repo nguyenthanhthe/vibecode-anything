@@ -175,7 +175,7 @@
           <path d="M18.5 17.5L21 20L25.5 13.5" stroke="#22c55e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span>vibecode-anything</span>
-        <span class="version-pill">v0.4.0</span>
+        <span class="version-pill">v0.5.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
         <a class="nav-link nav-link-demo" href="demo/index.html">Live Demo</a>
@@ -536,7 +536,10 @@
 
 <span class="tok-com"># 3. Verify one slice and export HTML proof + SARIF 2.1.0 + JUnit XML</span>
 <span class="tok-cmd">vibecode-anything</span> verify <span class="tok-flag">--target</span> <span class="tok-str">"node ./new-cli.ts"</span> <span class="tok-flag">--slice</span> cli-core <span class="tok-flag">--strict</span> <span class="tok-flag">--pretty</span>
-<span class="tok-cmd">vibecode-anything</span> report <span class="tok-flag">--out</span> .vibecode/report.html <span class="tok-flag">--sarif</span> .vibecode/results.sarif <span class="tok-flag">--junit</span> .vibecode/junit.xml</pre>
+<span class="tok-cmd">vibecode-anything</span> report <span class="tok-flag">--out</span> .vibecode/report.html <span class="tok-flag">--sarif</span> .vibecode/results.sarif <span class="tok-flag">--junit</span> .vibecode/junit.xml
+<span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--domain</span> test <span class="tok-flag">--source</span> <span class="tok-str">"node --test"</span> <span class="tok-flag">--config</span> .vibecode/config.json <span class="tok-flag">--no-default-probes</span>
+<span class="tok-cmd">vibecode-anything</span> ingest <span class="tok-flag">--domain</span> android <span class="tok-flag">--source</span> com.example.app/.MainActivity <span class="tok-flag">--device</span> emulator-5554
+<span class="tok-cmd">vibecode-anything</span> diagnose <span class="tok-flag">--brief</span> <span class="tok-flag">--pretty</span> &amp;&amp; <span class="tok-cmd">vibecode-anything</span> flake <span class="tok-flag">--target</span> <span class="tok-str">"node ./new-cli.ts"</span> <span class="tok-flag">--runs</span> 3</pre>
             <div class="tab-footer">
               <span class="check-chip">Exit code &amp; stdout/stderr diff</span>
               <span class="check-chip">JSON schema &amp; jsonPaths</span>
@@ -967,7 +970,7 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
           <div class="eco-card">
             <h3>7 AI Coding Clients (MCP + SKILL.md)</h3>
             <p>
-              Run <code class="inline-code">vibecode-anything setup --clients all --scope project</code> to register the stdio JSON-RPC 2.0 MCP server (8 tools, 4 resources, 2 prompts) and agent skill, or export any contract to a standalone GraphQL schema &amp; MCP server (<a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/15-graphql-mcp-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/15-graphql-mcp-export/</code></a>).
+              Run <code class="inline-code">vibecode-anything setup --clients all --scope project</code> to register the stdio JSON-RPC 2.0 MCP server (8 tools, 4 resources, 2 prompts — plus <code class="inline-code">vibecode_diagnose</code> &amp; <code class="inline-code">vibecode_flake</code> in v0.5.0) and agent skill, or export any contract to a standalone GraphQL schema &amp; MCP server (<a href="https://github.com/nguyenthanhthe/vibecode-anything/tree/master/examples/15-graphql-mcp-export" target="_blank" rel="noopener noreferrer"><code class="inline-code">examples/15-graphql-mcp-export/</code></a>).
             </p>
             <div class="pill-wrap" aria-label="Supported AI coding clients">
               <span class="eco-pill"><span class="eco-pill-dot" aria-hidden="true"></span>Claude Code</span>
@@ -995,6 +998,13 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
           </div>
         </div>
 
+        <div class="eco-card" style="margin-top: 16px;">
+          <h3>What's New in v0.5.0 (31 CLI Subcommands · 10 MCP Tools)</h3>
+          <p>
+            Added <code class="inline-code">vibecode-anything --version</code> (<code class="inline-code">-v</code>), deterministic <code class="inline-code">--domain test</code> runner, <code class="inline-code">--domain android</code> (<code class="inline-code">--device</code> ADB, logcat crash guard, UIAutomator XML &amp; screencap), <code class="inline-code">--no-default-probes</code>, shell-safe <code class="inline-code">.vibecode/config.json</code> argv arrays, <code class="inline-code">setup --update</code> SKILL drift refresh, <code class="inline-code">diagnose</code>, and <code class="inline-code">flake</code>.
+          </p>
+        </div>
+
         <div class="demo-banner">
           <div>
             <h3>See a real differential proof report in your browser</h3>
@@ -1016,7 +1026,7 @@ writeSarifReport(report, <span class="tok-str">".vibecode/results.sarif"</span>)
   <footer class="footer">
     <div class="container footer-inner">
       <div class="footer-meta">
-        <strong>vibecode-anything v0.4.0</strong> — Local-first differential verification oracle · 0 runtime dependencies · Node.js &gt;=20
+        <strong>vibecode-anything v0.5.0</strong> — Local-first differential verification oracle · 0 runtime dependencies · Node.js &gt;=20
       </div>
       <div class="footer-links">
         <a href="demo/index.html">Interactive Proof Demo</a>

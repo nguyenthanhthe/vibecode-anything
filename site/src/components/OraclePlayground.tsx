@@ -25,13 +25,14 @@ function VisualComparisonStage({
   visualType,
   bugActive,
 }: {
-  visualType: "web" | "media";
+  visualType: "web" | "media" | "android";
   bugActive: boolean;
 }) {
   const [splitPct, setSplitPct] = useState(52);
   const [showHeatmap, setShowHeatmap] = useState(false);
 
   const isWeb = visualType === "web";
+  const isAndroid = visualType === "android";
 
   return (
     <div className="rounded-2xl border border-slate-800/90 bg-[#060910] p-4 sm:p-5">
@@ -39,7 +40,8 @@ function VisualComparisonStage({
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-4 w-4 text-cyan-400" aria-hidden="true" />
           <span className="font-mono text-xs font-semibold text-slate-200">
-            Before / After Visual Parity Slider ({isWeb ? "StatusPulse DOM Render" : "Checkout Keyframe #03"})
+            Before / After Visual Parity Slider (
+            {isWeb ? "StatusPulse DOM Render" : isAndroid ? "Android ADB Screencap" : "Checkout Keyframe #03"})
           </span>
         </div>
 
@@ -110,6 +112,41 @@ function VisualComparisonStage({
                 <rect x="34" y="176" width="572" height="14" rx="3" fill="#10B981" fillOpacity="0.28" />
                 <rect x="34" y="198" width={bugActive ? "340" : "572"} height="14" rx="3" fill={bugActive ? "#F43F5E" : "#22D3EE"} fillOpacity="0.32" />
               </g>
+            </svg>
+          ) : isAndroid ? (
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+              <rect width="640" height="260" fill="#070B14" />
+              <rect x="205" y="14" width="230" height="232" rx="22" fill="#0D1524" stroke={bugActive ? "#F43F5E" : "#1E293B"} strokeWidth="2" />
+              <rect x="288" y="24" width="64" height="6" rx="3" fill="#1E293B" />
+              <text x="225" y="54" fill="#94A3B8" fontFamily="monospace" fontSize="10">emulator-5554 · com.acme.wallet</text>
+              {!bugActive ? (
+                <g>
+                  <rect x="223" y="68" width="194" height="58" rx="8" fill="#101B2E" stroke="#1E293B" />
+                  <text x="235" y="90" fill="#94A3B8" fontFamily="monospace" fontSize="10">AVAILABLE BALANCE</text>
+                  <text x="235" y="114" fill="#10B981" fontFamily="monospace" fontSize="18" fontWeight="700">$2,480.00</text>
+                  <rect x="223" y="140" width="194" height="36" rx="8" fill="#10B981" />
+                  <text x="320" y="162" textAnchor="middle" fill="#05070B" fontFamily="monospace" fontSize="11" fontWeight="700">
+                    Send Transfer
+                  </text>
+                  <text x="223" y="198" fill="#22D3EE" fontFamily="monospace" fontSize="9.5">
+                    uiautomator: confirm_pay_btn OK
+                  </text>
+                </g>
+              ) : (
+                <g>
+                  <rect x="223" y="80" width="194" height="106" rx="10" fill="#1A0B12" stroke="#F43F5E" strokeWidth="1.5" />
+                  <text x="320" y="112" textAnchor="middle" fill="#FDA4AF" fontFamily="monospace" fontSize="11" fontWeight="700">
+                    App keeps stopping
+                  </text>
+                  <text x="320" y="132" textAnchor="middle" fill="#FB7185" fontFamily="monospace" fontSize="9.5">
+                    AndroidRuntime:E NPE
+                  </text>
+                  <text x="320" y="152" textAnchor="middle" fill="#94A3B8" fontFamily="monospace" fontSize="9">
+                    confirm_pay_btn missing
+                  </text>
+                  <rect x="260" y="162" width="120" height="16" rx="4" fill="#F43F5E" fillOpacity="0.25" />
+                </g>
+              )}
             </svg>
           ) : (
             <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
@@ -206,6 +243,23 @@ function VisualComparisonStage({
               </text>
               <rect x="34" y="176" width="572" height="14" rx="3" fill="#10B981" fillOpacity="0.28" />
               <rect x="34" y="198" width="572" height="14" rx="3" fill="#22D3EE" fillOpacity="0.32" />
+            </svg>
+          ) : isAndroid ? (
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+              <rect width="640" height="260" fill="#070B14" />
+              <rect x="205" y="14" width="230" height="232" rx="22" fill="#0D1524" stroke="#1E293B" strokeWidth="2" />
+              <rect x="288" y="24" width="64" height="6" rx="3" fill="#1E293B" />
+              <text x="225" y="54" fill="#94A3B8" fontFamily="monospace" fontSize="10">emulator-5554 · com.acme.wallet</text>
+              <rect x="223" y="68" width="194" height="58" rx="8" fill="#101B2E" stroke="#1E293B" />
+              <text x="235" y="90" fill="#94A3B8" fontFamily="monospace" fontSize="10">AVAILABLE BALANCE</text>
+              <text x="235" y="114" fill="#10B981" fontFamily="monospace" fontSize="18" fontWeight="700">$2,480.00</text>
+              <rect x="223" y="140" width="194" height="36" rx="8" fill="#10B981" />
+              <text x="320" y="162" textAnchor="middle" fill="#05070B" fontFamily="monospace" fontSize="11" fontWeight="700">
+                Send Transfer
+              </text>
+              <text x="223" y="198" fill="#22D3EE" fontFamily="monospace" fontSize="9.5">
+                uiautomator: confirm_pay_btn OK
+              </text>
             </svg>
           ) : (
             <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
@@ -513,7 +567,7 @@ export function OraclePlayground({
               Live Differential Oracle Playground
             </h2>
             <p className="mt-4 text-base leading-relaxed text-slate-300">
-              Switch across all 6 verification domains, inject real subtle bugs that pass naive
+              Switch across all {DOMAIN_SCENARIOS.length} verification domains, inject real subtle bugs that pass naive
               HTTP 200 / exit 0 checks, and execute the differential oracle right in your browser.
             </p>
           </div>

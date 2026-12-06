@@ -156,7 +156,7 @@ export function EcosystemHub() {
             </div>
           </div>
 
-          {/* All 8 Stdio MCP Tools Surface (always visible when MCP tab active, or concise catalog below) */}
+          {/* All 10 Stdio MCP Tools Surface (always visible when MCP tab active, or concise catalog below) */}
           <div className="mt-8 border-t border-slate-800/80 pt-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-mono text-xs font-semibold text-cyan-400">
@@ -168,7 +168,7 @@ export function EcosystemHub() {
               </span>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
               {MCP_TOOLS.map((tool) => (
                 <div
                   key={tool.name}

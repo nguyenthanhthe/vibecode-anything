@@ -1,0 +1,665 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { PACKAGE_VERSION } from "../dist/core/version.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+
+const CLI_TS_PATH = path.join(ROOT, "src", "cli.ts");
+const MCP_SERVER_TS_PATH = path.join(ROOT, "src", "mcp", "server.ts");
+const ROOT_PKG_PATH = path.join(ROOT, "package.json");
+const SITE_PKG_PATH = path.join(ROOT, "site", "package.json");
+const SITE_INDEX_PATH = path.join(ROOT, "site", "index.html");
+const SITE_SRC_DIR = path.join(ROOT, "site", "src");
+const DOCS_INDEX_PATH = path.join(ROOT, "docs", "index.html");
+const MARKETING_DIR = path.join(ROOT, "marketing");
+
+interface CliSurface {
+  commands: Set<string>;
+  topFlags: Set<string>;
+  valueFlags: Set<string>;
+  boolFlags: Set<string>;
+  allFlags: Set<string>;
+}
+
+interface McpSurface {
+  tools: string[];
+  resources: string[];
+  prompts: string[];
+}
+
+interface ExtractedInvocation {
+  file: string;
+  line: number;
+  raw: string;
+  commandOrFlag: string;
+  flags: string[];
+}
+
+function walkFiles(dir: string, exts: Set<string>): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const results: string[] = [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".git") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(full, exts));
+    } else if (exts.has(path.extname(entry.name).toLowerCase())) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+function loadCliSurface(): CliSurface {
+  const cliSource = fs.readFileSync(CLI_TS_PATH, "utf8");
+  const valueFlagsMatch = cliSource.match(/const VALUE_FLAGS = new Set\(\[([\s\S]*?)\]\)/);
+  const boolFlagsMatch = cliSource.match(/const BOOL_FLAGS = new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(valueFlagsMatch && boolFlagsMatch, "Expected VALUE_FLAGS and BOOL_FLAGS in src/cli.ts");
+
+  const valueFlags = new Set([...valueFlagsMatch[1].matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]));
+  const boolFlags = new Set([...boolFlagsMatch[1].matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]));
+  const allFlags = new Set([...valueFlags, ...boolFlags]);
+
+  const mainIdx = cliSource.indexOf("async function main()");
+  assert.ok(mainIdx !== -1, "Expected main() in src/cli.ts");
+  const mainBody = cliSource.slice(mainIdx);
+
+  const commands = new Set<string>();
+  const topFlags = new Set<string>();
+  for (const match of mainBody.matchAll(/command\s*===\s*"([^"]+)"/g)) {
+    const token = match[1];
+    if (token.startsWith("-")) {
+      topFlags.add(token);
+    } else {
+      commands.add(token);
+    }
+  }
+
+  assert.ok(commands.size >= 30, `Expected >= 30 CLI subcommands in src/cli.ts, got ${commands.size}`);
+  return { commands, topFlags, valueFlags, boolFlags, allFlags };
+}
+
+function loadMcpSurface(): McpSurface {
+  const mcpSource = fs.readFileSync(MCP_SERVER_TS_PATH, "utf8");
+
+  const toolsStart = mcpSource.indexOf("const TOOLS = [");
+  const toolsEnd = mcpSource.indexOf("const ALLOWED_VERIFY_KEYS", toolsStart);
+  assert.ok(toolsStart !== -1 && toolsEnd !== -1, "Expected TOOLS array in src/mcp/server.ts");
+  const toolsBlock = mcpSource.slice(toolsStart, toolsEnd);
+  const tools = [...toolsBlock.matchAll(/^\s*name:\s*"(vibecode_[a-z0-9_]+)"/gm)].map((m) => m[1]);
+
+  const promptsStart = mcpSource.indexOf("const PROMPTS:");
+  const promptsEnd = mcpSource.indexOf("const RESOURCES = [", promptsStart);
+  assert.ok(promptsStart !== -1 && promptsEnd !== -1, "Expected PROMPTS array in src/mcp/server.ts");
+  const promptsBlock = mcpSource.slice(promptsStart, promptsEnd);
+  const prompts = [...promptsBlock.matchAll(/^\s*name:\s*"(vibecode_[a-z0-9_]+)"/gm)].map((m) => m[1]);
+
+  const resStart = promptsEnd;
+  const resEnd = mcpSource.indexOf("];", resStart);
+  assert.ok(resStart !== -1 && resEnd !== -1, "Expected RESOURCES array in src/mcp/server.ts");
+  const resBlock = mcpSource.slice(resStart, resEnd);
+  const resources = [...resBlock.matchAll(/^\s*uri:\s*"(vibecode:\/\/[^"]+)"/gm)].map((m) => m[1]);
+
+  assert.equal(tools.length, 10, `Expected 10 MCP tools in src/mcp/server.ts, got ${tools.length}`);
+  assert.equal(resources.length, 4, `Expected 4 MCP resources in src/mcp/server.ts, got ${resources.length}`);
+  assert.equal(prompts.length, 2, `Expected 2 MCP prompts in src/mcp/server.ts, got ${prompts.length}`);
+  return { tools, resources, prompts };
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'");
+}
+
+function tokenizeShellSegment(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let hasToken = false;
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < segment.length) {
+        current += segment[++i];
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    if (ch === "#") {
+      break;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function splitOutsideQuotes(line: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < line.length) {
+        current += ch + line[++i];
+      } else if (ch === quote) {
+        quote = null;
+        current += ch;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if ((ch === "&" && line[i + 1] === "&") || (ch === "|" && line[i + 1] === "|")) {
+      parts.push(current);
+      current = "";
+      i++;
+      continue;
+    }
+    if (ch === ";" || ch === "|") {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+function shouldSkipSubcommandToken(token: string): boolean {
+  if (!token) return true;
+  const unwrapped = token.replace(/^`+|`+$/g, "");
+  if (/^v\d+\.\d+/i.test(unwrapped)) return true; // version string: vibecode-anything v0.5.0
+  if (unwrapped === "export-*" || unwrapped === "export-") return true; // wildcard/prefix shorthand
+  if (/^<[^>]+>$/.test(unwrapped)) return true; // placeholder like <command>
+  if (/^[—–(/|]/.test(unwrapped)) return true; // punctuation / UI separator
+  if (/^[A-Z]/.test(unwrapped)) return true; // UI prose heading like "Verdict", "CLI"
+  return false;
+}
+
+function extractInvocationsFromCommandText(
+  file: string,
+  text: string,
+  baseLine: number,
+  cli: CliSurface,
+): ExtractedInvocation[] {
+  const joined = text.replace(/\\\r?\n\s*/g, " ");
+  const lines = joined.split(/\r?\n/);
+  const found: ExtractedInvocation[] = [];
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const rawLine = lines[idx];
+    for (const part of splitOutsideQuotes(rawLine)) {
+      const trimmed = part
+        .trim()
+        .replace(/^(?:\$|#)\s+/, "")
+        .replace(/^npx\s+(?:-y\s+)?/, "");
+
+      const match = trimmed.match(/^(vibecode-anything|vibecode)\s+(.+)$/);
+      if (!match) continue;
+      if (/^vibecode(?:-anything)?:\/\//.test(trimmed)) continue;
+      if (/nguyenthanhthe\/vibecode-anything@/.test(trimmed)) continue;
+
+      const tokens = tokenizeShellSegment(match[2]);
+      if (tokens.length === 0) continue;
+
+      const commandOrFlag = tokens[0];
+      if (shouldSkipSubcommandToken(commandOrFlag)) continue;
+
+      const flags: string[] = [];
+      let expectValue = false;
+      for (let t = 1; t < tokens.length; t++) {
+        const tok = tokens[t];
+        if (tok === "--") break;
+        if (tok.startsWith("--")) {
+          const eqIdx = tok.indexOf("=");
+          const flagName = (eqIdx >= 0 ? tok.slice(2, eqIdx) : tok.slice(2)).trim();
+          if (/^[a-z0-9-]+$/.test(flagName)) {
+            flags.push(flagName);
+          }
+          expectValue = eqIdx < 0 && cli.valueFlags.has(flagName);
+        } else if (expectValue) {
+          expectValue = false;
+        }
+      }
+
+      found.push({
+        file,
+        line: baseLine + idx,
+        raw: trimmed,
+        commandOrFlag,
+        flags,
+      });
+    }
+  }
+  return found;
+}
+
+function extractTsStringAndCodeSegments(source: string): Array<{ text: string; line: number }> {
+  const segments: Array<{ text: string; line: number }> = [];
+  let line = 1;
+  let i = 0;
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\n") {
+      line++;
+      i++;
+      continue;
+    }
+    // Skip line comments
+    if (ch === "/" && source[i + 1] === "/") {
+      const end = source.indexOf("\n", i);
+      if (end === -1) break;
+      i = end;
+      continue;
+    }
+    // Skip block comments
+    if (ch === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      if (end === -1) break;
+      line += (source.slice(i, end + 2).match(/\n/g) ?? []).length;
+      i = end + 2;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      const startLine = line;
+      const prefixContext = source.slice(Math.max(0, i - 20), i);
+      let buf = "";
+      i++;
+      while (i < source.length) {
+        const c = source[i];
+        if (c === "\n") line++;
+        if (c === "\\" && i + 1 < source.length) {
+          const next = source[i + 1];
+          if (next === "n") buf += "\n";
+          else if (next === "t") buf += "\t";
+          else if (next === "r") buf += "\r";
+          else buf += next;
+          if (next === "\n") line++;
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          i++;
+          break;
+        }
+        buf += c;
+        i++;
+      }
+      if (buf.includes("vibecode") && !/(?:aria-label|alt)\s*=\s*$/i.test(prefixContext)) {
+        // Strip template interpolations ${...} safely so surrounding command tokens remain intact
+        const cleaned = quote === "`" ? buf.replace(/\$\{[^}]+\}/g, "placeholder") : buf;
+        segments.push({ text: cleaned, line: startLine });
+      }
+      continue;
+    }
+    i++;
+  }
+
+  // Also inspect JSX <code>...</code> inline snippets
+  for (const match of source.matchAll(/<code\b[^>]*>([\s\S]*?)<\/code>/gi)) {
+    const inner = match[1].replace(/<[^>]+>/g, "");
+    if (inner.includes("vibecode")) {
+      const lineNum = 1 + (source.slice(0, match.index ?? 0).match(/\n/g) ?? []).length;
+      segments.push({ text: decodeHtmlEntities(inner), line: lineNum });
+    }
+  }
+
+  return segments;
+}
+
+function extractMarkdownCodeSegments(markdown: string): Array<{ text: string; line: number }> {
+  const segments: Array<{ text: string; line: number }> = [];
+  const lines = markdown.split(/\r?\n/);
+  let inFence = false;
+  let fenceLines: string[] = [];
+  let fenceStartLine = 1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      if (!inFence) {
+        inFence = true;
+        fenceLines = [];
+        fenceStartLine = i + 2;
+      } else {
+        inFence = false;
+        const block = fenceLines.join("\n");
+        if (block.includes("vibecode")) {
+          segments.push({ text: block, line: fenceStartLine });
+        }
+      }
+      continue;
+    }
+    if (inFence) {
+      fenceLines.push(line);
+      continue;
+    }
+    // Inline code spans outside fences
+    for (const match of line.matchAll(/`([^`]+)`/g)) {
+      if (match[1].includes("vibecode")) {
+        segments.push({ text: match[1], line: i + 1 });
+      }
+    }
+  }
+  return segments;
+}
+
+function extractHtmlCodeSegments(html: string): Array<{ text: string; line: number }> {
+  const segments: Array<{ text: string; line: number }> = [];
+  for (const match of html.matchAll(/<(pre|code)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+    const stripped = decodeHtmlEntities(match[2].replace(/<[^>]+>/g, ""));
+    if (stripped.includes("vibecode")) {
+      const lineNum = 1 + (html.slice(0, match.index ?? 0).match(/\n/g) ?? []).length;
+      segments.push({ text: stripped, line: lineNum });
+    }
+  }
+  return segments;
+}
+
+test("CLI commands and flags across site/src/, docs/index.html, and marketing/ match src/cli.ts", () => {
+  const cli = loadCliSurface();
+  const invocations: ExtractedInvocation[] = [];
+
+  // 1. Scan site/src/**/*.{ts,tsx}
+  const siteFiles = walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"]));
+  assert.ok(siteFiles.length > 0, "Expected TypeScript files under site/src/");
+  for (const file of siteFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    for (const seg of extractTsStringAndCodeSegments(content)) {
+      // Handle single-quoted command lists inside strings like: Try 'vibecode discover', 'vibecode lock --check'
+      const singleQuotedCmds = [...seg.text.matchAll(/'(vibecode(?:-anything)?\s+[^']+)'/g)];
+      if (singleQuotedCmds.length > 0) {
+        for (const sq of singleQuotedCmds) {
+          invocations.push(...extractInvocationsFromCommandText(rel, sq[1], seg.line, cli));
+        }
+      } else {
+        invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, cli));
+      }
+    }
+  }
+
+  // 2. Scan docs/index.html (<span class="tok-flag"> and <pre>/<code> blocks)
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  const tokFlags = [...docsHtml.matchAll(/<span class="tok-flag">--([a-z0-9-]+)<\/span>/g)].map((m) => m[1]);
+  assert.ok(tokFlags.length >= 15, `Expected >= 15 tok-flag spans in docs/index.html, got ${tokFlags.length}`);
+  for (const flag of tokFlags) {
+    assert.ok(cli.allFlags.has(flag), `docs/index.html tok-flag "--${flag}" is not declared in src/cli.ts`);
+  }
+  for (const seg of extractHtmlCodeSegments(docsHtml)) {
+    invocations.push(...extractInvocationsFromCommandText("docs/index.html", seg.text, seg.line, cli));
+  }
+
+  // 3. Scan marketing/**/*.md
+  const mdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  for (const file of mdFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    for (const seg of extractMarkdownCodeSegments(content)) {
+      invocations.push(...extractInvocationsFromCommandText(rel, seg.text, seg.line, cli));
+    }
+  }
+
+  assert.ok(
+    invocations.length >= 30,
+    `Expected >= 30 extracted CLI invocations across site/docs/marketing, got ${invocations.length}`
+  );
+
+  for (const inv of invocations) {
+    if (inv.commandOrFlag.startsWith("-")) {
+      assert.ok(
+        cli.topFlags.has(inv.commandOrFlag),
+        `Unknown top-level CLI flag "${inv.commandOrFlag}" at ${inv.file}:${inv.line} (${inv.raw})`
+      );
+    } else {
+      assert.ok(
+        cli.commands.has(inv.commandOrFlag),
+        `Unknown CLI subcommand "${inv.commandOrFlag}" at ${inv.file}:${inv.line} (${inv.raw})`
+      );
+    }
+    for (const flag of inv.flags) {
+      assert.ok(
+        cli.allFlags.has(flag),
+        `Unknown CLI flag "--${flag}" at ${inv.file}:${inv.line} (${inv.raw})`
+      );
+    }
+  }
+
+  assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md launch/comparison/guide files to exist");
+});
+
+test("MCP tools, package version, and zero runtime dependencies match src/mcp/server.ts and package.json", () => {
+  const pkg = JSON.parse(fs.readFileSync(ROOT_PKG_PATH, "utf8")) as {
+    version: string;
+    dependencies?: Record<string, string>;
+  };
+  assert.equal(pkg.version, PACKAGE_VERSION, "package.json version must match PACKAGE_VERSION in src/core/version.ts");
+  assert.equal(Object.keys(pkg.dependencies ?? {}).length, 0, "Root package.json must have 0 runtime dependencies");
+
+  const sitePkg = JSON.parse(fs.readFileSync(SITE_PKG_PATH, "utf8")) as { version: string };
+  assert.equal(sitePkg.version, pkg.version, `site/package.json version must match ${pkg.version}`);
+
+  const siteIndex = fs.readFileSync(SITE_INDEX_PATH, "utf8");
+  assert.equal(siteIndex.includes(`v${pkg.version}`), true, `site/index.html must reference v${pkg.version}`);
+  assert.equal(siteIndex.includes("v0.4.0"), false, "site/index.html must not contain stale v0.4.0");
+
+  const mcp = loadMcpSurface();
+  const ecoPath = path.join(SITE_SRC_DIR, "data", "ecosystemData.ts");
+  const ecoSource = fs.readFileSync(ecoPath, "utf8");
+
+  for (const tool of mcp.tools) {
+    assert.ok(
+      ecoSource.includes(`"${tool}"`),
+      `site/src/data/ecosystemData.ts must list MCP tool "${tool}" from src/mcp/server.ts`
+    );
+  }
+  assert.equal(/Tools \(8\)|8 tools/i.test(ecoSource), false, "ecosystemData.ts must not report stale 8 MCP tools");
+
+  for (const resource of mcp.resources) {
+    assert.ok(ecoSource.includes(resource), `ecosystemData.ts must reference MCP resource "${resource}"`);
+  }
+  for (const prompt of mcp.prompts) {
+    assert.ok(ecoSource.includes(prompt), `ecosystemData.ts must reference MCP prompt "${prompt}"`);
+  }
+});
+
+test("Benchmark metrics (128/128, 18 tasks, 9 categories, 0/128 naive, 0 runtime deps) match across site/, docs/, and marketing/", () => {
+  const expectedCategories: Array<[string, number]> = [
+    ["cli", 15],
+    ["web", 12],
+    ["image", 5],
+    ["video", 5],
+    ["api", 58],
+    ["repo", 5],
+    ["anticheat", 19],
+    ["holdout", 6],
+    ["sandbox", 3],
+  ];
+
+  // 1. site/src/data/benchmarkData.ts
+  const benchPath = path.join(SITE_SRC_DIR, "data", "benchmarkData.ts");
+  const benchSource = fs.readFileSync(benchPath, "utf8");
+  assert.match(benchSource, /TOTAL_MUTANTS\s*=\s*128\b/);
+  assert.match(benchSource, /BENCHMARK_TASKS\s*=\s*18\b/);
+  assert.match(benchSource, /BENCHMARK_INVARIANTS\s*=\s*80\b/);
+
+  let sumMutants = 0;
+  for (const [cat, count] of expectedCategories) {
+    const pattern = new RegExp(
+      `id:\\s*"${cat}"[\\s\\S]*?mutants:\\s*${count}\\b[\\s\\S]*?oracleCaught:\\s*${count}\\b[\\s\\S]*?naiveCaught:\\s*0\\b`
+    );
+    assert.match(
+      benchSource,
+      pattern,
+      `benchmarkData.ts must report ${cat}: mutants=${count}, oracleCaught=${count}, naiveCaught=0`
+    );
+    sumMutants += count;
+  }
+  assert.equal(sumMutants, 128, "Category mutant counts must sum to 128");
+
+  // 2. docs/index.html
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.ok(docsHtml.includes("128 / 128"), "docs/index.html must include 128 / 128");
+  assert.ok(docsHtml.includes("0 / 128"), "docs/index.html must include 0 / 128");
+  assert.ok(docsHtml.includes("18 tasks"), "docs/index.html must include 18 tasks");
+  assert.ok(/9\s+categories/i.test(docsHtml), "docs/index.html must reference 9 categories");
+  assert.ok(/0\s+runtime\s+dependenc/i.test(docsHtml), "docs/index.html must state 0 runtime dependencies");
+  for (const [cat, count] of expectedCategories) {
+    assert.ok(
+      docsHtml.includes(`<span class="bench-cat-name">${cat}</span>`),
+      `docs/index.html must include benchmark category "${cat}"`
+    );
+    assert.ok(
+      docsHtml.includes(`${count} / ${count} (100.0%)`),
+      `docs/index.html must include ${count} / ${count} (100.0%) for "${cat}"`
+    );
+  }
+
+  // 3. marketing/**/*.md
+  const mdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md files");
+  const allMarketing = mdFiles
+    .map((f) => fs.readFileSync(f, "utf8"))
+    .join("\n")
+    .replace(/[*`]/g, "");
+
+  assert.match(allMarketing, /128\s*\/\s*128/, "marketing/ must include 128 / 128 accuracy");
+  assert.match(allMarketing, /0\s*\/\s*128/, "marketing/ must include 0 / 128 naive baseline");
+  assert.match(allMarketing, /18\s+tasks/i, "marketing/ must include 18 tasks");
+  assert.match(allMarketing, /\b(?:0|zero)\s+runtime\s+dependenc/i, "marketing/ must state 0 runtime dependencies");
+  assert.match(allMarketing, /\bv0\.5\.0\b/, "marketing/ must reference v0.5.0");
+
+  assert.equal(expectedCategories.length, 9, "Expected 9 benchmark categories");
+  for (const [cat, count] of expectedCategories) {
+    const catPattern = new RegExp(`\\b${cat}\\b[^\\n]*\\b${count}\\b`, "i");
+    assert.match(
+      allMarketing,
+      catPattern,
+      `marketing/ must include verified category distribution "${cat}: ${count}"`
+    );
+  }
+});
+
+test("GitHub Action version pins across site/, docs/, and marketing/ match README.md and an existing git tag", () => {
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  const readmePins = [...readme.matchAll(/nguyenthanhthe\/vibecode-anything@(v\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+  assert.ok(readmePins.length > 0, "Expected README.md to pin a versioned GitHub Action ref");
+  const expectedActionTag = readmePins[0];
+
+  const targets = [
+    ...walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"])),
+    ...walkFiles(MARKETING_DIR, new Set([".md"])),
+    DOCS_INDEX_PATH,
+  ];
+
+  const refs: Array<{ file: string; line: number; ref: string }> = [];
+  for (const file of targets) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      for (const match of line.matchAll(/nguyenthanhthe\/vibecode-anything@([A-Za-z0-9._-]+)/g)) {
+        refs.push({ file: rel, line: idx + 1, ref: match[1] });
+      }
+    });
+  }
+
+  assert.ok(refs.length >= 3, `Expected >= 3 GitHub Action pins across site/docs/marketing, got ${refs.length}`);
+  for (const item of refs) {
+    assert.notEqual(item.ref, "master", `Unpinned @master Action ref at ${item.file}:${item.line}`);
+    assert.equal(
+      item.ref,
+      expectedActionTag,
+      `GitHub Action ref "@${item.ref}" at ${item.file}:${item.line} does not match live tagged release "@${expectedActionTag}" in README.md`
+    );
+  }
+});
+
+test("InteractiveTerminal.tsx supports all 31 CLI subcommands claimed in its sandbox description", () => {
+  const cli = loadCliSurface();
+  const termPath = path.join(SITE_SRC_DIR, "components", "InteractiveTerminal.tsx");
+  const termSource = fs.readFileSync(termPath, "utf8");
+  const evalStart = termSource.indexOf("const evaluateCommand");
+  const evalEnd = termSource.indexOf("const runCommand", evalStart);
+  assert.ok(evalStart !== -1 && evalEnd !== -1, "Expected evaluateCommand in InteractiveTerminal.tsx");
+  const evalBody = termSource.slice(evalStart, evalEnd);
+
+  assert.match(evalBody, /vibecode export-/, "InteractiveTerminal.tsx must dispatch export-* subcommands");
+  const nonExporterCommands = [...cli.commands].filter((cmd) => !cmd.startsWith("export-"));
+  for (const cmd of nonExporterCommands) {
+    const handled =
+      evalBody.includes(`"vibecode ${cmd}"`) ||
+      evalBody.includes(`"vibecode ${cmd}`) ||
+      (cmd === "help" && evalBody.includes(`"help"`));
+    assert.ok(
+      handled,
+      `InteractiveTerminal.tsx claims all 31 CLI subcommands, but evaluateCommand() does not handle "vibecode ${cmd}"`
+    );
+  }
+});
+
+test("site/src/ and marketing/ contain zero stale v0.4.0, 8-tool MCP, 29-CLI, or 74-suite claims", () => {
+  const files = [
+    ...walkFiles(SITE_SRC_DIR, new Set([".ts", ".tsx"])),
+    ...walkFiles(MARKETING_DIR, new Set([".md"])),
+  ];
+  const stalePatterns: Array<{ name: string; re: RegExp }> = [
+    { name: "stale 8 MCP tools", re: /\b8\s+(?:MCP\s+)?tools\b/i },
+    { name: "stale 29 CLI commands", re: /\b29\s+CLI\b/i },
+    { name: "stale 74 suites", re: /\b74\s+suites\b/i },
+    { name: "stale 712 passing tests", re: /\b712\s+passing\b/i },
+  ];
+
+  for (const file of files) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+    const content = fs.readFileSync(file, "utf8");
+    for (const { name, re } of stalePatterns) {
+      assert.equal(re.test(content), false, `Found ${name} in ${rel}`);
+    }
+    if (rel !== "marketing/readme-proposals/README-hero-v05.md") {
+      const strippedActionPins = content.replace(/nguyenthanhthe\/vibecode-anything@v0\.4\.0/g, "");
+      assert.equal(/\bv0\.4\.0\b/.test(strippedActionPins), false, `Found stale v0.4.0 reference in ${rel}`);
+    }
+  }
+});

@@ -1,0 +1,273 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { decodePng } from "../dist/core/png.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+
+const SITE_DIR = path.join(ROOT, "site");
+const SITE_PUBLIC_DIR = path.join(SITE_DIR, "public");
+const SITE_INDEX_PATH = path.join(SITE_DIR, "index.html");
+const SITE_DIST_INDEX_PATH = path.join(SITE_DIR, "dist", "index.html");
+const DOCS_DIR = path.join(ROOT, "docs");
+const DOCS_INDEX_PATH = path.join(DOCS_DIR, "index.html");
+const ASSETS_DIR = path.join(ROOT, "assets");
+const MARKETING_DIR = path.join(ROOT, "marketing");
+
+function walkFiles(dir: string, exts?: Set<string>): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const results: string[] = [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".git") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(full, exts));
+    } else if (!exts || exts.has(path.extname(entry.name).toLowerCase())) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+function stripMarkdownCodeBlocks(markdown: string): string {
+  const lines = markdown.split(/\r?\n/);
+  const out: string[] = [];
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) {
+      out.push(line.replace(/`[^`]*`/g, ""));
+    }
+  }
+  return out.join("\n");
+}
+
+function isSkippableLink(target: string): boolean {
+  const t = target.trim();
+  if (!t) return true;
+  if (t.startsWith("#")) return true;
+  if (/^(?:https?:|mailto:|data:|javascript:|vibecode:|tel:)/i.test(t)) return true;
+  if (t.includes("${") || (t.startsWith("<") && t.endsWith(">"))) return true;
+  return false;
+}
+
+function cleanRelativeTarget(raw: string): string {
+  // Strip optional markdown link title: path/to/file "title"
+  let target = raw.trim().replace(/\s+["'][^"']*["']\s*$/, "");
+  // Strip query and fragment
+  target = target.split("#")[0].split("?")[0].trim();
+  return target;
+}
+
+test("site/public/ and assets/ required files exist, og-image.png decodes to 1200x630, and all SVGs are XSS-safe", () => {
+  const requiredPublic = ["favicon.svg", "og-image.svg", "og-image.png", "_headers", "_redirects"];
+  for (const name of requiredPublic) {
+    const filePath = path.join(SITE_PUBLIC_DIR, name);
+    assert.equal(fs.existsSync(filePath), true, `Expected site/public/${name} to exist`);
+    assert.ok(fs.statSync(filePath).size > 0, `Expected site/public/${name} to be non-empty`);
+  }
+
+  const requiredAssets = [
+    "architecture-v04.svg",
+    "architecture-v05.svg",
+    "v05-capabilities-card.svg",
+    "report-preview.svg",
+  ];
+  for (const name of requiredAssets) {
+    const filePath = path.join(ASSETS_DIR, name);
+    assert.equal(fs.existsSync(filePath), true, `Expected assets/${name} to exist`);
+    assert.ok(fs.statSync(filePath).size > 0, `Expected assets/${name} to be non-empty`);
+  }
+
+  const ogPngPath = path.join(SITE_PUBLIC_DIR, "og-image.png");
+  const ogPngBytes = fs.readFileSync(ogPngPath);
+  assert.ok(ogPngBytes.length < 500 * 1024, `site/public/og-image.png must be < 500 KB, got ${ogPngBytes.length} bytes`);
+  const decoded = decodePng(ogPngBytes);
+  assert.equal(decoded.width, 1200, `og-image.png width must be 1200, got ${decoded.width}`);
+  assert.equal(decoded.height, 630, `og-image.png height must be 630, got ${decoded.height}`);
+
+  // Validate every SVG in assets/ and site/public/ for XSS & external refs
+  const svgFiles = [
+    ...walkFiles(ASSETS_DIR, new Set([".svg"])),
+    ...walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])),
+  ];
+  assert.ok(svgFiles.length >= 5, `Expected >= 5 SVG files across assets/ and site/public/, got ${svgFiles.length}`);
+
+  for (const svgPath of svgFiles) {
+    const rel = path.relative(ROOT, svgPath).replace(/\\/g, "/");
+    const svg = fs.readFileSync(svgPath, "utf8");
+    assert.match(svg, /<svg\b/i, `${rel} must contain <svg`);
+    assert.match(svg, /<\/svg>/i, `${rel} must contain </svg>`);
+    assert.equal(/<script\b/i.test(svg), false, `${rel} must not contain <script>`);
+    assert.equal(/\bon(?:load|error|click|mouseover|focus)\s*=/i.test(svg), false, `${rel} must not contain inline event handlers`);
+    assert.equal(/javascript:/i.test(svg), false, `${rel} must not contain javascript: URIs`);
+    assert.equal(/<foreignObject\b/i.test(svg), false, `${rel} must not contain <foreignObject>`);
+    assert.equal(
+      /<(?:image|use|script)\b[^>]*(?:xlink:href|href|src)\s*=\s*["']https?:/i.test(svg),
+      false,
+      `${rel} must not reference external http(s) images/scripts`
+    );
+    assert.equal(
+      /\burl\(\s*["']?https?:/i.test(svg),
+      false,
+      `${rel} must not reference external http(s) CSS url()`
+    );
+    assert.equal(
+      /(?:^|\s)(?:xlink:href|href)\s*=\s*["']https?:/i.test(svg),
+      false,
+      `${rel} must not contain external http(s) href/xlink:href`
+    );
+  }
+});
+
+test("site/index.html (and site/dist/index.html if built) contains canonical, OG, Twitter, and valid JSON-LD SEO metadata", () => {
+  assert.equal(fs.existsSync(SITE_INDEX_PATH), true, "Expected site/index.html to exist");
+  const html = fs.readFileSync(SITE_INDEX_PATH, "utf8");
+
+  assert.match(html, /<link\s+rel=["']canonical["']\s+href=/i, "site/index.html must include <link rel=\"canonical\">");
+  assert.match(html, /property=["']og:title["']/i, "site/index.html must include og:title");
+  assert.match(html, /property=["']og:description["']/i, "site/index.html must include og:description");
+  assert.match(html, /property=["']og:image["']/i, "site/index.html must include og:image");
+  assert.match(html, /property=["']og:image:width["']\s+content=["']1200["']/i, "site/index.html must specify og:image:width 1200");
+  assert.match(html, /property=["']og:image:height["']\s+content=["']630["']/i, "site/index.html must specify og:image:height 630");
+  assert.match(html, /name=["']twitter:card["']\s+content=["']summary_large_image["']/i, "site/index.html must include twitter:card");
+
+  const ldMatch = html.match(/<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(ldMatch, "site/index.html must include <script type=\"application/ld+json\">");
+  const normalizedLd = ldMatch[1]
+    .replace(/__VITE_SITE_URL__/g, "https://nguyenthanhthe.github.io/vibecode-anything/")
+    .replace(/__VITE_BASE_PATH__/g, "/vibecode-anything/");
+  const parsedLd = JSON.parse(normalizedLd) as Record<string, unknown>;
+  assert.ok(typeof parsedLd["@context"] === "string" && parsedLd["@context"].includes("schema.org"), "JSON-LD @context must reference schema.org");
+  assert.ok(typeof parsedLd["@type"] === "string" && parsedLd["@type"].length > 0, "JSON-LD @type must be non-empty");
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    assert.equal(/__VITE_[A-Z0-9_]+__/.test(distHtml), false, "Built site/dist/index.html must not have unreplaced __VITE_*__ placeholders");
+    const distLdMatch = distHtml.match(/<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i);
+    assert.ok(distLdMatch, "Built site/dist/index.html must retain JSON-LD script");
+    JSON.parse(distLdMatch[1]);
+    assert.equal(fs.existsSync(path.join(SITE_DIR, "dist", "og-image.png")), true, "site/dist/og-image.png must exist");
+    const builtDemoPath = path.join(SITE_DIR, "dist", "demo", "index.html");
+    assert.equal(fs.existsSync(builtDemoPath), true, "site/dist/demo/index.html must exist");
+    const docsDemoPath = path.join(DOCS_DIR, "demo", "index.html");
+    assert.equal(
+      fs.readFileSync(builtDemoPath, "utf8"),
+      fs.readFileSync(docsDemoPath, "utf8"),
+      "site/dist/demo/index.html must match docs/demo/index.html byte-for-byte"
+    );
+  }
+
+  for (const v05Svg of ["architecture-v05.svg", "v05-capabilities-card.svg", "report-preview.svg"]) {
+    const svg = fs.readFileSync(path.join(ASSETS_DIR, v05Svg), "utf8");
+    assert.equal(svg.includes("v0.5.0"), true, `assets/${v05Svg} must reference v0.5.0`);
+    assert.equal(/\bv0\.4\.0\b|\b8\s+tools\b/i.test(svg), false, `assets/${v05Svg} must not contain stale v0.4.0 or 8 tools`);
+  }
+});
+
+test("docs/index.html stays under 92,160 bytes with zero external assets, and all relative links in docs/index.html and marketing/**/*.md resolve", () => {
+  assert.equal(fs.existsSync(DOCS_INDEX_PATH), true, "Expected docs/index.html to exist");
+  const stat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(stat.size > 0 && stat.size < 92_160, `docs/index.html must be < 92,160 bytes, got ${stat.size}`);
+
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  assert.equal(/<script\b[^>]*\bsrc\s*=/i.test(docsHtml), false, "docs/index.html must not load external <script src>");
+  assert.equal(/<link\b[^>]*\bhref\s*=\s*["']https?:/i.test(docsHtml), false, "docs/index.html must not load external <link href=\"http...\">");
+  assert.equal(/@import\s+url\(\s*["']?https?:/i.test(docsHtml), false, "docs/index.html must not use @import url(http...)");
+  assert.equal(/<img\b[^>]*\bsrc\s*=\s*["']https?:/i.test(docsHtml), false, "docs/index.html must not load external images");
+  assert.ok(docsHtml.includes("demo/index.html"), "docs/index.html must link to demo/index.html");
+
+  // Resolve relative href/src attributes in docs/index.html against docs/
+  for (const attrMatch of docsHtml.matchAll(/\b(?:href|src)\s*=\s*["']([^"']+)["']/gi)) {
+    const rawTarget = attrMatch[1];
+    if (isSkippableLink(rawTarget)) continue;
+    const relTarget = cleanRelativeTarget(rawTarget);
+    if (!relTarget) continue;
+    const resolved = path.resolve(DOCS_DIR, relTarget);
+    assert.equal(
+      fs.existsSync(resolved),
+      true,
+      `Broken relative link "${rawTarget}" in docs/index.html (resolved: ${resolved})`
+    );
+  }
+
+  // Resolve relative links in marketing/**/*.md against each file's directory
+  const mdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
+  assert.ok(mdFiles.length > 0, "Expected marketing/**/*.md files to exist");
+  for (const mdPath of mdFiles) {
+    const relFile = path.relative(ROOT, mdPath).replace(/\\/g, "/");
+    const content = stripMarkdownCodeBlocks(fs.readFileSync(mdPath, "utf8"));
+    const baseDir = path.dirname(mdPath);
+
+    for (const mdLink of content.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
+      const rawTarget = mdLink[1];
+      if (isSkippableLink(rawTarget)) continue;
+      const relTarget = cleanRelativeTarget(rawTarget);
+      if (!relTarget) continue;
+      const resolved = path.resolve(baseDir, relTarget);
+      assert.equal(
+        fs.existsSync(resolved),
+        true,
+        `Broken relative markdown link "${rawTarget}" in ${relFile} (resolved: ${resolved})`
+      );
+    }
+
+    for (const htmlAttr of content.matchAll(/\b(?:href|src)\s*=\s*["']([^"']+)["']/gi)) {
+      const rawTarget = htmlAttr[1];
+      if (isSkippableLink(rawTarget)) continue;
+      const relTarget = cleanRelativeTarget(rawTarget);
+      if (!relTarget) continue;
+      const resolved = path.resolve(baseDir, relTarget);
+      assert.equal(
+        fs.existsSync(resolved),
+        true,
+        `Broken relative HTML link "${rawTarget}" in ${relFile} (resolved: ${resolved})`
+      );
+    }
+  }
+});
+
+test("Zero secret tokens, concrete user home vault paths, or holdouts.json leaks exist in site/, docs/, assets/, or marketing/", () => {
+  const dirsToScan = [SITE_DIR, DOCS_DIR, ASSETS_DIR, MARKETING_DIR];
+  const secretPatterns: Array<{ name: string; re: RegExp }> = [
+    { name: "Stripe live key", re: /sk_live_[A-Za-z0-9]+/ },
+    { name: "GitHub PAT (ghp_)", re: /ghp_[A-Za-z0-9]{10,}/ },
+    { name: "GitHub OAuth token (gho_)", re: /gho_[A-Za-z0-9]{10,}/ },
+    { name: "AWS Access Key (AKIA)", re: /AKIA[0-9A-Z]{16}/ },
+    { name: "JWT token (eyJ...)", re: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/ },
+    { name: "Concrete POSIX home vault path", re: /(?:\/Users|\/home)\/[A-Za-z0-9._-]+\/\.vibecode-vault/ },
+    { name: "Concrete Windows home vault path", re: /[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+[\\/]\.vibecode-vault/i },
+    { name: "Serialized holdouts.json payload", re: /"holdouts"\s*:\s*\[/ },
+  ];
+
+  const textExts = new Set([".ts", ".tsx", ".js", ".mjs", ".html", ".css", ".svg", ".md", ".json", ".txt", ".jsonc"]);
+  for (const dir of dirsToScan) {
+    for (const filePath of walkFiles(dir)) {
+      assert.notEqual(
+        path.basename(filePath).toLowerCase(),
+        "holdouts.json",
+        `Unexpected holdouts.json file found inside public/marketing tree: ${filePath}`
+      );
+      if (!textExts.has(path.extname(filePath).toLowerCase())) continue;
+      const content = fs.readFileSync(filePath, "utf8");
+      const rel = path.relative(ROOT, filePath).replace(/\\/g, "/");
+      for (const { name, re } of secretPatterns) {
+        assert.equal(re.test(content), false, `Secret/vault pattern "${name}" matched in ${rel}`);
+      }
+    }
+  }
+});
+
+test("Git hygiene: site/dist is untracked and .vibecode/ residue does not exist at repo root", () => {
+  const trackedDist = execFileSync("git", ["ls-files", "site/dist"], { cwd: ROOT, encoding: "utf8" }).trim();
+  assert.equal(trackedDist, "", `site/dist must not be tracked in git, found:\n${trackedDist}`);
+  assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), false, ".vibecode/ residue must not exist at repo root");
+});

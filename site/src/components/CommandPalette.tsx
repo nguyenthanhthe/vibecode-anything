@@ -11,7 +11,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import type { DomainKey } from "../data/playgroundData";
+import { DOMAIN_SCENARIOS, type DomainKey } from "../data/playgroundData";
 import { CACHE_BENCHMARK, TOTAL_MUTANTS } from "../data/benchmarkData";
 
 interface CommandItem {
@@ -112,8 +112,8 @@ export function CommandPalette({
         id: "nav-playground",
         group: "Navigation",
         label: "Jump to Live Differential Oracle Playground",
-        detail: "6 domains, side-by-side diffs & visual parity slider",
-        keywords: "playground oracle diff slider live",
+        detail: `${DOMAIN_SCENARIOS.length} domains, side-by-side diffs & visual parity slider`,
+        keywords: "playground oracle diff slider live test android",
         action: () => scrollToSection("#playground"),
       },
       {
@@ -197,6 +197,28 @@ export function CommandPalette({
           scrollToSection("#playground");
         },
       },
+      {
+        id: "sim-play-test",
+        group: "Oracle Simulation",
+        label: "Playground: Inspect Test Runner Domain (--domain test)",
+        detail: "node --test via .vibecode/config.json argv array + --no-default-probes",
+        keywords: "test runner config argv no-default-probes",
+        action: () => {
+          onSelectPlaygroundDomain("test", true, true);
+          scrollToSection("#playground");
+        },
+      },
+      {
+        id: "sim-play-android",
+        group: "Oracle Simulation",
+        label: "Playground: Inspect Android ADB Screencap + Crash Guard",
+        detail: "com.acme.wallet — logcat AndroidRuntime:E + uiautomator + screencap SSIM",
+        keywords: "android adb device uiautomator screencap",
+        action: () => {
+          onSelectPlaygroundDomain("android", true, true);
+          scrollToSection("#playground");
+        },
+      },
 
       // Shader & Motion
       {
@@ -258,10 +280,70 @@ export function CommandPalette({
         id: "copy-doctor",
         group: "Quick-Copy CLI",
         label: "Copy: vibecode-anything doctor --strict --pretty",
-        detail: "Audit Node >=20 runtime, optional adapters & MCP health",
-        keywords: "copy doctor health check",
+        detail: "Audit Node >=20 runtime, optional adapters, SKILL drift & MCP health",
+        keywords: "copy doctor health check skill drift",
         copyText: "vibecode-anything doctor --strict --pretty",
         action: () => copyCommand("copy-doctor", "vibecode-anything doctor --strict --pretty"),
+      },
+      {
+        id: "copy-version",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything --version",
+        detail: "Print installed vibecode-anything v0.5.0 version",
+        keywords: "copy version -v",
+        copyText: "vibecode-anything --version",
+        action: () => copyCommand("copy-version", "vibecode-anything --version"),
+      },
+      {
+        id: "copy-diagnose",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything diagnose --brief --pretty",
+        detail: "Root-cause triage with 3x3 pixel-diff heatmaps & repair brief",
+        keywords: "copy diagnose brief triage",
+        copyText: "vibecode-anything diagnose --brief --pretty",
+        action: () => copyCommand("copy-diagnose", "vibecode-anything diagnose --brief --pretty"),
+      },
+      {
+        id: "copy-flake",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything flake --target \"node ./app.js\" --runs 3",
+        detail: "Multi-pass nondeterminism detection with normalize hints",
+        keywords: "copy flake nondeterminism runs",
+        copyText: "vibecode-anything flake --target \"node ./app.js\" --runs 3",
+        action: () => copyCommand("copy-flake", "vibecode-anything flake --target \"node ./app.js\" --runs 3"),
+      },
+      {
+        id: "copy-setup-update",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything setup --update --pretty",
+        detail: "Idempotently refresh existing MCP & SKILL.md registrations",
+        keywords: "copy setup update mcp skill",
+        copyText: "vibecode-anything setup --update --pretty",
+        action: () => copyCommand("copy-setup-update", "vibecode-anything setup --update --pretty"),
+      },
+      {
+        id: "copy-test-domain",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything ingest --domain test --source \"node --test\"",
+        detail: "Verify test suites deterministically without default CLI probe flags",
+        keywords: "copy test domain ingest no-default-probes",
+        copyText: "vibecode-anything ingest --domain test --source \"node --test\" --force",
+        action: () =>
+          copyCommand("copy-test-domain", "vibecode-anything ingest --domain test --source \"node --test\" --force"),
+      },
+      {
+        id: "copy-android-domain",
+        group: "Quick-Copy CLI",
+        label: "Copy: vibecode-anything ingest --domain android --device emulator-5554",
+        detail: "ADB launch, logcat crash check, uiautomator XML & screencap parity",
+        keywords: "copy android adb device ingest",
+        copyText:
+          "vibecode-anything ingest --domain android --source com.example.app/.MainActivity --device emulator-5554 --force",
+        action: () =>
+          copyCommand(
+            "copy-android-domain",
+            "vibecode-anything ingest --domain android --source com.example.app/.MainActivity --device emulator-5554 --force"
+          ),
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
