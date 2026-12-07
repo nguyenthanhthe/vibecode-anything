@@ -152,7 +152,7 @@ export function VisualArchitectureStrip() {
               </figcaption>
             </figure>
 
-            <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5 lg:col-span-2">
+            <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5">
               <div>
                 <div className="flex items-center justify-between gap-2 pb-3">
                   <span className="font-mono text-xs font-semibold text-cyan-300">
@@ -182,6 +182,37 @@ export function VisualArchitectureStrip() {
                 <code className="font-mono text-emerald-300">1440x900</code> responsive breakpoints,
                 and <code className="font-mono text-cyan-300">3x3</code> spatial heatmaps in{" "}
                 <code className="font-mono text-emerald-300">diagnose --brief</code>.
+              </figcaption>
+            </figure>
+
+            <figure className="glass-panel flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5">
+              <div>
+                <div className="flex items-center justify-between gap-2 pb-3">
+                  <span className="font-mono text-xs font-semibold text-cyan-300">
+                    Skeptical-Engineer Tradeoffs, Vault Boundary &amp; Non-Fit Matrix
+                  </span>
+                  <span className="rounded-md border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                    Live on master
+                  </span>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#05070B]">
+                  <img
+                    src={`${baseUrl}comparison-and-vault-tradeoffs.svg`}
+                    alt="vibecode-anything v0.5.0 skeptical-engineer comparison matrix showing self-tests, LLM-as-judge, E2E/visual snapshots, API mocks, codegen, and scripts/fuzzers vs ~/.vibecode-vault/ holdouts, 128/128 vs 0/128 parity, and explicit non-fit boundaries"
+                    width={1120}
+                    height={460}
+                    style={{ aspectRatio: "1120 / 460" }}
+                    loading="lazy"
+                    className="h-auto w-full object-contain"
+                  />
+                </div>
+              </div>
+              <figcaption className="mt-3 text-xs leading-relaxed text-slate-400">
+                Contrasts <code className="font-mono text-cyan-300">~/.vibecode-vault/</code> holdouts,{" "}
+                <code className="font-mono text-emerald-300">128/128</code> vs{" "}
+                <code className="font-mono text-rose-300">0/128</code> mutant catch rate, and{" "}
+                <code className="font-mono text-cyan-300">--mode reskin</code> against single-layer tools,
+                while documenting explicit <code className="font-mono text-slate-200">Node.js &gt;= 20</code> and non-fit boundaries.
               </figcaption>
             </figure>
           </div>

@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything v0.5.0 Skeptical-Engineer Tradeoffs &amp; Vault Boundary</title>
+  <desc id="desc">Comparison matrix on origin/master v0.5.0 contrasting: 01 In-Repo and Judge Blind Spots (agent-written workspace tests with 0/128 caught, STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED, LLM-as-judge drift, and .snap --update rubber-stamping); 02 Single-Layer Silos (Postman/Pact/Prism HTTP-200 GraphQL traps, exotic-language codegen, and pixel locks breaking reskins); 03 v0.5.0 Differential Oracle plus External Vault (~/.vibecode-vault/ holdouts, SHA-256 CONTRACT_TAMPERED, --mode reskin WCAG 7.83:1 and regionIoU=1.00, 12 stripped exporters, 128/128 caught); and 04 Honest Non-Fit and Prerequisites (Node.js &gt;= 20, 0 runtime deps, unit/PBT for novel greenfield algorithms, LLM judge for prose, axe-core for DOM ARIA, OpenAPI Generator for 40+ exotic languages, optional Playwright, ffmpeg, sharp, and adb).</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.13"/>
+      <stop offset="50%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentRose" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E11D48"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#10B981"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#10B981"/>
+  <text x="40" y="34.5" class="sans" font-size="14.5" font-weight="700" fill="#F8FAFC">Skeptical-Engineer Tradeoffs &amp; Vault</text>
+
+  <rect x="392" y="19" width="174" height="22" rx="11" fill="#064E3B" stroke="#10B981" stroke-width="1"/>
+  <text x="479" y="33.5" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#6EE7B7">v0.5.0 · origin/master</text>
+
+  <!-- Header Right Badges -->
+  <rect x="650" y="19" width="134" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="717" y="33.5" text-anchor="middle" class="mono" font-size="9.6" fill="#CBD5E1">0 Deps · Node 20+</text>
+
+  <rect x="792" y="19" width="144" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="864" y="33.5" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#A7F3D0">128/128 vs 0/128</text>
+
+  <rect x="944" y="19" width="152" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1020" y="33.5" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#E0F2FE">31 CLI · 10 MCP</text>
+
+  <!-- Column 01: In-Repo and Judge Blind Spots -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentRose)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#4C0519"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FDA4AF">01</text>
+  <text x="74" y="107.5" class="sans" font-size="12.5" font-weight="700" fill="#F8FAFC">In-Repo &amp; Judge Blind Spots</text>
+  <text x="38" y="125" class="mono" font-size="7.8" fill="#94A3B8">shared write boundary · drift</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="66" rx="8" fill="#170C14" stroke="#F43F5E" stroke-opacity="0.55"/>
+  <text x="46" y="160" class="sans" font-size="10.2" font-weight="700" fill="#FDA4AF">Self-Tests (Agent-Written)</text>
+  <text x="46" y="175" class="mono" font-size="7.8" fill="#FCA5A5">Naive suite: 0/128 mutants caught</text>
+  <text x="46" y="188" class="mono" font-size="7.8" fill="#CBD5E1">STUB_CONSTANT_OUTPUT passes 4/4</text>
+  <text x="46" y="201" class="mono" font-size="7.8" fill="#94A3B8">Agent edits specs in same repo</text>
+
+  <rect x="36" y="218" width="220" height="66" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="234" class="sans" font-size="10.2" font-weight="700" fill="#E2E8F0">LLM-as-Judge &amp; Eval Wrappers</text>
+  <text x="46" y="249" class="mono" font-size="7.8" fill="#FCA5A5">Stochastic rubric drift + cost</text>
+  <text x="46" y="262" class="mono" font-size="7.8" fill="#CBD5E1">Misses exit-0 math/schema bugs</text>
+  <text x="46" y="275" class="mono" font-size="7.8" fill="#94A3B8">No SHA-256 tamper seal or vault</text>
+
+  <rect x="36" y="292" width="220" height="68" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="308" class="sans" font-size="10.2" font-weight="700" fill="#E2E8F0">Snapshots &amp; E2E Scripts</text>
+  <text x="46" y="323" class="mono" font-size="7.8" fill="#FCA5A5">.snap --update rubber-stamps drift</text>
+  <text x="46" y="336" class="mono" font-size="7.8" fill="#CBD5E1">Pixel locks break on dark reskins</text>
+  <text x="46" y="349" class="mono" font-size="7.8" fill="#94A3B8">No pure-Node WCAG or 3x3 brief</text>
+
+  <!-- Connector 01 to 02 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- Column 02: Single-Layer Silos -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">02</text>
+  <text x="348" y="107.5" class="sans" font-size="12.5" font-weight="700" fill="#F8FAFC">Single-Layer Silos</text>
+  <text x="312" y="125" class="mono" font-size="7.8" fill="#94A3B8">api-only · codegen · fuzz silos</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="66" rx="8" fill="#161108" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="320" y="160" class="sans" font-size="10.2" font-weight="700" fill="#FDE68A">Postman, Pact, WireMock &amp; Prism</text>
+  <text x="320" y="175" class="mono" font-size="7.8" fill="#FBBF24">HTTP-200 GraphQL errors pass check</text>
+  <text x="320" y="188" class="mono" font-size="7.8" fill="#CBD5E1">No CLI/web/image parity routing</text>
+  <text x="320" y="201" class="mono" font-size="7.8" fill="#94A3B8">Mock fixtures expose test routes</text>
+
+  <rect x="310" y="218" width="220" height="66" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="234" class="sans" font-size="10.2" font-weight="700" fill="#E2E8F0">OpenAPI Gen, Orval &amp; Quicktype</text>
+  <text x="320" y="249" class="mono" font-size="7.8" fill="#FBBF24">OpenAPI-only; JVM or heavy npm</text>
+  <text x="320" y="262" class="mono" font-size="7.8" fill="#CBD5E1">Skips AsyncAPI/.proto/GraphQL</text>
+  <text x="320" y="275" class="mono" font-size="7.8" fill="#94A3B8">No live oracle or vault stripping</text>
+
+  <rect x="310" y="292" width="220" height="68" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="308" class="sans" font-size="10.2" font-weight="700" fill="#E2E8F0">Rewrite Scripts, PBT &amp; Fuzzers</text>
+  <text x="320" y="323" class="mono" font-size="7.8" fill="#FBBF24">Bash curl scripts flake on TZ/ANSI</text>
+  <text x="320" y="336" class="mono" font-size="7.8" fill="#CBD5E1">In-repo fuzzers miss cross-domain</text>
+  <text x="320" y="349" class="mono" font-size="7.8" fill="#94A3B8">No reverse-import --affected gate</text>
+
+  <!-- Connector 02 to 03 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#10B981" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+
+  <!-- Column 03: v0.5.0 Differential Oracle + Vault -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#10B981" stroke-opacity="0.7" stroke-width="1.3"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">03</text>
+  <text x="622" y="107.5" class="sans" font-size="12.5" font-weight="700" fill="#F8FAFC">v0.5.0 Oracle + Vault</text>
+  <text x="586" y="125" class="mono" font-size="7.8" fill="#6EE7B7">128/128 caught · $0 LLM verify</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="66" rx="8" fill="#092119" stroke="#10B981" stroke-opacity="0.8"/>
+  <text x="594" y="160" class="sans" font-size="10.2" font-weight="700" fill="#A7F3D0">External Holdout Vault + Seal</text>
+  <text x="594" y="175" class="mono" font-size="7.8" fill="#6EE7B7">~/.vibecode-vault/&lt;sha256-16&gt;/</text>
+  <text x="594" y="188" class="mono" font-size="7.8" fill="#CBD5E1">CONTRACT_TAMPERED on spec edits</text>
+  <text x="594" y="201" class="mono" font-size="7.8" fill="#94A3B8">2.20x --cache keeps holdouts live</text>
+
+  <rect x="584" y="218" width="220" height="66" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="234" class="sans" font-size="10.2" font-weight="700" fill="#E2E8F0">Semantic Visual &amp; Responsive</text>
+  <text x="594" y="249" class="mono" font-size="7.8" fill="#7DD3FC">--mode reskin: regionIoU=1.00 OK</text>
+  <text x="594" y="262" class="mono" font-size="7.8" fill="#6EE7B7">WCAG 7.83:1 pass vs 1.41:1 fail</text>
+  <text x="594" y="275" class="mono" font-size="7.8" fill="#94A3B8">390x844 · 768x1024 · 1440x900</text>
+
+  <rect x="584" y="292" width="220" height="68" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="308" class="sans" font-size="10.2" font-weight="700" fill="#E2E8F0">8 Domains · 11 Formats · 12 Exports</text>
+  <text x="594" y="323" class="mono" font-size="7.8" fill="#7DD3FC">ingest --from-tests + 11 APIs</text>
+  <text x="594" y="336" class="mono" font-size="7.8" fill="#6EE7B7">12 stripped exporters · --affected</text>
+  <text x="594" y="349" class="mono" font-size="7.8" fill="#94A3B8">diagnose --brief &lt;= 2400 chars</text>
+
+  <!-- Connector 03 to 04 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- Column 04: Honest Non-Fit and Prerequisites -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">04</text>
+  <text x="896" y="107.5" class="sans" font-size="12.5" font-weight="700" fill="#F8FAFC">Non-Fit &amp; Prerequisites</text>
+  <text x="860" y="125" class="mono" font-size="7.8" fill="#94A3B8">keep the right tool for each job</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="66" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-opacity="0.7"/>
+  <text x="868" y="160" class="sans" font-size="10.2" font-weight="700" fill="#7DD3FC">Use Unit / PBT / Fuzzers For:</text>
+  <text x="868" y="175" class="mono" font-size="7.8" fill="#E0F2FE">Novel algorithms with no baseline</text>
+  <text x="868" y="188" class="mono" font-size="7.8" fill="#CBD5E1">fast-check / Hypothesis invariants</text>
+  <text x="868" y="201" class="mono" font-size="7.8" fill="#94A3B8">AFL++ / libFuzzer memory crashes</text>
+
+  <rect x="858" y="218" width="226" height="66" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="234" class="sans" font-size="10.2" font-weight="700" fill="#E2E8F0">Use Specialized Tools For:</text>
+  <text x="868" y="249" class="mono" font-size="7.8" fill="#CBD5E1">Prose / RAG tone -&gt; LLM-as-judge</text>
+  <text x="868" y="262" class="mono" font-size="7.8" fill="#CBD5E1">Full DOM ARIA -&gt; pair axe-core</text>
+  <text x="868" y="275" class="mono" font-size="7.8" fill="#94A3B8">40+ exotic SDKs -&gt; OpenAPI Gen</text>
+
+  <rect x="858" y="292" width="226" height="68" rx="8" fill="#091521" stroke="#334155"/>
+  <text x="868" y="308" class="sans" font-size="10.2" font-weight="700" fill="#FDE68A">Runtime &amp; Trust Prerequisites</text>
+  <text x="868" y="323" class="mono" font-size="7.8" fill="#6EE7B7">Node.js &gt;= 20 · 0 runtime deps</text>
+  <text x="868" y="336" class="mono" font-size="7.8" fill="#CBD5E1">Optional: Playwright/ffmpeg/sharp</text>
+  <text x="868" y="349" class="mono" font-size="7.8" fill="#94A3B8">Separate OS/CI user for hard lock</text>
+
+  <!-- Footer Tradeoff Summary Bar -->
+  <rect x="24" y="390" width="1072" height="50" rx="10" fill="#0B1220" stroke="#1E293B" stroke-width="1.2"/>
+  <text x="40" y="411" class="mono" font-size="8.6" font-weight="700" fill="#6EE7B7">Verify offline:</text>
+  <text x="128" y="411" class="mono" font-size="8.6" fill="#E2E8F0">node examples/14-caught-ai-cheating/run.ts --pretty · node benchmarks/run.ts · npx vibecode-anything setup</text>
+  <text x="40" y="428" class="mono" font-size="8.2" fill="#94A3B8">Same-UID local agent has $HOME read unless isolated in CI/container · Pact Broker wins 20+-team async governance · Chromatic wins Storybook review</text>
+</svg>

@@ -11,6 +11,7 @@ import type { CaseStudyId } from "./data/caseStudiesData";
 import type { ReportTabId } from "./data/reportExplorerData";
 import type { GoldfishLoopId } from "./data/goldfishMcpData";
 import type { MultiDomainMatrixId } from "./data/multiDomainMatrixData";
+import type { ComparisonId } from "./data/comparisonsData";
 
 const QuickstartStrip = lazy(() =>
   import("./components/QuickstartStrip").then((m) => ({ default: m.QuickstartStrip }))
@@ -61,6 +62,11 @@ const GoldfishMcpShowcase = lazy(() =>
 const MultiDomainMatrixShowcase = lazy(() =>
   import("./components/MultiDomainMatrixShowcase").then((m) => ({
     default: m.MultiDomainMatrixShowcase,
+  }))
+);
+const ComparisonMatrixShowcase = lazy(() =>
+  import("./components/ComparisonMatrixShowcase").then((m) => ({
+    default: m.ComparisonMatrixShowcase,
   }))
 );
 const Footer = lazy(() =>
@@ -133,6 +139,15 @@ export const VALID_MATRIX_IDS = [
   "impact-plugins",
 ] as const satisfies readonly MultiDomainMatrixId[];
 
+export const VALID_COMPARE_IDS = [
+  "self-tests",
+  "llm-judge",
+  "e2e-snapshot",
+  "api-mocks",
+  "codegen",
+  "scripts-fuzz",
+] as const satisfies readonly ComparisonId[];
+
 const VALID_DOMAINS = new Set<DomainKey>(VALID_DOMAIN_IDS);
 const VALID_CHEAT_CASES = new Set<CheatCaseId>(VALID_CHEAT_IDS);
 const VALID_WORKBENCH_TABS = new Set<WorkbenchTabId>(VALID_WORKBENCH_IDS);
@@ -140,6 +155,7 @@ const VALID_CASE_STUDIES = new Set<CaseStudyId>(VALID_CASE_IDS);
 const VALID_REPORTS = new Set<ReportTabId>(VALID_REPORT_IDS);
 const VALID_LOOPS = new Set<GoldfishLoopId>(VALID_LOOP_IDS);
 const VALID_MATRICES = new Set<MultiDomainMatrixId>(VALID_MATRIX_IDS);
+const VALID_COMPARES = new Set<ComparisonId>(VALID_COMPARE_IDS);
 
 const PLAIN_SECTION_HASHES = new Set([
   "hero",
@@ -156,6 +172,7 @@ const PLAIN_SECTION_HASHES = new Set([
   "ecosystem",
   "goldfish-loop",
   "multidomain-matrix",
+  "comparisons",
 ]);
 
 type ParsedDeepLink =
@@ -166,6 +183,7 @@ type ParsedDeepLink =
   | { kind: "report"; tab: ReportTabId }
   | { kind: "loop"; loopId: GoldfishLoopId }
   | { kind: "matrix"; matrixId: MultiDomainMatrixId }
+  | { kind: "compare"; compareId: ComparisonId }
   | { kind: "section"; selector: string }
   | null;
 
@@ -199,6 +217,10 @@ function parseDeepLinkHash(rawHash: string): ParsedDeepLink {
   if (trimmed.startsWith("matrix=")) {
     const candidate = trimmed.slice("matrix=".length) as MultiDomainMatrixId;
     return VALID_MATRICES.has(candidate) ? { kind: "matrix", matrixId: candidate } : null;
+  }
+  if (trimmed.startsWith("compare=")) {
+    const candidate = trimmed.slice("compare=".length) as ComparisonId;
+    return VALID_COMPARES.has(candidate) ? { kind: "compare", compareId: candidate } : null;
   }
   if (PLAIN_SECTION_HASHES.has(trimmed)) {
     return { kind: "section", selector: `#${trimmed}` };
@@ -282,6 +304,11 @@ export function App() {
     if (typeof window === "undefined") return "target-map-vars";
     const parsed = parseDeepLinkHash(window.location.hash);
     return parsed?.kind === "matrix" ? parsed.matrixId : "target-map-vars";
+  });
+  const [activeCompareId, setActiveCompareId] = useState<ComparisonId>(() => {
+    if (typeof window === "undefined") return "self-tests";
+    const parsed = parseDeepLinkHash(window.location.hash);
+    return parsed?.kind === "compare" ? parsed.compareId : "self-tests";
   });
   const [bugByDomain, setBugByDomain] = useState<Record<DomainKey, boolean>>(INITIAL_DOMAIN_BUGS);
   const [runSignal, setRunSignal] = useState(0);
@@ -453,6 +480,9 @@ export function App() {
       } else if (parsed.kind === "matrix") {
         setActiveMatrixId(parsed.matrixId);
         runScroll("#multidomain-matrix");
+      } else if (parsed.kind === "compare") {
+        setActiveCompareId(parsed.compareId);
+        runScroll("#comparisons");
       } else if (parsed.kind === "section") {
         runScroll(parsed.selector);
       }
@@ -550,6 +580,17 @@ export function App() {
   const handleSelectMatrixFromPalette = (matrixId: MultiDomainMatrixId) => {
     handleSelectMatrixId(matrixId);
     scrollToSection("#multidomain-matrix");
+  };
+
+  const handleSelectCompareId = (compareId: ComparisonId) => {
+    if (!VALID_COMPARES.has(compareId)) return;
+    setActiveCompareId(compareId);
+    window.history.replaceState(null, "", `#compare=${compareId}`);
+  };
+
+  const handleSelectCompareFromPalette = (compareId: ComparisonId) => {
+    handleSelectCompareId(compareId);
+    scrollToSection("#comparisons");
   };
 
   const handleToggleDomainBug = (domain: DomainKey) => {
@@ -780,6 +821,21 @@ export function App() {
           >
             <MultiDomainMatrixShowcase activeId={activeMatrixId} onSelectId={handleSelectMatrixId} />
           </Suspense>
+
+          <Suspense
+            fallback={
+              <SectionFallback
+                id="comparisons"
+                minHeight="780px"
+                label="Loading Skeptical-Engineer Comparison Matrix"
+              />
+            }
+          >
+            <ComparisonMatrixShowcase
+              selectedCompareId={activeCompareId}
+              onSelectCompare={handleSelectCompareId}
+            />
+          </Suspense>
         </main>
 
         <Suspense
@@ -811,6 +867,7 @@ export function App() {
               onSelectReportTab={handleSelectReportTabFromPalette}
               onSelectLoopMode={handleSelectLoopFromPalette}
               onSelectMatrixMode={handleSelectMatrixFromPalette}
+              onSelectCompare={handleSelectCompareFromPalette}
             />
           </Suspense>
         )}

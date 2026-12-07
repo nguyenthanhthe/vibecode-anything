@@ -2525,11 +2525,11 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
     "OraclePlayground.tsx must keep copyTimerRef separate from simulation timersRef"
   );
 
-  // 3. Dynamic all-16 SVG parity, XML comment safety, contrast & site/dist/ mirror check
+  // 3. Dynamic all-SVG parity, XML comment safety, contrast & site/dist/ mirror check
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 21, `Expected 21 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 21, `Expected 21 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 22, `Expected 22 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 22, `Expected 22 SVGs in site/public/, got ${publicSvgs.length}`);
 
   let mirroredCount = 0;
   for (const assetPath of assetSvgs) {
@@ -2544,7 +2544,7 @@ test("Cycle 18 periodic audit: form-control a11y, non-blocking clipboard & timer
       );
     }
   }
-  assert.equal(mirroredCount, 19, `Expected 19 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 20, `Expected 20 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -3025,11 +3025,11 @@ test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferr
     `site/index.html JSON-LD featureList[2] must mention llms.txt and servers, got "${exporterFeature}"`
   );
 
-  // 3. Dynamic all-18 SVG parity (including site/public/og-image.svg + 16 mirrored SVGs), contrast, XML comments & XSS safety
+  // 3. Dynamic all-SVG parity (including site/public/og-image.svg + mirrored SVGs), contrast, XML comments & XSS safety
   const assetSvgs = walkFiles(ASSETS_DIR, new Set([".svg"])).sort();
   const publicSvgs = walkFiles(SITE_PUBLIC_DIR, new Set([".svg"])).sort();
-  assert.equal(assetSvgs.length, 21, `Expected 21 SVGs in assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 21, `Expected 21 SVGs in site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 22, `Expected 22 SVGs in assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 22, `Expected 22 SVGs in site/public/, got ${publicSvgs.length}`);
   assert.equal(
     fs.existsSync(path.join(SITE_PUBLIC_DIR, "og-image.svg")),
     true,
@@ -3049,7 +3049,7 @@ test("Cycle 21 periodic audit: button type=, target=_blank rel=noopener noreferr
       );
     }
   }
-  assert.equal(mirroredCount, 19, `Expected 19 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 20, `Expected 20 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   const distBuilt = fs.existsSync(SITE_DIST_INDEX_PATH);
   for (const svgPath of [...assetSvgs, ...publicSvgs]) {
@@ -3373,8 +3373,8 @@ test("Cycle 23 [MKT-C23] ex-reskin-wcag wiring, OraclePlayground 3x3 spatial hea
   const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
   assert.equal(
     stripImgTags.length,
-    13,
-    `Expected exact 13 <img> tags (5 Live + 8 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
+    14,
+    `Expected exact 14 <img> tags (6 Live + 8 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
   );
   const c23ImgMatch = stripSource.match(/<img\b[^>]*reskin-wcag-spatial-proof\.svg[\s\S]*?\/>/);
   assert.ok(c23ImgMatch, "Expected <img> tag for reskin-wcag-spatial-proof.svg in VisualArchitectureStrip.tsx");
@@ -3482,7 +3482,7 @@ test("Cycle 23 [MKT-C23] ex-reskin-wcag wiring, OraclePlayground 3x3 spatial hea
 test("Cycle 24 periodic audit: all 8 tablists static aria-controls + tabIndex={0}, WebGLErrorBoundary ARIA role separation, docs/index.html <= 85.5 KB, and entry JS < 40 KiB", () => {
   const componentsDir = path.join(SITE_DIR, "src", "components");
 
-  // 1. All 8 tabbed showcase components use static aria-controls matching role="tabpanel" id + tabIndex={0}
+  // 1. All 9 tabbed showcase components use static aria-controls matching role="tabpanel" id + tabIndex={0}
   const tabbedComponents: Array<{ file: string; panelId: string }> = [
     { file: "CaughtCheatingShowcase.tsx", panelId: "cheat-panel" },
     { file: "CaseStudiesShowcase.tsx", panelId: "case-panel" },
@@ -3492,6 +3492,7 @@ test("Cycle 24 periodic audit: all 8 tablists static aria-controls + tabIndex={0
     { file: "EcosystemHub.tsx", panelId: "ecosystem-panel" },
     { file: "GoldfishMcpShowcase.tsx", panelId: "goldfish-loop-panel" },
     { file: "MultiDomainMatrixShowcase.tsx", panelId: "multidomain-matrix-panel" },
+    { file: "ComparisonMatrixShowcase.tsx", panelId: "comparison-panel" },
   ];
 
   for (const { file, panelId } of tabbedComponents) {
@@ -3651,8 +3652,8 @@ test("Cycle 25 [SHIP-T2M-C8] preview-cycle8-webhook-poll wiring, async-webhook-p
   const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
   assert.equal(
     stripImgTags.length,
-    13,
-    `Expected exact 13 <img> tags (5 Live + 8 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
+    14,
+    `Expected exact 14 <img> tags (6 Live + 8 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
   );
   const c25ImgMatch = stripSource.match(/<img\b[^>]*async-webhook-poll-preview\.svg[\s\S]*?\/>/);
   assert.ok(c25ImgMatch, "Expected <img> tag for async-webhook-poll-preview.svg in VisualArchitectureStrip.tsx");
@@ -3773,6 +3774,305 @@ test("Cycle 25 [SHIP-T2M-C8] preview-cycle8-webhook-poll wiring, async-webhook-p
     assert.ok(
       entrySize < 40_960,
       `Cycle 25 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
+    );
+  }
+});
+
+test("Cycle 26 [MKT-C26] ComparisonMatrixShowcase #comparisons/#compare= wiring, WAI-ARIA, comparison-and-vault-tradeoffs.svg bounds/parity, docs/index.html <= 85.5 KB, and entry JS < 40 KiB", () => {
+  const siteSrcDir = path.join(SITE_DIR, "src");
+  const compDataPath = path.join(siteSrcDir, "data", "comparisonsData.ts");
+  const compCompPath = path.join(siteSrcDir, "components", "ComparisonMatrixShowcase.tsx");
+  const appSource = fs.readFileSync(path.join(siteSrcDir, "App.tsx"), "utf8");
+  const paletteSource = fs.readFileSync(path.join(siteSrcDir, "components", "CommandPalette.tsx"), "utf8");
+  const quickstartSource = fs.readFileSync(path.join(siteSrcDir, "components", "QuickstartStrip.tsx"), "utf8");
+  const stripSource = fs.readFileSync(path.join(siteSrcDir, "components", "VisualArchitectureStrip.tsx"), "utf8");
+
+  assert.equal(fs.existsSync(compDataPath), true, "Expected site/src/data/comparisonsData.ts to exist");
+  assert.equal(fs.existsSync(compCompPath), true, "Expected site/src/components/ComparisonMatrixShowcase.tsx to exist");
+
+  const compDataSource = fs.readFileSync(compDataPath, "utf8");
+  const compCompSource = fs.readFileSync(compCompPath, "utf8");
+
+  // 1. App.tsx VALID_COMPARE_IDS (6) === COMPARISON_ITEMS IDs (6), PLAIN_SECTION_HASHES, #compare= deep-linking, and lazy ComparisonMatrixShowcase
+  const validCompareIdsMatch = appSource.match(/export const VALID_COMPARE_IDS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(validCompareIdsMatch, "Expected VALID_COMPARE_IDS export in site/src/App.tsx");
+  const appCompareIds = [...validCompareIdsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  assert.equal(appCompareIds.length, 6, `Expected 6 VALID_COMPARE_IDS entries in App.tsx, got ${appCompareIds.length}`);
+
+  const compDataBlock = compDataSource.match(
+    /export const COMPARISON_ITEMS(?::\s*(?:readonly\s+)?ComparisonItem\[\])?\s*=\s*\[([\s\S]*?)\n\];/
+  );
+  assert.ok(compDataBlock, "Expected COMPARISON_ITEMS export in site/src/data/comparisonsData.ts");
+  const dataCompareIds = [...compDataBlock[1].matchAll(/\n  \{\r?\n    id:\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.equal(
+    dataCompareIds.length,
+    6,
+    `Expected 6 COMPARISON_ITEMS entries in comparisonsData.ts, got ${dataCompareIds.length}`
+  );
+  assert.deepEqual(
+    appCompareIds,
+    dataCompareIds,
+    "VALID_COMPARE_IDS in App.tsx must match COMPARISON_ITEMS IDs in comparisonsData.ts"
+  );
+
+  const plainHashesMatch = appSource.match(/const PLAIN_SECTION_HASHES\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(plainHashesMatch, "Expected PLAIN_SECTION_HASHES in site/src/App.tsx");
+  assert.ok(
+    plainHashesMatch[1].includes('"comparisons"'),
+    'PLAIN_SECTION_HASHES in site/src/App.tsx must include "comparisons"'
+  );
+  assert.ok(appSource.includes("#compare="), "site/src/App.tsx must support #compare= URL hash deep-linking");
+  assert.match(
+    appSource,
+    /const\s+ComparisonMatrixShowcase\s*=\s*lazy\(/,
+    "site/src/App.tsx must lazy-load ComparisonMatrixShowcase via React.lazy("
+  );
+  assert.match(
+    appSource,
+    /<Suspense\b[\s\S]*?<ComparisonMatrixShowcase\b/,
+    "site/src/App.tsx must wrap ComparisonMatrixShowcase in <Suspense>"
+  );
+  assert.ok(appSource.includes("onSelectCompare"), "site/src/App.tsx must wire onSelectCompare into CommandPalette");
+
+  // 2. ComparisonMatrixShowcase.tsx WAI-ARIA tablist, controls, hooks, explicit button types, SVG aria-hidden, and contrast
+  assert.match(
+    compCompSource,
+    /\bid=["']comparisons["']/,
+    'ComparisonMatrixShowcase.tsx must expose id="comparisons"'
+  );
+  assert.ok(
+    compCompSource.includes('data-testid="comparisons-section"'),
+    'ComparisonMatrixShowcase.tsx must expose data-testid="comparisons-section"'
+  );
+  assert.ok(
+    compCompSource.includes('role="tablist"'),
+    'ComparisonMatrixShowcase.tsx must declare role="tablist"'
+  );
+  assert.ok(
+    compCompSource.includes("COMPARISON_ITEMS.map"),
+    "ComparisonMatrixShowcase.tsx must render all 6 COMPARISON_ITEMS tabs via COMPARISON_ITEMS.map"
+  );
+  assert.equal(
+    /\baria-controls=\{/.test(compCompSource),
+    false,
+    "ComparisonMatrixShowcase.tsx must use static aria-controls=\"comparison-panel\" (not dynamic template)"
+  );
+
+  const compTabButtons = extractJsxOpeningTags(compCompSource, "button").filter((tag) =>
+    /\brole=["']tab["']/.test(tag)
+  );
+  assert.ok(compTabButtons.length >= 1, 'ComparisonMatrixShowcase.tsx must declare role="tab" button');
+  for (const btnTag of compTabButtons) {
+    assert.match(
+      btnTag,
+      /\baria-controls=["']comparison-panel["']/,
+      `ComparisonMatrixShowcase.tsx role="tab" button must declare static aria-controls="comparison-panel": ${btnTag}`
+    );
+  }
+
+  const compTabPanels = extractJsxOpeningTags(compCompSource, "div").filter((tag) =>
+    /\brole=["']tabpanel["']/.test(tag)
+  );
+  assert.equal(
+    compTabPanels.length,
+    1,
+    `ComparisonMatrixShowcase.tsx must contain exactly 1 role="tabpanel" div, got ${compTabPanels.length}`
+  );
+  assert.match(
+    compTabPanels[0],
+    /\bid=["']comparison-panel["']/,
+    'ComparisonMatrixShowcase.tsx role="tabpanel" must declare id="comparison-panel"'
+  );
+  assert.match(
+    compTabPanels[0],
+    /\btabIndex=\{0\}/,
+    'ComparisonMatrixShowcase.tsx role="tabpanel" must declare tabIndex={0}'
+  );
+
+  for (const keyToken of ["ArrowRight", "ArrowLeft", "Home", "End"]) {
+    assert.ok(
+      compCompSource.includes(keyToken),
+      `ComparisonMatrixShowcase.tsx must handle ${keyToken} keyboard navigation`
+    );
+  }
+  for (const hook of ["comparisons-copy-link", "comparisons-copy-cmd", "comparison-tab-"]) {
+    assert.ok(
+      compCompSource.includes(hook),
+      `ComparisonMatrixShowcase.tsx must expose hook "${hook}"`
+    );
+  }
+  for (const btnTag of extractJsxOpeningTags(compCompSource, "button")) {
+    assert.match(
+      btnTag,
+      /\btype=["']button["']/,
+      `ComparisonMatrixShowcase.tsx <button> must declare explicit type="button": ${btnTag}`
+    );
+  }
+  for (const svgTag of extractJsxOpeningTags(compCompSource, "svg")) {
+    assert.ok(
+      /\baria-hidden=["']true["']/.test(svgTag) || /\brole=["']img["']/.test(svgTag),
+      `ComparisonMatrixShowcase.tsx inline <svg> must declare aria-hidden="true" or role="img": ${svgTag}`
+    );
+  }
+  assert.equal(
+    /\btext-slate-(?:500|600)\b/.test(compCompSource),
+    false,
+    "ComparisonMatrixShowcase.tsx must not use low-contrast text-slate-500 or text-slate-600"
+  );
+
+  // 3. CommandPalette.tsx and QuickstartStrip.tsx wiring
+  assert.ok(paletteSource.includes("onSelectCompare"), "CommandPalette.tsx must accept onSelectCompare");
+  assert.ok(paletteSource.includes("nav-comparisons"), 'CommandPalette.tsx must wire "nav-comparisons"');
+  for (const compareId of appCompareIds) {
+    assert.ok(
+      paletteSource.includes(`compare-${compareId}`),
+      `CommandPalette.tsx must wire "compare-${compareId}"`
+    );
+  }
+  assert.ok(
+    quickstartSource.includes('data-testid="quickstart-comparisons-link"'),
+    'QuickstartStrip.tsx must expose data-testid="quickstart-comparisons-link"'
+  );
+  assert.ok(
+    quickstartSource.includes('href="#comparisons"'),
+    'QuickstartStrip.tsx must link to href="#comparisons"'
+  );
+
+  // 4. VisualArchitectureStrip.tsx renders comparison-and-vault-tradeoffs.svg + 14 <img> tags (6 Live + 8 Preview) + balanced Live grid
+  assert.ok(
+    stripSource.includes("comparison-and-vault-tradeoffs.svg"),
+    "VisualArchitectureStrip.tsx must render comparison-and-vault-tradeoffs.svg"
+  );
+  const grid2Matches = stripSource.match(/\blg:grid-cols-2\b/g) ?? [];
+  assert.equal(
+    grid2Matches.length,
+    2,
+    `Expected exact 2 lg:grid-cols-2 grids in VisualArchitectureStrip.tsx, got ${grid2Matches.length}`
+  );
+  assert.equal(/\blg:grid-cols-3\b/.test(stripSource), false, "VisualArchitectureStrip.tsx must keep 0 lg:grid-cols-3 grids");
+  const stripImgTags = [...stripSource.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0]);
+  assert.equal(
+    stripImgTags.length,
+    14,
+    `Expected exact 14 <img> tags (6 Live + 8 Preview) in VisualArchitectureStrip.tsx, got ${stripImgTags.length}`
+  );
+  const c26ImgMatch = stripSource.match(/<img\b[^>]*comparison-and-vault-tradeoffs\.svg[\s\S]*?\/>/);
+  assert.ok(c26ImgMatch, "Expected <img> tag for comparison-and-vault-tradeoffs.svg in VisualArchitectureStrip.tsx");
+  assert.match(c26ImgMatch[0], /\bwidth=\{?1120\}?/, "comparison-and-vault-tradeoffs.svg <img> must declare width={1120}");
+  assert.match(c26ImgMatch[0], /\bheight=\{?460\}?/, "comparison-and-vault-tradeoffs.svg <img> must declare height={460}");
+  assert.match(c26ImgMatch[0], /\baspectRatio\s*:/, "comparison-and-vault-tradeoffs.svg <img> must declare aspectRatio");
+  assert.match(c26ImgMatch[0], /\bloading=["']lazy["']/, 'comparison-and-vault-tradeoffs.svg <img> must declare loading="lazy"');
+
+  const reskinFigureStart = stripSource.indexOf("Visual Reskin, WCAG 2.1 AA/AAA, Responsive &amp; 3x3 Spatial Triage");
+  const c26FigureStart = stripSource.indexOf("comparison-and-vault-tradeoffs.svg");
+  assert.ok(reskinFigureStart !== -1 && c26FigureStart !== -1 && reskinFigureStart < c26FigureStart);
+  const reskinFigureSlice = stripSource.slice(Math.max(0, reskinFigureStart - 220), c26FigureStart);
+  assert.equal(
+    reskinFigureSlice.includes("lg:col-span-2"),
+    false,
+    "VisualArchitectureStrip.tsx must remove lg:col-span-2 from reskin-wcag-spatial-proof.svg figure"
+  );
+
+  // 5. comparison-and-vault-tradeoffs.svg parity, dimensions, a11y, origin/master purity, contrast, XML--, XSS, and dense .mono font-size < 8.5
+  const assetSvgPath = path.join(ASSETS_DIR, "comparison-and-vault-tradeoffs.svg");
+  const publicSvgPath = path.join(SITE_PUBLIC_DIR, "comparison-and-vault-tradeoffs.svg");
+  assert.equal(fs.existsSync(assetSvgPath), true, "Expected assets/comparison-and-vault-tradeoffs.svg to exist");
+  assert.equal(fs.existsSync(publicSvgPath), true, "Expected site/public/comparison-and-vault-tradeoffs.svg to exist");
+  const assetSvgNorm = fs.readFileSync(assetSvgPath, "utf8").replace(/\r\n/g, "\n");
+  const publicSvgNorm = fs.readFileSync(publicSvgPath, "utf8").replace(/\r\n/g, "\n");
+  assert.equal(
+    publicSvgNorm,
+    assetSvgNorm,
+    "site/public/comparison-and-vault-tradeoffs.svg must be byte-identical (LF-normalized) to assets/comparison-and-vault-tradeoffs.svg"
+  );
+  const distSvgPath = path.join(SITE_DIR, "dist", "comparison-and-vault-tradeoffs.svg");
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    assert.equal(fs.existsSync(distSvgPath), true, "Expected site/dist/comparison-and-vault-tradeoffs.svg when built");
+    const distSvgNorm = fs.readFileSync(distSvgPath, "utf8").replace(/\r\n/g, "\n");
+    assert.equal(
+      distSvgNorm,
+      assetSvgNorm,
+      "site/dist/comparison-and-vault-tradeoffs.svg must be byte-identical (LF-normalized) to assets/comparison-and-vault-tradeoffs.svg"
+    );
+  }
+
+  assert.match(assetSvgNorm, /viewBox=["']0 0 1120 460["']/, 'comparison-and-vault-tradeoffs.svg must declare viewBox="0 0 1120 460"');
+  assert.match(assetSvgNorm, /\bwidth=["']1120["']/, 'comparison-and-vault-tradeoffs.svg must declare width="1120"');
+  assert.match(assetSvgNorm, /\bheight=["']460["']/, 'comparison-and-vault-tradeoffs.svg must declare height="460"');
+  assert.match(assetSvgNorm, /\brole=["']img["']/, 'comparison-and-vault-tradeoffs.svg must declare role="img"');
+  assert.match(assetSvgNorm, /<title\b/, "comparison-and-vault-tradeoffs.svg must declare <title>");
+  assert.match(assetSvgNorm, /<desc\b/, "comparison-and-vault-tradeoffs.svg must declare <desc>");
+  assert.ok(assetSvgNorm.includes("v0.5.0"), "comparison-and-vault-tradeoffs.svg must reference v0.5.0");
+  assert.ok(assetSvgNorm.includes("origin/master"), "comparison-and-vault-tradeoffs.svg must reference origin/master");
+  assert.equal(/\bPreview\b/i.test(assetSvgNorm), false, "comparison-and-vault-tradeoffs.svg must not contain Preview");
+  assert.equal(assetSvgNorm.includes("feat/team-technical"), false, "comparison-and-vault-tradeoffs.svg must not contain feat/team-technical");
+  assert.equal(
+    /#(?:475569|64748b)/i.test(assetSvgNorm),
+    false,
+    "comparison-and-vault-tradeoffs.svg must not use low-contrast #475569/#64748b"
+  );
+  for (const commentMatch of assetSvgNorm.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.equal(
+      commentMatch[1].includes("--"),
+      false,
+      `comparison-and-vault-tradeoffs.svg XML comment must not contain "--": <!--${commentMatch[1]}-->`
+    );
+  }
+  assert.equal(/<script\b/i.test(assetSvgNorm), false, "comparison-and-vault-tradeoffs.svg must not contain <script>");
+  assert.equal(/\bon(?:load|error|click|mouseover|focus)\s*=/i.test(assetSvgNorm), false, "comparison-and-vault-tradeoffs.svg must not contain inline event handlers");
+  assert.equal(/javascript:/i.test(assetSvgNorm), false, "comparison-and-vault-tradeoffs.svg must not contain javascript: URIs");
+  assert.equal(/<foreignObject\b/i.test(assetSvgNorm), false, "comparison-and-vault-tradeoffs.svg must not contain <foreignObject>");
+  assert.equal(/(?:xlink:href|href|src)\s*=\s*["']https?:/i.test(assetSvgNorm), false, "comparison-and-vault-tradeoffs.svg must not contain external http(s) URLs");
+
+  const c26MonoTexts = [...assetSvgNorm.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].filter((m) => {
+    const attrs = m[1];
+    const yMatch = attrs.match(/\by=["']([0-9.]+)["']/);
+    const y = yMatch ? Number(yMatch[1]) : 0;
+    const plain = m[2].replace(/<[^>]+>/g, "").trim();
+    return /\bclass=["'][^"']*\bmono\b[^"']*["']/.test(attrs) && y >= 130 && y <= 390 && plain.length >= 28;
+  });
+  assert.ok(
+    c26MonoTexts.length >= 4,
+    `Expected >= 4 dense .mono rows in comparison-and-vault-tradeoffs.svg, got ${c26MonoTexts.length}`
+  );
+  for (const m of c26MonoTexts) {
+    const fontSizeMatch = m[1].match(/\bfont-size=["']([0-9.]+)["']/);
+    assert.ok(fontSizeMatch, `Expected numeric font-size on dense SVG row: ${m[2]}`);
+    const fontSize = Number(fontSizeMatch[1]);
+    assert.ok(
+      Number.isFinite(fontSize) && fontSize < 8.5,
+      `Dense .mono SVG row "${m[2].trim()}" in comparison-and-vault-tradeoffs.svg must keep font-size < 8.5, got ${fontSize}`
+    );
+  }
+
+  // 6. docs/index.html <= 85,500 B & entry JS < 40,960 B with 0 heavy modulepreloads
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 26 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+
+  if (fs.existsSync(SITE_DIST_INDEX_PATH)) {
+    const distHtml = fs.readFileSync(SITE_DIST_INDEX_PATH, "utf8");
+    const preloads = [...distHtml.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)].map((m) => m[0]);
+    for (const link of preloads) {
+      assert.equal(
+        /(?:three|gsap|lenis)/i.test(link),
+        false,
+        `Cycle 26 site/dist/index.html must not preload heavy chunk: ${link}`
+      );
+    }
+    const distAssetsDir = path.join(SITE_DIR, "dist", "assets");
+    const entryFiles = fs
+      .readdirSync(distAssetsDir)
+      .filter((f) => /^index-.*\.js$/i.test(f));
+    assert.equal(entryFiles.length, 1, `Expected 1 entry index-*.js file, got ${entryFiles.join(", ")}`);
+    const entrySize = fs.statSync(path.join(distAssetsDir, entryFiles[0])).size;
+    assert.ok(
+      entrySize < 40_960,
+      `Cycle 26 entry bundle ${entryFiles[0]} must be strictly < 40,960 bytes (40 KiB), got ${entrySize} bytes`
     );
   }
 });

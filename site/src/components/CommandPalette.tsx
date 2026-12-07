@@ -18,6 +18,7 @@ import type { CaseStudyId } from "../data/caseStudiesData";
 import type { ReportTabId } from "../data/reportExplorerData";
 import type { GoldfishLoopId } from "../data/goldfishMcpData";
 import type { MultiDomainMatrixId } from "../data/multiDomainMatrixData";
+import type { ComparisonId } from "../data/comparisonsData";
 
 interface CommandItem {
   id: string;
@@ -45,6 +46,7 @@ interface CommandPaletteProps {
   onSelectReportTab?: (tab: ReportTabId) => void;
   onSelectLoopMode?: (id: GoldfishLoopId) => void;
   onSelectMatrixMode?: (id: MultiDomainMatrixId) => void;
+  onSelectCompare?: (id: ComparisonId) => void;
 }
 
 export function CommandPalette({
@@ -63,6 +65,7 @@ export function CommandPalette({
   onSelectReportTab,
   onSelectLoopMode,
   onSelectMatrixMode,
+  onSelectCompare,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -668,6 +671,110 @@ export function CommandPalette({
             onClose();
           } else {
             navigateToSection("#multidomain-matrix");
+          }
+        },
+      },
+      {
+        id: "nav-comparisons",
+        group: "Navigation",
+        label: "Jump to Skeptical-Engineer Comparison Matrix",
+        detail: "v0.5.0 GA tradeoffs vs self-tests, LLM-judge, E2E/snapshots, mocks, codegen & scripts",
+        keywords: "comparisons tradeoffs skeptical self-tests llm-judge snapshot e2e mocks codegen scripts",
+        action: () => navigateToSection("#comparisons"),
+      },
+      {
+        id: "compare-self-tests",
+        group: "Navigation",
+        label: "Compare: vs. Agent-Written Workspace Tests",
+        detail: "~/.vibecode-vault/ isolation, STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED & CONTRACT_TAMPERED",
+        keywords: "compare self tests vitest jest pytest holdout vault overfit tamper",
+        action: () => {
+          if (onSelectCompare) {
+            skipRestoreFocusRef.current = true;
+            onSelectCompare("self-tests");
+            onClose();
+          } else {
+            navigateToSection("#comparisons");
+          }
+        },
+      },
+      {
+        id: "compare-llm-judge",
+        group: "Navigation",
+        label: "Compare: vs. LLM-as-Judge & AI Eval Harnesses",
+        detail: "0 LLM calls in verify, 128/128 vs 0/128, lint --strength & diagnose --brief",
+        keywords: "compare llm judge promptfoo deepeval stochastic deterministic",
+        action: () => {
+          if (onSelectCompare) {
+            skipRestoreFocusRef.current = true;
+            onSelectCompare("llm-judge");
+            onClose();
+          } else {
+            navigateToSection("#comparisons");
+          }
+        },
+      },
+      {
+        id: "compare-e2e-snapshot",
+        group: "Navigation",
+        label: "Compare: vs. Snapshots, Playwright & Chromatic/axe",
+        detail: "--mode reskin regionIoU=1.00, pure-Node WCAG 2.1 AA/AAA & 390x844 responsive triage",
+        keywords: "compare e2e snapshot playwright chromatic axe reskin wcag",
+        action: () => {
+          if (onSelectCompare) {
+            skipRestoreFocusRef.current = true;
+            onSelectCompare("e2e-snapshot");
+            onClose();
+          } else {
+            navigateToSection("#comparisons");
+          }
+        },
+      },
+      {
+        id: "compare-api-mocks",
+        group: "Navigation",
+        label: "Compare: vs. Postman, Pact, WireMock & Prism",
+        detail: "11 API formats, holdout-stripped mock, --target-map, http_stream & ws_protocol",
+        keywords: "compare api mocks postman pact wiremock prism openapi asyncapi proto",
+        action: () => {
+          if (onSelectCompare) {
+            skipRestoreFocusRef.current = true;
+            onSelectCompare("api-mocks");
+            onClose();
+          } else {
+            navigateToSection("#comparisons");
+          }
+        },
+      },
+      {
+        id: "compare-codegen",
+        group: "Navigation",
+        label: "Compare: vs. OpenAPI Generator, Orval & Quicktype",
+        detail: "0 JVM, 12 stripped exporters & export-schema --strict __proto__ guards",
+        keywords: "compare codegen openapi generator orval quicktype export-client export-schema",
+        action: () => {
+          if (onSelectCompare) {
+            skipRestoreFocusRef.current = true;
+            onSelectCompare("codegen");
+            onClose();
+          } else {
+            navigateToSection("#comparisons");
+          }
+        },
+      },
+      {
+        id: "compare-scripts-fuzz",
+        group: "Navigation",
+        label: "Compare: vs. Hand-Rolled Scripts & PBT / Fuzzers",
+        detail: "discover, lock --check SHA-256, verify --affected --target-map & confined --plugin .mjs",
+        keywords: "compare scripts fuzz fast-check hypothesis lock check affected plugin",
+        action: () => {
+          if (onSelectCompare) {
+            skipRestoreFocusRef.current = true;
+            onSelectCompare("scripts-fuzz");
+            onClose();
+          } else {
+            navigateToSection("#comparisons");
           }
         },
       },

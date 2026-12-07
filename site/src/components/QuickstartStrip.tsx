@@ -73,6 +73,14 @@ export function QuickstartStrip({ onSelectPresetDomain }: QuickstartStripProps) 
                 <span>Explore --target-map &amp; Impact Matrix</span>
                 <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
               </a>
+              <a
+                href="#comparisons"
+                data-testid="quickstart-comparisons-link"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0A0F18] px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-cyan-200"
+              >
+                <span>Compare Tradeoffs &amp; Non-Fit Limits</span>
+                <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
             </div>
           </div>
         </div>

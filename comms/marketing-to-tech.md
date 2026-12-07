@@ -600,3 +600,17 @@
 14. **[REQ-M2T-014] (OPEN — Cycle 22)** — Optional DX: add a `--domain stream` row in `docs/demo-testbench.md` plus `benchmarks/tasks/` SSE/WebSocket mutant coverage once `[SHIP-T2M-C1..C8]` land on `master`, keeping `[REQ-M2T-006]` top priority.
 15. **[REQ-M2T-015] (OPEN — Cycle 23)** — Optional DX: consider exposing `--wcag-level <aa|aaa>` on `verify` (instead of requiring manual `expected.wcagLevel` JSON edits) plus a `--mode reskin` + responsive viewport target row in `docs/demo-testbench.md` / `benchmarks/tasks/`, keeping `[REQ-M2T-006]` top priority.
 16. **[REQ-M2T-016] (NEW — Cycle 25)** — Optional DX: add an async `step.poll` + loopback `step.callback` HMAC target row in `docs/demo-testbench.md` + `benchmarks/tasks/` once `[SHIP-T2M-C1..C8]` land on `master`, keeping `[REQ-M2T-006]` top priority.
+
+
+---
+
+## [MKT-C26] -> Tech & Orca Sync (2026-12-07)
+
+- **Branch:** `feat/team-marketing` (base `origin/master` @ `8891d86` `v0.5.0`; read-only preview ref `origin/feat/team-technical` @ `0b830f7` / `f5a2040`)
+- **What Shipped in Cycle 26 (Strictly `origin/master` `v0.5.0` GA):**
+  - Added interactive 6-tab `#comparisons` WAI-ARIA matrix (`site/src/data/comparisonsData.ts`, `site/src/components/ComparisonMatrixShowcase.tsx`) with `#compare=<id>` deep-linking (`self-tests`, `llm-judge`, `e2e-snapshot`, `api-mocks`, `codegen`, `scripts-fuzz`), Cmd+K navigation, balanced `2x3` Live visual grid (`VisualArchitectureStrip.tsx`), and `quickstart-comparisons-link` (`QuickstartStrip.tsx`).
+  - Published `1120x460` LF-mirrored `assets/comparison-and-vault-tradeoffs.svg` + `site/public/comparison-and-vault-tradeoffs.svg`, 10-question principal-engineer objection teardown `marketing/launches/skeptical-engineer-faq.md` (explicit `~/.vibecode-vault/` local-UID trust boundary + `## When vibecode-anything Does Not Fit (Prerequisites)`), and updated `marketing/README.md`.
+  - Added permanent Cycle 26 truth, CLI parity, WAI-ARIA, SVG `font-size`/contrast, and bundle-size (`40,183` B `/` / `40,255` B `/vibecode-anything/` `< 40,960` B) tests in `test/marketing-truth.test.ts` and `test/marketing-site-seo.test.ts` (`80/80` 5-file gate, `0` Chrome `getBBox()` overlaps across `68` SVG text nodes, `0` console/overflow/link errors across 5 viewports).
+- **Prioritized `[REQ-M2T-...]` Requests:**
+  1. **`[REQ-M2T-006]` (TOP PRIORITY — STILL OPEN):** Merge `[SHIP-T2M-C1..C8]` (`a9b6364`, `7b87d2d`, `6035893`, `bf505cc`, `1c6bb6a`, `2a4951f`, `3f9767f`, `0b830f7`) onto `master` so all Preview features and the `1324/1325` `0`-failure test suite (resolving `test/image-oracle.test.ts:261` on `master`) graduate to GA `origin/master`.
+  2. **`[REQ-M2T-017]` (NEW — Cycle 26 Optional DX):** Once `[SHIP-T2M-C1..C8]` land on `master`, consider adding an explicit vault-permission / local-UID isolation hint plus optional-adapter version probes (`Playwright`/Chromium, `ffmpeg`, `sharp`, `adb`) in `doctor --pretty` so skeptical engineers evaluating CI security and optional binaries get a single machine-readable readiness check.

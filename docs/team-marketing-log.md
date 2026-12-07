@@ -889,3 +889,31 @@
 - **Gate 2 — Cold-Start Review & Empirical Challenger Chrome QA:**
   - Cold-Start Reviewer: **PASS** (`0` blocking issues).
   - Empirical Challenger Chrome QA (`1440x900`, `1024x768`, `375x812`, `prefers-reduced-motion: reduce`, `#case=preview-cycle8-webhook-poll`, `Ctrl+K`, `50/50` tabs `0` dangling `aria-controls`, `13/13` `<img>` loaded, `assets/async-webhook-poll-preview.svg` `65` `<text>` / `0` `getBBox()` overflows / `minRightMarginPx=8`, and `52` `.md` `0` broken links): **PASS** (`0` blocking issues).
+
+
+---
+
+## [MKT-C26] Cycle 26 — Interactive Skeptical-Engineer Comparison Matrix, Objection Teardown & Migration Proof (`origin/master` `v0.5.0` GA) (2026-12-07)
+
+- **Branch:** `feat/team-marketing` (branched from `origin/master` @ `8891d86` `v0.5.0`)
+- **Preview Source Reference (read-only, NOT merged):** `origin/feat/team-technical` @ `0b830f7` / sync `f5a2040`
+- **Truth Scope:** Strictly **`origin/master` `v0.5.0` GA** (`0` runtime dependencies, `Node.js >= 20`, `31` CLI subcommands, `10` MCP tools, `8` core domains, `11` API ingestion formats, `12` zero-dep exporters, `128 / 128` caught vs `0 / 128` naive baseline across `18` tasks / `80` invariants / `9` categories, `2.20x` CI / `2.66x` local `--cache`). Zero Preview tokens or flags in Cycle 26 deliverables; `docs/index.html` (`85,287` B) and `docs/demo/index.html` (`72,557` B) remain strictly untouched.
+
+### Cycle 26 Deliverables (M1 + M2 + M3)
+
+#### M1 — Interactive `#comparisons` Matrix, `#compare=<id>` Deep-Linking, Cmd+K Actions & `2x3` Live Visual Grid (`site/src/`)
+- **`site/src/data/comparisonsData.ts` & `site/src/components/ComparisonMatrixShowcase.tsx`:** Added 6 `origin/master` `v0.5.0` GA comparisons (`self-tests`, `llm-judge`, `e2e-snapshot`, `api-mocks`, `codegen`, `scripts-fuzz`), each with `5` engineering axes, `3` caught subtle bugs/loopholes, `3` explicit non-fit caveats/prerequisites, verified `marketing/comparisons/*.md` links, and `origin/master`-valid CLI + offline reproducer commands. Built accessible WAI-ARIA `tablist` (`6` `role="tab"` buttons with static `aria-controls="comparison-panel"`, `ArrowRight`/`ArrowLeft`/`Home`/`End` keyboard focus management, `1` `role="tabpanel"` `tabIndex={0}`), `comparisons-copy-link` / `comparisons-copy-cmd` / `comparisons-copy-repro` with `clearTimeout` cleanup, `aria-live="polite"`, `overflow-x-auto` table wrapper, `type="button"` on all buttons, `aria-hidden="true"` on inline icons, and zero `text-slate-500`/`text-slate-600`.
+- **`site/src/App.tsx`, `site/src/components/CommandPalette.tsx`, `site/src/components/VisualArchitectureStrip.tsx`, `site/src/components/QuickstartStrip.tsx`:** Exported `VALID_COMPARE_IDS`, added `"comparisons"` to `PLAIN_SECTION_HASHES`, wired `#compare=<id>` deep-linking + lazy-loaded `<ComparisonMatrixShowcase />`, added `nav-comparisons` & all `6` `compare-<id>` Cmd+K actions, added `quickstart-comparisons-link` (`#comparisons`), and balanced the `Live on master` `2x3` visual grid (`6` Live + `8` Preview = `14` `<img>` tags, `2` `lg:grid-cols-2`, `0` `lg:grid-cols-3`).
+
+#### M2 — Tradeoff & Vault-Boundary SVG, 10-Q Skeptical-Engineer FAQ & Index (`assets/`, `site/public/`, `marketing/`)
+- **`assets/comparison-and-vault-tradeoffs.svg` & `site/public/comparison-and-vault-tradeoffs.svg`:** Created byte-identical LF-normalized `15,321`-byte `1120x460` 4-column diagram (`01 In-Repo & Judge Blind Spots`, `02 Single-Layer Silos`, `03 v0.5.0 Oracle + Vault`, `04 Non-Fit & Prerequisites`), badged `v0.5.0 · origin/master`, `0 Deps · Node 20+`, `128/128 vs 0/128`, `31 CLI · 10 MCP`, with `68` `<text>` elements (`0` Chrome `getBBox()` overlaps/clipping, min right margin `8px`), all dense `.mono` rows `font-size="7.8"` (`< 8.5`), `0` `--` in XML comments, and `>= #94a3b8` text contrast.
+- **`marketing/launches/skeptical-engineer-faq.md` & `marketing/README.md`:** Added 10-question principal-engineer objection teardown (`## Q1:`..`## Q10:`) with top-15 runnable commands (`node examples/14-caught-ai-cheating/run.ts --pretty`, `node benchmarks/run.ts`, `npx vibecode-anything setup`), embedded `../../assets/comparison-and-vault-tradeoffs.svg`, explicit `~/.vibecode-vault/` local-UID trust boundary disclosure, mandatory `## When vibecode-anything Does Not Fit (Prerequisites)` section, `19` resolved relative links (`0` broken), and indexed both deliverables in `marketing/README.md` (`74` resolved relative links, `0` broken).
+
+#### M3 — Permanent Cycle 26 Truth & SEO/A11y Guards (`test/marketing-truth.test.ts`, `test/marketing-site-seo.test.ts`)
+- Registered `skeptical-engineer-faq.md`, `comparisonsData.ts`, and `ComparisonMatrixShowcase.tsx` in `STRICT_MASTER_ONLY_FILES`; updated corpus/SVG/mirror/strip/tablist counts (`52` corpus `.md`, `53` total `.md`, `22` `assets/*.svg`, `20` mirrored SVGs, `14` `VisualArchitectureStrip` `<img>` tags, `9` tablists); added permanent Cycle 26 truth, WAI-ARIA, SVG bounds/contrast, FAQ, and entry-bundle/docs guards.
+
+### Verification Evidence (Gate 1 & Gate 2)
+- **`npm run build`**, **`npm run typecheck:all`**, **`npm --prefix site run typecheck`**, and dual-base **`npm --prefix site run build`** (`/` -> `40,183` B; `/vibecode-anything/` -> `40,255` B; both `< 40,960` B with `0` `three`/`gsap`/`lenis` preloads): all exit `0`.
+- **5-File Targeted Test Gate** (`pages-site.test.ts`, `demo-report.test.ts`, `v05-features.test.ts`, `marketing-truth.test.ts`, `marketing-site-seo.test.ts`): **`80 / 80` pass**, `0` fail, `0` skipped.
+- **Full `npm test`:** Quarantined `test/image-oracle.test.ts:261` (`sharp` installed in local env) remains the sole deterministic pre-existing failure (`87/87` sequential E2E/gauntlet pass, `45/46` sequential core/adversarial pass).
+- **Gate 2 Cold-Start Reviewer & Empirical Chrome QA:** **PASS** — `68/68` SVG `getBBox()` text elements clean (`0` overlap/clipping), `5` viewports (`1440x900`, `1024x768`, `768x1024`, `390x844`, `375x812` + `prefers-reduced-motion: reduce`) with `0` console/page/asset errors, `0` horizontal overflow, `9/9` tablists valid (`56` tabs, `0` dangling `aria-controls`), `#compare=llm-judge` deep-link, keyboard `ArrowRight`/`ArrowLeft`/`Home`/`End`, copy actions, `Ctrl+K` CommandPalette, and `103` total relative/doc links (`0` broken).

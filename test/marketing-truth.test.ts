@@ -193,6 +193,9 @@ const STRICT_MASTER_ONLY_FILES = [
   "site/src/components/MultiDomainMatrixShowcase.tsx",
   "site/src/components/OraclePlayground.tsx",
   "docs/index.html",
+  "marketing/launches/skeptical-engineer-faq.md",
+  "site/src/data/comparisonsData.ts",
+  "site/src/components/ComparisonMatrixShowcase.tsx",
 ] as const;
 
 function hasFileLevelPreviewBanner(rel: string, content: string): boolean {
@@ -4284,7 +4287,7 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
   const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
 
-  // 1. 100% marketing/README.md indexing: 51 corpus .md + 52 total .md + 21 assets/*.svg
+  // 1. 100% marketing/README.md indexing: 52 corpus .md + 53 total .md + 22 assets/*.svg
   const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
   const corpusMdFiles: string[] = [];
   for (const sub of indexedSubdirs) {
@@ -4292,8 +4295,8 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   }
   assert.equal(
     corpusMdFiles.length,
-    51,
-    `Expected exact 51 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+    52,
+    `Expected exact 52 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
   );
   for (const abs of corpusMdFiles) {
     const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
@@ -4306,15 +4309,15 @@ test("Cycle 21 periodic audit: 100% 45 .md + 18 SVGs indexed, 0 broken relative 
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.equal(
     allMarketingMdFiles.length,
-    52,
-    `Expected exact 52 total marketing/**/*.md files (51 corpus + README.md), got ${allMarketingMdFiles.length}`
+    53,
+    `Expected exact 53 total marketing/**/*.md files (52 corpus + README.md), got ${allMarketingMdFiles.length}`
   );
 
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.equal(assetSvgs.length, 21, `Expected exact 21 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.equal(assetSvgs.length, 22, `Expected exact 22 .svg files under assets/, got ${assetSvgs.length}`);
   for (const svgName of assetSvgs) {
     assert.ok(
       marketingReadme.includes(`../assets/${svgName}`) || marketingReadme.includes(`assets/${svgName}`),
@@ -4903,7 +4906,7 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
   const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
   const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
 
-  // 1. 51 corpus .md + 1 README.md = 52 total .md, 100% indexed in marketing/README.md
+  // 1. 52 corpus .md + 1 README.md = 53 total .md, 100% indexed in marketing/README.md
   const indexedSubdirs = ["launches", "comparisons", "guides", "readme-proposals"];
   const corpusMdFiles: string[] = [];
   for (const sub of indexedSubdirs) {
@@ -4911,8 +4914,8 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
   }
   assert.equal(
     corpusMdFiles.length,
-    51,
-    `Expected exact 51 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
+    52,
+    `Expected exact 52 corpus markdown files across marketing/{launches,comparisons,guides,readme-proposals}/, got ${corpusMdFiles.length}`
   );
   for (const abs of corpusMdFiles) {
     const relFromMarketing = path.relative(MARKETING_DIR, abs).replace(/\\/g, "/");
@@ -4925,11 +4928,11 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
   const allMarketingMdFiles = walkFiles(MARKETING_DIR, new Set([".md"]));
   assert.equal(
     allMarketingMdFiles.length,
-    52,
-    `Expected exact 52 total marketing/**/*.md files (51 corpus + README.md), got ${allMarketingMdFiles.length}`
+    53,
+    `Expected exact 53 total marketing/**/*.md files (52 corpus + README.md), got ${allMarketingMdFiles.length}`
   );
 
-  // 2. 21 assets/*.svg + 21 site/public/*.svg (19 byte-identical mirrored), 100% indexed in marketing/README.md
+  // 2. 22 assets/*.svg + 22 site/public/*.svg (20 byte-identical mirrored), 100% indexed in marketing/README.md
   const assetSvgs = fs
     .readdirSync(path.join(ROOT, "assets"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
@@ -4938,8 +4941,8 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
     .readdirSync(path.join(ROOT, "site", "public"))
     .filter((f) => f.toLowerCase().endsWith(".svg"))
     .sort();
-  assert.equal(assetSvgs.length, 21, `Expected exact 21 .svg files under assets/, got ${assetSvgs.length}`);
-  assert.equal(publicSvgs.length, 21, `Expected exact 21 .svg files under site/public/, got ${publicSvgs.length}`);
+  assert.equal(assetSvgs.length, 22, `Expected exact 22 .svg files under assets/, got ${assetSvgs.length}`);
+  assert.equal(publicSvgs.length, 22, `Expected exact 22 .svg files under site/public/, got ${publicSvgs.length}`);
   let mirroredCount = 0;
   for (const svgName of assetSvgs) {
     assert.ok(
@@ -4956,7 +4959,7 @@ test("Cycle 24 periodic audit: 50 marketing/**/*.md, 20/20 SVGs (18 mirrored), 1
       );
     }
   }
-  assert.equal(mirroredCount, 19, `Expected 19 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
+  assert.equal(mirroredCount, 20, `Expected 20 mirrored SVGs between assets/ and site/public/, got ${mirroredCount}`);
 
   // 3. 0 broken relative links across all 52 marketing/**/*.md (>= 72 in README) and docs/index.html
   let readmeResolvedLinks = 0;
@@ -5290,6 +5293,287 @@ test("Cycle 25 [SHIP-T2M-C8] async job polling, loopback webhooks, HMAC, ingest 
       docsHtml.includes(forbidden),
       false,
       `docs/index.html must remain strictly origin/master without Preview token "${forbidden}"`
+    );
+  }
+});
+
+test("Cycle 26 [MKT-C26] origin/master v0.5.0 skeptical-engineer FAQ, comparisonsData.ts 6-tab CLI/truth parity, README index, and frozen docs pages", () => {
+  const masterCli = loadCliSurface();
+  const previewCli = loadTechnicalPreviewSurface(masterCli);
+  const actionableRe = /(?:vibecode-anything\s+|npx\s+vibecode-anything|\bnode\s+|examples\/|benchmarks\/)/;
+
+  const forbiddenPreviewTokens = [
+    "feat/team-technical",
+    "vibecode-anything record",
+    "vibecode-anything compare",
+    "--serve",
+    "--wait-on",
+    "--serve-timeout",
+    "--domain mcp",
+    "--domain stream",
+    "--strict-query",
+    "--ref",
+    "--normalize",
+    "--save",
+    "step.poll",
+    "step.callback",
+    "diff --with",
+    "0b830f7",
+    "3f9767f",
+    "2a4951f",
+    "1c6bb6a",
+    "bf505cc",
+    "6035893",
+    "7b87d2d",
+    "a9b6364",
+  ];
+  const fluffRe =
+    /\b(?:game-changer|revolutionary|unlocks?|supercharges?|seamless(?:ly)?|blazing(?:ly)?|next-gen|empowers?|effortless(?:ly)?|cutting-edge|paradigm|silver\s+bullet|best-in-class|enterprise-grade)\b/i;
+  const subtlePufferyRe =
+    /\b(?:magic(?:al(?:ly)?)?|zero-config|killer|ultimate|insane|mind-blowing|unrivaled|unmatched|world-class|state-of-the-art|bulletproof|foolproof|frictionless|10x|100x)\b/i;
+
+  // 1. marketing/README.md indexes launches/skeptical-engineer-faq.md & ../assets/comparison-and-vault-tradeoffs.svg with 0 broken relative links
+  const marketingReadmePath = path.join(MARKETING_DIR, "README.md");
+  const marketingReadme = fs.readFileSync(marketingReadmePath, "utf8");
+  for (const indexToken of [
+    "launches/skeptical-engineer-faq.md",
+    "../assets/comparison-and-vault-tradeoffs.svg",
+  ]) {
+    assert.ok(marketingReadme.includes(indexToken), `marketing/README.md must index "${indexToken}"`);
+  }
+  for (const match of marketingReadme.replace(/```[\s\S]*?```/g, "").matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+    const rawTarget = match[1].trim().replace(/\s+["'][^"']*["']\s*$/, "");
+    if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+    const cleanPath = rawTarget.split("#")[0].split("?")[0];
+    if (!cleanPath) continue;
+    const resolved = path.resolve(MARKETING_DIR, cleanPath);
+    assert.equal(fs.existsSync(resolved), true, `Broken relative link in marketing/README.md: "${rawTarget}" -> ${resolved}`);
+  }
+
+  // 2. marketing/launches/skeptical-engineer-faq.md: top-15 runnable cmd, SVG embed, >=10 Q&As, prerequisites, Node >=20, parity, 0 Preview/fluff
+  const faqRel = "marketing/launches/skeptical-engineer-faq.md";
+  const faqAbs = path.join(ROOT, faqRel);
+  assert.equal(fs.existsSync(faqAbs), true, `Expected ${faqRel} to exist`);
+  const faqContent = fs.readFileSync(faqAbs, "utf8");
+
+  const faqTop15 = faqContent
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .slice(0, 15)
+    .join("\n");
+  assert.match(faqTop15, actionableRe, `${faqRel} must include a runnable command in its top 15 non-empty lines`);
+  assert.ok(
+    faqTop15.includes("examples/14-caught-ai-cheating/run.ts") ||
+      faqTop15.includes("benchmarks/run.ts") ||
+      faqTop15.includes("vibecode-anything setup"),
+    `${faqRel} top 15 non-empty lines must include a concrete verification command`
+  );
+  assert.ok(
+    faqContent.includes("comparison-and-vault-tradeoffs.svg"),
+    `${faqRel} must embed comparison-and-vault-tradeoffs.svg`
+  );
+
+  const qaHeadings = [...faqContent.matchAll(/^#{2,3}\s+(?:Q\d+[:.]|\d+\.)\s+\S+/gm)];
+  assert.ok(qaHeadings.length >= 10, `Expected >= 10 Q&A headings in ${faqRel}, got ${qaHeadings.length}`);
+  assert.ok(
+    faqContent.includes("When vibecode-anything Does Not Fit (Prerequisites)"),
+    `${faqRel} must include "When vibecode-anything Does Not Fit (Prerequisites)"`
+  );
+  assert.match(
+    faqContent,
+    /Node(?:\.js)?\s*`?>=\s*20(?:\.0\.0)?/i,
+    `${faqRel} must document Node.js >= 20 prerequisite`
+  );
+  assert.match(faqContent, /128\s*\/\s*128/, `${faqRel} must cite 128/128 benchmark parity`);
+  assert.match(faqContent, /\b0\s*\/\s*128\b/, `${faqRel} must cite 0/128 naive baseline`);
+  assert.match(faqContent, /\b0\s+runtime\s+dependencies\b/i, `${faqRel} must cite 0 runtime dependencies`);
+
+  for (const token of forbiddenPreviewTokens) {
+    assert.equal(
+      faqContent.includes(token),
+      false,
+      `${faqRel} must remain strictly origin/master without Preview token "${token}"`
+    );
+  }
+  const faqFluff = faqContent.match(fluffRe);
+  assert.equal(faqFluff?.[0] ?? null, null, `Found banned fluff term "${faqFluff?.[0]}" in ${faqRel}`);
+  const faqPuffery = faqContent.match(subtlePufferyRe);
+  assert.equal(faqPuffery?.[0] ?? null, null, `Found banned puffery term "${faqPuffery?.[0]}" in ${faqRel}`);
+
+  for (const match of faqContent.replace(/```[\s\S]*?```/g, "").matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+    const rawTarget = match[1].trim().replace(/\s+["'][^"']*["']\s*$/, "");
+    if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+    const cleanPath = rawTarget.split("#")[0].split("?")[0];
+    if (!cleanPath) continue;
+    const resolved = path.resolve(path.dirname(faqAbs), cleanPath);
+    assert.equal(fs.existsSync(resolved), true, `Broken relative link in ${faqRel}: "${rawTarget}" -> ${resolved}`);
+  }
+
+  let faqCmdCount = 0;
+  for (const seg of extractMarkdownCodeSegments(faqContent)) {
+    for (const inv of extractInvocationsFromCommandText(faqRel, seg.text, seg.line, previewCli, () => false)) {
+      faqCmdCount++;
+      assert.equal(inv.previewScoped, false, `${faqRel}:${inv.line} must not be preview-scoped (${inv.raw})`);
+      if (inv.commandOrFlag.startsWith("-")) {
+        assert.ok(
+          masterCli.topFlags.has(inv.commandOrFlag),
+          `${faqRel}:${inv.line} unknown origin/master top-level flag "${inv.commandOrFlag}" (${inv.raw})`
+        );
+      } else {
+        assert.ok(
+          masterCli.commands.has(inv.commandOrFlag),
+          `${faqRel}:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+        );
+      }
+      for (const fl of inv.flags) {
+        assert.ok(
+          masterCli.allFlags.has(fl),
+          `${faqRel}:${inv.line} unknown origin/master CLI flag "--${fl}" (${inv.raw})`
+        );
+      }
+      assert.equal(
+        (inv.commandOrFlag === "watch" || inv.commandOrFlag === "flake") && inv.flags.includes("config"),
+        false,
+        `${faqRel}:${inv.line} must not pass --config to ${inv.commandOrFlag} on origin/master`
+      );
+      assert.equal(
+        inv.commandOrFlag === "verify" && inv.flags.includes("fs-diff"),
+        false,
+        `${faqRel}:${inv.line} must not pass --fs-diff to verify on origin/master`
+      );
+    }
+  }
+  assert.ok(faqCmdCount >= 3, `Expected >= 3 master CLI invocations in ${faqRel}, got ${faqCmdCount}`);
+
+  // 3. site/src/data/comparisonsData.ts: 6 ComparisonId entries, axes >=4, missedBugs >=3, honestCaveats >=3, valid docPath, masterCli parity, 0 Preview/fluff
+  const compDataRel = "site/src/data/comparisonsData.ts";
+  const compDataAbs = path.join(ROOT, compDataRel);
+  assert.equal(fs.existsSync(compDataAbs), true, `Expected ${compDataRel} to exist`);
+  const compDataSource = fs.readFileSync(compDataAbs, "utf8");
+  const compDataStripped = stripTsAndJsxComments(compDataSource);
+
+  for (const token of forbiddenPreviewTokens) {
+    assert.equal(
+      compDataSource.includes(token),
+      false,
+      `${compDataRel} must remain strictly origin/master without Preview token "${token}"`
+    );
+  }
+  const compFluff = compDataStripped.match(fluffRe);
+  assert.equal(compFluff?.[0] ?? null, null, `Found banned fluff term "${compFluff?.[0]}" in ${compDataRel}`);
+  const compPuffery = compDataStripped.match(subtlePufferyRe);
+  assert.equal(compPuffery?.[0] ?? null, null, `Found banned puffery term "${compPuffery?.[0]}" in ${compDataRel}`);
+
+  const expectedCompareIds = [
+    "self-tests",
+    "llm-judge",
+    "e2e-snapshot",
+    "api-mocks",
+    "codegen",
+    "scripts-fuzz",
+  ] as const;
+
+  const compArrayStart = compDataSource.indexOf("export const COMPARISON_ITEMS");
+  assert.ok(compArrayStart !== -1, `${compDataRel} must export COMPARISON_ITEMS`);
+  const compArraySource = compDataSource.slice(compArrayStart);
+
+  for (let idx = 0; idx < expectedCompareIds.length; idx++) {
+    const id = expectedCompareIds[idx];
+    const startToken = `id: "${id}"`;
+    const itemStart = compArraySource.indexOf(startToken);
+    assert.ok(itemStart !== -1, `${compDataRel} COMPARISON_ITEMS must define "${id}"`);
+    const nextId = expectedCompareIds[idx + 1];
+    const itemEnd = nextId ? compArraySource.indexOf(`id: "${nextId}"`, itemStart + startToken.length) : compArraySource.length;
+    assert.ok(itemEnd > itemStart, `${compDataRel} COMPARISON_ITEMS must preserve canonical order for "${id}"`);
+    const itemSlice = compArraySource.slice(itemStart, itemEnd);
+
+    const docPathMatch = itemSlice.match(/docPath:\s*"([^"]+)"/);
+    assert.ok(docPathMatch, `${compDataRel} "${id}" must define docPath`);
+    assert.ok(
+      docPathMatch[1].startsWith("marketing/comparisons/") && docPathMatch[1].endsWith(".md"),
+      `${compDataRel} "${id}" docPath must live under marketing/comparisons/*.md, got "${docPathMatch[1]}"`
+    );
+    assert.equal(
+      fs.existsSync(path.join(ROOT, docPathMatch[1])),
+      true,
+      `${compDataRel} "${id}" docPath does not exist: ${docPathMatch[1]}`
+    );
+
+    const axesMatch = itemSlice.match(/axes:\s*\[([\s\S]*?)\],\s*\r?\n\s*missedBugs:/);
+    assert.ok(axesMatch, `${compDataRel} "${id}" must define axes array`);
+    const axisCount = [...axesMatch[1].matchAll(/\baxis:\s*"/g)].length;
+    assert.ok(axisCount >= 4, `${compDataRel} "${id}" must define >= 4 axes rows, got ${axisCount}`);
+
+    const missedMatch = itemSlice.match(/missedBugs:\s*\[([\s\S]*?)\],\s*\r?\n\s*honestCaveats:/);
+    assert.ok(missedMatch, `${compDataRel} "${id}" must define missedBugs array`);
+    const missedItems = [...missedMatch[1].matchAll(/"([^"\n]+)"/g)];
+    assert.ok(missedItems.length >= 3, `${compDataRel} "${id}" must define >= 3 missedBugs, got ${missedItems.length}`);
+
+    const caveatsMatch = itemSlice.match(/honestCaveats:\s*\[([\s\S]*?)\]/);
+    assert.ok(caveatsMatch, `${compDataRel} "${id}" must define honestCaveats array`);
+    const caveatItems = [...caveatsMatch[1].matchAll(/"([^"\n]+)"/g)];
+    assert.ok(caveatItems.length >= 3, `${compDataRel} "${id}" must define >= 3 honestCaveats, got ${caveatItems.length}`);
+  }
+
+  let compCmdCount = 0;
+  for (const seg of extractTsStringAndCodeSegments(compDataSource)) {
+    for (const inv of extractInvocationsFromCommandText(compDataRel, seg.text, seg.line, previewCli, () => false)) {
+      compCmdCount++;
+      assert.equal(inv.previewScoped, false, `${compDataRel}:${inv.line} must not be preview-scoped (${inv.raw})`);
+      if (inv.commandOrFlag.startsWith("-")) {
+        assert.ok(
+          masterCli.topFlags.has(inv.commandOrFlag),
+          `${compDataRel}:${inv.line} unknown origin/master top-level flag "${inv.commandOrFlag}" (${inv.raw})`
+        );
+      } else {
+        assert.ok(
+          masterCli.commands.has(inv.commandOrFlag),
+          `${compDataRel}:${inv.line} unknown origin/master CLI subcommand "${inv.commandOrFlag}" (${inv.raw})`
+        );
+      }
+      for (const fl of inv.flags) {
+        assert.ok(
+          masterCli.allFlags.has(fl),
+          `${compDataRel}:${inv.line} unknown origin/master CLI flag "--${fl}" (${inv.raw})`
+        );
+      }
+      assert.equal(
+        (inv.commandOrFlag === "watch" || inv.commandOrFlag === "flake") && inv.flags.includes("config"),
+        false,
+        `${compDataRel}:${inv.line} must not pass --config to ${inv.commandOrFlag} on origin/master`
+      );
+      assert.equal(
+        inv.commandOrFlag === "verify" && inv.flags.includes("fs-diff"),
+        false,
+        `${compDataRel}:${inv.line} must not pass --fs-diff to verify on origin/master`
+      );
+    }
+  }
+  assert.ok(compCmdCount >= 6, `Expected >= 6 master CLI invocations in ${compDataRel}, got ${compCmdCount}`);
+
+  // 4. docs/index.html (<= 85,500 B) and docs/demo/index.html remain untouched and free of Preview tokens
+  const docsStat = fs.statSync(DOCS_INDEX_PATH);
+  assert.ok(
+    docsStat.size > 0 && docsStat.size <= 85_500,
+    `Cycle 26 docs/index.html must remain <= 85,500 bytes, got ${docsStat.size} bytes`
+  );
+  const docsHtml = fs.readFileSync(DOCS_INDEX_PATH, "utf8");
+  for (const forbidden of ["feat/team-technical", "0b830f7", "step.poll", "diff --with", "comparison-and-vault-tradeoffs"]) {
+    assert.equal(
+      docsHtml.includes(forbidden),
+      false,
+      `docs/index.html must remain untouched without "${forbidden}"`
+    );
+  }
+  const docsDemoPath = path.join(ROOT, "docs", "demo", "index.html");
+  assert.equal(fs.existsSync(docsDemoPath), true, "Expected docs/demo/index.html to exist");
+  const distDemoPath = path.join(ROOT, "site", "dist", "demo", "index.html");
+  if (fs.existsSync(distDemoPath)) {
+    assert.equal(
+      fs.readFileSync(docsDemoPath, "utf8").replace(/\r\n/g, "\n"),
+      fs.readFileSync(distDemoPath, "utf8").replace(/\r\n/g, "\n"),
+      "docs/demo/index.html must remain byte-identical (LF-normalized) to site/dist/demo/index.html"
     );
   }
 });
