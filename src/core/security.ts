@@ -756,6 +756,19 @@ export function hasVaultOrHoldoutSegment(relPath: string): boolean {
   return false;
 }
 
+function hasVaultDirectorySegment(relPath: string): boolean {
+  if (typeof relPath !== "string" || !relPath) return false;
+  const segments = relPath.split(/[/\\]+/).filter(Boolean).map((s) => s.toLowerCase());
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.includes(".vibecode-vault")) return true;
+    if (seg === ".vibecode" && i + 1 < segments.length && /^holdouts\.json(?:\.tmp)?$/i.test(segments[i + 1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectVaultRoots(): string[] {
   const roots: string[] = [];
   const addRoot = (raw: string): void => {
@@ -848,7 +861,7 @@ export function isInsideVaultDirectory(targetPath: string): boolean {
   const trimmed = targetPath.trim();
   if (UNSAFE_PATH_CONTROL_RE.test(trimmed)) return false;
   const expanded = expandLeadingTilde(trimmed);
-  if (hasVaultOrHoldoutSegment(trimmed) || hasVaultOrHoldoutSegment(expanded)) return true;
+  if (hasVaultDirectorySegment(trimmed) || hasVaultDirectorySegment(expanded)) return true;
 
   const normalizedTarget =
     process.platform === "win32" && expanded.startsWith("\\\\?\\")
@@ -859,7 +872,7 @@ export function isInsideVaultDirectory(targetPath: string): boolean {
 
   const viaAncestor = resolvePathViaExistingAncestor(resolved);
   if (viaAncestor) {
-    if (hasVaultOrHoldoutSegment(viaAncestor)) return true;
+    if (hasVaultDirectorySegment(viaAncestor)) return true;
     candidates.add(viaAncestor);
   }
 
@@ -868,14 +881,17 @@ export function isInsideVaultDirectory(targetPath: string): boolean {
     if (lstat.isSymbolicLink()) {
       const linkTarget = fs.readlinkSync(resolved);
       const resolvedLink = path.resolve(path.dirname(resolved), linkTarget);
-      if (hasVaultOrHoldoutSegment(resolvedLink)) return true;
+      if (hasVaultDirectorySegment(resolvedLink)) return true;
       candidates.add(resolvedLink);
       const linkViaAncestor = resolvePathViaExistingAncestor(resolvedLink);
       if (linkViaAncestor) {
-        if (hasVaultOrHoldoutSegment(linkViaAncestor)) return true;
+        if (hasVaultDirectorySegment(linkViaAncestor)) return true;
         candidates.add(linkViaAncestor);
       }
     }
+    const real = fs.realpathSync(resolved);
+    if (hasVaultDirectorySegment(real)) return true;
+    candidates.add(real);
   } catch {
     // ignore missing or inaccessible target path
   }

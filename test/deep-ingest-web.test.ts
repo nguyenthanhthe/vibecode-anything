@@ -313,10 +313,13 @@ test("explicit holdoutRoutes and auto 404 probe emit holdout invariants cleanly"
     );
     assert.deepEqual(res.sources[0]?.meta?.routes, ["/"]);
 
-    const secretInv = res.invariants.find((i) => i.id === "inv-web-holdout-secret-admin");
+    const secretInv = res.invariants.find((i) => i.holdout === true && i.input.path === "/secret-admin");
     assert.ok(secretInv);
+    assert.equal(secretInv.id, "inv-web-holdout-1");
     assert.equal(secretInv.holdout, true);
-    assert.equal(secretInv.holdoutHint, "Holdout route /secret-admin");
+    assert.equal(secretInv.holdoutHint, "Holdout web route probe #1");
+    assert.equal(secretInv.id.includes("secret-admin"), false);
+    assert.equal(secretInv.holdoutHint.includes("/secret-admin"), false);
     assert.equal(secretInv.expected.status, 200);
     assert.equal(secretInv.expected.titleContains, "Secret Admin");
     assert.equal(secretInv.tags.includes("holdout"), true);
@@ -344,7 +347,7 @@ test("explicit holdoutRoutes and auto 404 probe emit holdout invariants cleanly"
       (i) => i.input.path === "/secret-admin" || i.input.triggerPath === "/secret-admin" || i.input.urlPath === "/secret-admin"
     );
     assert.equal(holdoutInvs.length, 1);
-    assert.equal(holdoutInvs[0]?.id, "inv-web-holdout-secret-admin");
+    assert.equal(holdoutInvs[0]?.id, "inv-web-holdout-1");
     assert.equal(holdoutInvs[0]?.type, "web_route");
     assert.equal(holdoutInvs[0]?.holdout, true);
   } finally {
@@ -587,7 +590,7 @@ test("web auth header forwarding, secret stripping, storageState context, and ca
     assert.equal(passAuth.status, "pass", JSON.stringify(passAuth.failures));
     const expectedHash = crypto
       .createHash("sha256")
-      .update("Portal\nPortal Top Welcome".replace(/\s+/g, " ").trim(), "utf8")
+      .update("Portal\nTop Welcome".replace(/\s+/g, " ").trim(), "utf8")
       .digest("hex");
     assert.equal(passAuth.metrics?.candidateOutputHash, expectedHash);
 
@@ -806,7 +809,7 @@ test("SPA runtime checks: goto timeout fallback, interactiveLandmarks, pageerror
     assert.deepEqual(routeInv.expected.interactiveLandmarks, [
       { role: "button", tag: "button", name: "Create Task" },
       { role: "link", tag: "a", name: "Settings" },
-      { role: "dialog", tag: "div", name: "Confirm Modal" }
+      { role: "dialog", tag: "div", name: "Confirm Modal", altNames: ["Confirm"] }
     ]);
 
     // 1. Passing route with timeout recovery + interactiveLandmarks + candidateOutputHash

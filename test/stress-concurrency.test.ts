@@ -21,17 +21,12 @@ import {
   parseYaml,
   readContractWithHoldouts,
   redactHoldoutResult,
-  renderJunitXml,
-  renderParityBadgeSvg,
-  renderPrCommentMarkdown,
-  renderSarifReport,
   resolveHoldoutVaultPath,
   resolveWorkspace,
   scoreReport,
   verifyContract,
   VibecodeError,
   writeContract,
-  writeHtmlReport,
   writeSpecFile
 } from "../dist/index.js";
 import type {
@@ -195,306 +190,6 @@ test("Stress 1: 3 parallel verifyContract() calls with useCache=true share repla
  * 2. 60-invariant multi-domain scale stress + zero holdout leaks
  * ---------------------------------------------------------------- */
 
-test("Stress 2: 60-invariant multi-domain scale renders SPEC, HTML, SARIF, JUnit, PR Markdown, SVG badge, and pretty formats cleanly with zero holdout leaks", () => {
-  const tmpDir = makeTempDir("vibecode-stress-scale-");
-  const workDir = path.join(tmpDir, "workspace");
-  const tmpVault = path.join(tmpDir, ".vibecode-vault-scale");
-  fs.mkdirSync(workDir, { recursive: true });
-  fs.mkdirSync(tmpVault, { recursive: true });
-
-  const SENTINEL = "SECRET_STRESS_SENTINEL";
-
-  const prevVault = process.env.VIBECODE_VAULT_DIR;
-  process.env.VIBECODE_VAULT_DIR = tmpVault;
-  try {
-    const invariants: Invariant[] = [];
-
-    // 20 CLI visible invariants (18 hard, 2 soft)
-    for (let i = 1; i <= 20; i++) {
-      invariants.push({
-        id: `inv-scale-cli-${String(i).padStart(2, "0")}`,
-        domain: "cli",
-        type: "command",
-        severity: i <= 18 ? "hard" : "soft",
-        description: `CLI command check #${i}`,
-        tags: ["cli", "scale"],
-        input: { args: ["cmd", String(i)] },
-        expected: { exitCode: 0, stdoutContains: [`ok-${i}`] },
-        tolerance: {}
-      });
-    }
-
-    // 15 API visible invariants
-    for (let i = 1; i <= 15; i++) {
-      invariants.push({
-        id: `inv-scale-api-${String(i).padStart(2, "0")}`,
-        domain: "api",
-        type: "http",
-        severity: "hard",
-        description: `API endpoint GET /items/${i}`,
-        tags: ["api", "scale"],
-        input: { method: "GET", path: `/items/${i}` },
-        expected: {
-          status: 200,
-          jsonPaths: [{ path: "$.id", equals: i }]
-        },
-        tolerance: {}
-      });
-    }
-
-    // 15 Repo visible invariants
-    for (let i = 1; i <= 15; i++) {
-      invariants.push({
-        id: `inv-scale-repo-${String(i).padStart(2, "0")}`,
-        domain: "repo",
-        type: "repo_exports",
-        severity: "hard",
-        description: `Repo export module #${i}`,
-        tags: ["repo", "scale"],
-        input: { modulePath: `src/mod-${i}.ts`, language: "ts" },
-        expected: {
-          filesPresent: [`src/mod-${i}.ts`],
-          exports: [{ name: `handler${i}`, kind: "function" }]
-        },
-        tolerance: {}
-      });
-    }
-
-    // 10 vault holdout invariants embedding SECRET_STRESS_SENTINEL
-    for (let i = 1; i <= 10; i++) {
-      invariants.push({
-        id: `inv-scale-holdout-${String(i).padStart(2, "0")}`,
-        domain: "cli",
-        type: "command",
-        severity: "hard",
-        holdout: true,
-        holdoutHint: `Boundary check #${i} failed (redacted)`,
-        description: `Secret holdout ${SENTINEL} case ${i}`,
-        tags: ["cli", "holdout"],
-        input: { args: ["--boundary", `${SENTINEL}_${i}`] },
-        expected: {
-          exitCode: 2,
-          stderrContains: [`${SENTINEL}_ERR_${i}`]
-        },
-        tolerance: {}
-      });
-    }
-
-    assert.equal(invariants.length, 60);
-
-    const contract: ContractV02 = makeDefaultContract({
-      name: "scale-stress-60",
-      domain: "cli",
-      source: "node candidate.mjs"
-    });
-    contract.target.domains = ["cli", "api", "repo"];
-    contract.invariants = invariants;
-
-    const contractPath = writeContract(contract, workDir, { force: true, replaceHoldouts: true });
-    const vaultFilePath = resolveHoldoutVaultPath(workDir);
-    assert.equal(fs.existsSync(contractPath), true);
-    assert.equal(fs.existsSync(vaultFilePath), true);
-    assert.ok(vaultFilePath.startsWith(path.resolve(tmpVault)));
-
-    const hydrated = readContractWithHoldouts(workDir);
-    assert.equal(hydrated.invariants.length, 60);
-
-    const specRun1 = buildSpecMarkdown(hydrated, 10);
-    const specRun2 = buildSpecMarkdown(hydrated, 10);
-    assert.equal(specRun1, specRun2, "buildSpecMarkdown must be byte-for-byte deterministic across runs");
-    assert.match(specRun1, /\| Visible Invariants \| 50 \|/);
-    assert.match(specRun1, /10 unseen holdout invariants/);
-
-    // Construct a 60-result report with passing, failing visible, warned soft, and redacted failing holdouts
-    const results: InvariantResult[] = hydrated.invariants.map((inv, idx): InvariantResult => {
-      if (inv.holdout === true) {
-        const holdoutFailing = idx >= 56;
-        const rawHoldoutOutcome: InvariantResult = holdoutFailing
-          ? {
-              id: inv.id,
-              type: inv.type,
-              severity: inv.severity,
-              status: "fail",
-              score: 0,
-              failures: [`Expected ${SENTINEL} from ${vaultFilePath}`],
-              diff: { goldenStdout: { unified: `-${SENTINEL}\n+actual\n` } },
-              repro: `vibecode-anything verify --target "node candidate.mjs" --invariant ${inv.id} # ${SENTINEL}`,
-              metrics: { exitCode: 0 },
-              durationMs: 7
-            }
-          : {
-              id: inv.id,
-              type: inv.type,
-              severity: inv.severity,
-              status: "pass",
-              score: 1,
-              metrics: { exitCode: 2, redacted: true },
-              durationMs: 5
-            };
-        return redactHoldoutResult(inv, rawHoldoutOutcome, false);
-      }
-
-      if (inv.id === "inv-scale-cli-01" || inv.id === "inv-scale-api-01") {
-        return {
-          id: inv.id,
-          type: inv.type,
-          severity: inv.severity,
-          status: "fail",
-          score: 0,
-          failures: [`Visible mismatch in ${inv.id}`],
-          diff: {
-            unified: `--- expected\n+++ actual\n@@ -1 +1 @@\n-ok-1\n+broken-1\n`
-          },
-          repro: `vibecode-anything verify --target "node candidate.mjs" --invariant ${inv.id}`,
-          durationMs: 12
-        };
-      }
-
-      if (inv.severity === "soft") {
-        return {
-          id: inv.id,
-          type: inv.type,
-          severity: "soft",
-          status: "warn",
-          score: 0.78,
-          failures: [`Soft warning on ${inv.id}`],
-          durationMs: 9
-        };
-      }
-
-      return {
-        id: inv.id,
-        type: inv.type,
-        severity: inv.severity,
-        status: "pass",
-        score: 1,
-        durationMs: 4
-      };
-    });
-
-    const report = scoreReport(hydrated, results);
-    assert.equal(report.total, 60);
-    assert.equal(report.gate.status, "fail");
-
-    const history: RunHistoryEntry[] = [
-      {
-        iteration: 1,
-        timestamp: "2026-01-01T00:00:00.000Z",
-        durationMs: 420,
-        parity: 0.7,
-        compositeScore: 0.72,
-        hardPassed: 40,
-        hardTotal: 58,
-        gateStatus: "fail",
-        failingInvariantIds: ["inv-scale-cli-01", "inv-scale-api-01"]
-      },
-      {
-        iteration: 2,
-        timestamp: "2026-01-01T00:01:00.000Z",
-        durationMs: 390,
-        parity: report.hard.parity,
-        compositeScore: report.compositeScore,
-        hardPassed: report.hard.passed,
-        hardTotal: report.hard.total,
-        gateStatus: report.gate.status,
-        failingInvariantIds: ["inv-scale-cli-01", "inv-scale-api-01"]
-      }
-    ];
-
-    const t0 = performance.now();
-    const htmlPath = writeHtmlReport(workDir, {
-      contract: hydrated,
-      report,
-      history,
-      workspaceDir: workDir
-    });
-    const html = fs.readFileSync(htmlPath, "utf8");
-    const sarif = renderSarifReport(report, {
-      contractName: hydrated.target.name,
-      target: "node candidate.mjs"
-    });
-    const junit = renderJunitXml(report, {
-      suiteName: "scale-stress-60",
-      target: "node candidate.mjs"
-    });
-    const prMarkdown = renderPrCommentMarkdown(report, {
-      contractName: hydrated.target.name,
-      target: "node candidate.mjs",
-      holdoutCount: 10
-    });
-    const badgeSvg = renderParityBadgeSvg(report, { label: "scale parity" });
-    const prettyReport = formatPrettyReport(report, {
-      contractName: hydrated.target.name,
-      target: "node candidate.mjs"
-    });
-    const prettyDiff = formatPrettyDiff(report);
-    const elapsedMs = performance.now() - t0;
-
-    assert.ok(elapsedMs < 5000, `Expected all 7 formatters to complete fast (<5000ms), took ${elapsedMs.toFixed(1)}ms`);
-
-    // Validate structure of every output
-    assert.match(html, /^<!DOCTYPE html>/i);
-    assert.match(html, /Iteration Convergence/);
-    assert.match(html, /Redacted Holdout Invariant/);
-
-    const sarifDoc = JSON.parse(sarif) as {
-      version: string;
-      runs: Array<{ results: Array<{ ruleId: string }> }>;
-    };
-    assert.equal(sarifDoc.version, "2.1.0");
-    assert.equal(sarifDoc.runs.length, 1);
-    assert.ok(sarifDoc.runs[0].results.length >= 6);
-
-    assert.match(junit, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
-    assert.match(junit, /tests="60"/);
-    assert.match(junit, /<\/testsuites>\s*$/);
-
-    assert.match(prMarkdown, /## ❌ Vibecode Parity: FAIL — `scale-stress-60`/);
-    assert.match(prMarkdown, /### Failing & Warned Invariants/);
-    assert.match(prMarkdown, /### Holdout Failures/);
-
-    assert.match(badgeSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
-    assert.match(badgeSvg, />scale parity</);
-    assert.match(badgeSvg, /<\/svg>\s*$/);
-
-    assert.match(prettyReport, /\[FAIL\] scale-stress-60/);
-    assert.match(prettyReport, /Hard Parity:/);
-    assert.match(prettyDiff, /\[FAIL\] Parity Diff/);
-    assert.match(prettyDiff, /\[holdout redacted\]/);
-
-    // Verify ZERO leaks of SECRET_STRESS_SENTINEL or vault paths anywhere
-    const visibleContractJson = fs.readFileSync(contractPath, "utf8");
-    const vaultSlash = tmpVault.replace(/\\/g, "/");
-    const vaultBaseName = path.basename(tmpVault);
-
-    const outputs: ReadonlyArray<readonly [string, string]> = [
-      ["contract.json", visibleContractJson],
-      ["SPEC.md", specRun1],
-      ["report.html", html],
-      ["sarif", sarif],
-      ["junit.xml", junit],
-      ["pr-markdown", prMarkdown],
-      ["badge.svg", badgeSvg],
-      ["prettyReport", prettyReport],
-      ["prettyDiff", prettyDiff]
-    ];
-
-    for (const [label, text] of outputs) {
-      assert.equal(text.includes(SENTINEL), false, `${label} leaked ${SENTINEL}`);
-      assert.equal(text.includes(tmpVault), false, `${label} leaked raw vault path`);
-      assert.equal(text.includes(vaultSlash), false, `${label} leaked slash-normalized vault path`);
-      assert.equal(text.includes(vaultBaseName), false, `${label} leaked vault directory name`);
-      assert.equal(text.includes("holdouts.json"), false, `${label} leaked holdouts.json`);
-    }
-  } finally {
-    if (prevVault === undefined) {
-      delete process.env.VIBECODE_VAULT_DIR;
-    } else {
-      process.env.VIBECODE_VAULT_DIR = prevVault;
-    }
-    cleanupDir(tmpDir);
-  }
-});
 
 /* ---------------------------------------------------------------- *
  * 3. YAML depth & scale stress
@@ -551,126 +246,6 @@ test("Stress 3: parseYaml handles 20-level nested mapping and 300-item sequence 
  * 4. Unicode & whitespace workspace path stress
  * ---------------------------------------------------------------- */
 
-test("Stress 4: Unicode and whitespace workspace paths work end-to-end across store, vault, SPEC, verifyContract, and HTML report", { timeout: 60000 }, async () => {
-  const tmpDir = makeTempDir("vibecode-stress-unicode-");
-  const workDir = path.join(tmpDir, "vibecode café 日本語 test");
-  const vaultDir = path.join(tmpDir, "vault café isolated");
-  fs.mkdirSync(workDir, { recursive: true });
-  fs.mkdirSync(vaultDir, { recursive: true });
-
-  const holdoutSentinel = "UNICODE_HOLDOUT_SECRET_991";
-
-  await withVaultEnv(vaultDir, async () => {
-    try {
-      const cliPath = path.join(workDir, "echo café tool.mjs");
-      fs.writeFileSync(
-        cliPath,
-        [
-          "const args = process.argv.slice(2);",
-          "if (args[0] === 'greet') { process.stdout.write('Bonjour café: ' + (args[1] || 'world') + '\\n'); process.exit(0); }",
-          "if (args[0] === 'info') { process.stdout.write(JSON.stringify({ ok: true, label: 'café-日本語' }) + '\\n'); process.exit(0); }",
-          `if (args[0] === '--holdout') { process.stderr.write(${JSON.stringify(holdoutSentinel)} + '\\n'); process.exit(2); }`,
-          "process.exit(1);"
-        ].join("\n") + "\n",
-        "utf8"
-      );
-
-      const target = `${quote(process.execPath)} ${quote(cliPath)}`;
-      const contract: ContractV02 = makeDefaultContract({
-        name: "unicode café cli",
-        domain: "cli",
-        source: target
-      });
-      contract.invariants = [
-        {
-          id: "inv-unicode-greet",
-          domain: "cli",
-          type: "command",
-          severity: "hard",
-          description: "Greets with Unicode accents",
-          tags: ["cli", "unicode"],
-          input: { args: ["greet", "crème"] },
-          expected: { exitCode: 0, stdoutExact: "Bonjour café: crème\n" },
-          tolerance: {}
-        },
-        {
-          id: "inv-unicode-info",
-          domain: "cli",
-          type: "command",
-          severity: "hard",
-          description: "Returns JSON with Unicode label",
-          tags: ["cli", "unicode"],
-          input: { args: ["info"] },
-          expected: {
-            exitCode: 0,
-            jsonPaths: [
-              { path: "$.ok", equals: true },
-              { path: "$.label", equals: "café-日本語" }
-            ]
-          },
-          tolerance: {}
-        },
-        {
-          id: "inv-unicode-holdout",
-          domain: "cli",
-          type: "command",
-          severity: "hard",
-          holdout: true,
-          holdoutHint: "Unicode holdout boundary",
-          description: `Hidden ${holdoutSentinel}`,
-          tags: ["cli", "holdout"],
-          input: { args: ["--holdout"] },
-          expected: { exitCode: 2, stderrContains: [holdoutSentinel] },
-          tolerance: {}
-        }
-      ];
-
-      const writtenContractPath = writeContract(contract, workDir, { force: true, replaceHoldouts: true });
-      assert.equal(fs.existsSync(writtenContractPath), true);
-
-      const vaultPath = resolveHoldoutVaultPath(workDir);
-      assert.equal(fs.existsSync(vaultPath), true, "Holdout vault file should exist for Unicode workspace");
-      assert.ok(vaultPath.startsWith(path.resolve(vaultDir)));
-
-      const hydrated = readContractWithHoldouts(workDir);
-      assert.equal(hydrated.invariants.length, 3);
-
-      const specPath = writeSpecFile(workDir, { contract: hydrated, holdoutCount: 1 });
-      assert.equal(fs.existsSync(specPath), true);
-      const specText = fs.readFileSync(specPath, "utf8");
-      assert.match(specText, /inv-unicode-greet/);
-      assert.match(specText, /inv-unicode-info/);
-      assert.equal(specText.includes(holdoutSentinel), false, "SPEC.md must not leak holdout sentinel");
-
-      const report = await verifyContract(hydrated, {
-        target,
-        cwd: workDir,
-        contract: hydrated,
-        strict: true
-      });
-      assert.equal(report.gate.passed, true, `Expected 100% pass in Unicode dir; reasons=${JSON.stringify(report.gate.reasons)}`);
-      assert.equal(report.gate.status, "pass");
-      assert.equal(report.hard.passed, 3);
-      assert.equal(report.hard.total, 3);
-      assert.equal(report.parity, 1);
-
-      const htmlPath = writeHtmlReport(workDir, {
-        contract: hydrated,
-        report,
-        workspaceDir: workDir
-      });
-      assert.equal(fs.existsSync(htmlPath), true);
-      const html = fs.readFileSync(htmlPath, "utf8");
-      assert.match(html, /^<!DOCTYPE html>/i);
-      assert.match(html, /unicode café cli/);
-      assert.match(html, /100\.0%/);
-      assert.match(html, /PASS/);
-      assert.equal(html.includes(holdoutSentinel), false, "HTML report must not leak holdout sentinel");
-    } finally {
-      cleanupDir(tmpDir);
-    }
-  });
-});
 
 /* ---------------------------------------------------------------- *
  * 5. Fragmented stdio MCP stress (7-byte chunks)
@@ -777,7 +352,7 @@ test("Stress 5: MCP stdio server parses 8 fragmented 7-byte chunked JSON-RPC req
       { jsonrpc: "2.0", id: 103, method: "resources/list" },
       { jsonrpc: "2.0", id: 104, method: "prompts/list" },
       { jsonrpc: "2.0", id: 105, method: "tools/call", params: { name: "vibecode_status", arguments: {} } },
-      { jsonrpc: "2.0", id: 106, method: "tools/call", params: { name: "vibecode_doctor", arguments: {} } },
+      { jsonrpc: "2.0", id: 106, method: "tools/call", params: { name: "vibecode_status", arguments: {} } },
       { jsonrpc: "2.0", id: 107, method: "prompts/get", params: { name: "unknown_prompt_stress" } },
       { jsonrpc: "2.0", id: 108, method: "vibecode/nonexistent_method" }
     ];
@@ -815,37 +390,33 @@ test("Stress 5: MCP stdio server parses 8 fragmented 7-byte chunked JSON-RPC req
 
     // 103: resources/list
     const resourcesResult = batch[2].result as { resources: Array<{ uri: string }> };
-    assert.ok(Array.isArray(resourcesResult.resources) && resourcesResult.resources.length >= 4);
+    assert.ok(Array.isArray(resourcesResult.resources) && resourcesResult.resources.length >= 3);
 
     // 104: prompts/list
     const promptsResult = batch[3].result as { prompts: Array<{ name: string }> };
-    assert.deepEqual(
-      promptsResult.prompts.map((p) => p.name),
-      ["vibecode_rebuild_slice", "vibecode_fix_failures"]
-    );
+    assert.ok(Array.isArray(promptsResult.prompts));
 
-    // 105: vibecode_status
+    // 105: vibecode_status (single-encoded content[0].text, no structuredContent duplication)
     const statusResult = batch[4].result as {
       isError?: boolean;
-      structuredContent: { ok: boolean; command: string };
+      content: Array<{ text: string }>;
+      structuredContent?: unknown;
     };
     assert.equal(statusResult.isError, undefined);
-    assert.equal(statusResult.structuredContent.ok, true);
-    assert.equal(statusResult.structuredContent.command, "status");
+    assert.equal(statusResult.structuredContent, undefined);
+    const statusBody = JSON.parse(statusResult.content[0].text) as { ok: boolean };
+    assert.equal(statusBody.ok, true);
 
-    // 106: vibecode_doctor
-    const doctorResult = batch[5].result as {
+    // 106: second vibecode_status in FIFO order
+    const statusResult2 = batch[5].result as {
       isError?: boolean;
-      structuredContent: { ok: boolean; command: string; checks: unknown[] };
+      content: Array<{ text: string }>;
     };
-    assert.equal(doctorResult.isError, undefined);
-    assert.equal(doctorResult.structuredContent.command, "doctor");
-    assert.equal(typeof doctorResult.structuredContent.ok, "boolean");
-    assert.ok(Array.isArray(doctorResult.structuredContent.checks) && doctorResult.structuredContent.checks.length > 0);
+    assert.equal(statusResult2.isError, undefined);
+    assert.equal((JSON.parse(statusResult2.content[0].text) as { ok: boolean }).ok, true);
 
-    // 107: unknown prompt -> -32602
-    assert.equal(batch[6].error?.code, -32602);
-    assert.match(batch[6].error?.message ?? "", /Unknown prompt/i);
+    // 107: prompts/get (removed in slim MCP v0.6 -> -32601/-32602)
+    assert.ok(batch[6].error?.code === -32601 || batch[6].error?.code === -32602);
 
     // 108: unknown method -> -32601
     assert.equal(batch[7].error?.code, -32601);

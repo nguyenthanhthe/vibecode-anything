@@ -1,0 +1,152 @@
+[
+  {
+    "name": "rsv-simple-header",
+    "args": ["-1"],
+    "stdin": "item qty price\napple 10 1.5\nbanana 3 0.75\ncherry 120 12.25\n"
+  },
+  {
+    "name": "rsv-plain-noheader",
+    "args": ["-f", "plain"],
+    "stdin": "alpha 1 2.5\nbeta 22 3.125\n"
+  },
+  {
+    "name": "rsv-github",
+    "args": ["-1", "-f", "github"],
+    "stdin": "name score\nAlice 98.5\nBob 7\nCara 100.0\n"
+  },
+  {
+    "name": "rsv-pipe",
+    "args": ["-1", "-f", "pipe"],
+    "stdin": "planet moons radius\nEarth 1 6371\nMars 2 3389.5\n"
+  },
+  {
+    "name": "rsv-grid",
+    "args": ["-1", "-f", "grid"],
+    "stdin": "lang year\nPython 1991\nRust 2010\n"
+  },
+  {
+    "name": "rsv-outline",
+    "args": ["-1", "-f", "outline"],
+    "stdin": "lang year\nPython 1991\nRust 2010\n"
+  },
+  {
+    "name": "rsv-orgtbl",
+    "args": ["-1", "-f", "orgtbl"],
+    "stdin": "k v\nfoo 42\nbar 7\n"
+  },
+  {
+    "name": "rsv-rst",
+    "args": ["-1", "-f", "rst"],
+    "stdin": "k v\nfoo 42\nbar 7\n"
+  },
+  {
+    "name": "rsv-psql",
+    "args": ["-1", "-f", "psql"],
+    "stdin": "id name\n1 ada\n2 grace\n"
+  },
+  {
+    "name": "rsv-presto",
+    "args": ["-1", "-f", "presto"],
+    "stdin": "id name\n1 ada\n2 grace\n"
+  },
+  {
+    "name": "rsv-pretty",
+    "args": ["-1", "-f", "pretty"],
+    "stdin": "id name\n1 ada\n2 grace\n"
+  },
+  {
+    "name": "rsv-jira",
+    "args": ["-1", "-f", "jira"],
+    "stdin": "k v\nx 10\ny 20\n"
+  },
+  {
+    "name": "rsv-tsv",
+    "args": ["-1", "-f", "tsv"],
+    "stdin": "a b c\n1 2 3\n4 5 6\n"
+  },
+  {
+    "name": "rsv-fancy-grid",
+    "args": ["-1", "-f", "fancy_grid"],
+    "stdin": "pkg ver\ncore 1\ncli 2\n"
+  },
+  {
+    "name": "rsv-rounded-grid",
+    "args": ["-1", "-f", "rounded_grid"],
+    "stdin": "pkg ver\ncore 1\ncli 2\n"
+  },
+  {
+    "name": "rsv-double-outline",
+    "args": ["-1", "-f", "double_outline"],
+    "stdin": "pkg ver\ncore 1\ncli 2\n"
+  },
+  {
+    "name": "rsv-html-escape",
+    "args": ["-1", "-f", "html"],
+    "stdin": "tag val\n<b>a&b</b> 12\nplain 3\n"
+  },
+  {
+    "name": "rsv-unsafehtml",
+    "args": ["-1", "-f", "unsafehtml"],
+    "stdin": "tag val\n<b>ok</b> 1\n"
+  },
+  {
+    "name": "rsv-latex",
+    "args": ["-1", "-f", "latex"],
+    "stdin": "item cost\na_b 10\nc%d 20\n"
+  },
+  {
+    "name": "csv-quoted-github",
+    "args": ["-r", "csv", "-1", "-f", "github"],
+    "stdin": "name,note,amount\n\"Doe, Jane\",\"says \"\"hi\"\"\",12.5\nBob,ok,4\n"
+  },
+  {
+    "name": "jsonl-auto-keys",
+    "args": ["-r", "jsonl", "-f", "simple"],
+    "stdin": "{\"name\":\"sun\",\"mass\":1.99}\n{\"name\":\"earth\",\"mass\":5.97,\"moons\":1}\n"
+  },
+  {
+    "name": "jsonl-mapped-headers",
+    "args": ["-r", "jsonl", "--headers", "name:Item,price:USD", "-f", "pipe"],
+    "stdin": "{\"name\":\"pen\",\"price\":2.5,\"extra\":9}\n{\"name\":\"book\",\"price\":15,\"extra\":0}\n"
+  },
+  {
+    "name": "custom-sep-headers",
+    "args": ["-s", "[,;]+", "--headers", "A,B,C", "-f", "plain"],
+    "stdin": "x,1;2.5\nyy;30,4\n"
+  },
+  {
+    "name": "float-int-fmt",
+    "args": ["-1", "-F", ".2f", "-I", ",", "-f", "simple"],
+    "stdin": "city pop temp\nHanoi 8500000 24.5\nHue 1150000 27.125\n"
+  },
+  {
+    "name": "colalign-override",
+    "args": ["-1", "--colalign", "center left right", "-f", "github"],
+    "stdin": "id label score\n1 alpha 9\n22 beta 100\n"
+  },
+  {
+    "name": "jsonl-intfmt",
+    "args": ["-r", "jsonl", "-I", ",", "-f", "simple"],
+    "stdin": "{\"city\":\"Hanoi\",\"pop\":8500000}\n{\"city\":\"Hue\",\"pop\":1150000}\n"
+  },
+  {
+    "name": "output-file-fs-diff",
+    "args": ["-1", "-f", "github", "-o", "table-out.md"],
+    "stdin": "k v\na 1\nb 2\n"
+  },
+  {
+    "name": "err-bad-format",
+    "args": ["-f", "bogusfmt"],
+    "stdin": "a b\n"
+  },
+  {
+    "name": "err-bad-reader",
+    "args": ["-r", "xml"],
+    "stdin": "a b\n"
+  },
+  {
+    "name": "err-bad-short-opt",
+    "args": ["-Z"],
+    "stdin": ""
+  }
+]

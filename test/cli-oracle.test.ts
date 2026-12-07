@@ -338,7 +338,10 @@ process.exit(2);
       cwd: tmpDir
     });
     assert.equal(verifyRes.status, "pass", JSON.stringify(verifyRes.failures));
-    assert.equal(verifyRes.metrics?.candidateOutputHash, sha256Text(envDefaultInv.expected.goldenStdout ?? ""));
+    assert.equal(
+      verifyRes.metrics?.candidateOutputHash,
+      sha256Text(JSON.stringify({ exitCode: 0, stdout: (envDefaultInv.expected.goldenStdout ?? "").replace(/\r\n/g, "\n"), stderr: "" }))
+    );
 
     // Explicit input.env override for a custom var propagates during verification.
     const verifyOverrideRes = await verifyInvariant(envOverrideInv, {

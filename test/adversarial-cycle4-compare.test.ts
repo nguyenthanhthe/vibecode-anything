@@ -27,9 +27,7 @@ import type {
   RgbaImage
 } from "../dist/core/types.js";
 import { createMcpServer } from "../dist/mcp/server.js";
-import { verifyInvariant as verifyAndroidOracle } from "../dist/oracles/android.js";
 import { verifyInvariant as verifyImageOracle } from "../dist/oracles/image.js";
-import { verifyInvariant as verifyVideoOracle } from "../dist/oracles/video.js";
 
 const CLI_PATH = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
@@ -451,9 +449,9 @@ test("cycle4 redteam 2a: secret scrubbing across CLI JSON, --pretty, repro, --sa
         const persistedFiles = [
           path.join(dir, ".vibecode", "contract.json"),
           path.join(dir, ".vibecode", "SPEC.md"),
-          path.join(dir, ".vibecode", "last-report.json"),
-          path.join(dir, ".vibecode", "report.html")
+          path.join(dir, ".vibecode", "last-report.json")
         ];
+        assert.equal(fs.existsSync(path.join(dir, ".vibecode", "report.html")), false, "v0.6 must not generate report.html");
         for (const file of persistedFiles) {
           assert.ok(fs.existsSync(file), `Expected saved file ${file}`);
           const content = fs.readFileSync(file, "utf8");
@@ -567,313 +565,6 @@ test("cycle4 redteam 2b: URL userinfo pw redacted & MCP thrown-error vars + VIBE
 // 3. Vault & .vibecode/ Ephemeral Isolation
 // ============================================================================
 
-test("cycle4 redteam 3a: ephemeral compare leaves zero .vibecode/ and zero .vibecode/cache/ across cli, api, web, image, video, android", async () => {
-  // 1. CLI (pass & fail)
-  await withTempDir("vc-c4-iso-cli-", async (dir) => {
-    const okRes = await compareLiveTargets({
-      domain: "cli",
-      ref: 'node -e "console.log(\'ok\')"',
-      target: 'node -e "console.log(\'ok\')"',
-      noDefaultProbes: true,
-      probes: ["run"],
-      cwd: dir
-    });
-    assert.equal(okRes.ok, true);
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "CLI pass left .vibecode/");
-
-    const failRes = await compareLiveTargets({
-      domain: "cli",
-      ref: 'node -e "console.log(\'a\')"',
-      target: 'node -e "console.log(\'b\')"',
-      noDefaultProbes: true,
-      probes: ["run"],
-      cwd: dir
-    });
-    assert.equal(failRes.ok, false);
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "CLI fail left .vibecode/");
-  });
-
-  // 2. API + Web (HTTP fallback)
-  const webApiSrv = await startHttpServer((req, res) => {
-    if (req.url === "/api/health") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    res.writeHead(200, { "Content-Type": "text/html" });
-    res.end("<html><head><title>App</title></head><body><main><h1>Hello</h1></main></body></html>");
-  });
-  try {
-    await withTempDir("vc-c4-iso-api-web-", async (dir) => {
-      const apiRes = await compareLiveTargets({
-        domain: "api",
-        ref: `${webApiSrv.url}/api/health`,
-        target: `${webApiSrv.url}/api/health`,
-        endpoints: ["GET /api/health"],
-        cwd: dir
-      });
-      assert.equal(apiRes.ok, true);
-      assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "API left .vibecode/");
-
-      const webRes = await compareLiveTargets(
-        {
-          domain: "web",
-          ref: webApiSrv.url,
-          target: webApiSrv.url,
-          routes: ["/"],
-          cwd: dir
-        },
-        {
-          ingestDeps: { playwright: null },
-          verifyDeps: { playwright: null }
-        }
-      );
-      assert.equal(webRes.ok, true);
-      assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "Web left .vibecode/");
-    });
-  } finally {
-    await webApiSrv.close();
-  }
-
-  // 3. Image (PNG fixtures — matching AND mismatching to exercise diffDir/cacheDir)
-  await withTempDir("vc-c4-iso-img-", async (dir) => {
-    const refPng = path.join(dir, "ref.png");
-    const diffPng = path.join(dir, "diff.png");
-    fs.writeFileSync(refPng, makeSolidPng(16, 16, [20, 40, 200, 255], [220, 220, 20, 255]));
-    fs.writeFileSync(diffPng, makeSolidPng(16, 16, [200, 20, 20, 255]));
-
-    const imgPass = await compareLiveTargets({
-      domain: "image",
-      ref: "ref.png",
-      target: "ref.png",
-      cwd: dir
-    });
-    assert.equal(imgPass.ok, true);
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "Image pass left .vibecode/");
-
-    const imgFail = await compareLiveTargets({
-      domain: "image",
-      ref: "ref.png",
-      target: "diff.png",
-      strict: true,
-      cwd: dir
-    });
-    assert.equal(imgFail.ok, false);
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "Image fail left .vibecode/");
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode", "cache")), false, "Image fail left .vibecode/cache/");
-  });
-
-  // 4. Video (mocked ffmpegAdapter + mocked Playwright URL capture)
-  await withTempDir("vc-c4-iso-vid-", async (dir) => {
-    const framePng = makeSolidPng(16, 16, [10, 180, 90, 255], [240, 240, 240, 255]);
-    const fakeVideoRef = path.join(dir, "ref.mp4");
-    const fakeVideoCand = path.join(dir, "cand.mp4");
-    fs.writeFileSync(fakeVideoRef, "fake-mp4-bytes");
-    fs.writeFileSync(fakeVideoCand, "fake-mp4-bytes");
-
-    const mockFfmpeg: FfmpegAdapter = {
-      ffmpeg: "mock-ffmpeg",
-      ffprobe: "mock-ffprobe",
-      probeDuration: () => 2000,
-      probeScenes: () => [0, 1000],
-      extractFrames: (_src, timestampsMs, outDir) => {
-        fs.mkdirSync(outDir, { recursive: true });
-        return timestampsMs.map((ts, idx) => {
-          const p = path.join(outDir, `frame-${String(idx).padStart(3, "0")}.png`);
-          fs.writeFileSync(p, framePng);
-          return { path: p, timestampMs: ts };
-        });
-      }
-    };
-
-    const vidRes = await compareLiveTargets(
-      {
-        domain: "video",
-        ref: "ref.mp4",
-        target: "cand.mp4",
-        cwd: dir
-      },
-      {
-        ingestDeps: { ffmpegAdapter: mockFfmpeg },
-        verifyDeps: { ffmpegAdapter: mockFfmpeg }
-      }
-    );
-    assert.equal(vidRes.ok, true);
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "Video mp4 left .vibecode/");
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode", "cache")), false, "Video mp4 left .vibecode/cache/");
-
-    // Video against URL target with mocked Playwright (exercises resolveSafeCacheDir in captureUrlCandidateFrames)
-    const mockPlaywright = {
-      chromium: {
-        launch: async () => ({
-          newPage: async () => ({
-            goto: async () => undefined,
-            evaluate: async () => ({ scrollHeight: 900, innerHeight: 900 }),
-            waitForTimeout: async () => undefined,
-            screenshot: async (opts?: { path?: string }) => {
-              if (opts?.path) fs.writeFileSync(opts.path, framePng);
-              return framePng;
-            },
-            close: async () => undefined
-          }),
-          close: async () => undefined
-        })
-      }
-    } as unknown as PlaywrightLike;
-
-    const vidUrlRes = await compareLiveTargets(
-      {
-        domain: "video",
-        ref: "ref.mp4",
-        target: "http://127.0.0.1:41234/demo",
-        cwd: dir
-      },
-      {
-        ingestDeps: { ffmpegAdapter: mockFfmpeg },
-        verifyDeps: { playwright: mockPlaywright }
-      }
-    );
-    assert.equal(vidUrlRes.ok, true);
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "Video URL left .vibecode/");
-  });
-
-  // 5. Android (mocked adbExec) + direct vault-rejection check on resolveSafeArtifactsDir/resolveSafeCacheDir
-  await withTempDir("vc-c4-iso-android-", async (dir) => {
-    const screenPng = makeSolidPng(16, 16, [50, 120, 210, 255]);
-    const uiXml =
-      '<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0">' +
-      '<node index="0" text="Welcome" resource-id="com.demo:id/title" class="android.widget.TextView" package="com.demo" bounds="[0,0][100,40]" />' +
-      "</hierarchy>";
-
-    const mockAdb: AdbExecFn = async (args) => {
-      const joined = args.join(" ");
-      if (joined === "devices") {
-        return { exitCode: 0, stdout: "List of devices attached\nemulator-5554\tdevice\n", stderr: "", timedOut: false };
-      }
-      if (joined.includes("pm path")) {
-        return { exitCode: 0, stdout: "package:/data/app/com.demo/base.apk\n", stderr: "", timedOut: false };
-      }
-      if (joined.includes("pidof")) {
-        return { exitCode: 0, stdout: "12345\n", stderr: "", timedOut: false };
-      }
-      if (joined.includes("logcat -d")) {
-        return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-      }
-      if (joined.includes("uiautomator dump")) {
-        return { exitCode: 0, stdout: "UI hierchary dumped to: /sdcard/.vc_ui.xml\n", stderr: "", timedOut: false };
-      }
-      if (joined.includes("exec-out cat") || joined.includes("cat /sdcard/.vc_ui.xml")) {
-        return { exitCode: 0, stdout: uiXml, stderr: "", timedOut: false };
-      }
-      if (joined.includes("pull")) {
-        const dest = args[args.length - 1];
-        if (dest.endsWith(".png")) {
-          fs.writeFileSync(dest, screenPng);
-        } else {
-          fs.writeFileSync(dest, uiXml, "utf8");
-        }
-        return { exitCode: 0, stdout: "1 file pulled", stderr: "", timedOut: false };
-      }
-      return { exitCode: 0, stdout: "Status: ok\n", stderr: "", timedOut: false };
-    };
-
-    const androidRes = await compareLiveTargets(
-      {
-        domain: "android",
-        ref: "com.demo/.MainActivity",
-        target: "com.demo/.MainActivity",
-        cwd: dir
-      },
-      {
-        ingestDeps: { adbExec: mockAdb },
-        verifyDeps: { adbExec: mockAdb }
-      }
-    );
-    assert.equal(androidRes.ok, true);
-    assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false, "Android compare left .vibecode/");
-
-    // Direct vault-dir rejection checks for image, video, android oracles
-    const vaultArtDir = path.join(dir, ".vibecode-vault", "artifacts");
-    const vaultCacheDir = path.join(dir, ".vibecode-vault", "cache");
-    const dummyContract = makeDefaultContract({ name: "v", domain: "image", source: "ref.png" });
-    dummyContract.artifacts = { root: ".vibecode/artifacts", files: { ref: "ref.png", frame0: "frame0.png", android_reference: "a.png" } };
-
-    const imgInv: Invariant = {
-      id: "img-v",
-      domain: "image",
-      type: "image_layout",
-      severity: "hard",
-      description: "d",
-      tags: [],
-      input: { referenceArtifact: "ref" },
-      expected: { dimensions: { width: 16, height: 16 } },
-      tolerance: {}
-    };
-    await assert.rejects(
-      () =>
-        verifyImageOracle(imgInv, {
-          target: path.join(dir, "nonexistent.png"),
-          cwd: dir,
-          contract: dummyContract,
-          artifactsDir: vaultArtDir,
-          cacheDir: vaultCacheDir
-        }),
-      (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
-    );
-
-    const vidInv: Invariant = {
-      id: "vid-v",
-      domain: "video",
-      type: "video_timeline",
-      severity: "hard",
-      description: "d",
-      tags: [],
-      input: {},
-      expected: { states: [{ id: "s0", timestampMs: 0, keyframeArtifact: "frame0", dHash: "0000" }] },
-      tolerance: {}
-    };
-    const vidDir = path.join(dir, "frames");
-    fs.mkdirSync(vidDir);
-    fs.writeFileSync(path.join(vidDir, "0.png"), screenPng);
-    await assert.rejects(
-      () =>
-        verifyVideoOracle(vidInv, {
-          target: vidDir,
-          cwd: dir,
-          contract: dummyContract,
-          artifactsDir: vaultArtDir,
-          cacheDir: vaultCacheDir
-        }),
-      (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
-    );
-
-    const andInv: Invariant = {
-      id: "and-v",
-      domain: "android",
-      type: "android_visual",
-      severity: "soft",
-      description: "d",
-      tags: [],
-      input: { packageName: "com.demo", referenceArtifact: "android_reference" },
-      expected: {},
-      tolerance: {}
-    };
-    await assert.rejects(
-      () =>
-        verifyAndroidOracle(
-          andInv,
-          {
-            target: "com.demo",
-            cwd: dir,
-            contract: dummyContract,
-            artifactsDir: vaultArtDir
-          } as OracleContext,
-          { adbExec: mockAdb }
-        ),
-      (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
-    );
-  });
-});
 
 test("cycle4 redteam 3b: ephemeral compare ignores/preserves pre-existing .vibecode/contract.json + vault holdouts and keeps synthesized holdouts redacted", async () => {
   await withTempDir("vc-c4-existing-vault-", async (dir) => {
@@ -941,7 +632,7 @@ test("cycle4 redteam 3b: ephemeral compare ignores/preserves pre-existing .vibec
       try {
         const cliRes = await runCli(
           ["compare", "--domain", "web", "--ref", srv.url, "--target", candSrv.url],
-          { cwd: dir, env: { VIBECODE_VAULT_DIR: vaultDir } }
+          { cwd: dir, env: { VIBECODE_VAULT_DIR: vaultDir }, timeoutMs: 45_000 }
         );
         assert.equal(cliRes.exitCode, 1);
         assert.equal(fs.existsSync(canaryMarker), false, "Pre-existing vault holdout must NEVER execute during compare");
@@ -1102,7 +793,7 @@ test("cycle4 redteam 4a: prototype pollution in MCP args, --probes/--endpoints/-
 });
 
 test("cycle4 redteam 4b: malformed flags, missing files, empty targets, and --save conflict before --serve", async () => {
-  assert.equal(VALID_COMPARE_NORMALIZE_MODES.size, 5);
+  assert.equal(VALID_COMPARE_NORMALIZE_MODES.size, 7);
 
   for (const badNorm of ["", "   ", "bogus", "crlf,", ",ansi", "crlf,bogus"]) {
     assert.throws(

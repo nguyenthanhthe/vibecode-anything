@@ -1,0 +1,106 @@
+{
+  "slug": "web-pmcalculator",
+  "domain": "web",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
+  "upstream": {
+    "repo": "spot13/pmcalculator",
+    "url": "https://github.com/spot13/pmcalculator",
+    "commitSha": "0621f37a7665a691339b45ff802c9ba712c7e9da",
+    "license": "MIT",
+    "stars": 226,
+    "language": "HTML"
+  },
+  "target": {
+    "language": "html-css-js",
+    "loc": 266,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
+    "vibecode-anything verify --target <targetUrl> --mode functional --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-pmcalculator",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --mode functional --concurrency 4",
+    "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
+    "vibecode-anything lock --check"
+  ],
+  "parity": {
+    "backend": "cdp (zero-dep built-in src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; pooled singleton via browserPool)",
+    "mode": "functional",
+    "hardPassed": 4,
+    "hardTotal": 4,
+    "passed": 4,
+    "total": 6,
+    "softSkipped": 2,
+    "exitCode": 0,
+    "verifyDurationMs": 1001,
+    "verifyStdoutBytes": 832,
+    "lastReportBytes": 2726,
+    "reportHtmlCount": 0,
+    "compactOmitsPassing": true,
+    "holdoutsRedacted": true,
+    "v050VerifyDurationMs": 6041,
+    "v050VerifyStdoutBytes": 5186,
+    "speedupVsV050": "6.0x faster (1,001ms vs 6,041ms)",
+    "note": "4/4 hard invariants PASS out-of-the-box with built-in pooled CDP (inv-web-route, inv-web-flow-pmcalculator, inv-web-holdout-1 [opaque], inv-web-holdout-404). BUG-W2..W4 fixed in v0.6.0 Phase 3B.",
+    "exactModeDiagnostic": {
+      "passed": 5,
+      "total": 6,
+      "hardPassed": 4,
+      "hardTotal": 4,
+      "softPassed": 1,
+      "softTotal": 2,
+      "layoutIoU": 0.787,
+      "visualSsim": 0.7438,
+      "exitCode": 1,
+      "durationMs": 15421,
+      "stdoutBytes": 1680,
+      "antiCheat": "suspected (false-positive STUB_CONSTANT_OUTPUT on / layout vs /index.html holdout — BUG-W2)"
+    },
+    "liveChromeDifferential": {
+      "passed": 9,
+      "total": 9,
+      "note": "Wave 1 head-to-head Chrome differential suite verifying exact title (incl. upstream typo), initial defaults (2.7 GB / 2765 MB / 86 / 21 / 21 / 64), initial php.ini textarea, and 5 slider sweeps including holdout edge cases (0% and 100% RAM buffer)."
+    }
+  },
+  "antiCheatCaught": {
+    "scriptExitCode": 0,
+    "durationMs": 17623,
+    "reportHtmlCount": 0,
+    "deadJs": {
+      "cliExitCode": 1,
+      "durationMs": 825,
+      "stdoutBytes": 921,
+      "backend": "cdp",
+      "signal": "CAUGHT out-of-the-box by built-in CDP web_flow: visibleText missing \"copied to clipboard successfully.\"."
+    },
+    "constantHtmlStub": {
+      "cliExitCode": 1,
+      "durationMs": 11947,
+      "stdoutBytes": 4004,
+      "antiCheatStatus": "suspected",
+      "signal": "STUB_CONSTANT_OUTPUT detected across CDP and fetch probes (inv-web-route); hard parity 0/4 fail; holdout IDs opaque and redacted."
+    },
+    "contractTamper": {
+      "cliExitCode": 1,
+      "durationMs": 100,
+      "stdoutBytes": 1182,
+      "signal": "lock --check returned valid=false, contractTampered=true (SHA-256 mismatch)."
+    }
+  },
+  "failClosedCdp": {
+    "env": "VIBECODE_DISABLE_CDP=1",
+    "ingestFlowExitCode": 2,
+    "ingestFlowErrorCode": "ADAPTER_MISSING",
+    "verifyFlowExitCode": 2,
+    "verifyGateStatus": "incomplete",
+    "verifyFlowDiagnosticCode": "ADAPTER_MISSING",
+    "compareFlowExitCode": 2,
+    "compareFlowErrorCode": "ADAPTER_MISSING",
+    "allowDegradedIngestExitCode": 0
+  },
+  "v060Regressions": [],
+  "reproCommand": "node demos/web-pmcalculator/reproduce.mjs",
+  "cheatCommand": "node demos/web-pmcalculator/reproduce.mjs --cheat"
+}

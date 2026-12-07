@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createCdpPlaywright, isCdpPlaywright } from "./cdp-browser.js";
 import { VibecodeError, errorMessage } from "./errors.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
 import type {
@@ -40,7 +42,7 @@ export interface LaunchBrowserOptions extends PlaywrightLaunchOptions {
   findSystemBrowser?: typeof findSystemBrowser;
 }
 
-type PlaywrightSource = "playwright" | "playwright-core";
+type PlaywrightSource = "playwright" | "playwright-core" | "cdp";
 
 interface PlaywrightMeta {
   source: PlaywrightSource;
@@ -127,12 +129,43 @@ export function findSystemBrowser(deps: FindSystemBrowserDeps = {}): SystemBrows
       { path: path.win32.join(programFiles, "Microsoft\\Edge\\Application\\msedge.exe"), name: "Microsoft Edge" },
       { path: path.win32.join(programFilesX86, "Microsoft\\Edge\\Application\\msedge.exe"), name: "Microsoft Edge" }
     );
+    // Discover Playwright cached Chromium binaries (%LOCALAPPDATA%\ms-playwright)
+    if (env.LOCALAPPDATA && !deps.existsSync) {
+      const msPwDir = path.win32.join(env.LOCALAPPDATA, "ms-playwright");
+      try {
+        if (fs.existsSync(msPwDir)) {
+          const entries = fs.readdirSync(msPwDir).sort().reverse();
+          for (const e of entries) {
+            if (e.startsWith("chromium-")) {
+              candidates.push({ path: path.win32.join(msPwDir, e, "chrome-win64\\chrome.exe"), name: "Playwright Chromium" });
+              candidates.push({ path: path.win32.join(msPwDir, e, "chrome-win\\chrome.exe"), name: "Playwright Chromium" });
+            } else if (e.startsWith("chromium_headless_shell-")) {
+              candidates.push({ path: path.win32.join(msPwDir, e, "chrome-headless-shell-win64\\chrome-headless-shell.exe"), name: "Playwright Chromium Headless" });
+              candidates.push({ path: path.win32.join(msPwDir, e, "chrome-win\\headless_shell.exe"), name: "Playwright Chromium Headless" });
+            }
+          }
+        }
+      } catch { /* ignore unreadable cache */ }
+    }
   } else if (platform === "darwin") {
     candidates.push(
       { path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", name: "Google Chrome" },
       { path: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", name: "Microsoft Edge" },
       { path: "/Applications/Chromium.app/Contents/MacOS/Chromium", name: "Chromium" }
     );
+    if (!deps.existsSync) {
+      const msPwDir = path.posix.join(env.HOME || os.homedir(), "Library/Caches/ms-playwright");
+      try {
+        if (fs.existsSync(msPwDir)) {
+          for (const e of fs.readdirSync(msPwDir).sort().reverse()) {
+            if (e.startsWith("chromium-")) {
+              candidates.push({ path: path.posix.join(msPwDir, e, "chrome-mac/Chromium.app/Contents/MacOS/Chromium"), name: "Playwright Chromium" });
+              candidates.push({ path: path.posix.join(msPwDir, e, "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"), name: "Playwright Chromium" });
+            }
+          }
+        }
+      } catch { /* ignore */ }
+    }
   } else {
     candidates.push(
       { path: "/usr/bin/google-chrome", name: "Google Chrome" },
@@ -141,6 +174,18 @@ export function findSystemBrowser(deps: FindSystemBrowserDeps = {}): SystemBrows
       { path: "/usr/bin/chromium-browser", name: "Chromium" },
       { path: "/usr/bin/microsoft-edge", name: "Microsoft Edge" }
     );
+    if (!deps.existsSync) {
+      const msPwDir = path.posix.join(env.HOME || os.homedir(), ".cache/ms-playwright");
+      try {
+        if (fs.existsSync(msPwDir)) {
+          for (const e of fs.readdirSync(msPwDir).sort().reverse()) {
+            if (e.startsWith("chromium-")) {
+              candidates.push({ path: path.posix.join(msPwDir, e, "chrome-linux/chrome"), name: "Playwright Chromium" });
+            }
+          }
+        }
+      } catch { /* ignore */ }
+    }
   }
 
   for (const candidate of candidates) {
@@ -157,6 +202,25 @@ function resolveGlobalNpmRoot(deps: AdapterProbeDeps): string | null {
     return trimmed ? trimmed : null;
   }
   if (cachedGlobalRoot !== undefined) return cachedGlobalRoot;
+  // Fast env-based check avoids ~350ms synchronous `cmd.exe /c npm.cmd root -g` on Windows.
+  const env = deps.env ?? process.env;
+  const directCandidates: string[] = [];
+  if (env.npm_config_prefix) {
+    directCandidates.push(
+      process.platform === "win32"
+        ? path.join(env.npm_config_prefix, "node_modules")
+        : path.join(env.npm_config_prefix, "lib", "node_modules")
+    );
+  }
+  if (process.platform === "win32" && env.APPDATA) {
+    directCandidates.push(path.join(env.APPDATA, "npm", "node_modules"));
+  }
+  for (const dir of directCandidates) {
+    if (safeExists(fs.existsSync, dir)) {
+      cachedGlobalRoot = dir;
+      return cachedGlobalRoot;
+    }
+  }
   try {
     const isWin = process.platform === "win32";
     const res = isWin
@@ -458,6 +522,10 @@ export async function probeAdapters(deps: AdapterProbeDeps = {}): Promise<Adapte
     } else {
       results.playwright.available = true;
     }
+  } else if (browser && env.VIBECODE_DISABLE_CDP !== "1" && typeof globalThis.WebSocket === "function") {
+    results.playwright.available = true;
+    results.playwright.source = "cdp" as PlaywrightSource;
+    results.playwright.version = "built-in";
   }
 
   const ffmpegBin = env.VIBECODE_FFMPEG_PATH || "ffmpeg";
@@ -483,7 +551,25 @@ export async function probeAdapters(deps: AdapterProbeDeps = {}): Promise<Adapte
 export async function loadPlaywright(deps: AdapterProbeDeps | IngestDeps | VerifyDeps = {}): Promise<PlaywrightLike | null> {
   const probeDeps = toProbeDeps(deps);
   const resolved = (await resolvePackage("playwright", probeDeps)) ?? (await resolvePackage("playwright-core", probeDeps));
-  return resolved ? resolved.pw : null;
+  if (resolved) return resolved.pw;
+  const env = probeDeps.env ?? process.env;
+  if (env.VIBECODE_DISABLE_CDP === "1" || typeof globalThis.WebSocket !== "function") {
+    return null;
+  }
+  const discoverBrowser = probeDeps.findSystemBrowser ?? findSystemBrowser;
+  const browser = discoverBrowser({ env });
+  if (!browser) return null;
+  const cdpPw = createCdpPlaywright(browser.path);
+  playwrightMeta.set(cdpPw, { source: "cdp" });
+  return cdpPw;
+}
+
+export function getPlaywrightBackend(pw: unknown): "cdp" | "playwright" {
+  if (isCdpPlaywright(pw)) return "cdp";
+  if (pw && typeof pw === "object" && playwrightMeta.get(pw as object)?.source === "cdp") {
+    return "cdp";
+  }
+  return "playwright";
 }
 
 export async function launchBrowser(

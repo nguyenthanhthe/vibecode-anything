@@ -169,7 +169,10 @@ async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: Verif
       }
     );
   }
-  const browser = await launchBrowser(pw, { featureName: "Image URL capture" });
+  const usesShared = Boolean(deps.getSharedBrowser);
+  const browser = usesShared
+    ? await deps.getSharedBrowser!(pw, "Image URL capture")
+    : await launchBrowser(pw, { featureName: "Image URL capture" });
   try {
     const viewport = ctx.viewport || { width: 1280, height: 720 };
     const page = await browser.newPage({ viewport });
@@ -184,7 +187,9 @@ async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: Verif
       try { await page.close?.(); } catch { /* ignore */ }
     }
   } finally {
-    try { await browser.close(); } catch { /* ignore */ }
+    if (!usesShared) {
+      try { await browser.close(); } catch { /* ignore */ }
+    }
   }
 }
 

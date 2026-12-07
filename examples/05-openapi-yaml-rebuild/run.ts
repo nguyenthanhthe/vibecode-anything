@@ -198,44 +198,14 @@ try {
       `3. verify fixed-api --pretty -> exit ${fixed.status} (gate=${fixedReport.gate.status}, hard=${fixedReport.hard.passed}/${fixedReport.hard.evaluated}, parity=100%)`
     );
 
-    // 4. Emit CI deliverables: report.html + flat-square SVG badge + PR Markdown summary
-    const badgePath = path.join(workDir, "parity.svg");
-    const markdownPath = path.join(workDir, "pr-summary.md");
-    const reported = await runVibecode(
-      ["report", "--badge", badgePath, "--markdown", markdownPath],
-      workDir
-    );
-    assert.equal(reported.status, 0, `report failed:\n${reported.stdout}\n${reported.stderr}`);
-    assert.equal(reported.json?.ok, true);
-    assert.equal(reported.json?.gate?.passed, true);
+    // 4. Verify v0.6.0 agent-first artifacts: last-report.json present, no report.html, diagnose --brief clean
+    const legacyHtmlPath = path.join(workDir, ".vibecode", "report.html");
+    assert.equal(fs.existsSync(legacyHtmlPath), false, "v0.6.0 must not generate .vibecode/report.html");
+    const diag = await runVibecode(["diagnose", "--brief"], workDir);
+    assert.equal(diag.status, 0, `diagnose --brief failed:\n${diag.stdout}\n${diag.stderr}`);
+    assert.ok(diag.stdout.includes("Repair Brief"), `expected Repair Brief header:\n${diag.stdout}`);
 
-    const expectedHtmlPath = path.join(workDir, ".vibecode", "report.html");
-    assert.equal(path.resolve(reported.json?.reportHtmlPath ?? ""), path.resolve(expectedHtmlPath));
-    assert.equal(path.resolve(reported.json?.badgeSvgPath ?? ""), path.resolve(badgePath));
-    assert.equal(path.resolve(reported.json?.markdownPath ?? ""), path.resolve(markdownPath));
-
-    assert.equal(fs.existsSync(expectedHtmlPath), true, "expected .vibecode/report.html");
-    assert.equal(fs.existsSync(badgePath), true, "expected parity.svg");
-    assert.equal(fs.existsSync(markdownPath), true, "expected pr-summary.md");
-
-    const reportHtml = fs.readFileSync(expectedHtmlPath, "utf8");
-    assert.ok(reportHtml.includes("petstore"), "expected contract name in report.html");
-    assert.equal(/<script\b[^>]*\bsrc=/i.test(reportHtml), false, "report.html must not load external scripts");
-    assert.equal(/<link\b[^>]*\bhref=/i.test(reportHtml), false, "report.html must not load external stylesheets");
-
-    const badgeSvg = fs.readFileSync(badgePath, "utf8");
-    assert.ok(badgeSvg.startsWith("<svg"), "expected valid SVG root in parity.svg");
-    assert.ok(badgeSvg.includes("vibecode parity"), "expected default label in parity.svg");
-    assert.ok(badgeSvg.includes("100% PASS"), "expected 100% PASS in parity.svg");
-    assert.ok(badgeSvg.includes("#16a34a"), "expected green pass fill in parity.svg");
-
-    const prMarkdown = fs.readFileSync(markdownPath, "utf8");
-    assert.ok(prMarkdown.includes("## ✅ Vibecode Parity: PASS"), "expected PASS header in pr-summary.md");
-    assert.ok(prMarkdown.includes("`petstore`"), "expected contract name in pr-summary.md");
-    assert.ok(prMarkdown.includes("| Hard Parity | 100.0% (4/4 passed) |"), "expected hard parity table row in pr-summary.md");
-    assert.ok(prMarkdown.includes("| Gate Exit Code | `0` (PASS) |"), "expected exit code table row in pr-summary.md");
-
-    console.log("4. report --badge --markdown -> ok (report.html, parity.svg, pr-summary.md)");
+    console.log("4. diagnose --brief -> ok (last-report.json verified, reportHtml=0)");
   } finally {
     await Promise.all([closeServer(brokenApi.server), closeServer(fixedApi.server)]);
   }

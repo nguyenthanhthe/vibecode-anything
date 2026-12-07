@@ -13,7 +13,6 @@ import { ingest as ingestWeb } from "../dist/ingestors/web.js";
 import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
 import { ingestApi, ingestRepo } from "../dist/ingestors/api-repo.js";
 import { verifyInvariant as verifyApiRepoInvariant } from "../dist/oracles/api-repo.js";
-import { importRea, importCliAnything } from "../dist/ingestors/bridges.js";
 import {
   SENSITIVE_HEADER_NAMES,
   applyHoldoutPartition,
@@ -325,38 +324,6 @@ test("M3: repo_exports catches missing exported function", async () => {
   }
 });
 
-test("M3: rea & CLI-Anything bridge fixtures import cleanly into valid v0.2 contracts", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibecode-m3-bridge-"));
-  try {
-    const reaFile = path.join(tmpDir, "rea.json");
-    const cliAnythingFile = path.join(tmpDir, "cli-anything.json");
-    fs.writeFileSync(reaFile, JSON.stringify({
-      contract: {
-        invariants: [
-          { id: "inv-rea-1", domain: "cli", type: "command", severity: "hard", input: { args: ["--help"] }, expected: { exitCode: 0 } }
-        ]
-      }
-    }), "utf8");
-    fs.writeFileSync(cliAnythingFile, JSON.stringify({
-      invariants: [
-        { id: "inv-cli-any-1", domain: "cli", type: "command", severity: "hard", input: { args: ["--version"] }, expected: { exitCode: 0 } }
-      ]
-    }), "utf8");
-
-    const rea = await importRea(reaFile, { cwd: tmpDir });
-    assert.equal(rea.sources[0].kind, "rea");
-    assert.equal(rea.invariants.length, 1);
-    const reaContract = { schemaVersion: "0.2.0", target: { name: "rea", domains: ["cli"], sources: rea.sources }, artifacts: rea.artifacts, thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn", defaults: {} }, invariants: rea.invariants };
-    assert.equal(validateContract(reaContract).ok, true);
-
-    const ca = await importCliAnything(cliAnythingFile, { cwd: tmpDir });
-    assert.equal(ca.sources[0].kind, "cli-anything");
-    const caContract = { schemaVersion: "0.2.0", target: { name: "ca", domains: ["cli"], sources: ca.sources }, artifacts: ca.artifacts, thresholds: { hardBehavioralParity: 1, softPerceptualParity: 0.85, softGateMode: "warn", defaults: {} }, invariants: ca.invariants };
-    assert.equal(validateContract(caContract).ok, true);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
 
 test("M3 regression: HTTP fallback checks title & h1 text, boundingBoxes without Playwright skips, http query params forward", async () => {
   const refApp = await startServer((req, res) => {
@@ -469,13 +436,14 @@ test("ingestApi with a non-root endpoint URL probes that exact path instead of s
 
   try {
     const ing = await ingestApi({ source: `${apiSrv.baseUrl}/posts/1?expand=author` });
-    assert.equal(ing.invariants.length, 1);
-    assert.equal(ing.invariants[0].input.path, "/posts/1");
-    assert.equal(ing.invariants[0].input.query?.expand, "author");
-    assert.equal(ing.invariants[0].expected.status, 200);
-    assert.equal((ing.invariants[0].expected.jsonSubset as { id: number }).id, 1);
+    const visibleInvs = ing.invariants.filter((i) => !i.holdout);
+    assert.equal(visibleInvs.length, 1);
+    assert.equal(visibleInvs[0].input.path, "/posts/1");
+    assert.equal(visibleInvs[0].input.query?.expand, "author");
+    assert.equal(visibleInvs[0].expected.status, 200);
+    assert.equal((visibleInvs[0].expected.jsonSubset as { id: number }).id, 1);
 
-    const pass = await verifyApiRepoInvariant(ing.invariants[0], { target: apiSrv.baseUrl, cwd: process.cwd() });
+    const pass = await verifyApiRepoInvariant(visibleInvs[0], { target: apiSrv.baseUrl, cwd: process.cwd() });
     assert.equal(pass.status, "pass", JSON.stringify(pass.failures));
   } finally {
     await stopServer(apiSrv.server);

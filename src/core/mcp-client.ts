@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { formatCommandSpecForDisplay } from "./config.js";
 import { VibecodeError, errorMessage } from "./errors.js";
+import { PACKAGE_VERSION } from "./version.js";
 import {
   appendBoundedTail,
   buildWindowsCmdSpawn,
@@ -401,7 +402,7 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
   const defaultClientInfo =
     options.clientInfo !== undefined
       ? validateClientInfo(options.clientInfo, "MCP client clientInfo")
-      : { name: "vibecode-anything", version: "0.5.0" };
+      : { name: "vibecode-anything", version: PACKAGE_VERSION };
 
   let resolvedCwd: string | undefined;
   if (options.cwd !== undefined) {
@@ -1096,8 +1097,10 @@ export async function connectMcpClient(options: McpClientOptions): Promise<McpCl
         if (isPlainObjectSafe(rawTool) && typeof rawTool.name === "string") {
           tools.push({
             name: rawTool.name,
+            ...(typeof rawTool.title === "string" ? { title: rawTool.title } : {}),
             ...(typeof rawTool.description === "string" ? { description: rawTool.description } : {}),
             ...(isPlainObjectSafe(rawTool.inputSchema) ? { inputSchema: rawTool.inputSchema } : {}),
+            ...(isPlainObjectSafe(rawTool.outputSchema) ? { outputSchema: rawTool.outputSchema } : {}),
             ...(isPlainObjectSafe(rawTool.annotations) ? { annotations: rawTool.annotations } : {})
           });
         }

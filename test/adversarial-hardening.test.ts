@@ -20,8 +20,6 @@ import { ingestFromCommands, ingestFromHar, isSensitiveQueryParam } from "../dis
 import { makeDefaultContract, validateContract } from "../dist/core/schema.js";
 import { readContract, readRawContract, writeContract } from "../dist/core/store.js";
 import { writeSpecFile } from "../dist/core/spec-writer.js";
-import { buildHtmlReport } from "../dist/core/html-report.js";
-import type { RunHistoryEntry } from "../dist/core/html-report.js";
 import { scoreReport } from "../dist/core/parity.js";
 import { createMcpServer } from "../dist/mcp/server.js";
 import type { ContractV02, Invariant, InvariantResult, SharpLike } from "../dist/core/types.js";
@@ -580,131 +578,6 @@ test("adversarial sandbox: .cmd shim has zero DEP0190 under --throw-deprecation,
 // 4. HTML Report XSS & Script-Breakout Adversarial Fuzzing
 // ============================================================================
 
-test("adversarial HTML report: XSS payloads and U+2028/U+2029 are strictly escaped across every interpolated field", () => {
-  const xssScript = "</script><script>alert(1)</script>";
-  const xssImg = `<img src=x onerror=alert(1)>`;
-  const xssAttr = `"><svg/onload=alert(2)>'`;
-  const xssLineSep = "before\u2028middle\u2029after";
-  const combined = `${xssScript} ${xssImg} ${xssAttr} ${xssLineSep}`;
-
-  const inv: Invariant = {
-    id: `inv-${xssScript}-${xssImg}`,
-    domain: "cli",
-    type: "command",
-    severity: "hard",
-    description: `Desc ${combined}`,
-    tags: ["cli", "hard"],
-    sourceId: "src-1",
-    input: {
-      args: ["--test"],
-      headers: {
-        "X-Custom": combined,
-        Authorization: "Bearer SHOULD_BE_REDACTED_999"
-      }
-    },
-    expected: { exitCode: 0 },
-    tolerance: {}
-  };
-
-  const contract: ContractV02 = makeDefaultContract({
-    name: `Target ${combined}`,
-    domain: "cli",
-    source: `node ./app.js ${xssImg}`
-  });
-  contract.invariants = [inv];
-  contract.slices = [
-    {
-      id: `slice-${xssAttr}`,
-      title: `Slice ${combined}`,
-      invariantIds: [inv.id],
-      status: "failed",
-      lastScore: 0
-    }
-  ];
-
-  const results: InvariantResult[] = [
-    {
-      id: inv.id,
-      type: "command",
-      severity: "hard",
-      status: "fail",
-      score: 0,
-      durationMs: 25,
-      failures: [`Failure ${combined}`],
-      reason: `Reason ${combined}`,
-      diagnostic: {
-        code: "ASSERTION_FAILED",
-        message: `Diag ${combined}`
-      },
-      metrics: {
-        [`metric_${xssImg}`]: `val ${combined}`
-      },
-      diff: {
-        goldenStdout: {
-          unified: `--- expected\n+++ actual\n-safe\n+${combined}`
-        },
-        extra: { payload: combined }
-      },
-      repro: `node ./app.js ${combined}`
-    }
-  ];
-
-  const report = scoreReport(contract, results, { strict: false });
-  report.gate.reasons = [`Gate reason ${combined}`];
-
-  const history: RunHistoryEntry[] = [
-    {
-      iteration: 1,
-      timestamp: "2026-01-01T00:00:00Z",
-      durationMs: 100,
-      parity: 0,
-      compositeScore: 0,
-      hardPassed: 0,
-      hardTotal: 1,
-      gateStatus: `fail ${xssImg}`,
-      failingInvariantIds: [inv.id]
-    },
-    {
-      iteration: 2,
-      timestamp: "2026-01-01T00:01:00Z",
-      durationMs: 100,
-      parity: 0.5,
-      compositeScore: 0.5,
-      hardPassed: 0,
-      hardTotal: 1,
-      gateStatus: `fail ${xssScript}`,
-      failingInvariantIds: [inv.id]
-    }
-  ];
-
-  const html = buildHtmlReport({ contract, report, history });
-
-  // Exactly 2 legitimate <script tags exist: the JSON metadata tag and the inline report UI script.
-  const scriptTagMatches = html.match(/<script\b/gi) || [];
-  assert.equal(scriptTagMatches.length, 2, `Expected exactly 2 <script> tags, found ${scriptTagMatches.length}`);
-
-  // Zero raw injected HTML/XSS tags anywhere in the document
-  assert.equal(html.includes("<script>alert(1)</script>"), false, "Raw <script>alert(1)</script> found!");
-  assert.equal(html.includes("</script><script>"), false, "Raw </script><script> breakout found!");
-  assert.equal(html.includes("<img src=x onerror=alert(1)>"), false, "Raw <img> XSS tag found!");
-  assert.equal(html.includes("<svg/onload=alert(2)>"), false, "Raw <svg> XSS tag found!");
-  assert.equal(html.includes("SHOULD_BE_REDACTED_999"), false, "Secret header leaked in HTML report!");
-
-  // Verify escaped entities are present
-  assert.ok(html.includes("&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;"), "Expected HTML-escaped script payload");
-  assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"), "Expected HTML-escaped img payload");
-
-  // Verify embedded JSON script block escapes <, >, &, U+2028, U+2029 and parses cleanly
-  const metaMatch = /<script id="vibecode-report-meta" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
-  assert.ok(metaMatch, "Expected vibecode-report-meta script tag");
-  const metaRaw = metaMatch[1];
-  assert.equal(metaRaw.includes("<"), false, "Unescaped '<' inside JSON script tag");
-  assert.equal(metaRaw.includes(">"), false, "Unescaped '>' inside JSON script tag");
-  assert.equal(metaRaw.includes("\u2028"), false, "Raw U+2028 inside JSON script tag");
-  assert.equal(metaRaw.includes("\u2029"), false, "Raw U+2029 inside JSON script tag");
-  const parsedMeta = JSON.parse(metaRaw) as { target: string };
-  assert.ok(parsedMeta.target.includes(xssScript), "JSON.parse should safely round-trip escaped target string");
-});
 
 // ============================================================================
 // 5. MCP Stdio Adversarial Fuzzing
@@ -852,7 +725,8 @@ test("adversarial MCP stdio: malformed JSON, empty batch, batched/concurrent req
     const c3 = responses[18] as RpcMsg;
     const c4 = responses[19] as RpcMsg;
     assert.equal(c1.id, "c1");
-    assert.equal((c1.result?.structuredContent as { ok?: boolean })?.ok, true);
+    const c1Content = (c1.result?.content as Array<{ text: string }> | undefined)?.[0]?.text ?? "{}";
+    assert.equal((JSON.parse(c1Content) as { ok?: boolean }).ok, true);
     assert.equal(c2.id, "c2");
     assert.deepEqual(c2.result, {});
     assert.equal(c3.id, "c3");

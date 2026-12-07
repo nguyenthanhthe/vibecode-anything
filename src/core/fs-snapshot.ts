@@ -7,7 +7,9 @@ import type { CommandExecOptions, CommandExecResult, DiffLinesResult, FsEffectEn
 
 export const DETERMINISTIC_CLI_ENV: Readonly<Record<string, string>> = {
   TZ: "UTC",
-  LC_ALL: "C"
+  LC_ALL: "C",
+  PYTHONUTF8: "1",
+  PYTHONIOENCODING: "utf-8"
 };
 
 export const MAX_SNAPSHOT_FILE_BYTES = 256 * 1024;
@@ -19,6 +21,8 @@ const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 export interface FsSnapshotFile {
   size: number;
   sha256?: string;
+  normalizedSha256?: string;
+  normalizedSize?: number;
   preview?: string;
 }
 
@@ -78,7 +82,11 @@ export function takeFsSnapshot(rootDir: string): FsSnapshot {
           const buf = fs.readFileSync(fullPath);
           record.sha256 = crypto.createHash("sha256").update(buf).digest("hex");
           if (!buf.includes(0)) {
-            record.preview = buf.toString("utf8").slice(0, MAX_SNAPSHOT_PREVIEW_CHARS);
+            const text = buf.toString("utf8");
+            const lfText = text.replace(/\r\n/g, "\n");
+            record.normalizedSha256 = crypto.createHash("sha256").update(lfText, "utf8").digest("hex");
+            record.normalizedSize = Buffer.byteLength(lfText, "utf8");
+            record.preview = text.slice(0, MAX_SNAPSHOT_PREVIEW_CHARS);
           }
         } catch {
           // Leave hash/preview unset if file became unreadable mid-walk.
@@ -110,6 +118,8 @@ export function diffFsSnapshots(before: FsSnapshot, after: FsSnapshot): FsEffect
         path: rel,
         status: "created",
         ...(next.sha256 ? { sha256: next.sha256 } : {}),
+        ...(next.normalizedSha256 ? { normalizedSha256: next.normalizedSha256 } : {}),
+        ...(next.normalizedSize !== undefined ? { normalizedSize: next.normalizedSize } : {}),
         size: next.size,
         ...(next.preview !== undefined ? { preview: next.preview } : {})
       });
@@ -120,6 +130,8 @@ export function diffFsSnapshots(before: FsSnapshot, after: FsSnapshot): FsEffect
         path: rel,
         status: "modified",
         ...(next.sha256 ? { sha256: next.sha256 } : {}),
+        ...(next.normalizedSha256 ? { normalizedSha256: next.normalizedSha256 } : {}),
+        ...(next.normalizedSize !== undefined ? { normalizedSize: next.normalizedSize } : {}),
         size: next.size,
         ...(next.preview !== undefined ? { preview: next.preview } : {})
       });
@@ -134,7 +146,8 @@ export function diffFsSnapshots(before: FsSnapshot, after: FsSnapshot): FsEffect
  */
 export function verifyFsEffects(
   expected: readonly FsEffectEntry[],
-  actual: readonly FsEffectEntry[]
+  actual: readonly FsEffectEntry[],
+  options: { normalizeCrlf?: boolean } = {}
 ): { failures: string[]; diffs: Array<Record<string, unknown>> } {
   const expectedMap = new Map<string, FsEffectEntry>();
   for (const entry of expected) {
@@ -178,8 +191,16 @@ export function verifyFsEffects(
       continue;
     }
 
-    const shaMismatch = exp.sha256 !== undefined && act.sha256 !== exp.sha256;
-    const sizeMismatch = exp.size !== undefined && act.size !== exp.size;
+    const canNormText =
+      options.normalizeCrlf === true &&
+      exp.normalizedSha256 !== undefined &&
+      act.normalizedSha256 !== undefined;
+    const shaMismatch = canNormText
+      ? exp.normalizedSha256 !== act.normalizedSha256
+      : exp.sha256 !== undefined && act.sha256 !== exp.sha256;
+    const sizeMismatch = canNormText
+      ? exp.normalizedSize !== undefined && act.normalizedSize !== undefined && exp.normalizedSize !== act.normalizedSize
+      : exp.size !== undefined && act.size !== exp.size;
     let lineDiff: DiffLinesResult | undefined;
 
     if (exp.preview !== undefined && act.preview !== undefined) {

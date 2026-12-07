@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { diagnoseReport } from "../diagnostics/diagnose.js";
-import { appendTrendEntry } from "../diagnostics/trends.js";
 import { ingest } from "../ingestors/index.js";
 import { redactRuntimeVarsDeep, verifyContract } from "../oracles/index.js";
 import type { PluginRegistry } from "../plugins/registry.js";
@@ -746,35 +745,6 @@ export async function runClosedLoop(
     }
     if (reportToSave) {
       writeLastReport(reportToSave, workspace.rootDir);
-      if (options.recordTrends !== false && stoppedReason !== "contract_tampered") {
-        try {
-          const activeHoldoutIds = new Set<string>(holdoutIds);
-          try {
-            for (const h of readHoldouts(workspace.rootDir)) {
-              activeHoldoutIds.add(h.id);
-            }
-          } catch {
-            // Keep preloaded holdoutIds if vault cannot be re-read.
-          }
-          const reportForTrends: ParityReport =
-            activeHoldoutIds.size > 0
-              ? {
-                  ...reportToSave,
-                  results: (reportToSave.results || []).map((r) =>
-                    activeHoldoutIds.has(r.id) || isHoldoutResultRecord(r)
-                      ? { ...r, metrics: { ...(r.metrics ?? {}), holdout: true, redacted: true } }
-                      : r
-                  )
-                }
-              : reportToSave;
-          const safeReportForTrends = vars ? redactRuntimeVarsDeep(reportForTrends, vars) : reportForTrends;
-          appendTrendEntry(workspace.rootDir, safeReportForTrends, {
-            ...(mode !== undefined ? { mode } : {})
-          });
-        } catch {
-          // Non-fatal if workspace trends path is disallowed or inaccessible.
-        }
-      }
     }
   };
 

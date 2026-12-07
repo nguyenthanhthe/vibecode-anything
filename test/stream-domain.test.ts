@@ -12,17 +12,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   analyzeImpact,
-  auditContractStrength,
   checkLockStatus,
   compareLiveTargets,
-  compileMockRoutes,
   detectDomain,
   diagnoseReport,
-  discoverProject,
   encodeWsClientFrame,
-  exportContractTests,
   ingestStream,
-  lintContract,
   lockProject,
   makeDefaultContract,
   readContract,
@@ -32,7 +27,6 @@ import {
   writeContract,
   writeSpecFile
 } from "../dist/index.js";
-import { encodeWsServerFrame } from "../dist/core/mock-server.js";
 import { decodeWsFrames } from "../dist/oracles/stream.js";
 import { ingestApi } from "../dist/ingestors/api-repo.js";
 import { ingestFromHar } from "../dist/ingestors/trace.js";
@@ -261,6 +255,22 @@ function attachWsEchoHandler(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
     );
 
+    const encodeWsServerFrame = (opcode: number, payload: Buffer): Buffer => {
+      const len = payload.length;
+      if (len < 126) return Buffer.concat([Buffer.from([0x80 | (opcode & 0x0f), len]), payload]);
+      if (len < 65536) {
+        const hdr = Buffer.alloc(4);
+        hdr[0] = 0x80 | (opcode & 0x0f);
+        hdr[1] = 126;
+        hdr.writeUInt16BE(len, 2);
+        return Buffer.concat([hdr, payload]);
+      }
+      const hdr = Buffer.alloc(10);
+      hdr[0] = 0x80 | (opcode & 0x0f);
+      hdr[1] = 127;
+      hdr.writeBigUInt64BE(BigInt(len), 2);
+      return Buffer.concat([hdr, payload]);
+    };
     const sendText = (payload: string): void => {
       if (socket.writable && !socket.destroyed) {
         socket.write(encodeWsServerFrame(0x1, Buffer.from(payload, "utf8")));
@@ -789,347 +799,8 @@ test("compareLiveTargets and compiled CLI compare --domain stream with --normali
   }
 });
 
-test("streaming record -> HAR -> compiled dist/cli.js mock --strict-query -> verify --strict -> export-tests roundtrip", async () => {
-  const workDir = tempDir("vibecode-stream-e2e-");
-  const vaultDir = tempDir("vibecode-stream-e2e-vault-");
 
-  const upstream = await startServer((req, res) => {
-    const u = new URL(req.url || "/", "http://127.0.0.1");
-    if (u.pathname === "/sse" && u.searchParams.get("topic") === "ai") {
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.write('event: chunk\ndata: {"idx":1,"msg":"alpha"}\n\n');
-      res.write('event: chunk\ndata: {"idx":2,"msg":"beta"}\n\n');
-      res.write("event: done\ndata: [DONE]\n\n");
-      res.end();
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
 
-  let mockChild: ReturnType<typeof spawn> | null = null;
-  try {
-    // 1. Bounded streaming record via startRecordingProxy
-    await withVaultEnv(vaultDir, async () => {
-      const rec = await startRecordingProxy({
-        upstream: upstream.httpUrl,
-        cwd: workDir,
-        maxRequests: 1
-      });
-      const r = await fetch(`${rec.url}/sse?topic=ai`);
-      assert.equal(r.status, 200);
-      await r.text();
-      const summary = await rec.finished;
-      assert.equal(summary.recordedCount, 1);
-      assert.equal(fs.existsSync(summary.outPath), true);
-    });
-
-    const recordedContract = readContract(workDir);
-    assert.ok(recordedContract.invariants.some((i) => i.type === "http_stream"));
-
-    // Add a ws_protocol invariant (plus a holdout) to verify CLI mock --strict-query for both HTTP SSE & WS
-    const wsInv: Invariant = {
-      id: "inv-ws-strict",
-      domain: "stream",
-      type: "ws_protocol",
-      severity: "hard",
-      description: "WS strict query test",
-      tags: ["stream", "ws_protocol"],
-      sourceId: "src-1",
-      input: {
-        path: "/chat",
-        query: { room: "lobby" },
-        steps: [
-          { action: "send", text: '{"type":"ping"}' },
-          { action: "expect", jsonSubset: { type: "pong" } },
-          { action: "close", code: 1000 }
-        ]
-      },
-      expected: { closeCode: 1000 },
-      tolerance: {}
-    };
-    const holdoutWsInv: Invariant = {
-      ...wsInv,
-      id: "inv-ws-holdout-secret",
-      holdout: true,
-      input: { path: "/holdout-only", steps: [{ action: "expect", textExact: "TOP_SECRET" }] }
-    };
-    recordedContract.invariants.push(wsInv, holdoutWsInv);
-    writeContract(recordedContract, workDir, { force: true });
-    writeSpecFile(workDir, { contract: recordedContract, holdoutCount: 1 });
-
-    // compileMockRoutes directly excludes inline holdout: true invariants
-    const directCompiled = compileMockRoutes(recordedContract);
-    assert.equal(directCompiled.excludedHoldoutCount, 1);
-    assert.equal(directCompiled.wsRoutes.length, 1);
-
-    // 2. Dry-run CLI mock --strict-query (readContract loads visible invariants; holdouts are in vault)
-    const dryRes = await runCli(["mock", "--dry-run", "--strict-query"], workDir, vaultDir);
-    assert.equal(dryRes.status, 0);
-    assert.equal(dryRes.json?.strictQuery, true);
-    assert.equal(dryRes.json?.wsRouteCount, 1);
-
-    // 3. Live CLI mock --port 0 --strict-query
-    mockChild = spawn(process.execPath, [CLI, "mock", "--port", "0", "--strict-query"], {
-      cwd: workDir,
-      env: { ...process.env, VIBECODE_VAULT_DIR: vaultDir },
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true
-    });
-    const mockInfo = await new Promise<{ url: string; wsRoutes: unknown[] }>((resolve, reject) => {
-      let buf = "";
-      const timer = setTimeout(() => reject(new Error(`Mock startup timeout: ${buf}`)), 15000);
-      mockChild!.stdout?.setEncoding("utf8");
-      mockChild!.stdout?.on("data", (chunk: string) => {
-        buf += chunk;
-        try {
-          const parsed = JSON.parse(buf) as { url?: string; wsRoutes?: unknown[] };
-          if (parsed.url) {
-            clearTimeout(timer);
-            resolve({ url: parsed.url, wsRoutes: parsed.wsRoutes ?? [] });
-          }
-        } catch {
-          // keep buffering
-        }
-      });
-      mockChild!.once("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
-
-    // Matching query passes, missing/wrong query returns 404 for both HTTP/SSE and WS
-    const badHttp = await fetch(`${mockInfo.url}/sse?topic=wrong`);
-    assert.equal(badHttp.status, 404);
-    const missingHttp = await fetch(`${mockInfo.url}/sse`);
-    assert.equal(missingHttp.status, 404);
-    const okHttp = await fetch(`${mockInfo.url}/sse?topic=ai`);
-    assert.equal(okHttp.status, 200);
-    await okHttp.text();
-
-    const wsBase = mockInfo.url.replace(/^http:/, "ws:");
-    const badWs = await sendWsClientRequest(`${wsBase}/chat?room=wrong`, []);
-    assert.equal(badWs.statusCode, 404);
-    const holdoutWsCheck = await sendWsClientRequest(`${wsBase}/holdout-only`, []);
-    assert.equal(holdoutWsCheck.statusCode, 404);
-
-    // verify --strict against mock server passes
-    const verMock = await runCli(
-      ["verify", "--target", mockInfo.url, "--strict"],
-      workDir,
-      vaultDir
-    );
-    assert.equal(verMock.status, 0, `verify against mock failed:\n${verMock.stdout}\n${verMock.stderr}`);
-    assert.equal((verMock.json?.gate as { passed?: boolean } | undefined)?.passed, true);
-
-    // 4. export-tests across node-test, vitest, pytest, and shell
-    const streamOnlyContract: ContractV02 = {
-      ...recordedContract,
-      invariants: recordedContract.invariants.filter((i) => i.type === "http_stream")
-    };
-    const vitestExp = exportContractTests(streamOnlyContract, { format: "vitest", target: mockInfo.url });
-    assert.equal(vitestExp.exportedCount, 1);
-    assert.match(vitestExp.code, /parseSseText/);
-
-    const pytestExp = exportContractTests(streamOnlyContract, { format: "pytest", target: mockInfo.url });
-    assert.equal(pytestExp.exportedCount, 0);
-    assert.equal(pytestExp.skippedCount, 1);
-
-    const shellExp = exportContractTests(streamOnlyContract, { format: "shell", target: mockInfo.url });
-    assert.equal(shellExp.exportedCount, 0);
-    assert.equal(shellExp.skippedCount, 1);
-
-    const exportedTestPath = path.join(workDir, "stream-regression.test.mjs");
-    const nodeExp = await runCli(
-      ["export-tests", "--format", "node-test", "--out", exportedTestPath, "--target", mockInfo.url],
-      workDir,
-      vaultDir
-    );
-    assert.equal(nodeExp.status, 0, `export-tests failed:\n${nodeExp.stdout}\n${nodeExp.stderr}`);
-    const childEnv = { ...process.env };
-    delete childEnv.NODE_TEST_CONTEXT;
-    const runExported = spawnSync(process.execPath, ["--test", exportedTestPath], {
-      cwd: workDir,
-      env: childEnv,
-      encoding: "utf8",
-      timeout: 30000
-    });
-    assert.equal(runExported.status, 0, `Exported node --test failed:\n${runExported.stdout}\n${runExported.stderr}`);
-    assert.match(runExported.stdout, /(?:ℹ tests 1|# tests 1)/i, `Expected exported test to run:\n${runExported.stdout}`);
-    assert.match(runExported.stdout, /(?:ℹ pass 1|# pass 1)/i, `Expected exported test to pass:\n${runExported.stdout}`);
-  } finally {
-    if (mockChild) {
-      mockChild.kill();
-      if (mockChild.exitCode === null) {
-        await once(mockChild, "close").catch(() => {});
-      }
-    }
-    await upstream.close();
-    cleanupDir(workDir);
-    cleanupDir(vaultDir);
-  }
-});
-
-test("discoverProject detects SSE/NDJSON/WebSocket hints and suggests stream without misclassifying vibecode-anything", () => {
-  // 1. Real repo must NOT misclassify as stream
-  const selfDiscovery = discoverProject(REPO_ROOT);
-  assert.equal(selfDiscovery.primaryDomain, "cli");
-  assert.equal(selfDiscovery.suggestedDomains[1], "repo");
-  assert.equal(selfDiscovery.streamHints?.length ?? 0, 0);
-
-  // 2. Offline streaming/WS app workspace
-  const appDir = tempDir("vibecode-stream-disc-");
-  try {
-    fs.mkdirSync(path.join(appDir, "src"), { recursive: true });
-    fs.writeFileSync(
-      path.join(appDir, "package.json"),
-      JSON.stringify({
-        name: "realtime-gateway",
-        version: "1.0.0",
-        dependencies: { ws: "^8.18.0" }
-      }),
-      "utf8"
-    );
-    fs.writeFileSync(
-      path.join(appDir, "src", "server.ts"),
-      `import http from "node:http";
-import { WebSocketServer } from "ws";
-
-const server = http.createServer((req, res) => {
-  if (req.url === "/events") {
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    res.write("data: ok\\n\\n");
-    res.end();
-    return;
-  }
-  if (req.url === "/feed") {
-    res.setHeader("content-type", "application/x-ndjson");
-    res.end('{"ok":true}\\n');
-  }
-});
-const wss = new WebSocketServer({ server, path: "/ws" });
-server.listen(4120);
-`,
-      "utf8"
-    );
-
-    const report = discoverProject(appDir);
-    assert.ok((report.streamHints?.length ?? 0) >= 3, `Expected >=3 streamHints, got ${JSON.stringify(report.streamHints)}`);
-    assert.ok(report.suggestedDomains.includes("stream"));
-    assert.ok(report.slices.some((s) => s.id === "slice-stream" && s.domain === "stream"));
-    assert.ok(report.commands.some((c) => c.command.includes("--domain stream")));
-  } finally {
-    cleanupDir(appDir);
-  }
-});
-
-test("diagnoseReport, lintContract, analyzeImpact, and lockProject handle 'stream' contracts cleanly", async () => {
-  const workDir = tempDir("vibecode-stream-ops-");
-  const vaultDir = tempDir("vibecode-stream-ops-vault-");
-
-  const wsServer = await startServer(
-    (_req, res) => {
-      res.writeHead(404);
-      res.end();
-    },
-    attachWsEchoHandler((msg, sendText, closeWith) => {
-      const parsed = JSON.parse(msg) as { type?: string };
-      if (parsed.type === "ping") {
-        sendText(JSON.stringify({ type: "pong", ok: true }));
-        closeWith(1000);
-      } else {
-        sendText(JSON.stringify({ type: "error" }));
-        closeWith(1000);
-      }
-    })
-  );
-
-  try {
-    await withVaultEnv(vaultDir, async () => {
-      fs.mkdirSync(path.join(workDir, "src", "streams"), { recursive: true });
-      fs.writeFileSync(path.join(workDir, "src", "streams", "ws.ts"), "export const wsPath = '/ws';\n", "utf8");
-
-      // 1. lockProject on ws:// target + checkLockStatus
-      const lockRes = await lockProject({
-        cwd: workDir,
-        source: `${wsServer.wsUrl}/ws`,
-        domain: "stream"
-      });
-      assert.equal(lockRes.manifest.domain, "stream");
-      assert.equal(lockRes.manifest.baselineGate, "pass");
-
-      const lockCheck = checkLockStatus(workDir);
-      assert.equal(lockCheck.exists, true);
-      assert.equal(lockCheck.valid, true);
-      assert.equal(lockCheck.contractTampered, false);
-
-      // 2. lintContract + auditContractStrength on locked stream contract
-      const contract = readContract(workDir);
-      const lint = lintContract(contract);
-      assert.equal(lint.ok, true);
-      const strength = auditContractStrength(contract);
-      assert.ok(strength.score > 0);
-
-      // 3. analyzeImpact maps src/streams/ws.ts to stream/ws_protocol invariants
-      const impact = analyzeImpact(contract, ["src/streams/ws.ts"], { cwd: workDir });
-      assert.equal(impact.fallbackReason, "none");
-      assert.ok(impact.selectedInvariantIds.length >= 1);
-
-      // 4. diagnoseReport classifies stream truncation and redacts holdouts
-      const holdoutInv = readHoldouts(workDir)[0];
-      const diag = await diagnoseReport(
-        {
-          schemaVersion: "0.2",
-          timestamp: new Date().toISOString(),
-          passed: 0,
-          total: holdoutInv ? 2 : 1,
-          parity: 0,
-          compositeScore: 0,
-          hard: { passed: 0, failed: holdoutInv ? 2 : 1, skipped: 0, evaluated: holdoutInv ? 2 : 1, total: holdoutInv ? 2 : 1, parity: 0 },
-          soft: { passed: 0, warned: 0, failed: 0, skipped: 0, evaluated: 0, total: 0, meanScore: 1, parity: 1 },
-          gate: { passed: false, status: "fail", exitCode: 1, reasons: ["Hard parity < 100%"] },
-          nextAction: "fix_hard_invariants_first",
-          results: [
-            {
-              id: contract.invariants[0].id,
-              type: "http_stream",
-              severity: "hard",
-              status: "fail",
-              score: 0,
-              durationMs: 12,
-              failures: ["event count 1 < minEvents 3 (incomplete final SSE event)"],
-              diff: { minEvents: { expected: 3, actual: 1 } }
-            },
-            ...(holdoutInv
-              ? [
-                  {
-                    id: holdoutInv.id,
-                    type: holdoutInv.type,
-                    severity: "hard" as const,
-                    status: "fail" as const,
-                    score: 0,
-                    metrics: { redacted: true, holdout: true },
-                    durationMs: 5,
-                    failures: ["Holdout failed [REDACTED]"]
-                  }
-                ]
-              : [])
-          ]
-        },
-        { contract, cwd: workDir }
-      );
-      assert.equal(diag.items.length, holdoutInv ? 2 : 1);
-      assert.equal(diag.items[0].category, "STREAM_TRUNCATED");
-      if (holdoutInv) {
-        assert.equal(diag.items[1].redacted, true);
-      }
-    });
-  } finally {
-    await wsServer.close();
-    cleanupDir(workDir);
-    cleanupDir(vaultDir);
-  }
-});
 
 test("stdio MCP dist/cli.js mcp exercises vibecode_discover, vibecode_ingest, vibecode_compare, vibecode_lock, and vibecode_verify with stream", async () => {
   const workDir = tempDir("vibecode-stream-mcp-");
@@ -1180,12 +851,8 @@ export function start(server: unknown) { return new WebSocketServer({ noServer: 
     });
     mcp.notify("notifications/initialized");
 
-    const disc = await mcp.request("tools/call", {
-      name: "vibecode_discover",
-      arguments: {}
-    });
-    const discData = (disc.result as { structuredContent?: { streamHints?: unknown[] } })?.structuredContent;
-    assert.ok((discData?.streamHints?.length ?? 0) >= 1);
+    const parseMcp = <T>(resp: { result?: unknown }): T =>
+      JSON.parse(((resp.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}") as T;
 
     const cmp = await mcp.request("tools/call", {
       name: "vibecode_compare",
@@ -1196,8 +863,7 @@ export function start(server: unknown) { return new WebSocketServer({ noServer: 
         normalize: ["timestamps", "trim"]
       }
     });
-    const cmpData = (cmp.result as { structuredContent?: { ok?: boolean; saved?: boolean; summary?: { parity?: number } } })
-      ?.structuredContent;
+    const cmpData = parseMcp<{ ok?: boolean; saved?: boolean; summary?: { parity?: number } }>(cmp);
     assert.equal(cmpData?.ok, true);
     assert.equal(cmpData?.saved, false);
     assert.equal(cmpData?.summary?.parity, 1);
@@ -1211,7 +877,7 @@ export function start(server: unknown) { return new WebSocketServer({ noServer: 
         force: true
       }
     });
-    const ingData = (ing.result as { structuredContent?: { ok?: boolean; domain?: string } })?.structuredContent;
+    const ingData = parseMcp<{ ok?: boolean; domain?: string }>(ing);
     assert.equal(ingData?.ok, true);
     assert.equal(ingData?.domain, "stream");
 
@@ -1222,7 +888,7 @@ export function start(server: unknown) { return new WebSocketServer({ noServer: 
         strict: true
       }
     });
-    const verData = (ver.result as { structuredContent?: { gate?: { passed?: boolean } } })?.structuredContent;
+    const verData = parseMcp<{ gate?: { passed?: boolean } }>(ver);
     assert.equal(verData?.gate?.passed, true);
 
     await mcpLock.request("initialize", {
@@ -1240,10 +906,9 @@ export function start(server: unknown) { return new WebSocketServer({ noServer: 
         target: `${sseServer.wsUrl}/ws`
       }
     });
-    const lockData = (lockCall.result as { structuredContent?: { ok?: boolean; manifest?: { domain?: string } } })
-      ?.structuredContent;
+    const lockData = parseMcp<{ ok?: boolean; domain?: string }>(lockCall);
     assert.equal(lockData?.ok, true);
-    assert.equal(lockData?.manifest?.domain, "stream");
+    assert.equal(lockData?.domain, "stream");
   } finally {
     await mcp.close();
     await mcpLock.close();

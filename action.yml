@@ -1,5 +1,5 @@
 name: "Vibecode Anything Parity Gate"
-description: "Differential parity gate for coding agents — verifies CLI, web, API, repo, image, and video builds against a spec."
+description: "Zero-dependency agent-first differential verification gate for CLI, MCP, API/Stream, Web UI, and repo rebuilds."
 branding:
   icon: "check-circle"
   color: "green"
@@ -12,6 +12,14 @@ inputs:
     description: "Workspace directory containing .vibecode/contract.json."
     required: false
     default: "."
+  mode:
+    description: "Optional verification mode (exact, structural, functional, reskin)."
+    required: false
+    default: ""
+  concurrency:
+    description: "Optional parallel invariant concurrency (1-8)."
+    required: false
+    default: ""
   strict:
     description: "Fail on soft perceptual parity regressions (--strict)."
     required: false
@@ -24,28 +32,12 @@ inputs:
     description: "Enable SHA-256 local replay cache (--cache)."
     required: false
     default: "false"
-  badge:
-    description: "Optional output path for parity SVG badge (--badge)."
+  check-lock:
+    description: "Run vibecode-anything lock --check before verify to detect contract tampering."
     required: false
-    default: ""
-  markdown:
-    description: "Output path for PR Markdown summary (--markdown)."
-    required: false
-    default: ".vibecode/pr-summary.md"
-  sarif:
-    description: "Optional output path for SARIF 2.1.0 JSON report (--sarif)."
-    required: false
-    default: ""
-  junit:
-    description: "Optional output path for JUnit XML test report (--junit)."
-    required: false
-    default: ""
-  baseline:
-    description: "Optional path to a baseline ParityReport JSON for regression gating (diff --baseline)."
-    required: false
-    default: ""
+    default: "false"
   post-summary:
-    description: "Append Markdown summary to $GITHUB_STEP_SUMMARY."
+    description: "Append compact parity summary table to $GITHUB_STEP_SUMMARY."
     required: false
     default: "true"
   node-version:
@@ -63,26 +55,14 @@ outputs:
   soft-parity:
     description: "Soft perceptual parity score (0..1)."
     value: "${{ steps.verify.outputs.soft-parity }}"
-  report-html:
-    description: "Path to generated .vibecode/report.html."
-    value: "${{ steps.verify.outputs.report-html }}"
-  badge-path:
-    description: "Path to generated parity SVG badge, if requested."
-    value: "${{ steps.report.outputs.badge-path }}"
-  markdown-path:
-    description: "Path to generated PR Markdown summary, if requested."
-    value: "${{ steps.report.outputs.markdown-path }}"
-  sarif-path:
-    description: "Path to generated SARIF 2.1.0 report, if requested."
-    value: "${{ steps.report.outputs.sarif-path }}"
-  junit-path:
-    description: "Path to generated JUnit XML report, if requested."
-    value: "${{ steps.report.outputs.junit-path }}"
-  regressed:
-    description: "Whether a parity regression was detected against the baseline report (true/false/empty)."
-    value: "${{ steps.report.outputs.regressed }}"
+  anti-cheat:
+    description: "Anti-cheat verdict (clean or suspected)."
+    value: "${{ steps.verify.outputs.anti-cheat }}"
+  last-report:
+    description: "Resolved path to .vibecode/last-report.json."
+    value: "${{ steps.verify.outputs.last-report }}"
   exit-code:
-    description: "Exit code returned by vibecode-anything verify."
+    description: "Exit code returned by the gate (0=pass, 1=fail/tamper, 2=incomplete/invalid)."
     value: "${{ steps.verify.outputs.exit-code }}"
 
 runs:
@@ -104,21 +84,39 @@ runs:
         fi
 
     - id: verify
-      name: "Verify parity"
+      name: "Verify differential parity"
       shell: bash
       env:
         ACTION_PATH: "${{ github.action_path }}"
         INPUT_TARGET: "${{ inputs.target }}"
         INPUT_CWD: "${{ inputs.cwd }}"
+        INPUT_MODE: "${{ inputs.mode }}"
+        INPUT_CONCURRENCY: "${{ inputs.concurrency }}"
         INPUT_STRICT: "${{ inputs.strict }}"
         INPUT_SLICE: "${{ inputs.slice }}"
         INPUT_CACHE: "${{ inputs.cache }}"
+        INPUT_CHECK_LOCK: "${{ inputs.check-lock }}"
+        INPUT_POST_SUMMARY: "${{ inputs.post-summary }}"
       run: |
         set -euo pipefail
         CWD_DIR="${INPUT_CWD:-.}"
         cd "${CWD_DIR}"
 
-        ARGS=("verify" "--target" "${INPUT_TARGET}" "--pretty")
+        LOCK_EXIT=0
+        if [ "${INPUT_CHECK_LOCK}" = "true" ]; then
+          set +e
+          node "${ACTION_PATH}/dist/cli.js" lock --check
+          LOCK_EXIT=$?
+          set -e
+        fi
+
+        ARGS=("verify" "--target" "${INPUT_TARGET}")
+        if [ -n "${INPUT_MODE}" ]; then
+          ARGS+=("--mode" "${INPUT_MODE}")
+        fi
+        if [ -n "${INPUT_CONCURRENCY}" ]; then
+          ARGS+=("--concurrency" "${INPUT_CONCURRENCY}")
+        fi
         if [ "${INPUT_STRICT}" = "true" ]; then
           ARGS+=("--strict")
         fi
@@ -131,150 +129,59 @@ runs:
 
         set +e
         node "${ACTION_PATH}/dist/cli.js" "${ARGS[@]}"
-        EXIT_CODE=$?
+        VERIFY_EXIT=$?
         set -e
 
-        if [ -n "${GITHUB_OUTPUT:-}" ]; then
-          EXIT_CODE="${EXIT_CODE}" node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const reportPath = path.resolve(".vibecode/last-report.json");
-            const htmlPath = path.resolve(".vibecode/report.html");
-            let gate = "fail";
-            let hardParity = "";
-            let softParity = "";
-            if (fs.existsSync(reportPath)) {
-              try {
-                const data = JSON.parse(fs.readFileSync(reportPath, "utf8"));
-                if (data && data.gate && typeof data.gate.status === "string") gate = data.gate.status;
-                if (data && data.hard && typeof data.hard.parity === "number") hardParity = String(data.hard.parity);
-                if (data && data.soft && typeof data.soft.parity === "number") softParity = String(data.soft.parity);
-              } catch {}
-            }
-            const reportHtml = fs.existsSync(htmlPath) ? htmlPath : "";
-            const lines = [
+        FINAL_EXIT="${VERIFY_EXIT}"
+        if [ "${LOCK_EXIT}" -ne 0 ] && [ "${FINAL_EXIT}" -eq 0 ]; then
+          FINAL_EXIT="${LOCK_EXIT}"
+        fi
+
+        EXIT_CODE="${FINAL_EXIT}" LOCK_EXIT="${LOCK_EXIT}" POST_SUMMARY="${INPUT_POST_SUMMARY}" node - <<'EOF'
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const reportPath = path.resolve(".vibecode/last-report.json");
+        let data = null;
+        if (fs.existsSync(reportPath)) {
+          try {
+            data = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+          } catch {}
+        }
+        const gate = data?.gate?.status ?? "fail";
+        const hardParity = typeof data?.hard?.parity === "number" ? String(data.hard.parity) : "";
+        const softParity = typeof data?.soft?.parity === "number" ? String(data.soft.parity) : "";
+        const antiCheat = typeof data?.antiCheat?.status === "string" ? data.antiCheat.status : "";
+        const lastReport = fs.existsSync(reportPath) ? reportPath : "";
+        const exitCode = process.env.EXIT_CODE || "1";
+
+        if (process.env.GITHUB_OUTPUT) {
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            [
               `gate=${gate}`,
               `hard-parity=${hardParity}`,
               `soft-parity=${softParity}`,
-              `report-html=${reportHtml}`,
-              `exit-code=${process.env.EXIT_CODE || "1"}`
-            ];
-            process.stdout.write(lines.join("\n") + "\n");
-          ' >> "$GITHUB_OUTPUT"
-        fi
+              `anti-cheat=${antiCheat}`,
+              `last-report=${lastReport}`,
+              `exit-code=${exitCode}`
+            ].join("\n") + "\n"
+          );
+        }
 
-    - id: report
-      name: "Generate badge, summary, and enforce gate"
-      shell: bash
-      env:
-        ACTION_PATH: "${{ github.action_path }}"
-        INPUT_CWD: "${{ inputs.cwd }}"
-        INPUT_STRICT: "${{ inputs.strict }}"
-        INPUT_BASELINE: "${{ inputs.baseline }}"
-        INPUT_BADGE: "${{ inputs.badge }}"
-        INPUT_MARKDOWN: "${{ inputs.markdown }}"
-        INPUT_SARIF: "${{ inputs.sarif }}"
-        INPUT_JUNIT: "${{ inputs.junit }}"
-        INPUT_POST_SUMMARY: "${{ inputs.post-summary }}"
-        VERIFY_EXIT_CODE: "${{ steps.verify.outputs.exit-code }}"
-      run: |
-        set -euo pipefail
-        CWD_DIR="${INPUT_CWD:-.}"
-        cd "${CWD_DIR}"
+        if (process.env.POST_SUMMARY === "true" && process.env.GITHUB_STEP_SUMMARY) {
+          const passed = typeof data?.passed === "number" ? data.passed : 0;
+          const total = typeof data?.total === "number" ? data.total : 0;
+          const lockNote = process.env.LOCK_EXIT !== "0" ? ` (lock --check exit ${process.env.LOCK_EXIT})` : "";
+          const lines = [
+            "### vibecode-anything Parity Gate",
+            "",
+            "| Gate | Passed | Hard Parity | Soft Parity | Anti-Cheat | Exit |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+            `| \`${gate}\`${lockNote} | \`${passed}/${total}\` | \`${hardParity || "n/a"}\` | \`${softParity || "n/a"}\` | \`${antiCheat || "n/a"}\` | \`${exitCode}\` |`,
+            ""
+          ];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
+        }
+        EOF
 
-        BADGE_PATH=""
-        MARKDOWN_PATH=""
-        SARIF_PATH=""
-        JUNIT_PATH=""
-        REGRESSED=""
-        DIFF_EXIT=0
-        DIFF_JSON=""
-
-        if [ -f ".vibecode/last-report.json" ] && { [ -n "${INPUT_BADGE}" ] || [ -n "${INPUT_MARKDOWN}" ] || [ -n "${INPUT_SARIF}" ] || [ -n "${INPUT_JUNIT}" ]; }; then
-          ARGS=("report" "--no-report")
-          if [ -n "${INPUT_BADGE}" ]; then
-            ARGS+=("--badge" "${INPUT_BADGE}")
-          fi
-          if [ -n "${INPUT_MARKDOWN}" ]; then
-            ARGS+=("--markdown" "${INPUT_MARKDOWN}")
-          fi
-          if [ -n "${INPUT_SARIF}" ]; then
-            ARGS+=("--sarif" "${INPUT_SARIF}")
-          fi
-          if [ -n "${INPUT_JUNIT}" ]; then
-            ARGS+=("--junit" "${INPUT_JUNIT}")
-          fi
-          node "${ACTION_PATH}/dist/cli.js" "${ARGS[@]}"
-        fi
-
-        if [ -n "${INPUT_BADGE}" ] && [ -f "${INPUT_BADGE}" ]; then
-          BADGE_PATH="$(INPUT_FILE="${INPUT_BADGE}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
-        fi
-        if [ -n "${INPUT_MARKDOWN}" ] && [ -f "${INPUT_MARKDOWN}" ]; then
-          MARKDOWN_PATH="$(INPUT_FILE="${INPUT_MARKDOWN}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
-        fi
-        if [ -n "${INPUT_SARIF}" ] && [ -f "${INPUT_SARIF}" ]; then
-          SARIF_PATH="$(INPUT_FILE="${INPUT_SARIF}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
-        fi
-        if [ -n "${INPUT_JUNIT}" ] && [ -f "${INPUT_JUNIT}" ]; then
-          JUNIT_PATH="$(INPUT_FILE="${INPUT_JUNIT}" node -e 'const path = require("node:path"); process.stdout.write(path.resolve(process.env.INPUT_FILE));')"
-        fi
-
-        if [ -f ".vibecode/last-report.json" ] && [ -n "${INPUT_BASELINE}" ] && [ -f "${INPUT_BASELINE}" ]; then
-          DIFF_ARGS=("diff" "--baseline" "${INPUT_BASELINE}")
-          if [ "${INPUT_STRICT}" = "true" ]; then
-            DIFF_ARGS+=("--strict")
-          fi
-          set +e
-          DIFF_JSON="$(node "${ACTION_PATH}/dist/cli.js" "${DIFF_ARGS[@]}")"
-          DIFF_EXIT=$?
-          set -e
-          if [ "${DIFF_EXIT}" -ne 0 ]; then
-            REGRESSED="true"
-          else
-            REGRESSED="false"
-          fi
-        fi
-
-        if [ -n "${GITHUB_OUTPUT:-}" ]; then
-          {
-            printf 'badge-path=%s\n' "${BADGE_PATH}"
-            printf 'markdown-path=%s\n' "${MARKDOWN_PATH}"
-            printf 'sarif-path=%s\n' "${SARIF_PATH}"
-            printf 'junit-path=%s\n' "${JUNIT_PATH}"
-            printf 'regressed=%s\n' "${REGRESSED}"
-          } >> "$GITHUB_OUTPUT"
-        fi
-
-        if [ "${INPUT_POST_SUMMARY}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          if [ -n "${MARKDOWN_PATH}" ] && [ -f "${MARKDOWN_PATH}" ]; then
-            cat "${MARKDOWN_PATH}" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -n "${DIFF_JSON}" ]; then
-            printf '%s\n' "${DIFF_JSON}" | ACTION_PATH="${ACTION_PATH}" node -e '
-              const path = require("node:path");
-              const { pathToFileURL } = require("node:url");
-              (async () => {
-                const chunks = [];
-                for await (const chunk of process.stdin) chunks.push(chunk);
-                const raw = Buffer.concat(chunks).toString("utf8").trim();
-                if (!raw) return;
-                const parsed = JSON.parse(raw);
-                if (!parsed || typeof parsed !== "object" || typeof parsed.regressed !== "boolean") return;
-                const modUrl = pathToFileURL(path.join(process.env.ACTION_PATH, "dist", "core", "regression.js")).href;
-                const { renderRegressionMarkdown } = await import(modUrl);
-                const md = renderRegressionMarkdown(parsed);
-                if (md) process.stdout.write("\n" + md);
-              })().catch(() => {});
-            ' >> "$GITHUB_STEP_SUMMARY"
-          fi
-        fi
-
-        VERIFY_EXIT="${VERIFY_EXIT_CODE:-1}"
-        if [ "${VERIFY_EXIT}" -ne 0 ]; then
-          exit "${VERIFY_EXIT}"
-        fi
-        if [ "${DIFF_EXIT}" -ne 0 ]; then
-          exit 1
-        fi
-        exit 0
+        exit "${FINAL_EXIT}"

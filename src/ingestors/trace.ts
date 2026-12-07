@@ -156,15 +156,29 @@ export function applyHoldoutPartition(invariants: Invariant[], hintPrefix: strin
     chosen.add(i);
   }
 
+  const usedIds = new Set(invariants.map((inv) => inv.id));
   let seq = 0;
   return invariants.map((inv, idx) => {
     if (!chosen.has(idx)) return inv;
     seq += 1;
+    const prefix = inv.id.startsWith("inv-har-")
+      ? "inv-har-holdout"
+      : inv.id.startsWith("inv-cmd-") || inv.id.startsWith("inv-cli-")
+        ? "inv-cmd-holdout"
+        : "inv-trace-holdout";
+    let opaqueId = `${prefix}-${seq}`;
+    let n = seq;
+    while (usedIds.has(opaqueId)) {
+      n += 1;
+      opaqueId = `${prefix}-${n}`;
+    }
+    usedIds.add(opaqueId);
     const tags = Array.isArray(inv.tags)
       ? (inv.tags.includes("holdout") ? [...inv.tags] : [...inv.tags, "holdout"])
       : ["holdout"];
     return {
       ...inv,
+      id: opaqueId,
       holdout: true,
       holdoutHint: `${hintPrefix} probe #${seq}`,
       tags
@@ -662,8 +676,6 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
           const parsedJson: unknown = JSON.parse(trimmedResp);
           if (isObject(parsedJson) || Array.isArray(parsedJson)) {
             jsonSchema = synthesizeJsonSchema(parsedJson);
-          }
-          if (isObject(parsedJson)) {
             jsonSubset = parsedJson;
           }
         } catch {

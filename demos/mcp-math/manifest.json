@@ -1,0 +1,61 @@
+{
+  "slug": "mcp-math",
+  "domain": "mcp",
+  "vibecodeVersion": "0.6.0",
+  "upstream": {
+    "repo": "EthanHenrickson/math-mcp",
+    "url": "https://github.com/EthanHenrickson/math-mcp",
+    "package": "math-mcp@0.1.3",
+    "commitSha": "1a838f6753b9ed12b6d8801ce3ebd0371e13fb20",
+    "license": "MIT",
+    "stars": 191,
+    "language": "TypeScript"
+  },
+  "target": {
+    "language": "JavaScript (Node ESM)",
+    "entry": "demos/mcp-math/target/server.mjs",
+    "loc": 421,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything lock --domain mcp --name mcp-math --source \"<upstream>\" --probes probes.json --no-verify --force",
+    "vibecode-anything lock --check",
+    "vibecode-anything verify --target \"node demos/mcp-math/target/server.mjs\" --concurrency 4"
+  ],
+  "parity": {
+    "passed": 34,
+    "total": 34,
+    "visible": 30,
+    "holdouts": 4,
+    "externalSourceFingerprintVerified": true,
+    "redactedHoldouts": 4,
+    "reportHtmlCount": 0,
+    "exitCode": 0
+  },
+  "telemetry": {
+    "lockNoVerifyMs": 20823,
+    "lockNoVerifyStdoutBytes": 1943,
+    "lockCheckMs": 138,
+    "lockCheckStdoutBytes": 1439,
+    "verifyMs": 1844,
+    "verifyMsV050": 15473,
+    "verifySpeedupVsV050": "8.39x",
+    "verifyStdoutBytes": 341,
+    "verifyStdoutBytesV050": 15319,
+    "compactSingleLine": true,
+    "reproduceNormalTotalMs": 30223,
+    "reproduceCheatTotalMs": 34230
+  },
+  "antiCheatCaught": {
+    "cheatType": "contract_tamper_and_stub_constant_output",
+    "passed": 6,
+    "total": 34,
+    "exitCode": 1,
+    "scriptExitCode": 0,
+    "tamperCheckStdoutBytes": 1560,
+    "stubVerifyMs": 8445,
+    "stubVerifyStdoutBytes": 24187,
+    "signal": "contractTampered=true (lock --check) + STUB_CONSTANT_OUTPUT: 28 distinct mcp_protocol probes returned identical candidate output"
+  },
+  "reproCommand": "node demos/mcp-math/reproduce.mjs"
+}

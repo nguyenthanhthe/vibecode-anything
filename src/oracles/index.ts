@@ -1,3 +1,4 @@
+import { launchBrowser } from "../core/adapters.js";
 import { scoreReport, redactHoldoutResult } from "../core/parity.js";
 import { evaluateAntiCheat } from "../core/anti-cheat.js";
 import { loadReplayCache, lookupCachedResult, saveReplayCache, storeCachedResult, type ReplayCacheStore } from "../core/cache.js";
@@ -21,9 +22,12 @@ import type {
   FixtureRunSummary,
   Invariant,
   InvariantResult,
+  McpClient,
   OracleContext,
   OracleFn,
   ParityReport,
+  PlaywrightBrowserLike,
+  PlaywrightLike,
   VerifyDeps,
   VerifyMode
 } from "../core/types.js";
@@ -45,9 +49,6 @@ const LAZY: Record<string, () => Promise<OracleFn>> = {
   ws_protocol: async () => (await import("./stream.js")).verifyWsProtocol,
   perf_budget: async () => (await import("./perf-budget.js")).verifyInvariant,
   repo_exports: async () => (await import("./api-repo.js")).verifyInvariant,
-  video_timeline: async () => (await import("./video.js")).verifyInvariant,
-  android_app: async () => (await import("./android.js")).verifyAndroidApp,
-  android_visual: async () => (await import("./android.js")).verifyAndroidVisual,
   mcp_protocol: async () => (await import("./mcp.js")).verifyInvariant
 };
 
@@ -250,6 +251,16 @@ async function executeInvariantUnscrubbed(
   }
 }
 
+const LEAKY_HAR_HOLDOUT_ID_RE = /^inv-har-(?!holdout(?:-\d+)?$)/i;
+const LEAKY_WEB_HOLDOUT_ID_RE = /^inv-web-holdout-(?!\d+(?:-\d+)?$|404(?:-\d+)?$)/i;
+
+function resolveOpaqueHoldoutId(invariant: Invariant, revealHoldouts: boolean, nextSeq: () => number): string | undefined {
+  if (invariant.holdout !== true || revealHoldouts) return undefined;
+  if (LEAKY_HAR_HOLDOUT_ID_RE.test(invariant.id)) return `inv-har-holdout-${nextSeq()}`;
+  if (LEAKY_WEB_HOLDOUT_ID_RE.test(invariant.id)) return `inv-web-holdout-${nextSeq()}`;
+  return undefined;
+}
+
 export async function verifyInvariant(
   invariant: Invariant,
   ctx: OracleContext,
@@ -257,7 +268,9 @@ export async function verifyInvariant(
 ): Promise<InvariantResult> {
   const normCtx = normalizeRuntimeContext(ctx);
   const rawOutcome = await executeInvariantRaw(invariant, normCtx, deps);
-  return scrubRuntimeResult(redactHoldoutResult(invariant, rawOutcome, Boolean(normCtx.revealHoldouts)), normCtx);
+  const reveal = Boolean(normCtx.revealHoldouts);
+  const opaqueId = resolveOpaqueHoldoutId(invariant, reveal, () => 1);
+  return scrubRuntimeResult(redactHoldoutResult(invariant, rawOutcome, reveal, opaqueId), normCtx);
 }
 
 export async function verifyContract(
@@ -275,10 +288,11 @@ export async function verifyContract(
   }
   const normalizedWcagLevel =
     baseCtx.wcagLevel !== undefined ? normalizeWcagLevel(baseCtx.wcagLevel) : undefined;
-  const ctx: OracleContext =
-    normalizedWcagLevel !== undefined && normalizedWcagLevel !== baseCtx.wcagLevel
-      ? { ...baseCtx, wcagLevel: normalizedWcagLevel }
-      : baseCtx;
+  const ctx: OracleContext = {
+    ...baseCtx,
+    contract: baseCtx.contract ?? contract,
+    ...(normalizedWcagLevel !== undefined ? { wcagLevel: normalizedWcagLevel } : {})
+  };
   const concurrency = normalizeConcurrency(ctx.concurrency);
   const mergedInvariants: Invariant[] = [...(contract.invariants || [])];
   if (ctx.cwd && !ctx.skipWorkspaceHoldouts) {
@@ -315,20 +329,88 @@ export async function verifyContract(
       if (hit) cachedByIndex.set(i, hit);
     }
 
-    const executionRecords = await runBoundedParallel(
-      evaluatedInvariants,
-      async (inv, idx): Promise<{ rawOutcome: InvariantResult; fromCache: boolean }> => {
-        const cached = cachedByIndex.get(idx);
-        if (cached) return { rawOutcome: cached, fromCache: true };
-        const rawOutcome = await executeInvariantRaw(inv, ctx, deps);
-        return { rawOutcome, fromCache: false };
-      },
-      { concurrency }
-    );
+    // Shared browser & MCP client pools scoped strictly to this verifyContract run.
+    const browserPool = new Map<object, Promise<PlaywrightBrowserLike>>();
+    const mcpPool = new Map<string, Promise<McpClient>>();
+    const pooledDeps: VerifyDeps = {
+      ...deps,
+      ...(deps.getSharedBrowser
+        ? {}
+        : {
+            getSharedBrowser: (pw: PlaywrightLike, featureName?: string): Promise<PlaywrightBrowserLike> => {
+              const key = pw as unknown as object;
+              let pending = browserPool.get(key);
+              if (!pending) {
+                pending = launchBrowser(pw, { headless: true, featureName: featureName || "Browser verification" }).catch((err) => {
+                  browserPool.delete(key);
+                  throw err;
+                });
+                browserPool.set(key, pending);
+              }
+              return pending;
+            }
+          }),
+      ...(deps.getPooledMcpClient
+        ? {}
+        : {
+            getPooledMcpClient: (key: string, create: () => Promise<McpClient>): Promise<McpClient> => {
+              let pending = mcpPool.get(key);
+              if (!pending) {
+                pending = create().catch((err) => {
+                  mcpPool.delete(key);
+                  throw err;
+                });
+                mcpPool.set(key, pending);
+              }
+              return pending;
+            },
+            dropPooledMcpClient: async (key: string): Promise<void> => {
+              const pending = mcpPool.get(key);
+              mcpPool.delete(key);
+              if (pending) {
+                try {
+                  const client = await pending;
+                  await client.close();
+                } catch { /* ignore close error */ }
+              }
+            }
+          })
+    };
+
+    let executionRecords: Array<{ rawOutcome: InvariantResult; fromCache: boolean }>;
+    try {
+      executionRecords = await runBoundedParallel(
+        evaluatedInvariants,
+        async (inv, idx): Promise<{ rawOutcome: InvariantResult; fromCache: boolean }> => {
+          const cached = cachedByIndex.get(idx);
+          if (cached) return { rawOutcome: cached, fromCache: true };
+          const rawOutcome = await executeInvariantRaw(inv, ctx, pooledDeps);
+          return { rawOutcome, fromCache: false };
+        },
+        { concurrency }
+      );
+    } finally {
+      for (const pending of browserPool.values()) {
+        try {
+          const b = await pending;
+          await b.close();
+        } catch { /* ignore */ }
+      }
+      browserPool.clear();
+      for (const pending of mcpPool.values()) {
+        try {
+          const c = await pending;
+          await c.close();
+        } catch { /* ignore */ }
+      }
+      mcpPool.clear();
+    }
 
     const results: InvariantResult[] = [];
+    const antiCheatResults: InvariantResult[] = [];
     const candidateHashes = new Map<string, string>();
     let cacheDirty = false;
+    let holdoutSeq = 0;
     for (let i = 0; i < evaluatedInvariants.length; i++) {
       const inv = evaluatedInvariants[i];
       const { rawOutcome, fromCache } = executionRecords[i];
@@ -344,12 +426,16 @@ export async function verifyContract(
       if (typeof rawHash === "string" && rawHash.length > 0) {
         candidateHashes.set(inv.id, rawHash);
       }
-      results.push(scrubRuntimeResult(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)), ctx));
+      const reveal = Boolean(ctx.revealHoldouts);
+      const opaqueId = resolveOpaqueHoldoutId(inv, reveal, () => ++holdoutSeq);
+      const redacted = scrubRuntimeResult(redactHoldoutResult(inv, rawOutcome, reveal, opaqueId), ctx);
+      results.push(redacted);
+      antiCheatResults.push(opaqueId ? { ...redacted, id: inv.id } : redacted);
     }
     if (replayCache && cacheDirty && ctx.cwd) {
       saveReplayCache(ctx.cwd, replayCache);
     }
-    const antiCheat = evaluateAntiCheat(evaluatedInvariants, results, candidateHashes);
+    const antiCheat = evaluateAntiCheat(evaluatedInvariants, antiCheatResults, candidateHashes);
     return scoreReport({ ...contract, invariants: mergedInvariants }, results, {
       strict: Boolean(ctx.strict),
       antiCheat

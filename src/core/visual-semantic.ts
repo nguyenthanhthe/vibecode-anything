@@ -639,7 +639,16 @@ export function applyVerifyModeToInvariant(invariant: Invariant, mode: VerifyMod
     if (invariant.type === "image_layout" || invariant.type === "image_perceptual" || invariant.type === "video_timeline") {
       return decide(false, false, false, "Skipped in functional verification mode");
     }
-    if (invariant.type === "web_route") { adjusted.tolerance = stripPerceptualTolerances(adjusted.tolerance); return decide(true, false, true); }
+    if (invariant.type === "web_network" && invariant.tags?.includes("auto-inferred")) {
+      return decide(false, false, false, "Skipped auto-inferred static/network trace in functional mode");
+    }
+    if (invariant.type === "web_route") {
+      if (invariant.severity === "soft" && Array.isArray(adjusted.expected.boundingBoxes) && adjusted.expected.boundingBoxes.length > 0 && !adjusted.expected.landmarks?.length && !adjusted.expected.interactiveLandmarks?.length) {
+        return decide(false, false, true, "Skipped soft layout check in functional verification mode");
+      }
+      adjusted.tolerance = stripPerceptualTolerances(adjusted.tolerance);
+      return decide(true, false, true);
+    }
     return decide(true, false, false);
   }
 
@@ -656,6 +665,41 @@ export function applyVerifyModeToInvariant(invariant: Invariant, mode: VerifyMod
   if (invariant.type === "web_route") {
     adjusted.tolerance = stripPerceptualTolerances(adjusted.tolerance);
     return decide(true, enforceWcag, true);
+  }
+  if (mode === "structural") {
+    if (invariant.type === "http") {
+      delete adjusted.expected.jsonSubset;
+      delete adjusted.expected.bodyExact;
+      return decide(true, false, false);
+    }
+    if (invariant.type === "http_stream") {
+      delete adjusted.expected.bodyExact;
+      if (Array.isArray(adjusted.expected.orderedEvents)) {
+        adjusted.expected.orderedEvents = adjusted.expected.orderedEvents.map((ev) => {
+          const copy = { ...ev };
+          delete copy.jsonSubset;
+          delete copy.dataExact;
+          return copy;
+        });
+      }
+      if (isPlainRecord(adjusted.expected.terminalEvent)) {
+        const copy = { ...adjusted.expected.terminalEvent };
+        delete copy.jsonSubset;
+        delete copy.dataExact;
+        adjusted.expected.terminalEvent = copy;
+      }
+      return decide(true, false, false);
+    }
+    if (invariant.type === "ws_protocol" && Array.isArray(adjusted.input.steps)) {
+      adjusted.input.steps = adjusted.input.steps.map((step) => {
+        if (!isPlainRecord(step) || step.action !== "expect") return step;
+        const copy = { ...step };
+        delete copy.jsonSubset;
+        delete copy.textExact;
+        return copy as typeof step;
+      });
+      return decide(true, false, false);
+    }
   }
   return decide(true, false, false);
 }

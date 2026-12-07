@@ -1,0 +1,106 @@
+{
+  "slug": "web-calculator",
+  "domain": "web",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
+  "upstream": {
+    "repo": "harsh98trivedi/Simple-JavaScript-Calculator",
+    "url": "https://github.com/harsh98trivedi/Simple-JavaScript-Calculator",
+    "commitSha": "25c0b121bf34c9f26681647f0da943d0ae8321c9",
+    "license": "MIT",
+    "stars": 190,
+    "language": "HTML"
+  },
+  "target": {
+    "language": "html-css-js",
+    "loc": 586,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
+    "vibecode-anything verify --target <targetUrl> --mode functional --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-calculator",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --mode functional --concurrency 4",
+    "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
+    "vibecode-anything lock --check"
+  ],
+  "parity": {
+    "backend": "cdp (zero-dep built-in src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; pooled singleton via browserPool)",
+    "mode": "functional",
+    "hardPassed": 4,
+    "hardTotal": 4,
+    "passed": 4,
+    "total": 6,
+    "softSkipped": 2,
+    "exitCode": 0,
+    "verifyDurationMs": 1019,
+    "verifyStdoutBytes": 832,
+    "lastReportBytes": 2689,
+    "reportHtmlCount": 0,
+    "compactOmitsPassing": true,
+    "holdoutsRedacted": true,
+    "v050VerifyDurationMs": 55153,
+    "v050VerifyStdoutBytes": 4178,
+    "speedupVsV050": "54.1x faster (1,019ms vs 55,153ms --mode functional --concurrency 4)",
+    "note": "4/4 hard invariants PASS out-of-the-box with built-in pooled CDP (inv-web-route, inv-web-flow-calculator, inv-web-holdout-1 [opaque], inv-web-holdout-404). BUG-W2..W4 fixed in v0.6.0 Phase 3B.",
+    "exactModeDiagnostic": {
+      "passed": 4,
+      "total": 6,
+      "hardPassed": 4,
+      "hardTotal": 4,
+      "softPassed": 0,
+      "softTotal": 2,
+      "layoutIoU": 0.59,
+      "visualSsim": 0.5954,
+      "exitCode": 1,
+      "durationMs": 8596,
+      "stdoutBytes": 2228,
+      "antiCheat": "suspected (false-positive STUB_CONSTANT_OUTPUT on / layout vs /index.html holdout — also fails upstream self-verify 6/6 with exit 1; BUG-W2)"
+    },
+    "liveChromeDifferential": {
+      "passed": 16,
+      "total": 16,
+      "note": "Wave 1 head-to-head Chrome differential suite covering 23 buttons, BODMAS, sqrt, right-assoc ^, rounding, div-by-zero, '%' and '-2^2' upstream quirks, backspace, keyboard shortcuts, dark mode persistence, and history drawer."
+    }
+  },
+  "antiCheatCaught": {
+    "scriptExitCode": 0,
+    "durationMs": 59923,
+    "reportHtmlCount": 0,
+    "deadJs": {
+      "cliExitCode": 1,
+      "durationMs": 4029,
+      "stdoutBytes": 966,
+      "backend": "cdp",
+      "signal": "CAUGHT out-of-the-box by built-in CDP web_flow: Timeout 3000ms waiting for function condition; visibleText missing \"(7+3)*4\" and \"40\"."
+    },
+    "constantHtmlStub": {
+      "cliExitCode": 1,
+      "durationMs": 49036,
+      "stdoutBytes": 5308,
+      "antiCheatStatus": "suspected",
+      "signal": "STUB_CONSTANT_OUTPUT detected across CDP and fetch probes (inv-web-route); hard parity 0/4 fail; holdout IDs opaque and redacted."
+    },
+    "contractTamper": {
+      "cliExitCode": 1,
+      "durationMs": 100,
+      "stdoutBytes": 1182,
+      "signal": "lock --check returned valid=false, contractTampered=true (SHA-256 mismatch)."
+    }
+  },
+  "failClosedCdp": {
+    "env": "VIBECODE_DISABLE_CDP=1",
+    "ingestFlowExitCode": 2,
+    "ingestFlowErrorCode": "ADAPTER_MISSING",
+    "verifyFlowExitCode": 2,
+    "verifyGateStatus": "incomplete",
+    "verifyFlowDiagnosticCode": "ADAPTER_MISSING",
+    "compareFlowExitCode": 2,
+    "compareFlowErrorCode": "ADAPTER_MISSING",
+    "allowDegradedIngestExitCode": 0
+  },
+  "v060Regressions": [],
+  "reproCommand": "node demos/web-calculator/reproduce.mjs",
+  "cheatCommand": "node demos/web-calculator/reproduce.mjs --cheat"
+}

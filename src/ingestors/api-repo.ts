@@ -60,7 +60,13 @@ function asArray(v: unknown): unknown[] {
 function synthesizeSchema(value: unknown, depth = 0): JsonSchema {
   if (depth >= 16) return {};
   if (value === null) return { type: "null" };
-  if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeSchema(value[0], depth + 1) : {} };
+  if (Array.isArray(value)) {
+    return {
+      type: "array",
+      ...(value.length > 0 ? { minItems: 1 } : {}),
+      items: value.length ? synthesizeSchema(value[0], depth + 1) : {}
+    };
+  }
   if (isObject(value)) {
     const properties: Record<string, JsonSchema> = {};
     const required: string[] = [];
@@ -1431,7 +1437,71 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
     let observed: HttpResponseObservation | null = null;
     let probeFailed: unknown = null;
     const shouldProbe = !(options.offline === true && specMode);
-    if (shouldProbe) {
+    if (shouldProbe && (ep.format === "sse" || ep.format === "ndjson") && !deps.fetchJson) {
+      // Incremental streaming probe avoids buffering infinite SSE streams until timeout.
+      try {
+        const { probeHttpStreamLive } = await import("./stream.js");
+        const streamUrl = new URL(buildApiUrl(baseUrl, ep.path, ep.query));
+        const obsStream = await probeHttpStreamLive(
+          streamUrl,
+          method,
+          probeHeaders,
+          ep.body ?? null,
+          ep.format,
+          ep.timeoutMs || 10000,
+          1024 * 1024,
+          typeof ep.maxEvents === "number" && ep.maxEvents > 0 ? ep.maxEvents : 10,
+          new Set<string>(),
+          {}
+        );
+        const ctHeader = String(obsStream.headers["content-type"] || (ep.format === "sse" ? "text/event-stream" : "application/x-ndjson"));
+        const streamExpected: InvariantExpected = {
+          status: ep.expectedStatus ?? obsStream.status,
+          headers: redactHeaders({ "content-type": ctHeader }, "strip"),
+          ...(obsStream.events.length > 0 ? { minEvents: obsStream.events.length } : {}),
+          ...(obsStream.malformedCount === 0 ? { forbidMalformedEvents: true } : {}),
+          ...(obsStream.format === "sse" ? { ignoreEmptyKeepalives: true } : {}),
+          ...(obsStream.events.length > 0
+            ? {
+                orderedEvents: obsStream.events.slice(0, 3).map((ev) => ({
+                  ...(obsStream.format === "sse" && ev.event ? { event: redactSensitiveText(ev.event) } : {}),
+                  ...(ev.hasJson && (isObject(ev.json) || Array.isArray(ev.json))
+                    ? { jsonSchema: synthesizeSchema(ev.json) }
+                    : { dataExact: redactSensitiveText(ev.data) })
+                }))
+              }
+            : {})
+        };
+        if (ep.jsonPaths) streamExpected.jsonPaths = ep.jsonPaths;
+        const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugifyId(ep.path)}`;
+        const id = allocateUniqueId(baseId || "api", usedIds);
+        invariants.push({
+          id,
+          domain: "api",
+          type: "http_stream",
+          severity: "hard",
+          description: `${method} ${ep.path} preserves ${obsStream.format.toUpperCase()} stream contract`,
+          tags: ["api", "http_stream", ep.fromSpec ? "openapi" : "auto-probe", "observed"],
+          sourceId: "src-1",
+          input: {
+            method,
+            path: ep.path,
+            headers: redactHeaders(probeHeaders, "strip"),
+            ...(ep.query ? { query: ep.query } : {}),
+            body: ep.body ?? null,
+            format: obsStream.format,
+            ...(typeof ep.maxEvents === "number" ? { maxEvents: ep.maxEvents } : {}),
+            timeoutMs: ep.timeoutMs || 10000
+          },
+          expected: streamExpected,
+          tolerance: {}
+        });
+        continue;
+      } catch (err: unknown) {
+        probeFailed = err;
+      }
+    }
+    if (shouldProbe && !probeFailed) {
       try {
         const url = buildApiUrl(baseUrl, ep.path, ep.query);
         observed = await (deps.fetchJson || fetchJson)(url, {
@@ -1582,12 +1652,58 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
     }
 
     const expected: InvariantExpected = {};
+    const DYNAMIC_MUTATION_KEY_RE = /^(?:id|_id|uuid|guid|createdAt|created_at|updatedAt|updated_at|requestId|request_id|traceId|trace_id|timestamp)$/i;
+    const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+    const UUID_STR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const isVolatileGeneratedField = (key: string, val: unknown, reqBodyObj: Record<string, unknown> | null): boolean => {
+      if (reqBodyObj && Object.prototype.hasOwnProperty.call(reqBodyObj, key)) return false;
+      if (typeof val === "string" && (ISO_TS_RE.test(val) || UUID_STR_RE.test(val))) return true;
+      if (DYNAMIC_MUTATION_KEY_RE.test(key) && (method === "POST" || method === "PUT" || method === "PATCH")) {
+        return typeof val === "string" || typeof val === "number";
+      }
+      return false;
+    };
+    const pruneDynamicSubset = (val: unknown, reqBodyObj: Record<string, unknown> | null, depth = 0): unknown => {
+      if (depth > 12 || val === null || val === undefined) return val;
+      if (Array.isArray(val)) return val.map((item) => pruneDynamicSubset(item, null, depth + 1));
+      if (!isObject(val)) return val;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (isForbiddenObjectKey(k)) continue;
+        if (isVolatileGeneratedField(k, v, reqBodyObj)) continue;
+        defineOwnProp(out, k, pruneDynamicSubset(v, null, depth + 1));
+      }
+      return out;
+    };
+
     if (observed) {
       expected.status = ep.expectedStatus ?? observed.status;
       if (ep.jsonSchema) expected.jsonSchema = ep.jsonSchema;
-      else if (observed.json !== null && isObject(observed.json)) expected.jsonSchema = synthesizeSchema(observed.json);
-      else if (Array.isArray(observed.json)) expected.jsonSchema = synthesizeSchema(observed.json);
-      if (observed.json !== null && isObject(observed.json)) expected.jsonSubset = observed.json;
+      else if (observed.json !== null && (isObject(observed.json) || Array.isArray(observed.json))) {
+        expected.jsonSchema = synthesizeSchema(observed.json);
+      }
+      if (observed.json !== null && (isObject(observed.json) || Array.isArray(observed.json))) {
+        const reqBodyObj = isObject(ep.body) ? ep.body : null;
+        const pruned = pruneDynamicSubset(observed.json, reqBodyObj);
+        if (Array.isArray(pruned)) {
+          expected.jsonSubset = pruned;
+        } else if (isObject(pruned) && Object.keys(pruned).length > 0) {
+          expected.jsonSubset = pruned;
+        }
+      } else if (typeof observed.text === "string" && observed.text.length > 0 && observed.text.length <= 2048) {
+        const redactedBody = redactSensitiveText(observed.text);
+        if (redactedBody === observed.text && !/text\/html/i.test(ct)) {
+          expected.bodyExact = observed.text;
+        }
+      }
+      // Capture deterministic content-type header when observed on non-JSON responses.
+      const obsCt = typeof observed.headers?.["content-type"] === "string" ? observed.headers["content-type"].split(";")[0].trim() : "";
+      if (obsCt && observed.json === null) {
+        expected.headers = redactHeaders(
+          { ...(isObject(expected.headers) ? expected.headers : {}), "content-type": obsCt },
+          "strip"
+        );
+      }
       if (ep.jsonPaths) expected.jsonPaths = ep.jsonPaths;
       if (specMode && ep.fromSpec && ep.jsonSchema) expected.jsonSchema = ep.jsonSchema;
       if (specMode && ep.fromSpec && ep.expectedContentType) {
@@ -1629,6 +1745,41 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
 
   for (let i = 0; i < validatedFlows.length; i++) {
     invariants.push(buildWorkflowInvariantFromFlow(validatedFlows[i], i, validatedFlows.length, usedIds, warnings));
+  }
+
+  // Synthesize a safe negative 404 holdout probe against live HTTP APIs when not offline/custom-mocked.
+  if (
+    !options.offline &&
+    !options.noDefaultProbes &&
+    !deps.fetchJson &&
+    baseUrl &&
+    /^https?:\/\//i.test(baseUrl) &&
+    invariants.length > 0 &&
+    !invariants.some((inv) => inv.holdout === true)
+  ) {
+    try {
+      const notFoundPath = "/__vibecode_not_found_probe__";
+      const probeUrl = buildApiUrl(baseUrl, notFoundPath);
+      const nfObs = await fetchJson(probeUrl, { method: "GET", headers: globalHeaders || {}, timeoutMs: 3000 });
+      if (nfObs.status === 404) {
+        invariants.push({
+          id: allocateUniqueId("inv-api-holdout-404", usedIds),
+          domain: "api",
+          type: "http",
+          severity: "hard",
+          holdout: true,
+          holdoutHint: "Unknown API endpoint 404 handling",
+          description: "GET /__vibecode_not_found_probe__ returns HTTP 404",
+          tags: ["api", "http", "holdout", "negative", "404"],
+          sourceId: "src-1",
+          input: { method: "GET", path: notFoundPath, headers: redactHeaders(globalHeaders || {}, "strip"), body: null, timeoutMs: 5000 },
+          expected: { status: 404 },
+          tolerance: {}
+        });
+      }
+    } catch {
+      // Non-fatal if server rejects or ignores negative probe
+    }
   }
 
   return {

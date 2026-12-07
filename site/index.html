@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>vibecode-anything — Differential Oracle for AI Coding Agents</title>
+    <title>vibecode-anything v0.6.0 — Differential Verification Gate for AI Coding Agents</title>
     <meta
       name="description"
-      content="Stop letting AI coding agents grade their own homework. Open-source v0.5.0 CLI and MCP differential verification engine across CLI, Test Runner, Android ADB, API, Web, Media &amp; Repo with isolated ~/.vibecode-vault/ holdouts, 128/128 subtle bugs caught vs 0/128 naive baseline across 18 tasks, and zero runtime dependencies."
+      content="Stop letting AI coding agents grade their own homework. Zero-dependency v0.6.0 CLI (9 verbs) and stdio MCP (6 annotated tools) differential verification gate across CLI, MCP, HTTP/SSE/WS API, and Web UI (built-in CDP) with isolated ~/.vibecode-vault/ holdouts and 24/24 real OSS demo runs passing."
     />
     <meta name="theme-color" content="#05070B" />
     <link rel="canonical" href="__VITE_SITE_URL__" />
@@ -16,10 +16,10 @@
     <meta property="og:type" content="website" />
     <meta property="og:url" content="__VITE_SITE_URL__" />
     <meta property="og:site_name" content="vibecode-anything" />
-    <meta property="og:title" content="vibecode-anything — Differential Oracle for AI Coding Agents" />
+    <meta property="og:title" content="vibecode-anything v0.6.0 — Differential Verification Gate for AI Coding Agents" />
     <meta
       property="og:description"
-      content="Stop letting AI coding agents grade their own homework. Turn any live CLI, Test Runner, Android ADB app, API, Web UI, Media flow, or Repo into .vibecode/contract.json, deterministic SPEC.md, and isolated vault holdouts. 128/128 subtle bugs caught vs 0/128 naive baseline across 18 tasks."
+      content="Universal zero-dependency differential verification gate for CLI, MCP, HTTP/SSE/WebSocket API, and Web UI rebuilds. 9 CLI verbs, 6 MCP tools, built-in CDP, isolated ~/.vibecode-vault/ holdouts, 24/24 real OSS demo runs passing."
     />
     <meta property="og:image" content="__VITE_SITE_URL__og-image.png" />
     <meta property="og:image:type" content="image/png" />
@@ -27,21 +27,21 @@
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="vibecode-anything v0.5.0 — Differential Verification Engine with 128/128 subtle bugs caught vs 0/128 naive baseline"
+      content="vibecode-anything v0.6.0 — Zero-Dependency Agent-First Differential Verification Gate"
     />
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:url" content="__VITE_SITE_URL__" />
-    <meta name="twitter:title" content="vibecode-anything — Differential Oracle for AI Coding Agents" />
+    <meta name="twitter:title" content="vibecode-anything v0.6.0 — Differential Verification Gate" />
     <meta
       name="twitter:description"
-      content="Isolated ~/.vibecode-vault/ holdouts + differential oracle across CLI, Test, Android, API, Web, Media &amp; Repo. 128/128 subtle bugs caught vs 0/128 naive baseline. 0 runtime dependencies."
+      content="Isolated ~/.vibecode-vault/ holdouts + differential oracle across CLI, MCP, API/Stream &amp; Web UI (built-in CDP). 9 CLI verbs, 6 MCP tools, 24/24 real OSS demo proofs, 0 runtime deps."
     />
     <meta name="twitter:image" content="__VITE_SITE_URL__og-image.png" />
     <meta
       name="twitter:image:alt"
-      content="vibecode-anything v0.5.0 — Differential Verification Engine"
+      content="vibecode-anything v0.6.0 — Agent-First Differential Verification Gate"
     />
 
     <script type="application/ld+json">
@@ -51,17 +51,17 @@
         "name": "vibecode-anything",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Cross-platform (Node.js >= 20)",
-        "softwareVersion": "0.5.0",
+        "softwareVersion": "0.6.0",
         "license": "https://opensource.org/license/mit",
         "url": "__VITE_SITE_URL__",
         "codeRepository": "https://github.com/nguyenthanhthe/vibecode-anything",
-        "description": "Local-first CLI and stdio MCP differential verification engine for AI coding agents across CLI, Test Runner, Android ADB, Web, OpenAPI/GraphQL/Protobuf/AsyncAPI, Media, and Git Repos with isolated ~/.vibecode-vault/ holdouts and zero runtime dependencies.",
+        "description": "Zero-dependency, local-first CLI and stdio MCP differential verification gate for AI coding agents across CLI, MCP, HTTP/SSE/WebSocket API, and Web UI (built-in CDP) with isolated ~/.vibecode-vault/ holdouts.",
         "featureList": [
-          "8 core verification domains (cli, test, android, web, image, video, api, repo)",
-          "31 CLI subcommands & 10 stdio MCP tools",
-          "12 zero-dependency exporters (tests, OpenAPI, GraphQL, MCP, Zod/JSON Schema, k6, llms.txt docs, Express/Node/Python servers, CI)",
-          "Isolated ~/.vibecode-vault/ holdouts with anti-cheat & SHA-256 tamper detection",
-          "128/128 benchmark subtle-bug detection vs 0/128 naive baseline",
+          "9 core CLI verbs (setup, ingest, record, lock, verify, compare, run, diagnose, mcp)",
+          "6 annotated single-encoded stdio MCP tools & 3 read-only resources",
+          "Built-in zero-dependency CDP driver for headless Chrome/Edge Web UI checks",
+          "Isolated ~/.vibecode-vault/ holdouts with opaque IDs, STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED & SHA-256 tamper detection",
+          "12 real pinned OSS demos (24/24 normal + --cheat passing)",
           "Zero runtime dependencies (Node.js >= 20)"
         ],
         "offers": {

@@ -1,0 +1,65 @@
+{
+  "slug": "mcp-calculator",
+  "domain": "mcp",
+  "vibecodeVersion": "0.6.0",
+  "upstream": {
+    "repo": "githejie/mcp-server-calculator",
+    "url": "https://github.com/githejie/mcp-server-calculator",
+    "package": "mcp-server-calculator@0.2.1",
+    "commitSha": "3dcaedcd58867206627d121092b401728db202da",
+    "license": "MIT",
+    "stars": 161,
+    "language": "Python"
+  },
+  "target": {
+    "language": "JavaScript (Node ESM)",
+    "entry": "demos/mcp-calculator/target/server.mjs",
+    "loc": 487,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything ingest --domain mcp --name mcp-calculator --source \"<venv-python> -m mcp_server_calculator\" --probes probes.json --holdout-probes holdout-probes.json --force",
+    "vibecode-anything verify --target \"node demos/mcp-calculator/target/server.mjs\" --concurrency 4"
+  ],
+  "parity": {
+    "passed": 22,
+    "total": 22,
+    "visible": 17,
+    "holdouts": 5,
+    "autoHoldoutsFromIngest": 2,
+    "customHoldoutProbes": 3,
+    "opaqueCustomHoldoutIds": [
+      "inv-mcp-holdout-probe",
+      "inv-mcp-holdout-probe-2",
+      "inv-mcp-holdout-probe-3"
+    ],
+    "manualVaultWorkaroundRemoved": true,
+    "redactedHoldouts": 5,
+    "reportHtmlCount": 0,
+    "holdoutNote": "v0.6.0 probe ordering (8b -> 8c -> 8a -> 8d) natively captures 2 auto-holdouts (8b unknown-tool, 8d malformed-json w/ rawTimeoutMs=800) with 2 structured PARSE_WARNINGs for 8c/8a (2000ms timeout) instead of stalling 10s with 0 holdouts. 3 functional cross-language holdouts are supplied via native --holdout-probes holdout-probes.json outside any holdout vault directory.",
+    "exitCode": 0
+  },
+  "telemetry": {
+    "ingestMs": 19172,
+    "ingestStdoutBytes": 1035,
+    "verifyMs": 1569,
+    "verifyMsV050": 9137,
+    "verifySpeedupVsV050": "5.82x",
+    "verifyStdoutBytes": 341,
+    "verifyStdoutBytesV050": 10217,
+    "compactSingleLine": true,
+    "reproduceNormalTotalMs": 23040,
+    "reproduceCheatTotalMs": 25814
+  },
+  "antiCheatCaught": {
+    "cheatType": "stub_constant_output",
+    "passed": 7,
+    "total": 22,
+    "exitCode": 1,
+    "scriptExitCode": 0,
+    "verifyMs": 6731,
+    "stdoutBytes": 10920,
+    "signal": "STUB_CONSTANT_OUTPUT: 15 distinct mcp_protocol probes returned identical candidate output"
+  },
+  "reproCommand": "node demos/mcp-calculator/reproduce.mjs"
+}

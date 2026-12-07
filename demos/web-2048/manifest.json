@@ -1,0 +1,106 @@
+{
+  "slug": "web-2048",
+  "domain": "web",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
+  "upstream": {
+    "repo": "gabrielecirulli/2048",
+    "url": "https://github.com/gabrielecirulli/2048",
+    "commitSha": "478b6ec346e3787f589e4af751378d06ded4cbbc",
+    "license": "MIT",
+    "stars": 13516,
+    "language": "JavaScript"
+  },
+  "target": {
+    "language": "html-css-js",
+    "loc": 611,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
+    "vibecode-anything verify --target <targetUrl> --mode functional --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-2048",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --mode functional --concurrency 4",
+    "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
+    "vibecode-anything lock --check"
+  ],
+  "parity": {
+    "backend": "cdp (zero-dep built-in src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; pooled singleton via browserPool)",
+    "mode": "functional",
+    "hardPassed": 4,
+    "hardTotal": 4,
+    "passed": 4,
+    "total": 6,
+    "softSkipped": 2,
+    "exitCode": 0,
+    "verifyDurationMs": 1875,
+    "verifyStdoutBytes": 832,
+    "lastReportBytes": 2660,
+    "reportHtmlCount": 0,
+    "compactOmitsPassing": true,
+    "holdoutsRedacted": true,
+    "v050VerifyDurationMs": 5048,
+    "v050VerifyStdoutBytes": 5145,
+    "speedupVsV050": "2.7x faster (1,875ms vs 5,048ms)",
+    "note": "4/4 hard invariants PASS out-of-the-box via built-in CDP (inv-web-route, inv-web-flow-2048, inv-web-holdout-1 [opaque], inv-web-holdout-404), compare exit=0 (2,425ms), lock exit=0 (2,701ms), lock --check exit=0 (125ms). BUG-W1..W4 fixed in v0.6.0 Phase 3B.",
+    "exactModeDiagnostic": {
+      "passed": 4,
+      "total": 6,
+      "hardPassed": 2,
+      "hardTotal": 4,
+      "softPassed": 2,
+      "softTotal": 2,
+      "layoutIoU": 0.917,
+      "visualScore": 0.914,
+      "exitCode": 1,
+      "durationMs": 14161,
+      "stdoutBytes": 1426,
+      "antiCheat": "suspected (false-positive STUB_CONSTANT_OUTPUT on / layout vs /index.html holdout — BUG-W2)"
+    },
+    "liveChromeDifferential": {
+      "passed": 8,
+      "total": 8,
+      "note": "Wave 1 seeded Math.random() head-to-head Chrome differential suite: exact cell-for-cell tile, score, bestScore, WASD/Vim, reload persistence, restart, 2048 win overlay, and Keep going parity."
+    }
+  },
+  "antiCheatCaught": {
+    "scriptExitCode": 0,
+    "durationMs": 23380,
+    "reportHtmlCount": 0,
+    "deadJs": {
+      "cliExitCode": 1,
+      "durationMs": 6881,
+      "stdoutBytes": 1001,
+      "backend": "cdp",
+      "signal": "CAUGHT out-of-the-box by built-in CDP web_flow: step waitForSelector timeout + domAssertion .tile expected count 2, found 0."
+    },
+    "constantHtmlStub": {
+      "cliExitCode": 1,
+      "durationMs": 11909,
+      "stdoutBytes": 3096,
+      "antiCheatStatus": "suspected",
+      "signal": "STUB_CONSTANT_OUTPUT: 3 distinct web_route probes returned identical candidate output (inv-web-route); hard parity 0/4 fail; holdout IDs opaque and redacted."
+    },
+    "contractTamper": {
+      "cliExitCode": 1,
+      "durationMs": 98,
+      "stdoutBytes": 1182,
+      "signal": "lock --check returned valid=false, contractTampered=true (SHA-256 mismatch)."
+    }
+  },
+  "failClosedCdp": {
+    "env": "VIBECODE_DISABLE_CDP=1",
+    "ingestFlowExitCode": 2,
+    "ingestFlowErrorCode": "ADAPTER_MISSING",
+    "verifyFlowExitCode": 2,
+    "verifyGateStatus": "incomplete",
+    "verifyFlowDiagnosticCode": "ADAPTER_MISSING",
+    "compareFlowExitCode": 2,
+    "compareFlowErrorCode": "ADAPTER_MISSING",
+    "allowDegradedIngestExitCode": 0
+  },
+  "v060Regressions": [],
+  "reproCommand": "node demos/web-2048/reproduce.mjs",
+  "cheatCommand": "node demos/web-2048/reproduce.mjs --cheat"
+}

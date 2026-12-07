@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const FALLBACK_VERSION = "0.5.0";
+const FALLBACK_VERSION = "0.6.0";
 
 function readPackageVersion(): string {
   try {

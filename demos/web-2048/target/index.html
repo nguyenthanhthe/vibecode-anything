@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>2048</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="heading">
+      <h1 class="title">2048</h1>
+      <div class="scores-container">
+        <div class="score-container" aria-label="Score">0</div>
+        <div class="best-container" aria-label="Best score">0</div>
+      </div>
+    </div>
+
+    <div class="above-game">
+      <p class="game-intro">Join the numbers and get to the <strong>2048 tile!</strong></p>
+      <a class="restart-button" role="button" tabindex="0">New Game</a>
+    </div>
+
+    <div class="game-container">
+      <div class="game-message" aria-live="polite">
+        <p></p>
+        <div class="lower">
+          <a class="keep-playing-button" role="button" tabindex="0">Keep going</a>
+          <a class="retry-button" role="button" tabindex="0">Try again</a>
+        </div>
+      </div>
+
+      <div class="grid-container" aria-hidden="true">
+        <div class="grid-row"><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div></div>
+        <div class="grid-row"><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div></div>
+        <div class="grid-row"><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div></div>
+        <div class="grid-row"><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div></div>
+      </div>
+
+      <div class="tile-container"></div>
+    </div>
+
+    <p class="game-explanation">
+      <strong class="important">How to play:</strong> Use your <strong>arrow keys</strong> to move the tiles. When two tiles with the same number touch, they <strong>merge into one!</strong>
+    </p>
+    <hr>
+    <p>
+      <strong class="important">Note:</strong> Independent zero-dependency rewrite inspired by <a href="http://git.io/2048">http://git.io/2048.</a> Use arrow keys, WASD, HJKL, or touch swipes; press R to restart.
+    </p>
+    <hr>
+    <p>
+      Original by <a href="http://gabrielecirulli.com" target="_blank" rel="noopener">Gabriele Cirulli.</a> Based on <a href="https://itunes.apple.com/us/app/1024!/id823499224" target="_blank" rel="noopener">1024 by Veewo Studio</a> and <a href="http://asherv.com/threes/" target="_blank" rel="noopener">Threes by Asher Vollmer.</a>
+    </p>
+  </div>
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -11,7 +11,6 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import type { ContractLintReport } from "../dist/core/lint.js";
 import { writeContract } from "../dist/core/store.js";
 import type { ContractV02, ParityReport } from "../dist/core/types.js";
 import type { DiagnosisReport } from "../dist/diagnostics/diagnose.js";
@@ -778,71 +777,7 @@ function startMcp({ cwd, env }: { cwd: string; env?: Record<string, string | und
 }
 
 test(
-  "examples/stateful-stream-ws/run.ts runs offline from a fresh empty temp cwd with zero residue and zero leaks",
-  { timeout: 60000 },
-  () => {
-    const exDir = path.join(ROOT, "examples", "stateful-stream-ws");
-    const beforeFiles = listFilesSorted(exDir);
-    const spawnCwd = fs.mkdtempSync(path.join(os.tmpdir(), "vca-stateful-stream-cwd-"));
-
-    try {
-      const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
-        cwd: spawnCwd,
-        encoding: "utf8",
-        timeout: 60000
-      });
-      if (res.error) throw res.error;
-
-      assert.equal(
-        res.status,
-        0,
-        `examples/stateful-stream-ws/run.ts failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
-      );
-      assert.match(
-        res.stdout,
-        /1\. lint --strict -> exit 0 \(ok=true, invariants=4, hard=4, errors=0, warnings=0\)/
-      );
-      assert.match(
-        res.stdout,
-        /2\. verify broken --strict -> exit 1 \(gate=fail, hard=1\/4, finallyCleanup=1\/1, serverItemsLeft=0, zero secret leaks\)/
-      );
-      assert.match(
-        res.stdout,
-        /3\. diagnose \(--brief \+ JSON\) -> exit 1 \(categories=SCHEMA_DRIFT,STATE_ORDER_BROKEN,STREAM_TRUNCATED, brief=\d+ chars, zero secret leaks\)/
-      );
-      assert.match(
-        res.stdout,
-        /4\. verify good --strict --pretty -> exit 0 \(gate=pass, hard=4\/4, parity=100\.0%, wsPongs=1, wsClose=1000, serverItemsLeft=0\)/
-      );
-
-      assertNoLeaks(
-        [
-          { label: "example stdout", content: res.stdout },
-          { label: "example stderr", content: res.stderr }
-        ],
-        [SECRET_COOKIE, SECRET_TOKEN, "vault-stateful-ws-canary", ".vibecode-vault", "holdouts.json"]
-      );
-
-      assert.equal(
-        fs.existsSync(path.join(exDir, ".vibecode")),
-        false,
-        "must leave zero .vibecode/ inside examples/stateful-stream-ws"
-      );
-      assert.deepEqual(listFilesSorted(exDir), beforeFiles, "must leave zero extra files in example dir");
-      assert.equal(
-        fs.existsSync(path.join(spawnCwd, ".vibecode")),
-        false,
-        "must leave zero .vibecode/ in caller cwd"
-      );
-      assert.deepEqual(listFilesSorted(spawnCwd), [], "must leave zero residue in caller cwd");
-    } finally {
-      cleanupDir(spawnCwd);
-    }
-  }
-);
-
-test(
-  "dogfood CLI: lint catches raw secrets in workflow/stream/ws contracts and verify/diagnose redact CLI auth headers",
+  "dogfood CLI: verify/diagnose redact CLI auth headers and emit zero report.html",
   { timeout: 60000 },
   async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vca-stateful-cli-e2e-"));
@@ -879,30 +814,12 @@ test(
         "utf8"
       );
 
-      const leakyLint = await runCliAsync<ContractLintReport>(["lint", "--strict"], workDir, env);
-      assert.equal(leakyLint.status, 1, "expected leaky contract lint --strict exit 1");
-      assert.ok(leakyLint.json && leakyLint.json.ok === false);
-      assert.ok(leakyLint.json.summary.errors >= 2);
-      assert.ok(leakyLint.json.issues.some((i) => i.code === "SECRET_EXPOSED"));
-      assertNoLeaks(
-        [
-          { label: "leaky lint stdout", content: leakyLint.stdout },
-          { label: "leaky lint stderr", content: leakyLint.stderr }
-        ],
-        [rawContractSecret, vaultCanary, ".vibecode-vault"]
-      );
-
-      // 2. Clean contract passes lint --strict and redacts forwarded CLI Bearer/Cookie headers during verify & diagnose
+      // Clean contract redacts forwarded CLI Bearer/Cookie headers during verify & diagnose
       fs.writeFileSync(
         path.join(workDir, ".vibecode", "contract.json"),
         JSON.stringify(buildCombinedContract(), null, 2) + "\n",
         "utf8"
       );
-
-      const cleanLint = await runCliAsync<ContractLintReport>(["lint", "--strict"], workDir, env);
-      assert.equal(cleanLint.status, 0, `expected clean lint exit 0:\n${cleanLint.stdout}\n${cleanLint.stderr}`);
-      assert.equal(cleanLint.json?.summary.errors, 0);
-      assert.equal(cleanLint.json?.summary.warnings, 0);
 
       const brokenRes = await runCliAsync<ParityReport>(
         [
@@ -967,8 +884,7 @@ test(
           { label: "good verify stdout", content: goodRes.stdout },
           { label: "good verify stderr", content: goodRes.stderr },
           { label: "clean diagnose stdout", content: cleanDiag.stdout },
-          { label: "last-report.json", content: fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8") },
-          { label: "report.html", content: fs.readFileSync(path.join(workDir, ".vibecode", "report.html"), "utf8") }
+          { label: "last-report.json", content: fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8") }
         ],
         [
           SECRET_COOKIE,
@@ -1043,6 +959,9 @@ test(
       assert.ok(init.result.capabilities.tools);
       mcp.notify("notifications/initialized");
 
+      const parseMcp = <T>(resp: { result: { content: Array<{ text: string }> } }): T =>
+        JSON.parse(resp.result.content[0]?.text ?? "{}") as T;
+
       // 2. vibecode_verify against broken server (passing real Bearer + Cookie headers)
       const brokenVerify = (await mcp.request("tools/call", {
         name: "vibecode_verify",
@@ -1058,11 +977,12 @@ test(
         result: {
           isError?: boolean;
           content: Array<{ type: string; text: string }>;
-          structuredContent: ParityReport;
+          structuredContent?: unknown;
         };
       };
       assert.equal(brokenVerify.result.isError, undefined, `MCP verify failed: ${JSON.stringify(brokenVerify)}`);
-      const brokenReport = brokenVerify.result.structuredContent;
+      assert.equal(brokenVerify.result.structuredContent, undefined);
+      const brokenReport = parseMcp<ParityReport>(brokenVerify);
       assert.equal(brokenReport.gate.passed, false);
       assert.equal(brokenReport.gate.status, "fail");
       assert.equal(brokenReport.hard.passed, 1);
@@ -1078,12 +998,10 @@ test(
         result: {
           isError?: boolean;
           content: Array<{ type: string; text: string }>;
-          structuredContent: DiagnosisReport & { tool: string };
         };
       };
       assert.equal(diagFull.result.isError, undefined);
-      const diagData = diagFull.result.structuredContent;
-      assert.equal(diagData.tool, "vibecode_diagnose");
+      const diagData = parseMcp<DiagnosisReport & { tool?: string }>(diagFull);
       assert.equal(diagData.ok, false);
       assert.equal(diagData.totalDiagnosed, 4);
       assert.equal(diagData.categoryCounts.STATE_ORDER_BROKEN, 1);
@@ -1100,7 +1018,6 @@ test(
       assert.equal(holdoutItems.length, 1, "expected 1 strictly redacted holdout diagnosis item");
       assert.deepEqual(holdoutItems[0].evidence, ["[REDACTED_HOLDOUT]"]);
       assert.equal(holdoutItems[0].repro, undefined);
-      assert.deepEqual(JSON.parse(diagFull.result.content[0]?.text ?? "{}"), diagData);
 
       // 4. vibecode_diagnose (briefOnly: true, bounded maxBriefChars)
       const diagBrief = (await mcp.request("tools/call", {
@@ -1109,25 +1026,20 @@ test(
       })) as {
         result: {
           isError?: boolean;
-          structuredContent: {
-            ok: boolean;
-            tool: string;
-            totalDiagnosed: number;
-            items?: unknown;
-            repairBrief: string;
-          };
+          content: Array<{ type: string; text: string }>;
         };
       };
       assert.equal(diagBrief.result.isError, undefined);
-      assert.equal(diagBrief.result.structuredContent.ok, false);
-      assert.equal(diagBrief.result.structuredContent.totalDiagnosed, 4);
-      assert.equal(diagBrief.result.structuredContent.items, undefined);
-      assert.ok(diagBrief.result.structuredContent.repairBrief.length > 0);
-      assert.ok(diagBrief.result.structuredContent.repairBrief.length <= 900);
+      const diagBriefData = parseMcp<{ ok: boolean; totalDiagnosed: number; items?: unknown; repairBrief: string }>(diagBrief);
+      assert.equal(diagBriefData.ok, false);
+      assert.equal(diagBriefData.totalDiagnosed, 4);
+      assert.equal(diagBriefData.items, undefined);
+      assert.ok(diagBriefData.repairBrief.length > 0);
+      assert.ok(diagBriefData.repairBrief.length <= 900);
 
-      // Snapshot broken artifacts before good verify overwrites them
+      // Snapshot broken artifacts before good verify overwrites them (v0.6 generates zero report.html)
       const brokenLastReportRaw = fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8");
-      const brokenHtmlReportRaw = fs.readFileSync(path.join(workDir, ".vibecode", "report.html"), "utf8");
+      assert.equal(fs.existsSync(path.join(workDir, ".vibecode", "report.html")), false);
 
       // 5. vibecode_verify against good server -> 100% parity (5/5 hard including vault holdout)
       const goodVerify = (await mcp.request("tools/call", {
@@ -1143,11 +1055,11 @@ test(
       })) as {
         result: {
           isError?: boolean;
-          structuredContent: ParityReport;
+          content: Array<{ type: string; text: string }>;
         };
       };
       assert.equal(goodVerify.result.isError, undefined);
-      const goodReport = goodVerify.result.structuredContent;
+      const goodReport = parseMcp<ParityReport>(goodVerify);
       assert.equal(goodReport.gate.passed, true);
       assert.equal(goodReport.gate.status, "pass");
       assert.equal(goodReport.hard.passed, 5);
@@ -1163,13 +1075,14 @@ test(
       })) as {
         result: {
           isError?: boolean;
-          structuredContent: DiagnosisReport;
+          content: Array<{ type: string; text: string }>;
         };
       };
       assert.equal(diagClean.result.isError, undefined);
-      assert.equal(diagClean.result.structuredContent.ok, true);
-      assert.equal(diagClean.result.structuredContent.totalDiagnosed, 0);
-      assert.deepEqual(diagClean.result.structuredContent.items, []);
+      const diagCleanData = parseMcp<DiagnosisReport>(diagClean);
+      assert.equal(diagCleanData.ok, true);
+      assert.equal(diagCleanData.totalDiagnosed, 0);
+      assert.deepEqual(diagCleanData.items, []);
 
       // 7. Prove ZERO leaked cookies, Bearer tokens, holdout sentinels, or vault paths across ENTIRE MCP stdout/stderr & artifacts!
       const forbiddenNeedles = [
@@ -1183,14 +1096,13 @@ test(
         "holdouts.json"
       ] as const;
 
+      assert.equal(fs.existsSync(path.join(workDir, ".vibecode", "report.html")), false);
       assertNoLeaks(
         [
           { label: "MCP stdout JSON-RPC transcript", content: mcp.rawTranscript() },
           { label: "MCP stderr", content: mcp.stderr() },
           { label: "broken .vibecode/last-report.json", content: brokenLastReportRaw },
-          { label: "broken .vibecode/report.html", content: brokenHtmlReportRaw },
-          { label: "good .vibecode/last-report.json", content: fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8") },
-          { label: "good .vibecode/report.html", content: fs.readFileSync(path.join(workDir, ".vibecode", "report.html"), "utf8") }
+          { label: "good .vibecode/last-report.json", content: fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8") }
         ],
         forbiddenNeedles
       );

@@ -242,7 +242,7 @@ function makeSolidPng(
 
 test("Cycle 4 public compare exports exist on dist/index.js and dist/index.d.ts", () => {
   assert.equal(VALID_COMPARE_NORMALIZE_MODES instanceof Set, true);
-  assert.deepEqual([...VALID_COMPARE_NORMALIZE_MODES], ["crlf", "ansi", "timestamps", "paths", "trim"]);
+  assert.deepEqual([...VALID_COMPARE_NORMALIZE_MODES], ["crlf", "ansi", "timestamps", "paths", "trim", "ids", "uuids"]);
   assert.equal(typeof sdk.parseNormalizeModes, "function");
   assert.equal(typeof sdk.applyNormalizeModesToInvariants, "function");
   assert.equal(typeof sdk.compareLiveTargets, "function");
@@ -465,9 +465,9 @@ test("applyNormalizeModesToInvariants clones without mutation, merges CLI modes,
   assert.deepEqual(httpAllTs.jsonSchema, { type: "object", required: ["now", "ms"] });
   assert.equal("jsonSubset" in httpAllTs, false);
 
-  // bodyExact, web_route, http_workflow, http_stream remain untouched
+  // bodyExact receives normalize modes so --normalize applies to text/plain HTTP responses; web_route & http_workflow remain untouched
   assert.equal(transformed[3].expected?.bodyExact, "2026-12-06T10:00:00Z");
-  assert.equal(transformed[3].expected?.normalize, undefined);
+  assert.deepEqual(transformed[3].expected?.normalize, allModes);
   assert.equal(transformed[4].expected?.normalize, undefined);
   assert.equal(transformed[5].expected?.normalize, undefined);
   assert.equal(transformed[6].expected?.normalize, undefined);
@@ -725,39 +725,22 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
   }
 });
 
-test("compareLiveTargets & dist/cli.js compare: PNG image A/B compare leaves zero .vibecode/ and zero .vibecode/cache/ residue", async () => {
+test("compareLiveTargets & dist/cli.js compare: removed image domain fails cleanly with zero residue", async () => {
   const workDir = makeTempDir("vibecode-compare-img-");
   const vaultDir = makeTempDir("vibecode-compare-img-vault-");
   try {
     const refPng = path.join(workDir, "ref.png");
     const samePng = path.join(workDir, "same.png");
-    const diffPng = path.join(workDir, "diff.png");
-
     fs.writeFileSync(refPng, makeSolidPng(24, 24, [40, 120, 220, 255]));
     fs.writeFileSync(samePng, makeSolidPng(24, 24, [40, 120, 220, 255]));
-    fs.writeFileSync(diffPng, makeSolidPng(24, 24, [230, 30, 30, 255]));
 
-    const passRes = await runCliAsync(
+    const res = await runCliAsync(
       ["compare", "--domain", "image", "--ref", "ref.png", "--target", samePng, "--strict"],
       workDir,
       { VIBECODE_VAULT_DIR: vaultDir }
     );
-    assert.equal(passRes.status, 0, `Image compare pass failed:\n${passRes.stdout}\n${passRes.stderr}`);
-    assert.equal(passRes.json?.ok, true);
+    assert.equal(res.status, 2);
     assert.equal(fs.existsSync(path.join(workDir, ".vibecode")), false);
-    assert.equal(fs.existsSync(path.join(workDir, ".vibecode", "cache")), false);
-
-    const failRes = await compareLiveTargets({
-      domain: "image",
-      ref: "ref.png",
-      target: diffPng,
-      cwd: workDir,
-      strict: true
-    });
-    assert.equal(failRes.ok, false);
-    assert.equal(failRes.gate.status, "fail");
-    assert.equal(fs.existsSync(path.join(workDir, ".vibecode")), false);
-    assert.equal(fs.existsSync(path.join(workDir, ".vibecode", "cache")), false);
   } finally {
     removeDirSafe(workDir);
     removeDirSafe(vaultDir);
@@ -801,9 +784,10 @@ process.exit(2);
     const specPath = path.join(workDir, ".vibecode", "SPEC.md");
     const lastReportPath = path.join(workDir, ".vibecode", "last-report.json");
     const reportHtmlPath = path.join(workDir, ".vibecode", "report.html");
-    for (const file of [contractPath, specPath, lastReportPath, reportHtmlPath]) {
+    for (const file of [contractPath, specPath, lastReportPath]) {
       assert.equal(fs.existsSync(file), true, `Missing saved artifact: ${file}`);
     }
+    assert.equal(fs.existsSync(reportHtmlPath), false, "v0.6 must not generate report.html");
 
     const contract = readContract(workDir);
     const holdouts = readHoldouts(workDir);
@@ -855,9 +839,7 @@ test("formatPrettyCompare formats pass/fail, diff snippets, repro, saved paths, 
     target: "node cand.mjs",
     saved: true,
     contractPath: ".vibecode/contract.json",
-    specPath: ".vibecode/SPEC.md",
-    reportHtmlPath: ".vibecode/report.html",
-    normalize: ["crlf", "timestamps"],
+    specPath: ".vibecode/SPEC.md",    normalize: ["crlf", "timestamps"],
     durationMs: 25,
     summary: {
       total: 1,
@@ -892,7 +874,7 @@ test("formatPrettyCompare formats pass/fail, diff snippets, repro, saved paths, 
   assert.match(passPretty, /Normalize:\s+crlf, timestamps/);
   assert.match(passPretty, /Contract:\s+\.vibecode\/contract\.json/);
   assert.match(passPretty, /Spec:\s+\.vibecode\/SPEC\.md/);
-  assert.match(passPretty, /HTML Report:\s+\.vibecode\/report\.html/);
+  assert.equal(passPretty.includes("report.html"), false);
 
   const failResult: CompareResult = {
     ok: false,
@@ -1002,6 +984,9 @@ process.exit(2);
       const tools = (listRes.result as { tools?: Array<{ name?: string }> })?.tools || [];
       assert.ok(tools.some((t) => t.name === "vibecode_compare"));
 
+      const parseMcp = <T>(resp: { result?: unknown }): T =>
+        JSON.parse(((resp.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}") as T;
+
       // 1. Ephemeral MCP compare pass with normalize
       const passCall = await mcp.request("tools/call", {
         name: "vibecode_compare",
@@ -1012,7 +997,8 @@ process.exit(2);
           normalize: ["crlf", "timestamps"]
         }
       });
-      const passData = (passCall.result as { structuredContent?: CompareResult })?.structuredContent;
+      assert.equal((passCall.result as { structuredContent?: unknown })?.structuredContent, undefined);
+      const passData = parseMcp<CompareResult>(passCall);
       assert.equal(passData?.ok, true);
       assert.equal(passData?.saved, false);
       assert.equal(passData?.summary.parity, 1);
@@ -1027,7 +1013,7 @@ process.exit(2);
           probes: ["--check"]
         }
       });
-      const failData = (failCall.result as { structuredContent?: CompareResult })?.structuredContent;
+      const failData = parseMcp<CompareResult>(failCall);
       assert.equal(failData?.ok, false);
       assert.equal(failData?.gate.status, "fail");
       assert.equal(fs.existsSync(path.join(workDir, ".vibecode")), false);
@@ -1043,7 +1029,7 @@ process.exit(2);
           save: true
         }
       });
-      const saveData = (saveCall.result as { structuredContent?: CompareResult })?.structuredContent;
+      const saveData = parseMcp<CompareResult>(saveCall);
       assert.equal(saveData?.ok, true);
       assert.equal(saveData?.saved, true);
       assert.equal(fs.existsSync(path.join(workDir, ".vibecode", "contract.json")), true);
@@ -1052,9 +1038,7 @@ process.exit(2);
         name: "vibecode_verify",
         arguments: { target: matchCmd, strict: true }
       });
-      const verifyData = (
-        verifyCall.result as { structuredContent?: { gate?: { passed?: boolean } } }
-      )?.structuredContent;
+      const verifyData = parseMcp<{ gate?: { passed?: boolean } }>(verifyCall);
       assert.equal(verifyData?.gate?.passed, true);
     } finally {
       await mcp.close();

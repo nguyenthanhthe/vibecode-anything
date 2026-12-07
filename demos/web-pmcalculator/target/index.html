@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PHP-FPM Process Caluculator</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="page">
+    <div class="card">
+      <header class="card-header">
+        <h4 class="card-title">PHP-FPM Process Calculator</h4>
+      </header>
+      <div class="form-container">
+        <form name="form1" method="post" id="pm-form">
+          <div class="form-group">
+            <label for="ram-total">Total Ram (Gb)</label>
+            <div class="slider-row">
+              <input id="ram-total" name="ram-total" type="range" min="1" max="64" step="1" value="4">
+              <output class="slider-badge" data-for="ram-total">4</output>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="ram-reserved">Reserved Ram (Gb)</label>
+            <div class="slider-row">
+              <input id="ram-reserved" name="ram-reserved" type="range" min="0.25" max="64" step="0.25" value="1">
+              <output class="slider-badge" data-for="ram-reserved">1</output>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="ram-buffer">RAM Buffer (%)</label>
+            <div class="slider-row">
+              <input id="ram-buffer" name="ram-buffer" type="range" min="0" max="100" step="1" value="10">
+              <output class="slider-badge" data-for="ram-buffer">10</output>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="process-size">Process size (Mb)</label>
+            <div class="slider-row">
+              <input id="process-size" name="process-size" type="range" min="1" max="1024" step="1" value="32">
+              <output class="slider-badge" data-for="process-size">32</output>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="ram-available">Available RAM (Gb)</label>
+            <input id="ram-available" name="ram-available" type="text" readonly aria-readonly="true">
+          </div>
+          <div class="form-group">
+            <label for="ram-available-mb">Available RAM (Mb)</label>
+            <input id="ram-available-mb" name="ram-available-mb" type="text" readonly aria-readonly="true">
+          </div>
+          <div class="form-group">
+            <label for="max-children">pm.max_children</label>
+            <input id="max-children" name="max-children" type="text" readonly aria-readonly="true">
+          </div>
+          <div class="form-group">
+            <label for="start-servers">pm.start_servers</label>
+            <input id="start-servers" name="start-servers" type="text" readonly aria-readonly="true">
+          </div>
+          <div class="form-group">
+            <label for="min-spare">pm.min_spare_servers</label>
+            <input id="min-spare" name="min-spare" type="text" readonly aria-readonly="true">
+          </div>
+          <div class="form-group">
+            <label for="max-spare">pm.max_spare_servers</label>
+            <input id="max-spare" name="max-spare" type="text" readonly aria-readonly="true">
+          </div>
+        </form>
+
+        <form id="copypaste" name="copypaste" method="post">
+          <div class="form-group">
+            <label for="copyPasteArea">php pool settings / tuning</label>
+            <textarea id="copyPasteArea" name="copyPasteArea" rows="4"></textarea>
+            <button id="buttonCopy" name="buttonCopy" type="button" class="btn-copy">Copy to Clipboard</button>
+            <span id="copy-status" class="copy-status" aria-live="polite"></span>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>&copy; <a href="https://chrismoore.ca">Chris Moore</a></span>
+      <a class="github" href="https://github.com/spot13" target="_blank" rel="noopener" title="GitHub">GitHub</a>
+    </div>
+  </div>
+  <script src="app.js" defer></script>
+</body>
+</html>

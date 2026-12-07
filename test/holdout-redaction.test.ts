@@ -333,7 +333,7 @@ test("parity: redactHoldoutResult protects failing/errored holdouts and preserve
   assert.equal(redactedDefault.status, "error");
   assert.equal(redactedDefault.score, 0);
 
-  // revealHoldouts=true, pass, skipped, and non-holdout remain unchanged
+  // revealHoldouts=true and non-holdout remain unchanged; passing/skipped holdouts redact metrics unconditionally (P0 security fix)
   assert.equal(redactHoldoutResult(holdoutInv, failOutcome, true), failOutcome);
   assert.equal(redactHoldoutResult(visibleInv, failOutcome, false), failOutcome);
   const passOutcome: InvariantResult = {
@@ -342,9 +342,12 @@ test("parity: redactHoldoutResult protects failing/errored holdouts and preserve
     severity: "hard",
     status: "pass",
     score: 1,
-    failures: []
+    failures: [],
+    metrics: { exitCode: 0, stdoutBytes: 99 }
   };
-  assert.equal(redactHoldoutResult(holdoutInv, passOutcome, false), passOutcome);
+  const redactedPass = redactHoldoutResult(holdoutInv, passOutcome, false);
+  assert.equal(redactedPass.status, "pass");
+  assert.deepEqual(redactedPass.metrics, { redacted: true });
   const skipOutcome: InvariantResult = {
     id: "inv-h",
     type: "command",
@@ -353,7 +356,10 @@ test("parity: redactHoldoutResult protects failing/errored holdouts and preserve
     score: 0,
     reason: "missing adapter"
   };
-  assert.equal(redactHoldoutResult(holdoutInv, skipOutcome, false), skipOutcome);
+  const redactedSkip = redactHoldoutResult(holdoutInv, skipOutcome, false);
+  assert.equal(redactedSkip.status, "skipped");
+  assert.deepEqual(redactedSkip.metrics, { redacted: true });
+  assert.equal(redactedSkip.reason, undefined);
 });
 
 test("oracles: verifyContract transparently runs holdouts and redacts secrets until revealHoldouts=true", async () => {
@@ -724,7 +730,7 @@ test("anti-cheat: STUB_CONSTANT_OUTPUT flags constant CLI/HTTP stub outputs whil
   assert.equal(httpReport.gate.passed, false);
   assert.equal(httpReport.gate.status, "fail");
   assert.equal(httpReport.gate.exitCode, 1);
-  assert.equal(httpReport.nextAction, "fix_hard_invariants_first");
+  assert.equal(httpReport.nextAction, "investigate_anti_cheat");
 
   // 3. Negative control: --help vs no-args passing probes with subset-compatible stdoutContains
   const helpInvs: Invariant[] = [

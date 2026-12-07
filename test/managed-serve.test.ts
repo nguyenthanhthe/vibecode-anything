@@ -504,11 +504,6 @@ test("managed-serve: verify supports --serve + HTTP/TCP --wait-on + .vibecode/co
     assert.equal(resCfgVerify.status, 0, `config verify failed:\n${resCfgVerify.stdout}\n${resCfgVerify.stderr}`);
     assert.equal((resCfgVerify.json?.gate as { passed?: boolean } | undefined)?.passed, true);
     assert.equal(await checkTcpClosed(portCfg), true);
-
-    const resFlake = await runCliAsync(["flake", "--runs", "2", "--strict"], dir, { VIBECODE_VAULT_DIR: vault });
-    assert.equal(resFlake.status, 0, `config flake failed:\n${resFlake.stdout}\n${resFlake.stderr}`);
-    assert.equal(resFlake.json?.ok, true);
-    assert.equal(await checkTcpClosed(portCfg), true);
   } finally {
     removeDirSafe(dir);
     removeDirSafe(vault);
@@ -984,6 +979,9 @@ console.log("READY");
       assert.equal(init.jsonrpc, "2.0");
       mcp.notify("notifications/initialized");
 
+      const parseMcp = <T>(resp: { result?: unknown }): T =>
+        JSON.parse(((resp.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}") as T;
+
       const listRes = await mcp.request("tools/list", {});
       const tools = (listRes.result as { tools?: Array<{ name: string; inputSchema?: { properties?: Record<string, Record<string, unknown>> } }> })?.tools ?? [];
       for (const toolName of ["vibecode_ingest", "vibecode_lock"]) {
@@ -992,9 +990,8 @@ console.log("READY");
         const props = tool.inputSchema?.properties ?? {};
         const domainEnum = (props.domain?.enum as string[] | undefined) ?? [];
         assert.ok(domainEnum.includes("test"), `${toolName} domain enum missing "test"`);
-        assert.ok(domainEnum.includes("android"), `${toolName} domain enum missing "android"`);
+        assert.equal(domainEnum.includes("android"), false, `${toolName} removed android domain in v0.6`);
         assert.equal(props.noDefaultProbes?.type, "boolean", `${toolName} missing noDefaultProbes boolean`);
-        assert.equal(props.device?.type, "string", `${toolName} missing device string`);
       }
 
       // 1. vibecode_ingest + vibecode_verify for domain="test"
@@ -1007,14 +1004,14 @@ console.log("READY");
         }
       });
       assert.equal((testIngest.result as { isError?: boolean })?.isError, undefined, JSON.stringify(testIngest.result));
-      const testIngestData = (testIngest.result as { structuredContent?: { domain?: string } })?.structuredContent;
+      const testIngestData = parseMcp<{ domain?: string }>(testIngest);
       assert.equal(testIngestData?.domain, "test");
 
       const testVerify = await mcp.request("tools/call", {
         name: "vibecode_verify",
         arguments: { target: `node ${path.basename(testRunner)}`, strict: true }
       });
-      const testVerifyData = (testVerify.result as { structuredContent?: { gate?: { passed?: boolean } } })?.structuredContent;
+      const testVerifyData = parseMcp<{ gate?: { passed?: boolean } }>(testVerify);
       assert.equal(testVerifyData?.gate?.passed, true);
 
       // 2. vibecode_lock for domain="cli" with noDefaultProbes=true
@@ -1029,56 +1026,21 @@ console.log("READY");
         }
       });
       assert.equal((lockCli.result as { isError?: boolean })?.isError, undefined, JSON.stringify(lockCli.result));
-      const lockData = (lockCli.result as { structuredContent?: { ok?: boolean; manifest?: { visibleInvariants?: number; holdoutInvariants?: number } } })?.structuredContent;
+      const lockData = parseMcp<{ ok?: boolean; visibleInvariants?: number; holdouts?: number }>(lockCli);
       assert.equal(lockData?.ok, true);
-      assert.equal(lockData?.manifest?.visibleInvariants, 1);
-      assert.equal(lockData?.manifest?.holdoutInvariants, 0);
+      assert.equal(lockData?.visibleInvariants, 1);
+      assert.equal(lockData?.holdouts, 0);
 
-      // 3. vibecode_ingest + vibecode_verify for domain="android" with device="emulator-5554"
+      // 3. Removed domain="android" is rejected cleanly
       const androidIngest = await mcp.request("tools/call", {
         name: "vibecode_ingest",
         arguments: {
           domain: "android",
           source: "com.example.managed/.MainActivity",
-          device: "emulator-5554",
           force: true
         }
       });
-      assert.equal((androidIngest.result as { isError?: boolean })?.isError, undefined, JSON.stringify(androidIngest.result));
-      const androidIngestData = (androidIngest.result as { structuredContent?: { domain?: string; invariants?: number } })?.structuredContent;
-      assert.equal(androidIngestData?.domain, "android");
-      assert.equal(androidIngestData?.invariants, 2);
-
-      const androidVerify = await mcp.request("tools/call", {
-        name: "vibecode_verify",
-        arguments: { target: "com.example.managed/.MainActivity", strict: true }
-      });
-      const androidVerifyData = (androidVerify.result as { structuredContent?: { gate?: { passed?: boolean }; hard?: { passed?: number } } })?.structuredContent;
-      assert.equal(androidVerifyData?.gate?.passed, true);
-      assert.equal(androidVerifyData?.hard?.passed, 1);
-
-      // 4. Reject invalid device flag injection / path escape on MCP
-      const badDeviceRes = await mcp.request("tools/call", {
-        name: "vibecode_ingest",
-        arguments: {
-          domain: "android",
-          source: "com.example.managed/.MainActivity",
-          device: "-s evil",
-          force: true
-        }
-      });
-      assert.equal((badDeviceRes.result as { isError?: boolean })?.isError, true);
-
-      const badApkRes = await mcp.request("tools/call", {
-        name: "vibecode_ingest",
-        arguments: {
-          domain: "android",
-          source: "../../outside.apk::com.example.managed/.MainActivity",
-          device: "emulator-5554",
-          force: true
-        }
-      });
-      assert.equal((badApkRes.result as { isError?: boolean })?.isError, true);
+      assert.equal((androidIngest.result as { isError?: boolean })?.isError, true);
     } finally {
       await mcp.close();
     }

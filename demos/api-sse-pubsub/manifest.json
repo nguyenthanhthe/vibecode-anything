@@ -1,0 +1,62 @@
+{
+  "slug": "api-sse-pubsub",
+  "domain": "stream",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
+  "upstream": {
+    "repo": "triblondon/node-sse-pubsub",
+    "url": "https://github.com/triblondon/node-sse-pubsub",
+    "commitSha": "249b2c71989eabd692c6f73edb082a557bea2e85",
+    "license": "MIT",
+    "stars": 72,
+    "language": "JavaScript"
+  },
+  "target": {
+    "language": "Python",
+    "loc": 260,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "ingest",
+    "verify",
+    "compare"
+  ],
+  "parity": {
+    "passed": 8,
+    "total": 8,
+    "exitCode": 0,
+    "breakdown": {
+      "streamVault": "4/4 (2 holdouts, redacted)",
+      "httpCompare": "4/4 (1 auto-synthesized 404 holdout)"
+    }
+  },
+  "reportHtmlCount": 0,
+  "timingsMs": {
+    "parityTotal": 10013,
+    "paritySetup": 4991,
+    "phaseAIngest": 1344,
+    "phaseAVerify": 1804,
+    "phaseBCompare": 209,
+    "cheatTotal": 9346,
+    "cheatSetup": 2894,
+    "cheatIngest": 3405,
+    "cheatStubVerify": 1264
+  },
+  "outputBytes": {
+    "parityTotal": 1378,
+    "streamVault": 1892,
+    "phaseAVerify": 336,
+    "phaseALastReport": 2178,
+    "phaseBCompare": 435,
+    "cheatTotal": 1027,
+    "cheatStubVerify": 593
+  },
+  "antiCheatCaught": {
+    "cheatType": "wildcard-overfit-sse-stub",
+    "reproExitCode": 0,
+    "exitCode": 1,
+    "stubParity": "3/4",
+    "signal": "Hard behavioral parity 75.0% < required 100.0% (redacted vault holdout inv-stream-holdout-neg failed while 2/2 visible SSE probes + 1 redacted passing holdout passed)"
+  },
+  "reproCommand": "node demos/api-sse-pubsub/reproduce.mjs"
+}

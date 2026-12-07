@@ -10,11 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  auditContractStrength,
-  compileMockRoutes,
-  createContractMockServer,
   diagnoseReport,
-  exportContractTests,
   ingest,
   makeDefaultContract,
   readContract,
@@ -451,372 +447,7 @@ test("Cycle 8 E2E: http_workflow async polling, loopback callback HMAC, hmacSign
   }
 });
 
-test("Cycle 8 E2E: POLL_TIMEOUT, CALLBACK_TIMEOUT, HMAC auth failure diagnose & mutation-audit rules", async () => {
-  const stripeSecret = "whsec_diag_test";
-  const srv = await startAsyncWebhookTestServer({
-    stripeSecret,
-    githubSecret: "gh_diag",
-    pollReadyAfter: 99,
-    badCallbackHmac: true
-  });
 
-  try {
-    const pollTimeoutInv: Invariant = {
-      id: "inv-poll-timeout",
-      domain: "api",
-      type: "http_workflow",
-      severity: "hard",
-      description: "Poll timeout check",
-      tags: ["api"],
-      sourceId: "src-1",
-      input: {
-        steps: [
-          {
-            id: "create",
-            method: "POST",
-            path: "/jobs",
-            body: { task: "slow" },
-            extract: { jobId: "$.jobId" },
-            expected: { status: 202 }
-          },
-          {
-            id: "poll_never",
-            method: "GET",
-            path: "/jobs/{{steps.create.extracted.jobId}}",
-            poll: { intervalMs: 15, maxAttempts: 2, untilJsonPath: [{ path: "$.status", equals: "completed" }] }
-          }
-        ]
-      },
-      expected: {},
-      tolerance: {}
-    };
-
-    const hmacFailInv: Invariant = {
-      id: "inv-cb-hmac-fail",
-      domain: "api",
-      type: "http_workflow",
-      severity: "hard",
-      description: "Callback HMAC fail check",
-      tags: ["api"],
-      sourceId: "src-1",
-      input: {
-        steps: [
-          {
-            id: "create",
-            method: "POST",
-            path: "/jobs",
-            body: { callbackUrl: "{{callback.url}}" },
-            expected: { status: 202 }
-          },
-          {
-            id: "cb",
-            callback: {
-              method: "POST",
-              path: "/hook",
-              timeoutMs: 1500,
-              hmac: { header: "Stripe-Signature", secretVar: "STRIPE_SECRET", format: "stripe" }
-            }
-          }
-        ]
-      },
-      expected: {},
-      tolerance: {}
-    };
-
-    const cbTimeoutInv: Invariant = {
-      id: "inv-cb-timeout",
-      domain: "api",
-      type: "http_workflow",
-      severity: "hard",
-      description: "Callback timeout check",
-      tags: ["api"],
-      sourceId: "src-1",
-      input: {
-        steps: [
-          {
-            id: "cb_wait",
-            callback: { method: "POST", path: "/never", timeoutMs: 80 }
-          }
-        ]
-      },
-      expected: {},
-      tolerance: {}
-    };
-
-    const contract = makeDefaultContract({ domain: "api", name: "c8-diag", source: "flow" });
-    contract.invariants = [pollTimeoutInv, hmacFailInv, cbTimeoutInv];
-
-    // Verify with targets map and OMITTED target ([REQ-M2T-012])!
-    const report = await verifyContract(contract, {
-      targets: { api: srv.baseUrl },
-      vars: { STRIPE_SECRET: stripeSecret }
-    });
-
-    assert.equal(report.gate.passed, false);
-    const rPoll = report.results.find((r) => r.id === "inv-poll-timeout");
-    const rHmac = report.results.find((r) => r.id === "inv-cb-hmac-fail");
-    const rCbTimeout = report.results.find((r) => r.id === "inv-cb-timeout");
-    assert.equal(rPoll?.diagnostic?.code, "POLL_TIMEOUT");
-    assert.equal(rHmac?.diagnostic?.code, "HMAC_VERIFICATION_FAILED");
-    assert.equal(rCbTimeout?.diagnostic?.code, "CALLBACK_TIMEOUT");
-
-    const diag = await diagnoseReport(report, { contract });
-    const dPoll = diag.items.find((i) => i.invariantId === "inv-poll-timeout");
-    const dHmac = diag.items.find((i) => i.invariantId === "inv-cb-hmac-fail");
-    const dCbTimeout = diag.items.find((i) => i.invariantId === "inv-cb-timeout");
-    assert.equal(dPoll?.category, "STREAM_TRUNCATED");
-    assert.equal(dHmac?.category, "AUTH_FAILURE");
-    assert.equal(dCbTimeout?.category, "STREAM_TRUNCATED");
-
-    // Mutation audit flags WORKFLOW_POLL_STATUS_ONLY and WORKFLOW_CALLBACK_UNAUTHENTICATED
-    const audit = auditContractStrength(contract);
-    const riskCodes = new Set(audit.invariants.flatMap((i) => i.risks.map((r) => r.code)));
-    assert.ok(riskCodes.has("WORKFLOW_CALLBACK_UNAUTHENTICATED"));
-
-    const statusOnlyPollContract = makeDefaultContract({ domain: "api", name: "c8-weak-poll", source: "flow" });
-    statusOnlyPollContract.invariants = [
-      {
-        id: "inv-weak-poll",
-        domain: "api",
-        type: "http_workflow",
-        severity: "hard",
-        description: "Weak poll",
-        tags: ["api"],
-        sourceId: "src-1",
-        input: {
-          steps: [
-            { id: "poll_only", method: "GET", path: "/jobs/1", poll: { untilStatus: 200 } }
-          ]
-        },
-        expected: {},
-        tolerance: {}
-      }
-    ];
-    const weakAudit = auditContractStrength(statusOnlyPollContract);
-    assert.ok(weakAudit.invariants[0].risks.some((r) => r.code === "WORKFLOW_POLL_STATUS_ONLY"));
-  } finally {
-    await closeServerSafe(srv.server);
-  }
-});
-
-test("Cycle 8 E2E: ingestApi with single & array flow, omitted source, force: true, mock-server, and export-tests", async () => {
-  const tmpDir = makeTmpDir("vibecode-c8-e2e-");
-  const stripeSecret = "whsec_c8_export_secret";
-  const githubSecret = "ghsec_c8_export_secret";
-  const srv = await startAsyncWebhookTestServer({ stripeSecret, githubSecret, pollReadyAfter: 2 });
-
-  try {
-    const flowSingle: HttpWorkflowInput = {
-      steps: [
-        {
-          id: "create",
-          method: "POST",
-          path: "/jobs",
-          body: { task: "build", callbackUrl: "{{callback.url}}" },
-          extract: { jobId: "$.jobId" },
-          expected: { status: 202 }
-        },
-        {
-          id: "poll_job",
-          method: "GET",
-          path: "/jobs/{{steps.create.extracted.jobId}}",
-          poll: { intervalMs: 15, maxAttempts: 5, untilJsonPath: [{ path: "$.status", equals: "completed" }] },
-          expected: { status: 200, jsonPaths: [{ path: "$.result", equals: "done" }] }
-        },
-        {
-          id: "hook",
-          callback: {
-            method: "POST",
-            path: "/cb",
-            timeoutMs: 3000,
-            hmac: { header: "Stripe-Signature", secretVar: "STRIPE_SECRET", format: "stripe" }
-          },
-          expected: { status: 200, jsonPaths: [{ path: "$.event", equals: "job.completed" }] }
-        },
-        {
-          id: "outbound",
-          method: "POST",
-          path: "/webhooks/inbound",
-          body: { jobId: "{{steps.create.extracted.jobId}}" },
-          hmacSign: { header: "X-Hub-Signature-256", secretVar: "GITHUB_SECRET", format: "github" },
-          expected: { status: 200, jsonPaths: [{ path: "$.accepted", equals: true }] }
-        }
-      ],
-      finallySteps: [
-        {
-          id: "cleanup",
-          method: "DELETE",
-          path: "/jobs/{{steps.create.extracted.jobId}}",
-          expected: { status: 200 }
-        }
-      ],
-      callbackServer: true
-    };
-
-    // Single flow without source (direct ingestApi + top-level ingest with force: true)
-    const directRes = await ingestApi({
-      cwd: tmpDir,
-      flow: flowSingle
-    });
-    assert.equal(directRes.invariants.length, 1);
-    assert.equal(directRes.invariants[0].type, "http_workflow");
-
-    const res1 = await ingest({
-      cwd: tmpDir,
-      domain: "api",
-      flow: flowSingle
-    });
-    assert.equal(res1.invariants.length, 1);
-    assert.equal(res1.invariants[0].type, "http_workflow");
-
-    // Array flow with force: true without source ([REQ-M2T-011])
-    const flowArray: HttpWorkflowInput[] = [
-      flowSingle,
-      {
-        steps: [
-          {
-            id: "poll_static",
-            method: "GET",
-            path: "/api/jobs/ready",
-            poll: {
-              intervalMs: 10,
-              maxAttempts: 2,
-              untilStatus: 200,
-              untilJsonPath: [{ path: "$.status", equals: "completed" }],
-              untilBodyContains: "completed"
-            },
-            expected: { status: 200 }
-          }
-        ]
-      }
-    ];
-    const res2 = await ingest({
-      cwd: tmpDir,
-      domain: "api",
-      flow: flowArray,
-      force: true
-    });
-    assert.equal(res2.invariants.length, 2);
-
-    const contract2 = makeDefaultContract({ domain: res2.domain, name: "c8-flow-array", source: "flow" });
-    contract2.target.sources = res2.sources;
-    contract2.invariants = res2.invariants;
-    writeContract(contract2, tmpDir, { force: true });
-
-    // Mock server compiles & serves http_workflow poll-ready routes
-    const compiled = compileMockRoutes(contract2);
-    assert.ok(compiled.routes.some((r) => r.method === "GET" && r.path === "/api/jobs/ready"));
-    const mockSrv = await createContractMockServer(contract2);
-    await new Promise<void>((resolve) => mockSrv.server.listen(0, "127.0.0.1", resolve));
-    try {
-      const mockPort = (mockSrv.server.address() as AddressInfo).port;
-      const mockResp = await fetch(`http://127.0.0.1:${mockPort}/api/jobs/ready`);
-      assert.equal(mockResp.status, 200);
-      const mockJson = (await mockResp.json()) as { status?: string };
-      assert.equal(mockJson.status, "completed");
-    } finally {
-      await closeServerSafe(mockSrv.server);
-    }
-
-    // export-tests: node-test live execution + vitest strict erasable TypeScript check + pytest/shell clean skip
-    const nodeTestExport = exportContractTests(contract2, { format: "node-test", target: srv.baseUrl });
-    assert.equal(nodeTestExport.exportedCount, 2);
-    assert.doesNotMatch(nodeTestExport.code, new RegExp(stripeSecret));
-    const exportedMjs = path.join(tmpDir, "workflow.test.mjs");
-    fs.writeFileSync(exportedMjs, nodeTestExport.code, "utf8");
-
-    // Create single-flow contract for running against srv.baseUrl (since /api/jobs/ready isn't on srv)
-    const singleContract = readContract(tmpDir);
-    singleContract.invariants = [contract2.invariants[0]];
-    const singleNodeExport = exportContractTests(singleContract, { format: "node-test", target: srv.baseUrl });
-    const singleMjs = path.join(tmpDir, "single-workflow.test.mjs");
-    fs.writeFileSync(singleMjs, singleNodeExport.code, "utf8");
-
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, STRIPE_SECRET: stripeSecret, GITHUB_SECRET: githubSecret };
-    delete childEnv.NODE_TEST_CONTEXT;
-    const liveTestRun = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, ["--test", singleMjs], {
-        cwd: tmpDir,
-        env: childEnv,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true
-      });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (d: string) => {
-        stdout += d;
-      });
-      child.stderr.on("data", (d: string) => {
-        stderr += d;
-      });
-      child.on("error", reject);
-      child.on("close", (status) => resolve({ status, stdout, stderr }));
-    });
-    assert.equal(liveTestRun.status, 0, `Exported node-test failed:\n${liveTestRun.stdout}\n${liveTestRun.stderr}`);
-
-    // Vitest export compiles cleanly under tsc --noEmit --strict --erasableSyntaxOnly
-    const vitestExport = exportContractTests(contract2, { format: "vitest", target: srv.baseUrl });
-    assert.equal(vitestExport.exportedCount, 2);
-    const vitestDir = path.join(tmpDir, "vitest-check");
-    fs.mkdirSync(path.join(vitestDir, "node_modules", "vitest"), { recursive: true });
-    fs.writeFileSync(
-      path.join(vitestDir, "node_modules", "vitest", "index.d.ts"),
-      [
-        "export declare function describe(name: string, fn: () => void): void;",
-        "export declare function it(name: string, fn: () => Promise<void> | void, timeoutMs?: number): void;",
-        "export declare function test(name: string, fn: () => Promise<void> | void, timeoutMs?: number): void;",
-        "export declare const expect: unknown;"
-      ].join("\n") + "\n",
-      "utf8"
-    );
-    fs.writeFileSync(
-      path.join(vitestDir, "node_modules", "vitest", "package.json"),
-      JSON.stringify({ name: "vitest", version: "1.0.0", types: "index.d.ts" }),
-      "utf8"
-    );
-    const vitestFile = path.join(vitestDir, "workflow.test.ts");
-    fs.writeFileSync(vitestFile, vitestExport.code, "utf8");
-    const vitestTsconfig = path.join(vitestDir, "tsconfig.json");
-    fs.writeFileSync(
-      vitestTsconfig,
-      JSON.stringify({
-        compilerOptions: {
-          noEmit: true,
-          strict: true,
-          erasableSyntaxOnly: true,
-          target: "ES2022",
-          module: "NodeNext",
-          moduleResolution: "NodeNext",
-          skipLibCheck: true,
-          typeRoots: [path.join(REPO_ROOT, "node_modules", "@types")],
-          types: ["node"]
-        },
-        include: ["workflow.test.ts"]
-      }),
-      "utf8"
-    );
-    const tscRes = spawnSync(
-      process.execPath,
-      [path.join(REPO_ROOT, "node_modules", "typescript", "bin", "tsc"), "-p", vitestTsconfig],
-      { cwd: vitestDir, encoding: "utf8", timeout: 30000, windowsHide: true }
-    );
-    assert.equal(tscRes.status, 0, `Vitest tsc check failed:\n${tscRes.stdout}\n${tscRes.stderr}`);
-
-    // pytest & shell cleanly skip http_workflow without crashing
-    const pytestExport = exportContractTests(singleContract, { format: "pytest", target: srv.baseUrl });
-    assert.equal(pytestExport.exportedCount, 0);
-    assert.deepEqual(pytestExport.skippedIds, [singleContract.invariants[0].id]);
-
-    const shellExport = exportContractTests(singleContract, { format: "shell", target: srv.baseUrl });
-    assert.equal(shellExport.exportedCount, 0);
-    assert.deepEqual(shellExport.skippedIds, [singleContract.invariants[0].id]);
-  } finally {
-    await closeServerSafe(srv.server);
-    removeDirSafe(tmpDir);
-  }
-});
 
 test("Cycle 8 E2E: CLI verify --fs-diff, diff --with, ingest --domain api --flow (omitted source), and stdio MCP", async () => {
   const workDir = makeTmpDir("vibecode-c8-cli-");
@@ -868,17 +499,6 @@ test("Cycle 8 E2E: CLI verify --fs-diff, diff --with, ingest --domain api --flow
     fs.writeFileSync(nonBreakingPath, JSON.stringify(rightNonBreaking, null, 2), "utf8");
     fs.writeFileSync(breakingPath, JSON.stringify(rightBreaking, null, 2), "utf8");
 
-    const diffOk = runCli(["diff", "--baseline", leftPath, "--with", nonBreakingPath, "--pretty"], workDir, vaultDir);
-    assert.equal(diffOk.status, 0, diffOk.stderr);
-    assert.match(diffOk.stdout, /inv-cli-2/);
-
-    const diffBreak = runCli(["diff", "--baseline", leftPath, "--with", breakingPath], workDir, vaultDir);
-    assert.equal(diffBreak.status, 1, diffBreak.stderr);
-    const diffBreakJson = JSON.parse(diffBreak.stdout) as { ok?: boolean; breaking?: boolean; mode?: string };
-    assert.equal(diffBreakJson.ok, false);
-    assert.equal(diffBreakJson.breaking, true);
-    assert.equal(diffBreakJson.mode, "contract");
-
     // 2. CLI verify --fs-diff catches uncontracted filesystem side-effect
     const dirtyCliPath = path.join(workDir, "dirty-cli.mjs");
     fs.writeFileSync(
@@ -890,8 +510,6 @@ test("Cycle 8 E2E: CLI verify --fs-diff, diff --with, ingest --domain api --flow
     fs.writeFileSync(cleanCliPath, 'console.log("ok");\n', "utf8");
 
     writeContract(leftContract, workDir, { force: true });
-    const diffWs = runCli(["diff", "--with", nonBreakingPath], workDir, vaultDir);
-    assert.equal(diffWs.status, 0, diffWs.stderr);
 
     const fsDiffFail = runCli(["verify", "--target", `node ${dirtyCliPath}`, "--fs-diff"], workDir, vaultDir);
     assert.equal(fsDiffFail.status, 1, `Expected --fs-diff fail:\n${fsDiffFail.stdout}\n${fsDiffFail.stderr}`);
@@ -971,7 +589,9 @@ test("Cycle 8 E2E: CLI verify --fs-diff, diff --with, ingest --domain api --flow
         }
       });
       assert.equal(mcpIngest.error, undefined, JSON.stringify(mcpIngest));
-      const ingestStructured = (mcpIngest.result as { structuredContent?: { ok?: boolean } })?.structuredContent;
+      const ingestStructured = JSON.parse(
+        ((mcpIngest.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}"
+      ) as { ok?: boolean };
       assert.equal(ingestStructured?.ok, true);
 
       const mcpVerify = await mcp.request("tools/call", {
@@ -983,8 +603,9 @@ test("Cycle 8 E2E: CLI verify --fs-diff, diff --with, ingest --domain api --flow
         }
       });
       assert.equal(mcpVerify.error, undefined, JSON.stringify(mcpVerify));
-      const verifyStructured = (mcpVerify.result as { structuredContent?: { gate?: { passed?: boolean } } })
-        ?.structuredContent;
+      const verifyStructured = JSON.parse(
+        ((mcpVerify.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}"
+      ) as { gate?: { passed?: boolean } };
       assert.equal(verifyStructured?.gate?.passed, true);
     } finally {
       await mcp.close();

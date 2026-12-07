@@ -1,0 +1,278 @@
+:root {
+  --bg-top: #0f172a;
+  --bg-mid: #1e293b;
+  --card-bg: #f8fafc;
+  --card-border: rgba(255, 255, 255, 0.35);
+  --screen-bg: #eef2f6;
+  --screen-fg: #0f172a;
+  --btn-bg: #ffffff;
+  --btn-fg: #111827;
+  --muted: #4b5563;
+  --panel-bg: #f9fafb;
+  --panel-item: #f3f4f6;
+  --divider: #e5e7eb;
+}
+
+html.dark {
+  --bg-top: #020617;
+  --bg-mid: #0f172a;
+  --card-bg: #1f2937;
+  --card-border: rgba(75, 85, 99, 0.55);
+  --screen-bg: #374151;
+  --screen-fg: #f9fafb;
+  --btn-bg: #374151;
+  --btn-fg: #f9fafb;
+  --muted: #9ca3af;
+  --panel-bg: #111827;
+  --panel-item: #374151;
+  --divider: rgba(75, 85, 99, 0.6);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: linear-gradient(135deg, var(--bg-top), var(--bg-mid), var(--bg-top));
+  color: var(--btn-fg);
+  user-select: none;
+}
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+
+.app-header {
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.app-title {
+  margin: 0;
+  font-size: clamp(2rem, 4vw, 3.25rem);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: linear-gradient(90deg, #fbbf24, #fde047, #f59e0b);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.icon-btn {
+  width: 52px;
+  height: 52px;
+  border-radius: 9999px;
+  border: 0;
+  font-size: 1.4rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s ease;
+}
+
+.icon-btn:hover { transform: scale(1.06); }
+.icon-btn:active { transform: scale(0.95); }
+
+.theme-btn { background: linear-gradient(135deg, #fde047, #facc15); color: #854d0e; }
+html.dark .theme-btn { background: linear-gradient(135deg, #60a5fa, #3b82f6); color: #1e3a8a; }
+.icon-moon { display: none; }
+html.dark .icon-sun { display: none; }
+html.dark .icon-moon { display: inline; }
+
+.history-btn { background: linear-gradient(135deg, #fbbf24, #f59e0b); color: #78350f; }
+html.dark .history-btn { background: linear-gradient(135deg, #374151, #4b5563); color: #fbbf24; }
+
+.calc-card {
+  width: 100%;
+  max-width: 720px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 24px;
+  padding: 28px;
+  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.35);
+}
+
+.display-wrap {
+  margin-bottom: 24px;
+}
+
+#answer {
+  width: 100%;
+  padding: 20px 24px;
+  border-radius: 16px;
+  border: 1px solid var(--divider);
+  background: var(--screen-bg);
+  color: var(--screen-fg);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: clamp(2rem, 5vw, 3.5rem);
+  font-weight: 700;
+  text-align: right;
+  outline: none;
+}
+
+.btn-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.calc-btn {
+  padding: 16px 12px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-size: 1.65rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.calc-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24); }
+.calc-btn:active { transform: scale(0.95); }
+
+.btn-danger { background: #ef4444; color: #ffffff; }
+.btn-op { background: #fbbf24; color: #111827; }
+.btn-fn { background: #9333ea; color: #ffffff; }
+.btn-warn { background: #f97316; color: #ffffff; }
+.btn-eq { background: #10b981; color: #ffffff; }
+
+.span-2 { grid-column: span 2; }
+.span-4 { grid-column: span 4; }
+
+.card-footer {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--divider);
+}
+
+.credit {
+  margin: 0 0 14px;
+  text-align: center;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+.credit a { color: #f59e0b; font-weight: 600; }
+
+.shortcuts {
+  background: var(--panel-item);
+  border-radius: 16px;
+  padding: 12px 16px;
+}
+
+.shortcuts summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--btn-fg);
+}
+
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.shortcut-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 9999px;
+  background: var(--btn-bg);
+  font-size: 0.9rem;
+}
+
+.shortcut-item kbd {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-weight: 700;
+}
+
+.history-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: min(420px, 100vw);
+  height: 100vh;
+  background: var(--panel-bg);
+  color: var(--btn-fg);
+  border-left: 1px solid var(--divider);
+  box-shadow: -8px 0 30px rgba(0, 0, 0, 0.35);
+  padding: 24px;
+  overflow-y: auto;
+  z-index: 50;
+  transition: transform 0.25s ease;
+}
+
+.history-panel.translate-y-full,
+.history-panel.sm\:translate-x-full {
+  transform: translateX(100%);
+}
+
+.history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.history-head h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  color: #f59e0b;
+}
+
+.history-actions { display: flex; gap: 10px; }
+
+.panel-btn {
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.panel-btn-clear { background: #ef4444; color: #ffffff; }
+.panel-btn-close { background: var(--divider); color: var(--btn-fg); }
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel-item);
+}
+
+.history-res-pos { color: #10b981; font-weight: 700; }
+.history-res-neg { color: #ef4444; font-weight: 700; }
+.history-empty { color: var(--muted); margin: 0; }
+
+@media (max-width: 480px) {
+  .calc-card { padding: 18px; }
+  .calc-btn { font-size: 1.25rem; padding: 12px 8px; }
+}

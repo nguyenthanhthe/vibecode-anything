@@ -983,65 +983,24 @@ test("adversarial MCP: tools/list schema and red-team validation for test, andro
       const lockTool = tools.find((t) => t.name === "vibecode_lock");
       assert.ok(ingestTool && lockTool);
       assert.ok(ingestTool.inputSchema.properties.domain?.enum?.includes("test"));
-      assert.ok(ingestTool.inputSchema.properties.domain?.enum?.includes("android"));
+      assert.equal(ingestTool.inputSchema.properties.domain?.enum?.includes("android"), false);
       assert.ok("noDefaultProbes" in ingestTool.inputSchema.properties);
-      assert.ok("device" in ingestTool.inputSchema.properties);
       assert.ok(lockTool.inputSchema.properties.domain?.enum?.includes("test"));
-      assert.ok(lockTool.inputSchema.properties.domain?.enum?.includes("android"));
+      assert.equal(lockTool.inputSchema.properties.domain?.enum?.includes("android"), false);
       assert.ok("noDefaultProbes" in lockTool.inputSchema.properties);
-      assert.ok("device" in lockTool.inputSchema.properties);
 
-      // Device flag injection & shell chars rejected on BOTH vibecode_ingest and vibecode_lock
-      const badDevices = ["-s", "--all", "emu;id", "emu&&id", "emu\nid", "   ", ""];
-      for (const badDev of badDevices) {
-        const rIngest = await mcpCallTool(server, "vibecode_ingest", {
-          domain: "android",
-          source: "com.example.app/.MainActivity",
-          device: badDev
-        });
-        assert.equal(rIngest.isError, true, `ingest should reject device ${JSON.stringify(badDev)}`);
-
-        const rLock = await mcpCallTool(server, "vibecode_lock", {
-          domain: "android",
-          source: "com.example.app/.MainActivity",
-          device: badDev,
-          noVerify: true
-        });
-        assert.equal(rLock.isError, true, `lock should reject device ${JSON.stringify(badDev)}`);
-      }
-
-      // Invalid Android package/activity & .apk path traversal rejected
-      const badAndroidSpecs = [
-        "..",
-        "com..foo",
-        "pkg;id",
-        "app",
-        "com.example.app/..Evil",
-        "com.example.app/",
-        "::com.example.app",
-        "sample.apk::",
-        "../outside.apk",
-        "../outside.apk::com.example.app/.MainActivity",
-        "/tmp/outside.apk",
-        `${vaultDir}/secret.apk`,
-        "com.example.app\ncalc"
-      ];
-      for (const badSpec of badAndroidSpecs) {
-        const rIngest = await mcpCallTool(server, "vibecode_ingest", {
-          domain: "android",
-          source: badSpec,
-          device: "emulator-5554"
-        });
-        assert.equal(rIngest.isError, true, `ingest should reject android source ${JSON.stringify(badSpec)}`);
-
-        const rLock = await mcpCallTool(server, "vibecode_lock", {
-          domain: "android",
-          source: badSpec,
-          device: "emulator-5554",
-          noVerify: true
-        });
-        assert.equal(rLock.isError, true, `lock should reject android source ${JSON.stringify(badSpec)}`);
-      }
+      // Removed android domain & device keys rejected cleanly
+      const rAndroid = await mcpCallTool(server, "vibecode_ingest", {
+        domain: "android",
+        source: "com.example.app/.MainActivity"
+      });
+      assert.equal(rAndroid.isError, true);
+      const rDevice = await mcpCallTool(server, "vibecode_ingest", {
+        domain: "cli",
+        source: "node -v",
+        device: "emulator-5554"
+      });
+      assert.equal(rDevice.isError, true);
 
       // test domain vault / traversal / disallowed scheme escapes rejected
       const badTestCmds = [
@@ -1058,7 +1017,7 @@ test("adversarial MCP: tools/list schema and red-team validation for test, andro
         assert.equal(rIngest.isError, true, `ingest should reject test source ${JSON.stringify(badCmd)}`);
       }
 
-      // Valid device formats & Android specs accepted + noDefaultProbes forwarded
+      // noDefaultProbes forwarded cleanly
       const cliFixture = path.join(workDir, "cli.mjs");
       fs.writeFileSync(
         cliFixture,
@@ -1081,26 +1040,7 @@ test("adversarial MCP: tools/list schema and red-team validation for test, andro
       });
       assert.equal(rTest.isError, false, `test domain ingest failed: ${rTest.text}`);
       assert.equal(rTest.parsed?.domain, "test");
-
-      // Valid android package/activity + emulator-5554 and 192.168.1.188:5555 serials pass validation
-      // (Mock adbExec may fail screencap PNG decoding later, so we verify validation does NOT fail with CONTRACT_INVALID)
-      for (const [serial, spec] of [
-        ["emulator-5554", "com.example.app/.MainActivity"],
-        ["192.168.1.188:5555", "sample.apk::com.example.app/.MainActivity"]
-      ] as const) {
-        adbCalls.length = 0;
-        const rAndroid = await mcpCallTool(server, "vibecode_ingest", {
-          domain: "android",
-          source: spec,
-          device: serial,
-          force: true
-        });
-        // Validation passed and reached adbExec with `-s <serial>`
-        assert.ok(
-          adbCalls.some((c) => c[0] === "-s" && c[1] === serial),
-          `Expected adbExec to be invoked with -s ${serial} for ${spec}; resp=${rAndroid.text}`
-        );
-      }
+      void adbCalls;
     } finally {
       if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
       else process.env.VIBECODE_VAULT_DIR = prevVault;

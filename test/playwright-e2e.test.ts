@@ -290,7 +290,7 @@ test("ingest gracefully degrades to HTTP fetch when browser launch fails", async
       steps: [{ action: "click", selector: "#go" }],
       expected: { visibleText: ["Done"] }
     };
-    const res = await ingestWeb({ source: server.baseUrl, routes: ["/"], flow, cwd: tmpDir }, { playwright: pw });
+    const res = await ingestWeb({ source: server.baseUrl, routes: ["/"], flow, allowDegraded: true, cwd: tmpDir }, { playwright: pw });
 
     assert.equal(res.sources[0]?.meta?.playwright, false);
     assert.ok(
@@ -678,7 +678,7 @@ test("filters zero-area/non-finite bboxes, ignores /favicon.ico, coerces select/
     const netInv = ing.invariants.find((i) => i.id === "inv-web-root-network" || (i.type === "web_network" && i.input.triggerPath === "/"));
     assert.ok(netInv);
     const paths = (netInv.expected.networkCalls || []).map((c) => c.pathPattern);
-    assert.deepEqual(paths, ["/", "/api/items"]);
+    assert.deepEqual(paths, ["^/api/items$"]);
     assert.equal(paths.includes("/favicon.ico"), false);
 
     // Part B: oracle step options, coercions, and timeouts
@@ -927,6 +927,7 @@ test("live real-Chromium E2E: ingests, validates contract, passes good server, a
     );
 
     const contract = buildWebContract("live-chromium-e2e", goodServer.baseUrl, ing.invariants);
+    contract.artifacts = ing.artifacts;
     const validation = validateContract(contract);
     assert.equal(validation.ok, true, JSON.stringify(validation.errors));
 

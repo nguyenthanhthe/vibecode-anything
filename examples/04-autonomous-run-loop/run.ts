@@ -161,47 +161,44 @@ try {
     `2. run closed-loop -> iter 1 fail (${iterations[0].hardPassed}/${iterations[0].hardTotal}) -> patched -> iter ${finalIter.iteration} pass (${finalIter.hardPassed}/${finalIter.hardTotal}, parity=${finalIter.parity})`
   );
 
-  // 3. Verify self-contained visual HTML proof (.vibecode/report.html)
-  const expectedReportPath = path.join(workDir, ".vibecode", "report.html");
-  assert.equal(
-    path.resolve(loopRun.json?.reportHtmlPath ?? ""),
-    path.resolve(expectedReportPath),
-    "expected reportHtmlPath to point to .vibecode/report.html"
-  );
-  assert.equal(fs.existsSync(expectedReportPath), true, "expected .vibecode/report.html to exist");
+  // 3. Verify structured JSON report (.vibecode/last-report.json) and absence of deleted report.html
+  const lastReportPath = path.join(workDir, ".vibecode", "last-report.json");
+  const legacyHtmlPath = path.join(workDir, ".vibecode", "report.html");
+  assert.equal(loopRun.json?.reportHtmlPath, undefined, "v0.6.0 must not emit reportHtmlPath");
+  assert.equal(fs.existsSync(legacyHtmlPath), false, "v0.6.0 must not generate .vibecode/report.html");
+  assert.equal(fs.existsSync(lastReportPath), true, "expected .vibecode/last-report.json to exist");
 
-  const reportHtml = fs.readFileSync(expectedReportPath, "utf8");
-  assert.ok(reportHtml.includes("<svg"), "expected convergence <svg> chart in report.html");
-  assert.ok(reportHtml.includes("Iteration Convergence"), "expected Iteration Convergence section in report.html");
-  assert.ok(reportHtml.includes("Redacted Holdout Invariant"), "expected redacted holdout cards in report.html");
-
-  // Assert zero external assets
-  assert.equal(/<script\b[^>]*\bsrc=/i.test(reportHtml), false, "report.html must not load external <script src>");
-  assert.equal(/<link\b[^>]*\bhref=/i.test(reportHtml), false, "report.html must not load external <link href>");
-  assert.equal(/https?:\/\//i.test(reportHtml), false, "report.html must not reference external http(s) URLs");
+  const lastReportRaw = fs.readFileSync(lastReportPath, "utf8");
+  const lastReport = JSON.parse(lastReportRaw) as {
+    gate?: { passed?: boolean };
+    results?: Array<{ id: string; metrics?: { redacted?: boolean } }>;
+  };
+  assert.equal(lastReport.gate?.passed, true, "expected last-report.json gate.passed === true");
+  const redactedCount = (lastReport.results ?? []).filter((r) => r.metrics?.redacted === true).length;
+  assert.equal(redactedCount, holdouts.length, `expected ${holdouts.length} redacted holdouts in last-report.json`);
 
   // Assert zero leaked holdout secrets or vault paths
-  assert.equal(reportHtml.includes(".vibecode-vault"), false, "report.html leaked .vibecode-vault path");
-  assert.equal(reportHtml.includes(vaultDir), false, "report.html leaked VIBECODE_VAULT_DIR path");
+  assert.equal(lastReportRaw.includes(".vibecode-vault"), false, "last-report.json leaked .vibecode-vault path");
+  assert.equal(lastReportRaw.includes(vaultDir), false, "last-report.json leaked VIBECODE_VAULT_DIR path");
   for (const h of holdouts) {
     if (typeof h.input.stdin === "string" && h.input.stdin.length > 0) {
-      assert.equal(reportHtml.includes(h.input.stdin), false, `report.html leaked holdout stdin ${h.input.stdin}`);
+      assert.equal(lastReportRaw.includes(h.input.stdin), false, `last-report.json leaked holdout stdin ${h.input.stdin}`);
     }
     for (const needle of h.expected.stderrContains ?? []) {
       if (needle) {
-        assert.equal(reportHtml.includes(needle), false, `report.html leaked holdout stderr ${needle}`);
+        assert.equal(lastReportRaw.includes(needle), false, `last-report.json leaked holdout stderr ${needle}`);
       }
     }
     if (h.input.args?.includes("__vibecode_unknown_cmd__")) {
       assert.equal(
-        reportHtml.includes("__vibecode_unknown_cmd__"),
+        lastReportRaw.includes("__vibecode_unknown_cmd__"),
         false,
-        "report.html leaked unknown subcommand holdout argument"
+        "last-report.json leaked unknown subcommand holdout argument"
       );
     }
   }
 
-  console.log("3. report.html -> generated (self-contained, convergence SVG, holdouts redacted)");
+  console.log(`3. last-report.json -> verified (${redactedCount}/${holdouts.length} holdouts redacted, reportHtml=0)`);
 } finally {
   if (prevVaultDir === undefined) {
     delete process.env.VIBECODE_VAULT_DIR;
