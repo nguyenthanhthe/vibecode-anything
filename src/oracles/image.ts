@@ -10,7 +10,7 @@ import {
   redactSensitiveText,
   resolveSafeTargetUrl
 } from "../core/security.js";
-import { artifactPath, ensureDir, resolveWorkspace } from "../core/store.js";
+import { ensureDir, resolveWorkspace } from "../core/store.js";
 import { readImageDimensions } from "../core/png.js";
 import {
   decodeImage,
@@ -25,7 +25,7 @@ import {
   estimateTypographyBands,
   writeDiffPng
 } from "../core/visual.js";
-import { auditWcagContrast, type WcagContrastAuditReport } from "../core/visual-semantic.js";
+import { auditWcagContrast, normalizeWcagLevel, type WcagContrastAuditReport } from "../core/visual-semantic.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import type {
   DecodedImage,
@@ -84,6 +84,34 @@ function assertValidPngHeaderIfPng(filePath: string): void {
   }
 }
 
+function resolveSafeArtifactsDir(ctx: OracleContext): string {
+  const raw = ctx.artifactsDir;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(raw) || isInsideVaultDirectory(raw)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Artifacts directory must remain inside workspace and outside vault directories."
+      );
+    }
+    return path.resolve(raw);
+  }
+  return resolveWorkspace(ctx.cwd).artifactsDir;
+}
+
+function resolveSafeCacheDir(ctx: OracleContext): string {
+  const raw = ctx.cacheDir;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    if (STRICT_CONTROL_CHARS_RE.test(raw) || isInsideVaultDirectory(raw)) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Cache directory must remain outside vault directories and contain no control characters."
+      );
+    }
+    return path.resolve(raw);
+  }
+  return resolveWorkspace(ctx.cwd).cacheDir;
+}
+
 function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: string; rel: string; abs: string } {
   const refKey = invariant.input?.referenceArtifact;
   if (!refKey || typeof refKey !== "string" || isForbiddenObjectKey(refKey)) {
@@ -102,8 +130,8 @@ function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: s
   ) {
     throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts and outside vault directories.");
   }
-  const { artifactsDir } = resolveWorkspace(ctx.cwd);
-  const abs = artifactPath(rel, ctx.cwd);
+  const artifactsDir = resolveSafeArtifactsDir(ctx);
+  const abs = path.join(artifactsDir, ...rel.replace(/\\/g, "/").split("/"));
   if (!isPathWithinDir(abs, artifactsDir, { allowEqual: false }) || isInsideVaultDirectory(abs)) {
     throw new VibecodeError("CONFIG_INVALID", "Reference artifact path must remain inside .vibecode/artifacts and outside vault directories.");
   }
@@ -113,7 +141,11 @@ function resolveReference(invariant: Invariant, ctx: OracleContext): { refKey: s
   try {
     const realArtifacts = fs.realpathSync(artifactsDir);
     const realAbs = fs.realpathSync(abs);
-    if (!isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) || isInsideVaultDirectory(realAbs)) {
+    if (
+      !isPathWithinDir(realAbs, realArtifacts, { allowEqual: false }) ||
+      isInsideVaultDirectory(realArtifacts) ||
+      isInsideVaultDirectory(realAbs)
+    ) {
       throw new VibecodeError("CONFIG_INVALID", "Reference artifact symlink must remain inside .vibecode/artifacts and outside vault directories.");
     }
   } catch (err: unknown) {
@@ -143,7 +175,7 @@ async function captureUrlScreenshot(url: string, ctx: OracleContext, deps: Verif
     const page = await browser.newPage({ viewport });
     try {
       await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
-      const outDir = path.join(ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache"), "captures");
+      const outDir = path.join(resolveSafeCacheDir(ctx), "captures");
       ensureDir(outDir);
       const outPath = path.join(outDir, `${invariantSafeName(ctx.currentInvariantId || "capture")}.png`);
       await page.screenshot({ path: outPath, fullPage: false });
@@ -191,7 +223,7 @@ async function resolveCandidatePath(invariant: Invariant, ctx: OracleContext, de
 }
 
 function writeDiffArtifact(diffMask: RgbaImage, invariant: Invariant, ctx: OracleContext): string {
-  const cacheDir = ctx.cacheDir || path.join(ctx.cwd || process.cwd(), ".vibecode", "cache");
+  const cacheDir = resolveSafeCacheDir(ctx);
   const diffDir = path.join(cacheDir, "diffs");
   ensureDir(diffDir);
   const file = path.join(diffDir, `${invariantSafeName(invariant.id)}.png`);
@@ -259,7 +291,9 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
   const tolerance = invariant.tolerance || {};
   const mode: VerifyMode = ctx.mode ?? "exact";
   const skipPalette = mode === "reskin" || mode === "structural";
-  const runWcag = mode === "reskin" || expected.wcagLevel !== undefined;
+  const effectiveWcagLevel =
+    ctx.wcagLevel !== undefined ? normalizeWcagLevel(ctx.wcagLevel) : expected.wcagLevel;
+  const runWcag = mode === "reskin" || effectiveWcagLevel !== undefined;
 
   const expectedPalette = Array.isArray(expected.palette) ? expected.palette : [];
   const expectedRegions = Array.isArray(expected.regions) ? expected.regions : [];
@@ -354,7 +388,7 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
   }
 
   const wcag = runWcag
-    ? applyWcagAudit(candImg, expected.wcagLevel ?? "AA", failures, metrics, diff)
+    ? applyWcagAudit(candImg, effectiveWcagLevel ?? "AA", failures, metrics, diff)
     : null;
   const wcagScore = wcagAuditScore(wcag);
   const hasDiff = Object.keys(diff).length > 0;
@@ -383,6 +417,8 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
   const expected = invariant.expected || {};
   const tolerance = invariant.tolerance || {};
   const mode: VerifyMode = ctx.mode ?? "exact";
+  const effectiveWcagLevel =
+    ctx.wcagLevel !== undefined ? normalizeWcagLevel(ctx.wcagLevel) : expected.wcagLevel;
 
   if (mode === "reskin") {
     const candImg = await decodeCached(candPath, ctx, deps);
@@ -399,7 +435,7 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
       failures.push(...dimFailures);
       metrics.dimensionMismatch = true;
     }
-    const wcag = applyWcagAudit(candImg, expected.wcagLevel ?? "AA", failures, metrics, diff);
+    const wcag = applyWcagAudit(candImg, effectiveWcagLevel ?? "AA", failures, metrics, diff);
     const hasDiff = Object.keys(diff).length > 0;
     const score =
       failures.length === 0
@@ -447,8 +483,8 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
   };
 
   const diff: Record<string, unknown> = {};
-  const wcag = expected.wcagLevel !== undefined
-    ? applyWcagAudit(candImg, expected.wcagLevel, failures, metrics, diff)
+  const wcag = effectiveWcagLevel !== undefined
+    ? applyWcagAudit(candImg, effectiveWcagLevel, failures, metrics, diff)
     : null;
 
   let diffArtifact: string | null = null;

@@ -132,6 +132,7 @@ export function inferDomainForInvariant(invariant: Partial<Pick<Invariant, "doma
   if (type.startsWith("image_")) return "image";
   if (type.startsWith("video_")) return "video";
   if (type === "repo_exports") return "repo";
+  if (type === "mcp_protocol" || type.startsWith("mcp_")) return "mcp";
   return "cli";
 }
 

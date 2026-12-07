@@ -17,6 +17,8 @@ export const MAX_ROUTE_FILE_BYTES = 256 * 1024;
 
 export type RouteKind = "api" | "web";
 
+export type StreamHintKind = "sse" | "ndjson" | "websocket";
+
 export interface DiscoveredRoute {
   method: string;
   path: string;
@@ -24,6 +26,14 @@ export interface DiscoveredRoute {
   line?: number;
   kind: RouteKind;
   framework?: string;
+}
+
+export interface DiscoveredStreamHint {
+  kind: StreamHintKind;
+  pattern: string;
+  path?: string;
+  source: string;
+  line?: number;
 }
 
 const VALID_HTTP_METHODS = new Set([
@@ -1574,4 +1584,541 @@ export function extractFileSystemRoutes(
   }
 
   return dedupeAndSortRoutes(routes);
+}
+
+const STREAM_SSE_MIMES: ReadonlyArray<string> = ["text/event-stream"];
+const STREAM_NDJSON_MIMES: ReadonlyArray<string> = [
+  "application/x-ndjson",
+  "application/ndjson",
+  "application/jsonl",
+  "application/json-seq"
+];
+const HEADER_SETTER_METHODS = new Set(["setheader", "set", "header"]);
+
+function classifyStreamMime(raw: string): "sse" | "ndjson" | null {
+  const lower = raw.toLowerCase();
+  for (const mime of STREAM_SSE_MIMES) {
+    if (lower.includes(mime)) return "sse";
+  }
+  for (const mime of STREAM_NDJSON_MIMES) {
+    if (lower.includes(mime)) return "ndjson";
+  }
+  return null;
+}
+
+function extractStreamPathCandidate(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (isRoutePathLiteral(trimmed)) {
+    return sanitizeRoutePath(trimmed);
+  }
+  if (/^(?:https?|wss?):\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return sanitizeRoutePath(parsed.pathname || "/");
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function findObjectPropertyStringValue(
+  tokens: readonly JsToken[],
+  braceOpenIdx: number,
+  braceCloseIdx: number,
+  matchingBrace: Int32Array,
+  matchingParen: Int32Array,
+  propNames: ReadonlySet<string>
+): string | undefined {
+  for (let i = braceOpenIdx + 1; i < braceCloseIdx; i++) {
+    const tok = tokens[i];
+    if (tok.kind === "punct" && tok.value === "{") {
+      const nestedClose = matchingBrace[i];
+      if (nestedClose > i && nestedClose < braceCloseIdx) {
+        i = nestedClose;
+        continue;
+      }
+      break;
+    }
+    if (tok.kind === "punct" && tok.value === "(") {
+      const nestedClose = matchingParen[i];
+      if (nestedClose > i && nestedClose < braceCloseIdx) {
+        i = nestedClose;
+        continue;
+      }
+      break;
+    }
+    if (
+      (tok.kind === "ident" || tok.kind === "string") &&
+      propNames.has(tok.value.toLowerCase()) &&
+      i + 2 < braceCloseIdx &&
+      tokens[i + 1].kind === "punct" &&
+      tokens[i + 1].value === ":"
+    ) {
+      const valTok = tokens[i + 2];
+      if (valTok.kind === "string" || valTok.kind === "template") {
+        return valTok.value;
+      }
+    }
+  }
+  return undefined;
+}
+
+function findStreamContentTypeInHeaderObject(
+  tokens: readonly JsToken[],
+  braceOpenIdx: number,
+  braceCloseIdx: number,
+  matchingBrace: Int32Array,
+  matchingParen: Int32Array
+): "sse" | "ndjson" | null {
+  const raw = findObjectPropertyStringValue(
+    tokens,
+    braceOpenIdx,
+    braceCloseIdx,
+    matchingBrace,
+    matchingParen,
+    new Set(["content-type"])
+  );
+  return raw ? classifyStreamMime(raw) : null;
+}
+
+function extractJsTsStreamHints(content: string, relPath: string): DiscoveredStreamHint[] {
+  const tokens = tokenizeJsTs(content);
+  const matchingParen = computeMatchingClosers(tokens, "(", ")");
+  const matchingBrace = computeMatchingClosers(tokens, "{", "}");
+  const hints: DiscoveredStreamHint[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+
+    // 1. `new WebSocketServer(...)` / `new ws.WebSocketServer(...)` / `new ws.Server(...)` / `new WebSocket(...)` / `new EventSource(...)` / `new Response(..., { headers: { "content-type": ... } })`
+    if (tok.kind === "ident" && tok.value === "new") {
+      let cursor = i + 1;
+      const chain: string[] = [];
+      if (cursor < tokens.length && tokens[cursor].kind === "ident") {
+        chain.push(tokens[cursor].value);
+        cursor++;
+        while (
+          cursor + 1 < tokens.length &&
+          tokens[cursor].kind === "punct" &&
+          tokens[cursor].value === "." &&
+          tokens[cursor + 1].kind === "ident"
+        ) {
+          chain.push(tokens[cursor + 1].value);
+          cursor += 2;
+        }
+      }
+      if (cursor < tokens.length && tokens[cursor].kind === "punct" && tokens[cursor].value === "<") {
+        let depth = 1;
+        cursor++;
+        let steps = 0;
+        while (cursor < tokens.length && depth > 0 && steps < MAX_GENERIC_TOKENS) {
+          const gt = tokens[cursor];
+          if (gt.kind === "punct" && gt.value === "<") depth++;
+          else if (gt.kind === "punct" && gt.value === ">") depth--;
+          cursor++;
+          steps++;
+        }
+      }
+      const openParen = tokens[cursor];
+      if (!openParen || openParen.kind !== "punct" || openParen.value !== "(") continue;
+      const closeParen = matchingParen[cursor];
+      if (closeParen <= cursor) continue;
+
+      const ctorName = chain[chain.length - 1];
+      const fullCtor = chain.join(".");
+      if (ctorName === "WebSocketServer" || fullCtor === "ws.Server") {
+        let wsPath: string | undefined;
+        for (let j = cursor + 1; j < closeParen; j++) {
+          if (tokens[j].kind === "punct" && tokens[j].value === "{") {
+            const closeBrace = matchingBrace[j];
+            if (closeBrace > j && closeBrace < closeParen) {
+              const rawPath = findObjectPropertyStringValue(
+                tokens,
+                j,
+                closeBrace,
+                matchingBrace,
+                matchingParen,
+                new Set(["path"])
+              );
+              if (rawPath) wsPath = extractStreamPathCandidate(rawPath);
+              break;
+            }
+          }
+        }
+        hints.push({
+          kind: "websocket",
+          pattern: "new WebSocketServer",
+          ...(wsPath ? { path: wsPath } : {}),
+          source: relPath,
+          line: tok.line
+        });
+        continue;
+      }
+      if (ctorName === "WebSocket") {
+        const firstArg = tokens[cursor + 1];
+        const wsPath =
+          firstArg && (firstArg.kind === "string" || firstArg.kind === "template")
+            ? extractStreamPathCandidate(firstArg.value)
+            : undefined;
+        hints.push({
+          kind: "websocket",
+          pattern: "new WebSocket",
+          ...(wsPath ? { path: wsPath } : {}),
+          source: relPath,
+          line: tok.line
+        });
+        continue;
+      }
+      if (ctorName === "EventSource") {
+        const firstArg = tokens[cursor + 1];
+        const ssePath =
+          firstArg && (firstArg.kind === "string" || firstArg.kind === "template")
+            ? extractStreamPathCandidate(firstArg.value)
+            : undefined;
+        hints.push({
+          kind: "sse",
+          pattern: "new EventSource",
+          ...(ssePath ? { path: ssePath } : {}),
+          source: relPath,
+          line: tok.line
+        });
+        continue;
+      }
+      if (ctorName === "Response") {
+        for (let j = cursor + 1; j < closeParen; j++) {
+          if (
+            (tokens[j].kind === "ident" || tokens[j].kind === "string") &&
+            tokens[j].value.toLowerCase() === "headers" &&
+            j + 2 < closeParen &&
+            tokens[j + 1].kind === "punct" &&
+            tokens[j + 1].value === ":" &&
+            tokens[j + 2].kind === "punct" &&
+            tokens[j + 2].value === "{"
+          ) {
+            const closeHdr = matchingBrace[j + 2];
+            if (closeHdr > j + 2 && closeHdr < closeParen) {
+              const mimeKind = findStreamContentTypeInHeaderObject(
+                tokens,
+                j + 2,
+                closeHdr,
+                matchingBrace,
+                matchingParen
+              );
+              if (mimeKind) {
+                hints.push({
+                  kind: mimeKind,
+                  pattern: "Response(content-type)",
+                  source: relPath,
+                  line: tok.line
+                });
+              }
+              break;
+            }
+          }
+        }
+        continue;
+      }
+    }
+
+    // 2. Method calls: `<receiver>.<method>(...)`
+    if (
+      tok.kind === "ident" &&
+      i + 3 < tokens.length &&
+      tokens[i + 1].kind === "punct" &&
+      tokens[i + 1].value === "." &&
+      tokens[i + 2].kind === "ident"
+    ) {
+      const receiver = tok.value.toLowerCase();
+      const methodRaw = tokens[i + 2].value;
+      const method = methodRaw.toLowerCase();
+      let parenIdx = i + 3;
+      if (parenIdx < tokens.length && tokens[parenIdx].kind === "punct" && tokens[parenIdx].value === "<") {
+        let depth = 1;
+        parenIdx++;
+        let steps = 0;
+        while (parenIdx < tokens.length && depth > 0 && steps < MAX_GENERIC_TOKENS) {
+          if (tokens[parenIdx].kind === "punct" && tokens[parenIdx].value === "<") depth++;
+          else if (tokens[parenIdx].kind === "punct" && tokens[parenIdx].value === ">") depth--;
+          parenIdx++;
+          steps++;
+        }
+      }
+      if (parenIdx >= tokens.length || tokens[parenIdx].kind !== "punct" || tokens[parenIdx].value !== "(") {
+        continue;
+      }
+      const closeParen = matchingParen[parenIdx];
+      if (closeParen <= parenIdx) continue;
+
+      // 2a. `<router>.ws("/path", ...)`
+      if (method === "ws" && !NON_ROUTER_RECEIVERS.has(receiver)) {
+        const firstArg = tokens[parenIdx + 1];
+        if (firstArg && (firstArg.kind === "string" || firstArg.kind === "template") && isRoutePathLiteral(firstArg.value)) {
+          hints.push({
+            kind: "websocket",
+            pattern: ".ws()",
+            path: sanitizeRoutePath(firstArg.value),
+            source: relPath,
+            line: tok.line
+          });
+        }
+        continue;
+      }
+
+      // 2b. Fastify route `{ websocket: true }`
+      if (JS_METHOD_MAP.has(method) && !NON_ROUTER_RECEIVERS.has(receiver)) {
+        const firstArg = tokens[parenIdx + 1];
+        if (firstArg && (firstArg.kind === "string" || firstArg.kind === "template") && isRoutePathLiteral(firstArg.value)) {
+          for (let j = parenIdx + 2; j < closeParen; j++) {
+            if (tokens[j].kind === "punct" && tokens[j].value === "{") {
+              const closeOpts = matchingBrace[j];
+              if (closeOpts > j && closeOpts < closeParen) {
+                for (let k = j + 1; k + 2 < closeOpts; k++) {
+                  if (
+                    (tokens[k].kind === "ident" || tokens[k].kind === "string") &&
+                    tokens[k].value === "websocket" &&
+                    tokens[k + 1].kind === "punct" &&
+                    tokens[k + 1].value === ":" &&
+                    tokens[k + 2].kind === "ident" &&
+                    tokens[k + 2].value === "true"
+                  ) {
+                    hints.push({
+                      kind: "websocket",
+                      pattern: "websocket: true",
+                      path: sanitizeRoutePath(firstArg.value),
+                      source: relPath,
+                      line: tok.line
+                    });
+                    break;
+                  }
+                }
+                j = closeOpts;
+                continue;
+              }
+            }
+            if (tokens[j].kind === "punct" && tokens[j].value === "(") {
+              const nestedClose = matchingParen[j];
+              if (nestedClose > j && nestedClose < closeParen) j = nestedClose;
+              else break;
+            }
+          }
+        }
+      }
+
+      // 2c. `<res>.writeHead(status, { "content-type": "<stream-mime>" })`
+      if (method === "writehead") {
+        for (let j = parenIdx + 1; j < closeParen; j++) {
+          if (tokens[j].kind === "punct" && tokens[j].value === "{") {
+            const closeBrace = matchingBrace[j];
+            if (closeBrace > j && closeBrace < closeParen) {
+              const mimeKind = findStreamContentTypeInHeaderObject(
+                tokens,
+                j,
+                closeBrace,
+                matchingBrace,
+                matchingParen
+              );
+              if (mimeKind) {
+                hints.push({
+                  kind: mimeKind,
+                  pattern: "writeHead(content-type)",
+                  source: relPath,
+                  line: tok.line
+                });
+              }
+              break;
+            }
+          }
+        }
+        continue;
+      }
+
+      // 2d. `<res>.setHeader("content-type", "<stream-mime>")` / `.set(...)` / `.header(...)`
+      if (HEADER_SETTER_METHODS.has(method) && parenIdx + 3 < closeParen) {
+        const arg1 = tokens[parenIdx + 1];
+        const comma = tokens[parenIdx + 2];
+        const arg2 = tokens[parenIdx + 3];
+        if (
+          arg1.kind === "string" &&
+          arg1.value.toLowerCase() === "content-type" &&
+          comma.kind === "punct" &&
+          comma.value === "," &&
+          (arg2.kind === "string" || arg2.kind === "template")
+        ) {
+          const mimeKind = classifyStreamMime(arg2.value);
+          if (mimeKind) {
+            hints.push({
+              kind: mimeKind,
+              pattern: `${methodRaw}(content-type)`,
+              source: relPath,
+              line: tok.line
+            });
+          }
+        }
+        continue;
+      }
+
+      // 2e. `<reply>.type("text/event-stream")`
+      if (method === "type" && parenIdx + 1 < closeParen) {
+        const arg1 = tokens[parenIdx + 1];
+        if (
+          (arg1.kind === "string" || arg1.kind === "template") &&
+          (parenIdx + 2 === closeParen || (tokens[parenIdx + 2].kind === "punct" && tokens[parenIdx + 2].value === ","))
+        ) {
+          const mimeKind = classifyStreamMime(arg1.value);
+          if (mimeKind) {
+            hints.push({
+              kind: mimeKind,
+              pattern: "type(content-type)",
+              source: relPath,
+              line: tok.line
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return hints;
+}
+
+function extractPythonStreamHints(content: string, relPath: string): DiscoveredStreamHint[] {
+  const tokens = tokenizePython(content);
+  const matchingParen = computeMatchingClosers(tokens, "(", ")");
+  const hints: DiscoveredStreamHint[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind === "punct" && tok.value === "@") {
+      let cursor = i + 1;
+      const chain: string[] = [];
+      if (cursor < tokens.length && tokens[cursor].kind === "ident") {
+        chain.push(tokens[cursor].value);
+        cursor++;
+        while (
+          cursor + 1 < tokens.length &&
+          tokens[cursor].kind === "punct" &&
+          tokens[cursor].value === "." &&
+          tokens[cursor + 1].kind === "ident"
+        ) {
+          chain.push(tokens[cursor + 1].value);
+          cursor += 2;
+        }
+      }
+      const openParen = tokens[cursor];
+      if (chain.length >= 2 && chain[chain.length - 1] === "websocket" && openParen?.kind === "punct" && openParen.value === "(") {
+        const closeParen = matchingParen[cursor];
+        const firstArg = closeParen > cursor ? tokens[cursor + 1] : undefined;
+        const wsPath = firstArg?.kind === "string" && isRoutePathLiteral(firstArg.value) ? sanitizeRoutePath(firstArg.value) : undefined;
+        hints.push({
+          kind: "websocket",
+          pattern: "@websocket",
+          ...(wsPath ? { path: wsPath } : {}),
+          source: relPath,
+          line: tok.line
+        });
+      }
+      continue;
+    }
+
+    if (tok.kind === "ident" && tok.value === "EventSourceResponse" && tokens[i + 1]?.kind === "punct" && tokens[i + 1].value === "(") {
+      hints.push({
+        kind: "sse",
+        pattern: "EventSourceResponse",
+        source: relPath,
+        line: tok.line
+      });
+      continue;
+    }
+
+    if (tok.kind === "ident" && tok.value === "StreamingResponse" && tokens[i + 1]?.kind === "punct" && tokens[i + 1].value === "(") {
+      const closeParen = matchingParen[i + 1];
+      if (closeParen > i + 1) {
+        for (let j = i + 2; j + 2 < closeParen; j++) {
+          if (
+            tokens[j].kind === "ident" &&
+            tokens[j].value === "media_type" &&
+            tokens[j + 1].kind === "punct" &&
+            tokens[j + 1].value === "=" &&
+            tokens[j + 2].kind === "string"
+          ) {
+            const mimeKind = classifyStreamMime(tokens[j + 2].value);
+            if (mimeKind) {
+              hints.push({
+                kind: mimeKind,
+                pattern: "StreamingResponse(media_type)",
+                source: relPath,
+                line: tok.line
+              });
+            }
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (
+      tok.kind === "ident" &&
+      tok.value === "websockets" &&
+      i + 3 < tokens.length &&
+      tokens[i + 1].kind === "punct" &&
+      tokens[i + 1].value === "." &&
+      tokens[i + 2].kind === "ident" &&
+      tokens[i + 2].value === "serve" &&
+      tokens[i + 3].kind === "punct" &&
+      tokens[i + 3].value === "("
+    ) {
+      hints.push({
+        kind: "websocket",
+        pattern: "websockets.serve",
+        source: relPath,
+        line: tok.line
+      });
+    }
+  }
+
+  return hints;
+}
+
+function dedupeAndSortStreamHints(hints: readonly DiscoveredStreamHint[]): DiscoveredStreamHint[] {
+  const seen = new Set<string>();
+  const out: DiscoveredStreamHint[] = [];
+  for (const h of hints) {
+    const key = `${h.kind}|${h.pattern}|${h.path ?? ""}|${h.source}|${h.line ?? 0}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(h);
+  }
+  out.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
+    if ((a.path ?? "") !== (b.path ?? "")) return (a.path ?? "").localeCompare(b.path ?? "");
+    if (a.source !== b.source) return a.source.localeCompare(b.source);
+    return (a.line ?? 0) - (b.line ?? 0);
+  });
+  return out;
+}
+
+/**
+ * Statically extract live stream (SSE/NDJSON) and WebSocket usage hints from JS/TS or Python
+ * source text in linear O(N) time, ignoring comments, regex literals, and bare parser strings.
+ */
+export function extractStreamHintsFromSource(content: string, sourceFile: string): DiscoveredStreamHint[] {
+  if (!content || typeof content !== "string") return [];
+  if (Buffer.byteLength(content, "utf8") > MAX_ROUTE_FILE_BYTES) return [];
+  if (containsNullByte(content)) return [];
+
+  const cleanContent = stripLeadingBom(content);
+  const normalizedRel = normalizePosixPath(sourceFile);
+  const ext = path.posix.extname(normalizedRel).toLowerCase();
+
+  let raw: DiscoveredStreamHint[] = [];
+  if (JS_EXTS.has(ext) || !ext) {
+    raw = extractJsTsStreamHints(cleanContent, normalizedRel);
+  } else if (PY_EXTS.has(ext)) {
+    raw = extractPythonStreamHints(cleanContent, normalizedRel);
+  }
+
+  return dedupeAndSortStreamHints(raw);
 }

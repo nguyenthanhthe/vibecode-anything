@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import {
+  allocateUniqueId,
+  buildSafeProbeUrl,
+  safeFetchBounded,
+  sanitizeHttpBaseUrl,
+  slugifyId
+} from "../core/http-client.js";
 import { validateContract } from "../core/schema.js";
 import { parseYaml } from "../core/yaml.js";
 import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders, redactHeaders } from "./trace.js";
@@ -264,29 +271,6 @@ function extractSafeBodySnippet(text: string, secretValues: ReadonlySet<string>)
   return null;
 }
 
-function slugify(text: unknown, fallback = "root"): string {
-  const s = String(text || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  return s || fallback;
-}
-
-function uniqueId(base: string, used: Set<string>): string {
-  let id = slugify(base, "inv");
-  if (!id.startsWith("inv-")) id = `inv-${id}`;
-  if (!used.has(id)) {
-    used.add(id);
-    return id;
-  }
-  let n = 2;
-  while (used.has(`${id}-${n}`)) n += 1;
-  const out = `${id}-${n}`;
-  used.add(out);
-  return out;
-}
-
 function normalizeTags(extra: string[], base: string[]): string[] {
   const out: string[] = [];
   for (const t of [...base, ...extra]) {
@@ -333,39 +317,6 @@ function hasHeaderCaseInsensitive(headers: Record<string, string>, name: string)
   return Object.keys(headers).some((k) => k.toLowerCase() === lower);
 }
 
-function sanitizeBaseUrl(rawBase: string | undefined): string {
-  if (!rawBase || !rawBase.trim()) return "";
-  try {
-    const trimmed = rawBase.trim();
-    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-    const u = new URL(normalized);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
-    u.username = "";
-    u.password = "";
-    const basePath = u.pathname.replace(/\/+$/, "");
-    return `${u.origin}${basePath}`;
-  } catch {
-    return "";
-  }
-}
-
-function buildProbeUrl(baseUrl: string, pathname: string, query: Record<string, string>): string {
-  const normalizedBase = /^https?:\/\//i.test(baseUrl) ? baseUrl : `http://${baseUrl}`;
-  const baseObj = new URL(normalizedBase);
-  baseObj.username = "";
-  baseObj.password = "";
-  const basePath = baseObj.pathname.replace(/\/+$/, "");
-  const cleanPath = pathname.startsWith("/") ? pathname : `/${pathname}`;
-  const url = new URL(baseObj.origin);
-  url.pathname = `${basePath}${cleanPath}` || "/";
-  for (const [k, v] of Object.entries(query)) {
-    if (!isUnsafeKey(k)) {
-      url.searchParams.set(k, v);
-    }
-  }
-  return url.toString();
-}
-
 async function defaultFetchJson(
   url: string,
   {
@@ -380,38 +331,15 @@ async function defaultFetchJson(
     timeoutMs?: number;
   } = {}
 ): Promise<HttpResponseObservation> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  const upperMethod = method.toUpperCase();
-  const canHaveBody = upperMethod !== "GET" && upperMethod !== "HEAD";
-  const serializedBody =
-    !canHaveBody || body === undefined || body === null
-      ? undefined
-      : typeof body === "string"
-        ? body
-        : JSON.stringify(body);
-  try {
-    const res = await fetch(url, {
-      method: upperMethod,
-      headers,
-      body: serializedBody,
-      signal: ctrl.signal
-    });
-    const text = await res.text();
-    let json: unknown = null;
-    try {
-      json = text ? sanitizeJsonValue(JSON.parse(text)) : null;
-    } catch {
-      // non-JSON response body
-    }
-    const headersObj: Record<string, string> = {};
-    for (const [k, v] of res.headers.entries()) {
-      headersObj[k.toLowerCase()] = v;
-    }
-    return { status: res.status, headers: headersObj, text, json };
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await safeFetchBounded(url, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  const json = res.json !== null ? sanitizeJsonValue(res.json) : null;
+  return { status: res.status, headers: res.headers, text: res.text, json };
 }
 
 function validateInvariantsOrThrow(invariants: Invariant[], kind: string): void {
@@ -617,7 +545,7 @@ function parseAndSanitizeUrl(
     return scheme;
   });
 
-  const safeBase = sanitizeBaseUrl(baseUrlOverride);
+  const safeBase = sanitizeHttpBaseUrl(baseUrlOverride);
   let parsed: URL | null = null;
   let hasExplicitOrigin = false;
 
@@ -1282,13 +1210,13 @@ export async function importInsomniaExport(
     deleteHeaderCaseInsensitive(persistedHeaders, "host");
     if (mergedRedacted) anyRedactedSecrets = true;
 
-    const effectiveProbeBase = sanitizeBaseUrl(baseUrlOverride) || parsedUrl.origin;
+    const effectiveProbeBase = sanitizeHttpBaseUrl(baseUrlOverride) || parsedUrl.origin;
     let observed: HttpResponseObservation | null = null;
     let probeFailed: unknown = null;
 
     if (!offline && effectiveProbeBase) {
-      const probeUrl = buildProbeUrl(effectiveProbeBase, parsedUrl.pathname, query);
       try {
+        const probeUrl = buildSafeProbeUrl(effectiveProbeBase, parsedUrl.pathname, query);
         observed = await doFetch(probeUrl, {
           method: rawMethod,
           headers: probeHeaders,
@@ -1349,14 +1277,14 @@ export async function importInsomniaExport(
     const description = breadcrumb
       ? `Insomnia ${breadcrumb} (${rawMethod} ${parsedUrl.pathname}) matches ${observed ? "observed" : "spec-only"} HTTP contract`
       : `Insomnia ${rawMethod} ${parsedUrl.pathname} matches ${observed ? "observed" : "spec-only"} HTTP contract`;
-    const folderTags = folderTrail.map((f) => slugify(f)).filter(Boolean);
+    const folderTags = folderTrail.map((f) => slugifyId(f)).filter(Boolean);
     const idSeed =
       breadcrumbParts.length > 0
         ? `${rawMethod.toLowerCase()}-${breadcrumbParts.join("-")}`
         : `${rawMethod.toLowerCase()}-${parsedUrl.pathname}`;
 
     invariants.push({
-      id: uniqueId(`inv-insomnia-${slugify(idSeed)}`, usedIds),
+      id: allocateUniqueId(`inv-insomnia-${slugifyId(idSeed)}`, usedIds),
       domain: "api",
       type: "http",
       severity: "hard",
@@ -1385,7 +1313,7 @@ export async function importInsomniaExport(
 
   validateInvariantsOrThrow(invariants, "insomnia");
 
-  const safeBaseUrl = sanitizeBaseUrl(baseUrlOverride) || firstOrigin || undefined;
+  const safeBaseUrl = sanitizeHttpBaseUrl(baseUrlOverride) || firstOrigin || undefined;
 
   return {
     domain: "api",
@@ -2423,14 +2351,14 @@ export async function ingestBrunoCollection(
     if (mergedRedacted) anyRedactedSecrets = true;
 
     const assertExpected = extractBrunoAssertionsExpected(req.assertions, reqCtx.secretValues);
-    const effectiveProbeBase = sanitizeBaseUrl(baseUrlOverride) || parsedUrl.origin;
+    const effectiveProbeBase = sanitizeHttpBaseUrl(baseUrlOverride) || parsedUrl.origin;
 
     let observed: HttpResponseObservation | null = null;
     let probeFailed: unknown = null;
 
     if (!offline && effectiveProbeBase) {
-      const probeUrl = buildProbeUrl(effectiveProbeBase, parsedUrl.pathname, query);
       try {
+        const probeUrl = buildSafeProbeUrl(effectiveProbeBase, parsedUrl.pathname, query);
         observed = await doFetch(probeUrl, {
           method: effectiveMethod,
           headers: probeHeaders,
@@ -2503,7 +2431,7 @@ export async function ingestBrunoCollection(
     const description = breadcrumb
       ? `Bruno ${breadcrumb} (${effectiveMethod} ${parsedUrl.pathname}) matches ${observed ? "observed" : "spec-only"} HTTP contract`
       : `Bruno ${effectiveMethod} ${parsedUrl.pathname} matches ${observed ? "observed" : "spec-only"} HTTP contract`;
-    const folderTags = entry.folderTrail.map((f) => slugify(f)).filter(Boolean);
+    const folderTags = entry.folderTrail.map((f) => slugifyId(f)).filter(Boolean);
     const extraTags = [...folderTags, ...(isGraphql ? ["graphql"] : [])];
     const idSeed =
       breadcrumbParts.length > 0
@@ -2511,7 +2439,7 @@ export async function ingestBrunoCollection(
         : `${effectiveMethod.toLowerCase()}-${parsedUrl.pathname}`;
 
     invariants.push({
-      id: uniqueId(`inv-bruno-${slugify(idSeed)}`, usedIds),
+      id: allocateUniqueId(`inv-bruno-${slugifyId(idSeed)}`, usedIds),
       domain: "api",
       type: "http",
       severity: "hard",
@@ -2546,7 +2474,7 @@ export async function ingestBrunoCollection(
 
   validateInvariantsOrThrow(invariants, "bruno");
 
-  const safeBaseUrl = sanitizeBaseUrl(baseUrlOverride) || firstOrigin || undefined;
+  const safeBaseUrl = sanitizeHttpBaseUrl(baseUrlOverride) || firstOrigin || undefined;
 
   return {
     domain: "api",

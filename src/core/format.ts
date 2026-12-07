@@ -2,6 +2,7 @@
  * Zero-dependency terminal summary formatter for `--pretty` CLI output.
  */
 
+import { ANSI, isRecordSafe, styleAnsi } from "./security.js";
 import type {
   AdapterProbeResults,
   GateStatus,
@@ -84,16 +85,6 @@ export interface FormatPrettyDiffOptions {
   maxDiffLines?: number;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 const MAX_LISTED_INVARIANTS = 10;
 const MAX_DIFF_LINES = 40;
 const MAX_DIFF_ITEMS = 15;
@@ -116,9 +107,7 @@ const BEARER_TOKEN_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
 const SENSITIVE_KEY_RE =
   /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[-_]?key|apikey|secret|client[-_]?secret|password|passwd|token|jwt|access[-_]?token|refresh[-_]?token|id[-_]?token|private[-_]?key|session[-_]?id)$/i;
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -182,9 +171,7 @@ function sanitizeLine(text: string): string {
     .trim();
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
 
 function sanitizeDiffValue(value: unknown, depth = 0): unknown {
   if (depth > 6) return "[TRUNCATED]";

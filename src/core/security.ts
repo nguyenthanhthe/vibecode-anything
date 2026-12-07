@@ -7,8 +7,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { VibecodeError } from "./errors.js";
+import type { ErrorCode } from "./types.js";
 
-export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo", "test", "android"]);
+export const VALID_DOMAINS: ReadonlySet<string> = new Set(["cli", "web", "image", "video", "api", "repo", "test", "android", "mcp", "stream"]);
 
 export const ANSI = {
   reset: "\x1b[0m",
@@ -28,6 +30,79 @@ export const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set(["__proto__", 
 
 export function isForbiddenObjectKey(key: string): boolean {
   return typeof key === "string" && FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
+export interface AssertNoForbiddenObjectKeysOptions {
+  errorCode?: ErrorCode;
+  maxDepth?: number;
+  requirePlainObjects?: boolean;
+}
+
+/**
+ * Iterative, cycle-safe guard rejecting `__proto__`, `constructor`, `prototype`,
+ * accessor properties, and (by default) non-plain objects across nested JSON/config values.
+ */
+export function assertNoForbiddenObjectKeysDeep(
+  value: unknown,
+  fieldPath: string,
+  options: AssertNoForbiddenObjectKeysOptions = {}
+): void {
+  const errCode: ErrorCode = options.errorCode ?? "CONFIG_INVALID";
+  const maxDepth =
+    typeof options.maxDepth === "number" && Number.isFinite(options.maxDepth) && options.maxDepth >= 0
+      ? Math.floor(options.maxDepth)
+      : 16;
+  const requirePlainObjects = options.requirePlainObjects !== false;
+
+  type Frame =
+    | { kind: "visit"; value: unknown; path: string; depth: number }
+    | { kind: "exit"; obj: object };
+  const stack: Frame[] = [{ kind: "visit", value, path: fieldPath, depth: 0 }];
+  const ancestors = new WeakSet<object>();
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.kind === "exit") {
+      ancestors.delete(frame.obj);
+      continue;
+    }
+    const { value: cur, path: curPath, depth } = frame;
+    if (depth > maxDepth || cur === null || typeof cur !== "object") continue;
+    if (ancestors.has(cur)) continue;
+
+    if (safeIsArray(cur)) {
+      ancestors.add(cur);
+      stack.push({ kind: "exit", obj: cur });
+      for (let i = cur.length - 1; i >= 0; i--) {
+        if (Object.prototype.hasOwnProperty.call(cur, i)) {
+          stack.push({ kind: "visit", value: cur[i], path: `${curPath}[${i}]`, depth: depth + 1 });
+        }
+      }
+      continue;
+    }
+
+    if (!isPlainObjectSafe(cur)) {
+      if (requirePlainObjects) {
+        throw new VibecodeError(errCode, `${curPath} must be a plain object.`);
+      }
+      continue;
+    }
+
+    ancestors.add(cur);
+    stack.push({ kind: "exit", obj: cur });
+    const keys = Object.getOwnPropertyNames(cur);
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const key = keys[i];
+      if (isForbiddenObjectKey(key)) {
+        throw new VibecodeError(errCode, `${curPath} contains forbidden key: ${redactSensitiveText(key)}`);
+      }
+      const desc = Object.getOwnPropertyDescriptor(cur, key);
+      if (!desc || !("value" in desc)) {
+        throw new VibecodeError(errCode, `${curPath}.${redactSensitiveText(key)} must be a plain data property.`);
+      }
+      stack.push({ kind: "visit", value: desc.value, path: `${curPath}.${key}`, depth: depth + 1 });
+    }
+  }
 }
 
 const ASCII_UPPER_RE = /[A-Z]+/g;
@@ -101,7 +176,7 @@ const HOLDOUT_TOKEN_RE =
 const SENSITIVE_HEADER_NAME_RE =
   /(?:authorization|proxy[-_]?authorization|www[-_]?authenticate|proxy[-_]?authenticate|authentication|cookie|set[-_]?cookie|api[-_]?key|apikey|token(?!s(?:$|[a-z0-9_.\-\[\]])|iz(?:e|ed|es|ing|er|ers|ation)|[_.\-]?(?:counts?|limits?|usage|budget|rate)(?:$|[_.\-\[\]0-9]))|(?:^tokens$|(?:auth|access|refresh|id|session|bearer|api|csrf|xsrf|secret|oauth|jwt)[-_.]?tokens(?=$|[-_.]))|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session(?:[-_]?id)?|jwt|hmac|signature|signing[-_]?key|webhook[-_]?secret|(?:^|[-_])auth(?:[-_](?:tokens?|key|secret|header|code|ticket|credential))?$|(?:^|[-_])sig(?:$|[-_]))/i;
 const SENSITIVE_QUERY_PARAM_NAME_RE =
-  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?(?:id|token)|sig|signature|private[_-]?key|csrf[_-]?token|xsrf[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|credential|x-[a-z0-9-]{0,32}(?:key|token|secret|auth|csrf|xsrf))$/i;
+  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?(?:id|token)|sig|signature|private[_-]?key|csrf[_-]?token|xsrf[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|credentials?|x-[a-z0-9-]{0,32}(?:key|token|secret|auth|csrf|xsrf))$/i;
 export const SENSITIVE_KEY_NAME_RE =
   /(?:secret|token(?!s(?:$|[a-z0-9_.\-\[\]])|iz(?:e|ed|es|ing|er|ers|ation)|[_.\-]?(?:counts?|limits?|usage|budget|rate)(?:$|[_.\-\[\]0-9]))|(?:^tokens$|(?:auth|access|refresh|id|session|bearer|api|csrf|xsrf|secret|oauth|jwt)[_.\-]?tokens(?=$|[_.\-\[\]]))|password|passwd|passphrase|authorization|authentication|cookie|session|jwt|api[_-]?key|apikey|private[_-]?key|signing[_-]?key|webhook[_-]?secret|csrf|xsrf|cred(?:ential)?|auth[_-]?(?:header|key|code|ticket|user|pass))|(?:^|[_.\-[\]])(?:auth|sid|sig|signature)$|(?:^|[_.\-[\]])(?:sid|sig|signature)[_.\-[\]]|^x-[a-z0-9-]{0,24}(?:key|tokens?|secret|auth)$/i;
 
@@ -132,7 +207,7 @@ const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]{0,24}:\/\/)([^@\s"'`<>/?#]{1,512})(
 const BARE_USERPASS_RE =
   /(^|[\s"'`(<\[=])([A-Za-z0-9._~%-]{1,64}:[^@\s"'`<>\/()[\]{}=,;]{1,128})(@[A-Za-z0-9.-]+)/g;
 const SENSITIVE_QUERY_PARAM_RE =
-  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)=)([^&#\s"'`<>]+)/gi;
+  /([?&](?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|key|x[-_]api[-_]key|x[-_]auth[-_]token|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?(?:id|token)|sig|signature|private[_-]?key|csrf[_-]?token|xsrf[_-]?token|secret[_-]?key|access[_-]?key|cookie|set[_-]?cookie|authorization|bearer|credentials?|x-[a-z0-9-]{0,32}(?:key|token|secret|auth|csrf|xsrf))=)([^&#\s"'`<>]+)/gi;
 const SENSITIVE_JSON_FIELD_RE =
   /(["']\b(?:authorization|proxy-authorization|set-cookie|cookie|x-[a-z0-9-]{0,24}(?:key|token|secret|auth)|api[_-]?key|apikey|secret|client[_-]?secret|token|jwt|access[_-]?token|refresh[_-]?token|id[_-]?token|password|passwd|private[_-]?key|session[_-]?id)\b["'][ \t]*[:=][ \t]*["'])((?:\\[^\r\n]|[^"'\\\r\n])+)(["'])/gi;
 const SENSITIVE_COOKIE_RE =
@@ -154,7 +229,7 @@ const STANDALONE_API_KEY_RE =
 const ENCODED_URL_USERINFO_RE =
   /(\b[a-z][a-z0-9+.-]{0,24}%3[aA]%2[fF]%2[fF])([^\s"'`<>/?#@]{1,512})(%40)/gi;
 const ENCODED_QUERY_PARAM_RE =
-  /((?:%3[fF]|%26|[?&])(?:access(?:[_-]|%5[fF])?token|id(?:[_-]|%5[fF])?token|refresh(?:[_-]|%5[fF])?token|auth(?:[_-]|%5[fF])?token|token|api(?:[_-]|%5[fF])?key|apikey|key|x(?:[-_]|%5[fF])api(?:[-_]|%5[fF])key|x(?:[-_]|%5[fF])auth(?:[-_]|%5[fF])token|secret|client(?:[_-]|%5[fF])?secret|password|passwd|auth|jwt|session(?:[_-]|%5[fF])?id|sig|signature|private(?:[_-]|%5[fF])?key)%3[dD])([^\s"'`<>&#]+)/gi;
+  /((?:%3[fF]|%26|[?&])(?:access(?:[_-]|%5[fF])?token|id(?:[_-]|%5[fF])?token|refresh(?:[_-]|%5[fF])?token|auth(?:[_-]|%5[fF])?token|token|api(?:[_-]|%5[fF])?key|apikey|key|x(?:[-_]|%5[fF])api(?:[-_]|%5[fF])key|x(?:[-_]|%5[fF])auth(?:[-_]|%5[fF])token|secret|client(?:[_-]|%5[fF])?secret|password|passwd|passphrase|auth|jwt|session(?:[_-]|%5[fF])?(?:id|token)|sig|signature|private(?:[_-]|%5[fF])?key|csrf(?:[_-]|%5[fF])?token|xsrf(?:[_-]|%5[fF])?token|secret(?:[_-]|%5[fF])?key|access(?:[_-]|%5[fF])?key|set(?:[-_]|%5[fF])?cookie|cookie|authorization|bearer|credentials?)%3[dD])([^\s"'`<>&#]+)/gi;
 const ENCODED_AUTH_SCHEME_RE = /(\b(?:Bearer|Basic|Token|ApiKey)%20)([^\s"'`<>&#]+)/gi;
 const ENCODED_DELIM_RE = /%(?:26|23|20|0[ad]|22|27|3b|2c)/i;
 const ENCODED_QUERY_DELIM_RE = /%(?:26|23|20|0[ad]|22|27)/i;
@@ -1016,6 +1091,45 @@ const EXPLICIT_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const DISALLOWED_NO_SLASH_SCHEME_RE = /^(?:javascript|data|file|vbscript|blob|about|mailto|ftp|ftps|ws|wss|gopher):/i;
 const HOST_PORT_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\]):\d{1,5}(?:\/|$)/i;
 
+export function parseDottedIpv4(host: string): [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    if (part.length > 1 && part.startsWith("0")) return null;
+    const n = Number.parseInt(part, 10);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return [octets[0], octets[1], octets[2], octets[3]];
+}
+
+export function isNonCanonicalNumericIpv4Host(host: string): boolean {
+  const trimmed = host.trim();
+  const cleaned = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  if (!cleaned || cleaned.includes(":")) return false;
+  const withoutTrailingDot = cleaned.endsWith(".") ? cleaned.slice(0, -1) : cleaned;
+  if (!withoutTrailingDot) return false;
+  const parts = withoutTrailingDot.split(".");
+  if (parts.length < 1 || parts.length > 4) return false;
+  const allNumericParts = parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/i.test(p));
+  if (!allNumericParts) return false;
+  return parseDottedIpv4(cleaned) === null;
+}
+
+export function extractRawAuthorityHost(rawUrlOrAuthority: string): string | null {
+  const schemeIdx = rawUrlOrAuthority.indexOf("://");
+  const afterScheme = schemeIdx >= 0 ? rawUrlOrAuthority.slice(schemeIdx + 3) : rawUrlOrAuthority;
+  const pathStart = afterScheme.search(/[/?#]/);
+  const authority = pathStart === -1 ? afterScheme : afterScheme.slice(0, pathStart);
+  const atIdx = authority.lastIndexOf("@");
+  const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+  if (!hostPort || hostPort.startsWith("[")) return null;
+  const colonIdx = hostPort.indexOf(":");
+  return colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort;
+}
+
 export interface ParseSafeHttpBaseUrlOptions {
   allowWs?: boolean;
   defaultProtocol?: "http" | "ws";
@@ -1042,8 +1156,17 @@ export function parseSafeHttpBaseUrl(rawBase: string, options: ParseSafeHttpBase
     if (authority.includes("\\")) {
       throw new Error("malformed target URL authority");
     }
+    const rawHost = extractRawAuthorityHost(base);
+    if (rawHost !== null && isNonCanonicalNumericIpv4Host(rawHost)) {
+      throw new Error("target URL must not use a non-canonical numeric IPv4 host");
+    }
   } else if (/^(?:https?|wss?):\\/i.test(base)) {
     throw new Error("malformed target URL");
+  } else if (!DISALLOWED_NO_SLASH_SCHEME_RE.test(base) && (!EXPLICIT_SCHEME_RE.test(base) || HOST_PORT_RE.test(base))) {
+    const rawHost = extractRawAuthorityHost(base);
+    if (rawHost !== null && isNonCanonicalNumericIpv4Host(rawHost)) {
+      throw new Error("target URL must not use a non-canonical numeric IPv4 host");
+    }
   }
 
   const defaultProto = options.defaultProtocol === "ws" ? "ws" : "http";
@@ -1530,8 +1653,14 @@ export function collectHeaderSecrets(
     if (!desc || !("value" in desc) || desc.value === undefined || desc.value === null) continue;
     const s = safePrimitiveToString(desc.value);
     if (s === null) continue;
-    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key) || redactSensitiveText(s) !== s) {
+    if (isSensitiveHeaderName(key) || isSensitiveKeyName(key)) {
       collectSecretValue(secrets, s, options);
+    } else {
+      const stripped = stripTerminalEscapes(s);
+      if (redactSensitiveText(stripped) !== stripped) {
+        collectSecretValue(secrets, s, options);
+        if (stripped !== s) collectSecretValue(secrets, stripped, options);
+      }
     }
   }
 }
@@ -1560,7 +1689,15 @@ export function collectJsonSecrets(
           if (!desc || !("value" in desc)) continue;
           const elem = desc.value;
           if (typeof elem === "string") {
-            if (parentSensitive || redactSensitiveText(elem) !== elem) collectSecretValue(secrets, elem, options);
+            if (parentSensitive) {
+              collectSecretValue(secrets, elem, options);
+            } else {
+              const stripped = stripTerminalEscapes(elem);
+              if (redactSensitiveText(stripped) !== stripped) {
+                collectSecretValue(secrets, elem, options);
+                if (stripped !== elem) collectSecretValue(secrets, stripped, options);
+              }
+            }
           } else if (elem !== null && typeof elem === "object") {
             visit(elem, depth + 1, parentSensitive);
           }
@@ -1586,7 +1723,15 @@ export function collectJsonSecrets(
         const v = desc.value;
         const keySens = parentSensitive || isSensitiveKeyName(k);
         if (typeof v === "string") {
-          if (keySens || redactSensitiveText(v) !== v) collectSecretValue(secrets, v, options);
+          if (keySens) {
+            collectSecretValue(secrets, v, options);
+          } else {
+            const stripped = stripTerminalEscapes(v);
+            if (redactSensitiveText(stripped) !== stripped) {
+              collectSecretValue(secrets, v, options);
+              if (stripped !== v) collectSecretValue(secrets, stripped, options);
+            }
+          }
         } else if (v !== null && typeof v === "object") {
           visit(v, depth + 1, keySens);
         }
@@ -1713,6 +1858,7 @@ export interface RedactDeepValueOptions {
   stringifyNonJsonPrimitives?: boolean;
   truncatedToken?: string;
   circularToken?: string;
+  circularReplacement?: unknown;
 }
 
 /**
@@ -1730,7 +1876,8 @@ export function redactDeepValue(value: unknown, options: RedactDeepValueOptions 
   const sanitizeNonFiniteNumbers = options.sanitizeNonFiniteNumbers === true;
   const stringifyNonJsonPrimitives = options.stringifyNonJsonPrimitives === true;
   const truncatedToken = options.truncatedToken ?? "[Truncated]";
-  const circularToken = options.circularToken ?? "[Circular]";
+  const circularToken =
+    "circularReplacement" in options ? options.circularReplacement : (options.circularToken ?? "[Circular]");
 
   const seen = new WeakSet<object>();
   const cache = maxNodes !== undefined ? new Map<string, string>() : null;
@@ -1956,4 +2103,175 @@ export function readBoundedFileUtf8(
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// HTML / XML escaping, report single-line normalization & holdout summaries
+// ---------------------------------------------------------------------------
+
+// XML 1.0 valid character filter: strips C0 controls except HT/LF/CR, DEL, lone UTF-16 surrogates, and U+FFFE/U+FFFF.
+// eslint-disable-next-line no-control-regex
+const INVALID_XML_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const REPORT_VAULT_PATH_RE = /\.vibecode-vault\b|holdouts?(?:-[a-f0-9]+)?\.json/i;
+
+export function escapeHtmlText(value: string): string {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+export function escapeHtml(value: string): string {
+  return escapeHtmlText(value)
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function stripXmlControlChars(value: string): string {
+  return String(value).replace(INVALID_XML_CONTROL_RE, "");
+}
+
+export function escapeXml(value: string): string {
+  return stripXmlControlChars(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+export function normalizeReportSingleLine(value: string): string {
+  return stripXmlControlChars(value)
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function getSafeHoldoutHint(item: unknown): string {
+  if (!isRecordSafe(item)) return "Holdout invariant failed (expected details redacted)";
+  const redact = (input: string): string =>
+    redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
+  const rawHint = safeOwnProp(item, "holdoutHint");
+  if (typeof rawHint === "string" && rawHint.trim().length > 0) {
+    const hint = normalizeReportSingleLine(redact(rawHint));
+    if (hint && !hint.includes("[REDACTED_VAULT_PATH]")) {
+      return hint;
+    }
+  }
+  const metrics = safeOwnProp(item, "metrics");
+  const failures = safeOwnProp(item, "failures");
+  if (
+    safeOwnProp(metrics, "redacted") === true &&
+    safeIsArray(failures) &&
+    typeof failures[0] === "string" &&
+    failures[0].trim().length > 0 &&
+    !REPORT_VAULT_PATH_RE.test(failures[0])
+  ) {
+    const candidate = normalizeReportSingleLine(redact(failures[0]));
+    if (candidate && !candidate.includes("[REDACTED_VAULT_PATH]")) {
+      return candidate;
+    }
+  }
+  return "Holdout invariant failed (expected details redacted)";
+}
+
+export function summarizeVisibleIssue(item: unknown): string {
+  if (!isRecordSafe(item)) return "status=fail";
+  const redact = (input: string): string =>
+    redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
+  const failures = safeOwnProp(item, "failures");
+  const reason = safeOwnProp(item, "reason");
+  const diagnostic = safeOwnProp(item, "diagnostic");
+  const diagMsg = safeOwnProp(diagnostic, "message");
+  const status = safeOwnProp(item, "status");
+  const raw =
+    (safeIsArray(failures) && typeof failures[0] === "string" && failures[0].trim()) ||
+    (typeof reason === "string" && reason.trim()) ||
+    (typeof diagMsg === "string" && diagMsg.trim()) ||
+    `status=${typeof status === "string" ? status : "fail"}`;
+  return normalizeReportSingleLine(redact(raw));
+}
+
+export const VAULT_PATH_RE =
+  /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
+
+export function redactVaultPaths(text: string, replacement = "[REDACTED_VAULT_PATH]"): string {
+  return String(text ?? "").replace(VAULT_PATH_RE, replacement);
+}
+
+export const FORBIDDEN_JSON_PATH_RE =
+  /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
+
+const REDOS_NESTED_QUANTIFIER_RE =
+  /\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,\d*\})(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+)/;
+
+/** Bounded, ReDoS-guarded regex compilation returning `null` for oversized, nested-quantifier, or invalid patterns. */
+export function safeCompileRegex(pattern: string, maxLen = 512): RegExp | null {
+  if (typeof pattern !== "string" || pattern.length > maxLen) return null;
+  if (REDOS_NESTED_QUANTIFIER_RE.test(pattern)) return null;
+  try {
+    return new RegExp(pattern);
+  } catch {
+    return null;
+  }
+}
+
+const MAX_INTERPOLATE_DEPTH = 32;
+const RUNTIME_VARS_TEMPLATE_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
+
+export interface InterpolateRuntimeVarsOptions {
+  maxDepth?: number;
+  encode?: boolean;
+}
+
+/** Cycle-safe, depth-bounded `{{vars.KEY}}` interpolation that skips forbidden prototype keys. */
+export function interpolateRuntimeVars(
+  value: unknown,
+  vars: Record<string, string>,
+  maxDepthOrOpts: number | InterpolateRuntimeVarsOptions = MAX_INTERPOLATE_DEPTH
+): unknown {
+  const opts =
+    typeof maxDepthOrOpts === "number"
+      ? { maxDepth: maxDepthOrOpts, encode: false }
+      : isRecordSafe(maxDepthOrOpts)
+        ? maxDepthOrOpts
+        : {};
+  const limit =
+    typeof opts.maxDepth === "number" && Number.isFinite(opts.maxDepth) && opts.maxDepth >= 0
+      ? Math.floor(opts.maxDepth)
+      : MAX_INTERPOLATE_DEPTH;
+  const encode = Boolean(opts.encode);
+  const seen = new WeakSet<object>();
+  const visit = (cur: unknown, depth: number): unknown => {
+    if (typeof cur === "string") {
+      return cur.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
+        Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name)
+          ? encode
+            ? encodeURIComponent(vars[name])
+            : vars[name]
+          : match
+      );
+    }
+    if (cur === null || typeof cur !== "object" || depth >= limit || seen.has(cur)) {
+      return cur;
+    }
+    seen.add(cur);
+    try {
+      if (Array.isArray(cur)) {
+        return cur.map((item) => visit(item, depth + 1));
+      }
+      if (!isPlainObjectSafe(cur)) return cur;
+      const out: Record<string, unknown> = {};
+      for (const key of Object.getOwnPropertyNames(cur)) {
+        if (isForbiddenObjectKey(key)) continue;
+        const desc = Object.getOwnPropertyDescriptor(cur, key);
+        if (!desc || !("value" in desc)) continue;
+        defineOwnProp(out, key, visit(desc.value, depth + 1));
+      }
+      return out;
+    } finally {
+      seen.delete(cur);
+    }
+  };
+  return visit(value, 0);
 }

@@ -8,13 +8,15 @@
  */
 
 import {
+  ANSI,
   isForbiddenObjectKey,
   isRecordSafe,
   redactSensitiveText,
   safeIsArray,
   safeOwnProp,
   safeString,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  styleAnsi
 } from "../core/security.js";
 import { inferDomainForInvariant } from "../core/target-map.js";
 import type { ContractV02, Domain } from "../core/types.js";
@@ -96,6 +98,9 @@ const KNOWN_INVARIANT_TYPES: ReadonlySet<string> = new Set([
   "image_perceptual",
   "video_timeline",
   "repo_exports",
+  "android_app",
+  "android_visual",
+  "mcp_protocol",
   "plugin_svg_a11y",
   "plugin_state_file"
 ]);
@@ -204,6 +209,18 @@ const RISKS: Record<string, RiskTemplate> = {
     message: "Most workflow steps assert only the status code.",
     mutantScenario: "Handlers returning fixed status codes with empty bodies pass every step.",
     recommendation: "Give steps expected.jsonSchema/jsonSubset/jsonPaths or extract values and read them back."
+  },
+  WORKFLOW_POLL_STATUS_ONLY: {
+    severity: "medium", deduction: 15,
+    message: "Workflow poll step checks only status without body or JSON path assertions.",
+    mutantScenario: "An async endpoint returning 200 OK with empty or failed payload satisfies the poll condition.",
+    recommendation: "Add poll.untilJsonPath, poll.untilBodyContains, or step.expected body/schema assertions."
+  },
+  WORKFLOW_CALLBACK_UNAUTHENTICATED: {
+    severity: "low", deduction: 10,
+    message: "Workflow callback step accepts unauthenticated webhooks without HMAC verification.",
+    mutantScenario: "An implementation sending unsigned or forged webhook requests passes the callback check.",
+    recommendation: "Add callback.hmac with header and secretVar to verify webhook authenticity."
   },
   STREAM_NO_ASSERTIONS: {
     severity: "high", deduction: 45,
@@ -418,18 +435,38 @@ function auditHttp(expected: unknown, codes: Set<string>): void {
 
 function auditWorkflow(input: unknown, codes: Set<string>): void {
   const steps = arr(own(input, "steps"));
+  const finallySteps = arr(own(input, "finallySteps"));
   if (steps.length <= 1) codes.add("WORKFLOW_SINGLE_STEP");
   const mutating = steps.some((s) => {
     const m = own(s, "method");
     return typeof m === "string" && MUTATING_METHODS.has(m.trim().toUpperCase());
   });
-  if (mutating && arr(own(input, "finallySteps")).length === 0) codes.add("WORKFLOW_NO_CLEANUP");
+  if (mutating && finallySteps.length === 0) codes.add("WORKFLOW_NO_CLEANUP");
   let weak = 0;
   for (const s of steps) {
     const exp = own(s, "expected") ?? own(s, "expect");
-    if (!hasAny(exp, STEP_ASSERT_KEYS) && !has(s, "extract")) weak++;
+    const poll = own(s, "poll");
+    const callback = own(s, "callback");
+    const hasPollAssert = isObj(poll) && (has(poll, "untilJsonPath") || has(poll, "untilBodyContains"));
+    const hasCallbackHmac = isObj(callback) && isObj(own(callback, "hmac"));
+    if (!hasAny(exp, STEP_ASSERT_KEYS) && !has(s, "extract") && !hasPollAssert && !hasCallbackHmac) weak++;
   }
   if (steps.length === 0 || weak * 2 > steps.length) codes.add("WORKFLOW_WEAK_STEPS");
+
+  for (const s of [...steps, ...finallySteps]) {
+    const poll = own(s, "poll");
+    if (isObj(poll)) {
+      const exp = own(s, "expected") ?? own(s, "expect");
+      const hasPollBodyAssert = has(poll, "untilJsonPath") || has(poll, "untilBodyContains");
+      if (!hasPollBodyAssert && !hasAny(exp, STEP_ASSERT_KEYS)) {
+        codes.add("WORKFLOW_POLL_STATUS_ONLY");
+      }
+    }
+    const callback = own(s, "callback");
+    if (isObj(callback) && !isObj(own(callback, "hmac"))) {
+      codes.add("WORKFLOW_CALLBACK_UNAUTHENTICATED");
+    }
+  }
 }
 
 function auditStream(type: string, expected: unknown, input: unknown, codes: Set<string>): void {
@@ -517,6 +554,37 @@ function auditSvg(expected: unknown, input: unknown, codes: Set<string>): void {
   }
 }
 
+const MCP_ASSERT_KEYS = [
+  "protocolVersion",
+  "capabilities",
+  "serverInfo",
+  "tools",
+  "exactToolNames",
+  "resources",
+  "exactResourceUris",
+  "prompts",
+  "exactPromptNames",
+  "jsonSchema",
+  "jsonSubset",
+  "jsonPaths",
+  "jsonPath",
+  "textContains",
+  "rpcErrorCode"
+] as const;
+
+function auditMcpProtocol(expected: unknown, _input: unknown, codes: Set<string>): void {
+  const hasAssert =
+    hasAny(expected, MCP_ASSERT_KEYS) ||
+    typeof own(expected, "textExact") === "string" ||
+    own(expected, "expectRpcError") === true ||
+    own(expected, "expectToolIsError") === true ||
+    own(expected, "allowToolOrRpcError") === true ||
+    own(expected, "mustSurviveAfter") === true;
+  if (!hasAssert) {
+    codes.add("NO_ASSERTIONS");
+  }
+}
+
 function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
   const fallbackId = `invariant-${index + 1}`;
   if (!isObj(raw)) {
@@ -553,11 +621,17 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     else if (t === "web_route") auditWebRoute(expected, codes);
     else if (t === "web_flow") auditWebFlow(expected, input, codes);
     else if (t === "web_ui_states") auditUiStates(expected, input, codes);
-    else if (t === "image_layout" || t === "image_perceptual") auditVisual(expected, tolerance, codes);
-    else if (t === "video_timeline") auditVideo(expected, tolerance, codes);
+    else if (t === "image_layout" || t === "image_perceptual" || t === "android_visual") {
+      auditVisual(expected, tolerance, codes);
+    } else if (t === "android_app") {
+      if (!hasAny(expected, ["packageInstalled", "activityLaunched", "processAlive", "noFatalCrash", "uiTexts", "uiResourceIds"])) {
+        codes.add("NO_ASSERTIONS");
+      }
+    } else if (t === "video_timeline") auditVideo(expected, tolerance, codes);
     else if (t === "repo_exports") {
       if (!hasAny(expected, ["exports", "files", "filesPresent"])) codes.add("REPO_EMPTY_EXPORTS");
-    } else if (t === "plugin_state_file") auditStateFile(expected, input, codes);
+    } else if (t === "mcp_protocol") auditMcpProtocol(expected, input, codes);
+    else if (t === "plugin_state_file") auditStateFile(expected, input, codes);
     else if (t === "plugin_svg_a11y") auditSvg(expected, input, codes);
     else if (!t) codes.add("MALFORMED_INVARIANT");
     else if (!isObj(expected) || Object.keys(expected).filter((k) => !isForbiddenObjectKey(k)).length === 0) {
@@ -750,11 +824,9 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
   }
 }
 
-const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m" };
-
 export function formatPrettyMutationAudit(report: MutationAuditReport, options: { color?: boolean } = {}): string {
   const color = own(options, "color") === true;
-  const paint = (code: string, text: string): string => (color ? `${code}${text}${ANSI.reset}` : text);
+  const paint = (code: string, text: string): string => styleAnsi(text, code, color);
   const clean = (v: unknown, max = 240): string => sanitizeSingleLine(safeString(v), max);
   const gradeColor = (g: string): string => (g === "A" || g === "B" ? ANSI.green : g === "C" ? ANSI.yellow : ANSI.red);
 

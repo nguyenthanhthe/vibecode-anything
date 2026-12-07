@@ -1,6 +1,5 @@
-import fs from "node:fs";
 import path from "node:path";
-import { ensureDir, resolveWorkspace } from "./store.js";
+import { resolveWorkspace, writeTextFileAtomically } from "./store.js";
 import {
   defineOwnProp,
   isForbiddenObjectKey,
@@ -115,6 +114,8 @@ function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean
 
 const MAX_PLUGIN_SPEC_DEPTH = 16;
 const UI_VARS_TEMPLATE_RE = /^\{\{\s*vars\.[A-Za-z0-9_.-]+\s*\}\}$/;
+const WORKFLOW_TEMPLATE_PART_RE = /\{\{\s*(?:vars|steps|callback)\.[^{}\r\n]{1,128}\}\}/g;
+const WORKFLOW_TEMPLATE_ONLY_RE = /^\{\{\s*(?:vars|steps|callback)\.[^{}\r\n]{1,128}\}\}$/;
 const SPLIT_SECRET_CLI_FLAGS = new Set([
   "--token",
   "--api-key",
@@ -280,33 +281,200 @@ function redactWebFlowStepsForSpec(steps: unknown[]): unknown[] {
   });
 }
 
+function redactWorkflowText(raw: string): string {
+  let out = "";
+  let last = 0;
+  WORKFLOW_TEMPLATE_PART_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = WORKFLOW_TEMPLATE_PART_RE.exec(raw)) !== null) {
+    if (match.index > last) {
+      out += redactSensitiveText(raw.slice(last, match.index));
+    }
+    out += match[0];
+    last = match.index + match[0].length;
+  }
+  if (last === 0) return redactSensitiveText(raw);
+  if (last < raw.length) out += redactSensitiveText(raw.slice(last));
+  return out;
+}
+
+function maskWorkflowSecretValue(value: unknown): unknown {
+  if (typeof value !== "string") return "[REDACTED]";
+  const trimmed = value.trim();
+  if (WORKFLOW_TEMPLATE_ONLY_RE.test(trimmed)) return trimmed;
+  WORKFLOW_TEMPLATE_PART_RE.lastIndex = 0;
+  if (WORKFLOW_TEMPLATE_PART_RE.test(value)) {
+    let out = "";
+    let last = 0;
+    WORKFLOW_TEMPLATE_PART_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = WORKFLOW_TEMPLATE_PART_RE.exec(value)) !== null) {
+      if (match.index > last) {
+        const chunk = value.slice(last, match.index);
+        out += /^[ \t]*(?:Bearer|Basic|Token|ApiKey)?[ \t]*$/i.test(chunk) ? chunk : "[REDACTED]";
+      }
+      out += match[0];
+      last = match.index + match[0].length;
+    }
+    if (last < value.length) {
+      const tail = value.slice(last);
+      out += /^[ \t]*$/.test(tail) ? tail : "[REDACTED]";
+    }
+    return out;
+  }
+  return "[REDACTED]";
+}
+
+function redactWorkflowValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return redactWorkflowText(value);
+  if (typeof value === "number") return Number.isFinite(value) ? value : "[NonFiniteNumber]";
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_PLUGIN_SPEC_DEPTH) return "[Truncated]";
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactWorkflowValue(item, depth + 1, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc || !("value" in desc) || desc.value === undefined) continue;
+      const safeKey = redactWorkflowText(key);
+      if (isForbiddenObjectKey(safeKey)) continue;
+      if (isSensitiveKeyName(key) || isSensitiveHeaderName(key)) {
+        defineOwnProp(out, safeKey, maskWorkflowSecretValue(desc.value));
+      } else {
+        defineOwnProp(out, safeKey, redactWorkflowValue(desc.value, depth + 1, seen));
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function redactWorkflowJsonPaths(rawPaths: unknown): unknown {
+  if (!Array.isArray(rawPaths)) return redactWorkflowValue(rawPaths);
+  return rawPaths.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return redactWorkflowValue(entry);
+    }
+    const rawRec = entry as Record<string, unknown>;
+    const pathStr = typeof rawRec.path === "string" ? rawRec.path : "";
+    const sensitive = pathStr ? isSensitiveJsonPath(pathStr) : false;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(rawRec)) {
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(rawRec, key);
+      if (!desc || !("value" in desc) || desc.value === undefined) continue;
+      if (key === "path") {
+        defineOwnProp(out, "path", typeof desc.value === "string" ? redactWorkflowText(desc.value) : redactWorkflowValue(desc.value));
+      } else if ((key === "equals" || key === "matches") && sensitive) {
+        defineOwnProp(out, key, maskWorkflowSecretValue(desc.value));
+      } else {
+        defineOwnProp(out, key, redactWorkflowValue(desc.value));
+      }
+    }
+    return out;
+  });
+}
+
+function redactWorkflowHmacForSpec(rawHmac: unknown): unknown {
+  if (!rawHmac || typeof rawHmac !== "object" || Array.isArray(rawHmac)) {
+    return redactWorkflowValue(rawHmac);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawHmac as Record<string, unknown>)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "secret") {
+      defineOwnProp(out, "secret", maskWorkflowSecretValue(v));
+    } else if (k === "secretVar" && typeof v === "string") {
+      defineOwnProp(out, "secretVar", v);
+    } else {
+      defineOwnProp(out, k, redactWorkflowValue(v));
+    }
+  }
+  return out;
+}
+
+function redactWorkflowPollForSpec(rawPoll: unknown): unknown {
+  if (!rawPoll || typeof rawPoll !== "object" || Array.isArray(rawPoll)) {
+    return redactWorkflowValue(rawPoll);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawPoll as Record<string, unknown>)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "untilJsonPath") {
+      defineOwnProp(out, k, redactWorkflowJsonPaths(v));
+    } else {
+      defineOwnProp(out, k, redactWorkflowValue(v));
+    }
+  }
+  return out;
+}
+
+function redactWorkflowExpectedForSpec(rawExpected: unknown): unknown {
+  if (!rawExpected || typeof rawExpected !== "object" || Array.isArray(rawExpected)) {
+    return redactWorkflowValue(rawExpected);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawExpected as Record<string, unknown>)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "headers" && v && typeof v === "object" && !Array.isArray(v)) {
+      defineOwnProp(out, "headers", redactSpecHeaders(v as Record<string, string>));
+    } else if (k === "jsonPaths") {
+      defineOwnProp(out, "jsonPaths", redactWorkflowJsonPaths(v));
+    } else {
+      defineOwnProp(out, k, redactWorkflowValue(v));
+    }
+  }
+  return out;
+}
+
 function redactWorkflowStepsForSpec(steps: unknown[]): unknown[] {
   return steps.map((step) => {
-    if (!step || typeof step !== "object" || Array.isArray(step)) return step;
-    const rec = { ...(step as Record<string, unknown>) };
-    if (typeof rec.path === "string") {
-      rec.path = redactSensitiveText(rec.path);
-    }
-    if (typeof rec.url === "string") {
-      rec.url = redactSensitiveText(rec.url);
-    }
-    if (rec.query && typeof rec.query === "object" && !Array.isArray(rec.query)) {
-      rec.query = redactSpecQuery(rec.query as Record<string, unknown>);
-    }
-    if (rec.headers && typeof rec.headers === "object" && !Array.isArray(rec.headers)) {
-      rec.headers = redactSpecHeaders(rec.headers as Record<string, string>);
-    }
-    if (rec.body !== undefined) {
-      rec.body = typeof rec.body === "string" ? redactSensitiveText(rec.body) : redactPluginSpecValue(rec.body);
-    }
-    if (rec.expected && typeof rec.expected === "object" && !Array.isArray(rec.expected)) {
-      const exp = { ...(rec.expected as Record<string, unknown>) };
-      if (exp.headers && typeof exp.headers === "object" && !Array.isArray(exp.headers)) {
-        exp.headers = redactSpecHeaders(exp.headers as Record<string, string>);
+    if (!step || typeof step !== "object" || Array.isArray(step)) return redactWorkflowValue(step);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(step as Record<string, unknown>)) {
+      if (isForbiddenObjectKey(k) || v === undefined) continue;
+      if (k === "path" && typeof v === "string") {
+        defineOwnProp(out, "path", redactWorkflowText(v));
+      } else if (k === "url" && typeof v === "string") {
+        defineOwnProp(out, "url", redactWorkflowText(v));
+      } else if (k === "query" && v && typeof v === "object" && !Array.isArray(v)) {
+        defineOwnProp(out, "query", redactSpecQuery(v as Record<string, unknown>));
+      } else if (k === "headers" && v && typeof v === "object" && !Array.isArray(v)) {
+        defineOwnProp(out, "headers", redactSpecHeaders(v as Record<string, string>));
+      } else if (k === "body") {
+        defineOwnProp(out, "body", redactWorkflowValue(v));
+      } else if (k === "poll") {
+        defineOwnProp(out, "poll", redactWorkflowPollForSpec(v));
+      } else if (k === "hmacSign") {
+        defineOwnProp(out, "hmacSign", redactWorkflowHmacForSpec(v));
+      } else if (k === "callback" && v && typeof v === "object" && !Array.isArray(v)) {
+        const cbOut: Record<string, unknown> = {};
+        for (const [ck, cv] of Object.entries(v as Record<string, unknown>)) {
+          if (isForbiddenObjectKey(ck) || cv === undefined) continue;
+          if (ck === "path" && typeof cv === "string") {
+            defineOwnProp(cbOut, "path", redactWorkflowText(cv));
+          } else if (ck === "hmac") {
+            defineOwnProp(cbOut, "hmac", redactWorkflowHmacForSpec(cv));
+          } else if (ck === "expected") {
+            defineOwnProp(cbOut, "expected", redactWorkflowExpectedForSpec(cv));
+          } else {
+            defineOwnProp(cbOut, ck, redactWorkflowValue(cv));
+          }
+        }
+        defineOwnProp(out, "callback", cbOut);
+      } else if (k === "expected") {
+        defineOwnProp(out, "expected", redactWorkflowExpectedForSpec(v));
+      } else {
+        defineOwnProp(out, k, redactWorkflowValue(v));
       }
-      rec.expected = exp;
     }
-    return rec;
+    return out;
   });
 }
 
@@ -659,11 +827,50 @@ function renderHttpInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderWorkflowStepCapabilities(lines: string[], steps: unknown[]): void {
+  for (const rawStep of steps) {
+    if (!rawStep || typeof rawStep !== "object" || Array.isArray(rawStep)) continue;
+    const step = rawStep as Record<string, unknown>;
+    const badges: string[] = [];
+    if (step.poll !== undefined && step.poll !== null && typeof step.poll === "object") badges.push("[poll]");
+    if (step.callback !== undefined && step.callback !== null && typeof step.callback === "object") badges.push("[callback]");
+    if (step.hmacSign !== undefined && step.hmacSign !== null && typeof step.hmacSign === "object") badges.push("[hmacSign]");
+    if (badges.length === 0) continue;
+    const stepId = typeof step.id === "string" && step.id.trim() ? step.id.trim() : "(step)";
+    const cbObj =
+      step.callback && typeof step.callback === "object" && !Array.isArray(step.callback)
+        ? (step.callback as Record<string, unknown>)
+        : null;
+    const method = cbObj
+      ? typeof cbObj.method === "string" && cbObj.method.trim()
+        ? cbObj.method.trim().toUpperCase()
+        : "POST"
+      : typeof step.method === "string" && step.method.trim()
+        ? step.method.trim().toUpperCase()
+        : "GET";
+    const stepPath = cbObj
+      ? typeof step.path === "string"
+        ? step.path
+        : typeof cbObj.path === "string" && cbObj.path
+          ? cbObj.path
+          : "/hook"
+      : typeof step.path === "string"
+        ? step.path
+        : "/";
+    lines.push(
+      `  - ${inlineCode(redactSensitiveText(stepId))} (${inlineCode(`${method} ${redactWorkflowText(stepPath)}`)}): ${badges.join(" ")}`
+    );
+  }
+}
+
 function renderHttpWorkflowInvariant(lines: string[], inv: Invariant): void {
   const { input } = inv;
 
   if (typeof input.cookieJar === "boolean") {
     lines.push(`- **Cookie Jar:** \`${String(input.cookieJar)}\``);
+  }
+  if (typeof input.callbackServer === "boolean") {
+    lines.push(`- **Callback Server:** \`${String(input.callbackServer)}\``);
   }
   if (hasNonEmptyRecord(input.vars)) {
     lines.push("- **Variables:**");
@@ -671,10 +878,12 @@ function renderHttpWorkflowInvariant(lines: string[], inv: Invariant): void {
   }
   if (Array.isArray(input.steps) && input.steps.length > 0) {
     lines.push("- **Workflow Steps:**");
+    renderWorkflowStepCapabilities(lines, input.steps);
     lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.steps), true));
   }
   if (Array.isArray(input.finallySteps) && input.finallySteps.length > 0) {
     lines.push("- **Finally Steps:**");
+    renderWorkflowStepCapabilities(lines, input.finallySteps);
     lines.push(renderJsonBlock(redactWorkflowStepsForSpec(input.finallySteps), true));
   }
 }
@@ -1107,6 +1316,142 @@ function renderGenericPluginInvariant(lines: string[], inv: Invariant): void {
   }
 }
 
+function renderMcpProtocolInvariant(lines: string[], inv: Invariant): void {
+  const { input, expected } = inv;
+  const op =
+    typeof input.op === "string" && input.op.trim().length > 0
+      ? input.op.trim()
+      : typeof input.method === "string" && input.method.trim().length > 0
+        ? "rpc"
+        : typeof input.rawFrame === "string"
+          ? "raw"
+          : "handshake";
+  lines.push(`- **MCP Operation:** ${inlineCode(redactSensitiveText(op))}`);
+  if (typeof input.method === "string" && input.method.trim().length > 0) {
+    lines.push(`- **Method:** ${inlineCode(redactSensitiveText(input.method.trim()))}`);
+  }
+  if (typeof input.framing === "string" && input.framing.trim().length > 0) {
+    lines.push(`- **Framing:** ${inlineCode(redactSensitiveText(input.framing.trim()))}`);
+  }
+  if (typeof input.protocolVersion === "string" && input.protocolVersion.trim().length > 0) {
+    lines.push(`- **Client Protocol Version:** ${inlineCode(redactSensitiveText(input.protocolVersion.trim()))}`);
+  }
+  if (input.clientInfo && typeof input.clientInfo === "object" && !Array.isArray(input.clientInfo)) {
+    lines.push(`- **Client Info:** ${inlineCode(stableJson(redactPluginSpecValue(input.clientInfo), 0))}`);
+  }
+  if (input.params !== undefined) {
+    lines.push("- **Params:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(input.params), true));
+  }
+  if (typeof input.rawFrame === "string") {
+    pushTextAssertionBlock(lines, "Raw Frame", redactSensitiveText(input.rawFrame));
+  }
+  if (hasNonEmptyRecord(input.env)) {
+    lines.push("- **Env:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(input.env)));
+  }
+  if (hasNonEmptyRecord(input.vars)) {
+    const safeVars: Record<string, string> = {};
+    for (const [k, v] of Object.entries(redactSpecVars(input.vars as Record<string, string>))) {
+      safeVars[k] = redactSensitiveText(v);
+    }
+    lines.push("- **Variables:**");
+    lines.push(renderJsonBlock(safeVars));
+  }
+  if (typeof input.cwd === "string" && input.cwd.length > 0) {
+    lines.push(`- **Working Directory:** ${inlineCode(redactSensitiveText(input.cwd))}`);
+  }
+  if (typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)) {
+    lines.push(`- **Timeout (ms):** \`${input.timeoutMs}\``);
+  }
+
+  if (typeof expected.protocolVersion === "string") {
+    lines.push(`- **Expected Protocol Version:** ${inlineCode(redactSensitiveText(expected.protocolVersion))}`);
+  } else if (Array.isArray(expected.protocolVersion) && expected.protocolVersion.length > 0) {
+    lines.push(
+      `- **Expected Protocol Version:** ${expected.protocolVersion.map((v) => inlineCode(redactSensitiveText(String(v)))).join(" or ")}`
+    );
+  }
+  if (Array.isArray(expected.capabilities) && expected.capabilities.length > 0) {
+    lines.push(
+      `- **Expected Capabilities:** ${expected.capabilities.map((c) => inlineCode(redactSensitiveText(String(c)))).join(", ")}`
+    );
+  }
+  if (expected.serverInfo && typeof expected.serverInfo === "object" && !Array.isArray(expected.serverInfo)) {
+    lines.push(`- **Expected Server Info:** ${inlineCode(stableJson(redactPluginSpecValue(expected.serverInfo), 0))}`);
+  }
+  if (Array.isArray(expected.exactToolNames) && expected.exactToolNames.length > 0) {
+    lines.push(
+      `- **Exact Tool Names:** ${expected.exactToolNames.map((n) => inlineCode(redactSensitiveText(String(n)))).join(", ")}`
+    );
+  }
+  if (Array.isArray(expected.tools) && expected.tools.length > 0) {
+    lines.push("- **Expected Tools:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.tools), true));
+  }
+  if (Array.isArray(expected.exactResourceUris) && expected.exactResourceUris.length > 0) {
+    lines.push(
+      `- **Exact Resource URIs:** ${expected.exactResourceUris.map((u) => inlineCode(redactSensitiveText(String(u)))).join(", ")}`
+    );
+  }
+  if (Array.isArray(expected.resources) && expected.resources.length > 0) {
+    lines.push("- **Expected Resources:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.resources), true));
+  }
+  if (Array.isArray(expected.exactPromptNames) && expected.exactPromptNames.length > 0) {
+    lines.push(
+      `- **Exact Prompt Names:** ${expected.exactPromptNames.map((n) => inlineCode(redactSensitiveText(String(n)))).join(", ")}`
+    );
+  }
+  if (Array.isArray(expected.prompts) && expected.prompts.length > 0) {
+    lines.push("- **Expected Prompts:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.prompts), true));
+  }
+  if (typeof expected.expectRpcError === "boolean") {
+    lines.push(`- **Expect RPC Error:** \`${String(expected.expectRpcError)}\``);
+  }
+  if (expected.rpcErrorCode !== undefined) {
+    lines.push(`- **Expected RPC Error Code:** ${formatNumberOrArray(expected.rpcErrorCode)}`);
+  }
+  if (typeof expected.expectToolIsError === "boolean") {
+    lines.push(`- **Expect Tool isError:** \`${String(expected.expectToolIsError)}\``);
+  }
+  if (typeof expected.allowToolOrRpcError === "boolean") {
+    lines.push(`- **Allow Tool or RPC Error:** \`${String(expected.allowToolOrRpcError)}\``);
+  }
+  if (expected.jsonSchema !== undefined) {
+    lines.push("- **JSON Schema:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSchema), true));
+  }
+  if (expected.jsonSubset !== undefined) {
+    lines.push("- **JSON Subset:**");
+    lines.push(renderJsonBlock(redactPluginSpecValue(expected.jsonSubset), true));
+  }
+  if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
+    renderJsonPaths(lines, expected.jsonPaths);
+  }
+  if (Array.isArray(expected.normalize) && expected.normalize.length > 0) {
+    lines.push(`- **Normalizers:** ${expected.normalize.map(inlineCode).join(", ")}`);
+  }
+  if (typeof expected.textExact === "string") {
+    pushTextAssertionBlock(lines, "Expected Text Exact", redactSensitiveText(expected.textExact));
+  }
+  if (Array.isArray(expected.textContains) && expected.textContains.length > 0) {
+    lines.push(
+      `- **Expected Text Contains:** ${expected.textContains.map((t) => inlineCode(redactSensitiveText(String(t)))).join(", ")}`
+    );
+  }
+  if (typeof expected.maxLatencyMs === "number" && Number.isFinite(expected.maxLatencyMs)) {
+    lines.push(`- **Max Latency (ms):** \`${expected.maxLatencyMs}\``);
+  }
+  if (typeof expected.requireCleanStdout === "boolean") {
+    lines.push(`- **Require Clean Stdout:** \`${String(expected.requireCleanStdout)}\``);
+  }
+  if (typeof expected.mustSurviveAfter === "boolean") {
+    lines.push(`- **Must Survive After:** \`${String(expected.mustSurviveAfter)}\``);
+  }
+}
+
 function renderInvariantSection(inv: Invariant): string {
   const lines: string[] = [`### ${escapeFence(normalizeNewlines(redactSensitiveText(inv.id)))} (${inv.type}, ${inv.severity})`];
 
@@ -1153,6 +1498,9 @@ function renderInvariantSection(inv: Invariant): string {
       break;
     case "repo_exports":
       renderRepoExportsInvariant(lines, inv);
+      break;
+    case "mcp_protocol":
+      renderMcpProtocolInvariant(lines, inv);
       break;
     case "plugin_svg_a11y":
       renderPluginSvgA11yInvariant(lines, inv);
@@ -1293,15 +1641,6 @@ export function writeSpecFile(workspaceDir: string, options: WriteSpecOptions): 
   const outPath = options.outPath
     ? path.resolve(workspaceDir, options.outPath)
     : resolveWorkspace(workspaceDir).specPath;
-  ensureDir(path.dirname(outPath));
   const md = buildSpecMarkdown(options.contract, options.holdoutCount);
-  const tmp = `${outPath}.tmp`;
-  try {
-    fs.writeFileSync(tmp, md, "utf8");
-    fs.renameSync(tmp, outPath);
-  } catch (err: unknown) {
-    fs.rmSync(tmp, { force: true });
-    throw err;
-  }
-  return outPath;
+  return writeTextFileAtomically(outPath, md);
 }

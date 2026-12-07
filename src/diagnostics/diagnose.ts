@@ -6,13 +6,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  ANSI,
   hasCrossPlatformPathEscape,
   isInsideVaultDirectory,
   isPathWithinDir,
   isRecordSafe,
   redactSensitiveText,
   safeOwnProp,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  styleAnsi
 } from "../core/security.js";
 import {
   computeBBoxShiftVectors,
@@ -93,16 +95,6 @@ export interface FormatPrettyDiagnosisOptions {
   color?: boolean;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 const DEFAULT_MAX_EVIDENCE = 4;
 const MAX_EVIDENCE_ITEMS_CAP = 50;
 const DEFAULT_MAX_BRIEF_CHARS = 2400;
@@ -124,10 +116,7 @@ const CLI_FLAG_TOKEN_RE = /(?:^|[\s"'`(])(--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z])
 
 const isRecord = isRecordSafe;
 const ownProp = safeOwnProp;
-
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function makeCls(
   category: FailureCategory,
@@ -604,8 +593,9 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
 
   // 3c. Performance / payload budget regression.
   const perfDiff = ownProp(result, "diff");
+  const diffCode = typeof ownProp(perfDiff, "code") === "string" ? (ownProp(perfDiff, "code") as string) : undefined;
   if (
-    ownProp(perfDiff, "code") === "PERFORMANCE_REGRESSION" ||
+    diffCode === "PERFORMANCE_REGRESSION" ||
     result.type === "perf_budget" ||
     /\b(?:p50|p95|p99|mean|maxDuration)\s+latency\s+[0-9.]+ms\s*>\s*max(?:P50|P95|P99|Mean|Duration)Ms\b/i.test(text) ||
     /\bpayload\s+(?:maxBytes\s+[0-9.]+\s*>\s*maxBytes|minBytes\s+[0-9.]+\s*<\s*minBytes)\b/i.test(text)
@@ -629,6 +619,12 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     workflowStepSummaries.some(
       (s) => isRecord(s) && ownProp(s, "passed") === false && (ownProp(s, "status") === 401 || ownProp(s, "status") === 403)
     );
+  const isHmacAuthFailure =
+    diagCode === "HMAC_VERIFICATION_FAILED" ||
+    diffCode === "HMAC_VERIFICATION_FAILED" ||
+    /\b(?:HMAC_VERIFICATION_FAILED|hmac\s+(?:verification|signature)\s+failed|stripe\s+timestamp\s+outside\s+tolerance|missing\s+(?:hmac\s+secret|signature\s+header)|malformed\s+stripe\s+signature|signature\s+mismatch)\b/i.test(
+      text
+    );
   const isHttpAuth =
     metricStatus === 401 ||
     metricStatus === 403 ||
@@ -638,27 +634,41 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     /\bexpected\s+HTTP\s+\d{3}\s*,\s*got\s+(?:401|403)\b/i.test(text);
   if (
     isHttpAuth ||
+    isHmacAuthFailure ||
     /\b(?:unauthorized|forbidden|authentication\s+(?:failed|required)|invalid\s+(?:token|credentials?|api[_ -]?key)|missing\s+(?:authorization|auth\s+header|bearer|session|credentials?)|access\s+denied)\b/i.test(
       text
     )
   ) {
-    const authFix =
-      result.type === "http_workflow"
+    const authFix = isHmacAuthFailure
+      ? "Verify the HMAC signing secret (secretVar / --var), algorithm/encoding/format (raw/github/stripe), signature header name, exact raw payload bytes, and Stripe timestamp toleranceSec."
+      : result.type === "http_workflow"
         ? "Check login/session step credentials, cookieJar Set-Cookie propagation, and extracted Authorization/API-key headers between workflow steps."
         : result.type === "http_stream"
           ? "Check authentication headers/tokens and 401/403 enforcement on the streaming endpoint before emitting SSE/NDJSON chunks."
           : result.type === "ws_protocol"
             ? "Check authentication headers, cookies, or query tokens required during the WebSocket HTTP 101 upgrade handshake."
-            : "Check auth middleware, Authorization/API-key headers, cookies/storageState, and 401/403 status enforcement.";
+            : result.type === "mcp_protocol"
+              ? "Check stdio MCP server env/credentials (--var / input.env), token validation, and JSON-RPC authorization error handling."
+              : "Check auth middleware, Authorization/API-key headers, cookies/storageState, and 401/403 status enforcement.";
     return makeCls(
       "AUTH_FAILURE",
-      isHttpAuth ? "high" : "medium",
-      `Authentication/authorization failed: ${firstLine}`,
+      isHttpAuth || isHmacAuthFailure ? "high" : "medium",
+      isHmacAuthFailure
+        ? `HMAC authentication/signature verification failed: ${firstLine}`
+        : `Authentication/authorization failed: ${firstLine}`,
       authFix
     );
   }
 
   // 5. Timeout / stream truncation / premature EOF / premature WebSocket close.
+  const isWorkflowTimeout =
+    diagCode === "POLL_TIMEOUT" ||
+    diagCode === "CALLBACK_TIMEOUT" ||
+    diffCode === "POLL_TIMEOUT" ||
+    diffCode === "CALLBACK_TIMEOUT" ||
+    /\b(?:POLL_TIMEOUT|CALLBACK_TIMEOUT|poll\s+exhausted\s+after|timed\s+out\s+waiting\s+for\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS))\b/i.test(
+      text
+    );
   const isStreamOrWsTruncated =
     /\b(?:stream\s+exceeded\s+maxBytes|event\s+count\s+\d+\s*<\s*minEvents\s+\d+|missing\s+expected\s+terminal\s+event|incomplete\s+(?:final\s+SSE\s+event|trailing\s+frame)|WebSocket\s+(?:socket\s+)?closed\s+before|Cannot\s+send\s+on\s+closed\s+WebSocket|WebSocket\s+(?:frame\s+length|fragmented\s+message)[^\n]{0,120}\bexceeds\s+maxMessageBytes|closeCode\s+expected\s+\d+\s*,\s*got\s+(?:none|1001|1002|1005|1006|1009|1011))\b/i.test(
       text
@@ -666,23 +676,45 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     (result.type === "http_stream" &&
       /\bstream\s+request\s+failed:/i.test(text) &&
       /\b(?:terminated|aborted|closed|reset|eof|hang\s+up|timeout)\b/i.test(text));
+  const isMcpStreamOrFramingFail =
+    result.type === "mcp_protocol" &&
+    (diagCode === "BRIDGE_FORMAT_ERROR" ||
+      /\b(?:stdout\s+pollution|non-JSON-RPC\s+bytes|Content-Length|closed\s+early|closedEarly|BRIDGE_FORMAT_ERROR|frame\s+(?:exceeds|incomplete|truncated))\b/i.test(
+        text
+      ));
   if (
     diagCode === "EXEC_TIMEOUT" ||
     ownProp(resultMetrics, "timedOut") === true ||
     ownProp(resultMetrics, "truncated") === true ||
+    isWorkflowTimeout ||
     isStreamOrWsTruncated ||
+    isMcpStreamOrFramingFail ||
     /\b(?:TIMEOUT:|timed?\s*out|exceeded\s+\d+\s*ms|AbortError|ETIMEDOUT|unexpected\s+end\s+of\s+(?:json|input|stream)|unexpected\s+eof|truncated|premature\s+close|stream\s+(?:ended|aborted|closed)|socket\s+hang\s+up|ECONNRESET)\b/i.test(
       text
     )
   ) {
+    const isMcpStdoutPollution =
+      result.type === "mcp_protocol" && /\b(?:stdout\s+pollution|non-JSON-RPC\s+bytes)\b/i.test(text);
+    const isCallbackTimeout =
+      diagCode === "CALLBACK_TIMEOUT" || diffCode === "CALLBACK_TIMEOUT" || /\bCALLBACK_TIMEOUT\b/i.test(text);
+    const isPollTimeout =
+      diagCode === "POLL_TIMEOUT" || diffCode === "POLL_TIMEOUT" || /\bPOLL_TIMEOUT\b/i.test(text);
     const streamFix =
       result.type === "http_stream"
         ? "Flush every SSE/NDJSON frame completely (including trailing blank lines for SSE), emit the expected terminalEvent before ending the response, and finish within timeoutMs and maxBytes."
         : result.type === "ws_protocol"
           ? "Keep the WebSocket connection open until all expected frames are exchanged, reply to pings, stay within maxMessageBytes, and complete the closing handshake with the expected closeCode."
           : result.type === "http_workflow"
-            ? "Ensure every HTTP workflow step responds and flushes its body completely within step/workflow timeoutMs without dropping the connection."
-            : "Flush stdout/HTTP response streams completely, resolve hanging promises/handles cleanly, and finish within timeoutMs.";
+            ? isCallbackTimeout
+              ? "Ensure the target sends the webhook request to {{callback.url}} / {{callback.<stepId>.url}} with the expected HTTP method, path, and HMAC signature before callback.timeoutMs expires."
+              : isPollTimeout
+                ? "Ensure the polled endpoint reaches the expected untilStatus, untilJsonPath, or untilBodyContains state within poll.maxAttempts and poll.maxDurationMs."
+                : "Ensure every HTTP workflow step responds and flushes its body completely within step/workflow timeoutMs without dropping the connection."
+            : result.type === "mcp_protocol"
+              ? isMcpStdoutPollution
+                ? "Remove console.log/print/diagnostic writes to stdout (send logs to stderr only) so stdout emits only valid NDJSON or Content-Length-framed JSON-RPC 2.0 messages."
+                : "Ensure the stdio MCP server emits complete NDJSON or Content-Length JSON-RPC 2.0 frames, handles malformed frames without closing early, and responds within timeoutMs."
+              : "Flush stdout/HTTP response streams completely, resolve hanging promises/handles cleanly, and finish within timeoutMs.";
     return makeCls(
       "STREAM_TRUNCATED",
       "high",
@@ -759,7 +791,19 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     /\b(?:jsonSchema\b|not\s+valid\s+JSON|malformed\s+ndjson\b|schema\s+(?:drift|mismatch|error|validation)|missing\s+required\s+(?:property|field|key)|additionalProperties|unexpected\s+(?:property|field)|expected\s+type\b|type\s+mismatch)\b/i.test(
       text
     ) || /\bjsonPath\s+[^:\r\n]{1,200}:\s*not\s+found\b/i.test(text);
-  if (hasSchemaDiff || hasSubsetTypeOrMissing || schemaTextMatch) {
+  const isMcpSchemaOrRpcCodeMismatch =
+    result.type === "mcp_protocol" &&
+    /\b(?:inputSchema|requiredArgs|exactToolNames|exactResourceUris|exactPromptNames|rpcErrorCode|expectRpcError|expectToolIsError|allowToolOrRpcError|-32700|-32601|-32602)\b/i.test(
+      text
+    );
+  if (hasSchemaDiff || hasSubsetTypeOrMissing || schemaTextMatch || isMcpSchemaOrRpcCodeMismatch) {
+    const mcpSchemaFix = /-32700\b|parse\s+error/i.test(text)
+      ? "Return a JSON-RPC 2.0 Parse Error (-32700) for malformed JSON frames without crashing and preserve valid stdio JSON-RPC framing."
+      : /-32601\b|method\s+not\s+found|unknown\s+method/i.test(text)
+        ? "Return JSON-RPC 2.0 Method Not Found (-32601) for unsupported methods and register all expected MCP tools, resources, and prompts."
+        : /-32602\b|invalid\s+params|requiredArgs|inputSchema/i.test(text)
+          ? "Return JSON-RPC 2.0 Invalid Params (-32602) on missing/invalid arguments and align tool inputSchema, required arguments, and JSON payloads with the reference."
+          : "Align MCP tool/resource/prompt schemas, JSON-RPC error codes (-32700/-32601/-32602), and response payloads with the reference server.";
     const schemaFix =
       result.type === "http_workflow"
         ? "Align the failing HTTP workflow step response JSON structure, required fields, and value types with the step's expected schema."
@@ -767,7 +811,9 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
           ? "Align SSE/NDJSON stream event payloads with the expected JSON schema, required keys, value types, and valid line-delimited JSON."
           : result.type === "ws_protocol"
             ? "Align WebSocket message JSON payloads with the expected step schema, required fields, and value types."
-            : "Align response/output JSON structure, required field names, value types, and serialization with the contract schema.";
+            : result.type === "mcp_protocol"
+              ? mcpSchemaFix
+              : "Align response/output JSON structure, required field names, value types, and serialization with the contract schema.";
     return makeCls(
       "SCHEMA_DRIFT",
       hasSchemaDiff || schemaTextMatch ? "high" : "medium",
@@ -831,12 +877,18 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     result.type === "ws_protocol" &&
     (Array.isArray(ownProp(resultDiff, "steps")) ||
       /\bstep\[\d+\](?::|\.(?:jsonSubset|jsonPath)\b)/i.test(text));
+  const isMcpOrderFail =
+    result.type === "mcp_protocol" &&
+    /\b(?:mustSurviveAfter|ping\s+after|notifications\/initialized|server\s+(?:crashed|exited)\s+(?:after|during)|protocol\s+lifecycle)\b/i.test(
+      text
+    );
   if (
     result.type === "video_timeline" ||
     result.type === "web_flow" ||
     isWorkflowOrderFail ||
     isStreamOrderFail ||
     isWsOrderFail ||
+    isMcpOrderFail ||
     /\b(?:monotonic|out\s+of\s+order|state\s+order|wrong\s+order|sequence\s+mismatch|transition\s+failed|step\s+\S+\s+failed|finalUrl\b[^\n]{0,200}does\s+not\s+include|state\s+\S+\s+not\s+reachable|sort\s+order)\b/i.test(
       text
     ) ||
@@ -849,13 +901,16 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
           ? "Verify stream producer ordering so SSE/NDJSON events are emitted in the exact expected sequence (event types, chunk order, and state progression)."
           : result.type === "ws_protocol"
             ? "Verify WebSocket send/expect message ordering and server-side state transitions so frames arrive in the expected protocol sequence."
-            : "Verify state transitions, async step sequencing, route redirects, and deterministic sorting so states appear in the expected order.";
+            : result.type === "mcp_protocol"
+              ? "Ensure the MCP server completes initialize -> notifications/initialized cleanly, survives malformed/error probes (passing subsequent ping), and preserves session state."
+              : "Verify state transitions, async step sequencing, route redirects, and deterministic sorting so states appear in the expected order.";
     return makeCls(
       "STATE_ORDER_BROKEN",
       result.type === "video_timeline" ||
         isWorkflowOrderFail ||
         isStreamOrderFail ||
         isWsOrderFail ||
+        isMcpOrderFail ||
         /\b(?:monotonic|order|step\s+\S+\s+failed)\b/i.test(text)
         ? "high"
         : "medium",
@@ -886,6 +941,10 @@ export function classifyFailure(result: InvariantResult, invariant?: Invariant):
     [
       "perf_budget",
       "Optimize hot path / eliminate N+1 or payload bloat and verify latency percentiles and byte budgets."
+    ],
+    [
+      "mcp_protocol",
+      "Verify stdio MCP handshake (protocolVersion, capabilities, serverInfo), clean stdout JSON-RPC 2.0 framing, tool/resource/prompt catalogs, and -32700/-32601/-32602 error handling."
     ],
     ["command", "Compare CLI exit code, stdout/stderr, and filesystem side effects against the reference implementation."]
   ]);

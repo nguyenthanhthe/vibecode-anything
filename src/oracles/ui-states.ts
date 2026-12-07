@@ -1,5 +1,6 @@
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchBounded } from "../core/http-client.js";
 import { asciiLower, isForbiddenObjectKey, isRecordSafe, redactSensitiveText, resolveSafeTargetUrl } from "../core/security.js";
 import type { Invariant, OracleContext, OracleInvariantOutcome, PlaywrightLike, PlaywrightPageLike, VerifyDeps } from "../core/types.js";
 import { filterRuntimeHeaders, mergeHeaders } from "../ingestors/trace.js";
@@ -634,23 +635,15 @@ async function fetchStaticHtml(url: string, timeoutMs: number, headers: Record<s
     const obs = await deps.fetchRoute(url, timeoutMs, headers);
     return { status: obs.status, html: String(obs.html ?? "").slice(0, MAX_HTML_BYTES) };
   }
-  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const cleanHeaders = filterRuntimeHeaders(headers);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal, redirect: "follow", ...(Object.keys(cleanHeaders).length > 0 ? { headers: cleanHeaders } : {}) });
-    if (!res.body) return { status: res.status, html: (await res.text()).slice(0, MAX_HTML_BYTES) };
-    const reader = res.body.getReader(), chunks: Uint8Array[] = [];
-    let total = 0;
-    while (total < MAX_HTML_BYTES) {
-      const { done, value } = await reader.read();
-      if (done || !value) break;
-      const take = Math.min(value.byteLength, MAX_HTML_BYTES - total);
-      chunks.push(take === value.byteLength ? value : value.subarray(0, take));
-      total += take;
-    }
-    await reader.cancel().catch(() => {});
-    return { status: res.status, html: Buffer.concat(chunks).toString("utf8") };
-  } finally { clearTimeout(timer); }
+  const res = await safeFetchBounded(url, {
+    headers: cleanHeaders,
+    timeoutMs,
+    maxBodyBytes: MAX_HTML_BYTES,
+    onOverflow: "truncate",
+    redirectPolicy: "same-origin"
+  });
+  return { status: res.status, html: res.text };
 }
 
 /** Verifies interactive UI states, keyboard Tab order, disabled/empty/error states, and browser storage. */

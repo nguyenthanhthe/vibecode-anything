@@ -14,6 +14,7 @@ import type {
   FixtureSeedFile
 } from "./fixtures.js";
 import { VALID_DOMAINS, validateContract } from "./schema.js";
+import { ANSI, styleAnsi } from "./security.js";
 import type {
   ContractSlice,
   ContractSource,
@@ -65,16 +66,6 @@ export interface ContractDiffResult {
 export interface FormatPrettyContractDiffOptions {
   color?: boolean;
 }
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
 
 const MAX_LISTED_ITEMS = 25;
 
@@ -130,7 +121,12 @@ const BOOLEAN_STRICT_EXPECTED_FIELDS = [
   "noUncaughtExceptions",
   "noPageErrors",
   "noServerErrors",
-  "nonBlank"
+  "nonBlank",
+  "requireCleanStdout",
+  "mustSurviveAfter",
+  "expectRpcError",
+  "expectToolIsError",
+  "allowToolOrRpcError"
 ] as const;
 
 const SCALAR_OR_OBJECT_EXPECTED_FIELDS = [
@@ -143,7 +139,10 @@ const SCALAR_OR_OBJECT_EXPECTED_FIELDS = [
   "jsonSchema",
   "jsonSubset",
   "referenceHash",
-  "dimensions"
+  "dimensions",
+  "protocolVersion",
+  "serverInfo",
+  "textExact"
 ] as const;
 
 const ARRAY_EXPECTED_FIELDS = [
@@ -164,7 +163,15 @@ const ARRAY_EXPECTED_FIELDS = [
   "fsEffects",
   "interactiveLandmarks",
   "states",
-  "transitions"
+  "transitions",
+  "capabilities",
+  "tools",
+  "exactToolNames",
+  "resources",
+  "exactResourceUris",
+  "prompts",
+  "exactPromptNames",
+  "textContains"
 ] as const;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -275,9 +282,7 @@ function formatCodeSpan(input: string): string {
   return needsSpace ? `${fence} ${clean} ${fence}` : `${fence}${clean}${fence}`;
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function slugifySegment(raw: string): string {
   return raw
@@ -861,9 +866,10 @@ function isToleranceLoosened(
   const prevExp = isPlainObject(beforeInv.expected) ? beforeInv.expected : {};
   const nextExp = isPlainObject(afterInv.expected) ? afterInv.expected : {};
 
-  // Widening allowed exitCode or HTTP status (e.g. 0 -> [0, 1], [200] -> [200, 500]) or removing them
+  // Widening allowed exitCode, HTTP status, or JSON-RPC error code (e.g. 0 -> [0, 1], [200] -> [200, 500]) or removing them
   if (isCodeSetWidened(prevExp.exitCode, nextExp.exitCode)) return true;
   if (isCodeSetWidened(prevExp.status, nextExp.status)) return true;
+  if (isCodeSetWidened(prevExp.rpcErrorCode, nextExp.rpcErrorCode)) return true;
 
   // Loosening or removing expected.maxLatencyMs
   if (typeof prevExp.maxLatencyMs === "number" && Number.isFinite(prevExp.maxLatencyMs)) {
@@ -924,6 +930,232 @@ function isToleranceLoosened(
   for (const field of ARRAY_EXPECTED_FIELDS) {
     if (isAssertionListShrunk(toCanonicalArray(prevExp[field]), toCanonicalArray(nextExp[field]))) {
       return true;
+    }
+  }
+
+  // Tool-level weakening inside MCP expected.tools[]
+  if (isMcpToolListLoosened(prevExp.tools, nextExp.tools)) {
+    return true;
+  }
+
+  // Newly introducing or altering expected.normalize
+  const prevNorm = Array.isArray(prevExp.normalize) ? prevExp.normalize.map(String) : [];
+  const nextNorm = Array.isArray(nextExp.normalize) ? nextExp.normalize.map(String) : [];
+  if (prevNorm.length === 0 && nextNorm.length > 0) {
+    return true;
+  }
+  if (prevNorm.length > 0) {
+    const prevNormSet = new Set(prevNorm);
+    if (nextNorm.some((m) => !prevNormSet.has(m))) {
+      return true;
+    }
+  }
+
+  // http_stream loosening
+  if (typeof prevExp.minEvents === "number" && Number.isFinite(prevExp.minEvents)) {
+    const nextMinEvents = hasOwn(nextExp, "minEvents") ? nextExp.minEvents : undefined;
+    if (typeof nextMinEvents !== "number" || !Number.isFinite(nextMinEvents) || nextMinEvents < prevExp.minEvents) {
+      return true;
+    }
+  }
+  for (const ceilingField of ["maxEvents", "maxDurationMs"] as const) {
+    const prevCeiling = prevExp[ceilingField];
+    if (typeof prevCeiling === "number" && Number.isFinite(prevCeiling)) {
+      const nextCeiling = hasOwn(nextExp, ceilingField) ? nextExp[ceilingField] : undefined;
+      if (typeof nextCeiling !== "number" || !Number.isFinite(nextCeiling) || nextCeiling > prevCeiling) {
+        return true;
+      }
+    }
+  }
+  if (
+    prevExp.forbidMalformedEvents === true && nextExp.forbidMalformedEvents !== true ||
+    (beforeInv.type === "http_stream" && prevExp.forbidMalformedEvents !== false && nextExp.forbidMalformedEvents === false)
+  ) {
+    return true;
+  }
+  if (Array.isArray(prevExp.orderedEvents) && prevExp.orderedEvents.length > 0) {
+    if (!Array.isArray(nextExp.orderedEvents) || nextExp.orderedEvents.length < prevExp.orderedEvents.length) {
+      return true;
+    }
+    for (let i = 0; i < prevExp.orderedEvents.length; i++) {
+      if (isStreamEventExpectationWeakened(prevExp.orderedEvents[i], nextExp.orderedEvents[i])) {
+        return true;
+      }
+    }
+  }
+  if (isPresentAssertion(prevExp.terminalEvent)) {
+    if (!isPresentAssertion(nextExp.terminalEvent)) return true;
+    if (isStreamEventExpectationWeakened(prevExp.terminalEvent, nextExp.terminalEvent)) {
+      return true;
+    }
+  }
+
+  // ws_protocol loosening
+  if (beforeInv.type === "ws_protocol" || typeof prevExp.closeCode === "number") {
+    if (typeof prevExp.closeCode === "number" && Number.isFinite(prevExp.closeCode)) {
+      if (typeof nextExp.closeCode !== "number" || !Number.isFinite(nextExp.closeCode) || nextExp.closeCode !== prevExp.closeCode) {
+        return true;
+      }
+    }
+    if (isWsProtocolStepsWeakened(beforeInv.input?.steps, afterInv.input?.steps)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isJsonSubsetWeakened(prevSub: unknown, nextSub: unknown, depth = 0): boolean {
+  if (depth > 12) return false;
+  if (isPlainObject(prevSub)) {
+    if (!isPlainObject(nextSub)) return true;
+    for (const k of Object.keys(prevSub)) {
+      if (!hasOwn(nextSub, k)) return true;
+      if (isJsonSubsetWeakened(prevSub[k], nextSub[k], depth + 1)) return true;
+    }
+    return false;
+  }
+  if (Array.isArray(prevSub)) {
+    if (!Array.isArray(nextSub) || nextSub.length < prevSub.length) return true;
+    for (let i = 0; i < prevSub.length; i++) {
+      if (isJsonSubsetWeakened(prevSub[i], nextSub[i], depth + 1)) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function isStreamEventExpectationWeakened(prevEv: unknown, nextEv: unknown): boolean {
+  if (!isPlainObject(prevEv)) return false;
+  if (!isPlainObject(nextEv)) return true;
+  if (prevEv.event !== undefined && nextEv.event !== prevEv.event) {
+    return true;
+  }
+  if (isPresentAssertion(prevEv.dataExact) && !isPresentAssertion(nextEv.dataExact)) {
+    return true;
+  }
+  if (typeof prevEv.dataContains === "string" && prevEv.dataContains.length > 0) {
+    if (typeof nextEv.dataContains !== "string" || !nextEv.dataContains.includes(prevEv.dataContains)) {
+      return true;
+    }
+  }
+  if (isPresentAssertion(prevEv.jsonSchema)) {
+    if (!isPresentAssertion(nextEv.jsonSchema) || isMcpSchemaWeakened(prevEv.jsonSchema, nextEv.jsonSchema)) {
+      return true;
+    }
+  }
+  if (isPresentAssertion(prevEv.jsonSubset)) {
+    if (!isPresentAssertion(nextEv.jsonSubset) || isJsonSubsetWeakened(prevEv.jsonSubset, nextEv.jsonSubset)) {
+      return true;
+    }
+  }
+  if (isAssertionListShrunk(toCanonicalArray(prevEv.jsonPaths), toCanonicalArray(nextEv.jsonPaths))) {
+    return true;
+  }
+  return false;
+}
+
+function isWsProtocolStepsWeakened(prevSteps: unknown, nextSteps: unknown): boolean {
+  if (!Array.isArray(prevSteps) || prevSteps.length === 0) return false;
+  const prevExpects = prevSteps.filter((s): s is Record<string, unknown> => isPlainObject(s) && s.action === "expect");
+  if (prevExpects.length === 0) return false;
+  if (!Array.isArray(nextSteps)) return true;
+  const nextExpects = nextSteps.filter((s): s is Record<string, unknown> => isPlainObject(s) && s.action === "expect");
+  if (nextExpects.length < prevExpects.length) return true;
+  for (let i = 0; i < prevExpects.length; i++) {
+    const p = prevExpects[i];
+    const n = nextExpects[i];
+    if (isPresentAssertion(p.textExact) && !isPresentAssertion(n.textExact)) return true;
+    if (typeof p.textContains === "string" && p.textContains.length > 0) {
+      if (typeof n.textContains !== "string" || !n.textContains.includes(p.textContains)) return true;
+    }
+    if (isPresentAssertion(p.jsonSchema)) {
+      if (!isPresentAssertion(n.jsonSchema) || isMcpSchemaWeakened(p.jsonSchema, n.jsonSchema)) return true;
+    }
+    if (isPresentAssertion(p.jsonSubset)) {
+      if (!isPresentAssertion(n.jsonSubset) || isJsonSubsetWeakened(p.jsonSubset, n.jsonSubset)) return true;
+    }
+    if (isAssertionListShrunk(toCanonicalArray(p.jsonPaths), toCanonicalArray(n.jsonPaths))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isMcpSchemaWeakened(prevSchema: unknown, nextSchema: unknown, depth = 0): boolean {
+  if (depth > 12 || !isPlainObject(prevSchema)) return false;
+  if (!isPlainObject(nextSchema)) return true;
+
+  if (prevSchema.type !== undefined && nextSchema.type === undefined) {
+    return true;
+  }
+  if (typeof prevSchema.type === "string" && Array.isArray(nextSchema.type)) {
+    return true;
+  }
+  if (prevSchema.additionalProperties === false && nextSchema.additionalProperties !== false) {
+    return true;
+  }
+
+  if (Array.isArray(prevSchema.required) && prevSchema.required.length > 0) {
+    if (!Array.isArray(nextSchema.required)) return true;
+    const prevReq = toCanonicalArray(prevSchema.required);
+    const nextReq = toCanonicalArray(nextSchema.required);
+    if (isAssertionListShrunk(prevReq, nextReq)) return true;
+    const nextReqSet = new Set(nextReq);
+    if (prevReq.some((r) => !nextReqSet.has(r))) return true;
+  }
+
+  if (isPlainObject(prevSchema.properties)) {
+    const prevPropKeys = Object.keys(prevSchema.properties);
+    if (prevPropKeys.length > 0) {
+      if (!isPlainObject(nextSchema.properties)) return true;
+      const nextProps = nextSchema.properties as Record<string, unknown>;
+      const prevProps = prevSchema.properties as Record<string, unknown>;
+      for (const k of prevPropKeys) {
+        if (!hasOwn(nextProps, k)) return true;
+        if (isMcpSchemaWeakened(prevProps[k], nextProps[k], depth + 1)) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function isMcpToolListLoosened(prevTools: unknown, nextTools: unknown): boolean {
+  if (!Array.isArray(prevTools) || prevTools.length === 0) return false;
+  if (!Array.isArray(nextTools) || nextTools.length === 0) return true;
+
+  const nextByName = new Map<string, Record<string, unknown>>();
+  for (const item of nextTools) {
+    if (isPlainObject(item) && typeof item.name === "string" && item.name.length > 0) {
+      nextByName.set(item.name, item);
+    }
+  }
+
+  for (const prevTool of prevTools) {
+    if (!isPlainObject(prevTool) || typeof prevTool.name !== "string" || prevTool.name.length === 0) continue;
+    const nextTool = nextByName.get(prevTool.name);
+    if (!nextTool) return true;
+
+    if (Array.isArray(prevTool.requiredArgs) && prevTool.requiredArgs.length > 0) {
+      if (!Array.isArray(nextTool.requiredArgs)) return true;
+      const prevArgs = toCanonicalArray(prevTool.requiredArgs);
+      const nextArgs = toCanonicalArray(nextTool.requiredArgs);
+      if (isAssertionListShrunk(prevArgs, nextArgs)) return true;
+      const nextArgsSet = new Set(nextArgs);
+      if (prevArgs.some((a) => !nextArgsSet.has(a))) return true;
+    }
+
+    if (isPresentAssertion(prevTool.inputSchema)) {
+      if (!isPresentAssertion(nextTool.inputSchema)) return true;
+      if (isMcpSchemaWeakened(prevTool.inputSchema, nextTool.inputSchema)) return true;
+    }
+
+    if (isPresentAssertion(prevTool.inputSchemaSubset)) {
+      if (!isPresentAssertion(nextTool.inputSchemaSubset)) return true;
+      if (isPlainObject(prevTool.inputSchemaSubset) && isMcpSchemaWeakened(prevTool.inputSchemaSubset, nextTool.inputSchemaSubset)) {
+        return true;
+      }
     }
   }
 

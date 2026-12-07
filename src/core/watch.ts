@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatCommandSpecForDisplay, validateArgvSpec } from "./config.js";
 import { VibecodeError, errorMessage, errorCode } from "./errors.js";
 import { analyzeImpact, type ImpactAnalysisReport } from "./impact.js";
 import { scoreReport } from "./parity.js";
-import { sanitizeSingleLine } from "./security.js";
+import { ANSI, sanitizeSingleLine, styleAnsi } from "./security.js";
 import { readContract, writeContract, writeLastReport, resolveWorkspace } from "./store.js";
 import { redactRuntimeVars, type TargetMap } from "./target-map.js";
+import { normalizeWcagLevel } from "./visual-semantic.js";
 import { verifyContract as defaultVerifyContract } from "../oracles/index.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { resolveSliceInvariants, updateSliceProgress, summarizeSlices } from "./slices.js";
@@ -18,7 +20,8 @@ import type {
   ParityReport,
   SliceSummary,
   VerifyDeps,
-  VerifyMode
+  VerifyMode,
+  WcagLevel
 } from "./types.js";
 
 const DEFAULT_IGNORE = [".git", ".vibecode", "node_modules"];
@@ -44,9 +47,11 @@ export interface WatchRunEvent {
 
 export interface WatchOptions {
   target?: string;
+  targetArgv?: string[];
   targets?: TargetMap;
   vars?: Record<string, string>;
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   concurrency?: number;
   pluginRegistry?: PluginRegistry;
   smart?: boolean;
@@ -109,17 +114,27 @@ function normalizeWatchError(error: unknown): unknown {
 
 /** Start a zero-dependency continuous verification watcher. */
 export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): Promise<WatchHandle> {
+  const targetArgv =
+    options.targetArgv !== undefined
+      ? validateArgvSpec(options.targetArgv, "targetArgv", { rejectControlChars: true })
+      : undefined;
   const hasTarget = typeof options.target === "string" && options.target.trim().length > 0;
+  const hasTargetArgv = Boolean(targetArgv && targetArgv.length > 0);
   const hasTargets = Boolean(
     options.targets &&
       typeof options.targets === "object" &&
       !Array.isArray(options.targets) &&
       Object.keys(options.targets).length > 0
   );
-  if (!hasTarget && !hasTargets) {
+  if (!hasTarget && !hasTargetArgv && !hasTargets) {
     throw new VibecodeError("TARGET_MISSING", "A non-empty verification target (or non-empty targets map) is required");
   }
-  const target = typeof options.target === "string" ? options.target : "";
+  const target = hasTarget
+    ? (options.target as string)
+    : targetArgv
+      ? formatCommandSpecForDisplay(targetArgv)
+      : "";
+  const wcagLevel = options.wcagLevel !== undefined ? normalizeWcagLevel(options.wcagLevel) : undefined;
 
   const rootDir = resolveWorkspace(options.cwd ?? process.cwd()).rootDir;
   const read = deps.readContract ?? readContract;
@@ -148,7 +163,14 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
   const updateSlices =
     options.updateSlices ?? Boolean(sliceIds.length > 0 || (contract.slices && contract.slices.length > 0));
   const ignore = options.ignore ?? DEFAULT_IGNORE;
-  const debounceMs = options.debounceMs ?? 300;
+  const rawDebounce = options.debounceMs;
+  if (
+    rawDebounce !== undefined &&
+    (typeof rawDebounce !== "number" || !Number.isFinite(rawDebounce) || rawDebounce < 0)
+  ) {
+    throw new VibecodeError("CONTRACT_INVALID", "debounceMs must be a non-negative finite number.");
+  }
+  const debounceMs = rawDebounce !== undefined ? Math.min(Math.floor(rawDebounce), 2_147_483_647) : 300;
   const watchPaths = (options.watchPaths && options.watchPaths.length > 0 ? options.watchPaths : [rootDir]).map(
     (entry) => path.resolve(rootDir, entry)
   );
@@ -229,6 +251,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
       return;
     }
     timer = setTimeout(launch, debounceMs);
+    timer.unref?.();
   };
 
   const executeRun = async (reason: WatchRunReason, files: string[]): Promise<void> => {
@@ -306,12 +329,14 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
 
       const ctx: OracleContext = {
         target,
+        ...(targetArgv ? { targetArgv } : {}),
         ...(hasTargets ? { targets: options.targets } : {}),
         ...(options.vars && Object.keys(options.vars).length > 0 ? { vars: options.vars } : {}),
         cwd: rootDir,
         contract,
         strict: options.strict === true,
         ...(options.mode ? { mode: options.mode } : {}),
+        ...(wcagLevel !== undefined ? { wcagLevel } : {}),
         ...(options.concurrency !== undefined ? { concurrency: options.concurrency } : {}),
         ...(options.pluginRegistry ? { pluginRegistry: options.pluginRegistry } : {}),
         ...(effectiveInvariantIds.length > 0 ? { invariantIds: effectiveInvariantIds } : {}),
@@ -520,19 +545,7 @@ export interface FormatPrettyWatchOptions {
   vars?: Record<string, string>;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;

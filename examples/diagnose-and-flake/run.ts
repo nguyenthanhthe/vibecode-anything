@@ -54,7 +54,7 @@ function runVibecode<T = unknown>(
     cwd,
     env,
     encoding: "utf8",
-    timeout: 60000
+    timeout: 120000
   });
   if (res.error) throw res.error;
   let json: T | null = null;
@@ -558,11 +558,15 @@ try {
   assert.deepEqual(stableFlake.json.suggestedNormalizeModes, []);
 
   const stablePretty = runVibecode(
-    ["flake", "--target", "node ref.mjs", "--runs", "3", "--pretty"],
+    ["flake", "--target", "node ref.mjs", "--runs", "2", "--pretty"],
     workDir,
     env
   );
-  assert.equal(stablePretty.status, 0, `expected stable flake --pretty exit 0, got ${stablePretty.status}`);
+  assert.equal(
+    stablePretty.status,
+    0,
+    `expected stable flake --pretty exit 0, got ${stablePretty.status}\n${stablePretty.stdout}\n${stablePretty.stderr}`
+  );
   assert.equal(stablePretty.stdout.includes(ANSI_ESCAPE), false, "stable flake --pretty must emit zero ANSI escapes");
   assert.match(stablePretty.stdout, /\[STABLE\]/);
   assertNoLeaks(

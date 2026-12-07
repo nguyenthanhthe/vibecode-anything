@@ -1,6 +1,12 @@
 import { VibecodeError } from "./errors.js";
 import { validateContractFixtures } from "./fixtures.js";
-import { VALID_DOMAINS, isForbiddenObjectKey } from "./security.js";
+import {
+  FORBIDDEN_JSON_PATH_RE,
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  VALID_DOMAINS,
+  isForbiddenObjectKey
+} from "./security.js";
 import type {
   ContractFixtures,
   ContractSlice,
@@ -27,8 +33,18 @@ export const VALID_SLICE_STATUSES: Set<string> = new Set(["pending", "in_progres
 const VALID_SEVERITIES: Set<string> = new Set(["hard", "soft"]);
 const VALID_FS_EFFECT_STATUSES: Set<string> = new Set(["created", "modified", "deleted"]);
 const VALID_STREAM_FORMATS: Set<string> = new Set(["sse", "ndjson", "auto"]);
+const VALID_NORMALIZE_MODES: Set<string> = new Set(["crlf", "ansi", "timestamps", "paths", "trim"]);
 const VALID_WS_STEP_ACTIONS: Set<string> = new Set(["send", "expect", "close"]);
 const VALID_UI_STATE_CHECK_KINDS: Set<string> = new Set(["hover", "focus", "keyboard_tab", "disabled", "empty_state", "error_state", "storage"]);
+export const VALID_MCP_OPS: ReadonlySet<string> = new Set([
+  "handshake",
+  "list_tools",
+  "list_resources",
+  "list_prompts",
+  "rpc",
+  "raw"
+]);
+export const VALID_MCP_FRAMINGS: ReadonlySet<string> = new Set(["ndjson", "content-length", "auto"]);
 const VALID_TYPES: Set<string> = new Set([
   "command",
   "web_route",
@@ -45,9 +61,14 @@ const VALID_TYPES: Set<string> = new Set([
   "perf_budget",
   "repo_exports",
   "android_app",
-  "android_visual"
+  "android_visual",
+  "mcp_protocol"
 ]);
 const VALID_PERF_BUDGET_KINDS: Set<string> = new Set(["http", "command"]);
+const VALID_HMAC_ALGORITHMS: ReadonlySet<string> = new Set(["sha256", "sha1", "sha512"]);
+const VALID_HMAC_ENCODINGS: ReadonlySet<string> = new Set(["hex", "base64"]);
+const VALID_HMAC_FORMATS: ReadonlySet<string> = new Set(["raw", "github", "stripe"]);
+const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
 const PERF_BUDGET_NONNEG_KEYS = [
   "maxP50Ms",
   "maxP95Ms",
@@ -65,6 +86,194 @@ function isValidInvariantType(type: unknown): type is InvariantType {
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function isValidHttpStatusCode(v: unknown): boolean {
+  return typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599;
+}
+
+function validateHmacSpec(hmac: unknown, basePath: string, errors: ValidationError[]): void {
+  if (!isObject(hmac)) {
+    errors.push({ path: basePath, message: "HMAC spec must be an object" });
+    return;
+  }
+  const header = hmac.header;
+  if (
+    typeof header !== "string" ||
+    !header.trim() ||
+    STRICT_CONTROL_CHARS_RE.test(header) ||
+    !HTTP_HEADER_NAME_RE.test(header) ||
+    isForbiddenObjectKey(header) ||
+    isForbiddenObjectKey(header.toLowerCase())
+  ) {
+    errors.push({
+      path: `${basePath}.header`,
+      message: "HMAC header must be a valid non-empty HTTP header name without control characters or forbidden keys"
+    });
+  }
+  if (hmac.secret !== undefined && typeof hmac.secret !== "string") {
+    errors.push({ path: `${basePath}.secret`, message: "HMAC secret must be a string" });
+  }
+  if (hmac.secretVar !== undefined) {
+    if (
+      typeof hmac.secretVar !== "string" ||
+      !hmac.secretVar.trim() ||
+      STRICT_CONTROL_CHARS_RE.test(hmac.secretVar) ||
+      isForbiddenObjectKey(hmac.secretVar) ||
+      isForbiddenObjectKey(hmac.secretVar.trim())
+    ) {
+      errors.push({
+        path: `${basePath}.secretVar`,
+        message: "HMAC secretVar must be a non-empty string without forbidden keys"
+      });
+    }
+  }
+  if (hmac.algorithm !== undefined && (typeof hmac.algorithm !== "string" || !VALID_HMAC_ALGORITHMS.has(hmac.algorithm))) {
+    errors.push({ path: `${basePath}.algorithm`, message: "HMAC algorithm must be 'sha256', 'sha1', or 'sha512'" });
+  }
+  if (hmac.encoding !== undefined && (typeof hmac.encoding !== "string" || !VALID_HMAC_ENCODINGS.has(hmac.encoding))) {
+    errors.push({ path: `${basePath}.encoding`, message: "HMAC encoding must be 'hex' or 'base64'" });
+  }
+  if (hmac.format !== undefined && (typeof hmac.format !== "string" || !VALID_HMAC_FORMATS.has(hmac.format))) {
+    errors.push({ path: `${basePath}.format`, message: "HMAC format must be 'raw', 'github', or 'stripe'" });
+  }
+  if (hmac.prefix !== undefined && (typeof hmac.prefix !== "string" || STRICT_CONTROL_CHARS_RE.test(hmac.prefix))) {
+    errors.push({ path: `${basePath}.prefix`, message: "HMAC prefix must be a string without control characters" });
+  }
+  if (hmac.timestampHeader !== undefined) {
+    const tsHeader = hmac.timestampHeader;
+    if (
+      typeof tsHeader !== "string" ||
+      !tsHeader.trim() ||
+      STRICT_CONTROL_CHARS_RE.test(tsHeader) ||
+      !HTTP_HEADER_NAME_RE.test(tsHeader) ||
+      isForbiddenObjectKey(tsHeader) ||
+      isForbiddenObjectKey(tsHeader.toLowerCase())
+    ) {
+      errors.push({
+        path: `${basePath}.timestampHeader`,
+        message: "HMAC timestampHeader must be a valid HTTP header name without control characters or forbidden keys"
+      });
+    }
+  }
+  if (hmac.timestampSec !== undefined && (typeof hmac.timestampSec !== "number" || !Number.isFinite(hmac.timestampSec) || hmac.timestampSec < 0)) {
+    errors.push({ path: `${basePath}.timestampSec`, message: "HMAC timestampSec must be a finite number >= 0" });
+  }
+  if (hmac.toleranceSec !== undefined && (typeof hmac.toleranceSec !== "number" || !Number.isFinite(hmac.toleranceSec) || hmac.toleranceSec < 0)) {
+    errors.push({ path: `${basePath}.toleranceSec`, message: "HMAC toleranceSec must be a finite number >= 0" });
+  }
+}
+
+function validatePollSpec(poll: unknown, basePath: string, errors: ValidationError[]): void {
+  if (!isObject(poll)) {
+    errors.push({ path: basePath, message: "http_workflow poll must be an object" });
+    return;
+  }
+  for (const key of ["intervalMs", "maxAttempts", "maxDurationMs"] as const) {
+    const v = poll[key];
+    if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v) || v <= 0)) {
+      errors.push({ path: `${basePath}.${key}`, message: `http_workflow poll.${key} must be a positive finite number` });
+    }
+  }
+  if (poll.untilStatus !== undefined) {
+    const us = poll.untilStatus;
+    const validSingle = isValidHttpStatusCode(us);
+    const validArr = Array.isArray(us) && us.length > 0 && us.every((code) => isValidHttpStatusCode(code));
+    if (!validSingle && !validArr) {
+      errors.push({
+        path: `${basePath}.untilStatus`,
+        message: "http_workflow poll.untilStatus must be an HTTP status integer (100..599) or non-empty array thereof"
+      });
+    }
+  }
+  if (poll.untilJsonPath !== undefined) {
+    if (!Array.isArray(poll.untilJsonPath)) {
+      errors.push({ path: `${basePath}.untilJsonPath`, message: "http_workflow poll.untilJsonPath must be an array" });
+    } else {
+      poll.untilJsonPath.forEach((entry, k) => {
+        const ep = `${basePath}.untilJsonPath[${k}]`;
+        if (!isObject(entry)) {
+          errors.push({ path: ep, message: "untilJsonPath entry must be an object" });
+          return;
+        }
+        const ownKeys = Object.getOwnPropertyNames(entry);
+        if (ownKeys.some((key) => isForbiddenObjectKey(key))) {
+          errors.push({ path: ep, message: "untilJsonPath entry must not contain forbidden prototype keys" });
+        }
+        if (typeof entry.path !== "string" || !entry.path.trim()) {
+          errors.push({ path: `${ep}.path`, message: "untilJsonPath entry.path must be a non-empty string" });
+        } else if (FORBIDDEN_JSON_PATH_RE.test(entry.path)) {
+          errors.push({ path: `${ep}.path`, message: "untilJsonPath entry.path must not reference forbidden prototype keys" });
+        }
+      });
+    }
+  }
+  if (poll.untilBodyContains !== undefined) {
+    const ubc = poll.untilBodyContains;
+    const valid = typeof ubc === "string" || (Array.isArray(ubc) && ubc.every((s) => typeof s === "string"));
+    if (!valid) {
+      errors.push({
+        path: `${basePath}.untilBodyContains`,
+        message: "http_workflow poll.untilBodyContains must be a string or array of strings"
+      });
+    }
+  }
+}
+
+function validateCallbackSpec(callback: unknown, basePath: string, errors: ValidationError[]): void {
+  if (!isObject(callback)) {
+    errors.push({ path: basePath, message: "http_workflow callback must be an object" });
+    return;
+  }
+  if (callback.method !== undefined) {
+    const m = callback.method;
+    if (
+      typeof m !== "string" ||
+      !m.trim() ||
+      STRICT_CONTROL_CHARS_RE.test(m) ||
+      !HTTP_METHOD_RE.test(m.trim().toUpperCase())
+    ) {
+      errors.push({ path: `${basePath}.method`, message: "http_workflow callback.method must be a valid HTTP method string" });
+    }
+  }
+  if (callback.path !== undefined && typeof callback.path !== "string") {
+    errors.push({ path: `${basePath}.path`, message: "http_workflow callback.path must be a string" });
+  }
+  if (callback.timeoutMs !== undefined && (typeof callback.timeoutMs !== "number" || !Number.isFinite(callback.timeoutMs) || callback.timeoutMs <= 0)) {
+    errors.push({ path: `${basePath}.timeoutMs`, message: "http_workflow callback.timeoutMs must be a positive finite number" });
+  }
+  if (callback.hmac !== undefined) {
+    validateHmacSpec(callback.hmac, `${basePath}.hmac`, errors);
+  }
+}
+
+function validateHttpWorkflowStep(step: unknown, sp: string, label: "step" | "finallyStep", errors: ValidationError[]): void {
+  if (!isObject(step)) {
+    errors.push({ path: sp, message: `http_workflow ${label} must be an object` });
+    return;
+  }
+  if (typeof step.id !== "string" || !step.id.trim()) {
+    errors.push({ path: `${sp}.id`, message: `http_workflow ${label}.id must be a non-empty string` });
+  }
+  if (step.callback === undefined) {
+    if (typeof step.path !== "string") {
+      errors.push({ path: `${sp}.path`, message: `http_workflow ${label}.path must be a string` });
+    }
+  } else if (step.path !== undefined && typeof step.path !== "string") {
+    errors.push({ path: `${sp}.path`, message: `http_workflow ${label}.path must be a string` });
+  }
+  if (step.poll !== undefined && step.callback !== undefined) {
+    errors.push({ path: `${sp}.poll`, message: "http_workflow step cannot specify both poll and callback" });
+  }
+  if (step.poll !== undefined) {
+    validatePollSpec(step.poll, `${sp}.poll`, errors);
+  }
+  if (step.callback !== undefined) {
+    validateCallbackSpec(step.callback, `${sp}.callback`, errors);
+  }
+  if (step.hmacSign !== undefined) {
+    validateHmacSpec(step.hmacSign, `${sp}.hmacSign`, errors);
+  }
 }
 
 function clone<T>(v: T): T {
@@ -160,7 +369,11 @@ function normalizeV01(raw: Record<string, unknown>): ContractV02 {
           ? "command"
           : domain === "api"
             ? "http"
-            : "command"
+            : domain === "mcp"
+              ? "mcp_protocol"
+              : domain === "stream"
+                ? "http_stream"
+                : "command"
     ) as InvariantType;
     const v2: Invariant = {
       id: typeof inv.id === "string" && inv.id ? inv.id : `inv-${i + 1}`,
@@ -257,7 +470,9 @@ export function normalizeContract(raw: unknown): ContractV02 {
     image: "image_layout",
     video: "video_timeline",
     api: "http",
-    repo: "repo_exports"
+    repo: "repo_exports",
+    mcp: "mcp_protocol",
+    stream: "http_stream"
   };
 
   const rawInvs = Array.isArray(c.invariants) ? c.invariants : [];
@@ -372,21 +587,14 @@ export function validateContract(contract: unknown): ValidationResult {
         errors.push({ path: `${p}.input`, message: "input must be an object" });
       } else {
         if (inv.type === "http_workflow") {
+          if (inv.input.callbackServer !== undefined && typeof inv.input.callbackServer !== "boolean") {
+            errors.push({ path: `${p}.input.callbackServer`, message: "http_workflow callbackServer must be a boolean" });
+          }
           if (!Array.isArray(inv.input.steps) || inv.input.steps.length === 0) {
             errors.push({ path: `${p}.input.steps`, message: "http_workflow requires a non-empty steps array" });
           } else {
             inv.input.steps.forEach((step, j) => {
-              const sp = `${p}.input.steps[${j}]`;
-              if (!isObject(step)) {
-                errors.push({ path: sp, message: "http_workflow step must be an object" });
-                return;
-              }
-              if (typeof step.id !== "string" || !step.id.trim()) {
-                errors.push({ path: `${sp}.id`, message: "http_workflow step.id must be a non-empty string" });
-              }
-              if (typeof step.path !== "string") {
-                errors.push({ path: `${sp}.path`, message: "http_workflow step.path must be a string" });
-              }
+              validateHttpWorkflowStep(step, `${p}.input.steps[${j}]`, "step", errors);
             });
           }
           if (inv.input.finallySteps !== undefined) {
@@ -394,17 +602,7 @@ export function validateContract(contract: unknown): ValidationResult {
               errors.push({ path: `${p}.input.finallySteps`, message: "http_workflow finallySteps must be an array" });
             } else {
               inv.input.finallySteps.forEach((step, j) => {
-                const sp = `${p}.input.finallySteps[${j}]`;
-                if (!isObject(step)) {
-                  errors.push({ path: sp, message: "http_workflow finallyStep must be an object" });
-                  return;
-                }
-                if (typeof step.id !== "string" || !step.id.trim()) {
-                  errors.push({ path: `${sp}.id`, message: "http_workflow finallyStep.id must be a non-empty string" });
-                }
-                if (typeof step.path !== "string") {
-                  errors.push({ path: `${sp}.path`, message: "http_workflow finallyStep.path must be a string" });
-                }
+                validateHttpWorkflowStep(step, `${p}.input.finallySteps[${j}]`, "finallyStep", errors);
               });
             }
           }
@@ -423,6 +621,20 @@ export function validateContract(contract: unknown): ValidationResult {
               }
             });
           }
+          if (
+            inv.input.timeoutMs !== undefined &&
+            (typeof inv.input.timeoutMs !== "number" || !Number.isFinite(inv.input.timeoutMs) || inv.input.timeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.timeoutMs`, message: "ws_protocol timeoutMs must be a positive finite number" });
+          }
+          if (
+            inv.input.maxMessageBytes !== undefined &&
+            (typeof inv.input.maxMessageBytes !== "number" ||
+              !Number.isFinite(inv.input.maxMessageBytes) ||
+              inv.input.maxMessageBytes <= 0)
+          ) {
+            errors.push({ path: `${p}.input.maxMessageBytes`, message: "ws_protocol maxMessageBytes must be a positive finite number" });
+          }
         } else if (inv.type === "web_ui_states") {
           if (!Array.isArray(inv.input.checks) || inv.input.checks.length === 0) {
             errors.push({ path: `${p}.input.checks`, message: "web_ui_states requires a non-empty checks array" });
@@ -436,9 +648,30 @@ export function validateContract(contract: unknown): ValidationResult {
               }
             });
           }
-        } else if (inv.type === "http_stream" && inv.input.format !== undefined) {
-          if (typeof inv.input.format !== "string" || !VALID_STREAM_FORMATS.has(inv.input.format)) {
+        } else if (inv.type === "http_stream") {
+          if (
+            inv.input.format !== undefined &&
+            (typeof inv.input.format !== "string" || !VALID_STREAM_FORMATS.has(inv.input.format))
+          ) {
             errors.push({ path: `${p}.input.format`, message: "http_stream format must be 'sse', 'ndjson', or 'auto'" });
+          }
+          if (
+            inv.input.timeoutMs !== undefined &&
+            (typeof inv.input.timeoutMs !== "number" || !Number.isFinite(inv.input.timeoutMs) || inv.input.timeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.timeoutMs`, message: "http_stream timeoutMs must be a positive finite number" });
+          }
+          if (
+            inv.input.maxBytes !== undefined &&
+            (typeof inv.input.maxBytes !== "number" || !Number.isFinite(inv.input.maxBytes) || inv.input.maxBytes <= 0)
+          ) {
+            errors.push({ path: `${p}.input.maxBytes`, message: "http_stream maxBytes must be a positive finite number" });
+          }
+          if (
+            inv.input.maxEvents !== undefined &&
+            (typeof inv.input.maxEvents !== "number" || !Number.isFinite(inv.input.maxEvents) || inv.input.maxEvents <= 0)
+          ) {
+            errors.push({ path: `${p}.input.maxEvents`, message: "http_stream maxEvents must be a positive finite number" });
           }
         } else if (inv.type === "perf_budget") {
           if (inv.input.kind !== undefined && (typeof inv.input.kind !== "string" || !VALID_PERF_BUDGET_KINDS.has(inv.input.kind))) {
@@ -462,11 +695,123 @@ export function validateContract(contract: unknown): ValidationResult {
           ) {
             errors.push({ path: `${p}.input.timeoutMs`, message: "perf_budget timeoutMs must be a positive finite number" });
           }
+        } else if (inv.type === "mcp_protocol") {
+          if (
+            inv.input.op !== undefined &&
+            (typeof inv.input.op !== "string" || !VALID_MCP_OPS.has(inv.input.op))
+          ) {
+            errors.push({
+              path: `${p}.input.op`,
+              message: `mcp_protocol op must be one of ${[...VALID_MCP_OPS].join(", ")}`
+            });
+          }
+          if (
+            inv.input.framing !== undefined &&
+            (typeof inv.input.framing !== "string" || !VALID_MCP_FRAMINGS.has(inv.input.framing))
+          ) {
+            errors.push({
+              path: `${p}.input.framing`,
+              message: `mcp_protocol framing must be one of ${[...VALID_MCP_FRAMINGS].join(", ")}`
+            });
+          }
+          if (inv.input.op === "rpc" || (inv.input.op === undefined && inv.input.method !== undefined)) {
+            if (typeof inv.input.method !== "string" || !inv.input.method.trim()) {
+              errors.push({ path: `${p}.input.method`, message: "mcp_protocol requires a non-empty method string" });
+            }
+          }
+          if (inv.input.op === "raw" && typeof inv.input.rawFrame !== "string") {
+            errors.push({ path: `${p}.input.rawFrame`, message: "mcp_protocol raw op requires a string rawFrame" });
+          }
+          if (
+            inv.input.timeoutMs !== undefined &&
+            (typeof inv.input.timeoutMs !== "number" || !Number.isFinite(inv.input.timeoutMs) || inv.input.timeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.timeoutMs`, message: "mcp_protocol timeoutMs must be a positive finite number" });
+          }
         }
       }
       if (!isObject(inv.expected)) {
         errors.push({ path: `${p}.expected`, message: "expected must be an object" });
       } else {
+        if (inv.expected.normalize !== undefined) {
+          if (!Array.isArray(inv.expected.normalize)) {
+            errors.push({ path: `${p}.expected.normalize`, message: "expected.normalize must be an array of valid NormalizeMode values" });
+          } else {
+            inv.expected.normalize.forEach((mode, j) => {
+              if (typeof mode !== "string" || !VALID_NORMALIZE_MODES.has(mode)) {
+                errors.push({
+                  path: `${p}.expected.normalize[${j}]`,
+                  message: `expected.normalize mode must be one of ${[...VALID_NORMALIZE_MODES].join(", ")}`
+                });
+              }
+            });
+          }
+        }
+        if (inv.type === "http_stream") {
+          const minEv = inv.expected.minEvents;
+          const maxEv = inv.expected.maxEvents;
+          if (minEv !== undefined && (typeof minEv !== "number" || !Number.isFinite(minEv) || minEv < 0)) {
+            errors.push({ path: `${p}.expected.minEvents`, message: "http_stream minEvents must be a finite number >= 0" });
+          }
+          if (maxEv !== undefined && (typeof maxEv !== "number" || !Number.isFinite(maxEv) || maxEv < 0)) {
+            errors.push({ path: `${p}.expected.maxEvents`, message: "http_stream maxEvents must be a finite number >= 0" });
+          }
+          if (
+            typeof minEv === "number" &&
+            Number.isFinite(minEv) &&
+            minEv >= 0 &&
+            typeof maxEv === "number" &&
+            Number.isFinite(maxEv) &&
+            maxEv >= 0 &&
+            minEv > maxEv
+          ) {
+            errors.push({ path: `${p}.expected.minEvents`, message: `http_stream minEvents (${minEv}) cannot exceed maxEvents (${maxEv})` });
+          }
+          if (
+            inv.expected.maxDurationMs !== undefined &&
+            (typeof inv.expected.maxDurationMs !== "number" || !Number.isFinite(inv.expected.maxDurationMs) || inv.expected.maxDurationMs < 0)
+          ) {
+            errors.push({ path: `${p}.expected.maxDurationMs`, message: "http_stream maxDurationMs must be a finite number >= 0" });
+          }
+        }
+        if (inv.type === "ws_protocol") {
+          if (
+            inv.expected.closeCode !== undefined &&
+            (typeof inv.expected.closeCode !== "number" ||
+              !Number.isInteger(inv.expected.closeCode) ||
+              inv.expected.closeCode < 1000 ||
+              inv.expected.closeCode > 4999)
+          ) {
+            errors.push({ path: `${p}.expected.closeCode`, message: "ws_protocol closeCode must be an integer in 1000..4999" });
+          }
+        }
+        if (inv.type === "mcp_protocol") {
+          if (inv.expected.rpcErrorCode !== undefined) {
+            const codeVal = inv.expected.rpcErrorCode;
+            const validSingle = typeof codeVal === "number" && Number.isFinite(codeVal);
+            const validArr =
+              Array.isArray(codeVal) &&
+              codeVal.length > 0 &&
+              codeVal.every((c) => typeof c === "number" && Number.isFinite(c));
+            if (!validSingle && !validArr) {
+              errors.push({
+                path: `${p}.expected.rpcErrorCode`,
+                message: "mcp_protocol rpcErrorCode must be a finite number or non-empty array of finite numbers"
+              });
+            }
+          }
+          if (
+            inv.expected.maxLatencyMs !== undefined &&
+            (typeof inv.expected.maxLatencyMs !== "number" ||
+              !Number.isFinite(inv.expected.maxLatencyMs) ||
+              inv.expected.maxLatencyMs < 0)
+          ) {
+            errors.push({
+              path: `${p}.expected.maxLatencyMs`,
+              message: "mcp_protocol maxLatencyMs must be a finite number >= 0"
+            });
+          }
+        }
         if (inv.type === "perf_budget") {
           for (const key of PERF_BUDGET_NONNEG_KEYS) {
             const v = inv.expected[key];
@@ -1005,6 +1350,9 @@ export function queryJsonPath(obj: unknown, expr: string): JsonPathQueryResult {
   if (typeof expr !== "string" || !expr.startsWith("$") || expr.length > 2048) {
     return { found: false, value: undefined };
   }
+  if (FORBIDDEN_JSON_PATH_RE.test(expr)) {
+    return { found: false, value: undefined, blocked: true };
+  }
   let cur: unknown = obj;
   // Tokenize: .key, ["key"], [0]
   const tokens: Array<string | number> = [];
@@ -1025,12 +1373,16 @@ export function queryJsonPath(obj: unknown, expr: string): JsonPathQueryResult {
     i = re.lastIndex;
   }
   for (const t of tokens) {
+    if (typeof t === "string" && isForbiddenObjectKey(t)) {
+      return { found: false, value: undefined, blocked: true };
+    }
+  }
+  for (const t of tokens) {
     if (cur === null || cur === undefined) return { found: false, value: undefined };
     if (typeof t === "number") {
       if (!Array.isArray(cur) || t < 0 || t >= cur.length) return { found: false, value: undefined };
       cur = cur[t];
     } else {
-      if (isForbiddenObjectKey(t)) return { found: false, value: undefined };
       if (typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, t)) {
         return { found: false, value: undefined };
       }

@@ -23,7 +23,7 @@ import type {
   JsonSchema
 } from "../core/types.js";
 
-const DEFAULT_TIMEOUT = 5000;
+const DEFAULT_TIMEOUT = 15_000;
 const MAX_SUBCOMMANDS = 12;
 const MAX_HOLDOUT_PROBES = 8;
 const MAX_VALUE_FLAG_PROBES = 4;
@@ -237,7 +237,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   for (const p of probeList) {
     if (typeof p === "string") addProbe(splitCommand(p), { name: "custom", explicit: true });
     else if (Array.isArray(p)) addProbe([...p], { name: "custom", explicit: true });
-    else if (p && Array.isArray(p.args)) {
+    else if (p && typeof p === "object" && "args" in p && Array.isArray(p.args)) {
       addProbe(p.args, { name: p.name || "custom", stdin: p.stdin, env: p.env, expected: p.expected, explicit: true });
     }
   }

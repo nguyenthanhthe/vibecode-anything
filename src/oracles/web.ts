@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchBounded } from "../core/http-client.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { isRecordSafe, redactSensitiveText, resolveSafeTargetUrl } from "../core/security.js";
 import { compareRegionsIoU } from "../core/visual.js";
@@ -111,20 +112,14 @@ function buildUrl(base: string, routePath: string): string {
 }
 
 async function fetchRoute(url: string, timeoutMs = 15000, headers?: Record<string, string>): Promise<FetchRouteObservation> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
   const cleanHeaders = filterRuntimeHeaders(headers);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      redirect: "follow",
-      ...(Object.keys(cleanHeaders).length > 0 ? { headers: cleanHeaders } : {})
-    });
-    const html = await res.text();
-    return { status: res.status, title: extractTitle(html), landmarks: extractAllLandmarks(html), html };
-  } finally {
-    clearTimeout(t);
-  }
+  const res = await safeFetchBounded(url, {
+    headers: cleanHeaders,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  const html = res.text;
+  return { status: res.status, title: extractTitle(html), landmarks: extractAllLandmarks(html), html };
 }
 
 function checkLandmarks(
@@ -367,6 +362,7 @@ async function capturePlaywrightResponsiveSnapshots(
 }
 
 async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
+  if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web verification.");
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   let url: string;
@@ -460,6 +456,7 @@ async function verifyRouteWithPlaywright(
   _deps: VerifyDeps,
   pw: PlaywrightLike
 ): Promise<OracleInvariantOutcome> {
+  if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web verification.");
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   let url: string;

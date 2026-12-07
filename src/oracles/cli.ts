@@ -30,11 +30,12 @@ export async function verifyInvariant(
   _deps: VerifyDeps = {}
 ): Promise<OracleInvariantOutcome> {
   const hasArgv = Array.isArray(ctx.targetArgv) && ctx.targetArgv.length > 0;
-  if (!hasArgv && !ctx.target) {
+  const targetCmd = ctx.target;
+  if (!hasArgv && !targetCmd) {
     throw new VibecodeError("TARGET_MISSING", "Missing --target \"<command>\" for CLI verification.");
   }
 
-  const tokens = hasArgv ? [...ctx.targetArgv!] : splitCommand(ctx.target);
+  const tokens = hasArgv ? [...ctx.targetArgv!] : splitCommand(targetCmd!);
   if (tokens.length === 0) throw new VibecodeError("TARGET_MISSING", "Invalid --target command");
   const resolvedTokens = resolveCommandForSandbox(tokens, ctx.cwd);
   const [target, ...baseArgs] = resolvedTokens;
@@ -48,13 +49,14 @@ export async function verifyInvariant(
     ...DETERMINISTIC_CLI_ENV,
     ...(input.env || {})
   };
-  const useFsDiff = input.fsDiff === true || Array.isArray(expected.fsEffects);
+  const useFsDiff = ctx.fsDiff === true || input.fsDiff === true || Array.isArray(expected.fsEffects);
   const rawCwdInput = typeof input.cwd === "string" ? input.cwd.trim() : "";
   const cwd = rawCwdInput && rawCwdInput !== "." ? path.resolve(ctx.cwd || process.cwd(), rawCwdInput) : ctx.cwd;
   if ((rawCwdInput && isInsideVaultDirectory(rawCwdInput)) || (cwd && isInsideVaultDirectory(cwd))) {
     throw new VibecodeError("CONFIG_INVALID", "CLI invariant input.cwd must not point inside a holdout vault directory.");
   }
 
+  const timeoutMs = input.timeoutMs || 20_000;
   let run: CommandExecResult;
   let actualEffects: FsEffectEntry[] | null = null;
   if (useFsDiff) {
@@ -65,7 +67,7 @@ export async function verifyInvariant(
         stdin: input.stdin,
         env,
         cwd: fsSandbox,
-        timeoutMs: input.timeoutMs || 10000,
+        timeoutMs,
         shell: input.shell === true
       });
       const after = takeFsSnapshot(fsSandbox);
@@ -78,7 +80,7 @@ export async function verifyInvariant(
       stdin: input.stdin,
       env,
       cwd,
-      timeoutMs: input.timeoutMs || 10000,
+      timeoutMs,
       shell: input.shell === true
     });
   }
@@ -89,7 +91,7 @@ export async function verifyInvariant(
   const stderr = normalizeText(run.stderr, modes);
 
   if (run.timedOut) {
-    failures.push(`TIMEOUT: command exceeded ${input.timeoutMs || 10000}ms`);
+    failures.push(`TIMEOUT: command exceeded ${timeoutMs}ms`);
   }
   if (run.error && run.exitCode === null) {
     failures.push(`EXEC_ERROR: ${run.error.message}`);

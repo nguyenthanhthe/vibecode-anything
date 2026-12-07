@@ -77,7 +77,9 @@ const LAZY: Record<string, () => Promise<IngestorFn>> = {
   openrpc: async () => (await import("./openrpc.js")).ingestOpenRpc,
   proto: async () => (await import("./proto.js")).ingestProto,
   test: async () => (await import("./test-runner.js")).ingest,
-  android: async () => (await import("./android.js")).ingest
+  android: async () => (await import("./android.js")).ingest,
+  mcp: async () => (await import("./mcp.js")).ingest,
+  stream: async () => (await import("./stream.js")).ingest
 };
 
 export function listDomains(): string[] {
@@ -87,6 +89,7 @@ export function listDomains(): string[] {
 export function detectDomain(source: unknown): Domain {
   if (typeof source !== "string") return "cli";
   const s = source.trim();
+  if (/^wss?:\/\//i.test(s)) return "stream";
   if (/^https?:\/\//i.test(s)) return "web";
   if (fs.existsSync(s)) {
     const st = fs.statSync(s);
@@ -185,8 +188,12 @@ export async function getIngestor(domain: string): Promise<IngestorFn> {
 }
 
 export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
-  const hasFromCommands = typeof options.fromCommands === "string" && options.fromCommands.trim().length > 0;
-  const hasFromHar = typeof options.fromHar === "string" && options.fromHar.trim().length > 0;
+  const effectiveOptions: IngestOptions =
+    options.force !== undefined && options.forceManifest === undefined
+      ? { ...options, forceManifest: options.force }
+      : options;
+  const hasFromCommands = typeof effectiveOptions.fromCommands === "string" && effectiveOptions.fromCommands.trim().length > 0;
+  const hasFromHar = typeof effectiveOptions.fromHar === "string" && effectiveOptions.fromHar.trim().length > 0;
   if (hasFromCommands && hasFromHar) {
     throw new VibecodeError("CONTRACT_INVALID", "Cannot combine --from-commands and --from-har in a single ingest.");
   }
@@ -196,11 +203,11 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   const resolvedSourceHar =
     !hasFromHar &&
     !hasFromCommands &&
-    typeof options.source === "string" &&
-    options.source.trim().length > 0 &&
-    (!options.domain || options.domain === "api")
+    typeof effectiveOptions.source === "string" &&
+    effectiveOptions.source.trim().length > 0 &&
+    (!effectiveOptions.domain || effectiveOptions.domain === "api")
       ? (() => {
-          const candidate = path.resolve(options.cwd || process.cwd(), options.source.trim());
+          const candidate = path.resolve(effectiveOptions.cwd || process.cwd(), effectiveOptions.source.trim());
           if (path.extname(candidate).toLowerCase() !== ".har") return null;
           try {
             return fs.existsSync(candidate) && fs.statSync(candidate).isFile() ? candidate : null;
@@ -213,26 +220,26 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   if (hasFromCommands) {
     domain = "cli";
     const { ingestFromCommands } = await import("./trace.js");
-    result = await ingestFromCommands(options, deps);
+    result = await ingestFromCommands(effectiveOptions, deps);
   } else if (hasFromHar) {
     domain = "api";
     const { ingestFromHar } = await import("./trace.js");
-    result = await ingestFromHar(options, deps);
+    result = await ingestFromHar(effectiveOptions, deps);
   } else if (resolvedSourceHar) {
     domain = "api";
     const { ingestFromHar } = await import("./trace.js");
-    result = await ingestFromHar({ ...options, fromHar: resolvedSourceHar }, deps);
+    result = await ingestFromHar({ ...effectiveOptions, fromHar: resolvedSourceHar }, deps);
   } else {
     let postmanSource: string | null = null;
     let insomniaSource: string | null = null;
     let asyncapiSource: string | null = null;
     let openrpcSource: string | null = null;
     if (
-      typeof options.source === "string" &&
-      options.source.trim().length > 0 &&
-      (!options.domain || options.domain === "api")
+      typeof effectiveOptions.source === "string" &&
+      effectiveOptions.source.trim().length > 0 &&
+      (!effectiveOptions.domain || effectiveOptions.domain === "api")
     ) {
-      const trimmed = options.source.trim();
+      const trimmed = effectiveOptions.source.trim();
       const hasNewline = /[\r\n]/.test(trimmed);
       if (trimmed.startsWith("{")) {
         try {
@@ -250,7 +257,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           // fall through
         }
       } else if (!hasNewline) {
-        const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+        const candidate = path.resolve(effectiveOptions.cwd || process.cwd(), trimmed);
         const ext = path.extname(candidate).toLowerCase();
         if (ext === ".json") {
           try {
@@ -296,31 +303,31 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     if (openrpcSource) {
       domain = "api";
       const { ingestOpenRpc } = await import("./openrpc.js");
-      result = await ingestOpenRpc(options, deps);
+      result = await ingestOpenRpc(effectiveOptions, deps);
     } else if (asyncapiSource) {
       domain = "api";
       const { ingestAsyncApi } = await import("./asyncapi.js");
-      result = await ingestAsyncApi(options, deps);
+      result = await ingestAsyncApi(effectiveOptions, deps);
     } else if (postmanSource) {
       domain = "api";
       const { importPostmanCollection } = await import("./bridges.js");
-      result = await importPostmanCollection(postmanSource, options);
+      result = await importPostmanCollection(postmanSource, effectiveOptions);
     } else if (insomniaSource) {
       domain = "api";
       const { importInsomniaExport } = await import("./api-collections.js");
-      result = await importInsomniaExport(insomniaSource, options, deps);
+      result = await importInsomniaExport(insomniaSource, effectiveOptions, deps);
     } else {
       let routeCurl = false;
       if (
-        typeof options.source === "string" &&
-        options.source.trim().length > 0 &&
-        (!options.domain || options.domain === "api")
+        typeof effectiveOptions.source === "string" &&
+        effectiveOptions.source.trim().length > 0 &&
+        (!effectiveOptions.domain || effectiveOptions.domain === "api")
       ) {
-        const trimmed = options.source.trim();
+        const trimmed = effectiveOptions.source.trim();
         if (isCurlCommandText(trimmed)) {
           routeCurl = true;
         } else if (!/[\r\n]/.test(trimmed)) {
-          const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+          const candidate = path.resolve(effectiveOptions.cwd || process.cwd(), trimmed);
           const ext = path.extname(candidate).toLowerCase();
           if (ext === ".curl" || ext === ".sh" || ext === ".txt") {
             try {
@@ -338,19 +345,19 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       if (routeCurl) {
         domain = "api";
         const { ingestCurl } = await import("./curl.js");
-        result = await ingestCurl(options, deps);
+        result = await ingestCurl(effectiveOptions, deps);
       } else {
         let routeGraphql = false;
         if (
-          typeof options.source === "string" &&
-          options.source.trim().length > 0 &&
-          (!options.domain || options.domain === "api")
+          typeof effectiveOptions.source === "string" &&
+          effectiveOptions.source.trim().length > 0 &&
+          (!effectiveOptions.domain || effectiveOptions.domain === "api")
         ) {
-          const trimmed = options.source.trim();
+          const trimmed = effectiveOptions.source.trim();
           if (isGraphqlSchemaText(trimmed)) {
             routeGraphql = true;
           } else if (!/[\r\n]/.test(trimmed)) {
-            const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+            const candidate = path.resolve(effectiveOptions.cwd || process.cwd(), trimmed);
             const ext = path.extname(candidate).toLowerCase();
             if (ext === ".graphql" || ext === ".gql") {
               routeGraphql = true;
@@ -390,19 +397,19 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         if (routeGraphql) {
           domain = "api";
           const { ingestGraphql } = await import("./graphql.js");
-          result = await ingestGraphql(options, deps);
+          result = await ingestGraphql(effectiveOptions, deps);
         } else {
           let routeHttpFile = false;
           if (
-            typeof options.source === "string" &&
-            options.source.trim().length > 0 &&
-            (!options.domain || options.domain === "api")
+            typeof effectiveOptions.source === "string" &&
+            effectiveOptions.source.trim().length > 0 &&
+            (!effectiveOptions.domain || effectiveOptions.domain === "api")
           ) {
-            const trimmed = options.source.trim();
+            const trimmed = effectiveOptions.source.trim();
             if (isHttpFileText(trimmed)) {
               routeHttpFile = true;
             } else if (!/[\r\n]/.test(trimmed)) {
-              const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+              const candidate = path.resolve(effectiveOptions.cwd || process.cwd(), trimmed);
               const ext = path.extname(candidate).toLowerCase();
               if (ext === ".http" || ext === ".rest") {
                 routeHttpFile = true;
@@ -422,19 +429,19 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
           if (routeHttpFile) {
             domain = "api";
             const { ingestHttpFile } = await import("./http-file.js");
-            result = await ingestHttpFile(options, deps);
+            result = await ingestHttpFile(effectiveOptions, deps);
           } else {
             let routeBruno = false;
             if (
-              typeof options.source === "string" &&
-              options.source.trim().length > 0 &&
-              (!options.domain || options.domain === "api")
+              typeof effectiveOptions.source === "string" &&
+              effectiveOptions.source.trim().length > 0 &&
+              (!effectiveOptions.domain || effectiveOptions.domain === "api")
             ) {
-              const trimmed = options.source.trim();
+              const trimmed = effectiveOptions.source.trim();
               if (isBrunoFileText(trimmed)) {
                 routeBruno = true;
               } else if (!/[\r\n]/.test(trimmed)) {
-                const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+                const candidate = path.resolve(effectiveOptions.cwd || process.cwd(), trimmed);
                 const ext = path.extname(candidate).toLowerCase();
                 if (ext === ".bru") {
                   routeBruno = true;
@@ -456,19 +463,19 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
             if (routeBruno) {
               domain = "api";
               const { ingestBrunoCollection } = await import("./api-collections.js");
-              result = await ingestBrunoCollection(options.source || "", options, deps);
+              result = await ingestBrunoCollection(effectiveOptions.source || "", effectiveOptions, deps);
             } else {
               let routeProto = false;
               if (
-                typeof options.source === "string" &&
-                options.source.trim().length > 0 &&
-                (!options.domain || options.domain === "api")
+                typeof effectiveOptions.source === "string" &&
+                effectiveOptions.source.trim().length > 0 &&
+                (!effectiveOptions.domain || effectiveOptions.domain === "api")
               ) {
-                const trimmed = options.source.trim();
+                const trimmed = effectiveOptions.source.trim();
                 if (isProtoSchemaText(trimmed)) {
                   routeProto = true;
                 } else if (!/[\r\n]/.test(trimmed)) {
-                  const candidate = path.resolve(options.cwd || process.cwd(), trimmed);
+                  const candidate = path.resolve(effectiveOptions.cwd || process.cwd(), trimmed);
                   const ext = path.extname(candidate).toLowerCase();
                   if (ext === ".proto") {
                     routeProto = true;
@@ -488,11 +495,18 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
               if (routeProto) {
                 domain = "api";
                 const { ingestProto } = await import("./proto.js");
-                result = await ingestProto(options, deps);
+                result = await ingestProto(effectiveOptions, deps);
               } else {
-                domain = options.domain || detectDomain(options.source);
+                const hasSource = typeof effectiveOptions.source === "string" && effectiveOptions.source.trim().length > 0;
+                const hasApiFlow =
+                  effectiveOptions.flow !== undefined &&
+                  effectiveOptions.flow !== null &&
+                  (Array.isArray(effectiveOptions.flow) ||
+                    (typeof effectiveOptions.flow === "object" &&
+                      Array.isArray((effectiveOptions.flow as { steps?: unknown }).steps)));
+                domain = effectiveOptions.domain || (!hasSource && hasApiFlow ? "api" : detectDomain(effectiveOptions.source));
                 const fn = await getIngestor(domain);
-                result = await fn(options, deps);
+                result = await fn(effectiveOptions, deps);
               }
             }
           }

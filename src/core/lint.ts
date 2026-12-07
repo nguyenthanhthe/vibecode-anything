@@ -483,9 +483,22 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
         ...input.steps,
         ...(Array.isArray(input.finallySteps) ? input.finallySteps : [])
       ];
-      return allSteps.some(
-        (step) => isObject(step) && isObject(step.expected) && hasHttpExpectation(step.expected)
-      );
+      return allSteps.some((step) => {
+        if (!isObject(step)) return false;
+        if (isObject(step.expected) && hasHttpExpectation(step.expected)) return true;
+        if (
+          isObject(step.poll) &&
+          (isNonEmptyArray(step.poll.untilJsonPath) ||
+            isNonEmptyString(step.poll.untilBodyContains) ||
+            isNonEmptyArray(step.poll.untilBodyContains))
+        ) {
+          return true;
+        }
+        if (isObject(step.callback) && isNonEmptyObject(step.callback.hmac)) {
+          return true;
+        }
+        return false;
+      });
     }
 
     case "http_stream":
@@ -614,6 +627,31 @@ function hasMeaningfulAssertion(type: string, expected: Record<string, unknown>,
         typeof expected.durationMs === "number"
       );
 
+    case "mcp_protocol":
+      return (
+        isNonEmptyString(expected.protocolVersion) ||
+        isNonEmptyArray(expected.protocolVersion) ||
+        isNonEmptyArray(expected.capabilities) ||
+        isNonEmptyObject(expected.serverInfo) ||
+        isNonEmptyArray(expected.tools) ||
+        isNonEmptyArray(expected.exactToolNames) ||
+        isNonEmptyArray(expected.resources) ||
+        isNonEmptyArray(expected.exactResourceUris) ||
+        isNonEmptyArray(expected.prompts) ||
+        isNonEmptyArray(expected.exactPromptNames) ||
+        expected.expectRpcError === true ||
+        typeof expected.rpcErrorCode === "number" ||
+        isNonEmptyArray(expected.rpcErrorCode) ||
+        expected.expectToolIsError === true ||
+        expected.allowToolOrRpcError === true ||
+        isNonEmptyObject(expected.jsonSchema) ||
+        expected.jsonSubset !== undefined ||
+        isNonEmptyArray(expected.jsonPaths) ||
+        typeof expected.textExact === "string" ||
+        isNonEmptyArray(expected.textContains) ||
+        expected.mustSurviveAfter === true
+      );
+
     case "plugin_svg_a11y":
     case "plugin_state_file":
       return isNonEmptyObject(expected) || isNonEmptyObject(input);
@@ -688,6 +726,43 @@ function auditPerfBudgetSecrets(
         });
       }
     }
+  }
+}
+
+function auditHttpWorkflowHmac(
+  input: Record<string, unknown>,
+  inputPath: string,
+  invId: string,
+  issues: ContractLintIssue[]
+): void {
+  const alreadyFlagged = (p: string): boolean => issues.some((i) => i.code === "SECRET_EXPOSED" && i.path === p);
+  const checkHmac = (hmacObj: unknown, hmacPath: string, label: string): void => {
+    if (!isObject(hmacObj)) return;
+    const secretVal = hmacObj.secret;
+    if (typeof secretVal !== "string" || secretVal.trim().length === 0 || isSafePlaceholder(secretVal)) return;
+    const secretPath = `${hmacPath}.secret`;
+    if (alreadyFlagged(secretPath)) return;
+    issues.push({
+      code: "SECRET_EXPOSED",
+      severity: "error",
+      path: secretPath,
+      message: `http_workflow ${label} in "${sanitizeLine(invId)}" contains an inline hardcoded HMAC secret.`,
+      suggestion: 'Use "secretVar" (or "{{vars.NAME}}") instead of an inline literal secret, and pass it at runtime via --var NAME=... or VIBECODE_VAR_NAME.'
+    });
+  };
+  for (const listKey of ["steps", "finallySteps"] as const) {
+    const stepList = input[listKey];
+    if (!Array.isArray(stepList)) continue;
+    stepList.forEach((step, j) => {
+      if (!isObject(step)) return;
+      const sp = `${inputPath}.${listKey}[${j}]`;
+      if (isObject(step.hmacSign)) {
+        checkHmac(step.hmacSign, `${sp}.hmacSign`, `${listKey}[${j}].hmacSign.secret`);
+      }
+      if (isObject(step.callback) && isObject(step.callback.hmac)) {
+        checkHmac(step.callback.hmac, `${sp}.callback.hmac`, `${listKey}[${j}].callback.hmac.secret`);
+      }
+    });
   }
 }
 
@@ -1010,6 +1085,9 @@ export function lintContract(contract: unknown, options: ContractLintOptions = {
       }
       if (inv.type === "perf_budget" && isObject(inv.input)) {
         auditPerfBudgetSecrets(inv.input, `${basePath}.input`, invId, issues);
+      }
+      if (inv.type === "http_workflow" && isObject(inv.input)) {
+        auditHttpWorkflowHmac(inv.input, `${basePath}.input`, invId, issues);
       }
 
       // e. DUPLICATE_PROBE

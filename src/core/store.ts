@@ -4,6 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { VibecodeError, errorCode, errorMessage } from "./errors.js";
 import { normalizeContract, assertValidContract } from "./schema.js";
+import {
+  STRICT_CONTROL_CHARS_RE,
+  isInsideVaultDirectory,
+  resolvePathViaExistingAncestor,
+  sanitizeSingleLine
+} from "./security.js";
 import type { ContractV02, Invariant, ParityReport, WorkspacePaths } from "./types.js";
 
 export const CONTRACT_DIR = ".vibecode";
@@ -53,9 +59,151 @@ export function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
 }
 
+function statRegularFileOrMissing(filePath: string, label: string): "exists" | "missing" {
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(filePath);
+  } catch (err: unknown) {
+    if (errorCode(err) === "ENOENT") return "missing";
+    throw new VibecodeError("CONTRACT_INVALID", `Failed to inspect ${label}: ${errorMessage(err)}`);
+  }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    throw new VibecodeError("CONTRACT_INVALID", `Refusing to read symlinked or non-regular ${label}.`);
+  }
+  return "exists";
+}
+
+function assertNotSymlinkTarget(resolvedPath: string): void {
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(resolvedPath);
+  } catch (err: unknown) {
+    if (errorCode(err) === "ENOENT") return;
+    throw new VibecodeError("CONTRACT_INVALID", `Failed to inspect output path: ${errorMessage(err)}`);
+  }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    throw new VibecodeError("CONTRACT_INVALID", "Refusing to write to symlinked or non-regular file target.");
+  }
+}
+
+export function writeTextFileAtomically(
+  filePath: string,
+  content: string,
+  options: {
+    mode?: number;
+    allowVaultTarget?: boolean;
+    beforeRename?: (resolvedPath: string, tmpPath: string) => void;
+  } = {}
+): string {
+  if (typeof filePath !== "string" || !filePath.trim() || STRICT_CONTROL_CHARS_RE.test(filePath)) {
+    throw new VibecodeError("CONTRACT_INVALID", "Output file path is invalid.");
+  }
+  const resolved = path.resolve(filePath);
+  assertNotSymlinkTarget(resolved);
+
+  if (options.allowVaultTarget !== true) {
+    if (isInsideVaultDirectory(resolved)) {
+      throw new VibecodeError("CONTRACT_INVALID", "Refusing to write inside holdout vault directory.");
+    }
+    const viaAncestor = resolvePathViaExistingAncestor(resolved);
+    if (!viaAncestor || isInsideVaultDirectory(viaAncestor)) {
+      throw new VibecodeError("CONTRACT_INVALID", "Refusing to write through symlinked or vault ancestor directory.");
+    }
+  }
+
+  ensureDir(path.dirname(resolved));
+  assertNotSymlinkTarget(resolved);
+
+  const rand = crypto.randomBytes(6).toString("hex");
+  const tmpPath = `${resolved}.${process.pid}.${rand}.tmp`;
+  const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow;
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tmpPath, flags, options.mode ?? 0o666);
+    const buf = Buffer.from(content, "utf8");
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += fs.writeSync(fd, buf, offset, buf.length - offset);
+    }
+    fs.closeSync(fd);
+    fd = null;
+    options.beforeRename?.(resolved, tmpPath);
+    fs.renameSync(tmpPath, resolved);
+    return resolved;
+  } catch (err: unknown) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
+}
+
+export interface WriteExportOutputOptions {
+  mode?: number;
+  allowVaultTarget?: boolean;
+  beforeRename?: (resolvedPath: string, tmpPath: string) => void;
+  label?: string;
+}
+
+/** Validates export output path (rejecting empty/NUL/directory/symlink/vault targets) and atomically writes rendered content. */
+export function writeExportOutputFile(
+  fnName: string,
+  outPath: unknown,
+  render: string | (() => string),
+  options: WriteExportOutputOptions = {}
+): string {
+  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0") || STRICT_CONTROL_CHARS_RE.test(outPath)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fnName} requires a valid non-empty outPath without NUL bytes.`
+    );
+  }
+  const resolvedOut = path.resolve(outPath.trim());
+  let lstat: fs.Stats | null = null;
+  try {
+    lstat = fs.lstatSync(resolvedOut);
+  } catch (err: unknown) {
+    if (errorCode(err) !== "ENOENT") {
+      throw new VibecodeError("CONTRACT_INVALID", `Failed to inspect output path: ${errorMessage(err)}`);
+    }
+  }
+  if (lstat) {
+    if (lstat.isSymbolicLink()) {
+      throw new VibecodeError("CONTRACT_INVALID", "Refusing to write to symlinked or non-regular file target.");
+    }
+    if (lstat.isDirectory()) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Cannot write ${options.label ?? "output"}: "${sanitizeSingleLine(resolvedOut, 240)}" is a directory.`,
+        { fallbackHint: "Pass a file path rather than a directory." }
+      );
+    }
+    if (!lstat.isFile()) {
+      throw new VibecodeError("CONTRACT_INVALID", "Refusing to write to symlinked or non-regular file target.");
+    }
+  }
+  const content = typeof render === "function" ? render() : render;
+  return writeTextFileAtomically(resolvedOut, content, {
+    ...(options.mode !== undefined ? { mode: options.mode } : {}),
+    ...(options.allowVaultTarget !== undefined ? { allowVaultTarget: options.allowVaultTarget } : {}),
+    ...(options.beforeRename ? { beforeRename: options.beforeRename } : {})
+  });
+}
+
 export function readContract(cwd = process.cwd()): ContractV02 {
   const { contractPath } = resolveWorkspace(cwd);
-  if (!fs.existsSync(contractPath)) {
+  if (statRegularFileOrMissing(contractPath, CONTRACT_FILE) === "missing") {
     throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything init' first.`);
   }
   let raw: unknown;
@@ -71,13 +219,14 @@ export function readContract(cwd = process.cwd()): ContractV02 {
 
 export function readRawContract(cwd = process.cwd()): unknown {
   const { contractPath } = resolveWorkspace(cwd);
-  if (!fs.existsSync(contractPath)) {
+  if (statRegularFileOrMissing(contractPath, CONTRACT_FILE) === "missing") {
     throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything init' first.`);
   }
   return JSON.parse(fs.readFileSync(contractPath, "utf8"));
 }
 
 function parseHoldoutsFile(filePath: string, label: string): Invariant[] {
+  statRegularFileOrMissing(filePath, label);
   let text: string;
   try {
     text = fs.readFileSync(filePath, "utf8");
@@ -106,14 +255,9 @@ function parseHoldoutsFile(filePath: string, label: string): Invariant[] {
 }
 
 function writeHoldoutsFile(holdoutsPath: string, schemaVersion: string, invariants: Invariant[]): void {
-  ensureDir(path.dirname(holdoutsPath));
-  const holdoutsTmp = holdoutsPath + ".tmp";
-  fs.writeFileSync(
-    holdoutsTmp,
-    JSON.stringify({ schemaVersion, invariants }, null, 2) + "\n",
-    "utf8"
-  );
-  fs.renameSync(holdoutsTmp, holdoutsPath);
+  writeTextFileAtomically(holdoutsPath, JSON.stringify({ schemaVersion, invariants }, null, 2) + "\n", {
+    allowVaultTarget: true
+  });
 }
 
 export function writeContract(
@@ -151,9 +295,7 @@ export function writeContract(
     ...(visibleSlices ? { slices: visibleSlices } : {})
   };
 
-  const tmp = contractPath + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(visibleContract, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, contractPath);
+  writeTextFileAtomically(contractPath, JSON.stringify(visibleContract, null, 2) + "\n");
 
   if (legacyHoldoutsPath && fs.existsSync(legacyHoldoutsPath)) {
     if (holdouts.length === 0 && (!replaceHoldouts || preserveHoldouts) && !fs.existsSync(holdoutsPath)) {
@@ -180,10 +322,10 @@ export function writeContract(
 
 export function readHoldouts(cwd = process.cwd()): Invariant[] {
   const { holdoutsPath, legacyHoldoutsPath } = resolveWorkspace(cwd);
-  if (fs.existsSync(holdoutsPath)) {
+  if (statRegularFileOrMissing(holdoutsPath, "holdout vault") === "exists") {
     return parseHoldoutsFile(holdoutsPath, "holdout vault");
   }
-  if (legacyHoldoutsPath && fs.existsSync(legacyHoldoutsPath)) {
+  if (legacyHoldoutsPath && statRegularFileOrMissing(legacyHoldoutsPath, HOLDOUTS_FILE) === "exists") {
     return parseHoldoutsFile(legacyHoldoutsPath, HOLDOUTS_FILE);
   }
   return [];
@@ -218,16 +360,12 @@ export function saveArtifact(bufferOrPath: Buffer | Uint8Array | string, relName
 
 export function writeLastReport(report: ParityReport, cwd = process.cwd()): string {
   const { reportPath } = resolveWorkspace(cwd);
-  ensureDir(path.dirname(reportPath));
-  const tmp = reportPath + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(report, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, reportPath);
-  return reportPath;
+  return writeTextFileAtomically(reportPath, JSON.stringify(report, null, 2) + "\n");
 }
 
 export function readLastReport(cwd = process.cwd()): ParityReport | null {
   const { reportPath } = resolveWorkspace(cwd);
-  if (!fs.existsSync(reportPath)) return null;
+  if (statRegularFileOrMissing(reportPath, LAST_REPORT_FILE) === "missing") return null;
   try {
     return JSON.parse(fs.readFileSync(reportPath, "utf8")) as ParityReport;
   } catch {

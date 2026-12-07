@@ -3,11 +3,11 @@
  * persisted at `.vibecode/trends.ndjson`.
  */
 
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorCode } from "../core/errors.js";
 import {
+  ANSI,
   STRICT_CONTROL_CHARS_RE,
   clampInt,
   isForbiddenObjectKey,
@@ -18,9 +18,10 @@ import {
   safeIsArray,
   safeLength,
   safeString,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  styleAnsi
 } from "../core/security.js";
-import { readContract, readHoldouts } from "../core/store.js";
+import { readContract, readHoldouts, writeTextFileAtomically } from "../core/store.js";
 import type { GateStatus, InvariantStatus, ParityReport } from "../core/types.js";
 
 export const TRENDS_FILE = ".vibecode/trends.ndjson";
@@ -146,16 +147,6 @@ const VALID_INVARIANT_STATUSES: ReadonlySet<InvariantStatus> = new Set([
   "error"
 ]);
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const isRecord = isRecordSafe;
 
@@ -245,9 +236,7 @@ function formatSignedMs(delta: number): string {
   return `${safe > 0 ? "+" : ""}${safe}ms`;
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function computeMedian(values: readonly number[]): number {
   const finite: number[] = [];
@@ -902,26 +891,13 @@ export function appendTrendEntry(
 
   fs.mkdirSync(vibecodeDir, { recursive: true });
   checkSymlinkConfinement(vibecodeDir, realCwd, ".vibecode directory");
-
-  const tmpPath = `${trendsPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  let wroteTmp = false;
-  try {
-    fs.writeFileSync(tmpPath, payload, { encoding: "utf8", flag: "wx" });
-    wroteTmp = true;
-    // Re-verify confinement right before atomic swap to narrow TOCTOU windows.
-    checkSymlinkConfinement(vibecodeDir, realCwd, ".vibecode directory");
-    checkSymlinkConfinement(trendsPath, realCwd, TRENDS_FILE);
-    fs.renameSync(tmpPath, trendsPath);
-  } catch (err: unknown) {
-    if (wroteTmp) {
-      try {
-        fs.rmSync(tmpPath, { force: true });
-      } catch {
-        // ignore temp file cleanup error
-      }
+  checkSymlinkConfinement(trendsPath, realCwd, TRENDS_FILE);
+  writeTextFileAtomically(trendsPath, payload, {
+    beforeRename: () => {
+      checkSymlinkConfinement(vibecodeDir, realCwd, ".vibecode directory");
+      checkSymlinkConfinement(trendsPath, realCwd, TRENDS_FILE);
     }
-    throw err;
-  }
+  });
 
   return {
     path: trendsPath,

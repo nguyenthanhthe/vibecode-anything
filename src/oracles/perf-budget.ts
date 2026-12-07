@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchResponse, type SafeFetchResponseResult } from "../core/http-client.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim, killProcessTree, splitCommand } from "../core/exec.js";
 import {
   DETERMINISTIC_CLI_ENV,
@@ -772,15 +773,19 @@ async function measureHttpRun(
     ctrl.abort();
   }, options.timeoutMs);
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let fetchResult: SafeFetchResponseResult | null = null;
   const started = performance.now();
 
   try {
-    const res = await fetch(url, {
+    fetchResult = await safeFetchResponse(url, {
       method: options.method,
       headers: options.headers,
       body: options.body,
+      timeoutMs: options.timeoutMs + 50,
+      redirectPolicy: "same-origin",
       signal: ctrl.signal
     });
+    const res = fetchResult.response;
 
     let bytes = 0;
     let exceededCap = false;
@@ -846,6 +851,7 @@ async function measureHttpRun(
         // ignore already released lock
       }
     }
+    fetchResult?.cleanup();
   }
 }
 

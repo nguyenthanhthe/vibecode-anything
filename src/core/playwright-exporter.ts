@@ -1,7 +1,12 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
+import {
+  FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader } from "../ingestors/trace.js";
 import type {
   ContractV02,
@@ -48,20 +53,11 @@ const SUGGESTED_FILENAME = "vibecode-contract.spec.ts";
 const EXPORTABLE_TYPES = new Set<string>(["web_route", "web_flow", "web_network", "http"]);
 const VALID_WAIT_UNTIL = new Set<string>(["load", "domcontentloaded", "networkidle", "commit"]);
 
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
-
-const SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
-
-const SENSITIVE_QUERY_PARAM_RE =
-  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
-
 const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credentials?|bearer)$/i;
 
 const SENSITIVE_SELECTOR_RE = /(?:type\s*=\s*["']?password|password|passwd|secret|token|api[-_]?key|auth)/i;
 
-const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`<>]*\.vibecode-vault[^\s"'`<>]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
 const BEARER_OR_BASIC_VALUE_RE = /^\s*(?:bearer|basic)\s+\S+/i;
@@ -174,21 +170,15 @@ type PreparedPlaywrightSpec =
   | PreparedWebNetworkSpec
   | PreparedHttpSpec;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
 
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
-  return SENSITIVE_QUERY_PARAM_RE.test(String(name).trim());
-}
-
-function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
+  return isSensitiveQueryParamName(name);
 }
 
 function sanitizeFragment(rawFragment: string): string {
@@ -1574,39 +1564,19 @@ export function writePlaywrightTests(
   contract: ContractV02,
   options: WritePlaywrightOptions
 ): WritePlaywrightResult {
-  if (
-    !isRecord(options) ||
-    typeof options.outPath !== "string" ||
-    !options.outPath.trim() ||
-    options.outPath.includes("\0")
-  ) {
+  if (!isRecord(options)) {
     throw new VibecodeError("CONTRACT_INVALID", "writePlaywrightTests requires a valid non-empty outPath.");
   }
-
-  const result = exportPlaywrightTests(contract, options);
-  const resolvedOut = path.resolve(options.outPath.trim());
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportPlaywrightResult;
+  const resolvedOut = writeExportOutputFile(
+    "writePlaywrightTests",
+    options.outPath,
+    () => {
+      result = exportPlaywrightTests(contract, options);
+      return result.code;
+    },
+    { label: "Playwright tests" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.code, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut

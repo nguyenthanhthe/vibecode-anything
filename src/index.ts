@@ -88,6 +88,20 @@ export type {
   ParsedOpenRpcParam,
   ParsedOpenRpcSpec
 } from "./ingestors/openrpc.js";
+export {
+  ingest as ingestMcp,
+  parseMcpProbeSpec
+} from "./ingestors/mcp.js";
+export type { ParsedMcpProbeSpec } from "./ingestors/mcp.js";
+export {
+  DEFAULT_STREAM_MAX_BYTES,
+  DEFAULT_STREAM_MAX_EVENTS,
+  DEFAULT_STREAM_TIMEOUT_MS,
+  DEFAULT_WS_MAX_MESSAGE_BYTES,
+  ingest as ingestStream,
+  parseStreamProbeSpec
+} from "./ingestors/stream.js";
+export type { ParsedStreamProbeSpec } from "./ingestors/stream.js";
 
 // Oracles
 export {
@@ -96,6 +110,10 @@ export {
   verifyContract,
   verifyInvariant
 } from "./oracles/index.js";
+export {
+  verifyInvariant as verifyMcpInvariant,
+  verifyMcpProtocol
+} from "./oracles/mcp.js";
 export {
   evaluateStaticUiStates,
   verifyUiStates
@@ -137,6 +155,11 @@ export type {
   WorkflowStepRecord,
   WorkflowStepSummary
 } from "./oracles/http-workflow.js";
+export type {
+  HttpWorkflowCallbackSpec,
+  HttpWorkflowHmacSpec,
+  HttpWorkflowPollSpec
+} from "./core/types.js";
 export {
   decodeWsFrames,
   encodeWsClientFrame,
@@ -501,7 +524,9 @@ export type {
   FormatPrettyMockServerOptions,
   MockRouteSpec,
   MockServerHandle,
-  MockServerOptions
+  MockServerOptions,
+  MockWsRouteSpec,
+  MockWsStepSpec
 } from "./core/mock-server.js";
 export {
   diffContracts,
@@ -584,11 +609,14 @@ export {
   MAX_ROUTE_FILE_BYTES,
   extractFileSystemRoutes,
   extractRoutesFromSource,
+  extractStreamHintsFromSource,
   safeReadTextFile
 } from "./discovery/routes.js";
 export type {
   DiscoveredRoute,
-  RouteKind
+  DiscoveredStreamHint,
+  RouteKind,
+  StreamHintKind
 } from "./discovery/routes.js";
 export {
   DEFAULT_MAX_DEPTH,
@@ -807,12 +835,14 @@ export {
 // Semantic visual verification, WCAG 2.1 contrast & design tokens
 export {
   VALID_VERIFY_MODES,
+  VALID_WCAG_LEVELS,
   applyVerifyModeToInvariant,
   auditWcagContrast,
   computeContrastRatio,
   computeRelativeLuminance,
   extractDesignTokens,
   formatPrettyWcagAudit,
+  normalizeWcagLevel,
   parseHexColor,
   rgbToHex
 } from "./core/visual-semantic.js";
@@ -928,4 +958,87 @@ export type { AdbDeviceEntry, AndroidCrashCheckResult, AndroidSourceSpec, UiAuto
 export { ingest as ingestAndroid } from "./ingestors/android.js";
 export { verifyAndroidApp, verifyAndroidVisual, verifyInvariant as verifyAndroidInvariant } from "./oracles/android.js";
 export { extractSkillVersion, isSkillVersionStale } from "./core/doctor.js";
+
+// Live HTTP/API traffic recording proxy
+export {
+  DEFAULT_RECORD_HOST,
+  DEFAULT_RECORD_OUT_PATH,
+  DEFAULT_RECORD_UPSTREAM_TIMEOUT_MS,
+  MAX_RECORD_BODY_BYTES,
+  MAX_RECORD_REQUESTS,
+  RECORD_LOOP_GUARD_HEADER,
+  buildHarFromRecorded,
+  createRecordingProxy,
+  formatPrettyRecordProxy,
+  isBlockedUpstreamIp,
+  normalizeRoutePrefixes,
+  resolveSafeRecordOutPath,
+  startRecordingProxy,
+  validateUpstreamUrl
+} from "./core/record-proxy.js";
+export type {
+  BuildRecordedHarOptions,
+  BuildRecordedHarResult,
+  CreatedRecordingProxy,
+  FormatPrettyRecordProxyOptions,
+  RecordProxyOptions,
+  RecordProxyStopReason,
+  RecordProxySummary,
+  RecordedExchange,
+  RunningRecordingProxy
+} from "./core/record-proxy.js";
+
+// Managed candidate server lifecycle (--serve / --wait-on / --serve-timeout)
+export {
+  DEFAULT_SERVE_POLL_INTERVAL_MS,
+  DEFAULT_SERVE_TIMEOUT_MS,
+  MAX_SERVE_OUTPUT_TAIL_BYTES,
+  MAX_SERVE_TIMEOUT_MS,
+  MIN_SERVE_TIMEOUT_MS,
+  startManagedServe,
+  validateServeCommand,
+  validateWaitOnTarget,
+  withManagedServe
+} from "./core/serve.js";
+export type {
+  ManagedServeHandle,
+  ManagedServeOptions,
+  WaitOnTarget
+} from "./core/serve.js";
+
+// Instant live A/B differential comparison (compare / vibecode_compare)
+export {
+  VALID_COMPARE_NORMALIZE_MODES,
+  applyNormalizeModesToInvariants,
+  compareLiveTargets,
+  formatPrettyCompare,
+  parseNormalizeModes
+} from "./core/compare.js";
+export type {
+  CompareDeps,
+  CompareOptions,
+  CompareResult,
+  CompareSummary,
+  FormatPrettyCompareOptions
+} from "./core/compare.js";
+
+// Stdio JSON-RPC 2.0 MCP differential client
+export {
+  DEFAULT_MCP_TIMEOUT_MS,
+  MAX_MCP_CATALOG_ITEMS,
+  MAX_MCP_FRAME_BYTES,
+  MAX_MCP_GARBAGE_BYTES,
+  MAX_MCP_HEADER_BYTES,
+  MAX_MCP_JSON_DEPTH,
+  MAX_MCP_PAGINATION_PAGES,
+  MAX_MCP_STDERR_BYTES,
+  MAX_MCP_STDOUT_BUFFER_BYTES,
+  MAX_MCP_TIMEOUT_MS,
+  MIN_MCP_TIMEOUT_MS,
+  SUPPORTED_MCP_PROTOCOL_VERSIONS,
+  connectMcpClient,
+  sanitizeMcpJsonValue,
+  validateMcpCmdShimTokens
+} from "./core/mcp-client.js";
+
 

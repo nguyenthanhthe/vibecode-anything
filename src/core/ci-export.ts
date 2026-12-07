@@ -1,8 +1,15 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
 import { serializeYaml } from "./openapi-export.js";
+import {
+  ANSI,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths as sharedRedactVaultPaths,
+  styleAnsi
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type { ContractV02 } from "./types.js";
 
@@ -57,7 +64,6 @@ const MAX_PRETTY_SLICES = 12;
 const MAX_PRETTY_WARNINGS = 10;
 
 const VALID_FORMATS = new Set<string>(["github-actions", "gitlab-ci", "makefile"]);
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 const SAFE_NODE_VERSION_RE = /^v?([1-9]\d?(?:\.\d{1,3}){0,2})$/;
 
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
@@ -72,9 +78,6 @@ const SENSITIVE_QUERY_NAME_RE =
 
 const AUTH_SCHEME_VALUE_RE =
   /(?:^|\s)(?:bearer|basic|token|apikey|oauth|hmac)\s+\S+|(?:^|\s)digest\s+(?:[a-z0-9_-]+=(?:[^\s,"'`<>]+|"(?:\\.|[^"\\\r\n])*")|[a-z0-9._~+/:-]{6,})/i;
-
-const VAULT_PATH_RE =
-  /(?:~|[A-Za-z]:|\\\\[^\s"'`<>]+)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 
 const URL_IN_TEXT_RE =
   /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?<=^|[\s"'`(\[{=,;|])\/\/)[^\s"'`<>]+/g;
@@ -111,22 +114,8 @@ const REPORT_ARTIFACT_PATHS = [
   ".vibecode/last-report.json"
 ] as const;
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function stripControlsAndBidi(raw: string): string {
   return String(raw)
@@ -138,7 +127,7 @@ function stripControlsAndBidi(raw: string): string {
 function isSensitiveHeaderName(name: string): boolean {
   const normalized = stripControlsAndBidi(name).trim();
   if (!normalized) return false;
-  return isSensitiveHeader(normalized) || SENSITIVE_HEADER_NAME_RE.test(normalized);
+  return isSensitiveHeader(normalized) || sharedIsSensitiveHeaderName(normalized) || SENSITIVE_HEADER_NAME_RE.test(normalized);
 }
 
 function isSensitiveQueryName(name: string): boolean {
@@ -146,6 +135,7 @@ function isSensitiveQueryName(name: string): boolean {
   if (!normalized) return false;
   return (
     isSensitiveQueryParam(normalized) ||
+    isSensitiveQueryParamName(normalized) ||
     SENSITIVE_QUERY_NAME_RE.test(normalized) ||
     isSensitiveHeaderName(normalized)
   );
@@ -156,7 +146,7 @@ function hasAuthSchemeValue(value: string): boolean {
 }
 
 function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT]");
+  return sharedRedactVaultPaths(text, "[REDACTED_VAULT]");
 }
 
 function stripUntrustedExpressions(text: string): string {
@@ -894,55 +884,23 @@ export function writeCiPipeline(
   outPath: string,
   options: ExportCiOptions = {}
 ): ExportCiResult {
-  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0")) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeCiPipeline requires a valid non-empty outPath without NUL bytes.",
-      { fallbackHint: "Pass a file path such as .github/workflows/vibecode-parity.yml." }
-    );
-  }
-
-  const resolvedOut = path.resolve(outPath.trim());
-  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `Cannot write CI pipeline: "${sanitizeUntrustedSingleLine(resolvedOut, 240)}" is a directory.`,
-      { fallbackHint: "Pass a file path rather than a directory." }
-    );
-  }
-
-  const result = exportCiPipeline(contract, options);
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportCiResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeCiPipeline",
+    outPath,
+    () => {
+      result = exportCiPipeline(contract, options);
+      return result.content;
+    },
+    { label: "CI pipeline" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 /**
  * Format a concise, sanitized terminal summary for a CI pipeline export result.

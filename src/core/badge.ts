@@ -2,10 +2,15 @@
  * Zero-dependency GitHub parity SVG badge and PR/CI Markdown summary generators.
  */
 
-import fs from "node:fs";
-import path from "node:path";
-import { redactSensitiveText as redactCoreSensitiveText } from "./security.js";
-import { ensureDir } from "./store.js";
+import {
+  escapeXml,
+  getSafeHoldoutHint,
+  isHoldoutResultRecord,
+  normalizeReportSingleLine,
+  redactSensitiveTextWithOptions,
+  summarizeVisibleIssue
+} from "./security.js";
+import { writeTextFileAtomically } from "./store.js";
 import type { GateStatus, InvariantResult, ParityReport, SliceStatus, SliceSummary } from "./types.js";
 
 export interface BadgeOptions {
@@ -69,22 +74,49 @@ function resolveGateStyle(status: GateStatus | string): { color: string; shortLa
   return STATUS_STYLE.fail;
 }
 
-function normalizeSingleLine(text: string): string {
-  return String(text)
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
-    .replace(/\r?\n/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+function redactSensitiveText(input: string): string {
+  return redactSensitiveTextWithOptions(input, { vaultToken: "[REDACTED_VAULT_PATH]" });
 }
 
-function escapeXml(value: string): string {
-  return String(value)
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
+function escapeTableCell(value: string): string {
+  return normalizeReportSingleLine(redactSensitiveText(value)).replace(/\|/g, "\\|");
+}
+
+function formatCodeSpan(value: string): string {
+  const clean = normalizeReportSingleLine(redactSensitiveText(value));
+  const longestBackticks = (clean.match(/`+/g) ?? []).reduce((max, s) => Math.max(max, s.length), 0);
+  const fence = "`".repeat(longestBackticks + 1);
+  const needsSpace = clean.startsWith("`") || clean.endsWith("`");
+  return needsSpace ? `${fence} ${clean} ${fence}` : `${fence}${clean}${fence}`;
+}
+
+function formatCodeBlock(value: string, lang = "sh"): string {
+  const clean = redactSensitiveText(value).replace(/\r\n?/g, "\n").trim();
+  const longestBackticks = (clean.match(/`+/g) ?? []).reduce((max, s) => Math.max(max, s.length), 0);
+  const fence = "`".repeat(Math.max(3, longestBackticks + 1));
+  return `${fence}${lang}\n${clean}\n${fence}`;
+}
+
+function formatSliceStatus(status: SliceStatus): string {
+  switch (status) {
+    case "passed":
+      return "✅ passed";
+    case "failed":
+      return "❌ failed";
+    case "in_progress":
+      return "🔄 in_progress";
+    case "skipped":
+      return "⏭️ skipped";
+    case "pending":
+    default:
+      return "⏳ pending";
+  }
+}
+
+function issueRank(item: InvariantResult): number {
+  const statusRank = item.status === "fail" || item.status === "error" ? 0 : 1;
+  const sevRank = item.severity === "hard" ? 0 : 1;
+  return statusRank * 2 + sevRank;
 }
 
 function estimateCharWidth(ch: string, bold: boolean): number {
@@ -111,103 +143,8 @@ function formatCoord(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, "");
 }
 
-function redactSensitiveText(input: string): string {
-  return redactCoreSensitiveText(input).replace(/\[REDACTED_VAULT\]/g, "[REDACTED_VAULT_PATH]");
-}
-
-function escapeTableCell(value: string): string {
-  return normalizeSingleLine(redactSensitiveText(value)).replace(/\|/g, "\\|");
-}
-
-function formatCodeSpan(value: string): string {
-  const clean = normalizeSingleLine(redactSensitiveText(value));
-  const longestBackticks = (clean.match(/`+/g) ?? []).reduce((max, s) => Math.max(max, s.length), 0);
-  const fence = "`".repeat(longestBackticks + 1);
-  const needsSpace = clean.startsWith("`") || clean.endsWith("`");
-  return needsSpace ? `${fence} ${clean} ${fence}` : `${fence}${clean}${fence}`;
-}
-
-function formatCodeBlock(value: string, lang = "sh"): string {
-  const clean = redactSensitiveText(value).replace(/\r\n?/g, "\n").trim();
-  const longestBackticks = (clean.match(/`+/g) ?? []).reduce((max, s) => Math.max(max, s.length), 0);
-  const fence = "`".repeat(Math.max(3, longestBackticks + 1));
-  return `${fence}${lang}\n${clean}\n${fence}`;
-}
-
-function isHoldoutResult(item: InvariantResult): boolean {
-  const raw = item as unknown as Record<string, unknown>;
-  return (
-    item.metrics?.redacted === true ||
-    item.metrics?.holdout === true ||
-    raw.holdout === true
-  );
-}
-
-function getSafeHoldoutHint(item: InvariantResult): string {
-  const raw = item as unknown as Record<string, unknown>;
-  if (typeof raw.holdoutHint === "string" && raw.holdoutHint.trim().length > 0) {
-    const hint = normalizeSingleLine(redactSensitiveText(raw.holdoutHint));
-    if (hint && !/\[REDACTED_VAULT_PATH\]/.test(hint)) {
-      return hint;
-    }
-  }
-  if (
-    item.metrics?.redacted === true &&
-    Array.isArray(item.failures) &&
-    typeof item.failures[0] === "string" &&
-    item.failures[0].trim().length > 0 &&
-    !/\.vibecode-vault|holdouts?(?:-[a-f0-9]+)?\.json/i.test(item.failures[0])
-  ) {
-    const candidate = normalizeSingleLine(redactSensitiveText(item.failures[0]));
-    if (candidate && !candidate.includes("[REDACTED_VAULT_PATH]")) {
-      return candidate;
-    }
-  }
-  return "Holdout invariant failed (expected details redacted)";
-}
-
-function summarizeVisibleIssue(item: InvariantResult): string {
-  const raw =
-    (Array.isArray(item.failures) && typeof item.failures[0] === "string" && item.failures[0].trim()) ||
-    (typeof item.reason === "string" && item.reason.trim()) ||
-    (typeof item.diagnostic?.message === "string" && item.diagnostic.message.trim()) ||
-    `status=${item.status}`;
-  return normalizeSingleLine(redactSensitiveText(raw));
-}
-
-function formatSliceStatus(status: SliceStatus): string {
-  switch (status) {
-    case "passed":
-      return "✅ passed";
-    case "failed":
-      return "❌ failed";
-    case "in_progress":
-      return "🔄 in_progress";
-    case "skipped":
-      return "⏭️ skipped";
-    case "pending":
-    default:
-      return "⏳ pending";
-  }
-}
-
-function issueRank(item: InvariantResult): number {
-  const statusRank = item.status === "fail" || item.status === "error" ? 0 : 1;
-  const sevRank = item.severity === "hard" ? 0 : 1;
-  return statusRank * 2 + sevRank;
-}
-
-function writeFileAtomically(outPath: string, content: string): string {
-  const resolved = path.resolve(outPath);
-  ensureDir(path.dirname(resolved));
-  const tmpPath = `${resolved}.tmp`;
-  fs.writeFileSync(tmpPath, content, "utf8");
-  fs.renameSync(tmpPath, resolved);
-  return resolved;
-}
-
 export function renderParityBadgeSvg(report: ParityReport, options: BadgeOptions = {}): string {
-  const rawLabel = normalizeSingleLine(redactSensitiveText(options.label ?? "")) || DEFAULT_BADGE_LABEL;
+  const rawLabel = normalizeReportSingleLine(redactSensitiveText(options.label ?? "")) || DEFAULT_BADGE_LABEL;
   const status = report.gate?.status ?? "fail";
   const style = resolveGateStyle(status);
   const pct = Math.round(clamp01(report.compositeScore) * 100);
@@ -242,7 +179,7 @@ export function renderParityBadgeSvg(report: ParityReport, options: BadgeOptions
 
 export function writeParityBadgeSvg(outPath: string, report: ParityReport, options: BadgeOptions = {}): string {
   const svg = renderParityBadgeSvg(report, options);
-  return writeFileAtomically(outPath, svg);
+  return writeTextFileAtomically(outPath, svg);
 }
 
 export function renderPrCommentMarkdown(report: ParityReport, options: PrSummaryOptions = {}): string {
@@ -322,7 +259,7 @@ export function renderPrCommentMarkdown(report: ParityReport, options: PrSummary
   if (Array.isArray(report.gate?.reasons) && report.gate.reasons.length > 0) {
     lines.push("**Gate Reasons:**");
     for (const reason of report.gate.reasons) {
-      const clean = normalizeSingleLine(redactSensitiveText(reason));
+      const clean = normalizeReportSingleLine(redactSensitiveText(reason));
       if (clean) lines.push(`- ${clean}`);
     }
     lines.push("");
@@ -359,8 +296,8 @@ export function renderPrCommentMarkdown(report: ParityReport, options: PrSummary
     .filter((r) => r.status === "fail" || r.status === "error" || r.status === "warn")
     .sort((a, b) => issueRank(a) - issueRank(b));
 
-  const visibleIssues = issues.filter((r) => !isHoldoutResult(r));
-  const holdoutIssues = issues.filter((r) => isHoldoutResult(r));
+  const visibleIssues = issues.filter((r) => !isHoldoutResultRecord(r));
+  const holdoutIssues = issues.filter((r) => isHoldoutResultRecord(r));
 
   if (visibleIssues.length > 0) {
     lines.push(`### Failing & Warned Invariants (${visibleIssues.length})`);
@@ -408,5 +345,5 @@ export function renderPrCommentMarkdown(report: ParityReport, options: PrSummary
 
 export function writePrCommentMarkdown(outPath: string, report: ParityReport, options: PrSummaryOptions = {}): string {
   const markdown = renderPrCommentMarkdown(report, options);
-  return writeFileAtomically(outPath, markdown);
+  return writeTextFileAtomically(outPath, markdown);
 }

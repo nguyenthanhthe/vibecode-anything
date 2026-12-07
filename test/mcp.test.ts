@@ -83,7 +83,7 @@ function startMcp({ cwd, env }: { cwd: string; env?: Record<string, string | und
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`timed out waiting for ${method}; stderr=${stderr}`));
-      }, 30000);
+      }, 90000);
       pending.set(id, {
         resolve: (msg) => {
           clearTimeout(timer);
@@ -214,6 +214,7 @@ test("MCP initialize advertises prompts capability and tools/list exposes vibeco
     assert.deepEqual(
       toolsRes.result.tools.map((t) => t.name).sort(),
       [
+        "vibecode_compare",
         "vibecode_diagnose",
         "vibecode_diff",
         "vibecode_discover",

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { allocateUniqueId, safeFetchBounded, slugifyId } from "../core/http-client.js";
 import { validateContract, validateJsonSchema } from "../core/schema.js";
 import { isSensitiveHeader, isSensitiveQueryParam, mergeHeaders, redactHeaders } from "./trace.js";
 import type {
@@ -1733,58 +1734,14 @@ async function fetchJson(
     timeoutMs?: number;
   } = {}
 ): Promise<HttpResponseObservation> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  const serializedBody =
-    body === undefined || body === null
-      ? undefined
-      : typeof body === "string"
-        ? body
-        : JSON.stringify(body);
-  try {
-    const res = await fetch(url, {
-      method: method.toUpperCase(),
-      headers,
-      body: serializedBody,
-      signal: ctrl.signal
-    });
-    const text = await res.text();
-    let json: unknown = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      // ignore non-JSON body
-    }
-    const headersObj: Record<string, string> = {};
-    for (const [k, v] of res.headers.entries()) headersObj[k.toLowerCase()] = v;
-    return { status: res.status, headers: headersObj, text, json };
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-function slugify(text: string, fallback = "op"): string {
-  const s = String(text || "")
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  return s || fallback;
-}
-
-function uniqueId(base: string, used: Set<string>): string {
-  let id = slugify(base, "inv");
-  if (!id.startsWith("inv-")) id = `inv-${id}`;
-  if (!used.has(id)) {
-    used.add(id);
-    return id;
-  }
-  let n = 2;
-  while (used.has(`${id}-${n}`)) n += 1;
-  const out = `${id}-${n}`;
-  used.add(out);
-  return out;
+  const res = await safeFetchBounded(url, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  return { status: res.status, headers: res.headers, text: res.text, json: res.json };
 }
 
 function validateInvariantsOrThrow(invariants: Invariant[]): void {
@@ -2052,7 +2009,7 @@ export async function ingestGraphql(options: IngestOptions = {}, deps: IngestDep
 
     const tags = ["api", "graphql", op.kind, observedValid ? "observed" : "schema-only"];
     invariants.push({
-      id: uniqueId(`inv-graphql-${op.kind}-${slugify(op.field.name)}`, usedIds),
+      id: allocateUniqueId(`inv-graphql-${op.kind}-${slugifyId(op.field.name, "op", true)}`, usedIds, { camelCaseSplit: true }),
       domain: "api",
       type: "http",
       severity: "hard",

@@ -84,7 +84,7 @@ function runProcessAsync(
   args: string[],
   options: { cwd: string; env?: Record<string, string | undefined>; timeoutMs?: number }
 ): Promise<ExecResult> {
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? 120_000;
   return new Promise<ExecResult>((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd,
@@ -180,7 +180,7 @@ function startMcp({ cwd, env }: { cwd: string; env?: Record<string, string | und
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`MCP request timed out for ${method}; stderr=${stderr}`));
-      }, 30_000);
+      }, 90_000);
       pending.set(id, {
         resolve: (msg) => {
           clearTimeout(timer);

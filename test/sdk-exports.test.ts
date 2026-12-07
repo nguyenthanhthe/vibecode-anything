@@ -1415,3 +1415,69 @@ test("Cycle 11 SDK: test-importer and fixtures public symbols & types are export
     rmTempDir(tmpDir);
   }
 });
+
+test("Cycle 8 SDK: http_workflow poll/callback/hmac types, IngestOptions.force, optional target with targets, and VerifyOptions.fsDiff", () => {
+  const dtsContent = fs.readFileSync(path.join(REPO_ROOT, "dist", "index.d.ts"), "utf8");
+  for (const sym of ["HttpWorkflowPollSpec", "HttpWorkflowHmacSpec", "HttpWorkflowCallbackSpec"]) {
+    assert.match(dtsContent, new RegExp(`\\b${sym}\\b`), `dist/index.d.ts missing ${sym}`);
+  }
+
+  const pollSpec: import("../dist/index.js").HttpWorkflowPollSpec = {
+    intervalMs: 50,
+    maxAttempts: 5,
+    maxDurationMs: 2000,
+    untilStatus: 200,
+    untilJsonPath: [{ path: "$.status", equals: "completed" }],
+    untilBodyContains: "completed"
+  };
+  const hmacSpec: import("../dist/index.js").HttpWorkflowHmacSpec = {
+    header: "Stripe-Signature",
+    secretVar: "WEBHOOK_SECRET",
+    algorithm: "sha256",
+    encoding: "hex",
+    format: "stripe",
+    toleranceSec: 300
+  };
+  const callbackSpec: import("../dist/index.js").HttpWorkflowCallbackSpec = {
+    method: "POST",
+    path: "/hook",
+    timeoutMs: 3000,
+    hmac: hmacSpec
+  };
+
+  const workflowStep: HttpWorkflowStep = {
+    id: "poll-step",
+    method: "GET",
+    path: "/jobs/1",
+    poll: pollSpec,
+    hmacSign: hmacSpec
+  };
+  const callbackStep: HttpWorkflowStep = {
+    id: "cb-step",
+    callback: callbackSpec
+  };
+  const wfInput: HttpWorkflowInput = {
+    steps: [workflowStep, callbackStep],
+    callbackServer: true
+  };
+  const ingestOpts: IngestOptions = {
+    domain: "api",
+    force: true,
+    flow: wfInput
+  };
+  const oracleCtxWithoutTarget: OracleContext = {
+    targets: { api: "http://127.0.0.1:3000" },
+    fsDiff: true
+  };
+  const verifyOptsWithoutTarget: import("../dist/index.js").VerifyOptions = {
+    fsDiff: true,
+    strict: true
+  };
+
+  assert.equal(ingestOpts.force, true);
+  assert.equal(oracleCtxWithoutTarget.target, undefined);
+  assert.equal(oracleCtxWithoutTarget.fsDiff, true);
+  assert.equal(verifyOptsWithoutTarget.target, undefined);
+  assert.equal(verifyOptsWithoutTarget.fsDiff, true);
+  assert.equal(wfInput.callbackServer, true);
+});

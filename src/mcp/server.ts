@@ -30,7 +30,10 @@ import { auditContractStrength, type MutationAuditReport } from "../diagnostics/
 import { analyzeTrends, appendTrendEntry, MAX_TREND_ENTRIES, readTrendEntries, type TrendReport } from "../diagnostics/trends.js";
 import { analyzeImpact, getGitChangedFiles, type ImpactAnalysisReport } from "../core/impact.js";
 import { toDiagnostic, VibecodeError, errorCode, errorMessage } from "../core/errors.js";
+import { validateHttpUrlNoSsrf } from "../core/net-security.js";
 import {
+  STRICT_CONTROL_CHARS_RE,
+  assertNoForbiddenObjectKeysDeep,
   defineOwnProp,
   hasCrossPlatformPathEscape,
   hasVaultOrHoldoutSegment,
@@ -50,12 +53,13 @@ import {
   safeReadPlainObject
 } from "../core/security.js";
 import { normalizeConcurrency } from "../core/scheduler.js";
-import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
+import { compareLiveTargets, parseNormalizeModes } from "../core/compare.js";
+import { VALID_VERIFY_MODES, normalizeWcagLevel } from "../core/visual-semantic.js";
 import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
 import { PACKAGE_VERSION } from "../core/version.js";
+import type { HttpWorkflowInput } from "../oracles/http-workflow.js";
 import type {
   ApiEndpointOption,
-  CliProbeSpec,
   ContractV02,
   Diagnostic,
   Domain,
@@ -65,8 +69,11 @@ import type {
   McpServerInstance,
   McpServerOptions,
   McpToolResult,
+  NormalizeMode,
   ParityReport,
+  ProbeSpec,
   VerifyMode,
+  WcagLevel,
   WebFlowOption,
   WebRouteOption
 } from "../core/types.js";
@@ -92,7 +99,8 @@ const INSTRUCTIONS = [
 
 const PROBES_SCHEMA = {
   type: "array",
-  description: "Extra CLI probes: a command string, or {name?, args, stdin?, env?}.",
+  description:
+    "Extra CLI or MCP probes: a command/probe string, {name?, args, stdin?, env?, expected?}, {name?, op?, method, params?, expected?}, or {name?, op: 'raw', rawFrame, expected?}.",
   items: {
     anyOf: [
       { type: "string" },
@@ -106,6 +114,27 @@ const PROBES_SCHEMA = {
           env: { type: "object", additionalProperties: { type: "string" } },
           expected: { type: "object" }
         }
+      },
+      {
+        type: "object",
+        required: ["method"],
+        properties: {
+          name: { type: "string" },
+          op: { type: "string" },
+          method: { type: "string" },
+          params: {},
+          expected: { type: "object" }
+        }
+      },
+      {
+        type: "object",
+        required: ["op", "rawFrame"],
+        properties: {
+          name: { type: "string" },
+          op: { type: "string", enum: ["raw"] },
+          rawFrame: { type: "string" },
+          expected: { type: "object" }
+        }
       }
     ]
   }
@@ -114,10 +143,14 @@ const PROBES_SCHEMA = {
 const DOMAIN_ENUM = [
   "cli",
   "script",
+  "test",
+  "android",
   "web",
   "url",
   "api",
   "repo",
+  "mcp",
+  "stream",
   "image",
   "video",
   "rea",
@@ -189,6 +222,14 @@ const TOOLS = [
         strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard baseline failures." },
         noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md (default false)." },
         noVerify: { type: "boolean", description: "Skip baseline self-verification when creating the lock (default false)." },
+        noDefaultProbes: {
+          type: "boolean",
+          description: "Disable default --help/--version probes for cli/script ingest so probes run explicitly."
+        },
+        device: {
+          type: "string",
+          description: "Optional Android ADB device serial (e.g. emulator-5554 or 192.168.1.188:5555) for android domain."
+        },
         probes: PROBES_SCHEMA,
         routes: { type: "array", items: { type: "string" } },
         endpoints: { type: "array" },
@@ -220,12 +261,27 @@ const TOOLS = [
         force: { type: "boolean", description: "Overwrite an existing contract (default false)." },
         probes: PROBES_SCHEMA,
         routes: { type: "array", items: { type: "string" } },
-        flow: { type: "object", description: "Interactive web_flow definition ({ id?, description?, startPath?, viewport?, steps, expected })." },
+        flow: {
+          anyOf: [
+            { type: "object" },
+            { type: "array", minItems: 1, items: { type: "object" } }
+          ],
+          description:
+            "Interactive web_flow definition ({ id?, description?, startPath?, viewport?, steps, expected }) or API http_workflow definition (object or non-empty array of workflow objects)."
+        },
         endpoints: { type: "array" },
         baseUrl: { type: "string" },
         sceneThreshold: { type: "number" },
         maxFrames: { type: "integer" },
         noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md on ingest (default false)." },
+        noDefaultProbes: {
+          type: "boolean",
+          description: "Disable default --help/--version probes for cli/script ingest so probes run explicitly."
+        },
+        device: {
+          type: "string",
+          description: "Optional Android ADB device serial (e.g. emulator-5554 or 192.168.1.188:5555) for android domain."
+        },
         crawlDepth: { type: "integer", minimum: 1, maximum: 3, description: "Same-origin web BFS crawl depth (1..3, default 1)." },
         holdoutRoutes: { type: "array", items: { type: "string" }, description: "Additional web routes stored as hidden holdouts." },
         crop: { type: "string" },
@@ -267,6 +323,11 @@ const TOOLS = [
           enum: ["exact", "structural", "functional", "reskin"],
           description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
         },
+        wcagLevel: {
+          type: "string",
+          enum: ["AA", "AAA", "aa", "aaa"],
+          description: "WCAG 2.1 contrast audit level (aa or aaa); runs contrast audit even in exact mode."
+        },
         concurrency: {
           type: "integer",
           minimum: 1,
@@ -284,7 +345,8 @@ const TOOLS = [
         noReport: { type: "boolean", description: "Skip generating .vibecode/report.html after verification." },
         skipFixtures: { type: "boolean", description: "Skip contract.fixtures setup, teardown, and workspace rollback for this verification run." },
         headers: { type: "object", additionalProperties: { type: "string" } },
-        storageState: { type: "string" }
+        storageState: { type: "string" },
+        fsDiff: { type: "boolean", description: "Enable workspace filesystem diff tracking for CLI invariants during verification." }
       },
       required: [],
       additionalProperties: false
@@ -446,14 +508,149 @@ const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "vibecode_compare",
+    description:
+      "Compare a live reference (ref) against a live candidate target (target or targets) with zero .vibecode/ residue unless save=true. Supports normalize (crlf, ansi, timestamps, paths, trim) and optional contract persistence.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref: {
+          type: "string",
+          description: "Reference command, URL, repo path, spec file, image, or video to compare against."
+        },
+        target: {
+          type: "string",
+          description: "Candidate target command or URL (optional when targets is given)."
+        },
+        targets: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Per-domain candidate targets, e.g. { \"web\": \"http://localhost:3000\", \"cli\": \"node ./bin/app.mjs\" }; target is the fallback."
+        },
+        domain: {
+          type: "string",
+          enum: DOMAIN_ENUM
+        },
+        name: { type: "string" },
+        probes: PROBES_SCHEMA,
+        noDefaultProbes: {
+          type: "boolean",
+          description: "Disable default --help/--version probes for cli/script ingest so probes run explicitly."
+        },
+        routes: { type: "array", items: { type: "string" } },
+        crawlDepth: {
+          type: "integer",
+          minimum: 1,
+          maximum: 3,
+          description: "Same-origin web BFS crawl depth (1..3, default 1)."
+        },
+        holdoutRoutes: {
+          type: "array",
+          items: { type: "string" },
+          description: "Additional web routes evaluated as hidden holdouts."
+        },
+        endpoints: { type: "array" },
+        baseUrl: { type: "string" },
+        normalize: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["crlf", "ansi", "timestamps", "paths", "trim"]
+          },
+          description: "Live comparison normalization modes (crlf, ansi, timestamps, paths, trim)."
+        },
+        mode: {
+          type: "string",
+          enum: ["exact", "structural", "functional", "reskin"],
+          description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
+        },
+        wcagLevel: {
+          type: "string",
+          enum: ["AA", "AAA", "aa", "aaa"],
+          description: "WCAG 2.1 contrast audit level (aa or aaa); runs contrast audit even in exact mode."
+        },
+        concurrency: {
+          type: "integer",
+          minimum: 1,
+          maximum: 8,
+          description: "Bounded parallel invariant worker count (1..8, default 1; deterministic result ordering)."
+        },
+        strict: { type: "boolean", description: "Turn soft perceptual mismatches into hard failures." },
+        save: {
+          type: "boolean",
+          description: "Persist .vibecode/contract.json, .vibecode/SPEC.md, external vault holdouts, .vibecode/last-report.json, and .vibecode/report.html (default false: zero residue)."
+        },
+        force: { type: "boolean", description: "Overwrite an existing .vibecode/contract.json when save=true (default false)." },
+        noSpec: { type: "boolean", description: "Skip generating .vibecode/SPEC.md when save=true (default false)." },
+        noReport: { type: "boolean", description: "Skip generating .vibecode/report.html when save=true (default false)." },
+        headers: { type: "object", additionalProperties: { type: "string" } },
+        storageState: { type: "string" },
+        vars: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Runtime workflow secrets for {{vars.NAME}} templates; redacted from all output."
+        },
+        device: {
+          type: "string",
+          description: "Optional Android ADB device serial (e.g. emulator-5554 or 192.168.1.188:5555) for android domain."
+        },
+        fsDiff: { type: "boolean" }
+      },
+      required: ["ref"],
+      additionalProperties: false
+    }
   }
 ];
+
+const COMPARE_API_SUB_DOMAINS: ReadonlySet<string> = new Set([
+  "curl",
+  "postman",
+  "graphql",
+  "http-file",
+  "insomnia",
+  "bruno",
+  "asyncapi",
+  "proto",
+  "openrpc"
+]);
+
+const ALLOWED_COMPARE_KEYS: ReadonlySet<string> = new Set([
+  "ref",
+  "target",
+  "targets",
+  "domain",
+  "name",
+  "probes",
+  "noDefaultProbes",
+  "routes",
+  "crawlDepth",
+  "holdoutRoutes",
+  "endpoints",
+  "baseUrl",
+  "normalize",
+  "mode",
+  "wcagLevel",
+  "concurrency",
+  "strict",
+  "save",
+  "force",
+  "noSpec",
+  "noReport",
+  "headers",
+  "storageState",
+  "vars",
+  "device",
+  "fsDiff"
+]);
 
 const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
   "target",
   "targets",
   "vars",
   "mode",
+  "wcagLevel",
   "concurrency",
   "strict",
   "affected",
@@ -464,6 +661,7 @@ const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
   "skipFixtures",
   "headers",
   "storageState",
+  "fsDiff",
   "revealHoldouts"
 ]);
 
@@ -481,6 +679,8 @@ const ALLOWED_INGEST_KEYS: ReadonlySet<string> = new Set([
   "sceneThreshold",
   "maxFrames",
   "noSpec",
+  "noDefaultProbes",
+  "device",
   "crawlDepth",
   "holdoutRoutes",
   "crop",
@@ -725,9 +925,10 @@ function expandLeadingTildeCandidates(rawPath: string, rootDir?: string): string
   return [primary];
 }
 
-function isPureHttpUrlToken(raw: string): boolean {
+function isPureHttpUrlToken(raw: string, options: { allowWs?: boolean } = {}): boolean {
   const s = raw.trim();
-  if (!/^https?:\/\/[^\s"'`;|<>()\r\n\\]+$/i.test(s)) return false;
+  const schemePrefix = options.allowWs ? "(?:https?|wss?)" : "https?";
+  if (!new RegExp(`^${schemePrefix}:\\/\\/[^\\s"'\`;|<>\\r\\n\\\\]+$`, "i").test(s)) return false;
   if (s.includes("&&") || s.includes("$(") || s.includes("${") || /\$[A-Za-z_]/.test(s)) return false;
   if (s.includes("&")) {
     if (/[{}]/.test(s)) return false;
@@ -738,7 +939,11 @@ function isPureHttpUrlToken(raw: string): boolean {
   }
   try {
     const u = new URL(s);
-    return u.protocol === "http:" || u.protocol === "https:";
+    return (
+      u.protocol === "http:" ||
+      u.protocol === "https:" ||
+      (options.allowWs === true && (u.protocol === "ws:" || u.protocol === "wss:"))
+    );
   } catch {
     return false;
   }
@@ -1081,7 +1286,7 @@ const CURL_SHORT_NON_FILE_VALUE_FLAGS = new Set(["X", "u", "U", "A", "e", "w", "
 
 function detectDomainInWorkspace(rootDir: string, source: string): Domain {
   const trimmed = source.trim();
-  if (!trimmed || isPureHttpUrlToken(trimmed)) return detectDomain(trimmed);
+  if (!trimmed || isPureHttpUrlToken(trimmed, { allowWs: true })) return detectDomain(trimmed);
   if (!/[\r\n]/.test(trimmed)) {
     const absCandidate = path.resolve(rootDir, trimmed);
     if (fs.existsSync(absCandidate)) {
@@ -1418,7 +1623,7 @@ function assertNoVaultAccessInText(rootDir: string, rawText: string, fieldName: 
       `${fieldName} cannot access vault or holdout paths: ${redactVaultOrText(rawText, true)}`
     );
   }
-  if (isPureHttpUrlToken(rawText)) return;
+  if (isPureHttpUrlToken(rawText, { allowWs: true })) return;
   if (commandTokensTargetVaultOrHoldout(rawText, rootDir)) {
     throw new VibecodeError(
       "CONTRACT_INVALID",
@@ -1510,6 +1715,15 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
     }
   };
 
+  const checkInlineUrlCandidate = (rawUrl: string | undefined): void => {
+    if (!rawUrl) return;
+    const val = rawUrl.trim();
+    if (!val) return;
+    if (/^(?:https?|wss?):\/\//i.test(val)) {
+      validateMcpHttpUrl(val, fieldName, { allowWs: true, allowUserinfo: true, errorCode: "CONTRACT_INVALID" });
+    }
+  };
+
   for (const line of lines) {
     const trimmedLine = line.trim();
     if (!trimmedLine || trimmedLine.startsWith("#")) continue;
@@ -1536,6 +1750,10 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
           checkFileCandidate(consumeVal());
         } else if (flag === "--cookie") {
           checkCookieValue(consumeVal());
+        } else if (flag === "--url") {
+          checkInlineUrlCandidate(consumeVal());
+        } else if (inlineVal !== undefined) {
+          checkInlineUrlCandidate(inlineVal);
         }
         continue;
       }
@@ -1560,7 +1778,10 @@ function validateMcpInlineCurlArgs(rootDir: string, rawText: string, fieldName: 
           }
           break;
         }
+        continue;
       }
+
+      checkInlineUrlCandidate(tok);
     }
   }
 }
@@ -1576,15 +1797,186 @@ function assertNotDisallowedUrlScheme(rawValue: string, fieldName: string): void
   }
 }
 
+const ANDROID_PACKAGE_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
+const ANDROID_ACTIVITY_NAME_RE = /^[A-Za-z0-9_.$]+$/;
+const ANDROID_DEVICE_SERIAL_RE = /^[A-Za-z0-9][A-Za-z0-9._:+-]*$/;
+
+function validateMcpDevice(rawDevice: unknown, fieldName: string): string | undefined {
+  if (rawDevice === undefined) return undefined;
+  if (typeof rawDevice !== "string" || !rawDevice.trim()) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must be a non-empty Android device serial string.`);
+  }
+  const trimmed = rawDevice.trim();
+  if (STRICT_CONTROL_CHARS_RE.test(trimmed) || !ANDROID_DEVICE_SERIAL_RE.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `Invalid ${fieldName} serial: ${redactMcpText(trimmed)}`);
+  }
+  return trimmed;
+}
+
+function validateMcpAndroidComponent(component: string, fieldName: string): void {
+  const slashIdx = component.indexOf("/");
+  if (slashIdx >= 0) {
+    const packageName = component.slice(0, slashIdx).trim();
+    const activity = component.slice(slashIdx + 1).trim();
+    if (!ANDROID_PACKAGE_NAME_RE.test(packageName)) {
+      throw new VibecodeError("CONTRACT_INVALID", `Invalid Android package name in ${fieldName}: ${redactMcpText(packageName)}`);
+    }
+    if (!activity || activity.includes("..") || !ANDROID_ACTIVITY_NAME_RE.test(activity)) {
+      throw new VibecodeError("CONTRACT_INVALID", `Invalid Android activity name in ${fieldName}: ${redactMcpText(activity)}`);
+    }
+    return;
+  }
+  if (!ANDROID_PACKAGE_NAME_RE.test(component)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `Invalid Android ${fieldName} "${redactMcpText(component)}". Expected <package>, <package>/<activity>, or <path.apk>[::<package>[/<activity>]].`
+    );
+  }
+}
+
+function validateMcpAndroidSpec(rootDir: string, rawValue: string, fieldName: string): void {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return;
+  if (STRICT_CONTROL_CHARS_RE.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain control characters.`);
+  }
+  assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  assertNotDisallowedUrlScheme(trimmed, fieldName);
+  if (trimmed.includes("::")) {
+    const idx = trimmed.indexOf("::");
+    const apkPath = trimmed.slice(0, idx).trim();
+    const component = trimmed.slice(idx + 2).trim();
+    if (!apkPath) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} APK path before '::' must not be empty.`);
+    }
+    assertMcpPathContainedInWorkspace(rootDir, apkPath, fieldName);
+    if (!component) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must include <package>[/<activity>] after '::'.`);
+    }
+    validateMcpAndroidComponent(component, fieldName);
+    return;
+  }
+  if (/\.apk$/i.test(trimmed)) {
+    assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+    return;
+  }
+  validateMcpAndroidComponent(trimmed, fieldName);
+}
+
+function validateMcpTestCommand(rootDir: string, rawValue: string, fieldName: string): void {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return;
+  if (STRICT_CONTROL_CHARS_RE.test(trimmed)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must not contain control characters.`);
+  }
+  assertNoVaultAccessInText(rootDir, trimmed, fieldName);
+  assertNotDisallowedUrlScheme(trimmed, fieldName);
+  if (/[\r\n]/.test(trimmed)) return;
+  const tokens = splitCommand(trimmed);
+  if (tokens.length !== 1) return;
+  const candidate = path.resolve(rootDir, expandLeadingTilde(trimmed, rootDir));
+  const baseRoot = path.resolve(rootDir);
+  const realBase = safeRealpath(baseRoot);
+  const realCandidate = safeRealpathOrNearestAncestor(candidate);
+  const existsOrSymlinkOnDisk = lstatExists(candidate) || fs.existsSync(candidate);
+  const containsTraversal =
+    PATH_TRAVERSAL_SEGMENT_RE.test(trimmed) ||
+    hasCrossPlatformPathEscape(trimmed) ||
+    /^~(?:[+-]|[A-Za-z0-9._-]+)?(?:[\\/]|$)/.test(trimmed);
+  if (existsOrSymlinkOnDisk) {
+    if (isInsideOrEqualDir(candidate, baseRoot) && !isInsideOrEqualDir(realCandidate, realBase)) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+    }
+    if (!isInsideOrEqualDir(candidate, baseRoot)) {
+      let isDir = false;
+      let isExecutableFile = false;
+      try {
+        const st = fs.statSync(candidate);
+        isDir = st.isDirectory();
+        isExecutableFile =
+          st.isFile() &&
+          (process.platform === "win32" ? /\.(exe|cmd|bat|com)$/i.test(candidate) : (st.mode & 0o111) !== 0);
+      } catch {
+        // Broken symlink outside workspace.
+      }
+      const ext = path.extname(candidate).toLowerCase();
+      if (isDir || NON_EXEC_DATA_EXTS.has(ext) || !isExecutableFile) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+      }
+    }
+    return;
+  }
+  if (containsTraversal || !isInsideOrEqualDir(candidate, baseRoot) || !isInsideOrEqualDir(realCandidate, realBase)) {
+    throw new VibecodeError("CONTRACT_INVALID", `${fieldName} must stay within the workspace directory: ${redactMcpText(trimmed)}`);
+  }
+}
+
+function validateMcpHttpUrl(
+  rawUrl: string,
+  fieldName: string,
+  options: { allowWs?: boolean; allowUserinfo?: boolean; errorCode?: string } = {}
+): URL {
+  const parsed = parseSafeHttpBaseUrl(rawUrl, { allowWs: options.allowWs });
+  return validateHttpUrlNoSsrf(parsed.toString(), {
+    allowWs: options.allowWs,
+    allowUserinfo: options.allowUserinfo === true,
+    errorCode: options.errorCode ?? "CONTRACT_INVALID",
+    label: fieldName
+  });
+}
+
+function validateMcpStdioCommand(rootDir: string, rawValue: string, fieldName: string): void {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return;
+  if (isPureHttpUrlToken(trimmed, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmed)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fieldName} for domain "mcp" must be a local stdio command, not an HTTP/WS URL.`
+    );
+  }
+  validateMcpTestCommand(rootDir, trimmed, fieldName);
+}
+
 function validateMcpSource(rootDir: string, rawSource: string, explicitDomain: string | undefined, fieldName: string): void {
   const trimmed = rawSource.trim();
   if (!trimmed) return;
   assertNoVaultAccessInText(rootDir, trimmed, fieldName);
   assertNotDisallowedUrlScheme(trimmed, fieldName);
   const domain = explicitDomain?.toLowerCase();
-  if (domain !== "cli" && domain !== "script" && isPureHttpUrlToken(trimmed)) {
+  if (domain === "android") {
+    validateMcpAndroidSpec(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (domain === "test") {
+    validateMcpTestCommand(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (domain === "mcp") {
+    validateMcpStdioCommand(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (domain === "stream") {
     try {
-      parseSafeHttpBaseUrl(trimmed, { allowWs: domain === "api" });
+      validateMcpHttpUrl(trimmed, fieldName, {
+        allowWs: true,
+        errorCode: "CONTRACT_INVALID"
+      });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
+    return;
+  }
+  if (
+    domain !== "cli" &&
+    domain !== "script" &&
+    (isPureHttpUrlToken(trimmed, { allowWs: true }) ||
+      ((domain === "web" || domain === "url" || domain === "api") && /^(?:https?|wss?):\/\//i.test(trimmed)))
+  ) {
+    try {
+      validateMcpHttpUrl(trimmed, fieldName, {
+        allowWs: domain === "api" || !domain,
+        errorCode: "CONTRACT_INVALID"
+      });
     } catch (err: unknown) {
       throw new VibecodeError("CONTRACT_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
     }
@@ -1690,17 +2082,106 @@ function validateMcpEnv(rootDir: string, env: Record<string, string> | undefined
   }
 }
 
+function validateMcpProbeNestedStrings(rootDir: string, value: unknown, fieldPath: string, depth = 0): void {
+  if (depth > 16 || value === null || value === undefined) return;
+  if (typeof value === "string") {
+    if (value.includes("\0")) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} must not contain NUL bytes.`);
+    }
+    assertNoVaultAccessInText(rootDir, value, fieldPath);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        validateMcpProbeNestedStrings(rootDir, value[i], `${fieldPath}[${i}]`, depth + 1);
+      }
+    }
+    return;
+  }
+  if (isPlainObjectSafe(value)) {
+    for (const k of Object.getOwnPropertyNames(value)) {
+      if (isForbiddenObjectKey(k)) continue;
+      if (STRICT_CONTROL_CHARS_RE.test(k)) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldPath} key must not contain control characters.`);
+      }
+      assertNoVaultAccessInText(rootDir, k, `${fieldPath}.${k}`);
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      if (desc && "value" in desc) {
+        validateMcpProbeNestedStrings(rootDir, desc.value, `${fieldPath}.${k}`, depth + 1);
+      }
+    }
+  }
+}
+
 function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
   if (!Array.isArray(rawProbes)) return;
   for (let i = 0; i < rawProbes.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(rawProbes, i)) continue;
     const item = rawProbes[i];
     if (typeof item === "string") {
       assertNoVaultAccessInText(rootDir, item, `probes[${i}]`);
+      if (STRICT_CONTROL_CHARS_RE.test(item)) {
+        throw new VibecodeError("CONTRACT_INVALID", `probes[${i}] must not contain control characters.`);
+      }
     } else if (isPlainObjectSafe(item)) {
+      assertNoForbiddenObjectKeysDeep(item, `probes[${i}]`, { errorCode: "CONTRACT_INVALID" });
+      if (item.name !== undefined) {
+        if (typeof item.name !== "string") {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].name must be a string.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.name, `probes[${i}].name`);
+        if (STRICT_CONTROL_CHARS_RE.test(item.name)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].name must not contain control characters.`);
+        }
+      }
+      if (item.op !== undefined) {
+        if (typeof item.op !== "string" || !item.op.trim()) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].op must be a non-empty string.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.op, `probes[${i}].op`);
+        if (STRICT_CONTROL_CHARS_RE.test(item.op)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].op must not contain control characters.`);
+        }
+      }
+      if (item.method !== undefined) {
+        if (typeof item.method !== "string" || !item.method.trim()) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].method must be a non-empty string.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.method, `probes[${i}].method`);
+        if (STRICT_CONTROL_CHARS_RE.test(item.method)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].method must not contain control characters.`);
+        }
+      }
+      if (item.rawFrame !== undefined) {
+        if (typeof item.rawFrame !== "string") {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].rawFrame must be a string.`);
+        }
+        if (item.rawFrame.includes("\0")) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].rawFrame must not contain NUL bytes.`);
+        }
+        assertNoVaultAccessInText(rootDir, item.rawFrame, `probes[${i}].rawFrame`);
+      }
+      if (item.op === "raw" && typeof item.rawFrame !== "string") {
+        throw new VibecodeError("CONTRACT_INVALID", `probes[${i}] with op "raw" requires a string rawFrame.`);
+      }
+      if (item.params !== undefined) {
+        validateMcpProbeNestedStrings(rootDir, item.params, `probes[${i}].params`);
+      }
+      if (item.expected !== undefined) {
+        if (!isPlainObjectSafe(item.expected)) {
+          throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].expected must be an object.`);
+        }
+        validateMcpProbeNestedStrings(rootDir, item.expected, `probes[${i}].expected`);
+      }
       if (Array.isArray(item.args)) {
         for (let j = 0; j < item.args.length; j++) {
           if (typeof item.args[j] === "string") {
-            assertNoVaultAccessInText(rootDir, item.args[j] as string, `probes[${i}].args[${j}]`);
+            const argStr = item.args[j] as string;
+            assertNoVaultAccessInText(rootDir, argStr, `probes[${i}].args[${j}]`);
+            if (STRICT_CONTROL_CHARS_RE.test(argStr)) {
+              throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].args[${j}] must not contain control characters.`);
+            }
           }
         }
       }
@@ -1708,15 +2189,103 @@ function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
         assertNoVaultAccessInText(rootDir, item.stdin, `probes[${i}].stdin`);
       }
       if (isPlainObjectSafe(item.env)) {
-        for (const [k, v] of Object.entries(item.env)) {
+        for (const k of Object.getOwnPropertyNames(item.env)) {
+          if (isForbiddenObjectKey(k)) {
+            throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env contains forbidden key: ${redactMcpText(k)}`);
+          }
+          if (STRICT_CONTROL_CHARS_RE.test(k)) {
+            throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env key must not contain control characters.`);
+          }
           if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
             throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env cannot override VIBECODE_VAULT_DIR.`);
           }
-          if (typeof v === "string") {
-            assertNoVaultAccessInText(rootDir, v, `probes[${i}].env.${k}`);
+          const desc = Object.getOwnPropertyDescriptor(item.env, k);
+          if (desc && "value" in desc && typeof desc.value === "string") {
+            assertNoVaultAccessInText(rootDir, desc.value, `probes[${i}].env.${k}`);
+            if (STRICT_CONTROL_CHARS_RE.test(desc.value)) {
+              throw new VibecodeError("CONTRACT_INVALID", `probes[${i}].env.${redactMcpText(k)} must not contain control characters.`);
+            }
           }
         }
       }
+    }
+  }
+}
+
+function validateMcpRoutesAndEndpoints(
+  rootDir: string,
+  routes: unknown,
+  endpoints: unknown,
+  flow?: unknown,
+  holdoutRoutes?: unknown
+): void {
+  const checkUrlCandidate = (raw: unknown, fieldPath: string): void => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    assertNotDisallowedUrlScheme(trimmed, fieldPath);
+    if (/^(?:https?|wss?):\/\//i.test(trimmed)) {
+      try {
+        validateMcpHttpUrl(trimmed, fieldPath, { allowWs: true, errorCode: "CONTRACT_INVALID" });
+      } catch (err: unknown) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldPath}: ${redactMcpText(errorMessage(err))}`);
+      }
+    }
+  };
+  if (routes !== undefined) {
+    validateMcpProbeNestedStrings(rootDir, routes, "routes");
+    if (Array.isArray(routes)) {
+      for (let i = 0; i < routes.length; i++) {
+        const item = routes[i];
+        if (typeof item === "string") checkUrlCandidate(item, `routes[${i}]`);
+        else if (isPlainObjectSafe(item)) {
+          checkUrlCandidate(item.path, `routes[${i}].path`);
+          checkUrlCandidate(item.url, `routes[${i}].url`);
+        }
+      }
+    }
+  }
+  if (endpoints !== undefined && endpoints !== null) {
+    validateMcpProbeNestedStrings(rootDir, endpoints, "endpoints");
+    if (Array.isArray(endpoints)) {
+      for (let i = 0; i < endpoints.length; i++) {
+        const item = endpoints[i];
+        if (typeof item === "string") checkUrlCandidate(item, `endpoints[${i}]`);
+        else if (isPlainObjectSafe(item)) {
+          checkUrlCandidate(item.path, `endpoints[${i}].path`);
+          checkUrlCandidate(item.url, `endpoints[${i}].url`);
+        }
+      }
+    }
+  }
+  if (Array.isArray(holdoutRoutes)) {
+    for (let i = 0; i < holdoutRoutes.length; i++) {
+      if (typeof holdoutRoutes[i] !== "string") continue;
+      assertNoVaultAccessInText(rootDir, holdoutRoutes[i], `holdoutRoutes[${i}]`);
+      checkUrlCandidate(holdoutRoutes[i], `holdoutRoutes[${i}]`);
+    }
+  }
+  if (flow !== undefined) {
+    validateMcpProbeNestedStrings(rootDir, flow, "flow");
+    const checkFlowSteps = (steps: unknown, prefix: string): void => {
+      if (!Array.isArray(steps)) return;
+      for (let s = 0; s < steps.length; s++) {
+        const step = steps[s];
+        if (!isPlainObjectSafe(step)) continue;
+        checkUrlCandidate(step.url, `${prefix}[${s}].url`);
+        checkUrlCandidate(step.path, `${prefix}[${s}].path`);
+        if (isPlainObjectSafe(step.callback)) {
+          checkUrlCandidate(step.callback.path, `${prefix}[${s}].callback.path`);
+        }
+      }
+    };
+    const workflows = Array.isArray(flow) ? flow : [flow];
+    for (let w = 0; w < workflows.length; w++) {
+      const wf = workflows[w];
+      if (!isPlainObjectSafe(wf)) continue;
+      checkUrlCandidate(wf.startPath, `flow[${w}].startPath`);
+      checkFlowSteps(wf.steps, `flow[${w}].steps`);
+      checkFlowSteps(wf.finallySteps, `flow[${w}].finallySteps`);
     }
   }
 }
@@ -1749,24 +2318,30 @@ function collectTargetConsumingDomains(
   const targetDomains = new Set<string>();
   for (const inv of evaluated) {
     const t = String(inv.type || "").toLowerCase();
+    const dom = String(inv.domain || "").toLowerCase();
     if (t === "repo_exports") {
       targetDomains.add("repo");
     } else if (t === "image_layout" || t === "image_perceptual") {
       targetDomains.add("image");
     } else if (t === "video_timeline") {
       targetDomains.add("video");
+    } else if (t === "android_app" || t === "android_visual") {
+      targetDomains.add("android");
+    } else if (t === "mcp_protocol") {
+      targetDomains.add("mcp");
     } else if (t === "command") {
-      targetDomains.add("cli");
+      targetDomains.add(dom === "test" ? "test" : "cli");
     } else if (t.startsWith("web_")) {
       targetDomains.add("web");
-    } else if (t === "http" || t === "http_workflow" || t === "http_stream" || t === "ws_protocol" || t === "perf_budget") {
+    } else if (t === "http_stream" || t === "ws_protocol" || t === "http") {
+      targetDomains.add(dom === "stream" ? "stream" : "api");
+    } else if (t === "http_workflow" || t === "perf_budget") {
       targetDomains.add("api");
     } else if (t.startsWith("plugin_")) {
       // Plugin invariants consume input.path/workspace rather than treating fallback target as a repo directory.
       continue;
     }
-    const dom = String(inv.domain || "").toLowerCase();
-    if (dom === "rea" || dom === "cli-anything") {
+    if (dom === "rea" || dom === "cli-anything" || dom === "android" || dom === "test" || dom === "mcp" || dom === "stream") {
       targetDomains.add(dom);
     }
   }
@@ -1794,13 +2369,36 @@ function validateMcpTargetForDomain(
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
     return;
   }
-  if (STRICT_PATH_DOMAINS.has(lowerDomain) && !isPureHttpUrlToken(trimmed)) {
-    assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+  if (lowerDomain === "android") {
+    validateMcpAndroidSpec(rootDir, trimmed, fieldName);
     return;
   }
-  if (lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api") {
+  if (lowerDomain === "test") {
+    validateMcpTestCommand(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (lowerDomain === "mcp") {
+    validateMcpStdioCommand(rootDir, trimmed, fieldName);
+    return;
+  }
+  if (STRICT_PATH_DOMAINS.has(lowerDomain)) {
+    if (!isPureHttpUrlToken(trimmed, { allowWs: true })) {
+      assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+      return;
+    }
     try {
-      parseSafeHttpBaseUrl(trimmed, { allowWs: lowerDomain === "api" });
+      validateMcpHttpUrl(trimmed, fieldName, { allowWs: false, errorCode: "CONTRACT_INVALID" });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONTRACT_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
+    return;
+  }
+  if (lowerDomain === "web" || lowerDomain === "url" || lowerDomain === "api" || lowerDomain === "stream") {
+    try {
+      validateMcpHttpUrl(trimmed, fieldName, {
+        allowWs: lowerDomain === "api" || lowerDomain === "stream",
+        errorCode: "CONFIG_INVALID"
+      });
     } catch (err: unknown) {
       throw new VibecodeError("CONFIG_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
     }
@@ -1822,14 +2420,45 @@ function validateMcpFallbackTargetForContract(
     Boolean(overriddenTargets && Object.prototype.hasOwnProperty.call(overriddenTargets, d));
   if (targetDomains.has("repo") && !isOverridden("repo")) {
     resolveMcpContainedDir(rootDir, trimmed, fieldName);
+  } else if (targetDomains.has("android") && !isOverridden("android")) {
+    validateMcpTargetForDomain(rootDir, "android", trimmed, fieldName);
+  } else if (targetDomains.has("test") && !isOverridden("test")) {
+    validateMcpTargetForDomain(rootDir, "test", trimmed, fieldName);
+  } else if (targetDomains.has("mcp") && !isOverridden("mcp")) {
+    validateMcpTargetForDomain(rootDir, "mcp", trimmed, fieldName);
   } else if (
     ((targetDomains.has("image") && !isOverridden("image")) ||
       (targetDomains.has("video") && !isOverridden("video")) ||
       (targetDomains.has("rea") && !isOverridden("rea")) ||
       (targetDomains.has("cli-anything") && !isOverridden("cli-anything"))) &&
-    !isPureHttpUrlToken(trimmed)
+    !isPureHttpUrlToken(trimmed, { allowWs: true })
   ) {
     assertMcpPathContainedInWorkspace(rootDir, trimmed, fieldName);
+  } else if (
+    (targetDomains.has("web") && !isOverridden("web")) ||
+    (targetDomains.has("url") && !isOverridden("url")) ||
+    (targetDomains.has("api") && !isOverridden("api")) ||
+    (targetDomains.has("stream") && !isOverridden("stream"))
+  ) {
+    const fallbackDom =
+      targetDomains.has("stream") && !isOverridden("stream")
+        ? "stream"
+        : targetDomains.has("api") && !isOverridden("api")
+          ? "api"
+          : "web";
+    validateMcpTargetForDomain(rootDir, fallbackDom, trimmed, fieldName);
+  } else if (
+    !targetDomains.has("cli") &&
+    !targetDomains.has("script") &&
+    !targetDomains.has("test") &&
+    !targetDomains.has("mcp") &&
+    (isPureHttpUrlToken(trimmed, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmed))
+  ) {
+    try {
+      validateMcpHttpUrl(trimmed, fieldName, { allowWs: true, errorCode: "CONFIG_INVALID" });
+    } catch (err: unknown) {
+      throw new VibecodeError("CONFIG_INVALID", `${fieldName}: ${redactMcpText(errorMessage(err))}`);
+    }
   }
 }
 
@@ -1906,8 +2535,18 @@ function buildMcpLockDiscoverHint(
   const primarySpec = lockableSpecs.find((s) => !MCP_EXAMPLE_SPEC_PATH_RE.test(s.path));
   const fallbackSpec = lockableSpecs[0];
   const isHttpTarget = typeof explicitTarget === "string" && isPureHttpUrlToken(explicitTarget);
+  const isWsTarget =
+    typeof explicitTarget === "string" &&
+    isPureHttpUrlToken(explicitTarget, { allowWs: true }) &&
+    /^wss?:\/\//i.test(explicitTarget.trim());
 
   if (explicitDomain) {
+    if (explicitDomain === "stream") {
+      if (isHttpTarget || isWsTarget) {
+        return { ...baseHint, domain: "stream", target: explicitTarget!.trim() };
+      }
+      return baseHint;
+    }
     if (explicitDomain === "cli" || explicitDomain === "script") {
       if (cliEntry) {
         const cmd = cliEntry.command ?? `node ${cliEntry.path}`;
@@ -1942,6 +2581,10 @@ function buildMcpLockDiscoverHint(
       return baseHint;
     }
     return baseHint;
+  }
+
+  if (isWsTarget) {
+    return { ...baseHint, domain: "stream", target: explicitTarget!.trim() };
   }
 
   if (isHttpTarget) {
@@ -2387,12 +3030,12 @@ export function createMcpServer({
   };
 
   async function statusPayload(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_status arguments must be an object.");
     }
     const allowedKeys = new Set(["includeTrends", "trendWindow"]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_status argument: ${redactMcpText(key)}`);
       }
     }
@@ -2500,10 +3143,11 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest arguments must be an object.");
     }
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!ALLOWED_INGEST_KEYS.has(key)) {
+      if (isForbiddenObjectKey(key) || !ALLOWED_INGEST_KEYS.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_ingest argument: ${redactMcpText(key)}`);
       }
     }
+    assertNoForbiddenObjectKeysDeep(args, "vibecode_ingest", { errorCode: "CONTRACT_INVALID" });
     if (args.source !== undefined && typeof args.source !== "string") {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest source must be a string.");
     }
@@ -2531,24 +3175,70 @@ export function createMcpServer({
     if (multiImportCount > 1) {
       throw new VibecodeError("CONTRACT_INVALID", "Cannot combine fromCommands, fromHar, and fromTests in a single vibecode_ingest call.");
     }
-    if (!rawSource && !fromCommands && !fromHar && !fromTests) {
+
+    const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+    let flow: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | undefined;
+    if (args.flow !== undefined) {
+      assertNoForbiddenObjectKeysDeep(args.flow, "flow", { errorCode: "CONTRACT_INVALID" });
+      if (Array.isArray(args.flow)) {
+        if (args.flow.length === 0 || !args.flow.every((item) => isPlainObjectSafe(item))) {
+          throw new VibecodeError("CONTRACT_INVALID", "flow array must contain at least one plain workflow object.");
+        }
+        flow = args.flow as Array<WebFlowOption | HttpWorkflowInput>;
+      } else if (isPlainObjectSafe(args.flow)) {
+        flow = args.flow as WebFlowOption | HttpWorkflowInput;
+      } else {
+        throw new VibecodeError("CONTRACT_INVALID", "flow must be an object or non-empty array of workflow objects.");
+      }
+    }
+    const hasApiFlowSteps =
+      Array.isArray(flow) || (isPlainObjectSafe(flow) && Array.isArray((flow as { steps?: unknown }).steps));
+    const canOmitSourceForFlow =
+      args.flow !== undefined &&
+      (explicitDomain?.toLowerCase() === "api" || (explicitDomain === undefined && hasApiFlowSteps));
+    if (!rawSource && !fromCommands && !fromHar && !fromTests && !canOmitSourceForFlow) {
       throw new VibecodeError("TARGET_MISSING", "vibecode_ingest requires source, fromCommands, fromHar, or fromTests");
     }
 
     const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
+    const noDefaultProbes = parseMcpBoolean(args.noDefaultProbes, "noDefaultProbes");
+    const device = validateMcpDevice(args.device, "device");
     const force = parseMcpBoolean(args.force, "force") === true;
-    const explicitDomain = typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
     const trimmedTarget = typeof args.target === "string" && args.target.trim() ? args.target.trim() : undefined;
     if (trimmedTarget) {
       assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
       assertNotDisallowedUrlScheme(trimmedTarget, "target");
+      if (fromTests) {
+        if (isPureHttpUrlToken(trimmedTarget, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmedTarget)) {
+          try {
+            validateMcpHttpUrl(trimmedTarget, "target", {
+              allowWs: true,
+              allowUserinfo: true,
+              errorCode: "CONTRACT_INVALID"
+            });
+          } catch (err: unknown) {
+            throw new VibecodeError("CONTRACT_INVALID", `target: ${redactMcpText(errorMessage(err))}`);
+          }
+        }
+      } else if (explicitDomain) {
+        validateMcpTargetForDomain(rootDir, explicitDomain, trimmedTarget, "target");
+      } else if (isPureHttpUrlToken(trimmedTarget, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(trimmedTarget)) {
+        try {
+          validateMcpHttpUrl(trimmedTarget, "target", { allowWs: true, errorCode: "CONTRACT_INVALID" });
+        } catch (err: unknown) {
+          throw new VibecodeError("CONTRACT_INVALID", `target: ${redactMcpText(errorMessage(err))}`);
+        }
+      }
     }
     const baseUrl = typeof args.baseUrl === "string" && args.baseUrl.trim() ? args.baseUrl.trim() : undefined;
     if (baseUrl) {
       assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
       assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
       try {
-        parseSafeHttpBaseUrl(baseUrl, { allowWs: explicitDomain === "api" });
+        validateMcpHttpUrl(baseUrl, "baseUrl", {
+          allowWs: explicitDomain?.toLowerCase() === "api" || explicitDomain?.toLowerCase() === "stream",
+          errorCode: "CONTRACT_INVALID"
+        });
       } catch (err: unknown) {
         throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
       }
@@ -2610,42 +3300,43 @@ export function createMcpServer({
     if (args.holdoutRoutes !== undefined && !Array.isArray(args.holdoutRoutes)) {
       throw new VibecodeError("CONTRACT_INVALID", "holdoutRoutes must be an array.");
     }
-    if (args.flow !== undefined && !isPlainObjectSafe(args.flow)) {
-      throw new VibecodeError("CONTRACT_INVALID", "flow must be an object.");
-    }
     if (args.endpoints !== undefined && args.endpoints !== null && !Array.isArray(args.endpoints)) {
       throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
     }
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
-    for (let i = 0; i < holdoutRoutes.length; i++) {
-      assertNoVaultAccessInText(rootDir, holdoutRoutes[i], `holdoutRoutes[${i}]`);
-      assertNotDisallowedUrlScheme(holdoutRoutes[i], `holdoutRoutes[${i}]`);
-    }
 
     if (fromCommands) {
       validateMcpCommandsFileContent(rootDir, fromCommands);
     }
+    validateMcpRoutesAndEndpoints(rootDir, args.routes, args.endpoints, flow, holdoutRoutes);
     validateMcpProbes(rootDir, args.probes);
     if (!Boolean(args.force) && fs.existsSync(resolveWorkspace(rootDir).contractPath)) {
       throw new VibecodeError("CONTRACT_INVALID", `Contract already exists at ${CONTRACT_FILE}. Use --force to overwrite.`);
     }
-    const effectiveSource = rawSource || fromCommands || fromHar || "";
+    const effectiveSource = rawSource || fromCommands || fromHar || (canOmitSourceForFlow ? baseUrl || "flow" : "");
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : path.basename(rootDir);
     const result = await ingest(
       {
-        ...(explicitDomain ? { domain: explicitDomain } : (!fromCommands && !fromHar ? { domain: detectDomainInWorkspace(rootDir, rawSource) } : {})),
+        ...(explicitDomain
+          ? { domain: explicitDomain }
+          : (!fromCommands && !fromHar
+              ? { domain: canOmitSourceForFlow && !rawSource ? "api" : detectDomainInWorkspace(rootDir, rawSource) }
+              : {})),
         ...(rawSource ? { source: rawSource } : {}),
         name,
-        probes: Array.isArray(args.probes) ? (args.probes as Array<string | CliProbeSpec>) : [],
+        ...(force ? { force: true } : {}),
+        probes: Array.isArray(args.probes) ? (args.probes as Array<string | ProbeSpec>) : [],
         routes: Array.isArray(args.routes) ? (args.routes as Array<string | WebRouteOption>) : [],
-        flow: isPlainObjectSafe(args.flow) ? (args.flow as WebFlowOption) : undefined,
+        flow,
         endpoints: Array.isArray(args.endpoints) && args.endpoints.length ? (args.endpoints as Array<string | ApiEndpointOption>) : null,
         baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : undefined,
         sceneThreshold: typeof args.sceneThreshold === "number" ? args.sceneThreshold : undefined,
         maxFrames: typeof args.maxFrames === "number" ? args.maxFrames : undefined,
         noSpec,
+        ...(noDefaultProbes === true ? { noDefaultProbes: true } : {}),
+        ...(device !== undefined ? { device } : {}),
         ...(crawlDepth !== undefined ? { crawlDepth } : {}),
         ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
         ...(crop !== undefined ? { crop } : {}),
@@ -2706,7 +3397,7 @@ export function createMcpServer({
       );
     }
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!ALLOWED_VERIFY_KEYS.has(key)) {
+      if (isForbiddenObjectKey(key) || !ALLOWED_VERIFY_KEYS.has(key)) {
         throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_verify argument: ${redactMcpText(key)}`);
       }
     }
@@ -2729,15 +3420,25 @@ export function createMcpServer({
         assertNoVaultAccessInText(rootDir, v, `vars.${k}`);
       }
     }
-    if (!vars) return toolVerifyWithRuntime(args, targets);
+    const runVerify = async () => {
+      const headers = parseMcpStringRecord(args.headers, "headers");
+      assertNoForbiddenObjectKeysDeep(args, "vibecode_verify", { errorCode: "CONFIG_INVALID" });
+      return toolVerifyWithRuntime(args, targets, vars, headers);
+    };
+    if (!vars) return runVerify();
     try {
-      return redactRuntimeVarsDeep(await toolVerifyWithRuntime(args, targets, vars), vars);
+      return redactRuntimeVarsDeep(await runVerify(), vars);
     } catch (err: unknown) {
       throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", redactMcpText(redactRuntimeVars(errorMessage(err), vars)));
     }
   }
 
-  async function toolVerifyWithRuntime(args: Record<string, unknown>, targets?: TargetMap, vars?: Record<string, string>) {
+  async function toolVerifyWithRuntime(
+    args: Record<string, unknown>,
+    targets?: TargetMap,
+    vars?: Record<string, string>,
+    prevalidatedHeaders?: Record<string, string>
+  ) {
     const rawTarget = args.target;
     if (rawTarget !== undefined && typeof rawTarget !== "string") {
       throw new VibecodeError("TARGET_MISSING", "vibecode_verify requires a target command or URL");
@@ -2751,7 +3452,7 @@ export function createMcpServer({
       assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
       assertNotDisallowedUrlScheme(trimmedTarget, "target");
     }
-    const headers = parseMcpStringRecord(args.headers, "headers");
+    const headers = prevalidatedHeaders ?? parseMcpStringRecord(args.headers, "headers");
     const storageState =
       args.storageState === undefined ? undefined : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
     let mode: VerifyMode | undefined;
@@ -2764,6 +3465,7 @@ export function createMcpServer({
       }
       mode = args.mode.trim() as VerifyMode;
     }
+    const wcagLevel = args.wcagLevel !== undefined ? normalizeWcagLevel(args.wcagLevel) : undefined;
     let concurrency: number | undefined;
     if (args.concurrency !== undefined) {
       if (args.concurrency === null) {
@@ -2773,6 +3475,7 @@ export function createMcpServer({
     }
     const strict = Boolean(args.strict);
     const affected = parseMcpBoolean(args.affected, "affected") === true;
+    const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
     const useCache = parseMcpBoolean(args.useCache, "useCache") === true;
     const cacheBypassedReason = useCache && vars ? "runtime_vars_present" : undefined;
     const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
@@ -2881,12 +3584,14 @@ export function createMcpServer({
         cacheDir,
         strict,
         ...(mode ? { mode } : {}),
+        ...(wcagLevel ? { wcagLevel } : {}),
         ...(concurrency !== undefined ? { concurrency } : {}),
         revealHoldouts: false,
         ...(useCache ? { useCache: true } : {}),
         invariantIds: effectiveInvariantIds,
         ...(headers !== undefined ? { headers } : {}),
         ...(storageState !== undefined ? { storageState } : {}),
+        ...(fsDiff ? { fsDiff: true } : {}),
         ...(skipFixtures ? { skipFixtures: true } : {}),
         allowFixtureCommands: false,
         runtimeCache: {}
@@ -2903,9 +3608,10 @@ export function createMcpServer({
     const varFlags = Object.keys(vars ?? {}).map((name) => ` --var ${name}=<REDACTED>`).join("");
     const strictSuffix = strict ? " --strict" : "";
     const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
+    const wcagSuffix = wcagLevel ? ` --wcag-level ${wcagLevel.toLowerCase()}` : "";
     for (const r of report.results || []) {
       if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-        const repro = `${reproPrefix} --invariant ${r.id}${strictSuffix}${modeSuffix}`;
+        const repro = `${reproPrefix} --invariant ${r.id}${strictSuffix}${modeSuffix}${wcagSuffix}`;
         r.repro = (vars ? redactRuntimeVars(repro, vars) : redactMcpText(repro)) + varFlags;
       }
     }
@@ -2969,6 +3675,338 @@ export function createMcpServer({
     };
   }
 
+  function normalizeCompareTargetDomain(domain: string): string {
+    const lower = domain.toLowerCase();
+    return COMPARE_API_SUB_DOMAINS.has(lower) ? "api" : lower;
+  }
+
+  async function toolCompare(args: Record<string, unknown> = {}) {
+    if (!isPlainObjectSafe(args)) {
+      throw new VibecodeError("CONFIG_INVALID", "vibecode_compare arguments must be an object.");
+    }
+    if (Object.prototype.hasOwnProperty.call(args, "revealHoldouts")) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "revealHoldouts is CLI-only (--reveal-holdouts) and not permitted over MCP."
+      );
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "plugin") ||
+      Object.prototype.hasOwnProperty.call(args, "plugins") ||
+      Object.prototype.hasOwnProperty.call(args, "pluginRegistry")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Custom local plugin loading is CLI-only and not permitted over MCP; built-in plugins run automatically."
+      );
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args, "allowFixtureCommands") ||
+      Object.prototype.hasOwnProperty.call(args, "allowCommandHooks")
+    ) {
+      throw new VibecodeError(
+        "CONFIG_INVALID",
+        "Fixture command hooks are CLI-only (--allow-fixture-commands) and not permitted over MCP."
+      );
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (isForbiddenObjectKey(key) || !ALLOWED_COMPARE_KEYS.has(key)) {
+        throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_compare argument: ${redactMcpText(key)}`);
+      }
+    }
+    assertNoForbiddenObjectKeysDeep(args, "vibecode_compare", { errorCode: "CONTRACT_INVALID" });
+
+    const rawVars = args.vars !== undefined ? validateRuntimeVarsObject(args.vars) : undefined;
+    const vars = rawVars && Object.keys(rawVars).length > 0 ? rawVars : undefined;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.toUpperCase() === "VIBECODE_VAULT_DIR") {
+          throw new VibecodeError("CONTRACT_INVALID", "vars cannot override VIBECODE_VAULT_DIR.");
+        }
+        assertNoVaultAccessInText(rootDir, v, `vars.${k}`);
+      }
+    }
+
+    try {
+      assertNoForbiddenObjectKeysDeep(args, "vibecode_compare", { errorCode: "CONTRACT_INVALID" });
+
+      let targets: TargetMap | undefined;
+      if (args.targets !== undefined) {
+        const rawTargets = validateTargetMapObject(args.targets);
+        if (Object.keys(rawTargets).length === 0) {
+          throw new VibecodeError(
+            "TARGET_MISSING",
+            "vibecode_compare targets must be a non-empty domain map when provided."
+          );
+        }
+        targets = rawTargets;
+        for (const [dom, mappedTarget] of Object.entries(targets)) {
+          if (typeof mappedTarget === "string") {
+            validateMcpTargetForDomain(
+              rootDir,
+              normalizeCompareTargetDomain(dom),
+              mappedTarget,
+              `targets.${dom}`
+            );
+          }
+        }
+      }
+
+      const payload = await toolCompareWithRuntime(args, targets, vars);
+      return vars ? redactRuntimeVarsDeep(payload, vars) : payload;
+    } catch (err: unknown) {
+      const rawMsg = errorMessage(err);
+      const scrubbedMsg = redactMcpText(vars ? redactRuntimeVars(rawMsg, vars) : rawMsg);
+      throw new VibecodeError(errorCode(err) ?? "INTERNAL_ERROR", scrubbedMsg);
+    }
+  }
+
+  async function toolCompareWithRuntime(
+    args: Record<string, unknown>,
+    targets?: TargetMap,
+    vars?: Record<string, string>
+  ) {
+    if (typeof args.ref !== "string" || !args.ref.trim()) {
+      throw new VibecodeError("TARGET_MISSING", "vibecode_compare requires a non-empty ref string.");
+    }
+    const rawRef = args.ref.trim();
+
+    if (args.target !== undefined && typeof args.target !== "string") {
+      throw new VibecodeError("CONFIG_INVALID", "vibecode_compare target must be a string.");
+    }
+    const trimmedTarget = typeof args.target === "string" ? args.target.trim() : "";
+    if (!trimmedTarget && !targets) {
+      throw new VibecodeError(
+        "TARGET_MISSING",
+        "vibecode_compare requires a target command or URL (or a non-empty targets domain map)."
+      );
+    }
+
+    if (args.domain !== undefined && typeof args.domain !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_compare domain must be a string.");
+    }
+    const explicitDomain =
+      typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : undefined;
+
+    if (args.name !== undefined && typeof args.name !== "string") {
+      throw new VibecodeError("CONTRACT_INVALID", "vibecode_compare name must be a string.");
+    }
+    const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+
+    if (args.probes !== undefined && !Array.isArray(args.probes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "probes must be an array.");
+    }
+    validateMcpProbes(rootDir, args.probes);
+
+    if (args.routes !== undefined && !Array.isArray(args.routes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "routes must be an array.");
+    }
+    if (args.holdoutRoutes !== undefined && !Array.isArray(args.holdoutRoutes)) {
+      throw new VibecodeError("CONTRACT_INVALID", "holdoutRoutes must be an array.");
+    }
+    const holdoutRoutes = Array.isArray(args.holdoutRoutes)
+      ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
+      : [];
+
+    if (args.endpoints !== undefined && args.endpoints !== null && !Array.isArray(args.endpoints)) {
+      throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
+    }
+    validateMcpRoutesAndEndpoints(rootDir, args.routes, args.endpoints, undefined, holdoutRoutes);
+
+    let crawlDepth: number | undefined;
+    if (args.crawlDepth !== undefined) {
+      if (
+        typeof args.crawlDepth !== "number" ||
+        !Number.isInteger(args.crawlDepth) ||
+        args.crawlDepth < 1 ||
+        args.crawlDepth > 3
+      ) {
+        throw new VibecodeError("CONTRACT_INVALID", "crawlDepth must be an integer between 1 and 3.");
+      }
+      crawlDepth = args.crawlDepth;
+    }
+
+    let baseUrl: string | undefined;
+    if (args.baseUrl !== undefined) {
+      if (typeof args.baseUrl !== "string" || !args.baseUrl.trim()) {
+        throw new VibecodeError("CONTRACT_INVALID", "baseUrl must be a non-empty HTTP(S) URL.");
+      }
+      const trimmedBaseUrl = args.baseUrl.trim();
+      assertNoVaultAccessInText(rootDir, trimmedBaseUrl, "baseUrl");
+      assertNotDisallowedUrlScheme(trimmedBaseUrl, "baseUrl");
+      try {
+        validateMcpHttpUrl(trimmedBaseUrl, "baseUrl", {
+          allowWs: explicitDomain?.toLowerCase() === "api" || explicitDomain?.toLowerCase() === "stream",
+          errorCode: "CONTRACT_INVALID"
+        });
+      } catch (err: unknown) {
+        throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
+      }
+      baseUrl = trimmedBaseUrl;
+    }
+
+    const headers = parseMcpStringRecord(args.headers, "headers");
+    const storageState =
+      args.storageState === undefined
+        ? undefined
+        : resolveMcpContainedInputFile(rootDir, args.storageState, "storageState");
+    const device = validateMcpDevice(args.device, "device");
+    const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
+    const noDefaultProbes = parseMcpBoolean(args.noDefaultProbes, "noDefaultProbes") === true;
+    const strict = parseMcpBoolean(args.strict, "strict") === true;
+    const save = parseMcpBoolean(args.save, "save") === true;
+    const force = parseMcpBoolean(args.force, "force") === true;
+    const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
+    const noReport = parseMcpBoolean(args.noReport, "noReport") === true;
+
+    let normalize: NormalizeMode[] | undefined;
+    if (args.normalize !== undefined) {
+      if (!Array.isArray(args.normalize)) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          "normalize must be an array of modes (crlf, ansi, timestamps, paths, trim)."
+        );
+      }
+      normalize = parseNormalizeModes(args.normalize);
+    }
+
+    let mode: VerifyMode | undefined;
+    if (args.mode !== undefined) {
+      if (typeof args.mode !== "string" || !VALID_VERIFY_MODES.has(args.mode.trim())) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          `Invalid verify mode: ${redactMcpText(String(args.mode))} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
+        );
+      }
+      mode = args.mode.trim() as VerifyMode;
+    }
+
+    const wcagLevel = args.wcagLevel !== undefined ? normalizeWcagLevel(args.wcagLevel) : undefined;
+
+    let concurrency: number | undefined;
+    if (args.concurrency !== undefined) {
+      if (args.concurrency === null) {
+        throw new VibecodeError(
+          "CONFIG_INVALID",
+          "Invalid verify concurrency null: expected an integer between 1 and 8."
+        );
+      }
+      concurrency = normalizeConcurrency(args.concurrency);
+    }
+
+    validateMcpSource(rootDir, rawRef, explicitDomain, "ref");
+
+    const effectiveDomain =
+      explicitDomain ??
+      (Array.isArray(args.endpoints) && args.endpoints.length > 0
+        ? "api"
+        : detectDomainInWorkspace(rootDir, rawRef));
+
+    if (trimmedTarget) {
+      assertNoVaultAccessInText(rootDir, trimmedTarget, "target");
+      assertNotDisallowedUrlScheme(trimmedTarget, "target");
+      validateMcpTargetForDomain(
+        rootDir,
+        normalizeCompareTargetDomain(effectiveDomain),
+        trimmedTarget,
+        "target"
+      );
+      if (
+        effectiveDomain !== "mcp" &&
+        effectiveDomain !== "cli" &&
+        effectiveDomain !== "script" &&
+        effectiveDomain !== "test" &&
+        (isPureHttpUrlToken(trimmedTarget, { allowWs: true }) ||
+          /^(?:https?|wss?):\/\//i.test(trimmedTarget))
+      ) {
+        try {
+          validateMcpHttpUrl(trimmedTarget, "target", { allowWs: true, errorCode: "CONFIG_INVALID" });
+        } catch (err: unknown) {
+          throw new VibecodeError("CONFIG_INVALID", `target: ${redactMcpText(errorMessage(err))}`);
+        }
+      }
+    }
+
+    const result = await compareLiveTargets(
+      {
+        ref: rawRef,
+        ...(trimmedTarget ? { target: trimmedTarget } : {}),
+        ...(targets ? { targets } : {}),
+        ...(explicitDomain ? { domain: explicitDomain } : {}),
+        ...(name ? { name } : {}),
+        cwd: rootDir,
+        ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | ProbeSpec> } : {}),
+        ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+        ...(device !== undefined ? { device } : {}),
+        ...(Array.isArray(args.routes) ? { routes: args.routes as Array<string | WebRouteOption> } : {}),
+        ...(crawlDepth !== undefined ? { crawlDepth } : {}),
+        ...(holdoutRoutes.length > 0 ? { holdoutRoutes } : {}),
+        ...(Array.isArray(args.endpoints)
+          ? { endpoints: args.endpoints as Array<string | ApiEndpointOption> }
+          : {}),
+        ...(baseUrl !== undefined ? { baseUrl } : {}),
+        ...(fsDiff ? { fsDiff: true } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(storageState !== undefined ? { storageState } : {}),
+        ...(vars ? { vars } : {}),
+        ...(normalize && normalize.length > 0 ? { normalize } : {}),
+        ...(mode ? { mode } : {}),
+        ...(wcagLevel ? { wcagLevel } : {}),
+        ...(concurrency !== undefined ? { concurrency } : {}),
+        pluginRegistry: undefined,
+        strict,
+        revealHoldouts: false,
+        save,
+        force,
+        noSpec,
+        noReport
+      },
+      {
+        ...(deps.ingestDeps ? { ingestDeps: deps.ingestDeps } : {}),
+        ...(deps.verifyDeps ? { verifyDeps: deps.verifyDeps } : {})
+      }
+    );
+
+    const scrubbedGate = result.gate
+      ? {
+          ...result.gate,
+          reasons: Array.isArray(result.gate.reasons)
+            ? result.gate.reasons.map((r) => redactMcpText(r))
+            : result.gate.reasons
+        }
+      : result.gate;
+
+    const scrubbedAntiCheat = result.antiCheat
+      ? {
+          ...result.antiCheat,
+          reasons: Array.isArray(result.antiCheat.reasons)
+            ? result.antiCheat.reasons.map((r) => redactMcpText(r))
+            : result.antiCheat.reasons
+        }
+      : undefined;
+
+    const scrubbedWarnings = (result.warnings || []).map((w) =>
+      typeof w === "string" ? redactMcpText(w) : redactMcpDiagnostic(w)
+    );
+
+    const scrubbedResults = (result.results || []).map((r) =>
+      isHoldoutResultRecord(r) ? sanitizeHoldoutResultForMcp(r) : sanitizeVisibleResultForMcp(r)
+    );
+
+    return {
+      ...result,
+      ref: redactMcpText(result.ref),
+      target: redactMcpText(result.target),
+      ...(result.contractPath ? { contractPath: redactMcpText(result.contractPath) } : {}),
+      ...(result.specPath ? { specPath: redactMcpText(result.specPath) } : {}),
+      ...(result.reportHtmlPath ? { reportHtmlPath: redactMcpText(result.reportHtmlPath) } : {}),
+      gate: scrubbedGate,
+      ...(scrubbedAntiCheat ? { antiCheat: scrubbedAntiCheat } : {}),
+      warnings: scrubbedWarnings,
+      results: scrubbedResults
+    };
+  }
+
   async function toolDoctor(args: Record<string, unknown> = {}) {
     if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_doctor arguments must be an object.");
@@ -3006,12 +4044,12 @@ export function createMcpServer({
   }
 
   function toolDiscover(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_discover arguments must be an object.");
     }
     const allowedKeys = new Set(["dir", "maxDepth", "maxFiles"]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_discover argument: ${redactMcpText(key)}`);
       }
     }
@@ -3042,7 +4080,7 @@ export function createMcpServer({
   }
 
   async function toolLock(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_lock arguments must be an object.");
     }
     const allowedKeys = new Set([
@@ -3055,6 +4093,8 @@ export function createMcpServer({
       "strict",
       "noSpec",
       "noVerify",
+      "noDefaultProbes",
+      "device",
       "probes",
       "routes",
       "endpoints",
@@ -3066,10 +4106,11 @@ export function createMcpServer({
       "holdoutRoutes"
     ]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_lock argument: ${redactMcpText(key)}`);
       }
     }
+    assertNoForbiddenObjectKeysDeep(args, "vibecode_lock", { errorCode: "CONTRACT_INVALID" });
     const check = parseMcpBoolean(args.check, "check") === true;
     if (check) {
       const status = checkLockStatus(rootDir);
@@ -3100,7 +4141,10 @@ export function createMcpServer({
       assertNoVaultAccessInText(rootDir, baseUrl, "baseUrl");
       assertNotDisallowedUrlScheme(baseUrl, "baseUrl");
       try {
-        parseSafeHttpBaseUrl(baseUrl, { allowWs: domain?.toLowerCase() === "api" });
+        validateMcpHttpUrl(baseUrl, "baseUrl", {
+          allowWs: domain?.toLowerCase() === "api" || domain?.toLowerCase() === "stream",
+          errorCode: "CONTRACT_INVALID"
+        });
       } catch (err: unknown) {
         throw new VibecodeError("CONTRACT_INVALID", `baseUrl: ${redactMcpText(errorMessage(err))}`);
       }
@@ -3109,6 +4153,8 @@ export function createMcpServer({
     const strict = parseMcpBoolean(args.strict, "strict") === true;
     const noSpec = parseMcpBoolean(args.noSpec, "noSpec") === true;
     const noVerify = parseMcpBoolean(args.noVerify, "noVerify") === true;
+    const noDefaultProbes = parseMcpBoolean(args.noDefaultProbes, "noDefaultProbes") === true;
+    const device = validateMcpDevice(args.device, "device");
     const fsDiff = parseMcpBoolean(args.fsDiff, "fsDiff") === true;
     const headers = parseMcpStringRecord(args.headers, "headers");
     const storageState =
@@ -3152,6 +4198,7 @@ export function createMcpServer({
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
+    validateMcpRoutesAndEndpoints(rootDir, args.routes, args.endpoints, undefined, holdoutRoutes);
 
     let discoverHint: LockDiscoverHint | undefined;
     if (!source) {
@@ -3180,11 +4227,25 @@ export function createMcpServer({
     if (target) {
       if (effectiveDomain === "repo") {
         resolveMcpContainedDir(rootDir, target, "target");
-      } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !isPureHttpUrlToken(target)) {
+      } else if (effectiveDomain === "android" || effectiveDomain === "test" || effectiveDomain === "mcp") {
+        validateMcpTargetForDomain(rootDir, effectiveDomain, target, "target");
+      } else if (effectiveDomain && STRICT_PATH_DOMAINS.has(effectiveDomain) && !isPureHttpUrlToken(target, { allowWs: true })) {
         if (/^file:\/\//i.test(target)) {
           throw new VibecodeError("CONTRACT_INVALID", `target cannot use file:// URLs: ${redactMcpText(target)}`);
         }
         assertMcpPathContainedInWorkspace(rootDir, target, "target");
+      } else if (
+        effectiveDomain === "web" ||
+        effectiveDomain === "url" ||
+        effectiveDomain === "api" ||
+        effectiveDomain === "stream" ||
+        (effectiveDomain !== "cli" &&
+          effectiveDomain !== "script" &&
+          effectiveDomain !== "test" &&
+          effectiveDomain !== "mcp" &&
+          (isPureHttpUrlToken(target, { allowWs: true }) || /^(?:https?|wss?):\/\//i.test(target)))
+      ) {
+        validateMcpTargetForDomain(rootDir, effectiveDomain || "web", target, "target");
       }
     }
 
@@ -3198,7 +4259,9 @@ export function createMcpServer({
       strict,
       noSpec,
       noVerify,
-      ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | CliProbeSpec> } : {}),
+      ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+      ...(device !== undefined ? { device } : {}),
+      ...(Array.isArray(args.probes) ? { probes: args.probes as Array<string | ProbeSpec> } : {}),
       ...(Array.isArray(args.routes) ? { routes: args.routes as Array<string | WebRouteOption> } : {}),
       ...(Array.isArray(args.endpoints) ? { endpoints: args.endpoints as Array<string | ApiEndpointOption> } : {}),
       ...(baseUrl ? { baseUrl } : {}),
@@ -3434,12 +4497,12 @@ export function createMcpServer({
   }
 
   async function toolDiagnose(args: Record<string, unknown> = {}) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
+    if (!isPlainObjectSafe(args)) {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_diagnose arguments must be an object.");
     }
     const allowedKeys = new Set(["includeVisualHeatmap", "maxBriefChars", "briefOnly", "includeStrength"]);
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!allowedKeys.has(key)) {
+      if (isForbiddenObjectKey(key) || !allowedKeys.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_diagnose argument: ${redactMcpText(key)}`);
       }
     }
@@ -3791,8 +4854,16 @@ export function createMcpServer({
     promptName: string,
     args: Record<string, unknown>
   ): { ok: true; text: string } | { ok: false; message: string } {
+    if (!isPlainObjectSafe(args)) {
+      return { ok: false, message: "prompts/get arguments must be a plain object" };
+    }
+    for (const key of Object.getOwnPropertyNames(args)) {
+      if (isForbiddenObjectKey(key)) {
+        return { ok: false, message: `prompts/get argument "${redactMcpText(key)}" is not allowed` };
+      }
+    }
     const parseOptString = (key: string): { ok: true; value?: string } | { ok: false; message: string } => {
-      const val = args[key];
+      const val = Object.prototype.hasOwnProperty.call(args, key) ? args[key] : undefined;
       if (val === undefined) return { ok: true };
       if (typeof val !== "string") {
         return { ok: false, message: `prompts/get argument "${key}" must be a string` };
@@ -4052,6 +5123,8 @@ export function createMcpServer({
         return toolFlake(args);
       case "vibecode_report":
         return toolReport(args);
+      case "vibecode_compare":
+        return toolCompare(args);
       default:
         throw new VibecodeError("UNSUPPORTED_FORMAT", `Unknown tool: ${name}`);
     }
@@ -4115,7 +5188,7 @@ export function createMcpServer({
   }
 
   async function handleSingle(msg: unknown): Promise<JsonRpcResponse | null> {
-    const isObject = msg !== null && typeof msg === "object" && !Array.isArray(msg);
+    const isObject = isPlainObjectSafe(msg);
     const rec = isObject ? (msg as Record<string, unknown>) : null;
     const rawId = rec && Object.prototype.hasOwnProperty.call(rec, "id") ? rec.id : undefined;
     const hasId = rawId !== undefined;
@@ -4133,13 +5206,18 @@ export function createMcpServer({
     if (!rec || typeof rec.method !== "string" || rec.method.length === 0) {
       return invalidRequest("Invalid Request: expected a JSON-RPC 2.0 object with a method");
     }
+    for (const key of Object.getOwnPropertyNames(rec)) {
+      if (isForbiddenObjectKey(key)) {
+        return invalidRequest(`Invalid Request: forbidden property "${redactMcpText(key)}"`);
+      }
+    }
     if (rec.jsonrpc !== undefined && rec.jsonrpc !== "2.0") {
       return invalidRequest('Invalid Request: jsonrpc must be "2.0"');
     }
 
     switch (rec.method) {
       case "initialize": {
-        const params = rec.params && typeof rec.params === "object" && !Array.isArray(rec.params)
+        const params = isPlainObjectSafe(rec.params)
           ? (rec.params as Record<string, unknown>)
           : null;
         const requested = params && typeof params.protocolVersion === "string" ? params.protocolVersion : null;
@@ -4164,14 +5242,19 @@ export function createMcpServer({
         return reply({ tools: TOOLS });
       case "tools/call": {
         const params = rec.params;
-        if (params !== undefined && (params === null || typeof params !== "object" || Array.isArray(params))) {
+        if (params !== undefined && !isPlainObjectSafe(params)) {
           return fail(INVALID_PARAMS, "tools/call params must be an object");
         }
         const paramsObj = (params as Record<string, unknown> | undefined) || {};
+        for (const key of Object.getOwnPropertyNames(paramsObj)) {
+          if (isForbiddenObjectKey(key)) {
+            return fail(INVALID_PARAMS, `tools/call params contains forbidden key: ${redactMcpText(key)}`);
+          }
+        }
         const name = paramsObj.name;
         if (typeof name !== "string" || !name) return fail(INVALID_PARAMS, "tools/call requires params.name");
         const rawArgs = paramsObj.arguments;
-        if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+        if (rawArgs !== undefined && !isPlainObjectSafe(rawArgs)) {
           return fail(INVALID_PARAMS, "tools/call params.arguments must be a plain object");
         }
         const args = (rawArgs as Record<string, unknown> | undefined) || {};
@@ -4188,8 +5271,11 @@ export function createMcpServer({
         return reply({ resources: RESOURCES });
       case "resources/read": {
         const params = rec.params;
-        const uri = params && typeof params === "object" && !Array.isArray(params)
-          ? (params as Record<string, unknown>).uri
+        if (params !== undefined && !isPlainObjectSafe(params)) {
+          return fail(INVALID_PARAMS, "resources/read params must be an object");
+        }
+        const uri = isPlainObjectSafe(params) && Object.prototype.hasOwnProperty.call(params, "uri")
+          ? params.uri
           : undefined;
         if (typeof uri !== "string" || !uri) return fail(INVALID_PARAMS, "resources/read requires params.uri");
         try {
@@ -4203,16 +5289,21 @@ export function createMcpServer({
         return reply({ prompts: PROMPTS });
       case "prompts/get": {
         const params = rec.params;
-        if (params === null || typeof params !== "object" || Array.isArray(params)) {
+        if (!isPlainObjectSafe(params)) {
           return fail(INVALID_PARAMS, "prompts/get params must be an object");
         }
         const paramsObj = params as Record<string, unknown>;
+        for (const key of Object.getOwnPropertyNames(paramsObj)) {
+          if (isForbiddenObjectKey(key)) {
+            return fail(INVALID_PARAMS, `prompts/get params contains forbidden key: ${redactMcpText(key)}`);
+          }
+        }
         const name = paramsObj.name;
         if (typeof name !== "string" || !name) {
           return fail(INVALID_PARAMS, "prompts/get requires params.name");
         }
         const rawArgs = paramsObj.arguments;
-        if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+        if (rawArgs !== undefined && !isPlainObjectSafe(rawArgs)) {
           return fail(INVALID_PARAMS, "prompts/get params.arguments must be a plain object");
         }
         const promptDef = PROMPTS.find((p) => p.name === name);
@@ -4220,6 +5311,11 @@ export function createMcpServer({
           return fail(INVALID_PARAMS, `Unknown prompt: ${redactMcpText(name)}`);
         }
         const promptArgs = (rawArgs as Record<string, unknown> | undefined) || {};
+        for (const key of Object.getOwnPropertyNames(promptArgs)) {
+          if (isForbiddenObjectKey(key)) {
+            return fail(INVALID_PARAMS, `prompts/get arguments contains forbidden key: ${redactMcpText(key)}`);
+          }
+        }
         try {
           const rendered = buildPromptText(promptDef.name, promptArgs);
           if (!rendered.ok) {
@@ -4276,7 +5372,7 @@ export function createMcpServer({
       if (response) write(response);
     } catch (err: unknown) {
       const id =
-        msg && typeof msg === "object" && !Array.isArray(msg) &&
+        isPlainObjectSafe(msg) &&
         (typeof (msg as Record<string, unknown>).id === "string" || typeof (msg as Record<string, unknown>).id === "number")
           ? (msg as Record<string, unknown>).id
           : null;

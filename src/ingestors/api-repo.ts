@@ -1,6 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { allocateUniqueId, buildSafeProbeUrl, safeFetchBounded, slugifyId } from "../core/http-client.js";
+import { validateHttpUrlNoSsrf } from "../core/net-security.js";
+import {
+  assertNoForbiddenObjectKeysDeep,
+  defineOwnProp,
+  isForbiddenObjectKey,
+  isPlainObjectSafe,
+  isSensitiveHeaderName,
+  isSensitiveKeyName,
+  isSensitiveQueryParamName,
+  redactSensitiveText
+} from "../core/security.js";
 import { parseYaml } from "../core/yaml.js";
 import { mergeHeaders, redactHeaders } from "./trace.js";
 import type {
@@ -12,10 +24,12 @@ import type {
   IngestResult,
   Invariant,
   InvariantExpected,
+  InvariantInput,
   JsonPathAssertion,
   JsonSchema,
   RepoExportEntry
 } from "../core/types.js";
+import type { StreamEventExpectation } from "../oracles/stream.js";
 
 interface NormalizedEndpoint {
   id?: string;
@@ -28,6 +42,8 @@ interface NormalizedEndpoint {
   jsonSchema?: JsonSchema;
   jsonPaths?: JsonPathAssertion[];
   expectedContentType?: string;
+  format?: "sse" | "ndjson" | "auto";
+  maxEvents?: number;
   timeoutMs?: number;
   explicit?: boolean;
   fromSpec?: boolean;
@@ -41,13 +57,19 @@ function asArray(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
 }
 
-function synthesizeSchema(value: unknown): JsonSchema {
+function synthesizeSchema(value: unknown, depth = 0): JsonSchema {
+  if (depth >= 16) return {};
   if (value === null) return { type: "null" };
-  if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeSchema(value[0]) : {} };
+  if (Array.isArray(value)) return { type: "array", items: value.length ? synthesizeSchema(value[0], depth + 1) : {} };
   if (isObject(value)) {
     const properties: Record<string, JsonSchema> = {};
-    for (const [k, v] of Object.entries(value)) properties[k] = synthesizeSchema(v);
-    return { type: "object", required: Object.keys(value), properties };
+    const required: string[] = [];
+    for (const [k, v] of Object.entries(value)) {
+      if (isForbiddenObjectKey(k)) continue;
+      defineOwnProp(properties, k, synthesizeSchema(v, depth + 1));
+      required.push(k);
+    }
+    return { type: "object", required, properties };
   }
   if (Number.isInteger(value)) return { type: "integer" };
   return { type: typeof value };
@@ -62,24 +84,14 @@ async function fetchJson(
     timeoutMs?: number;
   } = {}
 ): Promise<HttpResponseObservation> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body === undefined || body === null ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
-      signal: ctrl.signal
-    });
-    const text = await res.text();
-    let json: unknown = null;
-    try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
-    const headersObj: Record<string, string> = {};
-    for (const [k, v] of res.headers.entries()) headersObj[k.toLowerCase()] = v;
-    return { status: res.status, headers: headersObj, text, json };
-  } finally {
-    clearTimeout(t);
-  }
+  const res = await safeFetchBounded(url, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  return { status: res.status, headers: res.headers, text: res.text, json: res.json };
 }
 
 function normalizeEndpoint(ep: string | ApiEndpointOption): NormalizedEndpoint | null {
@@ -103,50 +115,29 @@ function normalizeEndpoint(ep: string | ApiEndpointOption): NormalizedEndpoint |
     expectedStatus: ep.expectedStatus,
     jsonSchema: isObject(ep.jsonSchema) ? (ep.jsonSchema as JsonSchema) : undefined,
     jsonPaths: Array.isArray(ep.jsonPaths) ? ep.jsonPaths : undefined,
+    ...(ep.format === "sse" || ep.format === "ndjson" || ep.format === "auto" ? { format: ep.format } : {}),
+    ...(typeof ep.maxEvents === "number" && Number.isFinite(ep.maxEvents) && ep.maxEvents > 0 ? { maxEvents: Math.floor(ep.maxEvents) } : {}),
+    ...(typeof ep.timeoutMs === "number" && Number.isFinite(ep.timeoutMs) && ep.timeoutMs > 0 ? { timeoutMs: Math.floor(ep.timeoutMs) } : {}),
     explicit: true
   };
 }
 
 function buildApiUrl(base: string, p: string, query?: Record<string, string | number | boolean>): string {
-  const baseUrl = /^https?:\/\//i.test(base) ? base : `http://${base}`;
-  const baseObj = new URL(baseUrl);
-  let url: URL;
+  const queryRecord: Record<string, string> | undefined = isObject(query)
+    ? Object.fromEntries(
+        Object.entries(query)
+          .filter(([, v]) => v !== undefined && v !== null)
+          .map(([k, v]) => [k, String(v)])
+      )
+    : undefined;
   if (/^https?:\/\//i.test(p)) {
-    url = new URL(p);
-  } else {
-    const pathPart = String(p || "/");
-    if (pathPart.startsWith("/")) {
-      const basePath = baseObj.pathname.replace(/\/$/, "");
-      const merged = `${basePath}${pathPart}` || "/";
-      url = new URL(baseObj.origin);
-      url.pathname = merged.startsWith("/") ? merged : `/${merged}`;
-    } else {
-      url = new URL(pathPart, baseObj);
+    const url = validateHttpUrlNoSsrf(p, { label: "API URL" });
+    if (queryRecord) {
+      for (const [k, v] of Object.entries(queryRecord)) url.searchParams.set(k, v);
     }
+    return url.toString();
   }
-  if (isObject(query)) {
-    for (const [k, v] of Object.entries(query)) {
-      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-    }
-  }
-  return url.toString();
-}
-
-function slugify(text: string, fallback = "root"): string {
-  const s = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
-  return s || fallback;
-}
-
-function uniqueId(base: string, used: Set<string>): string {
-  let id = base.startsWith("inv-") ? base : `inv-${base}`;
-  id = slugify(id.replace(/^inv-/, ""), "api");
-  id = `inv-${id}`;
-  if (!used.has(id)) { used.add(id); return id; }
-  let n = 2;
-  while (used.has(`${id}-${n}`)) n++;
-  const out = `${id}-${n}`;
-  used.add(out);
-  return out;
+  return buildSafeProbeUrl(base, p, queryRecord);
 }
 
 function decodeJsonPointerSegment(seg: string): string {
@@ -379,7 +370,7 @@ function endpointsFromOpenApiDoc(doc: Record<string, unknown>, options: { includ
         headers["content-type"] = String(ct);
       }
       eps.push({
-        id: `openapi-${method.toLowerCase()}-${slugify(rawPath)}`,
+        id: `openapi-${method.toLowerCase()}-${slugifyId(rawPath)}`,
         method,
         path: resolvedPath.startsWith("/") ? resolvedPath : `/${resolvedPath}`,
         query: Object.keys(query).length ? query : undefined,
@@ -958,17 +949,418 @@ export async function ingestRepo(options: IngestOptions = {}, _deps: IngestDeps 
 
 export { scanExportsFromText, scanExportsFromFile };
 
+const WORKFLOW_TPL_TOKEN_RE = /\{\{\s*(?:vars|steps|callback)\.[^{}]+\}\}/g;
+const WORKFLOW_TPL_ONLY_RE = /^\{\{\s*(?:vars|steps|callback)\.[^{}]+\}\}$/;
+const WORKFLOW_AUTH_TPL_RE = /^(?:Bearer|Basic|Token|ApiKey)\s+\{\{\s*(?:vars|steps|callback)\.[^{}]+\}\}$/i;
+const WORKFLOW_REDACTED_RE = /^\[REDACTED[^\]]*\]$/i;
+const WORKFLOW_SENSITIVE_VAR_RE =
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|AUTH_HEADER|AUTHORIZATION|COOKIE)(?:$|_)/i;
+
+function isSafeWorkflowPlaceholder(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return (
+    WORKFLOW_TPL_ONLY_RE.test(trimmed) ||
+    WORKFLOW_AUTH_TPL_RE.test(trimmed) ||
+    WORKFLOW_REDACTED_RE.test(trimmed)
+  );
+}
+
+function redactPreservingWorkflowTemplates(value: string): { value: string; redacted: boolean } {
+  if (!value) return { value, redacted: false };
+  if (isSafeWorkflowPlaceholder(value)) return { value, redacted: false };
+  WORKFLOW_TPL_TOKEN_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let out = "";
+  let redacted = false;
+  let match: RegExpExecArray | null;
+  while ((match = WORKFLOW_TPL_TOKEN_RE.exec(value)) !== null) {
+    const plain = value.slice(lastIdx, match.index);
+    if (plain) {
+      const cleaned = redactSensitiveText(plain);
+      if (cleaned !== plain) redacted = true;
+      out += cleaned;
+    }
+    out += match[0];
+    lastIdx = match.index + match[0].length;
+  }
+  const tail = value.slice(lastIdx);
+  if (tail) {
+    const cleaned = redactSensitiveText(tail);
+    if (cleaned !== tail) redacted = true;
+    out += cleaned;
+  }
+  return { value: out, redacted };
+}
+
+function sanitizeWorkflowHeaders(
+  rawHeaders: unknown,
+  label: string,
+  warnings: Diagnostic[]
+): Record<string, string> | undefined {
+  if (!isObject(rawHeaders)) return undefined;
+  const out: Record<string, string> = {};
+  let strippedCount = 0;
+  for (const [rawKey, rawVal] of Object.entries(rawHeaders)) {
+    const key = rawKey.trim();
+    if (!key || isForbiddenObjectKey(key) || rawVal === undefined || rawVal === null) continue;
+    const strVal = String(rawVal);
+    if (isSensitiveHeaderName(key)) {
+      if (isSafeWorkflowPlaceholder(strVal)) {
+        defineOwnProp(out, key, strVal);
+      } else {
+        strippedCount++;
+      }
+      continue;
+    }
+    const { value: cleaned, redacted } = redactPreservingWorkflowTemplates(strVal);
+    if (redacted) strippedCount++;
+    defineOwnProp(out, key, cleaned);
+  }
+  if (strippedCount > 0) {
+    warnings.push({
+      code: "SECRET_REDACTED",
+      message: `Stripped/redacted ${strippedCount} literal secret header(s) in ${label}; use {{vars.*}} placeholders.`
+    });
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeWorkflowQuery(
+  rawQuery: unknown,
+  label: string,
+  warnings: Diagnostic[]
+): Record<string, string | number | boolean> | undefined {
+  if (!isObject(rawQuery)) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  let strippedCount = 0;
+  for (const [rawKey, rawVal] of Object.entries(rawQuery)) {
+    if (isForbiddenObjectKey(rawKey) || rawVal === undefined || rawVal === null) continue;
+    if (isSensitiveQueryParamName(rawKey) || isSensitiveKeyName(rawKey)) {
+      if (typeof rawVal === "string" && isSafeWorkflowPlaceholder(rawVal)) {
+        defineOwnProp(out, rawKey, rawVal);
+      } else {
+        strippedCount++;
+      }
+      continue;
+    }
+    if (typeof rawVal === "string") {
+      const { value: cleaned, redacted } = redactPreservingWorkflowTemplates(rawVal);
+      if (redacted) strippedCount++;
+      defineOwnProp(out, rawKey, cleaned);
+    } else if (typeof rawVal === "number" || typeof rawVal === "boolean") {
+      defineOwnProp(out, rawKey, rawVal);
+    }
+  }
+  if (strippedCount > 0) {
+    warnings.push({
+      code: "SECRET_REDACTED",
+      message: `Stripped/redacted ${strippedCount} literal secret query param(s) in ${label}; use {{vars.*}} placeholders.`
+    });
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeWorkflowDeepValue(
+  value: unknown,
+  label: string,
+  warnings: Diagnostic[],
+  depth = 0,
+  seen = new WeakSet<object>()
+): unknown {
+  if (depth > 24 || value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    const { value: cleaned, redacted } = redactPreservingWorkflowTemplates(value);
+    if (redacted) {
+      warnings.push({
+        code: "SECRET_REDACTED",
+        message: `Redacted literal secret string in ${label}; use {{vars.*}} placeholders.`
+      });
+    }
+    return cleaned;
+  }
+  if (typeof value !== "object") return value;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeWorkflowDeepValue(item, label, warnings, depth + 1, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isForbiddenObjectKey(k) || v === undefined) continue;
+      if (isSensitiveKeyName(k) || isSensitiveHeaderName(k)) {
+        if (typeof v === "string") {
+          if (isSafeWorkflowPlaceholder(v)) {
+            defineOwnProp(out, k, v);
+          } else {
+            defineOwnProp(out, k, "[REDACTED]");
+            warnings.push({
+              code: "SECRET_REDACTED",
+              message: `Redacted literal secret field "${k}" in ${label}; use {{vars.*}} placeholders.`
+            });
+          }
+          continue;
+        }
+        if (typeof v === "number" || typeof v === "boolean") {
+          defineOwnProp(out, k, "[REDACTED]");
+          warnings.push({
+            code: "SECRET_REDACTED",
+            message: `Redacted literal secret field "${k}" in ${label}; use {{vars.*}} placeholders.`
+          });
+          continue;
+        }
+      }
+      defineOwnProp(out, k, sanitizeWorkflowDeepValue(v, label, warnings, depth + 1, seen));
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function sanitizeWorkflowHmac(
+  rawHmac: unknown,
+  label: string,
+  warnings: Diagnostic[]
+): Record<string, unknown> | undefined {
+  if (!isObject(rawHmac)) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawHmac)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "secret" && typeof v === "string") {
+      if (v.trim().length > 0 && !isSafeWorkflowPlaceholder(v)) {
+        defineOwnProp(out, "secret", "[REDACTED]");
+        warnings.push({
+          code: "SECRET_REDACTED",
+          message: `Redacted literal secret in ${label}.secret; use secretVar or {{vars.*}} placeholders.`
+        });
+      } else {
+        defineOwnProp(out, "secret", v);
+      }
+      continue;
+    }
+    if (k === "secretVar" && typeof v === "string") {
+      defineOwnProp(out, "secretVar", v);
+      continue;
+    }
+    if (typeof v === "string") {
+      const { value: cleaned } = redactPreservingWorkflowTemplates(v);
+      defineOwnProp(out, k, cleaned);
+    } else {
+      defineOwnProp(out, k, v);
+    }
+  }
+  return out;
+}
+
+function sanitizeWorkflowStep(
+  rawStep: Record<string, unknown>,
+  label: string,
+  warnings: Diagnostic[]
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawStep)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "path" && typeof v === "string") {
+      const { value: cleaned, redacted } = redactPreservingWorkflowTemplates(v);
+      if (redacted) {
+        warnings.push({
+          code: "SECRET_REDACTED",
+          message: `Redacted literal secret in ${label}.path; use {{vars.*}} placeholders.`
+        });
+      }
+      defineOwnProp(out, "path", cleaned);
+    } else if (k === "headers") {
+      const cleanHeaders = sanitizeWorkflowHeaders(v, `${label}.headers`, warnings);
+      if (cleanHeaders) defineOwnProp(out, "headers", cleanHeaders);
+    } else if (k === "query") {
+      const cleanQuery = sanitizeWorkflowQuery(v, `${label}.query`, warnings);
+      if (cleanQuery) defineOwnProp(out, "query", cleanQuery);
+    } else if (k === "body") {
+      defineOwnProp(out, "body", sanitizeWorkflowDeepValue(v, `${label}.body`, warnings));
+    } else if (k === "hmacSign") {
+      const cleanHmac = sanitizeWorkflowHmac(v, `${label}.hmacSign`, warnings);
+      if (cleanHmac) defineOwnProp(out, "hmacSign", cleanHmac);
+    } else if (k === "callback" && isObject(v)) {
+      const cbOut: Record<string, unknown> = {};
+      for (const [ck, cv] of Object.entries(v)) {
+        if (isForbiddenObjectKey(ck) || cv === undefined) continue;
+        if (ck === "hmac") {
+          const cleanHmac = sanitizeWorkflowHmac(cv, `${label}.callback.hmac`, warnings);
+          if (cleanHmac) defineOwnProp(cbOut, "hmac", cleanHmac);
+        } else if (ck === "path" && typeof cv === "string") {
+          const { value: cleaned } = redactPreservingWorkflowTemplates(cv);
+          defineOwnProp(cbOut, "path", cleaned);
+        } else {
+          defineOwnProp(cbOut, ck, cv);
+        }
+      }
+      defineOwnProp(out, "callback", cbOut);
+    } else if (k === "expected" && isObject(v)) {
+      const expOut: Record<string, unknown> = {};
+      for (const [ek, ev] of Object.entries(v)) {
+        if (isForbiddenObjectKey(ek) || ev === undefined) continue;
+        if (ek === "headers") {
+          const cleanHeaders = sanitizeWorkflowHeaders(ev, `${label}.expected.headers`, warnings);
+          if (cleanHeaders) defineOwnProp(expOut, "headers", cleanHeaders);
+        } else {
+          defineOwnProp(expOut, ek, sanitizeWorkflowDeepValue(ev, `${label}.expected.${ek}`, warnings));
+        }
+      }
+      defineOwnProp(out, "expected", expOut);
+    } else {
+      defineOwnProp(out, k, v);
+    }
+  }
+  return out;
+}
+
+function sanitizeWorkflowVars(
+  rawVars: unknown,
+  label: string,
+  warnings: Diagnostic[]
+): Record<string, string> | undefined {
+  if (!isObject(rawVars)) return undefined;
+  const out: Record<string, string> = {};
+  let redactedCount = 0;
+  for (const [k, v] of Object.entries(rawVars)) {
+    if (isForbiddenObjectKey(k) || v === undefined || v === null) continue;
+    const strVal = String(v);
+    if (isSafeWorkflowPlaceholder(strVal)) {
+      defineOwnProp(out, k, strVal);
+    } else if (
+      isSensitiveKeyName(k) ||
+      isSensitiveHeaderName(k) ||
+      isSensitiveQueryParamName(k) ||
+      WORKFLOW_SENSITIVE_VAR_RE.test(k)
+    ) {
+      defineOwnProp(out, k, "[REDACTED]");
+      redactedCount++;
+    } else {
+      const { value: cleaned, redacted } = redactPreservingWorkflowTemplates(strVal);
+      if (redacted) redactedCount++;
+      defineOwnProp(out, k, cleaned);
+    }
+  }
+  if (redactedCount > 0) {
+    warnings.push({
+      code: "SECRET_REDACTED",
+      message: `Redacted ${redactedCount} literal secret variable(s) in ${label}; supply secrets at runtime via --var or VIBECODE_VAR_*.`
+    });
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function buildWorkflowInvariantFromFlow(
+  wf: Record<string, unknown>,
+  idx: number,
+  totalFlows: number,
+  usedIds: Set<string>,
+  warnings: Diagnostic[]
+): Invariant {
+  const rawId = typeof wf.id === "string" && wf.id.trim() ? wf.id.trim() : totalFlows === 1 ? "inv-api-workflow" : `inv-api-workflow-${idx + 1}`;
+  const id = allocateUniqueId(rawId, usedIds);
+  const label = `flow[${idx}]`;
+  const steps = (wf.steps as Record<string, unknown>[]).map((s, j) => sanitizeWorkflowStep(s, `${label}.steps[${j}]`, warnings));
+  const finallySteps = Array.isArray(wf.finallySteps)
+    ? (wf.finallySteps as Record<string, unknown>[]).map((s, j) => sanitizeWorkflowStep(s, `${label}.finallySteps[${j}]`, warnings))
+    : undefined;
+  const cleanVars = sanitizeWorkflowVars(wf.vars, `${label}.vars`, warnings);
+
+  const input: Record<string, unknown> = {
+    steps
+  };
+  if (finallySteps && finallySteps.length > 0) input.finallySteps = finallySteps;
+  if (cleanVars) input.vars = cleanVars;
+  if (typeof wf.cookieJar === "boolean") input.cookieJar = wf.cookieJar;
+  if (typeof wf.callbackServer === "boolean") input.callbackServer = wf.callbackServer;
+  if (typeof wf.timeoutMs === "number" && Number.isFinite(wf.timeoutMs) && wf.timeoutMs > 0) {
+    input.timeoutMs = wf.timeoutMs;
+  }
+
+  const extraTags = Array.isArray(wf.tags)
+    ? wf.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+    : [];
+  const tags = [...new Set(["api", "http_workflow", ...extraTags])];
+
+  return {
+    id,
+    domain: "api",
+    type: "http_workflow",
+    severity: wf.severity === "soft" ? "soft" : "hard",
+    description:
+      typeof wf.description === "string" && wf.description.trim()
+        ? wf.description.trim()
+        : `HTTP workflow ${id} preserves end-to-end state and assertions`,
+    tags,
+    sourceId: "src-1",
+    input: input as InvariantInput,
+    expected: {},
+    tolerance: {}
+  };
+}
+
 export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = {}): Promise<IngestResult> {
-  const source = options.source;
-  if (!source || typeof source !== "string") {
+  const hasFlow = options.flow !== undefined && options.flow !== null;
+  let validatedFlows: Record<string, unknown>[] = [];
+  if (hasFlow) {
+    assertNoForbiddenObjectKeysDeep(options.flow, "flow", { errorCode: "CONTRACT_INVALID" });
+    const rawFlows = Array.isArray(options.flow) ? options.flow : [options.flow];
+    if (rawFlows.length === 0) {
+      throw new VibecodeError("CONTRACT_INVALID", "API flow array must not be empty.");
+    }
+    for (let i = 0; i < rawFlows.length; i++) {
+      const wf = rawFlows[i];
+      if (!isPlainObjectSafe(wf) || !Array.isArray(wf.steps) || wf.steps.length === 0) {
+        throw new VibecodeError("CONTRACT_INVALID", `API flow[${i}] must be a plain object with a non-empty steps array.`);
+      }
+      for (let j = 0; j < wf.steps.length; j++) {
+        const step = wf.steps[j];
+        if (!isPlainObjectSafe(step) || typeof step.id !== "string" || !step.id.trim()) {
+          throw new VibecodeError("CONTRACT_INVALID", `API flow[${i}].steps[${j}].id must be a non-empty string.`);
+        }
+        if (step.poll !== undefined && step.callback !== undefined) {
+          throw new VibecodeError("CONTRACT_INVALID", "http_workflow step cannot specify both poll and callback");
+        }
+        if (step.callback === undefined && typeof step.path !== "string") {
+          throw new VibecodeError("CONTRACT_INVALID", `API flow[${i}].steps[${j}].path must be a string.`);
+        }
+      }
+      if (wf.finallySteps !== undefined) {
+        if (!Array.isArray(wf.finallySteps)) {
+          throw new VibecodeError("CONTRACT_INVALID", `API flow[${i}].finallySteps must be an array.`);
+        }
+        for (let j = 0; j < wf.finallySteps.length; j++) {
+          const step = wf.finallySteps[j];
+          if (!isPlainObjectSafe(step) || typeof step.id !== "string" || !step.id.trim()) {
+            throw new VibecodeError("CONTRACT_INVALID", `API flow[${i}].finallySteps[${j}].id must be a non-empty string.`);
+          }
+          if (step.poll !== undefined && step.callback !== undefined) {
+            throw new VibecodeError("CONTRACT_INVALID", "http_workflow step cannot specify both poll and callback");
+          }
+          if (step.callback === undefined && typeof step.path !== "string") {
+            throw new VibecodeError("CONTRACT_INVALID", `API flow[${i}].finallySteps[${j}].path must be a string.`);
+          }
+        }
+      }
+      validatedFlows.push(wf);
+    }
+  }
+
+  const rawSource = typeof options.source === "string" ? options.source.trim() : "";
+  if (!rawSource && !hasFlow) {
     throw new VibecodeError("TARGET_MISSING", "API ingestor requires --source <base-url-or-openapi.json>");
   }
+  const source = rawSource || (typeof options.baseUrl === "string" && options.baseUrl.trim() ? options.baseUrl.trim() : "flow");
   const warnings: Diagnostic[] = [];
   let baseUrl = source;
   let endpoints: NormalizedEndpoint[] = [];
   let specDoc: Record<string, unknown> | null = null;
   let specMode = false;
 
+  const hasExplicitEndpoints =
+    (Array.isArray(options.endpoints) && options.endpoints.length > 0) || typeof options.endpointsFile === "string";
   if (Array.isArray(options.endpoints) && options.endpoints.length) {
     endpoints = options.endpoints.map((e) => normalizeEndpoint(e)).filter((e): e is NormalizedEndpoint => e !== null);
   } else if (typeof options.endpointsFile === "string") {
@@ -980,7 +1372,7 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
   }
 
   const isUrl = /^https?:\/\//i.test(source);
-  if (!isUrl) {
+  if (!isUrl && rawSource) {
     const abs = path.resolve(options.cwd || process.cwd(), source);
     const lowerAbs = abs.toLowerCase();
     const isJsonSpec = lowerAbs.endsWith(".json");
@@ -1003,8 +1395,13 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
     }
   }
 
-  if (!specDoc && typeof options.baseUrl === "string" && options.baseUrl) baseUrl = options.baseUrl;
-  if (endpoints.length === 0) {
+  if (!specDoc && typeof options.baseUrl === "string" && options.baseUrl.trim()) baseUrl = options.baseUrl.trim();
+  const skipDefaultProbes =
+    hasFlow &&
+    !hasExplicitEndpoints &&
+    !specDoc &&
+    (!/^https?:\/\//i.test(baseUrl) || options.offline === true || options.noDefaultProbes === true);
+  if (endpoints.length === 0 && !skipDefaultProbes) {
     if (isUrl && !specDoc && !(typeof options.baseUrl === "string" && options.baseUrl)) {
       try {
         const parsed = new URL(source);
@@ -1031,12 +1428,12 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
   for (const ep of endpoints.slice(0, 25)) {
     const method = String(ep.method || "GET").toUpperCase();
     const probeHeaders = mergeHeaders(ep.headers, globalHeaders);
-    const url = buildApiUrl(baseUrl, ep.path, ep.query);
     let observed: HttpResponseObservation | null = null;
     let probeFailed: unknown = null;
     const shouldProbe = !(options.offline === true && specMode);
     if (shouldProbe) {
       try {
+        const url = buildApiUrl(baseUrl, ep.path, ep.query);
         observed = await (deps.fetchJson || fetchJson)(url, {
           method,
           headers: probeHeaders,
@@ -1057,6 +1454,131 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
         ? `Offline spec-only mode: emitted ${method} ${ep.path} from OpenAPI spec`
         : `Live probe failed for ${method} ${ep.path}; fell back to OpenAPI spec: ${probeFailed ? errorMessage(probeFailed) : "unknown error"}`;
       warnings.push({ code: options.offline === true ? "ADAPTER_DEGRADED" : "EXEC_ERROR", message: msg });
+    }
+
+    const ct = observed ? String(observed.headers?.["content-type"] || "") : "";
+    const isStreamObs = Boolean(observed && /text\/event-stream|ndjson|jsonl|json-seq/i.test(ct));
+    if (observed && isStreamObs) {
+      const { parseSseText, parseNdjsonText } = await import("../oracles/stream.js");
+      const streamFmt: "sse" | "ndjson" =
+        ep.format === "sse" || ep.format === "ndjson"
+          ? ep.format
+          : ct.toLowerCase().includes("text/event-stream")
+            ? "sse"
+            : "ndjson";
+      type Collected = { event: string; data: string; hasJson: boolean; json: unknown };
+      let complete: Collected[] = [];
+      let isCleanTail = false;
+      if (streamFmt === "sse") {
+        const parsedSse = parseSseText(observed.text || "");
+        complete = parsedSse
+          .filter((e) => !e.truncated)
+          .map((e) => ({
+            event: e.event,
+            data: e.data,
+            hasJson: Object.prototype.hasOwnProperty.call(e, "json"),
+            json: e.json
+          }));
+        isCleanTail = parsedSse.length > 0 && !parsedSse[parsedSse.length - 1].truncated;
+      } else {
+        let ndText = observed.text || "";
+        if (ndText.length > 0 && !ndText.endsWith("\n")) {
+          const lastNl = ndText.lastIndexOf("\n");
+          const tail = (lastNl >= 0 ? ndText.slice(lastNl + 1) : ndText).trim();
+          if (tail) {
+            try {
+              JSON.parse(tail);
+            } catch {
+              ndText = lastNl >= 0 ? ndText.slice(0, lastNl + 1) : "";
+            }
+          }
+        }
+        const parsedNd = parseNdjsonText(ndText);
+        complete = parsedNd.items.map((item) => ({
+          event: "message",
+          data: JSON.stringify(item),
+          hasJson: true,
+          json: item
+        }));
+        isCleanTail = complete.length > 0;
+      }
+
+      const scrubStreamObj = (val: unknown, depth = 0): unknown => {
+        if (depth > 16 || val === null || typeof val === "boolean" || typeof val === "number") return val;
+        if (typeof val === "string") return redactSensitiveText(val);
+        if (Array.isArray(val)) return val.map((item) => scrubStreamObj(item, depth + 1));
+        if (isPlainObjectSafe(val)) {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(val)) {
+            if (isForbiddenObjectKey(k) || isSensitiveKeyName(k) || isSensitiveHeaderName(k)) continue;
+            const cleaned = scrubStreamObj(v, depth + 1);
+            if (cleaned !== undefined) defineOwnProp(out, k, cleaned);
+          }
+          return Object.keys(out).length > 0 ? out : undefined;
+        }
+        return undefined;
+      };
+      const buildEvExp = (ev: Collected): StreamEventExpectation => {
+        const rule: StreamEventExpectation = {};
+        if (streamFmt === "sse" && ev.event) rule.event = redactSensitiveText(ev.event);
+        if (ev.hasJson && (isObject(ev.json) || Array.isArray(ev.json))) {
+          rule.jsonSchema = synthesizeSchema(ev.json);
+          if (isObject(ev.json)) {
+            const sub = scrubStreamObj(ev.json);
+            if (isObject(sub)) rule.jsonSubset = sub;
+          }
+        } else {
+          rule.dataExact = redactSensitiveText(ev.data);
+        }
+        return rule;
+      };
+      const isTerminalEv = (ev: Collected): boolean => {
+        if (ev.data.trim() === "[DONE]") return true;
+        const name = ev.event.trim().toLowerCase();
+        if (name === "done" || name === "end" || name === "complete") return true;
+        if (isObject(ev.json)) {
+          if (ev.json.done === true || ev.json.finished === true) return true;
+          if (ev.json.type === "done" || ev.json.status === "done") return true;
+        }
+        return false;
+      };
+
+      const streamExpected: InvariantExpected = {
+        status: ep.expectedStatus ?? observed.status,
+        headers: redactHeaders({ "content-type": ct }, "strip"),
+        ...(complete.length > 0 ? { minEvents: complete.length } : {}),
+        forbidMalformedEvents: true,
+        ...(complete.length > 0 ? { orderedEvents: complete.slice(0, 3).map(buildEvExp) } : {})
+      };
+      if (isCleanTail && complete.length > 0 && isTerminalEv(complete[complete.length - 1])) {
+        streamExpected.terminalEvent = buildEvExp(complete[complete.length - 1]);
+      }
+      if (ep.jsonPaths) streamExpected.jsonPaths = ep.jsonPaths;
+
+      const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugifyId(ep.path)}`;
+      const id = allocateUniqueId(baseId || "api", usedIds);
+      invariants.push({
+        id,
+        domain: "api",
+        type: "http_stream",
+        severity: "hard",
+        description: `${method} ${ep.path} preserves ${streamFmt.toUpperCase()} stream contract`,
+        tags: ["api", "http_stream", ep.fromSpec ? "openapi" : "auto-probe", "observed"],
+        sourceId: "src-1",
+        input: {
+          method,
+          path: ep.path,
+          headers: redactHeaders(probeHeaders, "strip"),
+          ...(ep.query ? { query: ep.query } : {}),
+          body: ep.body ?? null,
+          format: ep.format ?? streamFmt,
+          ...(typeof ep.maxEvents === "number" ? { maxEvents: ep.maxEvents } : {}),
+          timeoutMs: ep.timeoutMs || 10000
+        },
+        expected: streamExpected,
+        tolerance: {}
+      });
+      continue;
     }
 
     const expected: InvariantExpected = {};
@@ -1081,8 +1603,8 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
       if (ep.expectedContentType) expected.headers = redactHeaders({ "content-type": ep.expectedContentType }, "strip");
     }
 
-    const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugify(ep.path)}`;
-    const id = uniqueId(baseId, usedIds);
+    const baseId = ep.id || `inv-api-${method.toLowerCase()}-${slugifyId(ep.path)}`;
+    const id = allocateUniqueId(baseId || "api", usedIds);
     const tags = ["api", "http", ep.fromSpec ? "openapi" : "auto-probe", observed ? "observed" : "spec-only"];
     invariants.push({
       id,
@@ -1105,9 +1627,13 @@ export async function ingestApi(options: IngestOptions = {}, deps: IngestDeps = 
     });
   }
 
+  for (let i = 0; i < validatedFlows.length; i++) {
+    invariants.push(buildWorkflowInvariantFromFlow(validatedFlows[i], i, validatedFlows.length, usedIds, warnings));
+  }
+
   return {
     domain: "api",
-    sources: [{ id: "src-1", kind: specDoc ? "openapi" : "api", ref: source, meta: { baseUrl, spec: Boolean(specDoc) } }],
+    sources: [{ id: "src-1", kind: specDoc ? "openapi" : hasFlow && !rawSource ? "flow" : "api", ref: source, meta: { baseUrl, spec: Boolean(specDoc), flow: hasFlow } }],
     artifacts: { root: ".vibecode/artifacts", files: {} },
     invariants,
     warnings

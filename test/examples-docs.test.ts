@@ -547,6 +547,311 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-record-proxy/run.ts executes live record proxy, verify --strict, export-tests, and mcp stdio verify cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-record-proxy");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-record-proxy failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. record live traffic -> ok \(/);
+    assert.match(res.stdout, /2\. verify recorded contract -> exit 0 \(/);
+    assert.match(res.stdout, /3\. export-tests \+ mcp stdio verify -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-managed-serve/run.ts executes --serve, --wait-on, .vibecode/config.json, record, and mcp stdio verify cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-managed-serve");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-managed-serve failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ingest \+ verify --strict \(--serve \+ --wait-on\) -> ok \(/);
+    assert.match(res.stdout, /2\. \.vibecode\/config\.json verify \+ flake \(--runs 2\) -> ok \(/);
+    assert.match(res.stdout, /3\. record \(--serve \+ --wait-on\) \+ mcp stdio verify -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-v05-test-android/run.ts executes v0.5.0 test, noDefaultProbes, config.json argv, and android parity cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-v05-test-android");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-v05-test-android failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. test \+ noDefaultProbes \+ config\.json argv -> ok \(/);
+    assert.match(res.stdout, /2\. android --device emulator-5554 -> ok \(/);
+    assert.match(res.stdout, /3\. mcp stdio test \+ android verify -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-cycle3-dogfood/run.ts executes full Cycle 1+2+3 record, verify, lint, diagnose, flake, export-tests, report, and mcp stdio cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-cycle3-dogfood");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-cycle3-dogfood failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. record \(--serve \+ --wait-on \+ redaction\) -> ok \(/);
+    assert.match(res.stdout, /2\. verify --strict \(--serve \+ --wait-on\) -> ok \(/);
+    assert.match(res.stdout, /3\. lint --strength \+ diagnose \+ flake \(--runs 2\) -> ok \(/);
+    assert.match(res.stdout, /4\. export-tests \(node --test\) \+ report \(sarif, junit, badge, markdown, html\) -> ok \(/);
+    assert.match(res.stdout, /5\. mcp stdio \(status, verify, diagnose\) -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-live-compare/run.ts executes ephemeral CLI/HTTP compare, --save graduation, and mcp stdio vibecode_compare cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-live-compare");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-live-compare failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ephemeral cli compare \(--normalize crlf,ansi,timestamps,trim\) -> exit 0 \(/);
+    assert.match(res.stdout, /2\. ephemeral cli mismatch -> exit 1 \(/);
+    assert.match(res.stdout, /3\. live http compare \(--serve \+ --wait-on \+ --normalize timestamps\) -> exit 0 \(/);
+    assert.match(res.stdout, /4\. compare --save \+ verify --strict -> exit 0 \(/);
+    assert.match(res.stdout, /5\. mcp stdio vibecode_compare -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-mcp-differential/run.ts executes MCP domain compare, self-dogfood, ingest, verify, diagnose, lint, and mcp stdio cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-mcp-differential");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-mcp-differential failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. compare --domain mcp \(broken candidate vs ref\) -> exit 1 \(/);
+    assert.match(res.stdout, /2\. compare --domain mcp self-dogfood \(dist\/cli\.js mcp\) -> exit 0 \(/);
+    assert.match(res.stdout, /3\. ingest --domain mcp \+ verify broken --strict -> exit 1 \(/);
+    assert.match(res.stdout, /4\. diagnose --brief -> ok \(/);
+    assert.match(res.stdout, /5\. verify fixed --strict \+ lint --strength -> exit 0 \(/);
+    assert.match(res.stdout, /6\. mcp stdio vibecode_compare -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-cycle6-dogfood/run.ts executes config argv run, git affected verify, MCP self-compare, record->mock->export-mcp->report, and stdio MCP structuredContent cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-cycle6-dogfood");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-cycle6-dogfood failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. run --config \(string\[\] argv with spaces\/quotes\) -> ok \(/);
+    assert.match(res.stdout, /2\. verify --affected --config -> ok \(/);
+    assert.match(res.stdout, /3\. compare --domain mcp \(self vs mutated\) -> ok \(/);
+    assert.match(res.stdout, /4\. record -> mock -> verify --strict -> lint --strength -> diagnose --brief -> export-mcp -> report -> ok \(/);
+    assert.match(res.stdout, /5\. mcp stdio structuredContent \(vibecode_status, vibecode_verify, vibecode_compare\) -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-stream-differential/run.ts executes stream compare, ws:// auto-detect, record->mock --strict-query->verify->export-tests, discover, and stdio MCP cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-stream-differential");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-stream-differential failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. compare --domain stream SSE \(--normalize timestamps,trim\) -> broken=exit 1, fixed=exit 0 \(/);
+    assert.match(res.stdout, /2\. compare ws:\/\/ auto-detected stream \(--normalize crlf,ansi,timestamps,trim\) -> exit 0 \(/);
+    assert.match(res.stdout, /3\. record -> mock --strict-query -> verify --strict -> export-tests \(node --test\) -> exit 0 \(/);
+    assert.match(res.stdout, /4\. discover \(stream\/WS workspace\) -> ok \(/);
+    assert.match(res.stdout, /5\. mcp stdio vibecode_compare \(domain=stream\) -> ok \(/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-async-webhook-poll/run.ts executes zero-source flow ingest, async poll, callback HMAC, hmacSign, mock, export-tests, verify --fs-diff, diff --with, and stdio MCP cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-async-webhook-poll");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-async-webhook-poll failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. ingest --domain api --flow \(without --source\) -> ok \(/);
+    assert.match(
+      res.stdout,
+      /2\. verify --var WEBHOOK_SECRET=\.\.\. --strict -> exit 0 \(pollAttempts=\d+, callbackHmac=stripe, hmacSign=github, finallyCleanup=true\)/
+    );
+    assert.match(res.stdout, /3\. mock \(poll-ready route\) \+ export-tests \(node --test live\) -> exit 0 \(parity=1\)/);
+    assert.match(
+      res.stdout,
+      /4\. verify --fs-diff \(dirty=exit 1, clean=exit 0\) \+ diff --with \(non-breaking=exit 0, breaking=exit 1\) -> ok/
+    );
+    assert.match(
+      res.stdout,
+      /5\. mcp stdio vibecode_ingest \(flow array\) \+ vibecode_verify \(targets \+ fsDiff\) -> ok \(gate\.passed=true\)/
+    );
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
+
+test(
+  "examples/tech-cycle9-dogfood/run.ts executes wcag-level, outPath, diff --with, stream, http_workflow, mcp, and self-dogfood cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-cycle9-dogfood");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-cycle9-dogfood failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. wcag-level aa vs aaa \(compare \+ verify --cache\) -> ok \(aa=exit 0, aaa=exit 1, cacheIsolated=true\)/);
+    assert.match(res.stdout, /2\. export-load \+ export-har outPath \(CLI \+ SDK\) -> ok \(outPath populated\)/);
+    assert.match(res.stdout, /3\. diff --with \(non-breaking=exit 0, breaking=exit 1\) \+ lint --strength -> ok/);
+    assert.match(res.stdout, /4\. --domain stream \(SSE \+ ws:\/\/\) -> ok \(sse=exit 0, ws=exit 0\)/);
+    assert.match(res.stdout, /5\. http_workflow \(poll \+ callback \+ hmacSign\) \+ stdio MCP -> ok \(gate\.passed=true\)/);
+    assert.match(res.stdout, /6\. self-dogfood vibecode-anything \(cli \+ api \+ --help\) -> ok \(parity=1, zero \.vibecode\/ residue\)/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -574,7 +879,17 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "15-graphql-mcp-export", "README.md"),
     path.join(ROOT, "examples", "16-schema-load-export", "README.md"),
     path.join(ROOT, "examples", "17-docs-asyncapi-export", "README.md"),
-    path.join(ROOT, "examples", "18-proto-ci-export", "README.md")
+    path.join(ROOT, "examples", "18-proto-ci-export", "README.md"),
+    path.join(ROOT, "examples", "tech-record-proxy", "README.md"),
+    path.join(ROOT, "examples", "tech-managed-serve", "README.md"),
+    path.join(ROOT, "examples", "tech-v05-test-android", "README.md"),
+    path.join(ROOT, "examples", "tech-cycle3-dogfood", "README.md"),
+    path.join(ROOT, "examples", "tech-live-compare", "README.md"),
+    path.join(ROOT, "examples", "tech-mcp-differential", "README.md"),
+    path.join(ROOT, "examples", "tech-cycle6-dogfood", "README.md"),
+    path.join(ROOT, "examples", "tech-stream-differential", "README.md"),
+    path.join(ROOT, "examples", "tech-async-webhook-poll", "README.md"),
+    path.join(ROOT, "examples", "tech-cycle9-dogfood", "README.md")
   ];
 
   for (const file of docPaths) {
@@ -616,6 +931,12 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
   assert.match(readme, /node examples\/01-cli-rebuild\/run\.ts/);
   assert.match(readme, /node examples\/02-web-image-rebuild\/run\.ts/);
   assert.match(readme, /node examples\/03-gron-cli-rebuild\/run\.ts/);
+  assert.match(readme, /node examples\/tech-record-proxy\/run\.ts/);
+  assert.match(readme, /node examples\/tech-managed-serve\/run\.ts/);
+  assert.match(readme, /node examples\/tech-v05-test-android\/run\.ts/);
+  assert.match(readme, /node examples\/tech-stream-differential\/run\.ts/);
+  assert.match(readme, /node examples\/tech-async-webhook-poll\/run\.ts/);
+  assert.match(readme, /node examples\/tech-cycle9-dogfood\/run\.ts/);
 
   // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.3 flags, MCP tools/resources, and setup
   const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");
@@ -642,6 +963,13 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     "vibecode_status",
     "vibecode_diff",
     "vibecode_doctor",
+    "noDefaultProbes",
+    "device",
+    "test",
+    "android",
+    "serve",
+    "waitOn",
+    "serveTimeoutMs",
     "asyncapi",
     "proto",
     "openrpc",

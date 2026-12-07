@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchBounded } from "../core/http-client.js";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
 import {
@@ -47,24 +48,14 @@ async function fetchWithTimeout(
     timeoutMs?: number;
   } = {}
 ): Promise<HttpResponseObservation> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body === undefined || body === null ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
-      signal: ctrl.signal
-    });
-    const text = await res.text();
-    let json: unknown = null;
-    try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
-    const headersObj: Record<string, string> = {};
-    for (const [k, v] of res.headers.entries()) headersObj[k.toLowerCase()] = v;
-    return { status: res.status, headers: headersObj, text, json };
-  } finally {
-    clearTimeout(t);
-  }
+  const res = await safeFetchBounded(url, {
+    method,
+    headers,
+    body,
+    timeoutMs,
+    redirectPolicy: "same-origin"
+  });
+  return { status: res.status, headers: res.headers, text: res.text, json: res.json };
 }
 
 async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {

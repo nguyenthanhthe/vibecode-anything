@@ -6,7 +6,7 @@ import { readHoldouts } from "../core/store.js";
 import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
 import { redactDeepValue, redactSensitiveText } from "../core/security.js";
 import { normalizeConcurrency, runBoundedParallel } from "../core/scheduler.js";
-import { VALID_VERIFY_MODES, applyVerifyModeToInvariant } from "../core/visual-semantic.js";
+import { VALID_VERIFY_MODES, applyVerifyModeToInvariant, normalizeWcagLevel } from "../core/visual-semantic.js";
 import {
   redactRuntimeVars,
   resolveTargetForInvariant,
@@ -47,7 +47,8 @@ const LAZY: Record<string, () => Promise<OracleFn>> = {
   repo_exports: async () => (await import("./api-repo.js")).verifyInvariant,
   video_timeline: async () => (await import("./video.js")).verifyInvariant,
   android_app: async () => (await import("./android.js")).verifyAndroidApp,
-  android_visual: async () => (await import("./android.js")).verifyAndroidVisual
+  android_visual: async () => (await import("./android.js")).verifyAndroidVisual,
+  mcp_protocol: async () => (await import("./mcp.js")).verifyInvariant
 };
 
 let defaultPluginRegistry: PluginRegistry | null = null;
@@ -99,7 +100,7 @@ function normalizeRuntimeContext(ctx: OracleContext): OracleContext {
 /** Context whose `target` is the per-invariant resolved target (domain override or fallback). */
 function contextForInvariant(invariant: Invariant, ctx: OracleContext): OracleContext {
   if (!ctx.targets) return ctx;
-  return { ...ctx, target: resolveTargetForInvariant(invariant, ctx) ?? "" };
+  return { ...ctx, target: resolveTargetForInvariant(invariant, ctx) };
 }
 
 /** Deep, cycle-safe, depth-bounded runtime-var scrub of every string (values and keys) in any JSON-like value. */
@@ -264,17 +265,23 @@ export async function verifyContract(
   rawCtx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<ParityReport> {
-  const ctx = normalizeRuntimeContext(rawCtx);
-  const mode: VerifyMode = ctx.mode ?? "exact";
+  const baseCtx = normalizeRuntimeContext(rawCtx);
+  const mode: VerifyMode = baseCtx.mode ?? "exact";
   if (!VALID_VERIFY_MODES.has(mode)) {
     throw new VibecodeError(
       "CONFIG_INVALID",
       `Invalid verify mode: ${String(mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
     );
   }
+  const normalizedWcagLevel =
+    baseCtx.wcagLevel !== undefined ? normalizeWcagLevel(baseCtx.wcagLevel) : undefined;
+  const ctx: OracleContext =
+    normalizedWcagLevel !== undefined && normalizedWcagLevel !== baseCtx.wcagLevel
+      ? { ...baseCtx, wcagLevel: normalizedWcagLevel }
+      : baseCtx;
   const concurrency = normalizeConcurrency(ctx.concurrency);
   const mergedInvariants: Invariant[] = [...(contract.invariants || [])];
-  if (ctx.cwd) {
+  if (ctx.cwd && !ctx.skipWorkspaceHoldouts) {
     const seen = new Set(mergedInvariants.map((inv) => inv.id));
     for (const inv of readHoldouts(ctx.cwd)) {
       if (!seen.has(inv.id)) {
@@ -287,9 +294,9 @@ export async function verifyContract(
   const evaluatedInvariants = mergedInvariants.filter((inv) => !ids || ids.has(inv.id));
   const shouldRunFixtures = contract.fixtures !== undefined && !ctx.skipFixtures;
   const fixturesActive = shouldRunFixtures && hasConfiguredContractFixtures(contract.fixtures);
-  // Runtime vars (secrets) and stateful contract fixtures bypass the replay cache so secrets
-  // never taint .vibecode/cache.json and mutated fixture states never replay stale passes.
-  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact" && !hasRuntimeVars(ctx) && !fixturesActive);
+  // Runtime vars (secrets), stateful contract fixtures, and --fs-diff overrides bypass the replay cache so secrets
+  // never taint .vibecode/cache.json and mutated fixture/fs states never replay stale passes.
+  const useReplayCache = Boolean(ctx.useCache && ctx.cwd && mode === "exact" && !hasRuntimeVars(ctx) && !fixturesActive && !ctx.fsDiff);
 
   const executeEvaluation = async (): Promise<ParityReport> => {
     const replayCache: ReplayCacheStore | null = useReplayCache && ctx.cwd ? loadReplayCache(ctx.cwd) : null;

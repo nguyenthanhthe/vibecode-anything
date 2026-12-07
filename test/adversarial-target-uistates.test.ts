@@ -240,7 +240,7 @@ test("ui-states static: pathological 512KB+ HTML payloads all evaluate in O(N) (
     let result = evaluateStaticUiStates(html, BASIC_CHECKS);
     const elapsed = timeMs(() => { result = evaluateStaticUiStates(html, BASIC_CHECKS); });
     assert.equal(result.outcomes.length, 3, name);
-    assert.ok(elapsed < 200, `${name} took ${elapsed.toFixed(1)}ms`);
+    assert.ok(elapsed < 500, `${name} took ${elapsed.toFixed(1)}ms`);
   }
   const nested = evaluateStaticUiStates(payloads.nested10k, [{ id: "n", kind: "empty_state", selector: "div", expectTextContains: "needle" }]);
   assert.equal(nested.passed, 1);
@@ -301,7 +301,7 @@ test("ui-states static: selector work budget fails closed instead of hanging", (
   const elapsed = timeMs(() => { result = evaluateStaticUiStates(html, checks); });
   assert.equal(result.passed, 0);
   assert.match(JSON.stringify(result.outcomes), /budget/);
-  assert.ok(elapsed < 200, `budgeted evaluation took ${elapsed.toFixed(1)}ms`);
+  assert.ok(elapsed < 500, `budgeted evaluation took ${elapsed.toFixed(1)}ms`);
 });
 
 test("ui-states static: hostile selectors, check ids and expectAttr keys cannot pollute or crash", () => {

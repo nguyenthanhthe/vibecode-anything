@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
-import { diffJsonSubset } from "../core/diff.js";
+import { diffJsonSubset, normalizeText } from "../core/diff.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
+import { safeFetchResponse, type SafeFetchResponseResult } from "../core/http-client.js";
+import { createPinnedDnsLookup, validateHttpUrlNoSsrf } from "../core/net-security.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import {
   HTTP_HEADER_NAME_RE,
@@ -11,7 +13,10 @@ import {
   collectJsonSecrets,
   collectSecretValue,
   collectUrlSecrets,
+  defineOwnProp,
+  interpolateRuntimeVars,
   isForbiddenObjectKey,
+  isPlainObjectSafe,
   isRecordSafe,
   isSensitiveHeaderName,
   isSensitiveKeyName,
@@ -20,6 +25,7 @@ import {
   redactSecretSpans,
   redactSensitiveText,
   resolveSafeTargetUrl,
+  safeCompileRegex,
   sanitizeSingleLine
 } from "../core/security.js";
 import { redactRuntimeVars } from "../core/target-map.js";
@@ -28,6 +34,7 @@ import type {
   Invariant,
   JsonPathAssertion,
   JsonSchema,
+  NormalizeMode,
   OracleContext,
   OracleInvariantOutcome,
   VerifyDeps
@@ -39,13 +46,14 @@ const DEFAULT_MAX_EVENTS = 1000;
 const DEFAULT_WS_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_HANDSHAKE_BYTES = 64 * 1024;
 const MAX_NDJSON_STORED_ERRORS = 100;
-const MAX_WS_FRAGMENTS = 4096;
+export const MAX_WS_FRAGMENTS = 4096;
 const MAX_WS_QUEUE_LEN = 1024;
-const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+export const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
-const FORBIDDEN_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
-const WS_OP = { CONT: 0x0, TEXT: 0x1, BIN: 0x2, CLOSE: 0x8, PING: 0x9, PONG: 0xa } as const;
-const VALID_WS_OPCODES: ReadonlySet<number> = new Set([0x0, 0x1, 0x2, 0x8, 0x9, 0xa]);
+export const WS_OP = { CONT: 0x0, TEXT: 0x1, BIN: 0x2, CLOSE: 0x8, PING: 0x9, PONG: 0xa } as const;
+export const VALID_WS_OPCODES: ReadonlySet<number> = new Set([0x0, 0x1, 0x2, 0x8, 0x9, 0xa]);
+const WIRE_FORBIDDEN_WS_CLOSE_CODES: ReadonlySet<number> = new Set([1004, 1005, 1006, 1015]);
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 const RESERVED_WS_HDRS = new Set(["host", "upgrade", "connection", "sec-websocket-key", "sec-websocket-version"]);
 const STREAM_SECRET_OPTS = {} as const;
 const PRESERVE_HASH_KEYS: ReadonlySet<string> = new Set(["candidateOutputHash"]);
@@ -67,6 +75,7 @@ export interface HttpStreamExpected {
   minEvents?: number; maxEvents?: number; maxDurationMs?: number;
   forbidMalformedEvents?: boolean; terminalEvent?: StreamEventExpectation;
   orderedEvents?: StreamEventExpectation[];
+  normalize?: NormalizeMode[];
 }
 export interface WsFrame { fin: boolean; opcode: number; masked: boolean; payload: Buffer; }
 export interface DecodeWsFramesResult { frames: WsFrame[]; remainder: Buffer; }
@@ -78,7 +87,7 @@ export interface WsProtocolInput {
   path?: string; query?: Record<string, string | number | boolean>; headers?: Record<string, string>;
   timeoutMs?: number; maxMessageBytes?: number; steps?: WsProtocolStep[];
 }
-export interface WsProtocolExpected { closeCode?: number; maxDurationMs?: number; }
+export interface WsProtocolExpected { closeCode?: number; maxDurationMs?: number; normalize?: NormalizeMode[]; }
 
 interface StreamItem { event: string; data: string; hasJson: boolean; json: unknown; truncated?: boolean; }
 interface WsMsg { opcode: number; text: string; bytes: number; }
@@ -121,11 +130,6 @@ function redactDeep(val: unknown, secrets?: ReadonlySet<string>): unknown {
     sensitiveKeyMode: "value",
     sensitivePathAware: true
   });
-}
-
-function safeQueryJsonPath(obj: unknown, expr: string): { found: boolean; value: unknown; blocked?: boolean } {
-  if (FORBIDDEN_PATH_RE.test(expr)) return { found: false, value: undefined, blocked: true };
-  return queryJsonPath(obj, expr);
 }
 
 function validateHeaderMap(
@@ -175,6 +179,38 @@ function checkHeaders(
   }
 }
 
+function normalizeJsonLeaves(
+  value: unknown,
+  modes: readonly NormalizeMode[],
+  depth = 0,
+  seen = new WeakSet<object>()
+): unknown {
+  if (modes.length === 0) return value;
+  if (typeof value === "string") {
+    return normalizeText(value, modes);
+  }
+  if (value === null || typeof value !== "object" || depth >= MAX_RUNTIME_DEPTH || seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => normalizeJsonLeaves(item, modes, depth + 1, seen));
+    }
+    if (!isPlainObjectSafe(value)) return value;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc || !("value" in desc) || desc.value === undefined) continue;
+      defineOwnProp(out, key, normalizeJsonLeaves(desc.value, modes, depth + 1, seen));
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 function checkPayload(
   prefix: string,
   text: string,
@@ -183,15 +219,23 @@ function checkPayload(
   rule: { textExact?: string; textContains?: string; jsonSchema?: JsonSchema; jsonSubset?: unknown; jsonPaths?: JsonPathAssertion[] },
   failures: string[],
   diffs: Record<string, unknown>,
-  secrets?: ReadonlySet<string>
+  secrets?: ReadonlySet<string>,
+  normModes: readonly NormalizeMode[] = []
 ): void {
-  if (rule.textExact !== undefined && text !== rule.textExact) {
-    failures.push(redactText(`${prefix}: exact text mismatch (expected ${fmtSafe(rule.textExact, false, secrets)}, got ${fmtSafe(text, false, secrets)})`, secrets));
-    diffs.textExact = redactDeep({ expected: rule.textExact, actual: text }, secrets);
+  const normText = normModes.length > 0 ? normalizeText(text, normModes) : text;
+  if (rule.textExact !== undefined) {
+    const normExpectedExact = normModes.length > 0 ? normalizeText(rule.textExact, normModes) : rule.textExact;
+    if (normText !== normExpectedExact) {
+      failures.push(redactText(`${prefix}: exact text mismatch (expected ${fmtSafe(normExpectedExact, false, secrets)}, got ${fmtSafe(normText, false, secrets)})`, secrets));
+      diffs.textExact = redactDeep({ expected: normExpectedExact, actual: normText }, secrets);
+    }
   }
-  if (rule.textContains !== undefined && !text.includes(rule.textContains)) {
-    failures.push(redactText(`${prefix}: text missing ${fmtSafe(rule.textContains, false, secrets)}`, secrets));
-    diffs.textContains = redactDeep({ expected: rule.textContains, actual: sanitizeSingleLine(text, 180) }, secrets);
+  if (rule.textContains !== undefined) {
+    const normExpectedContains = normModes.length > 0 ? normalizeText(rule.textContains, normModes) : rule.textContains;
+    if (!normText.includes(normExpectedContains)) {
+      failures.push(redactText(`${prefix}: text missing ${fmtSafe(normExpectedContains, false, secrets)}`, secrets));
+      diffs.textContains = redactDeep({ expected: normExpectedContains, actual: sanitizeSingleLine(normText, 180) }, secrets);
+    }
   }
   if (rule.jsonSchema) {
     if (!hasJson) failures.push(`${prefix}: payload is not valid JSON (required by jsonSchema assertion)`);
@@ -206,7 +250,9 @@ function checkPayload(
   if (rule.jsonSubset !== undefined) {
     if (!hasJson) failures.push(`${prefix}: payload is not valid JSON (required by jsonSubset assertion)`);
     else {
-      const sub = diffJsonSubset(rule.jsonSubset, json, "$");
+      const normExpectedSubset = normModes.length > 0 ? normalizeJsonLeaves(rule.jsonSubset, normModes) : rule.jsonSubset;
+      const normActualJson = normModes.length > 0 ? normalizeJsonLeaves(json, normModes) : json;
+      const sub = diffJsonSubset(normExpectedSubset, normActualJson, "$");
       if (sub.length) {
         for (const e of sub.slice(0, 10)) {
           const sens = isSensPath(e.path);
@@ -219,7 +265,8 @@ function checkPayload(
   const pathDiffs: Array<Record<string, unknown>> = [];
   for (const a of rule.jsonPaths || []) {
     const sens = isSensPath(a.path);
-    if (FORBIDDEN_PATH_RE.test(a.path)) {
+    const q = queryJsonPath(hasJson ? json : null, a.path);
+    if (q.blocked) {
       failures.push(redactText(`${prefix}.jsonPath ${a.path}: blocked prototype key`, secrets));
       pathDiffs.push({ path: a.path, error: "blocked prototype key" });
       continue;
@@ -229,12 +276,6 @@ function checkPayload(
       pathDiffs.push(redactDeep({ path: a.path, expected: sens ? "[REDACTED]" : a.equals, actual: undefined }, secrets) as Record<string, unknown>);
       continue;
     }
-    const q = safeQueryJsonPath(json, a.path);
-    if (q.blocked) {
-      failures.push(redactText(`${prefix}.jsonPath ${a.path}: blocked prototype key`, secrets));
-      pathDiffs.push({ path: a.path, error: "blocked prototype key" });
-      continue;
-    }
     if (!q.found) {
       failures.push(redactText(`${prefix}.jsonPath ${a.path}: not found`, secrets));
       pathDiffs.push(redactDeep({ path: a.path, expected: sens ? "[REDACTED]" : a.equals, actual: undefined }, secrets) as Record<string, unknown>);
@@ -242,19 +283,25 @@ function checkPayload(
     }
     let ok = true;
     const hasEq = Object.prototype.hasOwnProperty.call(a, "equals");
-    if (hasEq) ok = JSON.stringify(q.value) === JSON.stringify(a.equals);
-    else if (Object.prototype.hasOwnProperty.call(a, "matches")) {
+    if (hasEq) {
+      const normActualVal = normModes.length > 0 ? normalizeJsonLeaves(q.value, normModes) : q.value;
+      const normExpectedVal = normModes.length > 0 ? normalizeJsonLeaves(a.equals, normModes) : a.equals;
+      ok = JSON.stringify(normActualVal) === JSON.stringify(normExpectedVal);
+    } else if (Object.prototype.hasOwnProperty.call(a, "matches")) {
       if (typeof a.matches !== "string") {
         failures.push(redactText(`${prefix}.jsonPath ${a.path}: invalid regex pattern`, secrets));
         pathDiffs.push(redactDeep({ path: a.path, expected: a.matches, actual: q.value, error: "invalid regex pattern" }, secrets) as Record<string, unknown>);
         continue;
       }
-      try { ok = new RegExp(a.matches).test(String(q.value)); } catch (err: unknown) {
-        const msg = redactText(errorMessage(err), secrets);
+      const actualStr = normModes.length > 0 && typeof q.value === "string" ? normalizeText(q.value, normModes) : String(q.value);
+      const re = safeCompileRegex(a.matches, 512);
+      if (!re) {
+        const msg = "invalid or unsafe regex";
         failures.push(redactText(`${prefix}.jsonPath ${a.path}: invalid regex: ${msg}`, secrets));
         pathDiffs.push(redactDeep({ path: a.path, expected: a.matches, actual: q.value, error: msg }, secrets) as Record<string, unknown>);
         continue;
       }
+      ok = re.test(actualStr);
     }
     if (!ok) {
       const exp = hasEq ? a.equals : a.matches;
@@ -442,7 +489,7 @@ function resolveFormat(req: HttpStreamInput["format"], ct: string, sample: strin
     let firstNonWs = i;
     while (firstNonWs < lineEnd && (sample.charCodeAt(firstNonWs) === 32 || sample.charCodeAt(firstNonWs) === 9)) firstNonWs++;
     if (firstNonWs < lineEnd) {
-      const prefix = sample.slice(i, Math.min(lineEnd, i + 16));
+      const prefix = sample.slice(firstNonWs, Math.min(lineEnd, firstNonWs + 16));
       return /^(?:data|event|id|retry)?:/.test(prefix) ? "sse" : "ndjson";
     }
     i = lineEnd + 1;
@@ -456,7 +503,8 @@ function matchStreamEvent(
   rule: StreamEventExpectation,
   failures: string[],
   diffs: Record<string, unknown>,
-  secrets: ReadonlySet<string>
+  secrets: ReadonlySet<string>,
+  normModes: readonly NormalizeMode[] = []
 ): void {
   if (rule.event !== undefined && actual.event !== rule.event) {
     failures.push(redactText(`${prefix}.event: expected ${JSON.stringify(rule.event)}, got ${JSON.stringify(actual.event)}`, secrets));
@@ -465,42 +513,21 @@ function matchStreamEvent(
   checkPayload(prefix, actual.data, actual.hasJson, actual.json, {
     textExact: rule.dataExact, textContains: rule.dataContains,
     jsonSchema: rule.jsonSchema, jsonSubset: rule.jsonSubset, jsonPaths: rule.jsonPaths
-  }, failures, diffs, secrets);
+  }, failures, diffs, secrets, normModes);
 }
 
-const RUNTIME_VARS_TEMPLATE_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
 const MAX_RUNTIME_DEPTH = 32;
 
 function hasRuntimeVars(ctx: OracleContext): ctx is OracleContext & { vars: Record<string, string> } {
   return Boolean(ctx.vars && typeof ctx.vars === "object" && Object.keys(ctx.vars).length > 0);
 }
 
-/** Replace `{{vars.NAME}}` with runtime var values (deep, cycle-safe); unknown names are left untouched. */
-function interpolateRuntimeVars(value: unknown, vars: Record<string, string>, encode = false, depth = 0, seen = new WeakSet<object>()): unknown {
-  if (typeof value === "string") {
-    return value.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
-      Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name) ? (encode ? encodeURIComponent(vars[name]) : vars[name]) : match);
-  }
-  if (value === null || typeof value !== "object" || depth >= MAX_RUNTIME_DEPTH || seen.has(value)) return value;
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) return value.map((v) => interpolateRuntimeVars(v, vars, encode, depth + 1, seen));
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (isForbiddenObjectKey(k)) continue;
-      out[k] = interpolateRuntimeVars(v, vars, encode, depth + 1, seen);
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
-}
-
-/** In-memory copy of a stream/ws invariant with `{{vars.*}}` resolved in path, headers, body and ws send steps. */
+/** In-memory copy of a stream/ws invariant with `{{vars.*}}` resolved in path, query, headers, body and ws send steps. */
 function withRuntimeVars(invariant: Invariant, vars: Record<string, string>): Invariant {
   const input = (invariant.input || {}) as Record<string, unknown>;
   const next: Record<string, unknown> = { ...input };
-  if (typeof input.path === "string") next.path = interpolateRuntimeVars(input.path, vars, true);
+  if (typeof input.path === "string") next.path = interpolateRuntimeVars(input.path, vars, { encode: true });
+  if (isObj(input.query)) next.query = interpolateRuntimeVars(input.query, vars);
   if (isObj(input.headers)) next.headers = interpolateRuntimeVars(input.headers, vars);
   if (input.body !== undefined) next.body = interpolateRuntimeVars(input.body, vars);
   if (Array.isArray(input.steps)) {
@@ -601,6 +628,7 @@ async function verifyHttpStreamImpl(
   let status = 0, totalBytes = 0, exceededMaxBytes = false, hitEventCap = false;
   const resHeaders: Record<string, string> = {};
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let fetchResult: SafeFetchResponseResult | null = null;
   let format: "sse" | "ndjson" | null = null;
   let parser: StreamParser | null = null;
   let sniffBuf = "";
@@ -612,14 +640,17 @@ async function verifyHttpStreamImpl(
   };
 
   try {
-    const res = await fetch(url, {
+    fetchResult = await safeFetchResponse(url, {
       method,
       headers,
-      body: input.body === undefined || input.body === null ? undefined : typeof input.body === "string" ? input.body : JSON.stringify(input.body),
+      body: input.body,
+      timeoutMs: timeoutMs + 50,
+      redirectPolicy: "same-origin",
       signal: ctrl.signal
     });
+    const res = fetchResult.response;
     status = res.status;
-    for (const [k, v] of res.headers.entries()) {
+    for (const [k, v] of Object.entries(fetchResult.headers)) {
       const lk = k.toLowerCase();
       resHeaders[lk] = v;
       if (isSensKey(lk) || redactSensitiveText(v) !== v) collectSecretValue(secrets, v, STREAM_SECRET_OPTS);
@@ -645,9 +676,14 @@ async function verifyHttpStreamImpl(
         }
         const text = decoder.decode(chunk.value, { stream: true });
         if (!parser) {
-          if (!sniffHasNonWs && /[^\s\uFEFF]/.test(text)) sniffHasNonWs = true;
-          sniffBuf += text;
-          if (!sniffHasNonWs) continue;
+          if (!sniffHasNonWs) {
+            const firstChar = /[^\s\uFEFF]/.exec(text);
+            if (!firstChar) continue;
+            sniffHasNonWs = true;
+            sniffBuf = text.slice(firstChar.index);
+          } else {
+            sniffBuf += text;
+          }
           if (!/[\r\n]/.test(sniffBuf) && sniffBuf.length < 32) continue;
           format = resolveFormat(input.format, ct, sniffBuf);
           parser = createUnifiedStreamParser(format, capEvents, maxErrors);
@@ -682,6 +718,7 @@ async function verifyHttpStreamImpl(
       await reader.cancel().catch(() => {});
       try { reader.releaseLock(); } catch { /* ignore */ }
     }
+    fetchResult?.cleanup();
   }
 
   const durationMs = Date.now() - started;
@@ -719,6 +756,7 @@ async function verifyHttpStreamImpl(
   if (typeof expected.maxEvents === "number" && items.length > expected.maxEvents) {
     failures.push(`event count ${items.length} > maxEvents ${expected.maxEvents}`);
   }
+  const normModes = Array.isArray(expected.normalize) ? expected.normalize : [];
   if (Array.isArray(expected.orderedEvents)) {
     const orderedDiffs: Array<Record<string, unknown>> = [];
     for (let i = 0; i < expected.orderedEvents.length; i++) {
@@ -729,7 +767,7 @@ async function verifyHttpStreamImpl(
         continue;
       }
       const evDiff: Record<string, unknown> = {};
-      matchStreamEvent(`event[${i}]`, items[i], rule, failures, evDiff, secrets);
+      matchStreamEvent(`event[${i}]`, items[i], rule, failures, evDiff, secrets, normModes);
       if (Object.keys(evDiff).length) orderedDiffs.push({ index: i, ...evDiff });
     }
     if (orderedDiffs.length) diff.orderedEvents = orderedDiffs;
@@ -742,7 +780,7 @@ async function verifyHttpStreamImpl(
     } else {
       const tf: string[] = [];
       const td: Record<string, unknown> = {};
-      matchStreamEvent("terminalEvent", last, expected.terminalEvent, tf, td, secrets);
+      matchStreamEvent("terminalEvent", last, expected.terminalEvent, tf, td, secrets, normModes);
       if (tf.length || last.truncated) {
         failures.push(redactText(`stream truncated: missing expected terminal event (${tf.length ? tf.join("; ") : "incomplete trailing frame"})`, secrets));
         diff.terminalEvent = Object.keys(td).length ? td : { reason: "incomplete trailing frame" };
@@ -766,20 +804,61 @@ async function verifyHttpStreamImpl(
   };
 }
 
+/** Normalizes a WebSocket close code to a wire-valid RFC 6455 §7.4.1 status code. */
+export function normalizeWireCloseCode(code: unknown): number {
+  if (
+    typeof code !== "number" ||
+    !Number.isInteger(code) ||
+    code < 1000 ||
+    code > 4999 ||
+    WIRE_FORBIDDEN_WS_CLOSE_CODES.has(code) ||
+    (code >= 1016 && code <= 2999)
+  ) {
+    return 1000;
+  }
+  return code;
+}
+
+/** Decodes a UTF-8 WebSocket TEXT payload strictly per RFC 6455 §5.6/§8.1. */
+export function decodeWsTextUtf8(payload: Buffer): string {
+  return UTF8_FATAL_DECODER.decode(payload);
+}
+
+/** Encodes an RFC 6455 WebSocket frame (masked when a 4-byte `maskKey` is supplied). */
+export function encodeWsFrame(
+  fin: boolean,
+  opcode: number,
+  payload: Buffer | string = Buffer.alloc(0),
+  maskKey?: Buffer
+): Buffer {
+  const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+  const len = data.length;
+  const b0 = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+  const maskBit = maskKey ? 0x80 : 0x00;
+  let hdr: Buffer;
+  if (len < 126) {
+    hdr = Buffer.from([b0, maskBit | len]);
+  } else if (len <= 0xffff) {
+    hdr = Buffer.alloc(4);
+    hdr[0] = b0;
+    hdr[1] = maskBit | 126;
+    hdr.writeUInt16BE(len, 2);
+  } else {
+    hdr = Buffer.alloc(10);
+    hdr[0] = b0;
+    hdr[1] = maskBit | 127;
+    hdr.writeBigUInt64BE(BigInt(len), 2);
+  }
+  if (!maskKey) return Buffer.concat([hdr, data]);
+  const masked = Buffer.allocUnsafe(len);
+  for (let i = 0; i < len; i++) masked[i] = data[i] ^ maskKey[i & 3];
+  return Buffer.concat([hdr, maskKey, masked]);
+}
+
 /** Encodes a masked RFC 6455 client-to-server WebSocket frame. */
 export function encodeWsClientFrame(opcode: number, payload: Buffer | string = Buffer.alloc(0), maskKey?: Buffer): Buffer {
-  const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
   const mask = maskKey && maskKey.length === 4 ? maskKey : crypto.randomBytes(4);
-  const len = data.length;
-  const b0 = 0x80 | (opcode & 0x0f);
-  const hdr = len < 126
-    ? Buffer.from([b0, 0x80 | len])
-    : len <= 0xffff
-      ? Buffer.from([b0, 0x80 | 126, (len >> 8) & 0xff, len & 0xff])
-      : (() => { const b = Buffer.alloc(10); b[0] = b0; b[1] = 0x80 | 127; b.writeBigUInt64BE(BigInt(len), 2); return b; })();
-  const masked = Buffer.allocUnsafe(len);
-  for (let i = 0; i < len; i++) masked[i] = data[i] ^ mask[i & 3];
-  return Buffer.concat([hdr, mask, masked]);
+  return encodeWsFrame(true, opcode, payload, mask);
 }
 
 /** Decodes RFC 6455 frames from a TCP byte stream with strict payload bounds. */
@@ -852,7 +931,6 @@ function connectWsClient(
 ): Promise<WsSession> {
   return new Promise((resolve, reject) => {
     const isTls = url.protocol === "wss:";
-    const host = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
     const port = url.port ? Number(url.port) : isTls ? 443 : 80;
     const hostHeader = url.port ? `${url.hostname}:${url.port}` : url.hostname;
     const reqTarget = `${url.pathname || "/"}${url.search}`;
@@ -876,9 +954,20 @@ function connectWsClient(
       reqLines.push(`${k}: ${v}`);
     }
     const handshakeReq = `${reqLines.join("\r\n")}\r\n\r\n`;
+    let validatedUrl: URL;
+    try {
+      validatedUrl = validateHttpUrlNoSsrf(url.toString(), { allowWs: true, label: "WebSocket URL" });
+    } catch (err: unknown) {
+      reject(err instanceof Error ? err : new Error(errorMessage(err)));
+      return;
+    }
+    const pinnedLookup = createPinnedDnsLookup({ mode: "block-metadata" });
+    const connectHost = validatedUrl.hostname.startsWith("[") && validatedUrl.hostname.endsWith("]")
+      ? validatedUrl.hostname.slice(1, -1)
+      : validatedUrl.hostname;
     const socket: net.Socket = isTls
-      ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host })
-      : net.connect({ host, port });
+      ? tls.connect({ host: connectHost, port, lookup: pinnedLookup, servername: net.isIP(connectHost) ? undefined : connectHost })
+      : net.connect({ host: connectHost, port, lookup: pinnedLookup });
 
     let handshakeDone = false, closeSent = false, closed = false, pongsSent = 0, fragBytes = 0, fragCount = 0, queuedBytes = 0;
     const maxQueueBytes = Math.max(maxMsgBytes * 4, 4 * 1024 * 1024);
@@ -942,8 +1031,15 @@ function connectWsClient(
           return;
         } else if (f.opcode === WS_OP.TEXT || f.opcode === WS_OP.BIN) {
           if (fragOp !== null) { fail(new Error("WebSocket protocol error: overlapping fragmented message")); return; }
-          if (f.fin) deliver({ opcode: f.opcode, text: f.payload.toString("utf8"), bytes: f.payload.length });
-          else { fragOp = f.opcode; fragChunks = f.payload.length ? [f.payload] : []; fragBytes = f.payload.length; fragCount = 1; }
+          if (f.fin) {
+            let text: string;
+            if (f.opcode === WS_OP.TEXT) {
+              try { text = decodeWsTextUtf8(f.payload); } catch { fail(new Error("WebSocket protocol error: invalid UTF-8 in TEXT frame")); return; }
+            } else {
+              text = f.payload.toString("utf8");
+            }
+            deliver({ opcode: f.opcode, text, bytes: f.payload.length });
+          } else { fragOp = f.opcode; fragChunks = f.payload.length ? [f.payload] : []; fragBytes = f.payload.length; fragCount = 1; }
         } else if (f.opcode === WS_OP.CONT) {
           if (fragOp === null) { fail(new Error("WebSocket protocol error: unexpected continuation frame")); return; }
           fragCount++;
@@ -954,7 +1050,13 @@ function connectWsClient(
           if (f.fin) {
             const full = Buffer.concat(fragChunks), op = fragOp;
             fragOp = null; fragChunks = []; fragBytes = 0; fragCount = 0;
-            deliver({ opcode: op, text: full.toString("utf8"), bytes: full.length });
+            let text: string;
+            if (op === WS_OP.TEXT) {
+              try { text = decodeWsTextUtf8(full); } catch { fail(new Error("WebSocket protocol error: invalid UTF-8 in TEXT frame")); return; }
+            } else {
+              text = full.toString("utf8");
+            }
+            deliver({ opcode: op, text, bytes: full.length });
           }
         } else {
           fail(new Error(`WebSocket protocol error: reserved opcode 0x${f.opcode.toString(16)}`));
@@ -987,7 +1089,7 @@ function connectWsClient(
         if (!closeSent && socket.writable && !socket.destroyed) {
           closeSent = true;
           const p = Buffer.alloc(2);
-          p.writeUInt16BE(code & 0xffff, 0);
+          p.writeUInt16BE(normalizeWireCloseCode(code), 0);
           socket.write(encodeWsClientFrame(WS_OP.CLOSE, p));
         }
         return new Promise((resC) => {
@@ -1093,6 +1195,15 @@ async function verifyWsProtocolImpl(
     };
   }
   collectUrlSecrets(secrets, url.toString(), STREAM_SECRET_OPTS);
+  try {
+    url = validateHttpUrlNoSsrf(url.toString(), { allowWs: true, label: "WebSocket URL" });
+  } catch (err: unknown) {
+    return {
+      status: "fail", score: 0,
+      failures: [redactText(`invalid WebSocket URL: ${errorMessage(err)}`, secrets)],
+      metrics: { url: redactText(url.toString(), secrets), durationMs: Date.now() - started, messagesSent: 0, messagesReceived: 0, pongsSent: 0 }
+    };
+  }
   const safeUrl = redactText(url.toString(), secrets);
 
   const headerErr = validateHeaderMap(isObj(input.headers) ? input.headers : undefined, "WebSocket", secrets) ?? validateHeaderMap(ctx.headers, "WebSocket", secrets);
@@ -1109,6 +1220,7 @@ async function verifyWsProtocolImpl(
   const maxMsgBytes = posInt(input.maxMessageBytes, DEFAULT_WS_MAX_BYTES);
   const steps = Array.isArray(input.steps) ? input.steps : [];
 
+  const normModes = Array.isArray(expected.normalize) ? expected.normalize : [];
   const failures: string[] = [];
   const diff: Record<string, unknown> = {};
   const stepDiffs: Array<Record<string, unknown>> = [];
@@ -1141,7 +1253,7 @@ async function verifyWsProtocolImpl(
         checkPayload(`step[${i}]`, msg.text, parsed.ok, parsed.value, {
           textExact: step.textExact, textContains: step.textContains,
           jsonSchema: step.jsonSchema, jsonSubset: step.jsonSubset, jsonPaths: step.jsonPaths
-        }, failures, sDiff, secrets);
+        }, failures, sDiff, secrets, normModes);
         if (Object.keys(sDiff).length) stepDiffs.push({ step: i, ...sDiff });
       } else if (step.action === "close") {
         await session.close(typeof step.code === "number" ? step.code : 1000, posInt(step.timeoutMs, Math.min(timeoutMs, 2000)));
