@@ -170,9 +170,7 @@ async function main() {
     const srcCmd = `"${venvPython}" -m mcp_server_calculator`;
     const tgtCmd = `node "${TARGET_PATH}"`;
     const probesPath = path.join(workDir, "probes.json");
-    // NOTE (v0.6.0 bug): naming this file `holdout-probes.json` is rejected by
-    // src/cli.ts:335 -> src/core/security.ts:172,751,851 (HOLDOUT_FILENAME_RE matches /^holdouts?-*.json$/i).
-    const holdoutProbesPath = path.join(workDir, "private-probes.json");
+    const holdoutProbesPath = path.join(workDir, "holdout-probes.json");
     fs.writeFileSync(probesPath, JSON.stringify(PROBES, null, 2), "utf8");
     fs.writeFileSync(holdoutProbesPath, JSON.stringify(HOLDOUT_PROBES, null, 2), "utf8");
 

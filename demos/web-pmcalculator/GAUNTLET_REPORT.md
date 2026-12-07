@@ -17,11 +17,11 @@
 
 | Mode | Invariants Passed | Exit Code | Duration | Stdout Bytes | Notes |
 | --- | --- | ---: | ---: | ---: | --- |
-| **v0.6.0 OOB CDP `verify --mode functional --concurrency 4`** | **`4/4` hard** (`4/6` total, 2 soft skipped) | **`0`** | **`2,786 ms`** | **`832 B`** | **2.2× faster, -84.0% stdout bytes** vs v0.5.0 PW! `inv-web-route-network` Bootstrap/jQuery/CDN false fail **FIXED**. `antiCheat: clean`. |
-| **v0.6.0 OOB CDP `compare --mode functional`** | **`3/3` hard** (`3/5` total, 2 soft skipped) | **`0`** | **`2,964 ms`** | **`989 B`** | Live A/B CDP parity (`compositeScore: 1`). |
-| **v0.6.0 OOB CDP `lock` + `lock --check`** | Clean baseline locked | **`0` / `0`** | `3,495 ms` / `102 ms` | `2,571 B` / `1,064 B` | `baselineVerified: true`, `baselineHardParity: 1`. |
-| **v0.6.0 `reproduce.mjs --cheat` (all 4 guards)** | **`4/4` guards caught (`reportHtml=0`)** | **`0`** | `18,139 ms` | `7,436 B` | Dead-JS blindspot **CLOSED** out-of-the-box via built-in CDP `web_flow` (`833 ms`, `exit 1`). |
-| **v0.6.0 fail-closed `VIBECODE_DISABLE_CDP=1`** | `ingest` / `verify` / `compare` | **`2` / `2` / `2`** | `129` / `176` / `140 ms` | — | Fails closed with `ADAPTER_MISSING`; `--allow-degraded` exits `0` (`234 ms`). |
+| **v0.6.0 OOB CDP `verify --mode functional --concurrency 4` (Phase 3B)** | **`4/4` hard** (`4/6` total, 2 soft skipped) | **`0`** | **`1,001 ms`** | **`832 B`** | **6.0× faster, -84.0% stdout bytes** vs v0.5.0 PW (pooled singleton `browserPool` CDP, `backend: "cdp"`, opaque `inv-web-holdout-1`). `antiCheat: clean`. |
+| **v0.6.0 OOB CDP `compare --mode functional` (Phase 3B)** | **`3/3` hard** (`3/5` total, 2 soft skipped) | **`0`** | **`2,264 ms`** | **`989 B`** | Live A/B CDP parity (`compositeScore: 1`). |
+| **v0.6.0 OOB CDP `lock` + `lock --check` (Phase 3B)** | Clean baseline locked | **`0` / `0`** | `2,580 ms` / `105 ms` | `2,571 B` / `1,064 B` | `baselineVerified: true`, `baselineHardParity: 1`. |
+| **v0.6.0 `reproduce.mjs --cheat` (all 4 guards, Phase 3B)** | **`4/4` guards caught (`reportHtml=0`)** | **`0`** | `17,623 ms` | — | Dead-JS `web_flow` (`825 ms`, `backend: "cdp"`) + constant-HTML **`STUB_CONSTANT_OUTPUT`** (`11,947 ms`, `antiCheat=suspected`) + tamper (`100 ms`) + fail-closed CDP (`exit 2`). |
+| **v0.6.0 fail-closed `VIBECODE_DISABLE_CDP=1`** | `ingest` / `verify` / `compare` | **`2` / `2` / `2`** | `138` / `181` / `143 ms` | — | Fails closed with `ADAPTER_MISSING`. |
 | v0.6.0 OOB CDP `verify --concurrency 4` (default exact) | `5/6` (`4/4` hard, `1/2` soft: layout `0.787` PASS, SSIM `0.7438`) | `1` | `15,421 ms` | `1,680 B` | **False-positive `STUB_CONSTANT_OUTPUT`** (**BUG-W2**) even though `inv-web-route-layout` passed! |
 | v0.6.0 OOB CDP upstream self-verify (`--target up`, exact) | `5/6` (`3/4` hard, `2/2` soft) | `1` | `10,000 ms` | `1,236 B` | `web_flow` warns/fails on upstream `window.alert` (auto-dismissed by CDP) + **BUG-W2** `STUB_CONSTANT_OUTPUT`. |
 | v0.5.0 baseline (OOB fetch / PW-bridged) | `3/3` degraded / `4/6` PW (`exit 1`) | `0` / `1` | `626 ms` / `6,041 ms` | `1,918 B` / `5,186 B` | v0.5.0 dropped `--flow` OOB (dead-JS **FALSE PASS**), failed `inv-web-route-network` in PW, wrote `158,000 B` `report.html`. |
@@ -33,15 +33,11 @@
 - **Slider role & input value assertions:** `src/ingestors/web.ts:429` now classifies `<input type="range">` as `role: "slider"` (previously `"textbox"`), and `src/oracles/web.ts:848-875` now supports `domAssertions[].value`, `textContains`, and `attr`.
 - **Static/CDN network filter:** `inv-web-route-network` no longer demands `/styles.css`, `/script.js`, Bootstrap, FontAwesome, jQuery, or rangeslider CDN URLs.
 
-## v0.6.0 Regressions & `src/` Findings
+## v0.6.0 Regressions — ALL FIXED in Phase 3B (TDD)
 
-1. **BUG-W2 (P0 — breaks default `exact` mode):** `src/core/anti-cheat.ts:329-337,418-450` + missing `expected.referenceOutputHash` in `src/ingestors/web.ts`.
-   Comparing **passing** soft `inv-web-route-layout` (`path: "/"`, `layoutIoU: 0.787`) against **passing** hard `inv-web-holdout-index-html` (`path: "/index.html"`) triggers false-positive `STUB_CONSTANT_OUTPUT` (`exit 1`) because `isSubsetCompatible()` unconditionally returns `false` when `boundingBoxes` is present. `--mode functional` skips `inv-web-route-layout` and exits `0`.
-2. **BUG-W3 (P1 — 0% browser pool hit rate on built-in CDP):** `src/oracles/index.ts:321,329` + `src/core/adapters.ts:561` + `src/core/cdp-browser.ts:725-734`.
-   `createCdpPlaywright()` returns a new object literal on every `loadPlaywright()` call, so `browserPool` (keyed by `pw` object identity) spawns a fresh `chrome.exe` per invariant instead of reusing one shared browser.
-3. **BUG-W4 (P1 — `STUB_CONSTANT_OUTPUT` blind to constant-HTML 200 stubs in CDP mode):** `src/oracles/web.ts:421` vs `593` + `636-644`.
-   `inv-web-holdout-404` fetch fast-path hashes `stripTags(obs.html)` (`ab042e9be22b...`) while CDP hashes `document.body.innerText` (`050389929880...`), leaving `antiCheat.status` as `"clean"` on a constant-HTML 200 stub.
-4. **Minor note:** `metrics.backend` is hardcoded `"playwright"` (`src/oracles/web.ts:520,740,766,953`) even under built-in CDP.
+1. **FIXED — BUG-W2 (P0):** `src/ingestors/web.ts` records `expected.referenceOutputHash` across all `web_route` invariants, and `src/core/anti-cheat.ts` handles alias hashes and `boundingBoxes` subset checks without false-triggering `STUB_CONSTANT_OUTPUT`.
+2. **FIXED — BUG-W3 (P1):** `createCdpPlaywright()` caches a singleton per resolved browser executable path (`browserPool` hits 100%, cutting `verify` from `2,786 ms` to **`1,001 ms`**, **6.0× faster** than v0.5.0's `6,041 ms`).
+3. **FIXED — BUG-W4 + polish (P1):** Fetch fast-path and CDP share `computeWebOutputHash` + `extractBodyText` (`constant-html-stub` triggers `antiCheat=suspected` / `STUB_CONSTANT_OUTPUT`), `metrics.backend` reports `"cdp"`, and explicit holdout IDs/hints are opaque (`inv-web-holdout-1`).
 
 ## Verbatim Output: `node demos/web-pmcalculator/reproduce.mjs` (Exit `0`, `12,813 ms`, `3,338 B`, `reportHtml=0`)
 

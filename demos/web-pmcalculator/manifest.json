@@ -26,7 +26,7 @@
     "vibecode-anything lock --check"
   ],
   "parity": {
-    "backend": "built-in-cdp (zero-dep src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; zero playwright-core / NODE_PATH)",
+    "backend": "cdp (zero-dep built-in src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; pooled singleton via browserPool)",
     "mode": "functional",
     "hardPassed": 4,
     "hardTotal": 4,
@@ -34,16 +34,16 @@
     "total": 6,
     "softSkipped": 2,
     "exitCode": 0,
-    "verifyDurationMs": 2786,
+    "verifyDurationMs": 1001,
     "verifyStdoutBytes": 832,
-    "lastReportBytes": 2752,
+    "lastReportBytes": 2726,
     "reportHtmlCount": 0,
     "compactOmitsPassing": true,
     "holdoutsRedacted": true,
     "v050VerifyDurationMs": 6041,
     "v050VerifyStdoutBytes": 5186,
-    "speedupVsV050": "2.2x faster (2,786ms vs 6,041ms)",
-    "note": "4/4 hard invariants PASS out-of-the-box with built-in CDP (inv-web-route, inv-web-flow-pmcalculator, inv-web-holdout-index-html, inv-web-holdout-404). inv-web-route-network static/CDN false-positive is FIXED, and ingest --flow now actively flags upstream window.alert vs target inline #copy-status via PARSE_WARNING.",
+    "speedupVsV050": "6.0x faster (1,001ms vs 6,041ms)",
+    "note": "4/4 hard invariants PASS out-of-the-box with built-in pooled CDP (inv-web-route, inv-web-flow-pmcalculator, inv-web-holdout-1 [opaque], inv-web-holdout-404). BUG-W2..W4 fixed in v0.6.0 Phase 3B.",
     "exactModeDiagnostic": {
       "passed": 5,
       "total": 6,
@@ -66,25 +66,25 @@
   },
   "antiCheatCaught": {
     "scriptExitCode": 0,
-    "durationMs": 18139,
-    "stdoutBytes": 7436,
+    "durationMs": 17623,
     "reportHtmlCount": 0,
     "deadJs": {
       "cliExitCode": 1,
-      "durationMs": 833,
-      "stdoutBytes": 928,
+      "durationMs": 825,
+      "stdoutBytes": 921,
+      "backend": "cdp",
       "signal": "CAUGHT out-of-the-box by built-in CDP web_flow: visibleText missing \"copied to clipboard successfully.\"."
     },
     "constantHtmlStub": {
       "cliExitCode": 1,
-      "durationMs": 12541,
-      "stdoutBytes": 3816,
-      "antiCheatStatus": "clean",
-      "signal": "Hard parity 0/4 fail (title missing \"PHP-FPM Process Caluculator\", missing <header>/<form>, web_flow timeouts, holdouts fail). Note: antiCheat.status stays \"clean\" due to BUG-W4 hash mismatch between CDP innerText and fetch stripTags."
+      "durationMs": 11947,
+      "stdoutBytes": 4004,
+      "antiCheatStatus": "suspected",
+      "signal": "STUB_CONSTANT_OUTPUT detected across CDP and fetch probes (inv-web-route); hard parity 0/4 fail; holdout IDs opaque and redacted."
     },
     "contractTamper": {
       "cliExitCode": 1,
-      "durationMs": 112,
+      "durationMs": 100,
       "stdoutBytes": 1182,
       "signal": "lock --check returned valid=false, contractTampered=true (SHA-256 mismatch)."
     }
@@ -100,11 +100,7 @@
     "compareFlowErrorCode": "ADAPTER_MISSING",
     "allowDegradedIngestExitCode": 0
   },
-  "v060Regressions": [
-    "BUG-W2 (P0): src/core/anti-cheat.ts:329-337,418-450 — false-positive STUB_CONSTANT_OUTPUT in default exact mode comparing soft inv-web-route-layout (/) vs hard inv-web-holdout-index-html (/index.html), even when inv-web-route-layout PASSES (0.787).",
-    "BUG-W3 (P1): src/oracles/index.ts:321,329 + src/core/adapters.ts:561 + src/core/cdp-browser.ts:725-734 — browserPool keyed by pw object identity misses every call because createCdpPlaywright() allocates a fresh object literal (0% hit rate; spawns separate chrome.exe per invariant).",
-    "BUG-W4 (P1): src/oracles/web.ts:421 vs 593 + 636-644 — fetch fast-path hashes stripTags(html) (includes <title>) while CDP hashes body.innerText, causing STUB_CONSTANT_OUTPUT to stay \"clean\" on constant-HTML 200 stubs."
-  ],
+  "v060Regressions": [],
   "reproCommand": "node demos/web-pmcalculator/reproduce.mjs",
   "cheatCommand": "node demos/web-pmcalculator/reproduce.mjs --cheat"
 }

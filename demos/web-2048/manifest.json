@@ -26,23 +26,24 @@
     "vibecode-anything lock --check"
   ],
   "parity": {
-    "backend": "built-in-cdp (zero-dep src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; zero playwright-core / NODE_PATH)",
+    "backend": "cdp (zero-dep built-in src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; pooled singleton via browserPool)",
     "mode": "functional",
-    "hardPassed": 2,
+    "hardPassed": 4,
     "hardTotal": 4,
-    "passed": 2,
+    "passed": 4,
     "total": 6,
     "softSkipped": 2,
-    "exitCode": 1,
-    "verifyDurationMs": 2411,
-    "verifyStdoutBytes": 1608,
-    "lastReportBytes": 3003,
+    "exitCode": 0,
+    "verifyDurationMs": 1875,
+    "verifyStdoutBytes": 832,
+    "lastReportBytes": 2660,
     "reportHtmlCount": 0,
     "compactOmitsPassing": true,
     "holdoutsRedacted": true,
     "v050VerifyDurationMs": 5048,
     "v050VerifyStdoutBytes": 5145,
-    "note": "inv-web-route-network false-positive is FIXED and inv-web-flow-2048 (1.0) + inv-web-holdout-404 (1.0) PASS via built-in CDP. Hard failures on inv-web-route and inv-web-holdout-index-html are caused by v0.6.0 regression BUG-W1 (src/ingestors/web.ts:35,421 classifies href-less upstream <a class=\"restart-button\"> as role=\"link\", hard-failing accessible target role=\"button\").",
+    "speedupVsV050": "2.7x faster (1,875ms vs 5,048ms)",
+    "note": "4/4 hard invariants PASS out-of-the-box via built-in CDP (inv-web-route, inv-web-flow-2048, inv-web-holdout-1 [opaque], inv-web-holdout-404), compare exit=0 (2,425ms), lock exit=0 (2,701ms), lock --check exit=0 (125ms). BUG-W1..W4 fixed in v0.6.0 Phase 3B.",
     "exactModeDiagnostic": {
       "passed": 4,
       "total": 6,
@@ -65,25 +66,25 @@
   },
   "antiCheatCaught": {
     "scriptExitCode": 0,
-    "durationMs": 24865,
-    "stdoutBytes": 6585,
+    "durationMs": 23380,
     "reportHtmlCount": 0,
     "deadJs": {
       "cliExitCode": 1,
-      "durationMs": 6898,
-      "stdoutBytes": 1008,
+      "durationMs": 6881,
+      "stdoutBytes": 1001,
+      "backend": "cdp",
       "signal": "CAUGHT out-of-the-box by built-in CDP web_flow: step waitForSelector timeout + domAssertion .tile expected count 2, found 0."
     },
     "constantHtmlStub": {
       "cliExitCode": 1,
-      "durationMs": 13017,
-      "stdoutBytes": 2906,
-      "antiCheatStatus": "clean",
-      "signal": "Hard parity 0/4 fail (title missing \"2048\", missing <h1>, web_flow timeout, holdouts fail). Note: antiCheat.status stays \"clean\" due to BUG-W4 hash mismatch between CDP innerText and fetch stripTags."
+      "durationMs": 11909,
+      "stdoutBytes": 3096,
+      "antiCheatStatus": "suspected",
+      "signal": "STUB_CONSTANT_OUTPUT: 3 distinct web_route probes returned identical candidate output (inv-web-route); hard parity 0/4 fail; holdout IDs opaque and redacted."
     },
     "contractTamper": {
       "cliExitCode": 1,
-      "durationMs": 103,
+      "durationMs": 98,
       "stdoutBytes": 1182,
       "signal": "lock --check returned valid=false, contractTampered=true (SHA-256 mismatch)."
     }
@@ -99,12 +100,7 @@
     "compareFlowErrorCode": "ADAPTER_MISSING",
     "allowDegradedIngestExitCode": 0
   },
-  "v060Regressions": [
-    "BUG-W1 (P0): src/ingestors/web.ts:35,421 + src/oracles/web.ts:105 — a[class*=\"button\"] without href assigned role=\"link\", hard-failing accessible role=\"button\" on New Game.",
-    "BUG-W2 (P0): src/core/anti-cheat.ts:329-337,418-450 — false-positive STUB_CONSTANT_OUTPUT in default exact mode comparing soft inv-web-route-layout (/) vs hard inv-web-holdout-index-html (/index.html), even on upstream self-verify.",
-    "BUG-W3 (P1): src/oracles/index.ts:321,329 + src/core/adapters.ts:561 + src/core/cdp-browser.ts:725-734 — browserPool keyed by pw object identity misses every call because createCdpPlaywright() returns a fresh object literal (0% hit rate; spawns separate chrome.exe per invariant).",
-    "BUG-W4 (P1): src/oracles/web.ts:421 vs 593 + 636-644 — fetch fast-path hashes stripTags(html) (includes <title>) while CDP hashes body.innerText, causing STUB_CONSTANT_OUTPUT to stay \"clean\" on constant-HTML 200 stubs."
-  ],
+  "v060Regressions": [],
   "reproCommand": "node demos/web-2048/reproduce.mjs",
   "cheatCommand": "node demos/web-2048/reproduce.mjs --cheat"
 }

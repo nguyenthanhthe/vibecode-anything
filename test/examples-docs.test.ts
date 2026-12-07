@@ -58,9 +58,18 @@ test("skill: SKILL.md is < 80 lines, version 0.6.0, and documents only valid CLI
   }
 });
 
-test("demos: Wave 1 OSS proof directory is present and marketing/ bloat is removed", () => {
+test("demos: 12 real OSS proof demos + index are present and scratch telemetry / marketing bloat are removed", () => {
   assert.equal(fs.existsSync(path.join(ROOT, "marketing")), false, "marketing/ should be removed");
+  assert.equal(fs.existsSync(path.join(ROOT, "demos", "README.md")), true, "Missing demos/README.md");
   for (const t of ["telemetry-cli.md", "telemetry-mcp.md", "telemetry-api.md", "telemetry-web.md"]) {
-    assert.equal(fs.existsSync(path.join(ROOT, "demos", t)), true, `Missing demos/${t}`);
+    assert.equal(fs.existsSync(path.join(ROOT, "demos", t)), false, `Scratch file demos/${t} should be removed`);
+  }
+  for (const slug of [
+    "cli-python-tabulate", "cli-node-semver", "cli-hexyl",
+    "mcp-sequentialthinking", "mcp-calculator", "mcp-math",
+    "api-json-server", "api-sse-pubsub", "api-ws-echo",
+    "web-2048", "web-calculator", "web-pmcalculator"
+  ]) {
+    assert.equal(fs.existsSync(path.join(ROOT, "demos", slug, "reproduce.mjs")), true, `Missing demos/${slug}/reproduce.mjs`);
   }
 });

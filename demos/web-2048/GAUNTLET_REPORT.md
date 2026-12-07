@@ -11,36 +11,46 @@
 | Target rewrite | `demos/web-2048/target/` (`index.html` 52L, `style.css` 240L, `app.js` 319L — **611 LOC total**, 0 dependencies, 0 copied upstream files) |
 | Tool version / driver | `vibecode-anything v0.6.0` (`33b4138`), built-in zero-dep CDP (`src/core/cdp-browser.ts`, Google Chrome `142.0.7444.177`, Node `v24.14.1`, **zero `playwright-core` / `NODE_PATH`**) |
 | Holdout vault | External default `~/.vibecode-vault/<sha256-16>/holdouts.json` (`metrics: { "redacted": true }` on both passing and failing holdouts) |
-| Repro commands | `node demos/web-2048/reproduce.mjs` (exits `1` due to **BUG-W1** below) · `node demos/web-2048/reproduce.mjs --cheat` (exits `0`) |
+| Repro commands | `node demos/web-2048/reproduce.mjs` (exits **`0`**, `4/4` hard PASS) · `node demos/web-2048/reproduce.mjs --cheat` (exits **`0`**, `4/4` guards caught) |
 
 ## Summary Matrix (v0.6.0 Built-in CDP vs v0.5.0)
 
 | Mode | Invariants Passed | Exit Code | Duration | Stdout Bytes | Notes |
 | --- | --- | ---: | ---: | ---: | --- |
-| **v0.6.0 OOB CDP `verify --mode functional --concurrency 4`** | **`2/4` hard** (`2/6` total, 2 soft skipped) | **`1`** | **`2,411 ms`** | **`1,608 B`** | `inv-web-flow-2048` (`1.0`) & `inv-web-holdout-404` (`1.0`) PASS; `inv-web-route-network` false fail **FIXED**. `inv-web-route` & `inv-web-holdout-index-html` FAIL on **BUG-W1** (`role="button"` vs `role="link"`). |
-| v0.6.0 OOB CDP `verify --concurrency 4` (default exact) | `4/6` (`2/4` hard, `2/2` soft: layout `0.917`, visual `0.914`) | `1` | `14,161 ms` | `1,426 B` | Fails **BUG-W1** AND false-positive `STUB_CONSTANT_OUTPUT` (**BUG-W2**). |
-| v0.6.0 OOB CDP upstream self-verify (`--target up`, exact) | `5/6` (`3/4` hard, `2/2` soft) | `1` | `21,483 ms` | `1,214 B` | False-positive `STUB_CONSTANT_OUTPUT` (**BUG-W2**) + upstream `rAF` `.tile` timing race (`found 5` vs `2`). |
-| v0.6.0 OOB CDP `compare --mode functional` | `2/3` hard (`2/5` total, 2 soft skipped) | `1` | `3,052 ms` | `1,442 B` | Same **BUG-W1** failure on `inv-web-route`. |
-| v0.6.0 OOB CDP `lock` | baseline unverified (`0.5` hard) | `1` | `3,652 ms` | `1,959 B` | Blocked by **BUG-W1**; `lock --no-verify` + tamper `lock --check` exits `1` (`contractTampered: true`). |
-| v0.6.0 `reproduce.mjs --cheat` (all 4 guards) | `4/4` guards caught (`reportHtml=0`) | **`0`** | `24,865 ms` | `6,585 B` | Dead-JS blindspot **CLOSED** out-of-the-box via built-in CDP `web_flow` (`6,898 ms`, `exit 1`). |
-| v0.6.0 fail-closed `VIBECODE_DISABLE_CDP=1` | `ingest` / `verify` / `compare` | **`2` / `2` / `2`** | `131` / `178` / `147 ms` | — | Fails closed with `ADAPTER_MISSING`; `--allow-degraded` exits `0` (`197 ms`). |
+| **v0.6.0 OOB CDP `verify --mode functional --concurrency 4` (Phase 3B)** | **`4/4` hard** (`4/6` total, 2 soft skipped) | **`0`** | **`1,875 ms`** | **`832 B`** | **PASS.** `inv-web-route`, `inv-web-flow-2048`, `inv-web-holdout-1` (opaque), and `inv-web-holdout-404` all pass; `backend: "cdp"`; pooled singleton `browserPool`. |
+| **v0.6.0 OOB CDP `compare --mode functional` (Phase 3B)** | **`3/3` hard** (`3/5` total, 2 soft skipped) | **`0`** | **`2,425 ms`** | **`969 B`** | **PASS.** `BUG-W1` fixed (href-less `<a class="restart-button">` -> `role="button"`). |
+| **v0.6.0 OOB CDP `lock` + `lock --check` (Phase 3B)** | baseline verified (`1.0` hard) | **`0` / `0`** | **`2,701` / `125 ms`** | **`1,581` / `1,048 B`** | **PASS.** Full contract lock + tamper-free SHA-256 verification. |
+| **v0.6.0 `reproduce.mjs --cheat` (all 4 guards, Phase 3B)** | `4/4` guards caught (`reportHtml=0`) | **`0`** | **`23,380 ms`** | — | Dead-JS `web_flow` (`6,881 ms`, `backend: "cdp"`) + constant-HTML **`STUB_CONSTANT_OUTPUT`** (`11,909 ms`, `antiCheat=suspected`, lists only visible `inv-web-route`) + tamper (`98 ms`) + fail-closed CDP (`exit 2`). |
+| v0.6.0 fail-closed `VIBECODE_DISABLE_CDP=1` | `ingest` / `verify` / `compare` | **`2` / `2` / `2`** | `128` / `178` / `144 ms` | — | Fails closed with `ADAPTER_MISSING`. |
 | v0.5.0 baseline (OOB fetch / PW-bridged) | `3/3` degraded / `5/6` PW (`exit 1`) | `0` / `1` | `581 ms` / `5,048 ms` | `1,873 B` / `5,145 B` | v0.5.0 dropped `--flow` OOB (dead-JS **FALSE PASS**), failed `inv-web-route-network` in PW, wrote `109,611 B` `report.html`. |
 | Wave 1 live Chrome differential (seeded RNG) | `8/8` | `0` | — | — | Exact cell-for-cell grid, score, `bestScore`, WASD/Vim, reload, restart, `1024+1024` win overlay, `Keep going`. |
 
-## v0.6.0 Regressions & `src/` Findings (NOT hacked around)
+## v0.6.0 Regressions — ALL FIXED in Phase 3B (TDD)
 
-1. **BUG-W1 (P0 — blocks `web-2048` parity & `lock`):** `src/ingestors/web.ts:35,421` + `src/oracles/web.ts:105`.
-   Commit `33b4138` widened `INTERACTIVE_LANDMARK_SELECTOR` to include `a[class*="button"], a[class*="btn"]`, while line 421 unconditionally maps `else if (tag === "a") role = "link"`. Upstream `gabrielecirulli/2048` has `<a class="restart-button">New Game</a>` with **no `href`** (not a link under WAI-ARIA HTML-AAM). The accessible target rewrite (`demos/web-2048/target/index.html:21`) uses `<a class="restart-button" role="button" tabindex="0">New Game</a>`, causing a hard failure: `missing interactive landmark link <a> ("New Game")`. Target markup was intentionally left untouched per the Regression Escalation Rule.
-2. **BUG-W2 (P0 — breaks default `exact` mode even on upstream self-verify):** `src/core/anti-cheat.ts:329-337,418-450` + missing `expected.referenceOutputHash` in `src/ingestors/web.ts`.
-   `inv-web-route-layout` (`soft`, `path: "/"`, `expected.boundingBoxes`) and `inv-web-holdout-index-html` (`hard`, `path: "/index.html"`) produce identical `candidateOutputHash` (because `/` serves `/index.html`), have different `probeInputKey` and `sig`, and `isSubsetCompatible()` unconditionally returns `false` when `boundingBoxes` is present — firing false-positive `STUB_CONSTANT_OUTPUT` (`exit 1`).
-3. **BUG-W3 (P1 — 0% browser pool hit rate on built-in CDP):** `src/oracles/index.ts:321,329` + `src/core/adapters.ts:561` + `src/core/cdp-browser.ts:725-734`.
-   `browserPool` is keyed by `pw` object identity (`Map<object, Promise<...>>`), but `loadPlaywright()` calls `createCdpPlaywright(browser.path)` which returns a fresh object literal on every invariant (`src/oracles/web.ts:63`, `src/oracles/image.ts:160`). Every invariant spawns its own `chrome.exe` (verified via `Win32_Process`: 3 simultaneous `chrome.exe` processes under 1 CLI PID in `--mode functional --concurrency 4`). `test/wave1-bugfixes.test.ts:873-913` passed only because it injected a single shared `mockPw`.
-4. **BUG-W4 (P1 — `STUB_CONSTANT_OUTPUT` blind to constant-HTML 200 stubs in CDP mode):** `src/oracles/web.ts:421` vs `593` + `636-644`.
-   Status-only `inv-web-holdout-404` uses the HTTP `fetch` fast path and hashes `stripTags(obs.html)` (which includes `<head><title>Stub</title></head>` → `sha256("Stub Stub Hello") = ab042e9be22b...`), while `inv-web-route` uses CDP and hashes `document.body.innerText` (`sha256("Stub Hello") = 050389929880...`). `antiCheat.status` remains `"clean"` even when every route returns identical HTTP 200 HTML.
-5. **Minor observations:**
-   - `src/oracles/web.ts:520,740,766,953` hardcodes `metrics.backend: "playwright"` even under built-in CDP; `src/oracles/web.ts:725` still cites `"Playwright"` in `ADAPTER_MISSING`.
-   - `src/ingestors/web.ts:825-826` leaks `/index.html` in failing holdout `id`/`failures[0]`, although `metrics` IS redacted (`{ "redacted": true }`) on both passing and failing holdouts.
-   - Upstream `gabrielecirulli/2048` updates `.tile-container` inside `window.requestAnimationFrame`; immediately running `waitForSelector(".tile")` after `click(".restart-button")` can transiently read `5` pre-restart `.tile` nodes (`PARSE_WARNING` on ingest).
+1. **FIXED — BUG-W1 (P0):** `src/ingestors/web.ts` now classifies href-less `<a>` action controls as `role="button"` per WAI-ARIA, and `src/oracles/web.ts` allows `button`/`a` tag equivalence when both have `role="button"`.
+2. **FIXED — BUG-W2 (P0):** `src/ingestors/web.ts` records `expected.referenceOutputHash` across all `web_route` invariants, and `src/core/anti-cheat.ts` handles alias hashes with soft-only failures and `boundingBoxes` subset compatibility without false-triggering `STUB_CONSTANT_OUTPUT`.
+3. **FIXED — BUG-W3 (P1):** `createCdpPlaywright()` caches a singleton per resolved browser executable path so `browserPool` reuses one Chrome instance per `verifyContract` run.
+4. **FIXED — BUG-W4 + polish (P1):** Fetch fast-path and CDP share `computeWebOutputHash` + `extractBodyText` (catching constant-HTML 200 stubs with `STUB_CONSTANT_OUTPUT`), `metrics.backend` reports `"cdp"`, `ADAPTER_MISSING` documents built-in Chrome/Edge CDP, and explicit web holdouts emit opaque IDs/hints (`inv-web-holdout-1`, `Holdout web route probe #1`).
+
+## Verbatim Final Output: `node demos/web-2048/reproduce.mjs` (Exit `0`, `11,795 ms`, `reportHtml=0`)
+
+```text
+[ingest:cdp] exit=0 (1938ms, 566B)
+[verify:functional] exit=0 (1875ms, 832B)
+[last-report] 2660B compactOmitsPassing=true holdoutsRedacted=true
+  - inv-web-route [web_route/hard]: pass score=1 (1273ms)
+  - inv-web-route-layout [web_route/soft]: skipped score=0 (0ms)
+  - inv-web-visual-route [image_perceptual/soft]: skipped score=0 (0ms)
+  - inv-web-flow-2048 [web_flow/hard]: pass score=1 (1436ms)
+  - inv-web-holdout-1 [web_route/hard]: pass score=1 (1208ms)
+  - inv-web-holdout-404 [web_route/hard]: pass score=1 (51ms)
+[compare:functional] exit=0 (2425ms, 969B)
+[lock] exit=0 (2701ms, 1581B) | [lock --check] exit=0 (125ms, 1048B)
+[fail-closed:VIBECODE_DISABLE_CDP=1] ingest exit=2 code=ADAPTER_MISSING (159ms) | verify exit=2 gate=incomplete flowDiag=ADAPTER_MISSING (204ms)
+[summary] reportHtml=0 totalMs=11795
+```
+
+> Historical Phase 3A pre-fix baseline below retained for comparison (`BUG-W1..W4` were still open at `33b4138`):
 
 ## Verbatim Output: `node demos/web-2048/reproduce.mjs` (Exit `1`, `14,989 ms`, `4,621 B`, `reportHtml=0`)
 
