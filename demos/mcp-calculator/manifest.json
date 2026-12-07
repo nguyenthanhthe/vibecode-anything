@@ -1,0 +1,38 @@
+{
+  "slug": "mcp-calculator",
+  "domain": "mcp",
+  "upstream": {
+    "repo": "githejie/mcp-server-calculator",
+    "url": "https://github.com/githejie/mcp-server-calculator",
+    "package": "mcp-server-calculator@0.2.1",
+    "commitSha": "3dcaedcd58867206627d121092b401728db202da",
+    "license": "MIT",
+    "stars": 161,
+    "language": "Python"
+  },
+  "target": {
+    "language": "JavaScript (Node ESM)",
+    "entry": "demos/mcp-calculator/target/server.mjs",
+    "loc": 487,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything ingest --domain mcp --name mcp-calculator --source \"<venv-python> -m mcp_server_calculator\" --probes probes.json --force",
+    "vibecode-anything verify --target \"node demos/mcp-calculator/target/server.mjs\" --concurrency 4 --no-report"
+  ],
+  "parity": {
+    "passed": 21,
+    "total": 21,
+    "visible": 17,
+    "holdouts": 4,
+    "autoHoldoutsFromIngest": 0,
+    "holdoutNote": "Unmodified ingest emits 0 holdouts on Python mcp==1.4.1 due to probe 8a timeout/session exit (see demos/telemetry-mcp.md #2); reproduce.mjs records 4 live upstream-verified holdouts into ~/.vibecode-vault/.",
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "stub_constant_output",
+    "exitCode": 1,
+    "signal": "STUB_CONSTANT_OUTPUT: 15 distinct mcp_protocol probes returned identical candidate output"
+  },
+  "reproCommand": "node demos/mcp-calculator/reproduce.mjs"
+}

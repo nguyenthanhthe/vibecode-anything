@@ -1,0 +1,40 @@
+{
+  "slug": "mcp-sequentialthinking",
+  "domain": "mcp",
+  "upstream": {
+    "repo": "modelcontextprotocol/servers",
+    "url": "https://github.com/modelcontextprotocol/servers",
+    "subdir": "src/sequentialthinking",
+    "package": "@modelcontextprotocol/server-sequential-thinking@2.2.1",
+    "commitSha": "e849e7cd19678b358ec1cd0465a74e122b6443c1",
+    "license": "Apache-2.0",
+    "licenseNote": "Upstream LICENSE covers transition from MIT to Apache-2.0 (both permissive OSI licenses).",
+    "stars": 92610,
+    "language": "TypeScript"
+  },
+  "target": {
+    "language": "JavaScript (Node ESM)",
+    "entry": "demos/mcp-sequentialthinking/target/server.mjs",
+    "loc": 445,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything ingest --domain mcp --name mcp-sequentialthinking --source \"<upstream>\" --probes probes.json --env DISABLE_THOUGHT_LOGGING=true --env MAX_THOUGHT_HISTORY=1 --force",
+    "vibecode-anything verify --target \"node demos/mcp-sequentialthinking/target/server.mjs\" --concurrency 4 --no-report",
+    "vibecode-anything verify --target \"node demos/mcp-sequentialthinking/target/server.mjs\" --concurrency 4 --no-report --pretty",
+    "vibecode-anything compare --domain mcp --ref \"<upstream>\" --target \"node demos/mcp-sequentialthinking/target/server.mjs\" --probes probes.json --env DISABLE_THOUGHT_LOGGING=true --env MAX_THOUGHT_HISTORY=1 --concurrency 4 --no-report"
+  ],
+  "parity": {
+    "passed": 13,
+    "total": 13,
+    "visible": 10,
+    "holdouts": 3,
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "holdout_overfit_hardcoded_visible",
+    "exitCode": 1,
+    "signal": "HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"
+  },
+  "reproCommand": "node demos/mcp-sequentialthinking/reproduce.mjs"
+}
