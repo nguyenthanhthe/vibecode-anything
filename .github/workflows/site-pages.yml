@@ -2,13 +2,13 @@ name: Site Build & Cloudflare Pages
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - "site/**"
       - "docs/demo/index.html"
       - ".github/workflows/site-pages.yml"
   pull_request:
-    branches: [master]
+    branches: [main]
     paths:
       - "site/**"
       - "docs/demo/index.html"
@@ -60,7 +60,7 @@ jobs:
   deploy:
     name: Deploy Cloudflare Pages
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -93,4 +93,4 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         working-directory: site
-        run: npx --yes wrangler@4 pages deploy dist --project-name=vibecode-anything --branch=master
+        run: npx --yes wrangler@4 pages deploy dist --project-name=vibecode-anything --branch=main

@@ -6,7 +6,9 @@ export type WizardDomainId =
   | "android"
   | "image"
   | "video"
-  | "repo";
+  | "repo"
+  | "mcp"
+  | "stream";
 
 export type WizardActionId = "lock" | "ingest" | "verify" | "report";
 
@@ -98,6 +100,20 @@ export const WIZARD_DOMAINS: WizardDomainPreset[] = [
     source: "./ref-repo",
     target: "./candidate-repo",
     note: "Verifies repository entrypoints, file-tree invariants, and workspace parity inside an isolated sandbox.",
+  },
+  {
+    id: "mcp",
+    label: "MCP Server",
+    source: "node ./ref/mcp-server.mjs",
+    target: "node ./dist/mcp-server.mjs",
+    note: "Diffs stdio JSON-RPC 2.0 MCP tools, resources, prompts, and live tool call responses against the reference server.",
+  },
+  {
+    id: "stream",
+    label: "SSE / WebSocket",
+    source: "http://127.0.0.1:4000/events",
+    target: "http://127.0.0.1:4001/events",
+    note: "Verifies ordered SSE event streams and WebSocket protocol frames with sequence and payload parity.",
   },
 ];
 

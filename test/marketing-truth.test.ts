@@ -250,7 +250,7 @@ function loadMcpSurface(): McpSurface {
   const resBlock = mcpSource.slice(resStart, resEnd);
   const resources = [...resBlock.matchAll(/^\s*uri:\s*"(vibecode:\/\/[^"]+)"/gm)].map((m) => m[1]);
 
-  assert.equal(tools.length, 10, `Expected 10 MCP tools in src/mcp/server.ts, got ${tools.length}`);
+  assert.equal(tools.length, 11, `Expected 11 MCP tools in src/mcp/server.ts, got ${tools.length}`);
   assert.equal(resources.length, 4, `Expected 4 MCP resources in src/mcp/server.ts, got ${resources.length}`);
   assert.equal(prompts.length, 2, `Expected 2 MCP prompts in src/mcp/server.ts, got ${prompts.length}`);
   return { tools, resources, prompts };
@@ -1158,7 +1158,7 @@ test("GitHub Action version pins across site/, docs/, and marketing/ match READM
   }
 });
 
-test("InteractiveTerminal.tsx supports all 31 CLI subcommands claimed in its sandbox description", () => {
+test("InteractiveTerminal.tsx supports all 33 CLI subcommands claimed in its sandbox description", () => {
   const cli = loadCliSurface();
   const termPath = path.join(SITE_SRC_DIR, "components", "InteractiveTerminal.tsx");
   const termSource = fs.readFileSync(termPath, "utf8");
@@ -1176,7 +1176,7 @@ test("InteractiveTerminal.tsx supports all 31 CLI subcommands claimed in its san
       (cmd === "help" && evalBody.includes(`"help"`));
     assert.ok(
       handled,
-      `InteractiveTerminal.tsx claims all 31 CLI subcommands, but evaluateCommand() does not handle "vibecode ${cmd}"`
+      `InteractiveTerminal.tsx claims all 33 CLI subcommands, but evaluateCommand() does not handle "vibecode ${cmd}"`
     );
   }
 });
@@ -1535,7 +1535,7 @@ test("Cycle 4 workbenchData.ts VibecodeConfig keys and all 12 exporters match sr
   assert.equal(seenExporters.size, 12, "Must cover all 12 exporters in workbenchData.ts");
 });
 
-test("Cycle 4 mcp-agent-loop-playbook.md documents all 10 MCP tools, 2 prompts, and 4 resources without invalid MCP params or init --config", () => {
+test("Cycle 4 mcp-agent-loop-playbook.md documents all 11 MCP tools, 2 prompts, and 4 resources without invalid MCP params or init --config", () => {
   const mcp = loadMcpSurface();
   const playbookPath = path.join(MARKETING_DIR, "guides", "mcp-agent-loop-playbook.md");
   assert.equal(fs.existsSync(playbookPath), true, "Expected marketing/guides/mcp-agent-loop-playbook.md to exist");
@@ -1830,7 +1830,7 @@ test("Cycle 8 reportExplorerData.ts wizard flag scoping and origin/master distri
   const domainLineMatch = typesSource.match(/export type Domain\s*=\s*([^\n;]+);/);
   assert.ok(domainLineMatch, "Expected export type Domain in src/core/types.ts");
   const expectedDomains = [...domainLineMatch[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(expectedDomains.length, 8, `Expected 8 Domain variants in src/core/types.ts, got ${expectedDomains.length}`);
+  assert.equal(expectedDomains.length, 10, `Expected 10 Domain variants in src/core/types.ts, got ${expectedDomains.length}`);
 
   const reportExplorerDataPath = path.join(SITE_SRC_DIR, "data", "reportExplorerData.ts");
   assert.equal(fs.existsSync(reportExplorerDataPath), true, "Expected site/src/data/reportExplorerData.ts to exist");
@@ -1859,7 +1859,7 @@ test("Cycle 8 reportExplorerData.ts wizard flag scoping and origin/master distri
   };
 
   const actualDomains = mod.WIZARD_DOMAINS.map((d) => d.id).sort();
-  assert.deepEqual(actualDomains, expectedDomains, "WIZARD_DOMAINS must cover all 8 Domain values from src/core/types.ts");
+  assert.deepEqual(actualDomains, expectedDomains, "WIZARD_DOMAINS must cover all 10 Domain values from src/core/types.ts");
 
   const actualActions = mod.WIZARD_ACTIONS.map((a) => a.id).sort();
   assert.deepEqual(actualActions, ["ingest", "lock", "report", "verify"], "WIZARD_ACTIONS must cover lock/ingest/verify/report");
@@ -2041,7 +2041,7 @@ test("Cycle 9 live-compare-preview.md and periodic audit prerequisites in compar
 test("Cycle 10 Goldfish loop + stdio MCP trace data, run flag scoping, and origin/master guides uphold truth", async () => {
   const masterCli = loadCliSurface();
   const mcp = loadMcpSurface();
-  assert.equal(mcp.tools.length, 10, `Expected 10 MCP tools in src/mcp/server.ts, got ${mcp.tools.length}`);
+  assert.equal(mcp.tools.length, 11, `Expected 11 MCP tools in src/mcp/server.ts, got ${mcp.tools.length}`);
 
   const goldfishDataPath = path.join(SITE_SRC_DIR, "data", "goldfishMcpData.ts");
   assert.equal(fs.existsSync(goldfishDataPath), true, "Expected site/src/data/goldfishMcpData.ts to exist");
@@ -2132,7 +2132,7 @@ test("Cycle 10 Goldfish loop + stdio MCP trace data, run flag scoping, and origi
   ]) {
     assert.ok(mcpText.includes(rpcToken), `mcp-stdio-trace must include "${rpcToken}"`);
   }
-  assert.match(goldfishSource, /\b10\b[^.\n]*\btools?\b/i, "goldfishMcpData.ts must state 10 MCP tools");
+  assert.match(goldfishSource, /\b11\b[^.\n]*\btools?\b/i, "goldfishMcpData.ts must state 11 MCP tools");
   for (const tool of mcp.tools) {
     assert.ok(
       goldfishSource.includes(`"${tool}"`),
@@ -2223,7 +2223,7 @@ test("Cycle 10 Goldfish loop + stdio MCP trace data, run flag scoping, and origi
     (o) => o.result && typeof o.result === "object"
   ) as { result: { tools?: unknown[] } } | undefined;
   assert.ok(Array.isArray(toolsListResp?.result?.tools), "tools/list response must return result.tools array");
-  assert.equal(toolsListResp.result.tools.length, 10, "tools/list response must contain 10 tools");
+  assert.equal(toolsListResp.result.tools.length, 11, "tools/list response must contain 11 tools");
   for (const toolEntry of toolsListResp.result.tools) {
     assert.equal(
       typeof toolEntry === "object" && toolEntry !== null && !Array.isArray(toolEntry),

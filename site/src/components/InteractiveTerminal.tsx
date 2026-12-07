@@ -49,7 +49,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
       id: 1,
       command: "vibecode status",
       lines: [
-        { text: "vibecode-anything v0.5.0  |  Pure Node.js >=20 (0 runtime deps · 31 CLI subcommands)", tone: "cyan" },
+        { text: "vibecode-anything v0.5.0  |  Pure Node.js >=20 (0 runtime deps · 33 CLI subcommands)", tone: "cyan" },
         { text: `Active domain: ${scenario.label} (${scenario.targetName})`, tone: "default" },
         { text: "Contract: .vibecode/contract.json (schemaVersion 0.2.0 · sha256:9f4c12a8 verified)", tone: "emerald" },
         { text: "Vault holdouts: 8 sealed probes in ~/.vibecode-vault/9f4c12a8/", tone: "default" },
@@ -75,8 +75,8 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
 
     if (normalized === "help" || normalized === "vibecode help" || normalized === "vibecode --help" || normalized === "vibecode -h") {
       return [
-        { text: "All 31 vibecode-anything v0.5.0 CLI subcommands (plus --version | -v):", tone: "cyan" },
-        { text: "  Core (19): init · discover · lock · ingest · verify · run · report · mock · merge · watch · status · diff · diagnose · flake · lint · doctor · mcp · setup · help", tone: "default" },
+        { text: "All 33 vibecode-anything v0.5.0 CLI subcommands (plus --version | -v):", tone: "cyan" },
+        { text: "  Core (21): init · discover · lock · ingest · record · compare · verify · run · report · mock · merge · watch · status · diff · diagnose · flake · lint · doctor · mcp · setup · help", tone: "default" },
         { text: "  Exporters (12): export-tests · export-openapi · export-http · export-client · export-har · export-graphql · export-mcp · export-schema · export-load · export-docs · export-ci · export-server", tone: "emerald" },
         { text: "  v0.5.0 Flags: --version/-v · --domain test | android · --device <serial> · --no-default-probes · --config <path> · setup --update", tone: "amber" },
       ];
@@ -281,7 +281,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
         { text: "  [OK] Node.js runtime >= 20.0.0 (0 runtime dependencies)", tone: "emerald" },
         { text: "  [OK] Pure-Node PNG / SSIM / XY-cut layout engine ready", tone: "emerald" },
         { text: "  [OK] Built-in OpenAPI, AsyncAPI, Protobuf, OpenRPC, GraphQL, Bruno, Insomnia, cURL, .http, Test & ADB parsers", tone: "emerald" },
-        { text: "  [OK] Stdio JSON-RPC 2.0 MCP server registered (10 tools, 4 resources, 2 prompts)", tone: "emerald" },
+        { text: "  [OK] Stdio JSON-RPC 2.0 MCP server registered (11 tools, 4 resources, 2 prompts)", tone: "emerald" },
         { text: "  [OK] SKILL.md version matches v0.5.0 (no drift; refresh via setup --update)", tone: "emerald" },
         { text: "  [OPT] Playwright / sharp / ffmpeg / adb degrade cleanly if absent", tone: "amber" },
         { text: "Doctor status: HEALTHY (exit 0)", tone: "emerald" },
@@ -318,10 +318,31 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
       ];
     }
 
+    if (normalized.startsWith("vibecode record")) {
+      return [
+        { text: "[record] Loopback HTTP/WebSocket recording proxy active (127.0.0.1, secret headers scrubbed)...", tone: "cyan" },
+        { text: "  + Captured 6 HTTP exchanges + 4 WebSocket frames (--upstream forwarded)", tone: "emerald" },
+        { text: "  + Synthesized .vibecode/contract.json + .vibecode/SPEC.md + sealed holdouts (exit 0).", tone: "emerald" },
+      ];
+    }
+
+    if (normalized.startsWith("vibecode compare")) {
+      const score = bugActive ? scenario.buggyScore : scenario.cleanScore;
+      return [
+        { text: `[compare] Zero-residue live differential check (--ref vs --target) for ${scenario.targetName}...`, tone: "cyan" },
+        {
+          text: bugActive
+            ? `  ! FAIL (exit 1) — Hard ${score.hard[0]}/${score.hard[1]} · pass --save to persist .vibecode/ artifacts`
+            : `  + PASS (exit 0) — Hard ${score.hard[0]}/${score.hard[1]} · zero .vibecode/ residue left on disk`,
+          tone: bugActive ? "rose" : "emerald",
+        },
+      ];
+    }
+
     if (normalized.startsWith("vibecode mcp")) {
       return [
         { text: "[mcp] Stdio JSON-RPC 2.0 server ready (zero stdout log noise)", tone: "cyan" },
-        { text: "  + 10 tools: vibecode_discover, lock, ingest, verify, status, diff, doctor, diagnose, flake, report", tone: "emerald" },
+        { text: "  + 11 tools: vibecode_discover, lock, ingest, verify, status, diff, doctor, diagnose, flake, report, compare", tone: "emerald" },
         { text: "  + 4 resources (vibecode://contract, spec, last-report, report) · 2 prompts", tone: "default" },
       ];
     }
@@ -422,7 +443,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
               Interactive CLI Sandbox
             </h2>
             <p className="mt-4 text-base leading-relaxed text-slate-300">
-              Test any of the 31 CLI subcommands right here. The emulator shares live state with the
+              Test any of the 33 CLI subcommands right here. The emulator shares live state with the
               playground above—toggle a bug there and run{" "}
               <code className="font-mono text-cyan-300">vibecode verify</code>,{" "}
               <code className="font-mono text-cyan-300">vibecode diagnose</code>,{" "}

@@ -196,11 +196,11 @@ test(".github/workflows/pages.yml parses cleanly via parseYaml, builds React sit
   const raw = fs.readFileSync(PAGES_YML_PATH, "utf8");
   const doc = asRecord(parseYaml(raw), "pages.yml root");
 
-  // Trigger on push to master AND workflow_dispatch
+  // Trigger on push to main AND workflow_dispatch
   const onConfig = asRecord(doc.on, "pages.yml on");
   const pushConfig = asRecord(onConfig.push, "pages.yml on.push");
   assert.ok(Array.isArray(pushConfig.branches), "pages.yml on.push.branches must be an array");
-  assert.ok(pushConfig.branches.includes("master"), "pages.yml must deploy on push to master");
+  assert.ok(pushConfig.branches.includes("main"), "pages.yml must deploy on push to main");
   assert.equal(Object.prototype.hasOwnProperty.call(onConfig, "workflow_dispatch"), true, "pages.yml must support workflow_dispatch");
 
   // Permissions

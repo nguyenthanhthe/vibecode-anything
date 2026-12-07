@@ -14,11 +14,11 @@ Use `setup --update` to refresh `SKILL.md` and MCP registrations across all `7` 
 
 ---
 
-## 1. Complete Stdio MCP Surface (`10` Tools, `4` Resources, `2` Prompts)
+## 1. Complete Stdio MCP Surface (`11` Tools, `4` Resources, `2` Prompts)
 
 The stdio server (`src/mcp/server.ts`) speaks newline-delimited JSON-RPC 2.0 (`2025-06-18`, `2025-03-26`, `2024-11-05`) and enforces strict `additionalProperties: false` schema validation on every tool.
 
-### All `10` MCP Tools
+### All `11` MCP Tools
 
 | Tool | Purpose | Key Input Parameters |
 | :--- | :--- | :--- |
@@ -32,6 +32,7 @@ The stdio server (`src/mcp/server.ts`) speaks newline-delimited JSON-RPC 2.0 (`2
 | `vibecode_diagnose` | Triage `.vibecode/last-report.json` with 3x3 pixel-diff heatmaps, bbox shifts, and compact `repairBrief` | `includeVisualHeatmap?`, `maxBriefChars?` (`200..20000`), `briefOnly?`, `includeStrength?` |
 | `vibecode_flake` | Run sequential multi-pass verification (cache bypassed) to detect nondeterminism and suggest `normalize` rules | `target?`, `targets?`, `vars?`, `runs?` (`2..10`), `invariantIds?`, `sliceIds?`, `strict?`, `skipFixtures?`, `headers?`, `storageState?` |
 | `vibecode_report` | Render zero-CDN HTML report, parity SVG badge, PR Markdown summary, SARIF 2.1.0, and JUnit XML | `outPath?`, `badgePath?`, `markdownPath?`, `sarifPath?`, `junitPath?`, `noReport?`, `label?` |
+| `vibecode_compare` | Compare a live reference (`ref`) against a candidate target (`target` or `targets`) with zero `.vibecode/` residue unless `save=true` | `ref`, `target?`, `targets?`, `domain?`, `name?`, `probes?`, `noDefaultProbes?`, `routes?`, `crawlDepth?`, `holdoutRoutes?`, `endpoints?`, `baseUrl?`, `normalize?`, `mode?`, `wcagLevel?`, `concurrency?`, `strict?`, `save?`, `force?`, `noSpec?`, `noReport?`, `headers?`, `storageState?`, `vars?`, `device?`, `fsDiff?` |
 
 ### All `2` MCP Prompts
 

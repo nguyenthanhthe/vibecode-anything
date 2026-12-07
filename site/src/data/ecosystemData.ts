@@ -87,6 +87,12 @@ export const MCP_TOOLS: McpToolSpec[] = [
     params: "{ outPath?, badgePath?, markdownPath?, sarifPath?, junitPath?, noReport?, label? }",
     safetyNote: "Zero external assets, strict HTML/XSS escaping, secret redaction",
   },
+  {
+    name: "vibecode_compare",
+    purpose: "Compare a live reference against a candidate target with zero .vibecode/ residue unless save=true",
+    params: "{ ref, target?, targets?, domain?, normalize?, mode?, save?, vars? }",
+    safetyNote: "Zero .vibecode/ residue by default; secrets scrubbed and holdouts isolated",
+  },
 ];
 
 export const ECOSYSTEM_TABS: EcosystemTab[] = [
@@ -204,12 +210,12 @@ vibecode-anything setup --clients all --scope project`,
   {
     id: "mcp",
     label: "MCP Server",
-    tagline: "Newline-delimited JSON-RPC 2.0 over stdio: 10 tools, 4 live resources, 2 workflow prompts.",
+    tagline: "Newline-delimited JSON-RPC 2.0 over stdio: 11 tools, 4 live resources, 2 workflow prompts.",
     installCmd: "vibecode-anything mcp",
     configTitle: "MCP Capabilities Manifest + .vibecode/config.json",
     language: "text",
     code: `Transport:  stdio (newline-delimited JSON-RPC 2.0, zero stdout log noise)
-Tools (10): vibecode_discover · vibecode_lock · vibecode_ingest · vibecode_verify · vibecode_status · vibecode_diff · vibecode_doctor · vibecode_diagnose · vibecode_flake · vibecode_report
+Tools (11): vibecode_discover · vibecode_lock · vibecode_ingest · vibecode_verify · vibecode_status · vibecode_diff · vibecode_doctor · vibecode_diagnose · vibecode_flake · vibecode_report · vibecode_compare
 Resources:  vibecode://contract · vibecode://spec · vibecode://last-report · vibecode://report
 Prompts:    vibecode_rebuild_slice · vibecode_fix_failures
 Config:     .vibecode/config.json (--config) supports argv string[] for --domain test & --domain android

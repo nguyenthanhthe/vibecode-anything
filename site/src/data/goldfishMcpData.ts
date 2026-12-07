@@ -380,18 +380,18 @@ export const GOLDFISH_LOOP_SCENARIOS: GoldfishLoopScenario[] = [
   {
     id: "mcp-stdio-trace",
     label: "Stdio MCP JSON-RPC 2.0 Trace",
-    badge: "10 Tools · 4 Resources · 2 Prompts",
+    badge: "11 Tools · 4 Resources · 2 Prompts",
     statusKind: "mcp",
     stoppedReason: "stdio-active",
     exitCode: 0,
     summary:
-      "Step through a real newline-delimited JSON-RPC 2.0 session on vibecode-anything mcp: protocol negotiation (2025-06-18), 10-tool discovery, cached slice verification, compact diagnose brief, and redacted spec/prompt reads.",
+      "Step through a real newline-delimited JSON-RPC 2.0 session on vibecode-anything mcp: protocol negotiation (2025-06-18), 11-tool discovery, cached slice verification, compact diagnose brief, and redacted spec/prompt reads.",
     command: "vibecode-anything mcp",
     remediationCommand: "vibecode-anything doctor --strict --pretty",
     sourceRef: "src/mcp/server.ts (SUPPORTED_PROTOCOL_VERSIONS + TOOLS)",
     highlights: [
       "Negotiates SUPPORTED_PROTOCOL_VERSIONS: 2025-06-18, 2025-03-26, 2024-11-05 over stdio",
-      "Exposes exact 10 additionalProperties:false tools, 4 vibecode:// resources, and 2 prompts",
+      "Exposes exact 11 additionalProperties:false tools, 4 vibecode:// resources, and 2 prompts",
       "Uses vars? and skipFixtures? (blocks --plugin and --allow-fixture-commands over MCP)",
       "Holdouts return [REDACTED_VAULT_PATH] with expected inputs and raw diffs stripped",
     ],
@@ -414,11 +414,11 @@ export const GOLDFISH_LOOP_SCENARIOS: GoldfishLoopScenario[] = [
         step: 2,
         method: "tools/list",
         direction: "server->client",
-        summary: "Returns exact 10 strict-schema tool definition objects",
+        summary: "Returns exact 11 strict-schema tool definition objects",
         payload: `// Request
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
 
-// Response (10 tool definition objects; additionalProperties: false)
+// Response (11 tool definition objects; additionalProperties: false)
 {
   "jsonrpc": "2.0",
   "id": 2,
@@ -433,7 +433,8 @@ export const GOLDFISH_LOOP_SCENARIOS: GoldfishLoopScenario[] = [
       { "name": "vibecode_doctor", "description": "Verify Node >=20 runtime, adapters, and MCP health.", "inputSchema": { "type": "object", "additionalProperties": false } },
       { "name": "vibecode_diagnose", "description": "Root-cause failure triage with 3x3 heatmaps and repairBrief.", "inputSchema": { "type": "object", "properties": { "briefOnly": { "type": "boolean" }, "maxBriefChars": { "type": "integer" } }, "additionalProperties": false } },
       { "name": "vibecode_flake", "description": "Multi-pass verification to isolate flaky invariants.", "inputSchema": { "type": "object", "additionalProperties": false } },
-      { "name": "vibecode_report", "description": "Emit offline report.html, badge SVG, Markdown, SARIF, or JUnit.", "inputSchema": { "type": "object", "additionalProperties": false } }
+      { "name": "vibecode_report", "description": "Emit offline report.html, badge SVG, Markdown, SARIF, or JUnit.", "inputSchema": { "type": "object", "additionalProperties": false } },
+      { "name": "vibecode_compare", "description": "Compare a live reference against a live candidate target with zero .vibecode/ residue unless save=true.", "inputSchema": { "type": "object", "properties": { "ref": { "type": "string" }, "target": { "type": "string" }, "save": { "type": "boolean" } }, "required": ["ref"], "additionalProperties": false } }
     ]
   }
 }`,
