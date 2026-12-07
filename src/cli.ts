@@ -1815,6 +1815,7 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
     noSpec: flags["no-spec"] === true,
     noVerify: flags["no-verify"] === true,
     ...(noDefaultProbes ? { noDefaultProbes: true } : {}),
+    ...(flags["allow-degraded"] === true ? { allowDegraded: true } : {}),
     ...(probes.length > 0 ? { probes } : {}),
     ...(holdoutProbes.length > 0 ? { holdoutProbes } : {}),
     ...(routes.length > 0 ? { routes } : {}),

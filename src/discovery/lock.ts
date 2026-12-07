@@ -103,8 +103,10 @@ export interface LockProjectOptions {
   noSpec?: boolean;
   noVerify?: boolean;
   noDefaultProbes?: boolean;
+  allowDegraded?: boolean;
   device?: string;
   probes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
+  holdoutProbes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
   routes?: Array<string | WebRouteOption>;
   flow?: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | null;
   endpoints?: Array<string | ApiEndpointOption> | null;
@@ -1173,7 +1175,9 @@ async function lockProjectUnlocked(
     ...(offlineSpecOnly ? { offline: true } : {}),
     ...(options.sourceArgv && options.sourceArgv.length > 0 ? { sourceArgv: options.sourceArgv } : {}),
     ...(options.probes !== undefined ? { probes: options.probes } : {}),
+    ...(options.holdoutProbes !== undefined ? { holdoutProbes: options.holdoutProbes } : {}),
     ...(options.noDefaultProbes === true ? { noDefaultProbes: true } : {}),
+    ...(options.allowDegraded === true ? { allowDegraded: true } : {}),
     ...(options.device ? { device: options.device } : {}),
     ...(options.routes !== undefined ? { routes: options.routes } : {}),
     ...(options.flow !== undefined ? { flow: options.flow } : {}),

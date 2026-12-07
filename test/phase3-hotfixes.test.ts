@@ -20,6 +20,8 @@ import { verifyInvariant as verifyWebInvariant } from "../dist/oracles/web.js";
 import { verifyInvariant as verifyMcpInvariant } from "../dist/oracles/mcp.js";
 import { verifyContract, verifyInvariant } from "../dist/oracles/index.js";
 import { lockProject } from "../dist/discovery/lock.js";
+import { readHoldouts } from "../dist/core/store.js";
+import { createMcpServer } from "../dist/mcp/server.js";
 import type {
   Invariant,
   InvariantResult,
@@ -868,4 +870,192 @@ test("CLI-UX: STUB_CONSTANT_OUTPUT includes visible colliding probe IDs and neve
   );
   assert.equal(acHoldoutOnly.status, "suspected");
   assert.equal(acHoldoutOnly.reasons[0]?.includes("holdout-secret"), false);
+});
+
+// 12. P0 Review Blocker: CLI lock --holdout-probes seals custom holdouts into external vault (never silently drops)
+test("P0-LOCK: CLI lock --holdout-probes and lockProject({ holdoutProbes }) seal custom vault holdouts", async () => {
+  const dir = mkTmp("vc-p3c-lock-cli-");
+  const vaultDir = mkTmp("vc-p3c-lock-vault-");
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  try {
+    const script = path.join(dir, "calc.mjs");
+    fs.writeFileSync(script, 'console.log("OUT:" + process.argv.slice(2).join(","));\n', "utf8");
+    const srcCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`;
+    const holdoutFile = path.join(dir, "holdout-probes.json");
+    fs.writeFileSync(
+      holdoutFile,
+      JSON.stringify([
+        { name: "secret-a", args: ["alpha", "1"] },
+        { name: "secret-b", args: ["beta", "2"] }
+      ]),
+      "utf8"
+    );
+
+    const cliWs = path.join(dir, "cli-ws");
+    fs.mkdirSync(cliWs, { recursive: true });
+    const run = await runCliAsync(
+      [
+        "lock",
+        "--domain",
+        "cli",
+        "--source",
+        srcCmd,
+        "--no-default-probes",
+        "--probe",
+        "vis",
+        "--holdout-probes",
+        holdoutFile,
+        "--no-verify",
+        "--no-spec"
+      ],
+      { cwd: cliWs, env: { ...process.env, VIBECODE_VAULT_DIR: vaultDir } }
+    );
+    assert.equal(run.status, 0, `CLI lock failed: ${run.stdout}\n${run.stderr}`);
+    const out = JSON.parse(run.stdout) as { ok: boolean; manifest: { holdoutInvariants: number } };
+    assert.equal(out.ok, true);
+    assert.ok(out.manifest.holdoutInvariants >= 2, `CLI lock dropped holdoutProbes! holdoutInvariants=${out.manifest.holdoutInvariants}`);
+    const sealed = readHoldouts(cliWs);
+    assert.ok(sealed.length >= 2, `vault holdouts empty: ${sealed.length}`);
+  } finally {
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(vaultDir, { recursive: true, force: true });
+  }
+});
+
+// 13. P0 Review Blocker: MCP vibecode_lock forwards holdoutProbes, flow, and allowDegraded
+test("P0-MCP-LOCK: vibecode_lock forwards holdoutProbes, flow, and allowDegraded without silent drop", async () => {
+  const dir = mkTmp("vc-p3c-mcp-lock-");
+  const vaultDir = mkTmp("vc-p3c-mcp-vault-");
+  const prevVault = process.env.VIBECODE_VAULT_DIR;
+  process.env.VIBECODE_VAULT_DIR = vaultDir;
+  const srv = await startServer((req, res) => {
+    if (req.url === "/ping") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html><head><title>Web</title></head><body><h1>Web</h1></body></html>");
+  });
+  try {
+    const cliScript = path.join(dir, "tool.mjs");
+    fs.writeFileSync(cliScript, 'console.log("R:" + process.argv.slice(2).join("-"));\n', "utf8");
+    const srcCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(cliScript)}`;
+
+    // (a) holdoutProbes sealed into external vault
+    const wsHold = path.join(dir, "ws-hold");
+    fs.mkdirSync(wsHold, { recursive: true });
+    const mcpHold = createMcpServer({ cwd: wsHold });
+    const holdResp = (await mcpHold.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "vibecode_lock",
+        arguments: {
+          domain: "cli",
+          source: srcCmd,
+          noDefaultProbes: true,
+          probes: [["visible-1"]],
+          holdoutProbes: [{ name: "hidden-1", args: ["secret-arg"] }],
+          noVerify: true,
+          noSpec: true,
+          force: true
+        }
+      }
+    })) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    assert.equal(holdResp?.result?.isError, undefined, JSON.stringify(holdResp));
+    const holdPayload = JSON.parse(holdResp.result!.content![0].text) as { ok: boolean; holdouts: number };
+    assert.equal(holdPayload.ok, true);
+    assert.ok(holdPayload.holdouts >= 1, `MCP vibecode_lock dropped holdoutProbes! holdouts=${holdPayload.holdouts}`);
+    assert.ok(readHoldouts(wsHold).length >= 1, "expected sealed holdout in vault");
+
+    // (b) flow forwarded into API http_workflow invariant
+    const wsFlow = path.join(dir, "ws-flow");
+    fs.mkdirSync(wsFlow, { recursive: true });
+    const mcpFlow = createMcpServer({ cwd: wsFlow });
+    const flowResp = (await mcpFlow.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "vibecode_lock",
+        arguments: {
+          domain: "api",
+          source: srv.url,
+          flow: {
+            id: "inv-mcp-lock-flow",
+            description: "mcp lock ping",
+            steps: [{ id: "s1", method: "GET", path: "/ping", expect: { status: 200, jsonSubset: { ok: true } } }]
+          },
+          noVerify: true,
+          noSpec: true,
+          force: true
+        }
+      }
+    })) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    assert.equal(flowResp?.result?.isError, undefined, JSON.stringify(flowResp));
+    const flowContract = JSON.parse(fs.readFileSync(path.join(wsFlow, ".vibecode", "contract.json"), "utf8")) as {
+      invariants: Invariant[];
+    };
+    assert.ok(flowContract.invariants.some((i) => i.id === "inv-mcp-lock-flow"), "MCP vibecode_lock dropped flow");
+
+    // (c) allowDegraded honored when web --flow has no browser (playwright: null)
+    const wsDeg = path.join(dir, "ws-deg");
+    fs.mkdirSync(wsDeg, { recursive: true });
+    const mcpDeg = createMcpServer({ cwd: wsDeg, deps: { ingestDeps: { playwright: null } } });
+    const degResp = (await mcpDeg.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "vibecode_lock",
+        arguments: {
+          domain: "web",
+          source: srv.url,
+          routes: ["/"],
+          flow: { startPath: "/", steps: [{ action: "click", selector: "h1" }] },
+          allowDegraded: true,
+          noVerify: true,
+          noSpec: true,
+          force: true
+        }
+      }
+    })) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    assert.equal(degResp?.result?.isError, undefined, `MCP vibecode_lock dropped allowDegraded: ${JSON.stringify(degResp)}`);
+    const degPayload = JSON.parse(degResp.result!.content![0].text) as { ok: boolean; warnings: string[] };
+    assert.equal(degPayload.ok, true);
+  } finally {
+    await srv.close();
+    if (prevVault === undefined) delete process.env.VIBECODE_VAULT_DIR;
+    else process.env.VIBECODE_VAULT_DIR = prevVault;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(vaultDir, { recursive: true, force: true });
+  }
+});
+
+// 14. P2 MCP hardening: readOnlyHint=false on vibecode_verify/compare & prototype pollution rejected before tools/call
+test("P2-MCP: vibecode_verify and vibecode_compare declare readOnlyHint=false and tools/call blocks outer prototype pollution", async () => {
+  const dir = mkTmp("vc-p3c-mcp-p2-");
+  try {
+    const mcp = createMcpServer({ cwd: dir });
+    const listResp = (await mcp.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> };
+    };
+    const byName = new Map(listResp.result.tools.map((t) => [t.name, t]));
+    assert.equal(byName.get("vibecode_verify")?.annotations?.readOnlyHint, false);
+    assert.equal(byName.get("vibecode_compare")?.annotations?.readOnlyHint, false);
+
+    const poisoned = JSON.parse(
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","__proto__":{"polluted":true},"params":{"name":"vibecode_status","arguments":{}}}'
+    );
+    const badResp = (await mcp.handleMessage(poisoned)) as { error?: { code: number; message: string } };
+    assert.ok(badResp?.error, `expected JSON-RPC error on outer __proto__ key, got: ${JSON.stringify(badResp)}`);
+    assert.equal(badResp.error.code, -32602);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

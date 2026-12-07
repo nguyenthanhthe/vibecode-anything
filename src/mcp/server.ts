@@ -178,7 +178,7 @@ const TOOLS: ToolDef[] = [
     name: "vibecode_verify",
     title: "Verify Target Parity",
     description: "Run differential oracle against target; returns gate summary and failing diffs.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -206,7 +206,7 @@ const TOOLS: ToolDef[] = [
     name: "vibecode_compare",
     title: "Compare Ref vs Target",
     description: "Zero-residue live A/B comparison between ref and target (persist with save: true).",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -596,15 +596,18 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerInstan
           domain: asString(args.domain, "domain"),
           name: asString(args.name, "name"),
           probes: args.probes as ProbeSpec[] | undefined,
+          holdoutProbes: args.holdoutProbes as ProbeSpec[] | undefined,
           routes: args.routes as Array<string | WebRouteOption> | undefined,
           holdoutRoutes: Array.isArray(args.holdoutRoutes) ? (args.holdoutRoutes as string[]) : undefined,
           endpoints: args.endpoints as Array<string | ApiEndpointOption> | undefined,
+          flow: args.flow as WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | undefined,
           headers: asStringRecord(args.headers, "headers"),
           env: asStringRecord(args.env, "env"),
           fsDiff: args.fsDiff === true,
           strict: args.strict === true,
           noVerify: args.noVerify === true,
           noDefaultProbes: args.noDefaultProbes === true,
+          allowDegraded: args.allowDegraded === true,
           noSpec: args.noSpec === true,
           force: args.force === true
         };
@@ -829,6 +832,31 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerInstan
       id,
       error: { code, message: redactMcpText(message) }
     });
+    try {
+      if (rec.method === "tools/call") {
+        // Validate the outer JSON-RPC envelope (and params outside arguments) before dispatch;
+        // params.arguments is validated inside callTool() so tool-level CONTRACT_INVALID / CONFIG_INVALID envelopes are preserved.
+        const outerEnvelope: Record<string, unknown> = Object.create(null);
+        for (const key of Object.keys(rec)) {
+          if (key === "params" && rec.params !== null && typeof rec.params === "object" && !Array.isArray(rec.params)) {
+            const pObj = rec.params as Record<string, unknown>;
+            const outerParams: Record<string, unknown> = Object.create(null);
+            for (const pk of Object.keys(pObj)) {
+              if (pk === "arguments") continue;
+              Object.defineProperty(outerParams, pk, { value: pObj[pk], enumerable: true, configurable: true, writable: true });
+            }
+            Object.defineProperty(outerEnvelope, key, { value: outerParams, enumerable: true, configurable: true, writable: true });
+          } else {
+            Object.defineProperty(outerEnvelope, key, { value: rec[key], enumerable: true, configurable: true, writable: true });
+          }
+        }
+        assertNoForbiddenObjectKeysDeep(outerEnvelope, "JSON-RPC message");
+      } else {
+        assertNoForbiddenObjectKeysDeep(raw, "JSON-RPC message");
+      }
+    } catch (err: unknown) {
+      return fail(INVALID_PARAMS, errorMessage(err));
+    }
     if (rec.method === "tools/call") {
       const rawParams = rec.params;
       if (!isPlainObjectSafe(rawParams)) {
@@ -846,11 +874,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerInstan
       }
       const res = await callTool(pName, rawParams.arguments);
       return ok(res);
-    }
-    try {
-      assertNoForbiddenObjectKeysDeep(raw, "JSON-RPC message");
-    } catch (err: unknown) {
-      return fail(INVALID_PARAMS, errorMessage(err));
     }
     const params = isPlainObjectSafe(rec.params) ? (rec.params as Record<string, unknown>) : undefined;
 
@@ -870,16 +893,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerInstan
         return ok({});
       case "tools/list":
         return ok({ tools: TOOLS });
-      case "tools/call": {
-        if (!params || typeof params.name !== "string" || !params.name.trim()) {
-          return fail(INVALID_PARAMS, "tools/call requires params.name");
-        }
-        if (!TOOL_BY_NAME.has(params.name)) {
-          return fail(INVALID_PARAMS, `Unknown tool: ${params.name}`);
-        }
-        const res = await callTool(params.name, params.arguments);
-        return ok(res);
-      }
       case "resources/list":
         return ok({ resources: RESOURCES });
       case "resources/read": {

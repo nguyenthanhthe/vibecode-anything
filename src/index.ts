@@ -198,7 +198,6 @@ export {
   HISTORY_FILE,
   HOLDOUTS_FILE,
   LAST_REPORT_FILE,
-  REPORT_HTML_FILE,
   SPEC_FILE,
   artifactPath,
   ensureDir,

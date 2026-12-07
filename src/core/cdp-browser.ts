@@ -183,6 +183,7 @@ async function killChildTreeAsync(child: ChildProcess): Promise<void> {
         try { killer?.kill(); killer?.unref(); } catch { /* ignore */ }
         done();
       }, 2000);
+      timer.unref?.();
       try {
         killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
           stdio: "ignore",
@@ -201,10 +202,30 @@ async function killChildTreeAsync(child: ChildProcess): Promise<void> {
         try { child.kill("SIGKILL"); } catch { /* ignore */ }
         resolve();
       }, 300);
+      timer.unref?.();
       child.once("exit", () => { clearTimeout(timer); resolve(); });
     });
   }
   try { child.unref(); } catch { /* ignore */ }
+}
+
+async function removeUserDataDirWithRetry(dir: string): Promise<void> {
+  // Keep backoff timers ref'd: browser.close() runs after ws/child teardown, so an unref'd
+  // timer would let the Node event loop exit 0 mid-await before main() sets exitCode or flushes output.
+  const delays = [0, 50, 100, 200, 350];
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, delays[i]));
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 40 });
+      if (!fs.existsSync(dir)) return;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") return;
+      if (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY" && i === delays.length - 1) return;
+    }
+  }
 }
 
 async function openWebSocket(wsUrl: string, timeoutMs: number): Promise<WebSocket> {
@@ -265,6 +286,7 @@ async function spawnCdpBrowser(executablePath: string, opts: PlaywrightLaunchOpt
       if (m && m[1]) {
         clearTimeout(timer);
         child.stderr?.off("data", onData);
+        child.stderr?.resume();
         resolve(m[1]);
       }
       if (stderrBuf.length > 16_384) stderrBuf = stderrBuf.slice(-8_192);
@@ -278,14 +300,15 @@ async function spawnCdpBrowser(executablePath: string, opts: PlaywrightLaunchOpt
       clearTimeout(timer);
       reject(new Error(`Browser exited early (code=${code}, signal=${sig}): ${stderrBuf.slice(0, 240)}`));
     });
-  }).catch((err) => {
-    try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+  }).catch(async (err) => {
+    await killChildTreeAsync(child);
+    await removeUserDataDirWithRetry(userDataDir);
     throw err;
   });
 
-  const ws = await openWebSocket(wsUrl, 10_000).catch((err) => {
-    killChildTree(child);
-    try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+  const ws = await openWebSocket(wsUrl, 10_000).catch(async (err) => {
+    await killChildTreeAsync(child);
+    await removeUserDataDirWithRetry(userDataDir);
     throw err;
   });
   const conn = new CdpConnection(ws);
@@ -717,7 +740,7 @@ async function spawnCdpBrowser(executablePath: string, opts: PlaywrightLaunchOpt
       await conn.send("Browser.close", {}, undefined, 500).catch(() => {});
       conn.close();
       await killChildTreeAsync(child);
-      try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch { /* ignore */ }
+      await removeUserDataDirWithRetry(userDataDir);
     }
   };
 }

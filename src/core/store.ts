@@ -17,7 +17,6 @@ export const CONTRACT_FILE = path.join(CONTRACT_DIR, "contract.json");
 export const SPEC_FILE = path.join(CONTRACT_DIR, "SPEC.md");
 export const HOLDOUTS_FILE = path.join(CONTRACT_DIR, "holdouts.json");
 export const LAST_REPORT_FILE = path.join(CONTRACT_DIR, "last-report.json");
-export const REPORT_HTML_FILE = path.join(CONTRACT_DIR, "report.html");
 export const HISTORY_FILE = path.join(CONTRACT_DIR, "history.json");
 export const ARTIFACTS_DIR = path.join(CONTRACT_DIR, "artifacts");
 export const CACHE_DIR = path.join(CONTRACT_DIR, "cache");
@@ -50,7 +49,6 @@ export function resolveWorkspace(cwd = process.cwd()): WorkspacePaths {
     specPath: path.join(rootDir, SPEC_FILE),
     holdoutsPath: resolveHoldoutVaultPath(rootDir),
     legacyHoldoutsPath: path.join(rootDir, HOLDOUTS_FILE),
-    reportHtmlPath: path.join(rootDir, REPORT_HTML_FILE),
     historyPath: path.join(rootDir, HISTORY_FILE)
   };
 }
@@ -204,7 +202,7 @@ export function writeExportOutputFile(
 export function readContract(cwd = process.cwd()): ContractV02 {
   const { contractPath } = resolveWorkspace(cwd);
   if (statRegularFileOrMissing(contractPath, CONTRACT_FILE) === "missing") {
-    throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything init' first.`);
+    throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything ingest' first.`);
   }
   let raw: unknown;
   try {
@@ -220,7 +218,7 @@ export function readContract(cwd = process.cwd()): ContractV02 {
 export function readRawContract(cwd = process.cwd()): unknown {
   const { contractPath } = resolveWorkspace(cwd);
   if (statRegularFileOrMissing(contractPath, CONTRACT_FILE) === "missing") {
-    throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything init' first.`);
+    throw new VibecodeError("CONTRACT_NOT_FOUND", `Missing ${CONTRACT_FILE}. Run 'vibecode-anything ingest' first.`);
   }
   return JSON.parse(fs.readFileSync(contractPath, "utf8"));
 }
