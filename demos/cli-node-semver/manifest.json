@@ -1,0 +1,40 @@
+{
+  "slug": "node-semver",
+  "domain": "cli",
+  "upstream": {
+    "repo": "npm/node-semver",
+    "url": "https://github.com/npm/node-semver",
+    "commitSha": "b37b033b585ad5e575afeccadb426ea41bc6cea4",
+    "license": "ISC",
+    "stars": 5486,
+    "language": "JavaScript"
+  },
+  "target": {
+    "language": "Python 3",
+    "loc": 659,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "ingest --domain cli --probes demos/cli-node-semver/probes.json --name node-semver --force",
+    "verify --concurrency 4 --no-report",
+    "compare --domain cli --pretty",
+    "diff --invariant inv-cli-1-2-3",
+    "flake --runs 2 --invariant inv-cli-1-2-3",
+    "lint --strength",
+    "discover",
+    "mcp (vibecode_compare, vibecode_verify, vibecode_status, vibecode_doctor)"
+  ],
+  "parity": {
+    "passed": 41,
+    "total": 41,
+    "visible": 38,
+    "holdouts": 3,
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "constant-output-stub",
+    "exitCode": 1,
+    "signal": "STUB_CONSTANT_OUTPUT: 30 distinct command probes returned identical candidate output"
+  },
+  "reproCommand": "node demos/cli-node-semver/reproduce.mjs"
+}

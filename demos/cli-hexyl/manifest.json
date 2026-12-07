@@ -1,0 +1,36 @@
+{
+  "slug": "hexyl",
+  "domain": "cli",
+  "upstream": {
+    "repo": "sharkdp/hexyl",
+    "url": "https://github.com/sharkdp/hexyl",
+    "commitSha": "6ecc29b9c8c84d08a7e860f7f69c22b113b480ea",
+    "license": "Apache-2.0 OR MIT",
+    "stars": 10433,
+    "language": "Rust"
+  },
+  "target": {
+    "language": "JavaScript (Node.js ESM)",
+    "loc": 612,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "lock --domain cli --probes demos/cli-hexyl/probes.json --name hexyl --no-verify --force",
+    "lock --check",
+    "verify --concurrency 4 --no-report",
+    "discover"
+  ],
+  "parity": {
+    "passed": 43,
+    "total": 43,
+    "visible": 38,
+    "holdouts": 5,
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "contract-tamper",
+    "exitCode": 1,
+    "signal": "Contract tamper detected: .vibecode\\contract.json SHA-256 (dd5fb9d581bd) does not match locked SHA-256 (0d93317f313f)."
+  },
+  "reproCommand": "node demos/cli-hexyl/reproduce.mjs"
+}

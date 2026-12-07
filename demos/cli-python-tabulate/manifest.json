@@ -1,0 +1,38 @@
+{
+  "slug": "python-tabulate",
+  "domain": "cli",
+  "upstream": {
+    "repo": "astanin/python-tabulate",
+    "url": "https://github.com/astanin/python-tabulate",
+    "commitSha": "268615a5c27dc40e5c22454c07b44d5c50410da0",
+    "license": "MIT",
+    "stars": 2594,
+    "language": "Python"
+  },
+  "target": {
+    "language": "JavaScript (Node.js ESM)",
+    "loc": 794,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "ingest --domain cli --fs-diff --probes demos/cli-python-tabulate/probes.json --name python-tabulate --force",
+    "verify --fs-diff --concurrency 4 --no-report",
+    "compare --domain cli --normalize crlf,ansi",
+    "diagnose --brief",
+    "status",
+    "discover"
+  ],
+  "parity": {
+    "passed": 40,
+    "total": 40,
+    "visible": 35,
+    "holdouts": 5,
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "visible-only-overfit",
+    "exitCode": 1,
+    "signal": "HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"
+  },
+  "reproCommand": "node demos/cli-python-tabulate/reproduce.mjs"
+}
