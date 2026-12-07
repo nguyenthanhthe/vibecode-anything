@@ -257,3 +257,44 @@ This log records each autonomous engineering cycle on branch `feat/team-technica
 - **Gate 2 & Red-Team Fixes Locked:**
   1. `6/6` Gate 2 shards (`4` cold-start Reviewers + `2` orthogonal Challengers) `PASS` on the final tree (`0b830f7`): locked `413` deferred flush in `http-workflow.ts`/`test-exporter.ts`, `cmdDiff` `outputRuntimeVars` scrubbing + `assertNoIntermediateSymlinks` Windows junction defense in `cli.ts`, `test-exporter.ts` custom `secretVar` isolation / `callback.path` normalization / `Bearer {{vars.*}}` preservation / poll transient retry / callback error handlers & `maxLatencyMs`, `docs/sdk.md:1081` fence balance, and `test/mcp-oracles-regression.test.ts:370` `anyOf` alignment.
   2. Addressed `[REQ-M2T-011]` (`diff --with` structural contract diff CLI, `ingest({ force })` alias, `docs/sdk.md` `SpecKind` `10` vs `ingest` `11` `+curl` note) and `[REQ-M2T-012]` (`OracleContext.target?` optional when `targets` is set + `verify --fs-diff` override); `[REQ-M2T-001..006]` & `[REQ-M2T-009]` remain pending `master` merge by Local Orca (`[REQ-M2T-010]` CLI `--strict-query` shipped in Cycle 7).
+
+
+---
+
+## Cycle 9 — Deep Red-Team, Real-World Dogfooding & Ruthless Simplification (`[SHIP-T2M-C9]`)
+
+- **Cycle:** Cycle 9 (Scheduled 3rd-Cycle Deep Red-Team, Real-World Dogfooding & Ruthless Simplification; `feat/team-technical`, feature commit `5115d9d`, base `origin/master` `8891d86` v0.5.0)
+- **Capability & Hardening Cluster:**
+  - **Ruthless Simplification & Consolidation (`-146` net lines across `src/`):**
+    - Consolidated all 13 exporters (`src/core/*-export*.ts`, `src/core/client-codegen.ts`, `src/core/playwright-exporter.ts`) onto shared `writeExportOutputFile` (`src/core/store.ts` -> `writeTextFileAtomically` with `O_NOFOLLOW | O_EXCL`, vault/symlink guards, and `beforeRename` hook) and shared `src/core/security.ts` helpers (`ANSI`, `styleAnsi`, `isRecordSafe`, `isForbiddenObjectKey`, `isSensitiveHeaderName`, `isSensitiveQueryParamName`, `redactVaultPaths`, `safeCompileRegex`, `FORBIDDEN_JSON_PATH_RE`, `interpolateRuntimeVars(..., { encode })`).
+    - Consolidated WS RFC 6455 codec (`WS_GUID`, `WS_OP`, `VALID_WS_OPCODES`, `MAX_WS_FRAGMENTS`, `normalizeWireCloseCode`, `decodeWsTextUtf8`, `encodeWsFrame`) across `src/oracles/stream.ts`, `src/ingestors/stream.ts`, and `src/core/mock-server.ts`; added `blocked?: boolean` pre-traversal scan to `queryJsonPath` (`src/core/schema.ts`); routed `cache.ts`, `spec-writer.ts`, `record-proxy.ts` (preserving `0o644` + `resolveSafeRecordOutPath` `beforeRename`), `trends.ts`, and `cli.ts` (`cmdMerge`) through atomic store writes.
+  - **Deep Red-Team Hardening (Cycle 7/8/9):**
+    - `src/core/spec-writer.ts`: template-preserving `http_workflow` redaction (`redactWorkflowText`, `redactWorkflowStepsForSpec`, `renderWorkflowStepCapabilities`) preserving `{{vars.*}}`, `{{steps.*}}`, and `{{callback.*}}` verbatim while scrubbing literal secrets across `hmacSign.secret`, `callback.hmac.secret`, `callback.path`, `poll.*`, and `expected.*` without prototype pollution.
+    - `src/oracles/stream.ts`, `src/ingestors/stream.ts`, `src/core/mock-server.ts`: `input.query` `{{vars.*}}` interpolation, `{ encode: true }` path interpolation, `safeCompileRegex(..., 512)` (emits `"invalid regex: invalid or unsafe regex"`), fatal UTF-8 `WS_OP.TEXT` decode (`1007` close / protocol error), `normalizeWireCloseCode` on wire close frames, and `4096`-byte leading-whitespace sniff cap + `firstNonWs` `resolveFormat` fix.
+    - `src/core/record-proxy.ts`: `upstreamRes.on("error" | "close")` partial flush (`forceTruncated: true`) on abrupt chunked SSE TCP socket drops after headers/chunks.
+    - `src/oracles/http-workflow.ts` & `src/core/test-exporter.ts`: duplicate Stripe `t=` rejection (`HMAC_VERIFICATION_FAILED`), `prepareWorkflowHmacSpec` header/control-char/prototype checks, `HTTP_METHOD_RE` method validation, generated callback `//` URL `400` & `429` JSON/`Connection: close` headers, and generated `jp.path` prototype + `512`-char regex `try/catch` guards.
+    - `src/cli.ts`, `src/core/cache.ts`, `src/mcp/server.ts`, `src/diagnostics/mutation-audit.ts`: full root-to-`parentDir` `assertNoIntermediateSymlinks` walk blocking external Windows junctions/symlinks, `ws(s)://` `LIVE_URL_RE` cache bypass, deep `assertNoForbiddenObjectKeysDeep` & `validateMcpRoutesAndEndpoints` covering `holdoutRoutes` + `wf.finallySteps` SSRF across `vibecode_ingest`/`vibecode_lock`/`vibecode_compare`, and `android_app`/`android_visual` in `KNOWN_INVARIANT_TYPES`.
+  - **Marketing DX Requests Closed (`[REQ-M2T-013]` & `[REQ-M2T-015]`):**
+    - **`[REQ-M2T-013]`:** Added `outPath?: string` to `ExportLoadResult` (`writeLoadSuite`) & `ExportHarResult` (`writeHarArchive`) with `formatPretty*` fallback, and documented `ingest --source` optionality & `--pretty` behavior in `cmdHelp()`, `README.md`, and `SKILL.md`.
+    - **`[REQ-M2T-015]`:** Wired `--wcag-level <aa|aaa>` across CLI (`verify`, `run`, `watch`, `compare`, `buildVerifyRepro`, exit `2` on invalid/bare/repeated), SDK (`VerifyOptions`, `OracleContext`, `RunLoopOptions`, `WatchOptions`, `CompareOptions`, `VALID_WCAG_LEVELS`, `normalizeWcagLevel`), `image.ts` (`mode: "exact"` override & `needsPixels` check), `cache.ts` (`wcagLevel` key isolation), MCP (`vibecode_verify`, `vibecode_compare`), `docs/sdk.md` (`712/712` export parity), `README.md`, and `SKILL.md` (`77` content lines, `+0` net lines).
+
+### Squad & Disjoint Ownership
+
+| Role | Exclusive Owned Files / Scope |
+| :--- | :--- |
+| **Builder 1** | `src/core/{types,security,store,schema,cache,spec-writer,mock-server,record-proxy,visual-semantic}.ts`, `src/oracles/{stream,http-workflow,image,index,mcp}.ts`, `src/ingestors/stream.ts` |
+| **Builder 2** | `src/core/*-export*.ts`, `src/core/{client-codegen,run,watch,compare,compose,format,regression}.ts`, `src/diagnostics/{diagnose,trends,mutation-audit}.ts` |
+| **Builder 3** | `src/cli.ts`, `src/mcp/server.ts`, `src/index.ts`, `docs/{sdk,architecture}.md`, `skills/vibecode-anything/SKILL.md`, `README.md` (`## CLI Reference`) |
+| **Adversarial Red-Team Worker** | `test/adversarial-cycle9-redteam.test.ts` (`18/18` passing — uncovered & locked 3 real `src/` bugs in `stream.ts`, `mcp/server.ts`, and `record-proxy.ts`) |
+| **Dogfood / Integration Worker** | `test/cycle9-dogfood.test.ts` (`4/4` passing), `examples/tech-cycle9-dogfood/{run.ts,README.md}`, `examples/README.md`, `README.md` (`## Examples`), `test/examples-docs.test.ts` (`31/31` passing), `test/adversarial-cycle5-mcp.test.ts` (Windows cold-spawn `concurrency: 1` fix) |
+
+### Gate 1 & Gate 2 Verification Evidence
+
+- **`npm run typecheck`:** `exit 0` (`2.03s`)
+- **`npm run typecheck:all`:** `exit 0` (`5.67s`, `strict: true`, `erasableSyntaxOnly: true`)
+- **`npm run build`:** `exit 0` (`2.85s`)
+- **Full Test Suite (`npm test`):** `1346/1348` passed (`1` skipped `image-oracle.test.ts:261`, `0` product/functional failures; sole transient Windows parallel-CPU timing failure `test/plugins-parallel-e2e.test.ts:479` passed `3/3` in `6.45s` isolated, and `test/security-core.test.ts` passed `15/15` in `4.14s` isolated). All Cycle 9 & targeted regression suites passed (`18/18` `adversarial-cycle9-redteam.test.ts`, `4/4` `cycle9-dogfood.test.ts`, `31/31` `examples-docs.test.ts`, `12/12` `sdk-exports.test.ts`, `18/18` `adversarial-workflow-stream.test.ts`, `16/16` `adversarial-cycle5-mcp.test.ts`).
+- **`npm run bench`:** `exit 0` (`108.60s`) — Oracle **`128/128 (100.0%)`** caught vs Naive Baseline **`0/128 (0.0%)`**, `--cache` **`2.73x`** speedup (`4149.0 ms -> 1521.3 ms`, `13/17` cached)
+- **Offline Walkthroughs:** All `10/10` offline `examples/tech-*/run.ts` exit `0` sequentially with `0` `.vibecode/` residue (`tech-cycle9-dogfood` `3.75s`)
+- **Code Simplification & Invariants:** `src/` net diff **`-146` lines** (`40 files, +1203/-1349`), **`10`** core domains, **`33`** CLI subcommands, **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` content lines** (`< 80`, `+0` net lines), `docs/sdk.md` **`712/712`** export parity, `"dependencies": {}` in `package.json`, `0` quarantined files modified.
+- **Gate 2 Verification:** **`6/6` Gate 2 shards** (`4` Cold-Start Reviewers + `2` Empirical Challengers: `17/17` Challenger 1 probes + `5/5` Challenger 2 probe groups) **`PASS`** on the final tree (`5115d9d`).

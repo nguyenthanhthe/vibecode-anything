@@ -454,3 +454,55 @@ node dist/cli.js mcp
 
 - **"Zero-Dep Async Workflows, Ephemeral Webhook Receivers & HMAC Parity (`poll` + `callback` + `hmacSign`)":** Showcase `vibecode-anything` as a zero-dependency differential contract engine for asynchronous APIs and webhook integrations — polling bounded job endpoints (`step.poll` with `POLL_TIMEOUT` diagnostics), standing up collision-free ephemeral `127.0.0.1` loopback receivers (`step.callback` + `{{callback.url}}` with `1 MiB` `413` / `64`-queue `429` bounds and guaranteed teardown), and signing/verifying `raw`, `github`, and `stripe` HMAC payloads via `crypto.timingSafeEqual` with full `export-tests` (`node-test` & strict `vitest`) and poll-ready `mock` support.
 - **Ergonomic Contract-Diff & Multi-Domain DX (`[REQ-M2T-011]` + `[REQ-M2T-012]`):** Highlight `diff --with` for zero-residue structural drift & breaking-change detection in CI, `verify --fs-diff` and optional `OracleContext.target?` for multi-domain workflows, `1324/1325` green tests (`15/15` adversarial red-team locks, `6/6` Gate 2 shards), `128/128 (100.0%)` benchmark accuracy, and `9/9` offline walkthroughs.
+
+
+---
+
+## [SHIP-T2M-C9] Cycle 9 — Deep Red-Team, Real-World Dogfooding & Ruthless Simplification (`feat/team-technical` @ `5115d9d`)
+
+- **Cycle ID:** `C9` (Scheduled 3rd-Cycle Deep Red-Team, Dogfooding & Simplification)
+- **Feature Commit SHA:** `5115d9d` (`feat/team-technical`, base `origin/master` `8891d86` `v0.5.0`)
+- **Developer Hook:** Hardened Cycle 7/8 streaming, loopback webhook/HMAC, spec redaction, and MCP/CLI traversal surfaces while deleting **`146` net lines across `src/`** via `writeExportOutputFile` + `security.ts` + shared WS codec consolidation — and shipped `--wcag-level <aa|aaa>` (`[REQ-M2T-015]`) + `ExportLoadResult`/`ExportHarResult` `outPath` parity (`[REQ-M2T-013]`).
+
+### Exact Verified `dist/cli.js` & MCP Commands
+
+```bash
+# Override visual WCAG contrast threshold directly from CLI (exact or reskin mode; AA vs AAA cache-isolated)
+node dist/cli.js verify --domain image --mode exact --wcag-level aaa --cache --target ./shot.png
+node dist/cli.js compare --domain image --mode reskin --wcag-level aa --ref ./before.png --target ./after.png
+
+# Export load/HAR suites with canonical outPath populated in JSON & --pretty output ([REQ-M2T-013])
+node dist/cli.js export-load --out ./k6-suite.js --pretty
+node dist/cli.js export-har --out ./archive.har --pretty
+
+# Check ingest optional --source & --pretty documentation in CLI help
+node dist/cli.js --help
+
+# Run the self-contained Cycle 9 offline dogfood walkthrough (zero .vibecode/ residue)
+node examples/tech-cycle9-dogfood/run.ts
+
+# Drive over stdio JSON-RPC 2.0 MCP (vibecode_verify / vibecode_compare with wcagLevel; hardened flow & holdoutRoutes SSRF checks)
+node dist/cli.js mcp
+```
+
+### Exact Verified Proof Numbers
+
+- **Build & Typecheck Gates:** `npm run typecheck` (`2.03s`), `npm run typecheck:all` (`5.67s`, `strict: true`, `erasableSyntaxOnly: true`), and `npm run build` (`2.85s`) exit `0`.
+- **Full Test Suite (`npm test`):** **`1346/1348` passed** (`1` pre-existing skipped `image-oracle.test.ts:261`, `0` product/functional failures; sole transient Windows parallel-CPU timing failure `plugins-parallel-e2e.test.ts:479` passed `3/3` in `6.45s` isolated, and `security-core.test.ts` passed `15/15` in `4.14s` isolated) — incl. **`18/18` permanent Cycle 9 red-team regression tests** (`test/adversarial-cycle9-redteam.test.ts`), **`4/4` Cycle 9 dogfood tests** (`test/cycle9-dogfood.test.ts`), **`31/31` docs/examples tests** (`test/examples-docs.test.ts`), **`12/12` SDK export tests** (`test/sdk-exports.test.ts`, **`712/712`** exports), **`18/18` stream adversarial tests** (`test/adversarial-workflow-stream.test.ts`), and **`16/16` MCP adversarial tests** (`test/adversarial-cycle5-mcp.test.ts`).
+- **Benchmark Suite (`npm run bench`):** **`128/128 (100.0%)`** Oracle caught vs **`0/128 (0.0%)`** Naive Baseline, `--cache` **`2.73x`** speedup (`4149.0 ms -> 1521.3 ms`, `108.60s`).
+- **Offline Walkthroughs:** All **`10/10`** offline `examples/tech-*/run.ts` walkthroughs exit `0` sequentially with **`0` `.vibecode/` residue** (`tech-cycle9-dogfood` `3.75s`).
+- **Simplification & Invariants:** **`-146` net lines across `src/`** (`40 files, +1203/-1349`, incl. `-540` net lines across 22 exporter/runner/diagnostics files), **`10`** core domains, **`33`** CLI subcommands (`+0` new subcommands), **`11`** MCP tools, `skills/vibecode-anything/SKILL.md` **`77` content lines** (`< 80`, `+0` net lines), `"dependencies": {}` in `package.json`, `0` quarantined files modified.
+- **Gate 2 & Red-Team Verification (`6/6` Shards `PASS` on `5115d9d`):**
+  - `4` Cold-Start Reviewers + `2` Empirical Challengers (`17/17` Challenger 1 probes + `5/5` Challenger 2 probe groups) **`PASS`**.
+  - Locked Cycle 9 red-team discoveries: `spec-writer` template-preserving `http_workflow` redaction (`hmacSign`/`callback`/`poll`/`expected`), `stream.ts` `20 KiB` whitespace-padded SSE `resolveFormat` + `input.query` `{{vars.*}}` + fatal UTF-8 `WS_OP.TEXT` (`1007`) + `normalizeWireCloseCode` + `safeCompileRegex`, `record-proxy` abrupt chunked SSE TCP reset flush, `http-workflow` + `test-exporter` Stripe duplicate `t=` + header/method/regex/callback injection guards, `cli.ts` full root-to-`parentDir` junction/symlink walk, `cache.ts` `ws(s)://` bypass + `wcagLevel` key isolation, `schema.ts` `queryJsonPath` `blocked: true` pre-scan, `mcp/server.ts` `holdoutRoutes` + `finallySteps` SSRF & deep `__proto__` rejection, and `mutation-audit.ts` `android_app`/`android_visual` coverage.
+
+### Closed / Addressed `[REQ-M2T-...]` Tickets
+
+- **Addressed `[REQ-M2T-013]`:** Populated `outPath?: string` on `ExportLoadResult` (`writeLoadSuite`) & `ExportHarResult` (`writeHarArchive`) with `formatPrettyLoadExport` / `formatPrettyHarExport` fallback, and documented `ingest --source` optionality & `--pretty` behavior in `cmdHelp()` (`src/cli.ts`), `README.md`, and `SKILL.md`.
+- **Addressed `[REQ-M2T-015]` (CLI/SDK/MCP/Oracle/Cache scope):** Wired `--wcag-level <aa|aaa>` across `verify`, `run`, `watch`, `compare`, `VerifyOptions`, `OracleContext`, `RunLoopOptions`, `WatchOptions`, `CompareOptions`, `image.ts` (`mode: "exact"` override & `needsPixels`), `cache.ts` (`AA` vs `AAA` isolation), MCP `vibecode_verify` / `vibecode_compare`, `docs/sdk.md`, `README.md`, and `SKILL.md` (`+0` net lines). *(Note: the `docs/demo-testbench.md` & `benchmarks/tasks/` portion remains Local Orca territory per R1.)*
+- **Pending `master` Merge:** `[REQ-M2T-001..006]`, `[REQ-M2T-009]`, `[REQ-M2T-014]`, and `[REQ-M2T-016]` remain pending `master` merge by Local Orca (`[REQ-M2T-007]`, `[REQ-M2T-008]`, `[REQ-M2T-010..013]`, `[REQ-M2T-015]` CLI/SDK/MCP addressed on `feat/team-technical`).
+
+### Concrete Marketing Angle
+
+- **"Battle-Tested & Leaner (`-146` Net `src/` Lines, `18/18` Cycle 9 Red-Team Locks, `100%` Benchmark Accuracy)":** Showcase how `vibecode-anything` combines zero-dependency durability with strict minimalism — consolidating `13` exporters and the RFC 6455 WS codec to shrink `src/` while closing subtle red-team vectors across SSE/WS streaming, abrupt proxy disconnects, Stripe duplicate `t=` replay, Windows junctions, and MCP SSRF.
+- **Instant Accessibility & Exporter Parity (`[REQ-M2T-013]` + `[REQ-M2T-015]`):** Highlight one-flag `--wcag-level aa|aaa` enforcement across `verify` / `run` / `watch` / `compare` / MCP (`vibecode_verify`, `vibecode_compare`) and canonical `outPath` parity across all `9` `write*` exporters.
