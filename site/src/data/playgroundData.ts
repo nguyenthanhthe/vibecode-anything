@@ -1,4 +1,4 @@
-export type DomainKey = "cli" | "openapi" | "web" | "graphql" | "media" | "repo";
+export type DomainKey = "cli" | "test" | "android" | "openapi" | "web" | "graphql" | "media" | "repo";
 
 export interface ContractRule {
   id: string;
@@ -27,7 +27,7 @@ export interface DomainScenario {
   bugDescription: string;
   whyNaiveMisses: string;
   hasVisualSlider: boolean;
-  visualType?: "web" | "media";
+  visualType?: "web" | "media" | "android";
   cleanScore: { hard: [number, number]; soft: [number, number]; ssim?: number; exitCode: number };
   buggyScore: { hard: [number, number]; soft: [number, number]; ssim?: number; exitCode: number };
   rules: ContractRule[];
@@ -543,6 +543,175 @@ export const DOMAIN_SCENARIOS: DomainScenario[] = [
       "[00:00.22] FAIL  inv-cli-monochrome        [hard] ANSI escape \\x1b[32m leaked",
       "[00:00.29] PASS  inv-vault-roundtrip       [hard] [VAULT VERIFIED]",
       "[00:00.33] GATE: FAIL (exit 1) — Hard 12/14 (85.7%) · 2 port regressions",
+    ],
+  },
+  {
+    id: "test",
+    label: "Test Runner",
+    shortLabel: "Test",
+    targetName: "node --test (.vibecode/config.json)",
+    command: "vibecode-anything verify --config .vibecode/config.json --strict",
+    bugName: "Dropped test assertion + silent exit-1 failure",
+    bugDescription:
+      "Refactored suite skips 2 boundary tests (pass count drops 24 -> 22) and fails exit-0 check while stripping volatile duration_ms timings.",
+    whyNaiveMisses: "Naive wrappers only check that test stdout contains 'PASS' or ignore missing test count markers.",
+    hasVisualSlider: false,
+    cleanScore: { hard: [4, 4], soft: [1, 1], exitCode: 0 },
+    buggyScore: { hard: [2, 4], soft: [1, 1], exitCode: 1 },
+    rules: [
+      {
+        id: "inv-test-no-default-probes",
+        severity: "hard",
+        rule: "--domain test executes target once with zero --help/--version probes",
+        threshold: "1 clean invocation",
+        passClean: true,
+        passBuggy: true,
+        detailClean: "Executed argv [\"node\", \"--test\"] via .vibecode/config.json",
+        detailBuggy: "Executed argv [\"node\", \"--test\"] cleanly without flag injection",
+      },
+      {
+        id: "inv-test-pass-count",
+        severity: "hard",
+        rule: "Deterministic summary marker '# pass 24' & '# fail 0' preserved",
+        threshold: "24 passed / 0 failed",
+        passClean: true,
+        passBuggy: false,
+        detailClean: "Matched '# pass 24' & '# fail 0' (volatile duration_ms stripped)",
+        detailBuggy: "Expected '# pass 24', got '# pass 22' and '# fail 1'",
+      },
+      {
+        id: "inv-test-exit-zero",
+        severity: "hard",
+        rule: "Test runner process exits 0 inside sandbox",
+        threshold: "exit 0",
+        passClean: true,
+        passBuggy: false,
+        detailClean: "exitCode=0 across full suite",
+        detailBuggy: "exitCode=1 (regression in boundary parser suite)",
+      },
+      {
+        id: "inv-test-config-argv",
+        severity: "soft",
+        rule: "CommandSpec string[] argv array avoids Windows shell-quoting drift",
+        threshold: "argv array valid",
+        passClean: true,
+        passBuggy: true,
+        detailClean: "CommandSpec argv preserved verbatim",
+        detailBuggy: "CommandSpec argv preserved verbatim",
+      },
+    ],
+    diffClean: [
+      { type: "ctx", refText: 'config: { "domain": "test", "source": ["node", "--test"] }', candText: 'config: { "domain": "test", "source": ["node", "--test"] }' },
+      { type: "ctx", refText: "# tests 24 | # pass 24 | # fail 0", candText: "# tests 24 | # pass 24 | # fail 0" },
+      { type: "ctx", refText: "exitCode = 0 (duration_ms normalized)", candText: "exitCode = 0 (duration_ms normalized)" },
+    ],
+    diffBuggy: [
+      { type: "ctx", refText: 'config: { "domain": "test", "source": ["node", "--test"] }', candText: 'config: { "domain": "test", "source": ["node", "--test"] }' },
+      { type: "del", refText: "# tests 24 | # pass 24 | # fail 0", candText: "# tests 23 | # pass 22 | # fail 1  // DROPPED + FAIL" },
+      { type: "del", refText: "exitCode = 0", candText: "exitCode = 1" },
+    ],
+    logsClean: [
+      "$ vibecode-anything verify --config .vibecode/config.json --strict",
+      "[00:00.03] Loaded .vibecode/config.json (domain=test, argv=[\"node\",\"--test\"])",
+      "[00:00.05] Default CLI probes skipped (--domain test / --no-default-probes)",
+      "[00:00.41] PASS  inv-test-no-default-probes [hard] 1 clean argv invocation",
+      "[00:00.42] PASS  inv-test-pass-count        [hard] # pass 24 · # fail 0",
+      "[00:00.43] PASS  inv-test-exit-zero         [hard] exitCode=0",
+      "[00:00.45] GATE: PASS (exit 0) — Hard 4/4 (100%) · Soft 1/1 (100%)",
+    ],
+    logsBuggy: [
+      "$ vibecode-anything verify --config .vibecode/config.json --strict",
+      "[00:00.03] Loaded .vibecode/config.json (domain=test, argv=[\"node\",\"--test\"])",
+      "[00:00.05] Default CLI probes skipped (--domain test / --no-default-probes)",
+      "[00:00.40] PASS  inv-test-no-default-probes [hard] 1 clean argv invocation",
+      "[00:00.42] FAIL  inv-test-pass-count        [hard] expected '# pass 24', got '# pass 22'",
+      "[00:00.43] FAIL  inv-test-exit-zero         [hard] expected exit 0, got exit 1",
+      "[00:00.45] GATE: FAIL (exit 1) — Hard 2/4 (50.0%) · Test parity regression",
+    ],
+  },
+  {
+    id: "android",
+    label: "Android ADB",
+    shortLabel: "Android",
+    targetName: "com.acme.wallet/.MainActivity",
+    command: "vibecode-anything verify --target com.acme.wallet/.MainActivity --device emulator-5554 --strict",
+    bugName: "AndroidRuntime crash + missing UIAutomator CTA",
+    bugDescription:
+      "APK installs and starts activity, but background thread throws NullPointerException in logcat and screencap misses confirm_pay_btn.",
+    whyNaiveMisses: "adb install and am start both return exit 0 before the async UI crash fires.",
+    hasVisualSlider: true,
+    visualType: "android",
+    cleanScore: { hard: [4, 4], soft: [2, 2], ssim: 0.992, exitCode: 0 },
+    buggyScore: { hard: [1, 4], soft: [0, 2], ssim: 0.791, exitCode: 1 },
+    rules: [
+      {
+        id: "inv-android-pm-launch",
+        severity: "hard",
+        rule: "Package installed (pm path) & MainActivity launched via ADB",
+        threshold: "installed + started",
+        passClean: true,
+        passBuggy: true,
+        detailClean: "adb -s emulator-5554 pm path & am start OK",
+        detailBuggy: "adb -s emulator-5554 am start returned 0 before crash",
+      },
+      {
+        id: "inv-android-pid-logcat",
+        severity: "hard",
+        rule: "pidof alive & zero AndroidRuntime:E FATAL EXCEPTION in logcat",
+        threshold: "0 fatal crashes",
+        passClean: true,
+        passBuggy: false,
+        detailClean: "pidof=4812 alive · AndroidRuntime:E clean",
+        detailBuggy: "FATAL EXCEPTION: main (NullPointerException in WalletView)",
+      },
+      {
+        id: "inv-android-uiautomator",
+        severity: "hard",
+        rule: "uiautomator XML contains resource-id confirm_pay_btn & 'Send Transfer'",
+        threshold: "UI XML match",
+        passClean: true,
+        passBuggy: false,
+        detailClean: "Matched resource-id confirm_pay_btn + 6 UI texts",
+        detailBuggy: "Missing confirm_pay_btn in uiautomator dump",
+      },
+      {
+        id: "inv-android-visual",
+        severity: "soft",
+        rule: "Windows-safe screencap + adb pull SSIM >= 0.94",
+        threshold: ">= 0.940",
+        passClean: true,
+        passBuggy: false,
+        detailClean: "screencap pulled cleanly · SSIM 0.992",
+        detailBuggy: "Crash dialog overlay · SSIM 0.791 (--strict FAIL)",
+      },
+    ],
+    diffClean: [
+      { type: "ctx", refText: "adb -s emulator-5554 shell pidof com.acme.wallet -> 4812", candText: "adb -s emulator-5554 shell pidof com.acme.wallet -> 4812" },
+      { type: "ctx", refText: "logcat -d -s AndroidRuntime:E -> (clean)", candText: "logcat -d -s AndroidRuntime:E -> (clean)" },
+      { type: "ctx", refText: "uiautomator: [confirm_pay_btn] \"Send Transfer\" | SSIM 0.992", candText: "uiautomator: [confirm_pay_btn] \"Send Transfer\" | SSIM 0.992" },
+    ],
+    diffBuggy: [
+      { type: "del", refText: "adb -s emulator-5554 shell pidof com.acme.wallet -> 4812", candText: "pidof com.acme.wallet -> (empty: process died)" },
+      { type: "del", refText: "logcat -d -s AndroidRuntime:E -> (clean)", candText: "FATAL EXCEPTION: NullPointerException at WalletView.kt:42" },
+      { type: "del", refText: "uiautomator: [confirm_pay_btn] | SSIM 0.992", candText: "uiautomator: [alertTitle] \"App keeps stopping\" | SSIM 0.791" },
+    ],
+    logsClean: [
+      "$ vibecode-anything verify --target com.acme.wallet/.MainActivity --device emulator-5554 --strict",
+      "[00:00.12] Resolved ADB device emulator-5554 (pm path verified)",
+      "[00:00.64] PASS  inv-android-pm-launch     [hard] activity started cleanly",
+      "[00:00.89] PASS  inv-android-pid-logcat    [hard] pidof=4812 · 0 fatal crashes",
+      "[00:01.35] PASS  inv-android-uiautomator   [hard] confirm_pay_btn matched in UI XML",
+      "[00:01.82] PASS  inv-android-visual        [soft] screencap SSIM=0.992",
+      "[00:01.86] GATE: PASS (exit 0) — Hard 4/4 · Soft 2/2 (strict)",
+    ],
+    logsBuggy: [
+      "$ vibecode-anything verify --target com.acme.wallet/.MainActivity --device emulator-5554 --strict",
+      "[00:00.12] Resolved ADB device emulator-5554 (pm path verified)",
+      "[00:00.62] PASS  inv-android-pm-launch     [hard] am start returned 0",
+      "[00:00.91] FAIL  inv-android-pid-logcat    [hard] AndroidRuntime:E FATAL EXCEPTION",
+      "[00:01.38] FAIL  inv-android-uiautomator   [hard] missing resource-id confirm_pay_btn",
+      "[00:01.84] FAIL  inv-android-visual        [soft->strict] screencap SSIM=0.791 < 0.940",
+      "[00:01.88] GATE: FAIL (exit 1) — Hard 1/4 · Soft 0/2 (--strict enforced)",
     ],
   },
 ];

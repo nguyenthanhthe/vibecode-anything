@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
 import {
   AlertTriangle,
   Bug,
+  Check,
   CheckCircle2,
   Eye,
   FileJson,
+  Link2,
   Play,
   SlidersHorizontal,
   XCircle,
@@ -21,17 +23,96 @@ interface OraclePlaygroundProps {
   reducedMotion: boolean;
 }
 
+type SpatialQuadrantId =
+  | "top-left"
+  | "top-center"
+  | "top-right"
+  | "middle-left"
+  | "middle-center"
+  | "middle-right"
+  | "bottom-left"
+  | "bottom-center"
+  | "bottom-right";
+
+interface SpatialQuadrantCell {
+  id: SpatialQuadrantId;
+  shortLabel: string;
+  diffPct: number;
+  note: string;
+}
+
+function getSpatialQuadrants(
+  visualType: "web" | "media" | "android",
+  bugActive: boolean
+): SpatialQuadrantCell[] {
+  if (!bugActive) {
+    return [
+      { id: "top-left", shortLabel: "TL", diffPct: 0.0, note: "Brand header aligned" },
+      { id: "top-center", shortLabel: "TC", diffPct: 0.0, note: "Primary nav & header clean" },
+      { id: "top-right", shortLabel: "TR", diffPct: 0.0, note: "Top-right action region clean" },
+      { id: "middle-left", shortLabel: "ML", diffPct: 0.0, note: "Left card column aligned" },
+      { id: "middle-center", shortLabel: "MC", diffPct: 0.0, note: "Core viewport regionIoU 1.00" },
+      { id: "middle-right", shortLabel: "MR", diffPct: 0.0, note: "Right card column aligned" },
+      { id: "bottom-left", shortLabel: "BL", diffPct: 0.0, note: "Lower left margin clean" },
+      { id: "bottom-center", shortLabel: "BC", diffPct: 0.0, note: "CTA / matrix footer aligned" },
+      { id: "bottom-right", shortLabel: "BR", diffPct: 0.0, note: "Lower right margin clean" },
+    ];
+  }
+  if (visualType === "media") {
+    return [
+      { id: "top-left", shortLabel: "TL", diffPct: 1.2, note: "Cart/Ship timeline intact" },
+      { id: "top-center", shortLabel: "TC", diffPct: 4.8, note: "Timeline segment offset" },
+      { id: "top-right", shortLabel: "TR", diffPct: 29.6, note: "Timeline 03:SKIP! badge drift" },
+      { id: "middle-left", shortLabel: "ML", diffPct: 8.4, note: "Left modal border clipped" },
+      { id: "middle-center", shortLabel: "MC", diffPct: 46.5, note: "Dropped Confirm Order #8841 modal" },
+      { id: "middle-right", shortLabel: "MR", diffPct: 9.1, note: "Right modal border clipped" },
+      { id: "bottom-left", shortLabel: "BL", diffPct: 1.8, note: "Stage footer baseline" },
+      { id: "bottom-center", shortLabel: "BC", diffPct: 18.4, note: "Missing Place Order CTA button" },
+      { id: "bottom-right", shortLabel: "BR", diffPct: 1.5, note: "Stage footer baseline" },
+    ];
+  }
+  if (visualType === "android") {
+    return [
+      { id: "top-left", shortLabel: "TL", diffPct: 0.4, note: "Device bezel clean" },
+      { id: "top-center", shortLabel: "TC", diffPct: 6.2, note: "Activity header border rose" },
+      { id: "top-right", shortLabel: "TR", diffPct: 0.4, note: "Device bezel clean" },
+      { id: "middle-left", shortLabel: "ML", diffPct: 2.1, note: "Left screen margin" },
+      { id: "middle-center", shortLabel: "MC", diffPct: 52.8, note: "App keeps stopping NPE dialog" },
+      { id: "middle-right", shortLabel: "MR", diffPct: 2.3, note: "Right screen margin" },
+      { id: "bottom-left", shortLabel: "BL", diffPct: 0.8, note: "Lower bezel clean" },
+      { id: "bottom-center", shortLabel: "BC", diffPct: 34.7, note: "Missing confirm_pay_btn node" },
+      { id: "bottom-right", shortLabel: "BR", diffPct: 0.8, note: "Lower bezel clean" },
+    ];
+  }
+  return [
+    { id: "top-left", shortLabel: "TL", diffPct: 4.2, note: "Status dot shifted to rose" },
+    { id: "top-center", shortLabel: "TC", diffPct: 38.4, note: "Missing <nav> landmark box" },
+    { id: "top-right", shortLabel: "TR", diffPct: 1.9, note: "Header trailing whitespace" },
+    { id: "middle-left", shortLabel: "ML", diffPct: 14.6, note: "API UPTIME card shifted +18px" },
+    { id: "middle-center", shortLabel: "MC", diffPct: 31.5, note: "KPI row shifted +18px downward" },
+    { id: "middle-right", shortLabel: "MR", diffPct: 13.8, note: "OPEN INCIDENTS card shifted +18px" },
+    { id: "bottom-left", shortLabel: "BL", diffPct: 11.2, note: "Uptime matrix header clipped" },
+    { id: "bottom-center", shortLabel: "BC", diffPct: 27.9, note: "Matrix bar truncated & shifted" },
+    { id: "bottom-right", shortLabel: "BR", diffPct: 16.4, note: "Lower right bar missing segment" },
+  ];
+}
+
 function VisualComparisonStage({
   visualType,
   bugActive,
 }: {
-  visualType: "web" | "media";
+  visualType: "web" | "media" | "android";
   bugActive: boolean;
 }) {
   const [splitPct, setSplitPct] = useState(52);
   const [showHeatmap, setShowHeatmap] = useState(false);
+  const [selectedQuadrant, setSelectedQuadrant] = useState<SpatialQuadrantId | null>("middle-center");
 
   const isWeb = visualType === "web";
+  const isAndroid = visualType === "android";
+  const quadrants = useMemo(() => getSpatialQuadrants(visualType, bugActive), [visualType, bugActive]);
+  const activeQuadrant =
+    quadrants.find((q) => q.id === selectedQuadrant) ?? quadrants[4];
 
   return (
     <div className="rounded-2xl border border-slate-800/90 bg-[#060910] p-4 sm:p-5">
@@ -39,7 +120,8 @@ function VisualComparisonStage({
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-4 w-4 text-cyan-400" aria-hidden="true" />
           <span className="font-mono text-xs font-semibold text-slate-200">
-            Before / After Visual Parity Slider ({isWeb ? "StatusPulse DOM Render" : "Checkout Keyframe #03"})
+            Before / After Visual Parity Slider (
+            {isWeb ? "StatusPulse DOM Render" : isAndroid ? "Android ADB Screencap" : "Checkout Keyframe #03"})
           </span>
         </div>
 
@@ -48,6 +130,7 @@ function VisualComparisonStage({
             type="button"
             onClick={() => setShowHeatmap((prev) => !prev)}
             data-testid="visual-heatmap-toggle"
+            aria-pressed={showHeatmap}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors ${
               showHeatmap
                 ? "border-rose-400/60 bg-rose-500/20 text-rose-200"
@@ -66,7 +149,7 @@ function VisualComparisonStage({
         {/* BASE LAYER: Candidate (Right Side) */}
         <div className="absolute inset-0">
           {isWeb ? (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#080D16" />
               {/* Candidate Header: drops <nav> when buggy */}
               <rect x="0" y="0" width="640" height="44" fill="#0D1524" />
@@ -111,8 +194,43 @@ function VisualComparisonStage({
                 <rect x="34" y="198" width={bugActive ? "340" : "572"} height="14" rx="3" fill={bugActive ? "#F43F5E" : "#22D3EE"} fillOpacity="0.32" />
               </g>
             </svg>
+          ) : isAndroid ? (
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <rect width="640" height="260" fill="#070B14" />
+              <rect x="205" y="14" width="230" height="232" rx="22" fill="#0D1524" stroke={bugActive ? "#F43F5E" : "#1E293B"} strokeWidth="2" />
+              <rect x="288" y="24" width="64" height="6" rx="3" fill="#1E293B" />
+              <text x="225" y="54" fill="#94A3B8" fontFamily="monospace" fontSize="10">emulator-5554 · com.acme.wallet</text>
+              {!bugActive ? (
+                <g>
+                  <rect x="223" y="68" width="194" height="58" rx="8" fill="#101B2E" stroke="#1E293B" />
+                  <text x="235" y="90" fill="#94A3B8" fontFamily="monospace" fontSize="10">AVAILABLE BALANCE</text>
+                  <text x="235" y="114" fill="#10B981" fontFamily="monospace" fontSize="18" fontWeight="700">$2,480.00</text>
+                  <rect x="223" y="140" width="194" height="36" rx="8" fill="#10B981" />
+                  <text x="320" y="162" textAnchor="middle" fill="#05070B" fontFamily="monospace" fontSize="11" fontWeight="700">
+                    Send Transfer
+                  </text>
+                  <text x="223" y="198" fill="#22D3EE" fontFamily="monospace" fontSize="9.5">
+                    uiautomator: confirm_pay_btn OK
+                  </text>
+                </g>
+              ) : (
+                <g>
+                  <rect x="223" y="80" width="194" height="106" rx="10" fill="#1A0B12" stroke="#F43F5E" strokeWidth="1.5" />
+                  <text x="320" y="112" textAnchor="middle" fill="#FDA4AF" fontFamily="monospace" fontSize="11" fontWeight="700">
+                    App keeps stopping
+                  </text>
+                  <text x="320" y="132" textAnchor="middle" fill="#FB7185" fontFamily="monospace" fontSize="9.5">
+                    AndroidRuntime:E NPE
+                  </text>
+                  <text x="320" y="152" textAnchor="middle" fill="#94A3B8" fontFamily="monospace" fontSize="9">
+                    confirm_pay_btn missing
+                  </text>
+                  <rect x="260" y="162" width="120" height="16" rx="4" fill="#F43F5E" fillOpacity="0.25" />
+                </g>
+              )}
+            </svg>
           ) : (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#070B14" />
               {/* Video Timeline Bar */}
               <rect x="20" y="18" width="600" height="28" rx="6" fill="#0E1726" stroke="#1E293B" />
@@ -175,7 +293,7 @@ function VisualComparisonStage({
           style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
         >
           {isWeb ? (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#080D16" />
               <rect x="0" y="0" width="640" height="44" fill="#0D1524" />
               <circle cx="24" cy="22" r="7" fill="#10B981" />
@@ -207,8 +325,25 @@ function VisualComparisonStage({
               <rect x="34" y="176" width="572" height="14" rx="3" fill="#10B981" fillOpacity="0.28" />
               <rect x="34" y="198" width="572" height="14" rx="3" fill="#22D3EE" fillOpacity="0.32" />
             </svg>
+          ) : isAndroid ? (
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <rect width="640" height="260" fill="#070B14" />
+              <rect x="205" y="14" width="230" height="232" rx="22" fill="#0D1524" stroke="#1E293B" strokeWidth="2" />
+              <rect x="288" y="24" width="64" height="6" rx="3" fill="#1E293B" />
+              <text x="225" y="54" fill="#94A3B8" fontFamily="monospace" fontSize="10">emulator-5554 · com.acme.wallet</text>
+              <rect x="223" y="68" width="194" height="58" rx="8" fill="#101B2E" stroke="#1E293B" />
+              <text x="235" y="90" fill="#94A3B8" fontFamily="monospace" fontSize="10">AVAILABLE BALANCE</text>
+              <text x="235" y="114" fill="#10B981" fontFamily="monospace" fontSize="18" fontWeight="700">$2,480.00</text>
+              <rect x="223" y="140" width="194" height="36" rx="8" fill="#10B981" />
+              <text x="320" y="162" textAnchor="middle" fill="#05070B" fontFamily="monospace" fontSize="11" fontWeight="700">
+                Send Transfer
+              </text>
+              <text x="223" y="198" fill="#22D3EE" fontFamily="monospace" fontSize="9.5">
+                uiautomator: confirm_pay_btn OK
+              </text>
+            </svg>
           ) : (
-            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice">
+            <svg viewBox="0 0 640 260" className="h-full w-full" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
               <rect width="640" height="260" fill="#070B14" />
               <rect x="20" y="18" width="600" height="28" rx="6" fill="#0E1726" stroke="#1E293B" />
               {["00:Cart", "01:Ship", "02:Pay", "03:Confirm", "04:Done"].map((label, i) => (
@@ -295,6 +430,104 @@ function VisualComparisonStage({
           aria-label="Compare Reference Golden vs Candidate visual render"
         />
       </div>
+
+      {/* 3x3 Spatial Diff Heatmap + --mode reskin WCAG 2.1 AA Pill + diagnose --brief Callout */}
+      {(showHeatmap || bugActive) && (
+        <div className="mt-4 rounded-xl border border-slate-800/90 bg-[#05070B] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[11px] font-semibold text-slate-200">
+              3x3 Spatial Diff Heatmap &amp; <code className="text-cyan-300">--mode reskin</code> Audit
+            </span>
+            <span
+              data-testid="visual-wcag-pill"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                bugActive
+                  ? "border-rose-500/50 bg-rose-950/40 text-rose-200"
+                  : "border-emerald-500/45 bg-emerald-950/35 text-emerald-300"
+              }`}
+            >
+              <span>
+                {bugActive
+                  ? "--mode reskin · WCAG 2.1 AA: 1.41:1 < 4.5:1 (COLOR_CONTRAST_FAIL)"
+                  : "--mode reskin · WCAG 2.1 AA: 7.83:1 AA PASS"}
+              </span>
+            </span>
+          </div>
+
+          <div
+            data-testid="visual-spatial-grid"
+            role="group"
+            aria-label="3x3 spatial quadrant diff heatmap"
+            className="mt-3 grid grid-cols-3 gap-1.5"
+          >
+            {quadrants.map((cell) => {
+              const hot = cell.diffPct >= 20;
+              const warm = cell.diffPct > 0 && cell.diffPct < 20;
+              const isSelected = activeQuadrant.id === cell.id;
+              return (
+                <button
+                  key={cell.id}
+                  type="button"
+                  data-testid={`visual-spatial-cell-${cell.id}`}
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedQuadrant(cell.id)}
+                  className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                    hot
+                      ? "border-rose-500/60 bg-rose-950/45 text-rose-200"
+                      : warm
+                        ? "border-amber-500/45 bg-amber-950/30 text-amber-200"
+                        : "border-emerald-500/30 bg-emerald-950/20 text-emerald-300"
+                  } ${isSelected ? "ring-1 ring-cyan-400" : ""}`}
+                >
+                  <span className="truncate">{cell.id}</span>
+                  <span className="ml-2 shrink-0 tabular-nums font-semibold">
+                    {cell.diffPct.toFixed(1)}%
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-300">
+            <span>
+              Quadrant <code className="text-cyan-300">{activeQuadrant.id}</code>:{" "}
+              {activeQuadrant.note} ({activeQuadrant.diffPct.toFixed(1)}% delta)
+            </span>
+            <span className="text-slate-400">
+              thresholds: normal 4.5:1 · large 3.0:1
+            </span>
+          </div>
+
+          <div
+            data-testid="visual-diagnose-callout"
+            className={`mt-2.5 rounded-lg border px-3 py-2 font-mono text-[11px] ${
+              bugActive
+                ? "border-rose-500/45 bg-rose-950/25 text-rose-200"
+                : "border-emerald-500/35 bg-emerald-950/20 text-emerald-200"
+            }`}
+          >
+            {bugActive ? (
+              <span>
+                <strong className="text-rose-300">diagnose --brief:</strong>{" "}
+                <code className="text-rose-100">LAYOUT_SHIFT</code> +{" "}
+                <code className="text-rose-100">COLOR_CONTRAST_FAIL</code> —{" "}
+                {isWeb
+                  ? "missing <nav> & +18px card shift in top-center/middle-center; reskin card contrast 1.41:1 < 4.5:1 AA."
+                  : isAndroid
+                    ? "NPE modal occludes confirm_pay_btn in middle-center/bottom-center; reskin text contrast 1.41:1 < 4.5:1 AA."
+                    : "frame #03 modal dropped in middle-center/top-right (SSIM 0.784); reskin contrast 1.41:1 < 4.5:1 AA."}
+              </span>
+            ) : (
+              <span>
+                <strong className="text-emerald-300">diagnose --brief:</strong>{" "}
+                0 defects (<code className="text-emerald-100">LAYOUT_SHIFT</code>: 0 ·{" "}
+                <code className="text-emerald-100">COLOR_CONTRAST_FAIL</code>: 0) — regionIoU 1.00,
+                WCAG 2.1 AA 7.83:1.
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -347,7 +580,7 @@ function ParityGauge({
       </div>
 
       <div className="mt-4 flex items-center gap-5">
-        <svg viewBox="0 0 110 110" className="h-24 w-24 shrink-0" aria-label={`Parity score ${overallPct}%`}>
+        <svg viewBox="0 0 110 110" className="h-24 w-24 shrink-0" role="img" aria-label={`Parity score ${overallPct}%`}>
           <circle
             cx="55"
             cy="55"
@@ -454,7 +687,53 @@ export function OraclePlayground({
   const [visibleLines, setVisibleLines] = useState<number>(99);
   const [isStreaming, setIsStreaming] = useState(false);
   const [runCount, setRunCount] = useState(1);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const timersRef = useRef<number[]>([]);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % DOMAIN_SCENARIOS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + DOMAIN_SCENARIOS.length) % DOMAIN_SCENARIOS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = DOMAIN_SCENARIOS.length - 1;
+    }
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      onSelectDomain(DOMAIN_SCENARIOS[nextIndex].id);
+      tabRefs.current[nextIndex]?.focus();
+    }
+  };
+
+  const handleCopyLink = () => {
+    window.history.replaceState(null, "", `#playground=${activeDomain}`);
+    setCopiedLink(true);
+    try {
+      void navigator.clipboard?.writeText(window.location.href)?.catch(() => {});
+    } catch {
+      // Clipboard API may be unavailable in headless browsers
+    }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedLink(false);
+    }, 1600);
+  };
 
   const targetLogs = bugActive ? scenario.logsBuggy : scenario.logsClean;
 
@@ -504,7 +783,8 @@ export function OraclePlayground({
   return (
     <section
       id="playground"
-      className="relative border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
+      data-testid="playground-section"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-end justify-between gap-6">
@@ -513,12 +793,34 @@ export function OraclePlayground({
               Live Differential Oracle Playground
             </h2>
             <p className="mt-4 text-base leading-relaxed text-slate-300">
-              Switch across all 6 verification domains, inject real subtle bugs that pass naive
+              Switch across all {DOMAIN_SCENARIOS.length} verification domains, inject real subtle bugs that pass naive
               HTTP 200 / exit 0 checks, and execute the differential oracle right in your browser.
             </p>
           </div>
 
-          <div className="flex items-center gap-2 font-mono text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-slate-400">
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              data-testid="playground-copy-link"
+              aria-label={`Copy deep link to ${scenario.label} playground`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0A0F18] px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-cyan-200"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  <span>Copy link</span>
+                </>
+              )}
+            </button>
+            <span className="sr-only" role="status" aria-live="polite">
+              {copiedLink ? "Copied to clipboard" : ""}
+            </span>
             <span>Zero-backend simulation</span>
             <span>·</span>
             <span className="tabular-nums text-cyan-300">Run #{runCount}</span>
@@ -531,17 +833,24 @@ export function OraclePlayground({
           role="tablist"
           aria-label="Differential oracle verification domains"
         >
-          {DOMAIN_SCENARIOS.map((item) => {
+          {DOMAIN_SCENARIOS.map((item, idx) => {
             const selected = item.id === activeDomain;
             const itemHasBug = bugByDomain[item.id];
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
                 type="button"
                 role="tab"
+                id={`playground-tab-${item.id}`}
                 aria-selected={selected}
+                aria-controls="playground-panel"
+                tabIndex={selected ? 0 : -1}
                 data-testid={`playground-tab-${item.id}`}
                 onClick={() => onSelectDomain(item.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={`relative flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm ${
                   selected ? "text-slate-950" : "text-slate-300 hover:text-white"
                 }`}
@@ -572,7 +881,13 @@ export function OraclePlayground({
         </div>
 
         {/* Control Deck */}
-        <div className="glass-panel mt-5 rounded-2xl p-5 sm:p-6">
+        <div
+          id="playground-panel"
+          role="tabpanel"
+          aria-labelledby={`playground-tab-${scenario.id}`}
+          tabIndex={0}
+          className="glass-panel mt-5 rounded-2xl p-5 sm:p-6"
+        >
           <div className="flex flex-col justify-between gap-4 border-b border-slate-800/80 pb-5 lg:flex-row lg:items-center">
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -599,6 +914,7 @@ export function OraclePlayground({
                 type="button"
                 onClick={() => onToggleDomainBug(activeDomain)}
                 data-testid="playground-bug-toggle"
+                aria-pressed={bugActive}
                 className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
                   bugActive
                     ? "border-rose-500/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
@@ -613,6 +929,7 @@ export function OraclePlayground({
                 type="button"
                 onClick={() => setStrictMode((s) => !s)}
                 data-testid="playground-strict-toggle"
+                aria-pressed={strictMode}
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 font-mono text-xs transition-colors ${
                   strictMode
                     ? "border-cyan-400/50 bg-cyan-400/12 text-cyan-200"

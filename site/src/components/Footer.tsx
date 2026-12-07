@@ -15,7 +15,7 @@ export function Footer({ onOpenPalette }: FooterProps) {
             <span className="text-base font-bold tracking-tight text-slate-100">
               vibecode-anything
             </span>
-            <span className="font-mono text-xs text-emerald-400">v0.4.0</span>
+            <span className="font-mono text-xs text-emerald-400">v0.5.0</span>
           </div>
           <p className="mt-2 max-w-md text-sm text-slate-400">
             Local-first open-source CLI &amp; MCP differential verification engine for AI coding
@@ -44,7 +44,7 @@ export function Footer({ onOpenPalette }: FooterProps) {
           <a
             href="https://github.com/nguyenthanhthe/vibecode-anything"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 text-slate-300 transition-colors hover:text-white"
           >
             <Github className="h-4 w-4" aria-hidden="true" />

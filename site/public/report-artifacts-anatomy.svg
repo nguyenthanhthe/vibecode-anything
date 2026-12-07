@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything v0.5.0 Report &amp; CI Artifacts Anatomy</title>
+  <desc id="desc">Four-stage reporting and triage pipeline for vibecode-anything v0.5.0 (origin/master GA): Stage 01 verify --strict --cache writes .vibecode/last-report.json with hard/soft parity, anti-cheat status, and [REDACTED_VAULT_PATH] holdout redaction; Stage 02 vibecode-anything report (cmdReport, src/core/badge.ts, src/core/ci-formats.ts) scrubs secrets and holdouts; Stage 03 emits 5 artifacts (--out .vibecode/report.html, --sarif .vibecode/report.sarif, --junit .vibecode/junit.xml, --badge .vibecode/parity-badge.svg, --markdown .vibecode/pr-summary.md); Stage 04 triage loop runs diagnose --brief, flake --target ... --runs 3, and diff --baseline.</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0B111C"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="72%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10b981" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="accentTeal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="loopStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowLoop" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#10b981"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V56 H1 V16 A15 15 0 0 1 16 1 Z" fill="#111827"/>
+  <line x1="1" y1="56" x2="1119" y2="56" stroke="#1f2937" stroke-width="1"/>
+
+  <circle cx="26" cy="29" r="5" fill="#10b981"/>
+  <text x="42" y="34" class="sans" font-size="16" font-weight="700" fill="#f8fafc">vibecode-anything</text>
+  <rect x="190" y="18" width="54" height="21" rx="10.5" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
+  <text x="217" y="32" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#6ee7b7">v0.5.0</text>
+  <text x="256" y="33" class="sans" font-size="12.5" fill="#94a3b8">Report &amp; CI Artifacts Anatomy</text>
+
+  <!-- Header Right Badges -->
+  <rect x="634" y="18" width="124" height="22" rx="11" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="696" y="32.5" text-anchor="middle" class="mono" font-size="10" fill="#cbd5e1">0 Runtime Deps</text>
+
+  <rect x="766" y="18" width="144" height="22" rx="11" fill="#0c4a6e" fill-opacity="0.55" stroke="#38bdf8" stroke-width="1"/>
+  <text x="838" y="32.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#e0f2fe">5 Emitted Artifacts</text>
+
+  <rect x="918" y="18" width="178" height="22" rx="11" fill="#064e3b" fill-opacity="0.55" stroke="#10b981" stroke-width="1"/>
+  <text x="1007" y="32.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#a7f3d0">[REDACTED_VAULT_PATH]</text>
+
+  <!-- ==================== STAGE 1: VERIFY & CACHE ==================== -->
+  <rect x="24" y="74" width="244" height="302" rx="12" fill="#0E1525" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="24" y="74" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="38" y="90" width="28" height="19" rx="5" fill="#064e3b"/>
+  <text x="52" y="103" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6ee7b7">01</text>
+  <text x="74" y="103.5" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Verify &amp; Cache</text>
+  <text x="38" y="121" class="mono" font-size="9" fill="#94a3b8">verify --strict --cache</text>
+  <line x1="38" y1="130" x2="254" y2="130" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="36" y="140" width="220" height="52" rx="8" fill="#092119" stroke="#10b981" stroke-width="1.1"/>
+  <text x="46" y="157" class="mono" font-size="9" font-weight="700" fill="#a7f3d0">.vibecode/last-report.json</text>
+  <text x="46" y="172" class="mono" font-size="8.2" fill="#6ee7b7">Hard &amp; soft behavioral parity</text>
+  <text x="46" y="185" class="mono" font-size="8.2" fill="#94a3b8">Exit 0 pass · Exit 1 strict fail</text>
+
+  <rect x="36" y="199" width="220" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="46" y="216" class="sans" font-size="10.5" font-weight="600" fill="#e2e8f0">Anti-Cheat &amp; Tamper Status</text>
+  <text x="46" y="231" class="mono" font-size="8" fill="#cbd5e1">clean · STUB_CONSTANT_OUTPUT</text>
+  <text x="46" y="243" class="mono" font-size="8" fill="#94a3b8">HOLDOUT_OVERFIT · TAMPERED</text>
+
+  <rect x="36" y="258" width="220" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="46" y="275" class="sans" font-size="10.5" font-weight="600" fill="#e2e8f0">Live Vault Holdouts + Cache</text>
+  <text x="46" y="290" class="mono" font-size="8" fill="#7dd3fc">2.20x warm --cache replay</text>
+  <text x="46" y="302" class="mono" font-size="8" fill="#94a3b8">~/.vibecode-vault/ stays live</text>
+
+  <rect x="36" y="317" width="220" height="44" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="46" y="335" class="mono" font-size="8.2" fill="#cbd5e1">Holdout diffs stay redacted</text>
+  <text x="46" y="349" class="mono" font-size="8" fill="#94a3b8">metrics.redacted=true by default</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="269" y1="224" x2="294" y2="224" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 2: REPORT ENGINE ==================== -->
+  <rect x="298" y="74" width="244" height="302" rx="12" fill="#0E1525" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="298" y="74" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="312" y="90" width="28" height="19" rx="5" fill="#1e1b4b"/>
+  <text x="326" y="103" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#a5b4fc">02</text>
+  <text x="348" y="103.5" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Report Engine</text>
+  <text x="312" y="121" class="mono" font-size="9" fill="#94a3b8">vibecode-anything report</text>
+  <line x1="312" y1="130" x2="528" y2="130" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="310" y="140" width="220" height="52" rx="8" fill="#0c192c" stroke="#38bdf8" stroke-width="1.1"/>
+  <text x="320" y="157" class="mono" font-size="9" font-weight="700" fill="#7dd3fc">cmdReport + vibecode_report</text>
+  <text x="320" y="172" class="mono" font-size="8.2" fill="#e0f2fe">Reads last-report + contract</text>
+  <text x="320" y="185" class="mono" font-size="8.2" fill="#94a3b8">Zero re-execution of target</text>
+
+  <rect x="310" y="199" width="220" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="320" y="216" class="sans" font-size="10.5" font-weight="600" fill="#e2e8f0">Zero-Dep CI Formatters</text>
+  <text x="320" y="231" class="mono" font-size="8" fill="#cbd5e1">src/core/badge.ts (SVG &amp; MD)</text>
+  <text x="320" y="243" class="mono" font-size="8" fill="#94a3b8">src/core/ci-formats.ts (SARIF/XML)</text>
+
+  <rect x="310" y="258" width="220" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="320" y="275" class="sans" font-size="10.5" font-weight="600" fill="#e2e8f0">Sanitize &amp; Vault Strip</text>
+  <text x="320" y="290" class="mono" font-size="8" fill="#6ee7b7">sanitizeReportForDisplay()</text>
+  <text x="320" y="302" class="mono" font-size="8" fill="#94a3b8">Scrubs secrets &amp; holdout paths</text>
+
+  <rect x="310" y="317" width="220" height="44" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="320" y="335" class="mono" font-size="8.2" fill="#cbd5e1">--no-report skips HTML write</text>
+  <text x="320" y="349" class="mono" font-size="8" fill="#94a3b8">Emits CI formats only in pipelines</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="543" y1="224" x2="568" y2="224" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 3: 5 EMITTED ARTIFACTS ==================== -->
+  <rect x="572" y="74" width="244" height="302" rx="12" fill="#0E1525" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="572" y="74" width="244" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="586" y="90" width="28" height="19" rx="5" fill="#0c4a6e"/>
+  <text x="600" y="103" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7dd3fc">03</text>
+  <text x="622" y="103.5" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">5 Emitted Artifacts</text>
+  <text x="586" y="121" class="mono" font-size="8.8" fill="#94a3b8">--out · --sarif · --junit · --badge</text>
+  <line x1="586" y1="130" x2="802" y2="130" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="584" y="140" width="220" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="594" y="157" class="mono" font-size="8.6" font-weight="700" fill="#7dd3fc">--out .vibecode/report.html</text>
+  <text x="594" y="172" class="mono" font-size="8" fill="#cbd5e1">Zero-CDN offline visual proof</text>
+  <text x="594" y="185" class="mono" font-size="8" fill="#94a3b8">Split diff slider + trend charts</text>
+
+  <rect x="584" y="199" width="220" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="594" y="216" class="mono" font-size="8.6" font-weight="700" fill="#6ee7b7">--sarif .vibecode/report.sarif</text>
+  <text x="594" y="231" class="mono" font-size="8" fill="#cbd5e1">SARIF 2.1.0 for Code Scanning</text>
+  <text x="594" y="243" class="mono" font-size="8" fill="#94a3b8">Redacted ruleIds + locations</text>
+
+  <rect x="584" y="258" width="220" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="594" y="275" class="mono" font-size="8.6" font-weight="700" fill="#a5b4fc">--junit .vibecode/junit.xml</text>
+  <text x="594" y="290" class="mono" font-size="8" fill="#cbd5e1">--badge .vibecode/parity-badge.svg</text>
+  <text x="594" y="302" class="mono" font-size="8" fill="#94a3b8">XML testsuites + flat-square SVG</text>
+
+  <rect x="584" y="317" width="220" height="44" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="594" y="335" class="mono" font-size="8" font-weight="700" fill="#fde68a">--markdown .vibecode/pr-summary.md</text>
+  <text x="594" y="349" class="mono" font-size="8" fill="#94a3b8">Posts to $GITHUB_STEP_SUMMARY</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="817" y1="224" x2="842" y2="224" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 4: TRIAGE & CI GATE ==================== -->
+  <rect x="846" y="74" width="250" height="302" rx="12" fill="#0E1525" stroke="#1e293b" stroke-width="1.2"/>
+  <rect x="846" y="74" width="250" height="4" rx="2" fill="url(#accentTeal)"/>
+  <rect x="860" y="90" width="28" height="19" rx="5" fill="#134e4a"/>
+  <text x="874" y="103" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#5eead4">04</text>
+  <text x="896" y="103.5" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Triage &amp; CI Gate</text>
+  <text x="860" y="121" class="mono" font-size="8.8" fill="#94a3b8">diagnose · flake · diff</text>
+  <line x1="860" y1="130" x2="1082" y2="130" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="858" y="140" width="226" height="52" rx="8" fill="#071a1d" stroke="#2dd4bf" stroke-opacity="0.6"/>
+  <text x="868" y="157" class="mono" font-size="8.8" font-weight="700" fill="#5eead4">diagnose --brief</text>
+  <text x="868" y="172" class="mono" font-size="8" fill="#cbd5e1">Compact repairBrief + 3x3 heatmap</text>
+  <text x="868" y="185" class="mono" font-size="8" fill="#94a3b8">Redacted holdout counts via MCP</text>
+
+  <rect x="858" y="199" width="226" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="868" y="216" class="mono" font-size="8.4" font-weight="700" fill="#e2e8f0">flake --target ... --runs 3</text>
+  <text x="868" y="231" class="mono" font-size="8" fill="#6ee7b7">Detects timestamps, UUIDs, jitter</text>
+  <text x="868" y="243" class="mono" font-size="8" fill="#94a3b8">Emits suggestedNormalizeModes</text>
+
+  <rect x="858" y="258" width="226" height="52" rx="8" fill="#0b1322" stroke="#1e293b"/>
+  <text x="868" y="275" class="mono" font-size="8.6" font-weight="700" fill="#7dd3fc">diff --baseline report.json</text>
+  <text x="868" y="290" class="mono" font-size="8" fill="#cbd5e1">Exits 1 on PR parity regression</text>
+  <text x="868" y="302" class="mono" font-size="8" fill="#94a3b8">Runs inside action.yml PR gate</text>
+
+  <rect x="858" y="317" width="226" height="44" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="868" y="335" class="mono" font-size="8.2" fill="#e2e8f0">lint --strength --strict</text>
+  <text x="868" y="349" class="mono" font-size="8" fill="#94a3b8">Audits contract quality pre-merge</text>
+
+  <!-- Lifecycle Loop Strip (Stage 4 -> Stage 1) -->
+  <path d="M971 377 V412 Q971 420 963 420 H154 Q146 420 146 412 V380" fill="none" stroke="url(#loopStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowLoop)"/>
+  <rect x="275" y="407" width="570" height="24" rx="12" fill="#0b1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#e2e8f0">Verify &amp; cache -&gt; Scrub &amp; format -&gt; Emit 5 CI artifacts -&gt; Triage &amp; re-verify</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94a3b8">Live on origin/master v0.5.0 · 128/128 benchmark parity vs 0/128 naive baseline</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94a3b8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>

@@ -6,7 +6,7 @@
     <title>vibecode-anything — Differential Oracle for AI Coding Agents</title>
     <meta
       name="description"
-      content="Stop letting AI coding agents grade their own homework. Open-source CLI and MCP differential verification engine with isolated ~/.vibecode-vault/ holdouts, 128/128 subtle bugs caught vs 0/128 naive baseline across 18 tasks, and zero runtime dependencies."
+      content="Stop letting AI coding agents grade their own homework. Open-source v0.5.0 CLI and MCP differential verification engine across CLI, Test Runner, Android ADB, API, Web, Media &amp; Repo with isolated ~/.vibecode-vault/ holdouts, 128/128 subtle bugs caught vs 0/128 naive baseline across 18 tasks, and zero runtime dependencies."
     />
     <meta name="theme-color" content="#05070B" />
     <link rel="canonical" href="__VITE_SITE_URL__" />
@@ -19,7 +19,7 @@
     <meta property="og:title" content="vibecode-anything — Differential Oracle for AI Coding Agents" />
     <meta
       property="og:description"
-      content="Stop letting AI coding agents grade their own homework. Turn any live reference into .vibecode/contract.json, deterministic SPEC.md, and isolated vault holdouts. 128/128 subtle bugs caught vs 0/128 naive baseline across 18 tasks."
+      content="Stop letting AI coding agents grade their own homework. Turn any live CLI, Test Runner, Android ADB app, API, Web UI, Media flow, or Repo into .vibecode/contract.json, deterministic SPEC.md, and isolated vault holdouts. 128/128 subtle bugs caught vs 0/128 naive baseline across 18 tasks."
     />
     <meta property="og:image" content="__VITE_SITE_URL__og-image.png" />
     <meta property="og:image:type" content="image/png" />
@@ -27,7 +27,7 @@
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="vibecode-anything v0.4.0 — Differential Verification Engine with 128/128 subtle bugs caught vs 0/128 naive baseline"
+      content="vibecode-anything v0.5.0 — Differential Verification Engine with 128/128 subtle bugs caught vs 0/128 naive baseline"
     />
 
     <!-- Twitter Card -->
@@ -36,13 +36,41 @@
     <meta name="twitter:title" content="vibecode-anything — Differential Oracle for AI Coding Agents" />
     <meta
       name="twitter:description"
-      content="Isolated ~/.vibecode-vault/ holdouts + differential oracle across CLI, API, Web, Media &amp; Repo. 128/128 subtle bugs caught vs 0/128 naive baseline. 0 runtime dependencies."
+      content="Isolated ~/.vibecode-vault/ holdouts + differential oracle across CLI, Test, Android, API, Web, Media &amp; Repo. 128/128 subtle bugs caught vs 0/128 naive baseline. 0 runtime dependencies."
     />
     <meta name="twitter:image" content="__VITE_SITE_URL__og-image.png" />
     <meta
       name="twitter:image:alt"
-      content="vibecode-anything v0.4.0 — Differential Verification Engine"
+      content="vibecode-anything v0.5.0 — Differential Verification Engine"
     />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "vibecode-anything",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Cross-platform (Node.js >= 20)",
+        "softwareVersion": "0.5.0",
+        "license": "https://opensource.org/license/mit",
+        "url": "__VITE_SITE_URL__",
+        "codeRepository": "https://github.com/nguyenthanhthe/vibecode-anything",
+        "description": "Local-first CLI and stdio MCP differential verification engine for AI coding agents across CLI, Test Runner, Android ADB, Web, OpenAPI/GraphQL/Protobuf/AsyncAPI, Media, and Git Repos with isolated ~/.vibecode-vault/ holdouts and zero runtime dependencies.",
+        "featureList": [
+          "8 core verification domains (cli, test, android, web, image, video, api, repo)",
+          "31 CLI subcommands & 10 stdio MCP tools",
+          "12 zero-dependency exporters (tests, OpenAPI, GraphQL, MCP, Zod/JSON Schema, k6, llms.txt docs, Express/Node/Python servers, CI)",
+          "Isolated ~/.vibecode-vault/ holdouts with anti-cheat & SHA-256 tamper detection",
+          "128/128 benchmark subtle-bug detection vs 0/128 naive baseline",
+          "Zero runtime dependencies (Node.js >= 20)"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
   </head>
   <body class="bg-[#05070B] text-slate-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
     <div id="root"></div>

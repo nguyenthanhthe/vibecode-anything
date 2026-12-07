@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { ChevronDown, ShieldAlert, Zap } from "lucide-react";
+import { Check, ChevronDown, Copy, ShieldAlert, Terminal, Zap } from "lucide-react";
 import {
   BENCHMARK_CATEGORIES,
   BENCHMARK_TASKS,
@@ -24,9 +24,38 @@ const FILTERS: Array<{ id: BenchmarkFilter; label: string }> = [
   { id: "security", label: `Vault / Anti-Cheat / Sandbox (${sumFilter("security")})` },
 ];
 
+const BENCHMARK_CMD = "node benchmarks/run.ts";
+
 export function BenchmarkArena() {
   const [filter, setFilter] = useState<BenchmarkFilter>("all");
+  const [expandedCategoryId, setExpandedCategoryId] = useState<string>("api");
   const [expandedBugId, setExpandedBugId] = useState<string>(BUG_CLASS_CARDS[0].id);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyBenchmarkCmd = () => {
+    setCopiedCmd(true);
+    try {
+      void navigator.clipboard?.writeText(BENCHMARK_CMD)?.catch(() => {});
+    } catch {
+      // Clipboard API may be unavailable in headless browsers
+    }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedCmd(false);
+    }, 1600);
+  };
 
   const visibleCategories = useMemo(
     () =>
@@ -54,7 +83,8 @@ export function BenchmarkArena() {
   return (
     <section
       id="benchmarks"
-      className="relative border-t border-slate-800/80 bg-[#05070B] bg-precision-grid py-20 sm:py-28"
+      data-testid="benchmarks-section"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] bg-precision-grid py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-end justify-between gap-6">
@@ -69,12 +99,37 @@ export function BenchmarkArena() {
               every single one is caught by the differential oracle.
             </p>
           </div>
-          <div className="font-mono text-right">
-            <div className="text-3xl font-bold text-emerald-400 tabular-nums">
-              {totals.caught} / {totals.mutants}
+          <div className="flex flex-col items-start gap-3 sm:items-end">
+            <div className="font-mono sm:text-right">
+              <div className="text-3xl font-bold text-emerald-400 tabular-nums">
+                {totals.caught} / {totals.mutants}
+              </div>
+              <div className="text-xs text-slate-400">
+                Filtered recall · Naive: {totals.naive} / {totals.mutants} (0.0%)
+              </div>
             </div>
-            <div className="text-xs text-slate-400">
-              Filtered recall · Naive: {totals.naive} / {totals.mutants} (0.0%)
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-[#080D15] px-3 py-1.5 font-mono text-xs">
+              <Terminal className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+              <code className="text-cyan-200">{BENCHMARK_CMD}</code>
+              <button
+                type="button"
+                onClick={handleCopyBenchmarkCmd}
+                data-testid="benchmark-copy-cmd"
+                aria-label="Copy benchmark runner command"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-emerald-300"
+              >
+                {copiedCmd ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>
@@ -89,6 +144,7 @@ export function BenchmarkArena() {
                 type="button"
                 onClick={() => setFilter(f.id)}
                 data-testid={`benchmark-filter-${f.id}`}
+                aria-pressed={active}
                 className={`relative rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
                   active
                     ? "border-cyan-400/60 text-slate-950"
@@ -128,42 +184,118 @@ export function BenchmarkArena() {
               </div>
             </div>
 
-            <div className="mt-5 space-y-4">
-              {visibleCategories.map((cat) => (
-                <div key={cat.id} className="space-y-1.5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold text-slate-100 sm:text-sm">
-                      {cat.name}
-                    </span>
-                    <span className="font-mono text-xs tabular-nums">
-                      <span className="font-bold text-emerald-400">
-                        {cat.oracleCaught}/{cat.mutants}
-                      </span>
-                      <span className="mx-1.5 text-slate-600">vs</span>
-                      <span className="text-rose-400">
-                        {cat.naiveCaught}/{cat.mutants}
-                      </span>
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-400">{cat.description}</p>
-                  <div className="grid grid-cols-1 gap-1.5 pt-1">
-                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-900">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-[width] duration-300"
-                        style={{ width: `${(cat.oracleCaught / cat.mutants) * 100}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-900">
-                        <div className="h-full w-[2px] rounded-full bg-rose-500" />
+            <div className="mt-5 space-y-3">
+              {visibleCategories.map((cat) => {
+                const catExpanded = expandedCategoryId === cat.id;
+                return (
+                  <div
+                    key={cat.id}
+                    className={`rounded-xl border transition-colors ${
+                      catExpanded
+                        ? "border-cyan-500/45 bg-[#090F1A]"
+                        : "border-slate-800/80 bg-[#070B12] hover:border-slate-700"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setExpandedCategoryId(catExpanded ? "" : cat.id)}
+                      data-testid={`benchmark-category-${cat.id}`}
+                      aria-expanded={catExpanded}
+                      className="w-full space-y-1.5 p-3.5 text-left"
+                    >
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 font-mono text-xs font-semibold text-slate-100 sm:text-sm">
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-200 ${
+                              catExpanded ? "rotate-180 text-cyan-300" : ""
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>{cat.name}</span>
+                        </span>
+                        <span className="font-mono text-xs tabular-nums">
+                          <span className="font-bold text-emerald-400">
+                            {cat.oracleCaught}/{cat.mutants}
+                          </span>
+                          <span className="mx-1.5 text-slate-400">vs</span>
+                          <span className="text-rose-400">
+                            {cat.naiveCaught}/{cat.mutants}
+                          </span>
+                        </span>
                       </div>
-                      <span className="w-9 text-right font-mono text-[10px] text-rose-400 tabular-nums">
-                        0.0%
-                      </span>
-                    </div>
+                      <p className="text-xs text-slate-400">{cat.description}</p>
+                      <div className="grid grid-cols-1 gap-1.5 pt-1">
+                        <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-900">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-[width] duration-300"
+                            style={{ width: `${(cat.oracleCaught / cat.mutants) * 100}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-900">
+                            <div className="h-full w-[2px] rounded-full bg-rose-500" />
+                          </div>
+                          <span className="w-9 text-right font-mono text-[10px] text-rose-400 tabular-nums">
+                            0.0%
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+
+                    {catExpanded && (
+                      <div className="space-y-3 border-t border-slate-800/80 px-3.5 py-3 text-xs">
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div className="rounded-lg border border-rose-500/25 bg-[#060910] p-2.5">
+                            <div className="font-mono text-[11px] font-semibold text-rose-300">
+                              Why naive baseline misses (0/{cat.mutants})
+                            </div>
+                            <p className="mt-1 leading-relaxed text-slate-300">
+                              {cat.naiveBypassMechanism}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-emerald-500/25 bg-[#060910] p-2.5">
+                            <div className="font-mono text-[11px] font-semibold text-emerald-400">
+                              Oracle mechanism ({cat.oracleCaught}/{cat.mutants} caught)
+                            </div>
+                            <p className="mt-1 leading-relaxed text-slate-300">
+                              {cat.oracleAssertion}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[11px] text-slate-400">Tasks:</span>
+                          {cat.tasks.map((taskId) => (
+                            <code
+                              key={taskId}
+                              className="rounded border border-slate-800 bg-[#05070B] px-1.5 py-0.5 font-mono text-[11px] text-cyan-200"
+                            >
+                              {taskId}
+                            </code>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/60 pt-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[11px] text-slate-400">Sample mutants:</span>
+                            {cat.sampleMutants.map((mutantId) => (
+                              <code
+                                key={mutantId}
+                                className="rounded border border-rose-500/25 bg-rose-950/20 px-1.5 py-0.5 font-mono text-[11px] text-rose-200"
+                              >
+                                {mutantId}
+                              </code>
+                            ))}
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            Repro: <code className="text-cyan-300">node benchmarks/run.ts</code>
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -299,6 +431,9 @@ export function BenchmarkArena() {
             })}
           </div>
         </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copiedCmd ? "Copied to clipboard" : ""}
+        </span>
       </div>
     </section>
   );

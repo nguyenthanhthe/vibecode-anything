@@ -14,19 +14,27 @@ interface TerminalEntry {
 }
 
 const SUGGESTED_COMMANDS = [
+  "vibecode --version",
   "vibecode discover --pretty",
   "vibecode lock --check --pretty",
+  "vibecode ingest --from-tests ./tests --pretty",
+  "vibecode ingest --domain test --source \"node --test\" --config .vibecode/config.json",
+  "vibecode ingest --domain android --source com.acme.wallet/.MainActivity --device emulator-5554",
   "vibecode ingest --source ./petstore.yaml --force",
   "vibecode verify --strict --cache",
+  'vibecode watch --target "node ./app.js" --smart --pretty',
+  "vibecode diagnose --brief --pretty",
+  "vibecode flake --target \"node ./app.js\" --runs 3 --pretty",
   "vibecode diff --invariant inv-cli-calc-qty",
   "vibecode lint --strict --pretty",
   "vibecode mock --port 0 --dry-run --pretty",
   "vibecode export-client --format ts-fetch",
   "vibecode export-schema --format zod",
-  "vibecode export-load --format k6",
-  "vibecode export-docs --format llms-txt",
+  "vibecode export-load --format node-bench --strict",
+  "vibecode export-docs --format llms-txt --strict",
+  "vibecode export-server --format node-http --port 4010",
   "vibecode export-ci --format github-actions",
-  "vibecode export-server --format node-http",
+  "vibecode setup --update --dry-run",
   "vibecode doctor --strict",
   "help",
 ];
@@ -41,7 +49,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
       id: 1,
       command: "vibecode status",
       lines: [
-        { text: "vibecode-anything v0.4.0  |  Pure Node.js >=20 (0 runtime deps · 29 CLI commands)", tone: "cyan" },
+        { text: "vibecode-anything v0.5.0  |  Pure Node.js >=20 (0 runtime deps · 31 CLI subcommands)", tone: "cyan" },
         { text: `Active domain: ${scenario.label} (${scenario.targetName})`, tone: "default" },
         { text: "Contract: .vibecode/contract.json (schemaVersion 0.2.0 · sha256:9f4c12a8 verified)", tone: "emerald" },
         { text: "Vault holdouts: 8 sealed probes in ~/.vibecode-vault/9f4c12a8/", tone: "default" },
@@ -61,12 +69,24 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
       return null;
     }
 
-    if (normalized === "help" || normalized === "vibecode help" || normalized === "vibecode --help") {
+    if (normalized === "vibecode --version" || normalized === "vibecode -v") {
+      return [{ text: "vibecode-anything v0.5.0", tone: "emerald" }];
+    }
+
+    if (normalized === "help" || normalized === "vibecode help" || normalized === "vibecode --help" || normalized === "vibecode -h") {
       return [
-        { text: "All 29 vibecode-anything v0.4.0 CLI subcommands:", tone: "cyan" },
-        { text: "  Core:      init · discover · lock · ingest · verify · run · watch · status · diff · lint · merge · doctor · report · mcp · setup · help", tone: "default" },
-        { text: "  Exporters: export-tests · export-openapi · export-http · export-client · export-har · export-graphql · export-mcp · export-schema · export-load · export-docs · export-ci · export-server · mock", tone: "emerald" },
-        { text: "  Tip: Try 'vibecode discover', 'vibecode lock --check', 'vibecode verify --strict --cache', 'vibecode lint', 'vibecode mock', or any 'vibecode export-*'.", tone: "amber" },
+        { text: "All 31 vibecode-anything v0.5.0 CLI subcommands (plus --version | -v):", tone: "cyan" },
+        { text: "  Core (19): init · discover · lock · ingest · verify · run · report · mock · merge · watch · status · diff · diagnose · flake · lint · doctor · mcp · setup · help", tone: "default" },
+        { text: "  Exporters (12): export-tests · export-openapi · export-http · export-client · export-har · export-graphql · export-mcp · export-schema · export-load · export-docs · export-ci · export-server", tone: "emerald" },
+        { text: "  v0.5.0 Flags: --version/-v · --domain test | android · --device <serial> · --no-default-probes · --config <path> · setup --update", tone: "amber" },
+      ];
+    }
+
+    if (normalized.startsWith("vibecode init")) {
+      return [
+        { text: "[init] Bootstrapping .vibecode/contract.json (v0.1 compatible starter)...", tone: "cyan" },
+        { text: `  + Domain: ${scenario.shortLabel} (${scenario.targetName})`, tone: "emerald" },
+        { text: "  + Next: run 'vibecode ingest --force' or 'vibecode lock --strict'", tone: "default" },
       ];
     }
 
@@ -89,6 +109,40 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
     }
 
     if (normalized.startsWith("vibecode ingest")) {
+      if (normalized.includes("--from-tests")) {
+        return [
+          { text: "[ingest] vibecode-anything import-tests [OK] (pure O(N) static tokenizer, 0 test files executed)", tone: "cyan" },
+          { text: "  + Frameworks detected: supertest, pytest (supports node-test, jest, vitest, supertest, pytest)", tone: "emerald" },
+          { text: "  + Invariants: 5 imported (3 visible in .vibecode/contract.json, 2 vault holdouts in ~/.vibecode-vault/)", tone: "emerald" },
+          { text: "  + Secret scrubber: Bearer tokens & x-api-key headers redacted to [REDACTED]", tone: "amber" },
+          { text: normalized.includes("--fs-diff") ? "  + --fs-diff enabled: os.tmpdir() takeFsSnapshot/diffFsSnapshots armed for CLI probes" : "  + Tip: add --fs-diff for os.tmpdir() sandbox filesystem side-effect capture", tone: "default" },
+          { text: "Ingest complete (exit 0).", tone: "emerald" },
+        ];
+      }
+      if (normalized.includes("--fs-diff")) {
+        return [
+          { text: `[ingest] Probing ${scenario.targetName} inside os.tmpdir() --fs-diff sandbox (TZ=UTC, LC_ALL=C)...`, tone: "cyan" },
+          { text: "  + takeFsSnapshot / diffFsSnapshots: captured created/modified/deleted FsEffectEntry[] (SHA-256 + byte size)", tone: "emerald" },
+          { text: "  + Wrote .vibecode/contract.json with expected.fsEffects (sandbox deleted in finally)", tone: "emerald" },
+          { text: "Ingest complete (exit 0).", tone: "emerald" },
+        ];
+      }
+      if (normalized.includes("--domain test")) {
+        return [
+          { text: "[ingest] Domain=test (lightweight test-runner, 0 default CLI probes)...", tone: "cyan" },
+          { text: "  + Executed argv [\"node\", \"--test\"] once via .vibecode/config.json", tone: "emerald" },
+          { text: "  + Extracted deterministic pass/fail summary (volatile duration_ms stripped)", tone: "emerald" },
+          { text: "Ingest complete (exit 0).", tone: "emerald" },
+        ];
+      }
+      if (normalized.includes("--domain android")) {
+        return [
+          { text: "[ingest] Domain=android · resolving ADB device (--device emulator-5554)...", tone: "cyan" },
+          { text: "  + Verified pm path, am start, pidof, & AndroidRuntime:E logcat clean", tone: "emerald" },
+          { text: "  + Captured uiautomator XML hierarchy + Windows-safe screencap PNG", tone: "emerald" },
+          { text: "  + Compiled android_app [hard] + android_visual [soft] into contract.json", tone: "emerald" },
+        ];
+      }
       return [
         { text: `[ingest] Probing ${scenario.targetName} (${scenario.label}) inside isolated sandbox...`, tone: "cyan" },
         { text: "  + Wrote .vibecode/contract.json (deterministic v0.2.0 schema)", tone: "emerald" },
@@ -100,6 +154,15 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
     }
 
     if (normalized.startsWith("vibecode verify")) {
+      if (normalized.includes("--affected")) {
+        return [
+          { text: "[verify --affected] Building bounded reverse-import graph (<=1500 files) + git diff...", tone: "cyan" },
+          { text: "  + Changed: src/lib/price.mjs -> transitive importer: src/routes/orders.mjs", tone: "default" },
+          { text: "  + Impact analysis: 1/3 invariants selected (66.7% reduction; 2 skipped, docsOnly=false)", tone: "emerald" },
+          { text: "  + Fail-closed guard: global_config / shared_hub / contract_changed falls back to full 3/3 run", tone: "amber" },
+          { text: "Verify --affected PASS (exit 0).", tone: "emerald" },
+        ];
+      }
       const logs = bugActive ? scenario.logsBuggy : scenario.logsClean;
       return logs.slice(1).map((line) => ({
         text: line,
@@ -159,19 +222,24 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
 
     if (normalized.startsWith("vibecode export-")) {
       const sub = normalized.split(/\s+/)[1] ?? "export-tests";
+      const fmtMatch = normalized.match(/--format\s+([a-z0-9-]+)/);
+      const portMatch = normalized.match(/--port\s+(\d+)/);
+      const strictMode = normalized.includes("--strict");
+      const fmt = fmtMatch?.[1];
+      const port = portMatch?.[1] ?? "4010";
       const summaryMap: Record<string, string> = {
         "export-tests": "Generated standalone zero-dep regression suite (node-test / vitest / pytest / shell / playwright)",
         "export-openapi": "Compiled visible HTTP invariants -> OpenAPI 3.0.3 YAML/JSON (secrets & holdouts stripped)",
         "export-http": "Exported visible HTTP probes -> .http, Copy-as-cURL, or Postman v2.1 collection",
-        "export-client": "Compiled zero-dep typed API client (ts-fetch / python / go) with runtime checks",
-        "export-har": "Exported visible HTTP & web route invariants -> W3C HAR 1.2 archive",
-        "export-graphql": "Compiled GraphQL SDL & Introspection JSON lossless roundtrip schema",
-        "export-mcp": "Generated standalone zero-dep runnable stdio JSON-RPC 2.0 MCP server (node-mjs / ts)",
-        "export-schema": "Compiled Zod validators, Draft 2020-12 JSON Schema & strict TypeScript is<Name>() guards",
-        "export-load": "Generated zero-secret k6, Artillery YAML & zero-dep Node load benchmark suite",
-        "export-docs": "Generated Markdown reference, zero-CDN interactive HTML explorer & llms.txt",
-        "export-ci": "Generated GitHub Actions, GitLab CI & TAB-indented Makefile parity pipelines",
-        "export-server": "Generated runnable zero-dep Node HTTP, Express TS or Python HTTP server scaffold",
+        "export-client": `Compiled zero-dep typed API client (${fmt ?? "ts-fetch"} | python | go) with ApiClientError drift checks`,
+        "export-har": "Exported visible HTTP & web route invariants -> W3C HAR 1.2 archive (lossless ingest roundtrip)",
+        "export-graphql": `Compiled GraphQL ${fmt ?? "sdl"} (sdl | introspection) lossless roundtrip schema`,
+        "export-mcp": `Generated standalone zero-dep runnable stdio JSON-RPC 2.0 MCP server (${fmt ?? "node-mjs"} | ts, 0 shell:true)`,
+        "export-schema": `Compiled ${fmt ?? "zod"} validators (zod | json-schema | typescript)${strictMode ? " [--strict: rejects extra keys & __proto__]" : ""}`,
+        "export-load": `Generated zero-secret ${fmt ?? "k6"} load suite (k6 | artillery | node-bench)${strictMode ? " [--strict threshold & schema checks]" : ""}`,
+        "export-docs": `Generated ${fmt ?? "markdown"} contract docs (markdown | html | llms-txt, zero-CDN, XSS-escaped)${strictMode ? " [--strict]" : ""}`,
+        "export-ci": `Generated ${fmt ?? "github-actions"} CI pipeline (github-actions | gitlab-ci | makefile)${strictMode ? " [--strict]" : ""}`,
+        "export-server": `Generated runnable ${fmt ?? "node-http"} server scaffold on 127.0.0.1:${port}${strictMode ? " [--strict validation]" : ""}`,
       };
       return [
         { text: `[${sub}] Reading .vibecode/contract.json (visible invariants only)...`, tone: "cyan" },
@@ -181,14 +249,41 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
       ];
     }
 
+    if (normalized.startsWith("vibecode diagnose")) {
+      return [
+        { text: "[diagnose] Root-cause failure triage on .vibecode/last-report.json...", tone: "cyan" },
+        { text: "  + Spatial 3x3 heatmap: [NW 0.0% | N 18.4% | NE 2.1%] (top-band shift +18px)", tone: "amber" },
+        { text: "  + Bbox shift vector: <nav> missing; main card grid dy=+18px", tone: "rose" },
+        { text: "  + Compact repairBrief emitted (vault holdouts strictly redacted)", tone: "emerald" },
+      ];
+    }
+
+    if (normalized.startsWith("vibecode flake")) {
+      return [
+        { text: "[flake] Running 3 uncached sequential verification passes (--runs 3)...", tone: "cyan" },
+        { text: "  [pass 1/3] hard=14/14  [pass 2/3] hard=13/14  [pass 3/3] hard=14/14", tone: "amber" },
+        { text: "  ! Flaky invariant: inv-api-timestamp (1/3 failures)", tone: "rose" },
+        { text: "  + Suggested expected.normalize: [\"timestamps\", \"uuids\"]", tone: "emerald" },
+      ];
+    }
+
+    if (normalized.startsWith("vibecode setup")) {
+      return [
+        { text: "[setup] Scanning project & global MCP + SKILL.md registrations...", tone: "cyan" },
+        { text: "  + Refreshed claude-code (.mcp.json) & antigravity (SKILL.md -> v0.5.0)", tone: "emerald" },
+        { text: normalized.includes("--dry-run") ? "Dry-run complete: 0 disk mutations." : "Setup update complete (exit 0).", tone: "emerald" },
+      ];
+    }
+
     if (normalized.startsWith("vibecode doctor")) {
       return [
-        { text: "vibecode-anything doctor — Environment Health Check", tone: "cyan" },
+        { text: "vibecode-anything doctor — Environment Health Check (v0.5.0)", tone: "cyan" },
         { text: "  [OK] Node.js runtime >= 20.0.0 (0 runtime dependencies)", tone: "emerald" },
         { text: "  [OK] Pure-Node PNG / SSIM / XY-cut layout engine ready", tone: "emerald" },
-        { text: "  [OK] Built-in OpenAPI, AsyncAPI, Protobuf, OpenRPC, GraphQL, Bruno, Insomnia, cURL & .http parsers ready", tone: "emerald" },
-        { text: "  [OK] Stdio JSON-RPC 2.0 MCP server registered (8 tools, 4 resources, 2 prompts)", tone: "emerald" },
-        { text: "  [OPT] Playwright / sharp / ffmpeg degrade cleanly if absent", tone: "amber" },
+        { text: "  [OK] Built-in OpenAPI, AsyncAPI, Protobuf, OpenRPC, GraphQL, Bruno, Insomnia, cURL, .http, Test & ADB parsers", tone: "emerald" },
+        { text: "  [OK] Stdio JSON-RPC 2.0 MCP server registered (10 tools, 4 resources, 2 prompts)", tone: "emerald" },
+        { text: "  [OK] SKILL.md version matches v0.5.0 (no drift; refresh via setup --update)", tone: "emerald" },
+        { text: "  [OPT] Playwright / sharp / ffmpeg / adb degrade cleanly if absent", tone: "amber" },
         { text: "Doctor status: HEALTHY (exit 0)", tone: "emerald" },
       ];
     }
@@ -202,6 +297,32 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
           text: `Last gate: ${bugActive ? "FAIL (exit 1)" : "PASS (exit 0)"} — Hard ${score.hard[0]}/${score.hard[1]} · Soft ${score.soft[0]}/${score.soft[1]}`,
           tone: bugActive ? "rose" : "emerald",
         },
+      ];
+    }
+
+    if (normalized.startsWith("vibecode run")) {
+      return [
+        { text: `[run] Launching Goldfish fresh-context rebuild loop for ${scenario.targetName}...`, tone: "cyan" },
+        { text: "  [iter 1/5] slice=core  hard=11/13  -> spawning fresh context (340-token diff)", tone: "amber" },
+        { text: "  [iter 2/5] slice=core  hard=13/13  -> PASS (0 CONTRACT_TAMPERED)", tone: "emerald" },
+        { text: "  + Vault holdouts verified live (exit 0).", tone: "emerald" },
+      ];
+    }
+
+    if (normalized.startsWith("vibecode watch")) {
+      return [
+        { text: "[watch] Monitoring workspace files (--smart reverse-import filter, 300ms default debounce)...", tone: "cyan" },
+        { text: "  + run #1 [initial] PASS 3/3 (baseline snapshot cached)", tone: "emerald" },
+        { text: "  ! run #2 [change: src/routes/users.mjs] FAIL 2/3 smart=1/3 -newlyBroken=inv-users", tone: "rose" },
+        { text: "  + run #3 [change: README.md] PASS 3/3 smart=1/3 +newlyFixed=inv-users (re-verified previousFailedIds)", tone: "emerald" },
+      ];
+    }
+
+    if (normalized.startsWith("vibecode mcp")) {
+      return [
+        { text: "[mcp] Stdio JSON-RPC 2.0 server ready (zero stdout log noise)", tone: "cyan" },
+        { text: "  + 10 tools: vibecode_discover, lock, ingest, verify, status, diff, doctor, diagnose, flake, report", tone: "emerald" },
+        { text: "  + 4 resources (vibecode://contract, spec, last-report, report) · 2 prompts", tone: "default" },
       ];
     }
 
@@ -291,7 +412,8 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
   return (
     <section
       id="terminal"
-      className="relative border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
+      data-testid="terminal-section"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
@@ -300,10 +422,11 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
               Interactive CLI Sandbox
             </h2>
             <p className="mt-4 text-base leading-relaxed text-slate-300">
-              Test any of the 29 CLI commands right here. The emulator shares live state with the
+              Test any of the 31 CLI subcommands right here. The emulator shares live state with the
               playground above—toggle a bug there and run{" "}
               <code className="font-mono text-cyan-300">vibecode verify</code>,{" "}
-              <code className="font-mono text-cyan-300">vibecode lock --check</code>, or any{" "}
+              <code className="font-mono text-cyan-300">vibecode diagnose</code>,{" "}
+              <code className="font-mono text-cyan-300">vibecode flake</code>, or any{" "}
               <code className="font-mono text-cyan-300">export-*</code> command.
             </p>
 
@@ -349,6 +472,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
               <div
                 ref={outputRef}
                 data-testid="interactive-terminal-output"
+                aria-live="polite"
                 className="precision-scroll h-80 overflow-y-auto bg-[#05070B] p-4 font-mono text-xs leading-6"
               >
                 {entries.map((entry) => (
@@ -371,7 +495,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
               {/* Command Input Prompt */}
               <form
                 onSubmit={handleSubmit}
-                className="flex items-center gap-2 border-t border-slate-800/90 bg-[#070B12] px-4 py-3"
+                className="flex items-center gap-2 border-t border-slate-800/90 bg-[#070B12] px-4 py-3 transition-[border-color,box-shadow] focus-within:border-cyan-400/60 focus-within:ring-1 focus-within:ring-cyan-400/40"
               >
                 <span className="font-mono text-sm font-bold text-emerald-400" aria-hidden="true">
                   $
@@ -389,7 +513,7 @@ export function InteractiveTerminal({ activeDomain, bugActive }: InteractiveTerm
                   placeholder="Type vibecode discover, vibecode verify, vibecode export-schema, or help..."
                   autoComplete="off"
                   spellCheck={false}
-                  className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none sm:text-sm"
+                  className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-400 focus-visible:outline-none sm:text-sm"
                 />
                 <button
                   type="submit"

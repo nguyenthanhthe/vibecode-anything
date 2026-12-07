@@ -58,14 +58,14 @@ export const KPI_METRICS: KpiMetric[] = [
     suffix: " deps",
     comparison: "Pure Node.js >=20",
     label: "Runtime Dependencies",
-    sublabel: "PNG codec, SSIM, YAML, GraphQL, AsyncAPI, Protobuf, OpenRPC & MCP built in",
+    sublabel: "PNG codec, SSIM, YAML, GraphQL, AsyncAPI, Protobuf, OpenRPC, Test Runner, Android ADB & MCP built in",
     accent: "slate",
   },
   {
     id: "test-suite",
-    target: 74,
-    suffix: " suites",
-    comparison: "712 passing strict TS tests",
+    target: 112,
+    suffix: " files",
+    comparison: "1,134+ passing strict TS tests",
     label: "Automated Test Suites",
     sublabel: "Adversarial red-team hardening, fuzzing & cross-OS CI",
     accent: "emerald",
@@ -79,9 +79,9 @@ export const PIPELINE_STAGES: PipelineStage[] = [
     title: "Ingest & Lock",
     headline: "Probe any live reference into executable golden traces",
     description:
-      "Run discover or lock on a repo, or ingest any binary, URL, OpenAPI YAML, AsyncAPI 2.x/3.x, Protobuf .proto, OpenRPC 1.x, GraphQL SDL, Postman, Bruno .bru, Insomnia v4, Copy-as-cURL, .http file, HAR 1.2 trace, media frames, or Git repo inside an isolated sandbox with secret scrubbing.",
+      "Run discover or lock on a repo, load .vibecode/config.json (--config) with shell-safe argv arrays, or ingest any CLI, --domain test runner, --domain android (--device <serial>), URL, OpenAPI YAML, AsyncAPI 2.x/3.x, Protobuf .proto, OpenRPC 1.x, GraphQL SDL, Postman, Bruno .bru, Insomnia v4, Copy-as-cURL, .http file, HAR 1.2 trace, media frames, or Git repo inside an isolated sandbox.",
     command: "vibecode-anything ingest --source \"node ./ref-cli.ts\" --fs-diff --force",
-    artifacts: [".vibecode/contract.json", ".vibecode/SPEC.md", "~/.vibecode-vault/<hash>/holdouts.json"],
+    artifacts: [".vibecode/contract.json", ".vibecode/config.json", "~/.vibecode-vault/<hash>/holdouts.json"],
     accent: "cyan",
     detailCode: `$ vibecode-anything discover --pretty && vibecode-anything lock --pretty
   [discover]    Detected OpenAPI 3.0.3 YAML + Bruno .bru + Insomnia v4
@@ -131,9 +131,9 @@ export const PIPELINE_STAGES: PipelineStage[] = [
     title: "Differential Oracle",
     headline: "Two-tier hard/soft gate + active anti-cheat verification",
     description:
-      "Hard invariants (exit codes, golden stdout, JSON schemas, DOM landmarks, monotone video states, filesystem diffs) must hit 100%. Soft perceptual rules warn or fail under --strict. STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED, and CONTRACT_TAMPERED fail immediately.",
+      "Hard invariants (exit codes, golden stdout, JSON schemas, DOM landmarks, Android ADB & UI XML, monotone video states, filesystem diffs) must hit 100%. Soft perceptual rules warn or fail under --strict. Run diagnose --brief for 3x3 heatmaps + repair briefs or flake to isolate nondeterminism.",
     command: "vibecode-anything verify --target \"node ./new-cli.ts\" --strict --cache",
-    artifacts: ["Hard 100% gate", "Soft perceptual engine", "Anti-cheat + tamper guard"],
+    artifacts: ["Hard 100% gate", "diagnose --brief & flake", "Anti-cheat + tamper guard"],
     accent: "emerald",
     detailCode: `GATE: PASS (exit 0)   |  Hard: 19/19 (100%)  |  Vault: 8/8 Live
   Anti-Cheat:   CLEAN (0 STUB_CONSTANT_OUTPUT, 0 HOLDOUT_OVERFIT_SUSPECTED)
@@ -158,15 +158,33 @@ Exporters: export-tests · export-openapi · export-client · export-har · expo
 ];
 
 export const ARCHITECTURE_NODES: ArchNode[] = [
-  // 12 Reference Ingestors
+  // 14 Reference Ingestors
   {
     id: "ing-cli",
     label: "CLI",
     group: "ingestor",
     subtitle: "Binaries, scripts & --fs-diff",
-    command: "vibecode-anything ingest --domain cli --source \"node ./ref.ts\" --fs-diff",
-    detail: "Walks --help trees, subcommands, flag permutations, negative exit probes, and sandbox filesystem mutations.",
-    fallbackNote: "Zero external dependencies (Node.js child_process sandbox)",
+    command: "vibecode-anything ingest --domain cli --source \"node ./ref.ts\" --no-default-probes --fs-diff",
+    detail: "Walks --help trees, subcommands, flag permutations (or skips defaults via --no-default-probes), negative exit probes, and sandbox filesystem mutations.",
+    fallbackNote: "Zero external dependencies (Node.js child_process sandbox) + .vibecode/config.json argv arrays",
+  },
+  {
+    id: "ing-test",
+    label: "Test Runner",
+    group: "ingestor",
+    subtitle: "Deterministic --domain test & --config",
+    command: "vibecode-anything ingest --domain test --source \"node --test\" --config .vibecode/config.json",
+    detail: "Executes test suites once with zero extra CLI probes, strips volatile timings/timestamps, and extracts stable pass/fail summary markers alongside argv-array .vibecode/config.json.",
+    fallbackNote: "Zero external dependencies; supports Windows-safe CommandSpec string[] argv arrays",
+  },
+  {
+    id: "ing-android",
+    label: "Android ADB",
+    group: "ingestor",
+    subtitle: "--domain android & --device <serial>",
+    command: "vibecode-anything ingest --domain android --source com.example.app/.MainActivity --device emulator-5554",
+    detail: "Resolves ADB targets, installs optional APKs, launches activities, checks pidof + AndroidRuntime:E logcat crashes, captures uiautomator XML, and pulls Windows-safe screencap PNGs.",
+    fallbackNote: "Pure-Node ADB & UI XML parser; requires Android SDK adb on PATH",
   },
   {
     id: "ing-web",
@@ -268,7 +286,16 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
     fallbackNote: "Pure Node.js static surface analyzer + discover/lock support",
   },
 
-  // 6 Reporters, Bridges & Exporters
+  // 7 Reporters, Bridges & Exporters
+  {
+    id: "rep-diagnose",
+    label: "Diagnose & Flake",
+    group: "reporter",
+    subtitle: "Root-cause triage & multi-pass flake",
+    command: "vibecode-anything diagnose --brief && vibecode-anything flake --target \"node ./app.js\" --runs 3",
+    detail: "Computes 3x3 spatial pixel-diff heatmaps, bounding-box shift vectors, compact repair briefs, and multi-pass nondeterminism normalize hints.",
+    fallbackNote: "Also available over MCP as vibecode_diagnose & vibecode_flake",
+  },
   {
     id: "rep-sarif",
     label: "SARIF",
@@ -302,7 +329,7 @@ export const ARCHITECTURE_NODES: ArchNode[] = [
     group: "reporter",
     subtitle: "Stdio JSON-RPC 2.0 server",
     command: "vibecode-anything mcp",
-    detail: "Exposes 8 tools, 4 live resources, and 2 prompts to Claude Code, Cursor, Antigravity, Codex, OpenCode, Windsurf, and Cline.",
+    detail: "Exposes 10 tools, 4 live resources, and 2 prompts to Claude Code, Cursor, Antigravity, Codex, OpenCode, Windsurf, and Cline.",
     fallbackNote: "Zero stdout noise; vault holdouts hidden from MCP reads",
   },
   {

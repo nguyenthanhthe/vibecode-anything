@@ -1,0 +1,207 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything record &lt;-&gt; mock Symmetry Architecture (Preview · feat/team-technical @ a9b6364)</title>
+  <desc id="desc">Preview architecture diagram for [SHIP-T2M-C1] on feat/team-technical @ a9b6364 showing 4-stage record to mock symmetry: Live App or curl through vibecode-anything record with SSRF and DNS-rebinding guard, x-vibecode-record-hop loop protection, and secret scrubbing; Redacted W3C HAR 1.2 auto-ingested into .vibecode/contract.json, .vibecode/SPEC.md, and ~/.vibecode-vault/ holdouts; vibecode-anything verify --strict and export-tests; and deterministic offline vibecode-anything mock replay.</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="symStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowSym" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#F59E0B"/>
+  <text x="42" y="35" class="sans" font-size="16" font-weight="700" fill="#F8FAFC">record &lt;-&gt; mock Symmetry</text>
+
+  <!-- Preview Badge -->
+  <rect x="266" y="18" width="260" height="23" rx="11.5" fill="#451A03" stroke="#F59E0B" stroke-width="1"/>
+  <text x="396" y="33" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FDE68A">PREVIEW · feat/team-technical @ a9b6364</text>
+
+  <!-- Header Right Badges -->
+  <rect x="706" y="19" width="120" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="766" y="33.5" text-anchor="middle" class="mono" font-size="10" fill="#CBD5E1">0 runtime deps</text>
+
+  <rect x="836" y="19" width="114" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="893" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#A7F3D0">22/22 tests pass</text>
+
+  <rect x="960" y="19" width="136" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1028" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E0F2FE">Not yet on master</text>
+
+  <!-- ==================== STAGE 1: LIVE RECORD PROXY ==================== -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">01</text>
+  <text x="74" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Capture Reality</text>
+  <text x="38" y="125" class="mono" font-size="9.5" fill="#94A3B8">Live App / curl -&gt; Proxy</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="50" rx="8" fill="#070C16" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="48" y="162" class="mono" font-size="10" font-weight="700" fill="#FDE68A">vibecode-anything record</text>
+  <text x="48" y="177" class="mono" font-size="9" fill="#CBD5E1">--upstream &lt;url&gt; --port 0</text>
+  <text x="48" y="189" class="mono" font-size="8.5" fill="#94A3B8">--route /api --max-requests N</text>
+
+  <rect x="36" y="202" width="220" height="50" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="48" y="220" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">SSRF &amp; DNS-Rebinding Guard</text>
+  <text x="48" y="236" class="mono" font-size="8.8" fill="#94A3B8">Blocks metadata hosts + rebinding</text>
+  <text x="48" y="247" class="mono" font-size="8.8" fill="#7DD3FC">Loop guard: x-vibecode-record-hop</text>
+
+  <rect x="36" y="260" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="48" y="278" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Zero-Leak Secret Scrubbing</text>
+  <text x="48" y="294" class="mono" font-size="8.8" fill="#94A3B8">Authorization · Cookie · Set-Cookie</text>
+  <text x="48" y="306" class="mono" font-size="8.8" fill="#6EE7B7">--redact-header · query · --var</text>
+
+  <rect x="36" y="320" width="220" height="40" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="48" y="337" class="mono" font-size="9" fill="#CBD5E1">Forwards live traffic intact</text>
+  <text x="48" y="351" class="mono" font-size="8.5" fill="#94A3B8">Writes redacted artifacts only</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 2: HAR -> CONTRACT & VAULT ==================== -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#1E1B4B"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#A5B4FC">02</text>
+  <text x="348" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Auto-Ingest &amp; Seal</text>
+  <text x="312" y="125" class="mono" font-size="9.5" fill="#94A3B8">HAR 1.2 -&gt; Contract + Vault</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="48" rx="8" fill="#070C16" stroke="#26334D"/>
+  <text x="322" y="162" class="mono" font-size="10" font-weight="700" fill="#C7D2FE">.vibecode/recorded.har</text>
+  <text x="322" y="178" class="mono" font-size="8.8" fill="#94A3B8">Redacted W3C HAR 1.2 (--out)</text>
+
+  <rect x="310" y="200" width="220" height="50" rx="8" fill="#0B1322" stroke="#26334D"/>
+  <text x="322" y="218" class="mono" font-size="10" font-weight="700" fill="#E2E8F0">contract.json + SPEC.md</text>
+  <text x="322" y="234" class="mono" font-size="8.8" fill="#94A3B8">Deterministic HTTP invariants</text>
+  <text x="322" y="245" class="mono" font-size="8.5" fill="#94A3B8">Zero LLM · --no-spec optional</text>
+
+  <rect x="310" y="258" width="220" height="62" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.2"/>
+  <g transform="translate(320, 268)">
+    <path d="M7 1 L13 3.4 V8 C13 11.8 10.4 14.8 7 16 C3.6 14.8 1 11.8 1 8 V3.4 Z" fill="#0EA5E9" fill-opacity="0.22" stroke="#22D3EE" stroke-width="1.4"/>
+    <path d="M4.6 8.2 L6.3 9.9 L9.6 6.5" fill="none" stroke="#22D3EE" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="340" y="280" class="mono" font-size="10.5" font-weight="700" fill="#7DD3FC">~/.vibecode-vault/</text>
+  <text x="322" y="298" class="sans" font-size="10.5" font-weight="600" fill="#E0F2FE">Sealed Holdout Partition</text>
+  <text x="322" y="313" class="mono" font-size="8.8" fill="#94A3B8">e.g. 2 visible + 1 vault holdout</text>
+
+  <rect x="310" y="328" width="220" height="32" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="420" y="348" text-anchor="middle" class="mono" font-size="9" fill="#CBD5E1">No OpenAPI spec required on Day 1</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 3: VERIFY & EXPORT ==================== -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">03</text>
+  <text x="622" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Verify Rebuild</text>
+  <text x="586" y="125" class="mono" font-size="9.5" fill="#94A3B8">Strict Parity + Export Gate</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="52" rx="8" fill="#092119" stroke="#10B981" stroke-width="1.1"/>
+  <text x="596" y="162" class="mono" font-size="9.8" font-weight="700" fill="#A7F3D0">vibecode-anything verify --strict</text>
+  <text x="596" y="178" class="mono" font-size="9" fill="#6EE7B7">3/3 PASS (parity=1) · exit 0</text>
+  <text x="596" y="190" class="mono" font-size="8.5" fill="#94A3B8">Status · JSON subset · headers</text>
+
+  <rect x="584" y="204" width="220" height="50" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="596" y="222" class="mono" font-size="9.8" font-weight="700" fill="#E2E8F0">export-tests --format node-test</text>
+  <text x="596" y="238" class="mono" font-size="8.8" fill="#94A3B8">Zero-dep regression tests (exit 0)</text>
+  <text x="596" y="249" class="mono" font-size="8.5" fill="#94A3B8">Holdouts &amp; secrets stripped</text>
+
+  <rect x="584" y="262" width="220" height="50" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="596" y="280" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">MCP + Anti-Cheat Guard</text>
+  <text x="596" y="296" class="mono" font-size="8.8" fill="#7DD3FC">vibecode_verify 3/3 · vault redacted</text>
+  <text x="596" y="307" class="mono" font-size="8.5" fill="#94A3B8">Catches stubs, overfit &amp; tampering</text>
+
+  <rect x="584" y="320" width="220" height="40" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="596" y="337" class="mono" font-size="9" fill="#5EEAD4">.vibecode/report.html</text>
+  <text x="596" y="351" class="mono" font-size="8.5" fill="#94A3B8">Self-contained offline parity proof</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 4: OFFLINE MOCK REPLAY ==================== -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">04</text>
+  <text x="896" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Replay Offline</text>
+  <text x="860" y="125" class="mono" font-size="9.5" fill="#94A3B8">Deterministic Contract Mock</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="50" rx="8" fill="#070C16" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <text x="870" y="162" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">vibecode-anything mock</text>
+  <text x="870" y="178" class="mono" font-size="9" fill="#CBD5E1">--port 4010 --pretty</text>
+  <text x="870" y="189" class="mono" font-size="8.5" fill="#94A3B8">Serves visible contract invariants</text>
+
+  <rect x="858" y="202" width="226" height="50" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="870" y="220" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Zero External Upstream Needed</text>
+  <text x="870" y="236" class="mono" font-size="8.8" fill="#94A3B8">Offline frontend &amp; CI test fixture</text>
+  <text x="870" y="247" class="mono" font-size="8.5" fill="#94A3B8">404 safety on unrecorded routes</text>
+
+  <rect x="858" y="260" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="870" y="278" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">12 Export Targets Ready</text>
+  <text x="870" y="294" class="mono" font-size="8.8" fill="#94A3B8">export-openapi · export-client</text>
+  <text x="870" y="306" class="mono" font-size="8.8" fill="#6EE7B7">export-mcp · export-server · ci</text>
+
+  <rect x="858" y="320" width="226" height="40" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="870" y="337" class="mono" font-size="9" fill="#E2E8F0">Symmetric Roundtrip</text>
+  <text x="870" y="351" class="mono" font-size="8.5" fill="#7DD3FC">mock passes the same verify gate</text>
+
+  <!-- Symmetry Return Arrow (Stage 4 -> Stage 1) -->
+  <path d="M971 375 V412 Q971 420 963 420 H154 Q146 420 146 412 V379" fill="none" stroke="url(#symStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowSym)"/>
+  <rect x="330" y="407" width="460" height="24" rx="12" fill="#0B1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E2E8F0">Capture with record -&gt; Gate with verify --strict -&gt; Replay offline with mock</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">Preview feature from origin/feat/team-technical @ a9b6364 ([SHIP-T2M-C1])</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>

@@ -13,6 +13,7 @@ export function OracleFallbackSvg({ bugInjected, reason }: FallbackVisualProps) 
     <div
       className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#05070B]"
       data-testid="hero-svg-fallback"
+      role="img"
       aria-label={reason ? `2D Oracle lattice visualization (${reason})` : "2D Oracle lattice visualization"}
     >
       <div
@@ -27,7 +28,6 @@ export function OracleFallbackSvg({ bugInjected, reason }: FallbackVisualProps) 
         viewBox="0 0 1200 760"
         className="h-full w-full max-w-6xl opacity-85"
         fill="none"
-        role="img"
         aria-hidden="true"
       >
         <defs>

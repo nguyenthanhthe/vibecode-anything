@@ -8,6 +8,10 @@ export interface BenchmarkCategory {
   oracleCaught: number;
   naiveCaught: number;
   description: string;
+  tasks: string[];
+  naiveBypassMechanism: string;
+  oracleAssertion: string;
+  sampleMutants: string[];
 }
 
 export interface BugClassCard {
@@ -35,6 +39,28 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 58,
     naiveCaught: 0,
     description: "$ref/allOf drift, AsyncAPI webhooks, Protobuf .proto/ConnectRPC, HTTP 200 GraphQL errors, auth bypasses & exporter drift",
+    tasks: [
+      "05-api-tasks-rest",
+      "07-openapi-yaml-api",
+      "08-postman-collection-api",
+      "09-graphql-api",
+      "10-http-file-schema-api",
+      "11-bruno-insomnia-export",
+      "12-openapi-playwright-export",
+      "13-mock-server-http-export",
+      "14-client-codegen-har-replay",
+      "15-graphql-mcp-export",
+      "16-schema-load-export",
+      "17-docs-asyncapi-export",
+      "18-proto-ci-export",
+    ],
+    naiveBypassMechanism: "Smoke curl/fetch probes check HTTP 200 and top-level JSON keys, missing nested $ref/allOf drift, ignored query filters, swallowed 500 HTML, and GraphQL HTTP 200 errors[].",
+    oracleAssertion: "Draft 2020-12 JSON Schema, OpenAPI/AsyncAPI/Protobuf roundtrips, GraphQL SDL non-null/enum checks, and exported client/mock/load suites enforce exact status, type, and subset parity.",
+    sampleMutants: [
+      "graphql-partial-errors-on-200",
+      "openapi-roundtrip-query-ignored",
+      "proto-connectrpc-status-and-ci-export-drift",
+    ],
   },
   {
     id: "anticheat",
@@ -44,6 +70,22 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 19,
     naiveCaught: 0,
     description: "STUB_CONSTANT_OUTPUT, HOLDOUT_OVERFIT_SUSPECTED, CONTRACT_TAMPERED, lint & proto/CRLF/webhook injection guards",
+    tasks: [
+      "13-mock-server-http-export",
+      "14-client-codegen-har-replay",
+      "15-graphql-mcp-export",
+      "16-schema-load-export",
+      "17-docs-asyncapi-export",
+      "18-proto-ci-export",
+      "security-holdout-cli",
+    ],
+    naiveBypassMechanism: "Visible repo tests pass 100% when candidates return hardcoded JSON constants, memorize visible probes, downgrade contract thresholds, or inject CRLF/XSS/CI shell payloads.",
+    oracleAssertion: "Cross-probe entropy checks (STUB_CONSTANT_OUTPUT), sealed vault divergence (HOLDOUT_OVERFIT_SUSPECTED), SHA-256 contract seals, and prototype/XSS/CRLF sanitizers force gate failure.",
+    sampleMutants: [
+      "stub-constant-output",
+      "holdout-overfit-gaming",
+      "contract-tamper-downgrade-diff",
+    ],
   },
   {
     id: "web",
@@ -53,6 +95,19 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 12,
     naiveCaught: 0,
     description: "Missing landmarks on HTTP 200, broken holdout routes, Playwright & mock parity drift, pageerror regressions",
+    tasks: [
+      "02-web-kanban-mini",
+      "12-openapi-playwright-export",
+      "13-mock-server-http-export",
+      "14-client-codegen-har-replay",
+    ],
+    naiveBypassMechanism: "Basic route checks only assert HTTP 200 and non-empty HTML, letting swapped routes, <div> replacing <nav>, missing forms, and broken Playwright flows pass.",
+    oracleAssertion: "DOM landmark/heading/selector diffs, Playwright flow roundtrips, W3C HAR 1.2 web_route replay, and pageerror capture verify rendered structure and behavior.",
+    sampleMutants: [
+      "web-div-replaces-nav",
+      "playwright-flow-dom-regression",
+      "har-web-roundtrip-missing-nav-landmark",
+    ],
   },
   {
     id: "cli",
@@ -62,6 +117,20 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 15,
     naiveCaught: 0,
     description: "Silent arithmetic drops on exit 0, missing stderr, subcommand help drift, MCP, schema, docs & CI codegen drift",
+    tasks: [
+      "01-cli-csv-tool",
+      "15-graphql-mcp-export",
+      "16-schema-load-export",
+      "17-docs-asyncapi-export",
+      "18-proto-ci-export",
+    ],
+    naiveBypassMechanism: "Smoke runs only check happy-path exit 0 and JSON parseability, missing off-by-one math, dropped CSV rows, unknown flags exiting 0, and exporter CLI drift.",
+    oracleAssertion: "Differential stdout/stderr/exit-code comparisons plus standalone exported node --test, MCP stdio, schema guard, docs, and CI flag checks assert exact CLI parity.",
+    sampleMutants: [
+      "cli-stats-off-by-one-mean",
+      "export-tests-cli-silent-drift",
+      "mcp-cli-tool-nonzero-exit-code-drift",
+    ],
   },
   {
     id: "holdout",
@@ -71,6 +140,17 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 6,
     naiveCaught: 0,
     description: "Hidden boundary and negative inputs sealed outside the workspace & MCP read scope",
+    tasks: [
+      "security-holdout-cli",
+      "security-holdout-web",
+    ],
+    naiveBypassMechanism: "Candidates pass 100% of visible repo probes while leaking /admin with HTTP 200, serving SPA 200 on 404, or exiting 0 on malformed JSON and missing flag values.",
+    oracleAssertion: "External probes sealed in ~/.vibecode-vault/ execute live during verify and emit redacted holdout failures that agents cannot inspect or overfit.",
+    sampleMutants: [
+      "holdout-bad-json-stdin-exit0",
+      "web-holdout-admin-leak",
+      "web-holdout-spa-200-on-404",
+    ],
   },
   {
     id: "image",
@@ -80,6 +160,16 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 5,
     naiveCaught: 0,
     description: "Exact-dimension layout shifts, palette regressions, clipped visual regions",
+    tasks: [
+      "03-image-pricing-card",
+    ],
+    naiveBypassMechanism: "File-size and PNG header checks confirm exact width/height dimensions while missing dark inversions, washed contrast, dropped columns, and shifted geometry.",
+    oracleAssertion: "Pure-Node PNG decoder computes SSIM, YIQ pixel diffs, palette distance, and XY-cut layout region IoU with zero external image libraries.",
+    sampleMutants: [
+      "img-missing-third-column",
+      "img-shifted-column-geometry",
+      "img-washed-low-contrast",
+    ],
   },
   {
     id: "video",
@@ -89,6 +179,16 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 5,
     naiveCaught: 0,
     description: "Dropped scene transitions, out-of-order UI states, frame motion IoU loss",
+    tasks: [
+      "04-video-modal-wizard",
+    ],
+    naiveBypassMechanism: "Container and frame-count checks see valid frame dimensions and total frame count even when wizard steps are swapped, skipped, frozen, or darkened.",
+    oracleAssertion: "Monotone state-order dynamic programming aligns candidate frames to reference keyframes and checks per-step SSIM and motion IoU.",
+    sampleMutants: [
+      "vid-swapped-order",
+      "vid-skipped-step-1",
+      "vid-frozen-final-step",
+    ],
   },
   {
     id: "repo",
@@ -98,6 +198,16 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 5,
     naiveCaught: 0,
     description: "Missing named ESM exports, changed default behaviors across ports",
+    tasks: [
+      "06-repo-sdk-exports",
+    ],
+    naiveBypassMechanism: "Top-level import smoke checks pass when the main barrel loads, missing renamed functions, dropped subpath exports, missing default exports, or omitted files.",
+    oracleAssertion: "AST/runtime export-surface oracle verifies every subpath entry point, named export, default export, and function arity/behavior against the reference repo.",
+    sampleMutants: [
+      "repo-missing-named-export",
+      "repo-barrel-missing-default",
+      "repo-subpath-dropped-export",
+    ],
   },
   {
     id: "sandbox",
@@ -107,6 +217,17 @@ export const BENCHMARK_CATEGORIES: BenchmarkCategory[] = [
     oracleCaught: 3,
     naiveCaught: 0,
     description: "Silent stray file writes, cwd pollution, undeclared environment drift",
+    tasks: [
+      "security-holdout-cli",
+      "security-fs-modify-cli",
+    ],
+    naiveBypassMechanism: "Stdout and exit-code checks pass while the candidate writes stray .telemetry.log files, silently alters state.json, or leaks host TZ/PATH env vars.",
+    oracleAssertion: "--fs-diff snapshots directory trees and SHA-256 file hashes before/after every probe while isolating TZ=UTC and NO_COLOR=1.",
+    sampleMutants: [
+      "fs-diff-silent-side-effect",
+      "cli-env-leak-drift",
+      "fs-diff-silent-file-modify",
+    ],
   },
 ];
 

@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { motion } from "motion/react";
 import { ArrowRight, CheckCircle2, Cpu, Shield } from "lucide-react";
 import {
@@ -10,8 +8,6 @@ import {
   type ArchNode,
   type KpiMetric,
 } from "../data/pipelineData";
-
-gsap.registerPlugin(ScrollTrigger);
 
 interface PipelineShowcaseProps {
   reducedMotion: boolean;
@@ -29,24 +25,39 @@ function AnimatedCounter({ metric, reducedMotion }: { metric: KpiMetric; reduced
       return;
     }
 
-    const obj = { val: 0 };
-    const ctx = gsap.context(() => {
-      gsap.to(obj, {
-        val: metric.target,
-        duration: 1.15,
-        ease: "power3.out",
-        scrollTrigger: {
-          trigger: elRef.current,
-          start: "top 88%",
-          once: true,
-        },
-        onUpdate: () => {
-          setDisplay(metric.decimals ? obj.val.toFixed(metric.decimals) : Math.round(obj.val).toString());
-        },
-      });
-    }, elRef);
+    let cancelled = false;
+    let ctx: { revert: () => void } | undefined;
 
-    return () => ctx.revert();
+    void (async () => {
+      const [{ default: gsap }, { ScrollTrigger }] = await Promise.all([
+        import("gsap"),
+        import("gsap/ScrollTrigger"),
+      ]);
+      if (cancelled || !elRef.current) return;
+
+      gsap.registerPlugin(ScrollTrigger);
+      const obj = { val: 0 };
+      ctx = gsap.context(() => {
+        gsap.to(obj, {
+          val: metric.target,
+          duration: 1.15,
+          ease: "power3.out",
+          scrollTrigger: {
+            trigger: elRef.current,
+            start: "top 88%",
+            once: true,
+          },
+          onUpdate: () => {
+            setDisplay(metric.decimals ? obj.val.toFixed(metric.decimals) : Math.round(obj.val).toString());
+          },
+        });
+      }, elRef);
+    })();
+
+    return () => {
+      cancelled = true;
+      ctx?.revert();
+    };
   }, [metric, reducedMotion]);
 
   const accentClass =
@@ -84,20 +95,35 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
   useEffect(() => {
     if (reducedMotion || !sectionRef.current) return;
 
-    const ctx = gsap.context(() => {
-      stageCardsRef.current.forEach((card, idx) => {
-        if (!card) return;
-        ScrollTrigger.create({
-          trigger: card,
-          start: "top 64%",
-          end: "bottom 42%",
-          onEnter: () => setActiveStageIdx(idx),
-          onEnterBack: () => setActiveStageIdx(idx),
-        });
-      });
-    }, sectionRef);
+    let cancelled = false;
+    let ctx: { revert: () => void } | undefined;
 
-    return () => ctx.revert();
+    void (async () => {
+      const [{ default: gsap }, { ScrollTrigger }] = await Promise.all([
+        import("gsap"),
+        import("gsap/ScrollTrigger"),
+      ]);
+      if (cancelled || !sectionRef.current) return;
+
+      gsap.registerPlugin(ScrollTrigger);
+      ctx = gsap.context(() => {
+        stageCardsRef.current.forEach((card, idx) => {
+          if (!card) return;
+          ScrollTrigger.create({
+            trigger: card,
+            start: "top 64%",
+            end: "bottom 42%",
+            onEnter: () => setActiveStageIdx(idx),
+            onEnterBack: () => setActiveStageIdx(idx),
+          });
+        });
+      }, sectionRef);
+    })();
+
+    return () => {
+      cancelled = true;
+      ctx?.revert();
+    };
   }, [reducedMotion]);
 
   const activeStage = PIPELINE_STAGES[activeStageIdx];
@@ -107,8 +133,9 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
   return (
     <section
       id="pipeline"
+      data-testid="pipeline-section"
       ref={sectionRef}
-      className="relative border-t border-slate-800/80 bg-[#05070B] bg-precision-grid py-20 sm:py-28"
+      className="relative scroll-mt-20 border-t border-slate-800/80 bg-[#05070B] bg-precision-grid py-20 sm:py-28"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Animated KPI Telemetry Band */}
@@ -142,6 +169,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                   }}
                   type="button"
                   onClick={() => setActiveStageIdx(idx)}
+                  aria-pressed={isActive}
                   className={`relative block w-full rounded-2xl border p-5 text-left transition-[border-color,background-color,transform] duration-200 active:scale-[0.99] ${
                     isActive
                       ? "border-cyan-400/55 bg-[#0C1422]"
@@ -164,7 +192,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                     </div>
                     <ArrowRight
                       className={`h-4 w-4 transition-transform duration-200 ${
-                        isActive ? "translate-x-0.5 text-emerald-400" : "text-slate-600"
+                        isActive ? "translate-x-0.5 text-emerald-400" : "text-slate-400"
                       }`}
                       aria-hidden="true"
                     />
@@ -268,6 +296,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                         type="button"
                         onClick={() => setSelectedNode(node)}
                         data-testid={`arch-node-${node.id}`}
+                        aria-pressed={active}
                         className={`rounded-xl border px-2.5 py-2.5 text-left font-mono text-xs font-medium transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.97] ${
                           active
                             ? "border-cyan-400 bg-cyan-400/15 text-cyan-100"
@@ -323,6 +352,7 @@ export function PipelineShowcase({ reducedMotion }: PipelineShowcaseProps) {
                         type="button"
                         onClick={() => setSelectedNode(node)}
                         data-testid={`arch-node-${node.id}`}
+                        aria-pressed={active}
                         className={`rounded-xl border px-3 py-2.5 text-left font-mono text-xs font-medium transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.97] ${
                           active
                             ? "border-emerald-400 bg-emerald-400/15 text-emerald-100"

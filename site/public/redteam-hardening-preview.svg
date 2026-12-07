@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything Red-Team Hardening &amp; Dogfood (Preview · feat/team-technical @ 6035893)</title>
+  <desc id="desc">Preview architecture diagram for [SHIP-T2M-C3] on feat/team-technical @ 6035893 showing 4 hardening and dogfood stages: 01 SSRF and DNS Pinning (src/core/net-security.ts: IPv6 zone IDs, NAT64, IPv4-mapped, 301-308 pre-hop block, ws_protocol, createPinnedDnsLookup); 02 Bounded I/O and Symlink Locks (src/core/http-client.ts and src/core/store.ts: maxBodyBytes, O_NOFOLLOW writeTextFileAtomically, Windows trailing-dot and junction rejection); 03 Scrubbing and Proto Guards (src/core/security.ts, src/cli.ts, src/mcp/server.ts: isForbiddenObjectKey, SARIF/JUnit surrogate strip, passphrase/xsrf_token and URL userinfo redaction); and 04 Offline Dogfood and Parity (examples/tech-cycle3-dogfood/run.ts: record --serve to verify --strict to lint --strength to diagnose to flake to export-tests to report 5 artifacts to MCP; 1201/1202 npm test, 20/20 red-team locks, -214 net lines, 379/379 docs/sdk.md).</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="cycleStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowCycle" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#F59E0B"/>
+  <text x="40" y="35" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">Red-Team Hardening &amp; Dogfood</text>
+
+  <!-- Preview Badge -->
+  <rect x="304" y="18" width="272" height="23" rx="11.5" fill="#451A03" stroke="#F59E0B" stroke-width="1"/>
+  <text x="440" y="33" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#FDE68A">PREVIEW · feat/team-technical @ 6035893</text>
+
+  <!-- Header Right Badges -->
+  <rect x="656" y="19" width="154" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="733" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#A7F3D0">20/20 red-team locks</text>
+
+  <rect x="818" y="19" width="124" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="880" y="33.5" text-anchor="middle" class="mono" font-size="10" fill="#CBD5E1">-214 net lines</text>
+
+  <rect x="950" y="19" width="146" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1023" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E0F2FE">Not yet on master</text>
+
+  <!-- ==================== STAGE 1: SSRF & DNS PINNING ==================== -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">01</text>
+  <text x="74" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">SSRF &amp; DNS Pinning</text>
+  <text x="38" y="125" class="mono" font-size="9.2" fill="#94A3B8">src/core/net-security.ts</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="52" rx="8" fill="#070C16" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="46" y="161" class="mono" font-size="9.2" font-weight="700" fill="#FDE68A">validateHttpUrlNoSsrf()</text>
+  <text x="46" y="176" class="mono" font-size="8" fill="#CBD5E1">Blocks IPv6 zones, NAT64, ::ffff:</text>
+  <text x="46" y="189" class="mono" font-size="8" fill="#94A3B8">Rejects octal/hex/decimal IPv4</text>
+
+  <rect x="36" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">301-308 Pre-Hop Redirect Guard</text>
+  <text x="46" y="235" class="mono" font-size="8" fill="#94A3B8">Blocks metadata before next hop</text>
+  <text x="46" y="247" class="mono" font-size="8" fill="#7DD3FC">Strips auth headers cross-origin</text>
+
+  <rect x="36" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">DNS Pin &amp; WebSocket SSRF</text>
+  <text x="46" y="294" class="mono" font-size="8" fill="#6EE7B7">createPinnedDnsLookup() at connect</text>
+  <text x="46" y="306" class="mono" font-size="8" fill="#94A3B8">ws_protocol blocks metadata/fe80</text>
+
+  <rect x="36" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="46" y="337" class="mono" font-size="8.4" fill="#CBD5E1">169.254.169.254 · metadata.google</text>
+  <text x="46" y="350" class="mono" font-size="8.2" fill="#94A3B8">Red-team locks 1a-1c &amp; 2 pass</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 2: BOUNDED I/O & SYMLINK LOCKS ==================== -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#1E1B4B"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#A5B4FC">02</text>
+  <text x="348" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Bounded I/O &amp; Locks</text>
+  <text x="312" y="125" class="mono" font-size="9" fill="#94A3B8">http-client.ts + store.ts</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="52" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.1"/>
+  <text x="320" y="161" class="mono" font-size="8.8" font-weight="700" fill="#7DD3FC">safeFetchBounded() maxBodyBytes</text>
+  <text x="320" y="176" class="mono" font-size="8" fill="#E0F2FE">8 MiB streaming cap stops OOM</text>
+  <text x="320" y="189" class="mono" font-size="8" fill="#94A3B8">Reject or truncate in http &amp; ws</text>
+
+  <rect x="310" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">O_NOFOLLOW Atomic Writes</text>
+  <text x="320" y="235" class="mono" font-size="8" fill="#CBD5E1">writeTextFileAtomically() via tmp</text>
+  <text x="320" y="247" class="mono" font-size="8" fill="#94A3B8">Blocks symlinked state &amp; vaults</text>
+
+  <rect x="310" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Junction &amp; Path Hardening</text>
+  <text x="320" y="294" class="mono" font-size="8" fill="#6EE7B7">Blocks Win32 trailing-dot paths</text>
+  <text x="320" y="306" class="mono" font-size="8" fill="#94A3B8">Blocks vault/traversal PNG reads</text>
+
+  <rect x="310" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="320" y="337" class="mono" font-size="8.4" fill="#CBD5E1">Protects .vibecode/contract.json</text>
+  <text x="320" y="350" class="mono" font-size="8.2" fill="#94A3B8">Red-team locks 3, 4a-4c, 8d pass</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 3: SCRUBBING & PROTO GUARDS ==================== -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">03</text>
+  <text x="622" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Scrubbing &amp; Proto</text>
+  <text x="586" y="125" class="mono" font-size="9" fill="#94A3B8">security.ts + cli.ts + mcp</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="52" rx="8" fill="#092119" stroke="#10B981" stroke-width="1.1"/>
+  <text x="594" y="161" class="mono" font-size="9" font-weight="700" fill="#A7F3D0">isForbiddenObjectKey()</text>
+  <text x="594" y="176" class="mono" font-size="8" fill="#6EE7B7">Blocks __proto__ &amp; constructor</text>
+  <text x="594" y="189" class="mono" font-size="8" fill="#94A3B8">Guarded across CLI, config, MCP</text>
+
+  <rect x="584" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">SARIF &amp; JUnit XML Safety</text>
+  <text x="594" y="235" class="mono" font-size="8" fill="#CBD5E1">Strips lone UTF-16 surrogates</text>
+  <text x="594" y="247" class="mono" font-size="8" fill="#94A3B8">Strips U+FFFE/FFFF &amp; C0 controls</text>
+
+  <rect x="584" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Secret &amp; Userinfo Scrub</text>
+  <text x="594" y="294" class="mono" font-size="8" fill="#FDE68A">Redacts passphrase &amp; xsrf_token</text>
+  <text x="594" y="306" class="mono" font-size="8" fill="#94A3B8">Scrubs URL userinfo, Bearer, --var</text>
+
+  <rect x="584" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="594" y="337" class="mono" font-size="8.4" fill="#5EEAD4">XSS-safe HTML + redacted diffs</text>
+  <text x="594" y="350" class="mono" font-size="8" fill="#94A3B8">Locks 5a-5c, 6a-6d, 8a-8c pass</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 4: OFFLINE DOGFOOD & PARITY ==================== -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">04</text>
+  <text x="896" y="107.5" class="sans" font-size="13.2" font-weight="700" fill="#F8FAFC">Offline Dogfood</text>
+  <text x="860" y="125" class="mono" font-size="8.6" fill="#94A3B8">examples/tech-cycle3-dogfood</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="52" rx="8" fill="#070C16" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <text x="868" y="161" class="mono" font-size="8.4" font-weight="700" fill="#7DD3FC">record --serve -&gt; verify --strict</text>
+  <text x="868" y="176" class="mono" font-size="7.8" fill="#CBD5E1">lint -&gt; diagnose -&gt; flake --target</text>
+  <text x="868" y="189" class="mono" font-size="7.8" fill="#94A3B8">export-tests -&gt; report (5 files)</text>
+
+  <rect x="858" y="203" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="220" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">Stdio JSON-RPC 2.0 MCP</text>
+  <text x="868" y="235" class="mono" font-size="7.8" fill="#6EE7B7">status, verify, diagnose pass</text>
+  <text x="868" y="247" class="mono" font-size="7.8" fill="#94A3B8">0 secret leaks · 0 residue</text>
+
+  <rect x="858" y="262" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="279" class="sans" font-size="10.5" font-weight="600" fill="#E2E8F0">1201/1202 npm test (0 fail)</text>
+  <text x="868" y="294" class="mono" font-size="7.8" fill="#CBD5E1">128/128 vs 0/128 · 2.53x cache</text>
+  <text x="868" y="306" class="mono" font-size="7.8" fill="#94A3B8">379/379 docs/sdk.md exports</text>
+
+  <rect x="858" y="321" width="226" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="868" y="337" class="mono" font-size="8.2" fill="#E2E8F0">SKILL.md 77 lines · 0 deps</text>
+  <text x="868" y="350" class="mono" font-size="8" fill="#7DD3FC">-214 net lines across 30 files</text>
+
+  <!-- Lifecycle Loop Strip (Stage 4 -> Stage 1) -->
+  <path d="M971 375 V412 Q971 420 963 420 H154 Q146 420 146 412 V379" fill="none" stroke="url(#cycleStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowCycle)"/>
+  <rect x="275" y="407" width="570" height="24" rx="12" fill="#0B1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#E2E8F0">SSRF &amp; DNS pin -&gt; Bounded atomic I/O -&gt; Scrub &amp; proto guard -&gt; Offline dogfood</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">Preview feature from origin/feat/team-technical @ 6035893 ([SHIP-T2M-C3])</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>

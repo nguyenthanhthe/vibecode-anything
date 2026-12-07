@@ -1,0 +1,230 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything v0.5.0 Config, Holdout Vault, and 12-Exporter CI Gate</title>
+  <desc id="desc">Four-stage CI and cryptographic vault pipeline for vibecode-anything v0.5.0: .vibecode/config.json with CommandSpec string array argv and noDefaultProbes; external ~/.vibecode-vault/ cryptographic holdout boundary with SHA-256 tamper lock and anti-cheat gates; 12 stripped zero-dependency exporters; and action.yml PR parity gate with diff --baseline, diagnose, flake, and lint --strength remediation loop.</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0B111B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="72%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.14"/>
+      <stop offset="45%" stop-color="#10b981" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentTeal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="loopStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <marker id="arrowHead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowLoop" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V56 H1 V16 A15 15 0 0 1 16 1 Z" fill="#111827"/>
+  <line x1="1" y1="56" x2="1119" y2="56" stroke="#1f2937" stroke-width="1"/>
+
+  <circle cx="26" cy="29" r="5" fill="#10b981" filter="url(#softGlow)"/>
+  <text x="42" y="34" class="sans" font-size="16" font-weight="700" fill="#f8fafc">vibecode-anything</text>
+  <rect x="190" y="18" width="54" height="21" rx="10.5" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
+  <text x="217" y="32" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#6ee7b7">v0.5.0</text>
+  <text x="256" y="33" class="sans" font-size="12.5" fill="#94a3b8">Config, Holdout Vault &amp; 12-Exporter CI Gate</text>
+
+  <!-- Header Right Badges -->
+  <rect x="664" y="18" width="124" height="22" rx="11" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="726" y="32.5" text-anchor="middle" class="mono" font-size="10" fill="#cbd5e1">0 Deps · Node 20+</text>
+
+  <rect x="798" y="18" width="142" height="22" rx="11" fill="#0c4a6e" fill-opacity="0.55" stroke="#38bdf8" stroke-width="1"/>
+  <text x="869" y="32.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#e0f2fe">SHA-256 Vault Seal</text>
+
+  <rect x="950" y="18" width="146" height="22" rx="11" fill="#064e3b" fill-opacity="0.55" stroke="#10b981" stroke-width="1"/>
+  <text x="1023" y="32.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#a7f3d0">12 Stripped Exporters</text>
+
+  <!-- ==================== COLUMN 1: PROJECT CONFIG ==================== -->
+  <rect x="24" y="72" width="244" height="308" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="24" y="72" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="36" y="86" width="26" height="18" rx="5" fill="#1e1b4b"/>
+  <text x="49" y="98.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#a5b4fc">01</text>
+  <text x="70" y="99.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">.vibecode/config.json</text>
+  <text x="36" y="117" class="mono" font-size="9.5" fill="#94a3b8">Shell-safe CommandSpec input</text>
+  <line x1="36" y1="126" x2="256" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="36" y="135" width="220" height="74" rx="8" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="46" y="153" class="sans" font-size="11" font-weight="700" fill="#c7d2fe">CommandSpec Argv Arrays</text>
+  <text x="46" y="170" class="mono" font-size="9" fill="#e2e8f0">"source": ["node", "ref.js"]</text>
+  <text x="46" y="184" class="mono" font-size="9" fill="#e2e8f0">"target": ["node", "dist/app.js"]</text>
+  <text x="46" y="199" class="mono" font-size="8.5" fill="#94a3b8">Zero PowerShell/POSIX split drift</text>
+
+  <rect x="36" y="217" width="220" height="74" rx="8" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <text x="46" y="235" class="sans" font-size="11" font-weight="700" fill="#e2e8f0">Test &amp; Target Controls</text>
+  <text x="46" y="252" class="mono" font-size="9" fill="#6ee7b7">noDefaultProbes: true</text>
+  <text x="46" y="266" class="mono" font-size="8.5" fill="#94a3b8">domain · strict · fsDiff · device</text>
+  <text x="46" y="280" class="mono" font-size="8.5" fill="#94a3b8">env · headers · baseUrl · targets</text>
+
+  <rect x="36" y="299" width="220" height="70" rx="8" fill="#0c192c" stroke="#26334d" stroke-width="1"/>
+  <text x="46" y="317" class="sans" font-size="10.5" font-weight="700" fill="#7dd3fc">--config Consumers</text>
+  <text x="46" y="334" class="mono" font-size="9" fill="#cbd5e1">lock --config .vibecode/config.json</text>
+  <text x="46" y="348" class="mono" font-size="9" fill="#cbd5e1">ingest --config · verify --config</text>
+  <text x="46" y="361" class="mono" font-size="8.5" fill="#94a3b8">Rejects vault paths &amp; unknown keys</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="270" y1="226" x2="296" y2="226" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowHead)"/>
+
+  <!-- ==================== COLUMN 2: CRYPTOGRAPHIC VAULT BOUNDARY ==================== -->
+  <rect x="300" y="72" width="244" height="308" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="300" y="72" width="244" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="312" y="86" width="26" height="18" rx="5" fill="#0c4a6e"/>
+  <text x="325" y="98.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7dd3fc">02</text>
+  <text x="346" y="99.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">Holdout Vault Boundary</text>
+  <text x="312" y="117" class="mono" font-size="9.5" fill="#94a3b8">Outside repo · SHA-256 sealed</text>
+  <line x1="312" y1="126" x2="532" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="312" y="135" width="220" height="78" rx="8" fill="#0c192c" stroke="#38bdf8" stroke-width="1.2"/>
+  <g transform="translate(321, 145)">
+    <path d="M7 1 L13 3.4 V8 C13 11.8 10.4 14.8 7 16 C3.6 14.8 1 11.8 1 8 V3.4 Z" fill="#0ea5e9" fill-opacity="0.22" stroke="#38bdf8" stroke-width="1.4"/>
+    <path d="M4.6 8.2 L6.3 9.9 L9.6 6.5" fill="none" stroke="#38bdf8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="341" y="157" class="mono" font-size="10" font-weight="700" fill="#7dd3fc">~/.vibecode-vault/</text>
+  <text x="322" y="175" class="mono" font-size="9" fill="#e0f2fe">&lt;sha256-16&gt;/holdouts.json</text>
+  <text x="322" y="190" class="mono" font-size="8.5" fill="#94a3b8">Auto-partitioned + --holdout-route</text>
+  <text x="322" y="203" class="mono" font-size="8.5" fill="#94a3b8">Hidden from SPEC.md &amp; exporters</text>
+
+  <rect x="312" y="221" width="220" height="74" rx="8" fill="#1a1025" stroke="#a21caf" stroke-width="1"/>
+  <text x="322" y="239" class="sans" font-size="11" font-weight="700" fill="#f5d0fe">Tamper &amp; Anti-Cheat Gates</text>
+  <text x="322" y="256" class="mono" font-size="8.5" fill="#f0abfc">CONTRACT_TAMPERED (lock --check)</text>
+  <text x="322" y="270" class="mono" font-size="8.5" fill="#f0abfc">STUB_CONSTANT_OUTPUT</text>
+  <text x="322" y="284" class="mono" font-size="8.5" fill="#f0abfc">HOLDOUT_OVERFIT_SUSPECTED</text>
+
+  <rect x="312" y="303" width="220" height="66" rx="8" fill="#0b1220" stroke="#1e293b" stroke-width="1"/>
+  <text x="322" y="321" class="sans" font-size="10.5" font-weight="700" fill="#e2e8f0">Strict Output Redaction</text>
+  <text x="322" y="338" class="mono" font-size="9" fill="#94a3b8">[REDACTED_VAULT_PATH] in diffs</text>
+  <text x="322" y="353" class="mono" font-size="9" fill="#94a3b8">--var &amp; {{vars.*}} scrubbed</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="546" y1="226" x2="572" y2="226" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowHead)"/>
+
+  <!-- ==================== COLUMN 3: 12 STRIPPED EXPORTERS ==================== -->
+  <rect x="576" y="72" width="244" height="308" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="576" y="72" width="244" height="4" rx="2" fill="url(#accentTeal)"/>
+  <rect x="588" y="86" width="26" height="18" rx="5" fill="#134e4a"/>
+  <text x="601" y="98.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#5eead4">03</text>
+  <text x="622" y="99.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">12 Stripped Exporters</text>
+  <text x="588" y="117" class="mono" font-size="9.5" fill="#94a3b8">Zero-dep · holdouts stripped</text>
+  <line x1="588" y1="126" x2="808" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="588" y="135" width="220" height="28" rx="6" fill="#092119" stroke="#10b981" stroke-opacity="0.6" stroke-width="1"/>
+  <text x="698" y="152.5" text-anchor="middle" class="mono" font-size="8.5" font-weight="600" fill="#a7f3d0">Visible contract only · secrets redacted</text>
+
+  <!-- Row 1 -->
+  <rect x="588" y="171" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="641" y="188" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#5eead4">export-tests</text>
+  <rect x="702" y="171" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="755" y="188" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#5eead4">export-ci</text>
+
+  <!-- Row 2 -->
+  <rect x="588" y="204" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="641" y="221" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#e2e8f0">export-openapi</text>
+  <rect x="702" y="204" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="755" y="221" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#e2e8f0">export-http</text>
+
+  <!-- Row 3 -->
+  <rect x="588" y="237" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="641" y="254" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#e2e8f0">export-client</text>
+  <rect x="702" y="237" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="755" y="254" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#e2e8f0">export-har</text>
+
+  <!-- Row 4 -->
+  <rect x="588" y="270" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="641" y="287" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#e2e8f0">export-graphql</text>
+  <rect x="702" y="270" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="755" y="287" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#7dd3fc">export-mcp</text>
+
+  <!-- Row 5 -->
+  <rect x="588" y="303" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="641" y="320" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#7dd3fc">export-schema</text>
+  <rect x="702" y="303" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="755" y="320" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#7dd3fc">export-load</text>
+
+  <!-- Row 6 -->
+  <rect x="588" y="336" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="641" y="353" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#7dd3fc">export-docs</text>
+  <rect x="702" y="336" width="106" height="27" rx="5" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="755" y="353" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#e2e8f0">export-server</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="822" y1="226" x2="848" y2="226" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowHead)"/>
+
+  <!-- ==================== COLUMN 4: CI GATE & REMEDIATION LOOP ==================== -->
+  <rect x="852" y="72" width="244" height="308" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.2"/>
+  <rect x="852" y="72" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="864" y="86" width="26" height="18" rx="5" fill="#064e3b"/>
+  <text x="877" y="98.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6ee7b7">04</text>
+  <text x="898" y="99.5" class="sans" font-size="13" font-weight="700" fill="#f1f5f9">CI Gate &amp; Remediation</text>
+  <text x="864" y="117" class="mono" font-size="9.5" fill="#94a3b8">PR regression &amp; triage loop</text>
+  <line x1="864" y1="126" x2="1084" y2="126" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="864" y="135" width="220" height="62" rx="8" fill="#092119" stroke="#10b981" stroke-width="1.1"/>
+  <text x="874" y="153" class="mono" font-size="10" font-weight="700" fill="#6ee7b7">action.yml PR Parity Gate</text>
+  <text x="874" y="169" class="mono" font-size="8.5" fill="#d1fae5">target · strict · cache · baseline</text>
+  <text x="874" y="183" class="mono" font-size="8.5" fill="#a7f3d0">SARIF · JUnit · SVG badge · PR md</text>
+
+  <rect x="864" y="205" width="220" height="54" rx="8" fill="#0b1220" stroke="#26334d" stroke-width="1"/>
+  <text x="874" y="223" class="mono" font-size="10" font-weight="700" fill="#93c5fd">diff --baseline &amp; report</text>
+  <text x="874" y="239" class="mono" font-size="8.5" fill="#94a3b8">Exit 1 on parity/status regression</text>
+  <text x="874" y="251" class="mono" font-size="8.5" fill="#94a3b8">Zero-CDN .vibecode/report.html</text>
+
+  <rect x="864" y="267" width="220" height="102" rx="8" fill="#0b1220" stroke="#334155" stroke-width="1"/>
+  <text x="874" y="286" class="sans" font-size="11" font-weight="700" fill="#fde68a">Failure Remediation Loop</text>
+  <text x="874" y="304" class="mono" font-size="9" fill="#e2e8f0">diagnose --brief (13 categories)</text>
+  <text x="874" y="320" class="mono" font-size="9" fill="#e2e8f0">flake --runs 2-10 (normalize hints)</text>
+  <text x="874" y="336" class="mono" font-size="9" fill="#e2e8f0">lint --strength --strict</text>
+  <text x="874" y="354" class="mono" font-size="8.5" fill="#6ee7b7">Fix build -&gt; re-run verify (exit 0)</text>
+
+  <!-- ==================== CLOSED-LOOP FEEDBACK ARROW (COL 4 -> COL 1) ==================== -->
+  <path d="M974 381 V412 Q974 420 966 420 H154 Q146 420 146 412 V385" fill="none" stroke="url(#loopStroke)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrowLoop)"/>
+  <rect x="378" y="407" width="364" height="24" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#fde68a">Fail / Drift -&gt; diagnose · flake · lint -&gt; Re-verify</text>
+
+  <!-- Footer Metadata -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94a3b8">Config (argv[]) · External Vault (~/.vibecode-vault/) · 12 Exporters</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94a3b8">128/128 Mutants Caught · 2.20x --cache Replay</text>
+</svg>

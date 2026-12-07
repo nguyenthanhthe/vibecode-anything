@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">vibecode-anything Managed Serve Lifecycle --serve (Preview · feat/team-technical @ 7b87d2d)</title>
+  <desc id="desc">Preview architecture diagram for [SHIP-T2M-C2] on feat/team-technical @ 7b87d2d showing the 4-stage managed serve lifecycle: Spawn and Config (--serve, --wait-on, --serve-timeout, shell: false, .cmd shim guard, 6 commands plus flake --config); Loopback SSRF Probe (http/https/tcp only, createLoopbackOnlyLookup DNS-rebinding guard, ERR_SSRF_BLOCKED, 800ms stability window); Contract Execution and Scrubbing (16 KiB bounded tail, redacted SERVE_EXITED and SERVE_TIMEOUT, VIBECODE_VAULT_DIR blocked); and Process-Tree Teardown (Windows taskkill /PID /T /F and POSIX -pid SIGTERM 300ms to SIGKILL).</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="55%" stop-color="#0A101B"/>
+      <stop offset="100%" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.14"/>
+      <stop offset="48%" stop-color="#10B981" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05070B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="cycleStroke" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowCycle" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="460" rx="16" fill="url(#topGlow)"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header Bar -->
+  <path d="M16 1 H1104 A15 15 0 0 1 1119 16 V58 H1 V16 A15 15 0 0 1 16 1 Z" fill="#0D1422"/>
+  <line x1="1" y1="58" x2="1119" y2="58" stroke="#1E293B" stroke-width="1"/>
+
+  <circle cx="26" cy="30" r="5" fill="#F59E0B"/>
+  <text x="42" y="35" class="sans" font-size="16" font-weight="700" fill="#F8FAFC">Managed Serve Lifecycle (--serve)</text>
+
+  <!-- Preview Badge -->
+  <rect x="330" y="18" width="268" height="23" rx="11.5" fill="#451A03" stroke="#F59E0B" stroke-width="1"/>
+  <text x="464" y="33" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#FDE68A">PREVIEW · feat/team-technical @ 7b87d2d</text>
+
+  <!-- Header Right Badges -->
+  <rect x="646" y="19" width="118" height="22" rx="11" fill="#0B1320" stroke="#334155" stroke-width="1"/>
+  <text x="705" y="33.5" text-anchor="middle" class="mono" font-size="10" fill="#CBD5E1">0 runtime deps</text>
+
+  <rect x="772" y="19" width="180" height="22" rx="11" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-width="1"/>
+  <text x="862" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#A7F3D0">1177/1178 tests · 0 fail</text>
+
+  <rect x="960" y="19" width="136" height="22" rx="11" fill="#0C4A6E" fill-opacity="0.55" stroke="#22D3EE" stroke-width="1"/>
+  <text x="1028" y="33.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E0F2FE">Not yet on master</text>
+
+  <!-- ==================== STAGE 1: SPAWN & CONFIG ==================== -->
+  <rect x="24" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="24" y="78" width="244" height="4" rx="2" fill="url(#accentAmber)"/>
+  <rect x="38" y="94" width="28" height="19" rx="5" fill="#451A03"/>
+  <text x="52" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FBBF24">01</text>
+  <text x="74" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Spawn &amp; Config</text>
+  <text x="38" y="125" class="mono" font-size="9.5" fill="#94A3B8">Shell-free CommandSpec boot</text>
+  <line x1="38" y1="134" x2="254" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="36" y="144" width="220" height="52" rx="8" fill="#070C16" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <text x="46" y="161" class="mono" font-size="9.5" font-weight="700" fill="#FDE68A">--serve &lt;cmd&gt; --wait-on &lt;url&gt;</text>
+  <text x="46" y="176" class="mono" font-size="8.8" fill="#CBD5E1">--serve-timeout 100..120000</text>
+  <text x="46" y="189" class="mono" font-size="8.5" fill="#94A3B8">config: serve / waitOn / serveTimeoutMs</text>
+
+  <rect x="36" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="220" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Shell-Free Spawn Guard</text>
+  <text x="46" y="235" class="mono" font-size="8.6" fill="#94A3B8">shell: false · blocks ; &amp; | $(</text>
+  <text x="46" y="247" class="mono" font-size="8.6" fill="#7DD3FC">Safe Windows .cmd/.bat shim check</text>
+
+  <rect x="36" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="46" y="279" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">6 Commands + flake --config</text>
+  <text x="46" y="294" class="mono" font-size="8.6" fill="#6EE7B7">verify · flake · lock · ingest</text>
+  <text x="46" y="306" class="mono" font-size="8.6" fill="#94A3B8">record · run · inferWaitOnUrl()</text>
+
+  <rect x="36" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="46" y="337" class="mono" font-size="8.8" fill="#CBD5E1">String or string[] argv tokens</text>
+  <text x="46" y="350" class="mono" font-size="8.5" fill="#94A3B8">Validates before spawning child</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="269" y1="226" x2="294" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 2: LOOPBACK SSRF PROBE ==================== -->
+  <rect x="298" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="298" y="78" width="244" height="4" rx="2" fill="url(#accentIndigo)"/>
+  <rect x="312" y="94" width="28" height="19" rx="5" fill="#1E1B4B"/>
+  <text x="326" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#A5B4FC">02</text>
+  <text x="348" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Loopback SSRF Probe</text>
+  <text x="312" y="125" class="mono" font-size="9.5" fill="#94A3B8">http: · https: · tcp: readiness</text>
+  <line x1="312" y1="134" x2="528" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="310" y="144" width="220" height="52" rx="8" fill="#0C192C" stroke="#22D3EE" stroke-width="1.1"/>
+  <text x="320" y="161" class="mono" font-size="9.5" font-weight="700" fill="#7DD3FC">createLoopbackOnlyLookup()</text>
+  <text x="320" y="176" class="mono" font-size="8.6" fill="#E0F2FE">Re-checks DNS at socket connect</text>
+  <text x="320" y="189" class="mono" font-size="8.5" fill="#94A3B8">ERR_SSRF_BLOCKED on non-loopback</text>
+
+  <rect x="310" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="220" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Strict Loopback Host Policy</text>
+  <text x="320" y="235" class="mono" font-size="8.6" fill="#CBD5E1">127.0.0.0/8 · ::1 · 0.0.0.0-&gt;127</text>
+  <text x="320" y="247" class="mono" font-size="8.5" fill="#94A3B8">Blocks metadata, userinfo, hex IP</text>
+
+  <rect x="310" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="320" y="279" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Poll &amp; Stability Window</text>
+  <text x="320" y="294" class="mono" font-size="8.6" fill="#6EE7B7">HTTP 0 &lt; status &lt; 500 · 100ms</text>
+  <text x="320" y="306" class="mono" font-size="8.5" fill="#94A3B8">800ms stability if no waitOn</text>
+
+  <rect x="310" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="320" y="337" class="mono" font-size="8.8" fill="#CBD5E1">Default 15,000ms · 1,500ms probe</text>
+  <text x="320" y="350" class="mono" font-size="8.5" fill="#94A3B8">Blocks verify until target ready</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="543" y1="226" x2="568" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 3: CONTRACT EXECUTION & SCRUBBING ==================== -->
+  <rect x="572" y="78" width="244" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="572" y="78" width="244" height="4" rx="2" fill="url(#accentEmerald)"/>
+  <rect x="586" y="94" width="28" height="19" rx="5" fill="#064E3B"/>
+  <text x="600" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6EE7B7">03</text>
+  <text x="622" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Execute &amp; Scrub</text>
+  <text x="586" y="125" class="mono" font-size="9.5" fill="#94A3B8">Oracle run + redacted error tail</text>
+  <line x1="586" y1="134" x2="802" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="584" y="144" width="220" height="52" rx="8" fill="#092119" stroke="#10B981" stroke-width="1.1"/>
+  <text x="594" y="161" class="mono" font-size="9.5" font-weight="700" fill="#A7F3D0">Differential Oracle Run</text>
+  <text x="594" y="176" class="mono" font-size="8.6" fill="#6EE7B7">Runs verify / flake / record</text>
+  <text x="594" y="189" class="mono" font-size="8.5" fill="#94A3B8">Visible + ~/.vibecode-vault/ holdouts</text>
+
+  <rect x="584" y="203" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="220" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Bounded 16 KiB Output Tail</text>
+  <text x="594" y="235" class="mono" font-size="8.6" fill="#CBD5E1">Ring-capped stdout/stderr pipes</text>
+  <text x="594" y="247" class="mono" font-size="8.5" fill="#94A3B8">1024-char excerpt on crash/hang</text>
+
+  <rect x="584" y="262" width="220" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="594" y="279" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Crash &amp; Vault Isolation</text>
+  <text x="594" y="294" class="mono" font-size="8.6" fill="#FDE68A">SERVE_EXITED · SERVE_TIMEOUT</text>
+  <text x="594" y="306" class="mono" font-size="8.5" fill="#94A3B8">Blocks VIBECODE_VAULT_DIR env</text>
+
+  <rect x="584" y="321" width="220" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="594" y="337" class="mono" font-size="8.8" fill="#5EEAD4">redactSensitiveText + --var</text>
+  <text x="594" y="350" class="mono" font-size="8.5" fill="#94A3B8">Secrets scrubbed from logs/errors</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="817" y1="226" x2="842" y2="226" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== STAGE 4: PROCESS-TREE TEARDOWN ==================== -->
+  <rect x="846" y="78" width="250" height="296" rx="12" fill="#0E1525" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="846" y="78" width="250" height="4" rx="2" fill="url(#accentCyan)"/>
+  <rect x="860" y="94" width="28" height="19" rx="5" fill="#0C4A6E"/>
+  <text x="874" y="107" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#7DD3FC">04</text>
+  <text x="896" y="107.5" class="sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Process-Tree Teardown</text>
+  <text x="860" y="125" class="mono" font-size="9.5" fill="#94A3B8">Guaranteed cleanup on exit</text>
+  <line x1="860" y1="134" x2="1082" y2="134" stroke="#1E293B" stroke-width="1"/>
+
+  <rect x="858" y="144" width="226" height="52" rx="8" fill="#070C16" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <text x="868" y="161" class="mono" font-size="9.5" font-weight="700" fill="#7DD3FC">withManagedServe() finally</text>
+  <text x="868" y="176" class="mono" font-size="8.6" fill="#CBD5E1">Pass · Fail · Timeout · SIGINT</text>
+  <text x="868" y="189" class="mono" font-size="8.5" fill="#94A3B8">Idempotent stop() across all paths</text>
+
+  <rect x="858" y="203" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="220" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Cross-Platform Tree Kill</text>
+  <text x="868" y="235" class="mono" font-size="8.6" fill="#6EE7B7">win32: taskkill /PID /T /F</text>
+  <text x="868" y="247" class="mono" font-size="8.5" fill="#94A3B8">POSIX: -pid SIGTERM 300ms-&gt;SIGKILL</text>
+
+  <rect x="858" y="262" width="226" height="52" rx="8" fill="#0B1322" stroke="#1E293B"/>
+  <text x="868" y="279" class="sans" font-size="11" font-weight="600" fill="#E2E8F0">Zero Orphan Processes</text>
+  <text x="868" y="294" class="mono" font-size="8.6" fill="#CBD5E1">Destroys pipes + child.unref()</text>
+  <text x="868" y="306" class="mono" font-size="8.5" fill="#94A3B8">Releases ports before next run</text>
+
+  <rect x="858" y="321" width="226" height="39" rx="7" fill="#091521" stroke="#334155"/>
+  <text x="868" y="337" class="mono" font-size="8.8" fill="#E2E8F0">Zero .vibecode/ repo residue</text>
+  <text x="868" y="350" class="mono" font-size="8.5" fill="#7DD3FC">Clean CI &amp; agent-loop teardown</text>
+
+  <!-- Lifecycle Loop Strip (Stage 4 -> Stage 1) -->
+  <path d="M971 375 V412 Q971 420 963 420 H154 Q146 420 146 412 V379" fill="none" stroke="url(#cycleStroke)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowCycle)"/>
+  <rect x="295" y="407" width="530" height="24" rx="12" fill="#0B1220" stroke="#334155" stroke-width="1"/>
+  <text x="560" y="422.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#E2E8F0">Spawn shell-free -&gt; Probe loopback -&gt; Verify &amp; scrub -&gt; Kill process tree</text>
+
+  <!-- Footer -->
+  <text x="24" y="446" class="mono" font-size="9.5" fill="#94A3B8">Preview feature from origin/feat/team-technical @ 7b87d2d ([SHIP-T2M-C2])</text>
+  <text x="1096" y="446" text-anchor="end" class="mono" font-size="9.5" fill="#94A3B8">MIT · Node.js &gt;=20 · 0 Runtime Deps</text>
+</svg>
