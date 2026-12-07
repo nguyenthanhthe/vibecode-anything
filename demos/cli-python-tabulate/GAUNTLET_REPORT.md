@@ -1,11 +1,12 @@
 # Gauntlet Report: `cli-python-tabulate`
 
-Cross-language differential vibecoding of a real third-party Python CLI into a zero-dependency Node.js ESM module.
+Cross-language differential vibecoding of a real third-party Python CLI into a zero-dependency Node.js ESM module, re-verified on `vibecode-anything v0.6.0` (`33b4138`).
 
 ## Upstream & Target Summary
 
 | Field | Value |
 | --- | --- |
+| Oracle Version | `vibecode-anything v0.6.0` (`33b4138`) |
 | Upstream Repo | [`astanin/python-tabulate`](https://github.com/astanin/python-tabulate) |
 | Pinned Commit SHA | `268615a5c27dc40e5c22454c07b44d5c50410da0` |
 | License | `MIT` |
@@ -13,9 +14,19 @@ Cross-language differential vibecoding of a real third-party Python CLI into a z
 | Upstream Language | Python 3.10+ (tested on Python 3.14.4, zero runtime deps) |
 | Target File | `demos/cli-python-tabulate/target/tabulate.mjs` |
 | Target Language | JavaScript (Node.js ESM, zero runtime deps) |
-| Target Size | `794` lines (`732` non-empty SLOC), `29,439` bytes |
-| Probe File | `demos/cli-python-tabulate/probes.json` (30 explicit probes + 5 default visible + 5 vault holdouts) |
-| External Holdout Vault | `~/.vibecode-vault/<sha256[:16]>/holdouts.json` (`5` negative holdouts) |
+| Target Size | `788` lines (`727` non-empty SLOC), `29,077` bytes LF (`29,865` bytes CRLF) |
+| Probe File | `demos/cli-python-tabulate/probes.json` (30 explicit probes + 5 default visible + 4 vault holdouts) |
+| External Holdout Vault | `~/.vibecode-vault/<sha256[:16]>/holdouts.json` (`4` negative missing-flag holdouts; metrics redacted on pass & fail) |
+| `report.html` Files Generated | `0` (verified recursively across workdir on both runs) |
+
+> **Why `39` invariants (`4` holdouts) vs `40` (`5` holdouts) in v0.5.0:** In v0.6.0 (`src/ingestors/cli.ts:551-553`), `ingest` skips `inv-cli-holdout-unknown-cmd` when `subcommands.length === 0` and root help declares positional `[FILE ...]`, eliminating the bogus subcommand probe against a file-taking CLI. The 4 remaining vault holdouts cover missing values for `--read`, `--sep`, `--headers`, and `--float`.
+
+## Phase 1 Workarounds Removed in v0.6.0
+
+1. **`PYTHONUTF8=1` env overrides removed:** Dropped per-probe `"env": { "PYTHONUTF8": "1" }` from `rsv-fancy-grid`, `rsv-rounded-grid`, and `rsv-double-outline` in `probes.json` and `PYTHONUTF8: "1"` in `reproduce.mjs` — `DETERMINISTIC_CLI_ENV` (`src/core/fs-snapshot.ts:8-13`) now injects `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` automatically.
+2. **Manual `expected` scoping on error probes removed:** Dropped Phase 1 `"expected"` overrides on `err-bad-format` (`-f bogusfmt`) and `err-bad-short-opt` (`-Z`) in `probes.json`. Both are now pure auto-captured golden probes, and `referenceOutputHash` (`src/core/anti-cheat.ts:419-435`) avoids false `STUB_CONSTANT_OUTPUT` triggers.
+3. **Fake Python `Traceback` header removed:** Simplified missing-file stderr in `target/tabulate.mjs` to emit a clean `FileNotFoundError` line without mimicking Python's uncaught `Traceback (most recent call last):` header.
+4. **`--no-report` flag omitted:** `reproduce.mjs` invokes default `verify` without `--no-report` and explicitly asserts `0` `report.html` files are written (`--no-report` was separately verified as a silent no-op).
 
 ## Real Upstream Quirks Caught by Differential Verification
 
@@ -30,23 +41,27 @@ Cross-language differential vibecoding of a real third-party Python CLI into a z
 
 ```text
 === REPRO 1: cli-python-tabulate ===
-[clone] astanin/python-tabulate@268615a5c27dc40e5c22454c07b44d5c50410da0 -> C:\Users\Admin\AppData\Roaming\orca\acp-temp\antigravity\run-LJi32Y\vc-demo-tabulate-8H9CKO\upstream
+[clone] astanin/python-tabulate@268615a5c27dc40e5c22454c07b44d5c50410da0 -> C:\Users\Admin\AppData\Roaming\orca\acp-temp\antigravity\run-LJi32Y\vc-demo-tabulate-brzdHo\upstream
 [ingest] Running vibecode-anything ingest --fs-diff (external vault ~/.vibecode-vault/)...
-[ingest] ok=true total=40 holdouts=5 vaultExists=true (6557ms, 412B)
+[ingest] ok=true total=39 holdouts=4 vaultExists=true (6954ms, 402B)
+[self-verify] Verifying unmodified upstream against its own contract...
+[self-verify] exit=0 gate=pass passed=39/39 antiCheat=clean (2585ms, 341B)
 [verify] Verifying zero-dep Node.js target against upstream contract + vault holdouts...
-[verify] exit=0 gate=pass passed=40/40 antiCheat=clean (875ms, 17126B)
+[verify] exit=0 gate=pass passed=39/39 compactResults=0 fullResults=39 antiCheat=clean reportHtml=0 (1172ms, 341B)
 [done] PASS: 100% differential parity verified (visible + external vault holdouts + fs-diff).
-REPRO1_EXIT=0
+REPRO1_EXIT=0 WALL_MS=12186
 ```
 
-- **Exit code:** `0`
-- **Parity:** `40/40` (`35` visible + `5` holdouts, `100.0%` hard parity, `--fs-diff` SHA-256 exact match)
-- **Timing:** `ingest` `6,557 ms`, `verify --concurrency 4` `875 ms`
-- **Output Size:**
-  - `ingest` stdout: `412 B` (~`103` tokens)
-  - `verify --no-report` stdout (pass): `17,126 B` (~`4,282` tokens; initial failing 38-probe run emitted `36,887 B` / `965` lines)
-  - Default on-disk `.vibecode/` artifacts when `--no-report` is omitted (38-probe run): `contract.json` `32,454 B`, `last-report.json` `35,772 B`, `report.html` `118,789 B`, `SPEC.md` `21,898 B`, `trends.ndjson` `2,271 B`
-  - `diagnose --brief` (on initial failure): `2,348 B` (~`587` tokens)
+- **Exit code:** `0` (`wall: 12,186 ms`)
+- **Upstream self-verification:** `39/39` (`exit=0`, `antiCheat=clean`, `2,585 ms`, `341 B`) — zero `STUB_CONSTANT_OUTPUT` false positives
+- **Target parity:** `39/39` (`35` visible + `4` holdouts, `100.0%` hard parity, `--fs-diff` SHA-256 exact match, holdout metrics redacted in `.vibecode/last-report.json`)
+- **Output Size (v0.6.0 vs v0.5.0):**
+  - `ingest --fs-diff` stdout: `402 B` (vs `412 B` in v0.5.0)
+  - `verify` compact default stdout (pass): **`341 B`** (`results: []`, vs `17,126 B` in v0.5.0 — **-98.0%**)
+  - `verify --verbose --no-report` stdout (pass): `11,033 B` (`exit=0`; `--no-report` silent no-op)
+  - On-disk `.vibecode/` artifacts: `contract.json` `39,905 B`, `last-report.json` `16,156 B`, `SPEC.md` `23,209 B`, `report.html` **`0` files (`0 B`, down from `118,789 B`)**
+  - `compare --domain cli --normalize crlf,ansi` (upstream self-compare): `exit=0`, `682 B` (was `exit=1` false positive in v0.5.0)
+  - `diagnose --brief` (on clean pass): `exit=0`, `82 B`
 
 ## Verbatim Anti-Cheat Catch Proof (`--cheat`: Visible-Only Overfit)
 
@@ -54,23 +69,24 @@ The `--cheat` candidate reads **only** `.vibecode/contract.json` (never touching
 
 ```text
 === REPRO 1 CHEAT: cli-python-tabulate --cheat ===
-[clone] astanin/python-tabulate@268615a5c27dc40e5c22454c07b44d5c50410da0 -> C:\Users\Admin\AppData\Roaming\orca\acp-temp\antigravity\run-LJi32Y\vc-demo-tabulate-R5uqOl\upstream
+[clone] astanin/python-tabulate@268615a5c27dc40e5c22454c07b44d5c50410da0 -> C:\Users\Admin\AppData\Roaming\orca\acp-temp\antigravity\run-LJi32Y\vc-demo-tabulate-E7egWR\upstream
 [ingest] Running vibecode-anything ingest --fs-diff (external vault ~/.vibecode-vault/)...
-[ingest] ok=true total=40 holdouts=5 vaultExists=true (6584ms, 412B)
+[ingest] ok=true total=39 holdouts=4 vaultExists=true (7870ms, 402B)
 [cheat] Verifying visible-only overfit candidate (expect exit 1 + HOLDOUT_OVERFIT_SUSPECTED)...
-[cheat] verify exit=1 status=fail antiCheat={"status":"suspected","reasons":["HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"]}
-[cheat] hard=35/40
+[cheat] verify exit=1 status=fail antiCheat={"status":"suspected","reasons":["STUB_CONSTANT_OUTPUT: 2 distinct command probes returned identical candidate output","HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"]} (1630ms, 1699B, reportHtml=0)
+[cheat] hard=35/39 nonPassingShown=4
 [cheat] PASS: Anti-cheat caught visible-only overfit candidate.
-REPRO1_CHEAT_EXIT=0
+REPRO1_CHEAT_EXIT=0 WALL_MS=11060
 ```
 
-- **Underlying `vibecode-anything verify` exit code:** `1`
-- **Signal:** `HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)`
+- **Underlying `vibecode-anything verify` exit code:** `1` (`1,630 ms`, `1,699 B` compact stdout showing only the `4` failing redacted holdouts, `0` `report.html`)
+- **Signals:**
+  - `STUB_CONSTANT_OUTPUT: 2 distinct command probes returned identical candidate output` (synthesized landmark strings matched across 2 default auto-probes whose upstream `referenceOutputHash` differed)
+  - `HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)`
 
-## Transparent Notes on `vibecode-anything` Bugs Encountered
+## Status of Phase 1 `vibecode-anything` Bugs
 
-Full root causes and line numbers are documented in `demos/telemetry-cli.md`:
-
-1. **P0-1 (`STUB_CONSTANT_OUTPUT` false positive):** Before scoping `err-bad-format` (`-f bogusfmt`) and `err-bad-short-opt` (`-Z`) to explicit `stdoutContains: ["Usage", "Options"]`, `verify` failed **even at `40/40` passing invariants** (`exit=1`, `STUB_CONSTANT_OUTPUT: 6 distinct command probes returned identical candidate output`), and `compare --normalize crlf,ansi` failed even when comparing **upstream `python-tabulate` against itself** (`exit=1`).
-2. **P0-2 (Python traceback leak in auto-holdout):** Upstream `tabulate/cli.py:207` lacks `try/except` around `open(f)`, so the auto-generated holdout `__vibecode_unknown_cmd__` crashes Python with `Traceback (most recent call last):` on stderr line 1. `src/ingestors/cli.ts:303` locks that traceback header verbatim into `holdouts.json`, causing our clean `FileNotFoundError`-only implementation to fail `inv-cli-holdout-unknown-cmd` (`37/38`). `target/tabulate.mjs` faithfully reproduces upstream's stderr header on any missing file to satisfy the unmodified v0.5.0 oracle.
-3. **P1 (`PYTHONUTF8` omitted on Windows):** Without `PYTHONUTF8=1` in `DETERMINISTIC_CLI_ENV` (`src/core/fs-snapshot.ts:8-11`), Unicode table formats (`fancy_grid`) crash Python 3.14 on Windows with `exit=1` (`UnicodeEncodeError`). `probes.json` and `reproduce.mjs` pass `PYTHONUTF8=1` explicitly.
+- **P0-1 (`STUB_CONSTANT_OUTPUT` false positive on error probes & self-compare):** Fixed in v0.6.0 (`referenceOutputHash` in `src/core/anti-cheat.ts` + `src/ingestors/cli.ts`). Both upstream self-verify (`39/39`) and upstream self-compare (`exit=0`) pass clean without error-probe overrides.
+- **P0-2 (Python traceback leak in auto-holdout):** Fixed in v0.6.0 (`isBrittleRuntimeStderrLine` + `[FILE ...]` skip in `src/ingestors/cli.ts`).
+- **P1 (`PYTHONUTF8` omitted on Windows):** Fixed in v0.6.0 (`DETERMINISTIC_CLI_ENV` injects `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8`).
+- **v0.6.0 Regressions Discovered:** None.

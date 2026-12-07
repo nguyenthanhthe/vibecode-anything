@@ -1,6 +1,7 @@
 {
   "slug": "node-semver",
   "domain": "cli",
+  "vibecodeVersion": "0.6.0",
   "upstream": {
     "repo": "npm/node-semver",
     "url": "https://github.com/npm/node-semver",
@@ -11,30 +12,49 @@
   },
   "target": {
     "language": "Python 3",
-    "loc": 659,
+    "loc": 658,
     "dependencies": []
   },
   "commandsUsed": [
     "ingest --domain cli --probes demos/cli-node-semver/probes.json --name node-semver --force",
-    "verify --concurrency 4 --no-report",
-    "compare --domain cli --pretty",
-    "diff --invariant inv-cli-1-2-3",
-    "flake --runs 2 --invariant inv-cli-1-2-3",
-    "lint --strength",
-    "discover",
-    "mcp (vibecode_compare, vibecode_verify, vibecode_status, vibecode_doctor)"
+    "verify --concurrency 4",
+    "verify --concurrency 4 --verbose",
+    "compare --domain cli --probe 1.2.3",
+    "mcp (tools/list, vibecode_status, vibecode_verify)"
   ],
   "parity": {
     "passed": 41,
     "total": 41,
     "visible": 38,
     "holdouts": 3,
-    "exitCode": 0
+    "exitCode": 0,
+    "selfVerifyPassed": 41,
+    "selfVerifyTotal": 41,
+    "selfVerifyAntiCheat": "clean",
+    "reportHtmlCount": 0
+  },
+  "telemetry": {
+    "ingestMs": 4481,
+    "ingestStdoutBytes": 398,
+    "selfVerifyMs": 1538,
+    "selfVerifyStdoutBytes": 341,
+    "verifyMs": 1710,
+    "verifyCompactStdoutBytes": 341,
+    "verifyVerboseStdoutBytes": 11989,
+    "mcpToolsListWireBytes": 5506,
+    "mcpVerifyTextBytes": 268,
+    "mcpVerifyWireBytes": 389,
+    "wallMs": 9276,
+    "cheatWallMs": 8570,
+    "cheatVerifyMs": 1364,
+    "cheatVerifyStdoutBytes": 27016
   },
   "antiCheatCaught": {
     "cheatType": "constant-output-stub",
     "exitCode": 1,
-    "signal": "STUB_CONSTANT_OUTPUT: 30 distinct command probes returned identical candidate output"
+    "passed": 3,
+    "total": 41,
+    "signal": "STUB_CONSTANT_OUTPUT: 33 distinct command probes returned identical candidate output"
   },
   "reproCommand": "node demos/cli-node-semver/reproduce.mjs"
 }

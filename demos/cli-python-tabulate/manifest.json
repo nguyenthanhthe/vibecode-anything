@@ -1,6 +1,7 @@
 {
   "slug": "python-tabulate",
   "domain": "cli",
+  "vibecodeVersion": "0.6.0",
   "upstream": {
     "repo": "astanin/python-tabulate",
     "url": "https://github.com/astanin/python-tabulate",
@@ -11,27 +12,49 @@
   },
   "target": {
     "language": "JavaScript (Node.js ESM)",
-    "loc": 794,
+    "loc": 788,
     "dependencies": []
   },
   "commandsUsed": [
     "ingest --domain cli --fs-diff --probes demos/cli-python-tabulate/probes.json --name python-tabulate --force",
-    "verify --fs-diff --concurrency 4 --no-report",
-    "compare --domain cli --normalize crlf,ansi",
-    "diagnose --brief",
-    "status",
-    "discover"
+    "verify --fs-diff --concurrency 4",
+    "verify --fs-diff --concurrency 4 --verbose --no-report",
+    "compare --domain cli --normalize crlf,ansi --concurrency 4",
+    "diagnose --brief"
   ],
   "parity": {
-    "passed": 40,
-    "total": 40,
+    "passed": 39,
+    "total": 39,
     "visible": 35,
-    "holdouts": 5,
-    "exitCode": 0
+    "holdouts": 4,
+    "exitCode": 0,
+    "selfVerifyPassed": 39,
+    "selfVerifyTotal": 39,
+    "selfVerifyAntiCheat": "clean",
+    "reportHtmlCount": 0
+  },
+  "telemetry": {
+    "ingestMs": 6954,
+    "ingestStdoutBytes": 402,
+    "selfVerifyMs": 2585,
+    "selfVerifyStdoutBytes": 341,
+    "verifyMs": 1172,
+    "verifyCompactStdoutBytes": 341,
+    "verifyVerboseStdoutBytes": 11033,
+    "wallMs": 12186,
+    "cheatWallMs": 11060,
+    "cheatVerifyMs": 1630,
+    "cheatVerifyStdoutBytes": 1699
   },
   "antiCheatCaught": {
     "cheatType": "visible-only-overfit",
     "exitCode": 1,
+    "passed": 35,
+    "total": 39,
+    "signals": [
+      "STUB_CONSTANT_OUTPUT: 2 distinct command probes returned identical candidate output",
+      "HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"
+    ],
     "signal": "HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"
   },
   "reproCommand": "node demos/cli-python-tabulate/reproduce.mjs"

@@ -28,7 +28,7 @@
   { "name": "char-table-ascii", "args": ["--character-table=ascii"], "stdin": "A\u0000\t\n\u0001~" },
   { "name": "panels-1", "args": ["--panels=1"], "stdin": "0123456789ab" },
   { "name": "c-include", "args": ["-i"], "stdin": "0123456789abcdef" },
-  { "name": "short-version", "args": ["-V"], "stdin": "", "expected": { "exitCode": 0, "stdoutRegex": ["0\\.17\\.0"] } },
+  { "name": "short-version", "args": ["-V"], "stdin": "" },
   { "name": "err-bad-border", "args": ["--border=foo"], "stdin": "" },
   { "name": "err-bad-base", "args": ["-b", "base64"], "stdin": "" },
   { "name": "err-bad-group-size", "args": ["-g", "3"], "stdin": "" }

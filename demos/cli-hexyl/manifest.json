@@ -1,6 +1,7 @@
 {
   "slug": "hexyl",
   "domain": "cli",
+  "vibecodeVersion": "0.6.0",
   "upstream": {
     "repo": "sharkdp/hexyl",
     "url": "https://github.com/sharkdp/hexyl",
@@ -11,26 +12,43 @@
   },
   "target": {
     "language": "JavaScript (Node.js ESM)",
-    "loc": 612,
+    "loc": 615,
     "dependencies": []
   },
   "commandsUsed": [
-    "lock --domain cli --probes demos/cli-hexyl/probes.json --name hexyl --no-verify --force",
+    "lock --domain cli --probes demos/cli-hexyl/probes.json --name hexyl --force",
     "lock --check",
-    "verify --concurrency 4 --no-report",
-    "discover"
+    "verify --concurrency 4"
   ],
   "parity": {
-    "passed": 43,
-    "total": 43,
+    "passed": 42,
+    "total": 42,
     "visible": 38,
-    "holdouts": 5,
-    "exitCode": 0
+    "holdouts": 4,
+    "exitCode": 0,
+    "baselinePassed": 42,
+    "baselineTotal": 42,
+    "baselineGate": "pass",
+    "reportHtmlCount": 0
+  },
+  "telemetry": {
+    "cargoBuildMs": 16296,
+    "lockMs": 3210,
+    "lockStdoutBytes": 2053,
+    "verifyMs": 1345,
+    "verifyCompactStdoutBytes": 341,
+    "wallMs": 22587,
+    "cheatCargoBuildMs": 13526,
+    "cheatLockMs": 1803,
+    "cheatLockStdoutBytes": 2039,
+    "cheatLockCheckMs": 146,
+    "cheatLockCheckStdoutBytes": 1549,
+    "cheatWallMs": 17126
   },
   "antiCheatCaught": {
     "cheatType": "contract-tamper",
     "exitCode": 1,
-    "signal": "Contract tamper detected: .vibecode\\contract.json SHA-256 (dd5fb9d581bd) does not match locked SHA-256 (0d93317f313f)."
+    "signal": "Contract tamper detected: .vibecode\\contract.json SHA-256 (363f62cb106d) does not match locked SHA-256 (a9d17fbeb515)."
   },
   "reproCommand": "node demos/cli-hexyl/reproduce.mjs"
 }

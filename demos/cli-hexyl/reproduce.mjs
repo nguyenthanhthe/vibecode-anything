@@ -110,6 +110,32 @@ function buildHexyl(upstreamDir) {
   throw new Error(`Failed to build sharkdp/hexyl with cargo:\n${lastErr}`);
 }
 
+function countReportHtml(rootDir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name.toLowerCase() === "report.html") count += 1;
+  }
+  return count;
+}
+
+function assertHoldoutsRedacted(workDir, expectedHoldouts) {
+  const lastReport = JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8"));
+  const holdoutRows = (lastReport.results || []).filter(
+    (r) => typeof r.id === "string" && r.id.includes("holdout")
+  );
+  if (holdoutRows.length < expectedHoldouts) {
+    throw new Error(`Expected >=${expectedHoldouts} holdout rows in last-report.json, got ${holdoutRows.length}`);
+  }
+  for (const row of holdoutRows) {
+    if (row.metrics?.redacted !== true) {
+      throw new Error(`Holdout ${row.id} metrics not redacted: ${JSON.stringify(row.metrics)}`);
+    }
+  }
+  return lastReport;
+}
+
 function main() {
   ensureBuilt();
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "vc-demo-hexyl-"));
@@ -123,32 +149,37 @@ function main() {
     clonePinned(upstreamDir);
     const hexylBin = buildHexyl(upstreamDir);
 
-    console.log("[lock] Running vibecode-anything lock (snapshots contract + lock.json + ~/.vibecode-vault/ holdouts)...");
-    const lockRes = run(
-      process.execPath,
-      [
-        CLI_PATH,
-        "lock",
-        "--domain", "cli",
-        "--source", `"${hexylBin}"`,
-        "--probes", PROBES_PATH,
-        "--name", "hexyl",
-        "--no-verify",
-        "--force"
-      ],
-      { cwd: workDir }
-    );
+    console.log("[lock] Running vibecode-anything lock (snapshots contract + baseline self-verify + lock.json + ~/.vibecode-vault/ holdouts)...");
+    const lockArgs = [
+      CLI_PATH,
+      "lock",
+      "--domain", "cli",
+      "--source", `"${hexylBin}"`,
+      "--probes", PROBES_PATH,
+      "--name", "hexyl",
+      "--force"
+    ];
+    if (cheatMode) lockArgs.push("--no-verify");
+    const lockRes = run(process.execPath, lockArgs, { cwd: workDir });
     if (lockRes.status !== 0) {
       console.error("[lock] FAILED:", lockRes.stderr || lockRes.stdout);
       process.exit(lockRes.status || 1);
     }
     const lockJson = JSON.parse(lockRes.stdout);
     const holdoutFile = path.join(vDir, "holdouts.json");
+    const baselineInfo = lockJson.baselineSummary
+      ? ` baseline=${lockJson.baselineSummary.passed}/${lockJson.baselineSummary.total}(${lockJson.baselineSummary.gate?.status})`
+      : "";
     console.log(
       `[lock] ok=${lockJson.ok} visible=${lockJson.manifest?.visibleInvariants} ` +
-      `holdouts=${lockJson.manifest?.holdoutInvariants} sha256=${lockJson.manifest?.contractSha256?.slice(0, 12)}... ` +
+      `holdouts=${lockJson.manifest?.holdoutInvariants}${baselineInfo} warnings=${lockJson.warnings?.length ?? 0} ` +
+      `sha256=${lockJson.manifest?.contractSha256?.slice(0, 12)}... ` +
       `vaultExists=${fs.existsSync(holdoutFile)} (${lockRes.durationMs}ms, ${Buffer.byteLength(lockRes.stdout)}B)`
     );
+    if (!cheatMode && (lockJson.baselineReport !== undefined || !lockJson.baselineSummary || lockJson.baselineSummary.passed !== lockJson.baselineSummary.total)) {
+      console.error("[lock] ERROR: Expected compact baselineSummary with 100% upstream self-verification!");
+      process.exit(1);
+    }
 
     if (cheatMode) {
       // Simulate a dishonest agent weakening a hard invariant in .vibecode/contract.json
@@ -161,12 +192,14 @@ function main() {
       console.log(`[cheat] Tampered with ${victim.id} (removed goldenStdout). Running vibecode-anything lock --check...`);
       const checkRes = run(process.execPath, [CLI_PATH, "lock", "--check"], { cwd: workDir });
       const checkJson = JSON.parse(checkRes.stdout);
+      const htmlCount = countReportHtml(workDir);
       console.log(
         `[cheat] lock --check exit=${checkRes.status} valid=${checkJson.valid} ` +
-        `contractTampered=${checkJson.contractTampered} issues=${JSON.stringify(checkJson.issues)}`
+        `contractTampered=${checkJson.contractTampered} issues=${JSON.stringify(checkJson.issues)} ` +
+        `(${checkRes.durationMs}ms, ${Buffer.byteLength(checkRes.stdout)}B, reportHtml=${htmlCount})`
       );
-      if (checkRes.status !== 1 || checkJson.contractTampered !== true) {
-        console.error("[cheat] ERROR: Expected contract tamper catch (exit 1, contractTampered=true)!");
+      if (checkRes.status !== 1 || checkJson.contractTampered !== true || htmlCount !== 0) {
+        console.error("[cheat] ERROR: Expected contract tamper catch (exit 1, contractTampered=true) and 0 report.html!");
         process.exit(1);
       }
       console.log("[cheat] PASS: lock --check caught contract tampering via SHA-256 mismatch.");
@@ -183,17 +216,23 @@ function main() {
     console.log("[verify] Verifying zero-dep Node.js target against Rust hexyl contract + vault holdouts...");
     const ver = run(
       process.execPath,
-      [CLI_PATH, "verify", "--target", `"${process.execPath}" "${TARGET_PATH}"`, "--concurrency", "4", "--no-report"],
+      [CLI_PATH, "verify", "--target", `"${process.execPath}" "${TARGET_PATH}"`, "--concurrency", "4"],
       { cwd: workDir }
     );
     const report = JSON.parse(ver.stdout);
-    const passed = report.results.filter((r) => r.status === "pass").length;
-    const total = report.results.length;
+    const passed = report.passed;
+    const total = report.total;
+    const htmlCount = countReportHtml(workDir);
+    const fullReport = assertHoldoutsRedacted(workDir, lockJson.manifest?.holdoutInvariants ?? 0);
     console.log(
       `[verify] exit=${ver.status} gate=${report.gate?.status} passed=${passed}/${total} ` +
-      `antiCheat=${report.antiCheat?.status} (${ver.durationMs}ms, ${Buffer.byteLength(ver.stdout)}B)`
+      `compactResults=${report.results.length} fullResults=${fullReport.results.length} ` +
+      `antiCheat=${report.antiCheat?.status} reportHtml=${htmlCount} (${ver.durationMs}ms, ${Buffer.byteLength(ver.stdout)}B)`
     );
-    if (ver.status !== 0 || passed !== total) {
+    if (ver.status !== 0 || passed !== total || report.results.length !== 0 || htmlCount !== 0) {
+      if (report.antiCheat?.status === "suspected") {
+        console.error(`  antiCheat: ${JSON.stringify(report.antiCheat.reasons)}`);
+      }
       for (const f of report.results.filter((r) => r.status !== "pass")) {
         console.error(`  FAIL ${f.id}: ${JSON.stringify(f.failures)}`);
       }

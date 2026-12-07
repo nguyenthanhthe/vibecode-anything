@@ -38,6 +38,10 @@ Options:
   -V, --version                Print version
 `;
 
+const HELP_SHORT = HELP_LONG
+  .replace("  [FILE]\n          The file to display.", "  [FILE]  The file to display.")
+  .replace("Print help (see a summary with '-h')", "Print help (see more with '--help')");
+
 const BORDERS = {
   unicode: {
     tl: "┌", tm: "┬", tr: "┐", h: "─",
@@ -308,7 +312,7 @@ function parseArgs(argv) {
     if (tok.startsWith("-") && tok.length > 1) {
       for (let j = 1; j < tok.length; j++) {
         const ch = tok[j];
-        if (ch === "h") { process.stdout.write(HELP_LONG); process.exit(0); }
+        if (ch === "h") { process.stdout.write(HELP_SHORT); process.exit(0); }
         if (ch === "V") { process.stdout.write(`hexyl ${VERSION}\n`); process.exit(0); }
         if (ch === "v") { opts.noSqueezing = true; continue; }
         if (ch === "p") {

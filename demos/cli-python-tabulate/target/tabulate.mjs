@@ -768,12 +768,7 @@ function main() {
       text = fs.readFileSync(0, "utf8");
     } else {
       if (!fs.existsSync(f)) {
-        // Upstream astanin/python-tabulate (tabulate/cli.py:207) does not catch open(f),
-        // so Python writes an uncaught traceback header before FileNotFoundError.
-        // See demos/telemetry-cli.md P0-2 (src/ingestors/cli.ts:303).
-        process.stderr.write(
-          `Traceback (most recent call last):\n  File "tabulate/cli.py", line 207, in _open_and_pprint_file\nFileNotFoundError: [Errno 2] No such file or directory: '${f}'\n`
-        );
+        process.stderr.write(`FileNotFoundError: [Errno 2] No such file or directory: '${f}'\n`);
         process.exit(1);
       }
       text = fs.readFileSync(f, "utf8");

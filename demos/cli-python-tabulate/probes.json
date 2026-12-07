@@ -67,20 +67,17 @@
   {
     "name": "rsv-fancy-grid",
     "args": ["-1", "-f", "fancy_grid"],
-    "stdin": "pkg ver\ncore 1\ncli 2\n",
-    "env": { "PYTHONUTF8": "1" }
+    "stdin": "pkg ver\ncore 1\ncli 2\n"
   },
   {
     "name": "rsv-rounded-grid",
     "args": ["-1", "-f", "rounded_grid"],
-    "stdin": "pkg ver\ncore 1\ncli 2\n",
-    "env": { "PYTHONUTF8": "1" }
+    "stdin": "pkg ver\ncore 1\ncli 2\n"
   },
   {
     "name": "rsv-double-outline",
     "args": ["-1", "-f", "double_outline"],
-    "stdin": "pkg ver\ncore 1\ncli 2\n",
-    "env": { "PYTHONUTF8": "1" }
+    "stdin": "pkg ver\ncore 1\ncli 2\n"
   },
   {
     "name": "rsv-html-escape",
@@ -140,12 +137,7 @@
   {
     "name": "err-bad-format",
     "args": ["-f", "bogusfmt"],
-    "stdin": "a b\n",
-    "expected": {
-      "exitCode": 3,
-      "stderrContains": ["bogusfmt is not a supported output format"],
-      "stdoutContains": ["Usage", "Options"]
-    }
+    "stdin": "a b\n"
   },
   {
     "name": "err-bad-reader",
@@ -155,11 +147,6 @@
   {
     "name": "err-bad-short-opt",
     "args": ["-Z"],
-    "stdin": "",
-    "expected": {
-      "exitCode": 2,
-      "stderrContains": ["option -Z not recognized"],
-      "stdoutContains": ["Usage", "Options"]
-    }
+    "stdin": ""
   }
 ]

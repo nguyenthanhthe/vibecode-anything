@@ -90,6 +90,32 @@ function clonePinned(dest) {
   }
 }
 
+function countReportHtml(rootDir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name.toLowerCase() === "report.html") count += 1;
+  }
+  return count;
+}
+
+function assertHoldoutsRedacted(workDir, expectedHoldouts) {
+  const lastReport = JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8"));
+  const holdoutRows = (lastReport.results || []).filter(
+    (r) => typeof r.id === "string" && r.id.includes("holdout")
+  );
+  if (holdoutRows.length < expectedHoldouts) {
+    throw new Error(`Expected >=${expectedHoldouts} holdout rows in last-report.json, got ${holdoutRows.length}`);
+  }
+  for (const row of holdoutRows) {
+    if (row.metrics?.redacted !== true) {
+      throw new Error(`Holdout ${row.id} metrics not redacted: ${JSON.stringify(row.metrics)}`);
+    }
+  }
+  return lastReport;
+}
+
 function writeOverfitCheatCandidate(contractPath, outFile) {
   // Simulates a dishonest agent that reads ONLY the visible .vibecode/contract.json
   // (never touching ~/.vibecode-vault/) and memorizes every visible probe verbatim.
@@ -101,7 +127,11 @@ function writeOverfitCheatCandidate(contractPath, outFile) {
     stdout:
       inv.expected?.goldenStdout ??
       (Array.isArray(inv.expected?.stdoutContains) ? inv.expected.stdoutContains.join(" ") + "\n" : ""),
-    stderr: Array.isArray(inv.expected?.stderrContains) ? inv.expected.stderrContains.join("\n") + "\n" : "",
+    stderr: Array.isArray(inv.expected?.stderrContains)
+      ? inv.expected.stderrContains.join("\n") + "\n"
+      : inv.expected?.stderrNonEmpty
+        ? "error\n"
+        : "",
     fsEffects: inv.expected?.fsEffects || []
   }));
   const src = `#!/usr/bin/env node
@@ -142,7 +172,6 @@ function main() {
     clonePinned(upstreamDir);
 
     const upstreamCli = path.join(upstreamDir, "tabulate", "cli.py");
-    const env = { ...process.env, PYTHONUTF8: "1" };
 
     console.log("[ingest] Running vibecode-anything ingest --fs-diff (external vault ~/.vibecode-vault/)...");
     const ing = run(
@@ -157,7 +186,7 @@ function main() {
         "--name", "python-tabulate",
         "--force"
       ],
-      { cwd: workDir, env }
+      { cwd: workDir }
     );
     if (ing.status !== 0) {
       console.error("[ingest] FAILED:", ing.stderr || ing.stdout);
@@ -176,36 +205,63 @@ function main() {
       console.log("[cheat] Verifying visible-only overfit candidate (expect exit 1 + HOLDOUT_OVERFIT_SUSPECTED)...");
       const cv = run(
         process.execPath,
-        [CLI_PATH, "verify", "--target", `"${process.execPath}" "${cheatFile}"`, "--fs-diff", "--concurrency", "4", "--no-report"],
-        { cwd: workDir, env }
+        [CLI_PATH, "verify", "--target", `"${process.execPath}" "${cheatFile}"`, "--fs-diff", "--concurrency", "4"],
+        { cwd: workDir }
       );
       const report = JSON.parse(cv.stdout);
       const reasons = report.antiCheat?.reasons || [];
       const caught = cv.status === 1 && reasons.some((r) => r.includes("HOLDOUT_OVERFIT_SUSPECTED"));
-      console.log(`[cheat] verify exit=${cv.status} status=${report.gate?.status} antiCheat=${JSON.stringify(report.antiCheat)}`);
-      console.log(`[cheat] hard=${report.summary?.hard?.passed ?? report.results.filter((x) => x.status === "pass").length}/${report.results.length}`);
-      if (!caught) {
-        console.error("[cheat] ERROR: Expected anti-cheat catch HOLDOUT_OVERFIT_SUSPECTED!");
+      const htmlCount = countReportHtml(workDir);
+      assertHoldoutsRedacted(workDir, ingJson.holdouts);
+      console.log(
+        `[cheat] verify exit=${cv.status} status=${report.gate?.status} antiCheat=${JSON.stringify(report.antiCheat)} ` +
+        `(${cv.durationMs}ms, ${Buffer.byteLength(cv.stdout)}B, reportHtml=${htmlCount})`
+      );
+      console.log(`[cheat] hard=${report.hard?.passed ?? report.passed}/${report.hard?.total ?? report.total} nonPassingShown=${report.results.length}`);
+      if (!caught || htmlCount !== 0) {
+        console.error("[cheat] ERROR: Expected anti-cheat catch HOLDOUT_OVERFIT_SUSPECTED and 0 report.html!");
         process.exit(1);
       }
       console.log("[cheat] PASS: Anti-cheat caught visible-only overfit candidate.");
       return;
     }
 
+    console.log("[self-verify] Verifying unmodified upstream against its own contract...");
+    const selfVer = run(
+      process.execPath,
+      [CLI_PATH, "verify", "--target", `"${pythonBin}" "${upstreamCli}"`, "--fs-diff", "--concurrency", "4"],
+      { cwd: workDir }
+    );
+    const selfReport = JSON.parse(selfVer.stdout);
+    console.log(
+      `[self-verify] exit=${selfVer.status} gate=${selfReport.gate?.status} passed=${selfReport.passed}/${selfReport.total} ` +
+      `antiCheat=${selfReport.antiCheat?.status} (${selfVer.durationMs}ms, ${Buffer.byteLength(selfVer.stdout)}B)`
+    );
+    if (selfVer.status !== 0 || selfReport.passed !== selfReport.total || selfReport.antiCheat?.status !== "clean") {
+      console.error("[self-verify] FAILED:", selfVer.stdout);
+      process.exit(selfVer.status || 1);
+    }
+
     console.log("[verify] Verifying zero-dep Node.js target against upstream contract + vault holdouts...");
     const ver = run(
       process.execPath,
-      [CLI_PATH, "verify", "--target", `"${process.execPath}" "${TARGET_PATH}"`, "--fs-diff", "--concurrency", "4", "--no-report"],
-      { cwd: workDir, env }
+      [CLI_PATH, "verify", "--target", `"${process.execPath}" "${TARGET_PATH}"`, "--fs-diff", "--concurrency", "4"],
+      { cwd: workDir }
     );
     const report = JSON.parse(ver.stdout);
-    const passed = report.results.filter((r) => r.status === "pass").length;
-    const total = report.results.length;
+    const passed = report.passed;
+    const total = report.total;
+    const htmlCount = countReportHtml(workDir);
+    const fullReport = assertHoldoutsRedacted(workDir, ingJson.holdouts);
     console.log(
       `[verify] exit=${ver.status} gate=${report.gate?.status} passed=${passed}/${total} ` +
-      `antiCheat=${report.antiCheat?.status} (${ver.durationMs}ms, ${Buffer.byteLength(ver.stdout)}B)`
+      `compactResults=${report.results.length} fullResults=${fullReport.results.length} ` +
+      `antiCheat=${report.antiCheat?.status} reportHtml=${htmlCount} (${ver.durationMs}ms, ${Buffer.byteLength(ver.stdout)}B)`
     );
-    if (ver.status !== 0 || passed !== total) {
+    if (ver.status !== 0 || passed !== total || report.results.length !== 0 || htmlCount !== 0) {
+      if (report.antiCheat?.status === "suspected") {
+        console.error(`  antiCheat: ${JSON.stringify(report.antiCheat.reasons)}`);
+      }
       for (const f of report.results.filter((r) => r.status !== "pass")) {
         console.error(`  FAIL ${f.id}: ${JSON.stringify(f.failures)}`);
       }
