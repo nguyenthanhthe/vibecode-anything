@@ -319,6 +319,49 @@ function compareMcpInputSchema(
     }
   }
 
+  if (mode === "exact") {
+    const scalarConstraints = [
+      "minimum",
+      "maximum",
+      "exclusiveMinimum",
+      "exclusiveMaximum",
+      "multipleOf",
+      "minItems",
+      "maxItems",
+      "uniqueItems",
+      "minLength",
+      "maxLength",
+      "pattern",
+      "format"
+    ] as const;
+    for (const key of scalarConstraints) {
+      if (Object.prototype.hasOwnProperty.call(exp, key) && exp[key] !== undefined) {
+        if (stableStringify(exp[key]) !== stableStringify(act[key])) {
+          issues.push(`${label}.${key} expected ${JSON.stringify(exp[key])}, got ${JSON.stringify(act[key])}`);
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(exp, "additionalProperties") && exp.additionalProperties !== undefined) {
+      if (typeof exp.additionalProperties === "boolean") {
+        if (act.additionalProperties !== exp.additionalProperties) {
+          issues.push(
+            `${label}.additionalProperties expected ${JSON.stringify(exp.additionalProperties)}, got ${JSON.stringify(act.additionalProperties)}`
+          );
+        }
+      } else if (isPlainObjectSafe(exp.additionalProperties)) {
+        issues.push(
+          ...compareMcpInputSchema(
+            exp.additionalProperties as JsonSchema,
+            isPlainObjectSafe(act.additionalProperties) ? (act.additionalProperties as JsonSchema) : undefined,
+            `${label}.additionalProperties`,
+            mode,
+            depth + 1
+          )
+        );
+      }
+    }
+  }
+
   return issues;
 }
 
@@ -460,15 +503,31 @@ export async function verifyInvariant(
   }
 
   const clientFactory = deps.mcpClientFactory ?? connectMcpClient;
+  const canPool =
+    Boolean(deps.getPooledMcpClient) &&
+    !deps.mcpClientFactory &&
+    op !== "raw" &&
+    expected.mustSurviveAfter !== true;
+  const poolKey = canPool
+    ? stableStringify({
+        command: commandTokens,
+        cwd: resolvedCwd || "",
+        env: input.env || null,
+        framing: input.framing || null,
+        protocolVersion: input.protocolVersion || null,
+        clientInfo: input.clientInfo || null
+      })
+    : "";
 
   let client: McpClient | null = null;
+  let usingPooled = false;
   const failures: string[] = [];
   const diff: Record<string, unknown> = {};
   let opDurationMs = 0;
   let candidateOutputForHash: unknown = undefined;
 
-  try {
-    client = await clientFactory({
+  const createFreshClient = async (): Promise<McpClient> =>
+    await clientFactory({
       command: commandTokens,
       ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
       ...(input.env !== undefined ? { env: input.env } : {}),
@@ -478,7 +537,22 @@ export async function verifyInvariant(
       ...(input.clientInfo !== undefined ? { clientInfo: input.clientInfo } : {})
     });
 
-    const initRes = await client.initialize();
+  try {
+    let initRes: Awaited<ReturnType<McpClient["initialize"]>>;
+    if (canPool && deps.getPooledMcpClient) {
+      usingPooled = true;
+      client = await deps.getPooledMcpClient(poolKey, async () => {
+        const c = await createFreshClient();
+        const ir = await c.initialize();
+        (c as unknown as { __cachedInitRes?: typeof ir }).__cachedInitRes = ir;
+        return c;
+      });
+      const cached = (client as unknown as { __cachedInitRes?: typeof initRes }).__cachedInitRes;
+      initRes = cached ?? (await client.initialize());
+    } else {
+      client = await createFreshClient();
+      initRes = await client.initialize();
+    }
 
     if (op === "handshake") {
       opDurationMs = initRes.durationMs;
@@ -588,6 +662,12 @@ export async function verifyInvariant(
                 toolDiffs.push({ name: expTool.name, requiredArgs: { missing, extra } });
               }
             }
+            if (mode === "exact" && typeof expTool.title === "string" && expTool.title.length > 0) {
+              if (actTool.title !== expTool.title) {
+                failures.push(`tool(${expTool.name}).title expected ${JSON.stringify(expTool.title)}, got ${JSON.stringify(actTool.title)}`);
+                toolDiffs.push({ name: expTool.name, title: { expected: expTool.title, actual: actTool.title } });
+              }
+            }
             if (expTool.inputSchema && isPlainObjectSafe(expTool.inputSchema)) {
               const schemaIssues = compareMcpInputSchema(
                 expTool.inputSchema,
@@ -598,6 +678,18 @@ export async function verifyInvariant(
               if (schemaIssues.length > 0) {
                 for (const issue of schemaIssues.slice(0, 8)) failures.push(issue);
                 toolDiffs.push({ name: expTool.name, inputSchemaIssues: schemaIssues });
+              }
+            }
+            if (mode === "exact" && expTool.outputSchema && isPlainObjectSafe(expTool.outputSchema)) {
+              const outIssues = compareMcpInputSchema(
+                expTool.outputSchema,
+                actTool.outputSchema,
+                `tool(${expTool.name}).outputSchema`,
+                mode
+              );
+              if (outIssues.length > 0) {
+                for (const issue of outIssues.slice(0, 8)) failures.push(issue);
+                toolDiffs.push({ name: expTool.name, outputSchemaIssues: outIssues });
               }
             }
             if (expTool.inputSchemaSubset !== undefined) {
@@ -982,6 +1074,11 @@ export async function verifyInvariant(
     const scrubbedDiff = Object.keys(diff).length > 0 ? scrubOutcomeDeep(diff, vars, secrets) : undefined;
     const scrubbedMetrics = scrubOutcomeDeep(metrics, vars, secrets);
 
+    if (usingPooled && failures.length > 0 && op === "rpc") {
+      // Optimistic pool mismatch (e.g. stateful MCP server): retry once on an isolated fresh session.
+      return verifyInvariant(invariant, ctx, { ...deps, getPooledMcpClient: undefined, dropPooledMcpClient: undefined });
+    }
+
     return {
       status,
       score: status === "pass" ? 1 : 0,
@@ -990,9 +1087,13 @@ export async function verifyInvariant(
       metrics: scrubbedMetrics
     };
   } catch (err: unknown) {
+    if (usingPooled && deps.dropPooledMcpClient) {
+      await deps.dropPooledMcpClient(poolKey);
+      return verifyInvariant(invariant, ctx, { ...deps, getPooledMcpClient: undefined, dropPooledMcpClient: undefined });
+    }
     throw scrubThrownError(err, vars, secrets);
   } finally {
-    if (client) {
+    if (client && !usingPooled) {
       await client.close();
     }
   }

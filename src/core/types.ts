@@ -31,18 +31,7 @@ export type AdbExecFn = (
 export type IngestDomain =
   | Domain
   | "script"
-  | "url"
-  | "rea"
-  | "cli-anything"
-  | "postman"
-  | "curl"
-  | "graphql"
-  | "http-file"
-  | "insomnia"
-  | "bruno"
-  | "asyncapi"
-  | "proto"
-  | "openrpc";
+  | "url";
 
 export type InvariantSeverity = "hard" | "soft";
 
@@ -70,7 +59,7 @@ export type InvariantType =
 
 export type SoftGateMode = "warn" | "fail";
 
-export type NormalizeMode = "crlf" | "ansi" | "timestamps" | "paths" | "trim";
+export type NormalizeMode = "crlf" | "ansi" | "timestamps" | "paths" | "trim" | "ids" | "uuids";
 
 export type InvariantStatus = "pass" | "fail" | "skipped" | "warn" | "error";
 
@@ -79,6 +68,7 @@ export type GateStatus = "pass" | "pass_with_warnings" | "fail" | "incomplete";
 export type NextAction =
   | "none"
   | "fix_hard_invariants_first"
+  | "investigate_anti_cheat"
   | "add_or_enable_invariants_or_adapters"
   | "review_soft_warnings";
 
@@ -385,12 +375,15 @@ export interface WebInteractiveLandmark {
   role: string;
   tag: string;
   name?: string;
+  altNames?: string[];
 }
 
 export interface FsEffectEntry {
   path: string;
   status: "created" | "modified" | "deleted";
   sha256?: string;
+  normalizedSha256?: string;
+  normalizedSize?: number;
   size?: number;
   preview?: string;
 }
@@ -481,6 +474,17 @@ export interface WebDomAssertion {
   selector: string;
   count?: number;
   minCount?: number;
+  value?: string;
+  textContains?: string;
+  attr?: { name: string; equals: string };
+}
+
+export interface WebStorageAssertion {
+  storage?: "local" | "session";
+  key: string;
+  equals?: string;
+  contains?: string;
+  exists?: boolean;
 }
 
 export interface WebNetworkExpectation {
@@ -537,9 +541,11 @@ export type McpFramingMode = "ndjson" | "content-length" | "auto";
 
 export interface McpToolExpectation {
   name: string;
+  title?: string;
   requiredArgs?: string[];
   inputSchema?: JsonSchema;
   inputSchemaSubset?: unknown;
+  outputSchema?: JsonSchema;
 }
 
 export interface McpResourceExpectation {
@@ -651,7 +657,9 @@ export interface InvariantExpected {
   stdoutRegex?: string[];
   stderrExact?: string | null;
   stderrContains?: string[];
+  stderrNonEmpty?: boolean;
   goldenStdout?: string | null;
+  referenceOutputHash?: string;
   normalize?: NormalizeMode[];
   jsonSchema?: JsonSchema;
   jsonSubset?: unknown;
@@ -669,6 +677,7 @@ export interface InvariantExpected {
   minEvents?: number;
   maxEvents?: number;
   forbidMalformedEvents?: boolean;
+  ignoreEmptyKeepalives?: boolean;
   terminalEvent?: StreamEventExpectation;
   orderedEvents?: StreamEventExpectation[];
   closeCode?: number;
@@ -682,6 +691,8 @@ export interface InvariantExpected {
   visibleText?: string[];
   hiddenText?: string[];
   domAssertions?: WebDomAssertion[];
+  storageAssertions?: WebStorageAssertion[];
+  dialogs?: string[];
   networkCalls?: WebNetworkExpectation[];
   noConsoleErrors?: boolean;
   noUncaughtExceptions?: boolean;
@@ -730,6 +741,7 @@ export interface InvariantExpected {
   textExact?: string;
   textContains?: string[];
   mustSurviveAfter?: boolean;
+  allowSilentDrop?: boolean;
   [key: string]: unknown;
 }
 
@@ -877,6 +889,8 @@ export interface CliProbeSpec {
   stdin?: string;
   env?: Record<string, string | undefined>;
   expected?: InvariantExpected;
+  holdout?: boolean;
+  holdoutHint?: string;
 }
 
 export type McpProbeSpec =
@@ -886,12 +900,16 @@ export type McpProbeSpec =
       method: string;
       params?: unknown;
       expected?: InvariantExpected;
+      holdout?: boolean;
+      holdoutHint?: string;
     }
   | {
       name?: string;
       op: "raw";
       rawFrame: string;
       expected?: InvariantExpected;
+      holdout?: boolean;
+      holdoutHint?: string;
     };
 
 export type ProbeSpec = CliProbeSpec | McpProbeSpec;
@@ -948,8 +966,10 @@ export interface McpRawFrameResult {
 
 export interface McpToolDescriptor {
   name: string;
+  title?: string;
   description?: string;
   inputSchema?: JsonSchema;
+  outputSchema?: JsonSchema;
   annotations?: Record<string, unknown>;
 }
 
@@ -1044,6 +1064,7 @@ export interface WebFlowOption {
   id?: string;
   description?: string;
   startPath?: string;
+  path?: string;
   viewport?: Viewport;
   steps?: WebFlowStep[];
   expected?: InvariantExpected;
@@ -1072,7 +1093,9 @@ export interface IngestOptions {
   name?: string;
   cwd?: string;
   probes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
+  holdoutProbes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
   noDefaultProbes?: boolean;
+  allowDegraded?: boolean;
   device?: string;
   routes?: Array<string | WebRouteOption>;
   flow?: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | null;
@@ -1298,6 +1321,11 @@ export interface VerifyDeps {
     url: string,
     options?: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number }
   ) => Promise<HttpResponseObservation>;
+  /** Internal per-verifyContract shared browser lease (avoids launching Chrome per invariant). */
+  getSharedBrowser?: (pw: PlaywrightLike, featureName?: string) => Promise<PlaywrightBrowserLike>;
+  /** Internal per-verifyContract MCP client pool for stateless/read-only invariants. */
+  getPooledMcpClient?: (key: string, create: () => Promise<McpClient>) => Promise<McpClient>;
+  dropPooledMcpClient?: (key: string) => Promise<void>;
 }
 
 export type OracleFn = (
@@ -1313,7 +1341,7 @@ export interface McpTextContent {
 
 export interface McpToolResult<T = unknown> {
   content: McpTextContent[];
-  structuredContent: T;
+  structuredContent?: T;
   isError?: boolean;
 }
 

@@ -301,7 +301,7 @@ test("repo exports: dogfood self-check on vibecode-anything repo root passes and
   );
 
   const exportNames = new Set((rootInv.expected.exports || []).map((e) => e.name));
-  for (const required of ["ingest", "verifyContract", "writeHtmlReport", "parseYaml"]) {
+  for (const required of ["ingest", "verifyContract", "createCdpPlaywright", "parseYaml"]) {
     assert.ok(exportNames.has(required), `missing expected dogfood export: ${required}`);
   }
 

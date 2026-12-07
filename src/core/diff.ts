@@ -20,6 +20,13 @@ export function normalizeText(text: unknown, modes: readonly string[] = []): str
         out = out.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<TS>");
         out = out.replace(/\b\d{13}\b/g, "<TS_MS>");
         break;
+      case "uuids":
+        out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, "<UUID>");
+        break;
+      case "ids":
+        out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, "<ID>");
+        out = out.replace(/("(?:id|_id|uuid|requestId|traceId)"\s*:\s*)"[^"]{6,64}"/gi, '$1"<ID>"');
+        break;
       case "paths":
         // Normalize Windows paths to POSIX-ish for comparison
         out = out.replace(/[A-Za-z]:\\[^\s"']+/g, (m) => m.replace(/\\/g, "/"));

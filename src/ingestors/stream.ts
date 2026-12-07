@@ -875,6 +875,14 @@ function createIncrementalSseCollector(maxEvents: number): {
   const flush = (truncated: boolean): void => {
     if (!truncated && hasData) {
       const data = dataLines.join("\n");
+      // Skip bare SSE keepalive frames (`data: \n\n` with no explicit `event:` header).
+      if (!hasEvent && data === "") {
+        eventName = undefined;
+        dataLines = [];
+        hasData = false;
+        hasEvent = false;
+        return;
+      }
       let hasJson = false;
       let json: unknown = undefined;
       if (data.trim()) {
@@ -1033,7 +1041,7 @@ function createIncrementalNdjsonCollector(maxEvents: number): {
   };
 }
 
-async function probeHttpStreamLive(
+export async function probeHttpStreamLive(
   url: URL,
   method: string,
   headers: Record<string, string>,
@@ -2055,27 +2063,33 @@ export async function ingest(options: IngestOptions = {}, _deps: IngestDeps = {}
     probes.push(parseStreamProbeSpec(rawProbe));
   }
 
-  if (
-    options.flow &&
-    !Array.isArray(options.flow) &&
-    isWebFlowOption(options.flow) &&
-    Array.isArray(options.flow.steps) &&
-    options.flow.steps.length > 0
-  ) {
-    assertSafeProbeValue(options.flow, "Stream flow");
-    const flowSteps = parseWsSteps(options.flow.steps, "Stream flow");
+  if (options.flow !== undefined && options.flow !== null) {
     const rawSourcePath = extractRawPathAndSearch(rawSource);
-    const flowPath =
-      typeof options.flow.startPath === "string" && options.flow.startPath.trim()
-        ? options.flow.startPath.trim()
-        : rawSourcePath;
-    probes.push({
-      kind: "ws_protocol",
-      ...(typeof options.flow.id === "string" && options.flow.id.trim() ? { id: options.flow.id.trim() } : {}),
-      path: flowPath,
-      steps: flowSteps,
-      slug: slugify(["ws-flow", flowPath])
-    });
+    const flowItems = Array.isArray(options.flow) ? options.flow : [options.flow];
+    if (flowItems.length === 0) {
+      throw new VibecodeError("CONFIG_INVALID", "Stream --flow array must contain at least one flow object.");
+    }
+    for (let fi = 0; fi < flowItems.length; fi++) {
+      const item = flowItems[fi];
+      if (!isWebFlowOption(item) || !Array.isArray(item.steps) || item.steps.length === 0) {
+        throw new VibecodeError("CONFIG_INVALID", `Stream --flow[${fi}] must be an object with a non-empty steps array.`);
+      }
+      assertSafeProbeValue(item, `Stream flow[${fi}]`);
+      const flowSteps = parseWsSteps(item.steps, `Stream flow[${fi}]`);
+      const rawPathField =
+        typeof item.path === "string" && item.path.trim()
+          ? item.path.trim()
+          : typeof item.startPath === "string" && item.startPath.trim()
+            ? item.startPath.trim()
+            : rawSourcePath;
+      probes.push({
+        kind: "ws_protocol",
+        ...(typeof item.id === "string" && item.id.trim() ? { id: item.id.trim() } : {}),
+        path: rawPathField,
+        steps: flowSteps,
+        slug: slugify(["ws-flow", item.id || rawPathField])
+      });
+    }
   }
 
   const rawSourcePath = extractRawPathAndSearch(rawSource);
@@ -2180,9 +2194,66 @@ export async function ingest(options: IngestOptions = {}, _deps: IngestDeps = {}
 
       const orderedCount = Math.min(3, obs.events.length);
       if (orderedCount > 0) {
-        expected.orderedEvents = obs.events
+        if (obs.format === "sse") {
+          expected.ignoreEmptyKeepalives = true;
+        }
+        const builtEvents = obs.events
           .slice(0, orderedCount)
           .map((ev) => buildStreamEventExpectation(ev, obs.format, vars, secrets));
+        // 2-sample stability diff on read-only GET streams strips volatile leaf fields (e.g. random ints/timestamps) while keeping jsonSchema.
+        if (method === "GET" && !obs.hitMaxBytes && !probe.expected?.orderedEvents && obs.events.some((e) => e.hasJson || e.data.length > 0)) {
+          try {
+            const obs2 = await probeHttpStreamLive(
+              probeSanitized.liveUrl,
+              method,
+              liveHeaders,
+              liveBody,
+              probe.format ?? "auto",
+              Math.min(timeoutMs, 1500),
+              maxBytes,
+              Math.max(1, orderedCount),
+              secrets,
+              vars
+            );
+            const stripUnstableLeaves = (a: unknown, b: unknown, depth = 0): unknown => {
+              if (depth > 12) return undefined;
+              if (a === b) return a;
+              if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+                const mapped = a.map((x, idx) => stripUnstableLeaves(x, b[idx], depth + 1));
+                return mapped.every((m) => m !== undefined) ? mapped : undefined;
+              }
+              if (isPlainObjectSafe(a) && isPlainObjectSafe(b)) {
+                const out: Record<string, unknown> = {};
+                for (const [k, v] of Object.entries(a)) {
+                  if (isForbiddenObjectKey(k) || !Object.prototype.hasOwnProperty.call(b, k)) continue;
+                  const kept = stripUnstableLeaves(v, b[k], depth + 1);
+                  if (kept !== undefined) defineOwnProp(out, k, kept);
+                }
+                return Object.keys(out).length > 0 ? out : undefined;
+              }
+              return undefined;
+            };
+            for (let ei = 0; ei < builtEvents.length; ei++) {
+              const e1 = obs.events[ei];
+              const e2 = obs2.events[ei];
+              if (!e2) continue;
+              const rule = builtEvents[ei];
+              if (rule.jsonSubset !== undefined && e2.hasJson) {
+                const stable = stripUnstableLeaves(rule.jsonSubset, e2.json);
+                if (isPlainObjectSafe(stable) && Object.keys(stable).length > 0) {
+                  rule.jsonSubset = stable;
+                } else {
+                  delete rule.jsonSubset;
+                }
+              } else if (rule.dataExact !== undefined && e1.data !== e2.data) {
+                delete rule.dataExact;
+              }
+            }
+          } catch {
+            // Single-shot or slow stream: keep first sample cleanly.
+          }
+        }
+        expected.orderedEvents = builtEvents;
       }
 
       if (!obs.hitMaxEvents && !obs.hitMaxBytes && !obs.timedOut && !obs.sawTrailingIncomplete && obs.events.length > 0) {

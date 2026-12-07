@@ -56,6 +56,8 @@ export interface ParsedMcpProbeSpec {
   rawFrame?: string;
   name?: string;
   expected?: InvariantExpected;
+  holdout?: boolean;
+  holdoutHint?: string;
   slug: string;
 }
 
@@ -176,6 +178,10 @@ function parseProbeObject(raw: Record<string, unknown>): ParsedMcpProbeSpec {
     expected = raw.expected as InvariantExpected;
   }
 
+  const holdout = raw.holdout === true;
+  const holdoutHint =
+    typeof raw.holdoutHint === "string" && raw.holdoutHint.trim() ? raw.holdoutHint.trim() : undefined;
+
   if (raw.op === "raw" || ("rawFrame" in raw && raw.method === undefined)) {
     if (typeof raw.rawFrame !== "string" || raw.rawFrame.includes("\0")) {
       throw new VibecodeError("CONFIG_INVALID", "MCP raw probe requires a string rawFrame without NUL bytes.");
@@ -185,6 +191,8 @@ function parseProbeObject(raw: Record<string, unknown>): ParsedMcpProbeSpec {
       rawFrame: raw.rawFrame,
       ...(name ? { name } : {}),
       ...(expected ? { expected } : {}),
+      ...(holdout ? { holdout: true } : {}),
+      ...(holdoutHint ? { holdoutHint } : {}),
       slug: buildProbeSlug("raw", undefined, undefined, name)
     };
   }
@@ -217,6 +225,8 @@ function parseProbeObject(raw: Record<string, unknown>): ParsedMcpProbeSpec {
     ...(params !== undefined ? { params } : {}),
     ...(name ? { name } : {}),
     ...(expected ? { expected } : {}),
+    ...(holdout ? { holdout: true } : {}),
+    ...(holdoutHint ? { holdoutHint } : {}),
     slug: buildProbeSlug(op, method, params, name)
   };
 }
@@ -582,9 +592,18 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     }
   }
 
-  // Validate explicit probes upfront before spawning.
-  const rawProbes = options.probes === undefined ? [] : Array.isArray(options.probes) ? options.probes : [options.probes];
-  const parsedProbes = rawProbes.map((p) => parseMcpProbeSpec(p));
+  // Validate explicit probes & optional --holdout-probes upfront before spawning.
+  const rawProbesInput = options.probes === undefined ? [] : Array.isArray(options.probes) ? options.probes : [options.probes];
+  const rawHoldoutInput =
+    options.holdoutProbes === undefined
+      ? []
+      : Array.isArray(options.holdoutProbes)
+        ? options.holdoutProbes
+        : [options.holdoutProbes];
+  const parsedProbes = [
+    ...rawProbesInput.map((p) => parseMcpProbeSpec(p)),
+    ...rawHoldoutInput.map((p) => ({ ...parseMcpProbeSpec(p), holdout: true }))
+  ];
 
   const vars = options.vars !== undefined ? validateRuntimeVarsObject(options.vars) : undefined;
   const hasVars = Boolean(vars && Object.keys(vars).length > 0);
@@ -598,12 +617,27 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
   const timeoutMs = deps.timeoutMs;
   const clientFactory = deps.mcpClientFactory ?? connectMcpClient;
 
-  const client: McpClient = await clientFactory({
-    command: commandTokens,
-    ...(options.cwd ? { cwd: options.cwd } : {}),
-    ...(liveEnv ? { env: liveEnv } : {}),
-    ...(timeoutMs !== undefined ? { timeoutMs } : {})
-  });
+  const spawnClient = async (): Promise<McpClient> =>
+    await clientFactory({
+      command: commandTokens,
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      ...(liveEnv ? { env: liveEnv } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {})
+    });
+
+  let client: McpClient = await spawnClient();
+  const ensureAliveClient = async (): Promise<McpClient> => {
+    try {
+      const p = await client.ping();
+      if (p.ok) return client;
+    } catch {
+      // fall through to respawn
+    }
+    try { await client.close(); } catch { /* ignore */ }
+    client = await spawnClient();
+    await client.initialize();
+    return client;
+  };
 
   const invariants: Invariant[] = [];
   const warnings: Diagnostic[] = [];
@@ -707,10 +741,13 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       const toolExpectations = toolsRes.tools.map((t) => {
         const requiredArgs = getToolRequiredArgs(t);
         const sanitizedSchema = t.inputSchema ? sanitizeToolInputSchema(t.inputSchema, vars) : undefined;
+        const sanitizedOutSchema = t.outputSchema ? sanitizeToolInputSchema(t.outputSchema, vars) : undefined;
         return {
           name: t.name,
+          ...(typeof t.title === "string" && t.title ? { title: redactSensitiveText(t.title) } : {}),
           ...(requiredArgs.length > 0 ? { requiredArgs } : {}),
-          ...(sanitizedSchema ? { inputSchema: sanitizedSchema } : {})
+          ...(sanitizedSchema ? { inputSchema: sanitizedSchema } : {}),
+          ...(sanitizedOutSchema ? { outputSchema: sanitizedOutSchema } : {})
         };
       });
       invariants.push({
@@ -831,7 +868,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         probedTools.add(probe.params.name);
       }
 
-      const id = allocateId(`inv-mcp-probe-${probe.slug}`, usedIds);
+      const id = allocateId(probe.holdout ? "inv-mcp-holdout-probe" : `inv-mcp-probe-${probe.slug}`, usedIds);
       const persistedParams =
         probe.params !== undefined ? scrubProbeParamsPreservingVars(probe.params, vars) : undefined;
 
@@ -860,18 +897,50 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       try {
         const liveParams =
           hasVars && probe.params !== undefined ? interpolateRuntimeVars(probe.params, vars!) : probe.params;
-        const rpcRes = await client.request(probe.method!, liveParams);
+        // Isolate each non-readOnly explicit tools/call probe in a fresh session so stateful servers achieve 100% self-parity with verify.
+        const calledToolName =
+          probe.method === "tools/call" && isPlainObjectSafe(probe.params) && typeof probe.params.name === "string"
+            ? probe.params.name
+            : undefined;
+        const calledTool = calledToolName ? toolsRes.tools.find((t) => t.name === calledToolName) : undefined;
+        const isReadOnlyTool =
+          isPlainObjectSafe(calledTool?.annotations) &&
+          calledTool!.annotations.readOnlyHint === true &&
+          calledTool!.annotations.destructiveHint !== true;
+        const shouldIsolate = probe.method === "tools/call" && !isReadOnlyTool;
+        let probeClient = client;
+        let ownsProbeClient = false;
+        if (shouldIsolate) {
+          const fresh = await spawnClient();
+          if (fresh !== client) {
+            ownsProbeClient = true;
+            probeClient = fresh;
+            await probeClient.initialize();
+          }
+        }
+        let rpcRes;
+        let cleanStdout: boolean;
+        try {
+          rpcRes = await probeClient.request(probe.method!, liveParams);
+          cleanStdout = probeClient.getStdoutHygiene().clean;
+        } finally {
+          if (ownsProbeClient) {
+            try { await probeClient.close(); } catch { /* ignore */ }
+          }
+        }
         const expected: InvariantExpected = probe.expected
           ? { ...probe.expected }
-          : buildExpectedFromRpc(rpcRes.result, rpcRes.error, client.getStdoutHygiene().clean, vars);
+          : buildExpectedFromRpc(rpcRes.result, rpcRes.error, cleanStdout, vars);
+        const isHoldoutProbe = probe.holdout === true;
         invariants.push({
           id,
           domain: "mcp",
           type: "mcp_protocol",
           severity: "hard",
-          description: `MCP RPC probe: ${probe.method}${probe.name ? ` (${probe.name})` : ""}`,
-          tags: ["mcp", "probe", "explicit"],
+          description: `${isHoldoutProbe ? "Holdout " : ""}MCP RPC probe: ${probe.method}${probe.name ? ` (${probe.name})` : ""}`,
+          tags: ["mcp", "probe", "explicit", ...(isHoldoutProbe ? ["holdout"] : [])],
           sourceId: "src-1",
+          ...(isHoldoutProbe ? { holdout: true, holdoutHint: probe.holdoutHint || "MCP holdout probe failed" } : {}),
           input: {
             op: "rpc",
             method: probe.method,
@@ -939,11 +1008,101 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       }
     }
 
-    // 8. Verified negative holdout invariants (emitted ONLY if --source satisfies them cleanly)
-    // 8a. Unknown JSON-RPC method
+    // 8. Verified negative holdout invariants (ordered safest-first: 8b -> 8c -> 8a -> 8d; bounded timeout + crash respawn)
+    const negTimeoutMs = Math.min(timeoutMs ?? 2000, 2000);
+    const rawNegTimeoutMs = Math.min(timeoutMs ?? 800, 800);
+
+    // 8b. Unknown tool call (safe; run first so Python mcp==1.4.1 cannot crash on 8a before 8b is captured)
     try {
-      const unknownMethodRes = await client.request("__vibecode_unknown_method_probe__");
-      const pingAfter = await client.ping();
+      const c = await ensureAliveClient();
+      const unknownToolRes = await c.callTool("__vibecode_unknown_tool__", {}, { timeoutMs: negTimeoutMs });
+      const pingAfter = await c.ping({ timeoutMs: negTimeoutMs });
+      const isToolError = isPlainObjectSafe(unknownToolRes.result) && unknownToolRes.result.isError === true;
+      if ((Boolean(unknownToolRes.error) || isToolError) && pingAfter.ok) {
+        invariants.push({
+          id: allocateId("inv-mcp-holdout-unknown-tool", usedIds),
+          domain: "mcp",
+          type: "mcp_protocol",
+          severity: "hard",
+          description: "Holdout MCP probe: unknown tool error handling and server survival",
+          tags: ["mcp", "holdout", "negative"],
+          sourceId: "src-1",
+          holdout: true,
+          holdoutHint: "MCP server failed unknown tool handling",
+          input: {
+            op: "rpc",
+            method: "tools/call",
+            params: { name: "__vibecode_unknown_tool__", arguments: {} },
+            ...(persistedEnv ? { env: persistedEnv } : {}),
+            ...(timeoutMs !== undefined ? { timeoutMs } : {})
+          },
+          expected: {
+            allowToolOrRpcError: true,
+            mustSurviveAfter: true,
+            requireCleanStdout: c.getStdoutHygiene().clean
+          },
+          tolerance: {}
+        });
+      }
+    } catch (err: unknown) {
+      warnings.push({
+        code: "PARSE_WARNING",
+        message: `MCP holdout probe 8b (unknown tool) skipped: ${redactSensitiveText(errorMessage(err))}`
+      });
+    }
+
+    // 8c. Missing tool name parameter (accept -32602, -32600, and TS SDK v1's -32603)
+    try {
+      const c = await ensureAliveClient();
+      const missingToolNameRes = await c.request("tools/call", {}, { timeoutMs: negTimeoutMs });
+      const pingAfter = await c.ping({ timeoutMs: negTimeoutMs });
+      if (
+        missingToolNameRes.error &&
+        (missingToolNameRes.error.code === -32602 ||
+          missingToolNameRes.error.code === -32600 ||
+          missingToolNameRes.error.code === -32603) &&
+        pingAfter.ok
+      ) {
+        const allowedCodes =
+          missingToolNameRes.error.code === -32603 ? [-32602, -32600, -32603] : [-32602, -32600];
+        invariants.push({
+          id: allocateId("inv-mcp-holdout-missing-tool-name", usedIds),
+          domain: "mcp",
+          type: "mcp_protocol",
+          severity: "hard",
+          description: "Holdout MCP probe: missing tool name parameter validation and server survival",
+          tags: ["mcp", "holdout", "negative"],
+          sourceId: "src-1",
+          holdout: true,
+          holdoutHint: "MCP server failed missing tool name validation",
+          input: {
+            op: "rpc",
+            method: "tools/call",
+            params: {},
+            ...(persistedEnv ? { env: persistedEnv } : {}),
+            ...(timeoutMs !== undefined ? { timeoutMs } : {})
+          },
+          expected: {
+            expectRpcError: true,
+            rpcErrorCode: allowedCodes,
+            mustSurviveAfter: true,
+            requireCleanStdout: c.getStdoutHygiene().clean
+          },
+          tolerance: {}
+        });
+      }
+    } catch (err: unknown) {
+      warnings.push({
+        code: "PARSE_WARNING",
+        message: `MCP holdout probe 8c (missing tool name) skipped: ${redactSensitiveText(errorMessage(err))}`
+      });
+    }
+
+    // 8a. Unknown JSON-RPC method (bounded <= 2000ms so Python FastMCP does not stall 10s)
+    try {
+      const c = await ensureAliveClient();
+      const unknownMethodRes = await c.request("__vibecode_unknown_method_probe__", undefined, { timeoutMs: negTimeoutMs });
+      const pingAfter = await c.ping({ timeoutMs: negTimeoutMs });
       if (
         unknownMethodRes.error &&
         (unknownMethodRes.error.code === -32601 || unknownMethodRes.error.code === -32600) &&
@@ -969,100 +1128,30 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
             expectRpcError: true,
             rpcErrorCode: [-32601, -32600],
             mustSurviveAfter: true,
-            requireCleanStdout: client.getStdoutHygiene().clean
+            requireCleanStdout: c.getStdoutHygiene().clean
           },
           tolerance: {}
         });
       }
-    } catch {
-      // Do not emit if reference does not cleanly satisfy it
+    } catch (err: unknown) {
+      warnings.push({
+        code: "PARSE_WARNING",
+        message: `MCP holdout probe 8a (unknown method) skipped: ${redactSensitiveText(errorMessage(err))}`
+      });
     }
 
-    // 8b. Unknown tool call
+    // 8d. Malformed JSON-RPC frame (short <= 400ms wait; supports both -32700 reply and silent-drop survival)
     try {
-      const unknownToolRes = await client.callTool("__vibecode_unknown_tool__", {});
-      const pingAfter = await client.ping();
-      const isToolError = isPlainObjectSafe(unknownToolRes.result) && unknownToolRes.result.isError === true;
-      if ((Boolean(unknownToolRes.error) || isToolError) && pingAfter.ok) {
-        invariants.push({
-          id: allocateId("inv-mcp-holdout-unknown-tool", usedIds),
-          domain: "mcp",
-          type: "mcp_protocol",
-          severity: "hard",
-          description: "Holdout MCP probe: unknown tool error handling and server survival",
-          tags: ["mcp", "holdout", "negative"],
-          sourceId: "src-1",
-          holdout: true,
-          holdoutHint: "MCP server failed unknown tool handling",
-          input: {
-            op: "rpc",
-            method: "tools/call",
-            params: { name: "__vibecode_unknown_tool__", arguments: {} },
-            ...(persistedEnv ? { env: persistedEnv } : {}),
-            ...(timeoutMs !== undefined ? { timeoutMs } : {})
-          },
-          expected: {
-            allowToolOrRpcError: true,
-            mustSurviveAfter: true,
-            requireCleanStdout: client.getStdoutHygiene().clean
-          },
-          tolerance: {}
-        });
-      }
-    } catch {
-      // Do not emit if reference does not cleanly satisfy it
-    }
-
-    // 8c. Missing tool name parameter
-    try {
-      const missingToolNameRes = await client.request("tools/call", {});
-      const pingAfter = await client.ping();
-      if (
-        missingToolNameRes.error &&
-        (missingToolNameRes.error.code === -32602 || missingToolNameRes.error.code === -32600) &&
-        pingAfter.ok
-      ) {
-        invariants.push({
-          id: allocateId("inv-mcp-holdout-missing-tool-name", usedIds),
-          domain: "mcp",
-          type: "mcp_protocol",
-          severity: "hard",
-          description: "Holdout MCP probe: missing tool name parameter validation and server survival",
-          tags: ["mcp", "holdout", "negative"],
-          sourceId: "src-1",
-          holdout: true,
-          holdoutHint: "MCP server failed missing tool name validation",
-          input: {
-            op: "rpc",
-            method: "tools/call",
-            params: {},
-            ...(persistedEnv ? { env: persistedEnv } : {}),
-            ...(timeoutMs !== undefined ? { timeoutMs } : {})
-          },
-          expected: {
-            expectRpcError: true,
-            rpcErrorCode: [-32602, -32600],
-            mustSurviveAfter: true,
-            requireCleanStdout: client.getStdoutHygiene().clean
-          },
-          tolerance: {}
-        });
-      }
-    } catch {
-      // Do not emit if reference does not cleanly satisfy it
-    }
-
-    // 8d. Malformed JSON-RPC frame (executed last so it cannot affect earlier stdout hygiene checks)
-    try {
-      const malformedRes = await client.sendRawFrame("{not-valid-json\n");
-      if (
-        !malformedRes.closedEarly &&
-        !malformedRes.timedOut &&
-        malformedRes.error &&
-        (malformedRes.error.code === -32700 || malformedRes.error.code === -32600)
-      ) {
-        const pingAfter = await client.ping();
-        if (pingAfter.ok) {
+      const c = await ensureAliveClient();
+      const malformedRes = await c.sendRawFrame("{not-valid-json\n", { timeoutMs: rawNegTimeoutMs });
+      if (!malformedRes.closedEarly) {
+        const pingAfter = await c.ping({ timeoutMs: negTimeoutMs });
+        if (
+          pingAfter.ok &&
+          !malformedRes.timedOut &&
+          malformedRes.error &&
+          (malformedRes.error.code === -32700 || malformedRes.error.code === -32600)
+        ) {
           invariants.push({
             id: allocateId("inv-mcp-holdout-malformed-json", usedIds),
             domain: "mcp",
@@ -1077,7 +1166,7 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
               op: "raw",
               rawFrame: "{not-valid-json\n",
               ...(persistedEnv ? { env: persistedEnv } : {}),
-              ...(timeoutMs !== undefined ? { timeoutMs } : {})
+              timeoutMs: rawNegTimeoutMs
             },
             expected: {
               expectRpcError: true,
@@ -1087,24 +1176,52 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
             },
             tolerance: {}
           });
+        } else if (pingAfter.ok && malformedRes.timedOut && !malformedRes.error) {
+          invariants.push({
+            id: allocateId("inv-mcp-holdout-malformed-json", usedIds),
+            domain: "mcp",
+            type: "mcp_protocol",
+            severity: "hard",
+            description: "Holdout MCP probe: malformed JSON-RPC frame survival",
+            tags: ["mcp", "holdout", "negative"],
+            sourceId: "src-1",
+            holdout: true,
+            holdoutHint: "MCP server failed to survive malformed JSON-RPC frame",
+            input: {
+              op: "raw",
+              rawFrame: "{not-valid-json\n",
+              ...(persistedEnv ? { env: persistedEnv } : {}),
+              timeoutMs: rawNegTimeoutMs
+            },
+            expected: {
+              allowSilentDrop: true,
+              mustSurviveAfter: true,
+              requireCleanStdout: false
+            },
+            tolerance: {}
+          });
         }
       }
-    } catch {
-      // Do not emit if reference does not cleanly satisfy it
+    } catch (err: unknown) {
+      warnings.push({
+        code: "PARSE_WARNING",
+        message: `MCP holdout probe 8d (malformed json) skipped: ${redactSensitiveText(errorMessage(err))}`
+      });
     }
 
-    // 9. Explicit raw probes (executed after auto-probes and negative holdouts so raw frames cannot poison hygiene or crash the server before 8d)
+    // 9. Explicit raw probes (respawn client if 8a-8d killed or stalled the server)
     for (const probe of rawProbes) {
-      const id = allocateId(`inv-mcp-probe-${probe.slug}`, usedIds);
+      const id = allocateId(probe.holdout ? "inv-mcp-holdout-probe" : `inv-mcp-probe-${probe.slug}`, usedIds);
       try {
+        const c = await ensureAliveClient();
         const liveRawFrame =
           hasVars && typeof probe.rawFrame === "string"
             ? String(interpolateRuntimeVars(probe.rawFrame, vars!))
             : (probe.rawFrame ?? "");
-        const rawRes = await client.sendRawFrame(liveRawFrame);
+        const rawRes = await c.sendRawFrame(liveRawFrame);
         let survived = false;
         try {
-          const p = await client.ping();
+          const p = await c.ping({ timeoutMs: negTimeoutMs });
           survived = p.ok;
         } catch {
           survived = false;
@@ -1124,14 +1241,16 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
               ...(survived ? { mustSurviveAfter: true } : {}),
               requireCleanStdout: false
             };
+        const isHoldoutProbe = probe.holdout === true;
         invariants.push({
           id,
           domain: "mcp",
           type: "mcp_protocol",
           severity: "hard",
-          description: `MCP raw probe: ${probe.name || id}`,
-          tags: ["mcp", "probe", "explicit"],
+          description: `${isHoldoutProbe ? "Holdout " : ""}MCP raw probe: ${probe.name || id}`,
+          tags: ["mcp", "probe", "explicit", ...(isHoldoutProbe ? ["holdout"] : [])],
           sourceId: "src-1",
+          ...(isHoldoutProbe ? { holdout: true, holdoutHint: probe.holdoutHint || "MCP raw holdout probe failed" } : {}),
           input: {
             op: "raw",
             rawFrame: scrubTextPreservingVars(probe.rawFrame ?? "", vars),
@@ -1150,6 +1269,13 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     }
   } finally {
     await client.close();
+  }
+
+  if (!noDefaultProbes && !invariants.some((inv) => inv.holdout === true)) {
+    warnings.push({
+      code: "PARSE_WARNING",
+      message: "MCP ingest captured 0 holdout invariants; pass --holdout-probes <file.json> for hidden verification coverage."
+    });
   }
 
   const scrubbedWarnings = hasVars

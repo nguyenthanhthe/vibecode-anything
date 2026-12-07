@@ -32,12 +32,90 @@ import type {
 
 const LANDMARK_TAGS = ["header", "nav", "main", "footer", "h1", "h2", "form", "table", "ul"];
 export const INTERACTIVE_LANDMARK_SELECTOR =
-  'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="navigation"], [role="main"], [role="dialog"], [role="tablist"]';
-const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
+  'button, a[href], a[class*="button"], a[class*="btn"], input, select, textarea, [tabindex]:not([tabindex="-1"]), [role="button"], [role="link"], [role="navigation"], [role="main"], [role="dialog"], [role="tablist"]';
+const PLAYWRIGHT_INSTALL_HINT = "Install Google Chrome/Microsoft Edge or run: npm install -D playwright && npx playwright install chromium";
 const MAX_CRAWL_ROUTES = 12;
 const MAX_VISUAL_ROUTES = 3;
 const NOT_FOUND_PROBE_PATH = "/__vibecode_not_found_probe__";
-const STATIC_ASSET_RE = /\.(css|js|mjs|png|jpg|jpeg|webp|svg|ico|woff2?|pdf)$/i;
+const STATIC_ASSET_RE = /\.(css|js|mjs|cjs|map|png|jpg|jpeg|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|mp3|mp4|webm|wasm|pdf)$/i;
+const ANALYTICS_PATH_RE = /\/(?:gtag\/js|g\/collect|analytics\.js|gtm\.js|ga\.js|beacon|pixel)\b/i;
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  times: "×",
+  minus: "−",
+  divide: "÷",
+  radic: "√",
+  plusmn: "±",
+  ndash: "–",
+  mdash: "—",
+  hellip: "…",
+  copy: "©",
+  reg: "®",
+  trade: "™",
+  deg: "°",
+  larr: "←",
+  rarr: "→",
+  uarr: "↑",
+  darr: "↓",
+  bull: "•",
+  middot: "·",
+  laquo: "«",
+  raquo: "»",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”"
+};
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (full, hex, dec, named) => {
+    if (hex) {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    if (dec) {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    const mapped = NAMED_HTML_ENTITIES[String(named).toLowerCase()];
+    return mapped !== undefined ? mapped : full;
+  });
+}
+
+function extractBalancedTagInnerHtml(html: string, tag: string, maxMatches = 32): string[] {
+  const results: string[] = [];
+  const tokenRe = new RegExp(`<(\\/)?${tag}\\b[^>]*>`, "gi");
+  let depth = 0;
+  let contentStart = -1;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(html)) !== null) {
+    const isClose = Boolean(m[1]);
+    const isSelfClosing = !isClose && m[0].endsWith("/>");
+    if (isSelfClosing) continue;
+    if (!isClose) {
+      if (depth === 0) contentStart = m.index + m[0].length;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0 && contentStart >= 0) {
+        results.push(html.slice(contentStart, m.index));
+        contentStart = -1;
+        if (results.length >= maxMatches) break;
+      }
+    }
+  }
+  return results;
+}
 
 type WebRouteInput = WebRouteOption & { timeoutMs?: number };
 type WebIngestOptions = Omit<IngestOptions, "routes"> & {
@@ -63,16 +141,11 @@ function isWebFlowOption(v: unknown): v is WebFlowOption {
 }
 
 function stripTags(html: unknown): string {
-  return String(html)
+  const stripped = String(html)
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/<[^>]+>/g, " ");
+  return decodeHtmlEntities(stripped).replace(/\s+/g, " ").trim();
 }
 
 function extractTitle(html: string): string {
@@ -83,17 +156,13 @@ function extractTitle(html: string): string {
 function extractAllLandmarks(html: string): Array<{ tag: string; text: string }> {
   const landmarks: Array<{ tag: string; text: string }> = [];
   for (const tag of LANDMARK_TAGS) {
-    const re = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "gi");
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(html)) !== null) {
-      landmarks.push({ tag, text: stripTags(m[1]).slice(0, 120) });
+    for (const inner of extractBalancedTagInnerHtml(html, tag)) {
+      landmarks.push({ tag, text: stripTags(inner).slice(0, 120) });
     }
   }
   if (landmarks.length === 0) {
-    const pRe = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = pRe.exec(html)) !== null) {
-      const text = stripTags(m[1]).slice(0, 120);
+    for (const inner of extractBalancedTagInnerHtml(html, "p")) {
+      const text = stripTags(inner).slice(0, 120);
       if (text) landmarks.push({ tag: "p", text });
     }
   }
@@ -103,18 +172,18 @@ function extractAllLandmarks(html: string): Array<{ tag: string; text: string }>
 function extractLandmarks(html: string): WebLandmark[] {
   const landmarks: WebLandmark[] = [];
   for (const tag of LANDMARK_TAGS) {
-    const re = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i");
-    const m = re.exec(html);
-    if (!m) continue;
+    const blocks = extractBalancedTagInnerHtml(html, tag, 1);
+    if (blocks.length === 0) continue;
     const entry: WebLandmark = { tag, required: true };
-    const text = stripTags(m[1]).slice(0, 80);
-    if (text && (tag === "h1" || tag === "h2" || tag === "main")) entry.textContains = text;
+    const text = stripTags(blocks[0]).slice(0, 80);
+    // Align with browser ingest: only freeze heading text on h1/h2, never flatten <main>.
+    if (text && (tag === "h1" || tag === "h2")) entry.textContains = text;
     landmarks.push(entry);
   }
   if (landmarks.length === 0) {
-    const pMatch = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(html);
-    if (pMatch) {
-      const text = stripTags(pMatch[1]).slice(0, 80);
+    const pBlocks = extractBalancedTagInnerHtml(html, "p", 1);
+    if (pBlocks.length > 0) {
+      const text = stripTags(pBlocks[0]).slice(0, 80);
       if (text) landmarks.push({ tag: "p", required: true, textContains: text });
     }
   }
@@ -316,7 +385,7 @@ export async function extractInteractiveLandmarks(page: PlaywrightPageLike): Pro
     .$$eval(INTERACTIVE_LANDMARK_SELECTOR, (nodes) => {
       const interactiveTags = new Set(["button", "a", "input", "select", "textarea"]);
       const allowedRoles = new Set(["button", "link", "navigation", "main", "dialog", "tablist"]);
-      const out: Array<{ role: string; tag: string; name?: string }> = [];
+      const out: WebInteractiveLandmark[] = [];
       const seen = new Set<string>();
 
       for (const el of nodes) {
@@ -357,26 +426,42 @@ export async function extractInteractiveLandmarks(page: PlaywrightPageLike): Pro
             if (inputType === "submit" || inputType === "button" || inputType === "reset") role = "button";
             else if (inputType === "checkbox") role = "checkbox";
             else if (inputType === "radio") role = "radio";
+            else if (inputType === "range") role = "slider";
             else role = "textbox";
           } else {
             role = tag;
           }
         }
 
-        const rawName =
-          el.getAttribute("aria-label") ||
-          el.textContent ||
-          el.getAttribute("placeholder") ||
-          el.getAttribute("name") ||
-          el.getAttribute("value") ||
-          el.getAttribute("title") ||
-          "";
-        const name = String(rawName).replace(/\s+/g, " ").trim().slice(0, 80);
+        const rawCandidates = [
+          el.getAttribute("aria-label"),
+          el.textContent,
+          el.getAttribute("placeholder"),
+          el.getAttribute("name"),
+          el.getAttribute("value"),
+          el.getAttribute("title")
+        ];
+        const names: string[] = [];
+        const seenNames = new Set<string>();
+        for (const c of rawCandidates) {
+          const norm = String(c || "").replace(/\s+/g, " ").trim().slice(0, 80);
+          if (norm && !seenNames.has(norm.toLowerCase())) {
+            seenNames.add(norm.toLowerCase());
+            names.push(norm);
+          }
+        }
+        const name = names[0] || "";
         const key = `${role}|${tag}|${name.toLowerCase()}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push(name ? { role, tag, name } : { role, tag });
-        if (out.length >= 20) break;
+        out.push(
+          name
+            ? names.length > 1
+              ? { role, tag, name, altNames: names.slice(1) }
+              : { role, tag, name }
+            : { role, tag }
+        );
+        if (out.length >= 50) break;
       }
       return out;
     })
@@ -509,13 +594,30 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           const network: Array<{ method: string; pathPattern: string; status: number; contentType?: string }> = [];
           const consoleErrors: string[] = [];
           const pageErrors: string[] = [];
+          const pageOrigin = (() => {
+            try { return new URL(url).origin; } catch { return ""; }
+          })();
           const onResponse = (res: PlaywrightResponseLike): void => {
             try {
               const parsed = new URL(res.url());
+              // Skip cross-origin CDNs/trackers, favicon, analytics, and static asset files.
+              if (pageOrigin && parsed.origin !== pageOrigin) return;
               if (parsed.pathname === "/favicon.ico") return;
+              if (STATIC_ASSET_RE.test(parsed.pathname)) return;
+              if (ANALYTICS_PATH_RE.test(parsed.pathname)) return;
+              const req = res.request() as { method: () => string; resourceType?: () => string };
+              const resType = typeof req.resourceType === "function" ? String(req.resourceType()).toLowerCase() : "";
+              const ct = String(res.headers()?.["content-type"] || "").toLowerCase();
+              if (resType) {
+                if (resType !== "fetch" && resType !== "xhr") return;
+              } else {
+                // Mock response without resourceType: skip HTML document/CSS/JS/font/image responses.
+                if (parsed.pathname === new URL(url).pathname && !ct.includes("json")) return;
+                if (ct && /text\/(?:html|css)|javascript|image\/|font\//.test(ct)) return;
+              }
               network.push({
-                method: res.request().method(),
-                pathPattern: parsed.pathname,
+                method: req.method(),
+                pathPattern: `^${escapeRegExpLiteral(parsed.pathname)}$`,
                 status: res.status(),
                 contentType: res.headers()?.["content-type"]
               });
@@ -631,15 +733,19 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
             } catch { /* ignore dummy non-PNG mock buffers */ }
           }
 
-          const normalizedNet = (page.__networkCalls || network).map(normalizeNetworkEntry);
+          const rawNet = page.__networkCalls || network;
+          const normalizedNet = rawNet.map((entry) => {
+            const norm = normalizeNetworkEntry(entry);
+            return norm;
+          });
           if (normalizedNet.length) {
             invariants.push({
               id: dedupeId(`inv-web-${slug}-network`, usedIds),
               domain: "web",
               type: "web_network",
-              severity: "hard",
-              description: `Route ${route.path} issues expected network calls`,
-              tags: ["web", "network", "hard"],
+              severity: "soft",
+              description: `Route ${route.path} issues expected same-origin API network calls`,
+              tags: ["web", "network", "soft", "auto-inferred"],
               sourceId: "src-1",
               input: { triggerPath: route.path, viewport, waitUntil: route.waitUntil, ...persistedAuthInput },
               expected: { networkCalls: normalizedNet },
@@ -798,36 +904,83 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
       }
     }
 
-    // web flow from CLI --flow <file.json>
-    if (options.flow && !Array.isArray(options.flow) && isWebFlowOption(options.flow)) {
-      const flow = options.flow;
+    // web flow(s) from CLI --flow <file.json> (object or array of flow objects)
+    const rawFlowList = options.flow
+      ? Array.isArray(options.flow)
+        ? options.flow.filter(isWebFlowOption)
+        : isWebFlowOption(options.flow)
+          ? [options.flow]
+          : []
+      : [];
+    if (rawFlowList.length > 0) {
       if (!browser) {
-        warnings.push({
-          code: "ADAPTER_MISSING",
-          message: launchFailureMessage
-            ? `web_flow verification requires Playwright Chromium (${launchFailureMessage}); flow invariant was not emitted.`
-            : "web_flow verification requires Playwright; flow invariant was not emitted.",
-          adapter: "playwright",
-          installHint: PLAYWRIGHT_INSTALL_HINT
-        });
+        const msg = launchFailureMessage
+          ? `web_flow verification requires a headless browser (${launchFailureMessage}); refusing to drop --flow silently.`
+          : "web_flow verification requires Chrome/Edge/Chromium (built-in CDP) or Playwright; refusing to drop --flow silently.";
+        if (options.allowDegraded === true) {
+          warnings.push({
+            code: "ADAPTER_MISSING",
+            message: msg,
+            adapter: "playwright",
+            installHint: PLAYWRIGHT_INSTALL_HINT
+          });
+        } else {
+          throw new VibecodeError("ADAPTER_MISSING", msg, {
+            adapter: "playwright",
+            installHint: PLAYWRIGHT_INSTALL_HINT
+          });
+        }
       } else {
-        invariants.push({
-          id: dedupeId(flow.id || "inv-web-flow", usedIds),
-          domain: "web",
-          type: "web_flow",
-          severity: "hard",
-          description: flow.description || "Interactive web flow matches reference",
-          tags: ["web", "flow", "hard"],
-          sourceId: "src-1",
-          input: {
-            startPath: flow.startPath || "/",
-            viewport: flow.viewport || { width: 1280, height: 720 },
-            steps: Array.isArray(flow.steps) ? flow.steps : [],
-            ...persistedAuthInput
-          },
-          expected: isObject(flow.expected) ? flow.expected : {},
-          tolerance: {}
-        });
+        for (const flow of rawFlowList) {
+          const startPath = flow.startPath || flow.path || "/";
+          const flowViewport = flow.viewport || { width: 1280, height: 720 };
+          const steps = Array.isArray(flow.steps) ? flow.steps : [];
+          const flowInv: Invariant = {
+            id: dedupeId(flow.id || "inv-web-flow", usedIds),
+            domain: "web",
+            type: "web_flow",
+            severity: "hard",
+            description: flow.description || "Interactive web flow matches reference",
+            tags: ["web", "flow", "hard"],
+            sourceId: "src-1",
+            input: {
+              startPath,
+              viewport: flowViewport,
+              steps,
+              ...persistedAuthInput
+            },
+            expected: isObject(flow.expected) ? { ...flow.expected } : {},
+            tolerance: {}
+          };
+          // Validate & differentially snapshot flow against --source when using a real interactive browser.
+          if (pw && steps.length > 0) {
+            try {
+              const { verifyInvariant: verifyWebInv } = await import("../oracles/web.js");
+              const refCheck = await verifyWebInv(
+                flowInv,
+                {
+                  target: source,
+                  cwd,
+                  ...(hasLiveHeaders ? { headers: liveHeaders } : {}),
+                  ...(persistedStorageState ? { storageState: persistedStorageState } : {})
+                },
+                {
+                  playwright: pw,
+                  getSharedBrowser: async () => browser!
+                }
+              );
+              if (refCheck.status === "fail" && refCheck.failures && refCheck.failures.length > 0) {
+                warnings.push({
+                  code: "PARSE_WARNING",
+                  message: `Flow "${flowInv.id}" assertion failed against --source reference: ${refCheck.failures.slice(0, 3).join("; ")}`
+                });
+              }
+            } catch {
+              // Partial mock browser in unit tests may lack interactive methods; keep invariant cleanly.
+            }
+          }
+          invariants.push(flowInv);
+        }
       }
     }
 

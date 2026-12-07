@@ -130,6 +130,9 @@ export async function verifyInvariant(
   for (const needle of expected.stderrContains || []) {
     if (!stderr.includes(needle)) failures.push(`stderr missing ${JSON.stringify(needle)}`);
   }
+  if (expected.stderrNonEmpty === true && stderr.trim().length === 0) {
+    failures.push("stderr expected to be non-empty");
+  }
 
   // golden stdout diff
   if (expected.goldenStdout != null) {
@@ -196,7 +199,9 @@ export async function verifyInvariant(
   if (jsonPathDiffs.length > 0) diff.jsonPaths = redactDeepValue(jsonPathDiffs);
 
   if (useFsDiff && actualEffects !== null) {
-    const fsResult = verifyFsEffects(expected.fsEffects || [], actualEffects);
+    const fsResult = verifyFsEffects(expected.fsEffects || [], actualEffects, {
+      normalizeCrlf: modes.includes("crlf")
+    });
     failures.push(...fsResult.failures);
     if (fsResult.diffs.length > 0) {
       diff.fsEffects = redactDeepValue(fsResult.diffs);
@@ -204,6 +209,12 @@ export async function verifyInvariant(
   }
 
   const safeFailures = failures.map((f) => redactSensitiveText(f));
+  const hashStdout = normalizeText(run.stdout, modes.includes("crlf") ? modes : [...modes, "crlf", "ansi"]);
+  const hashStderr = normalizeText(run.stderr, modes.includes("crlf") ? modes : [...modes, "crlf", "ansi"]);
+  const hasOutput = hashStdout.length > 0 || hashStderr.length > 0;
+  const candidateOutputHash = hasOutput
+    ? sha256Text(JSON.stringify({ exitCode: run.exitCode, stdout: hashStdout, stderr: hashStderr }))
+    : undefined;
 
   return {
     status: safeFailures.length === 0 ? "pass" : "fail",
@@ -213,9 +224,9 @@ export async function verifyInvariant(
     metrics: {
       exitCode: run.exitCode,
       durationMs: run.durationMs,
-      stdoutBytes: (run.stdout || "").length,
-      stderrBytes: (run.stderr || "").length,
-      ...(stdout.length > 0 ? { candidateOutputHash: sha256Text(stdout) } : {})
+      stdoutBytes: Buffer.byteLength(run.stdout || "", "utf8"),
+      stderrBytes: Buffer.byteLength(run.stderr || "", "utf8"),
+      ...(candidateOutputHash ? { candidateOutputHash } : {})
     }
   };
 }

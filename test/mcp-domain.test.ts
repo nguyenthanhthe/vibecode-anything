@@ -582,21 +582,7 @@ test(
       assert.equal((ver.json?.gate as { passed?: boolean })?.passed, true);
       assert.equal((ver.json?.hard as { parity?: number })?.parity, 1);
       assert.equal(fs.existsSync(fx.destructiveSentinelPath), false, "destructive tool must NEVER be invoked during verify");
-
-      const lint = await runCli(["lint", "--strength"], workDir, vaultDir);
-      assert.equal(lint.status, 0, `lint --strength failed:\n${lint.stdout}\n${lint.stderr}`);
-      assert.equal(lint.json?.ok, true);
-
-      const exp = await runCli(["export-tests", "--format", "node-test"], workDir, vaultDir);
-      assert.equal(exp.status, 0, `export-tests failed:\n${exp.stdout}\n${exp.stderr}`);
-      assert.equal(exp.json?.ok, true);
-      assert.equal(exp.json?.exportedCount, 0);
-      assert.ok(Number(exp.json?.skippedCount) >= 5);
-      const skippedIds = exp.json?.skippedIds as string[];
-      assert.ok(Array.isArray(skippedIds) && skippedIds.includes("inv-mcp-handshake"));
-      for (const hid of holdouts.map((h) => h.id)) {
-        assert.equal(skippedIds.includes(hid), false, `export-tests must not leak holdout id ${hid}`);
-      }
+      assert.equal(fs.existsSync(path.join(workDir, ".vibecode", "report.html")), false, "v0.6 must not generate report.html");
     } finally {
       cleanupDir(tmp);
     }
@@ -729,9 +715,10 @@ test(
       );
       assert.equal(cmpSave.status, 0, `compare --save failed:\n${cmpSave.stdout}\n${cmpSave.stderr}`);
       assert.equal(cmpSave.json?.saved, true);
-      for (const rel of ["contract.json", "SPEC.md", "last-report.json", "report.html"]) {
+      for (const rel of ["contract.json", "SPEC.md", "last-report.json"]) {
         assert.equal(fs.existsSync(path.join(saveDir, ".vibecode", rel)), true, `missing .vibecode/${rel}`);
       }
+      assert.equal(fs.existsSync(path.join(saveDir, ".vibecode", "report.html")), false, "v0.6 must not write report.html");
 
       // Verify broken candidate against saved contract -> fail -> diagnose --brief
       const verFail = await runCli(["verify", "--target", fx.brokenCandCmd, "--strict"], saveDir, vaultDir);
@@ -789,9 +776,12 @@ test(
         assert.equal(initRes.jsonrpc, "2.0");
         mcp.notify("notifications/initialized");
 
+        const parseMcp = (resp: { result?: unknown }): Record<string, unknown> =>
+          JSON.parse(((resp.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}") as Record<string, unknown>;
+
         const toolsList = await mcp.request("tools/list");
         const toolNames = ((toolsList.result as { tools?: Array<{ name: string }> })?.tools || []).map((t) => t.name);
-        assert.equal(toolNames.length, 11, "MCP server must keep the exact 11 existing tools");
+        assert.equal(toolNames.length, 6, "MCP v0.6 server exposes 6 core tools");
 
         const cmpCall = await mcp.request("tools/call", {
           name: "vibecode_compare",
@@ -802,7 +792,8 @@ test(
             save: false
           }
         });
-        const cmpData = (cmpCall.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        assert.equal((cmpCall.result as { structuredContent?: unknown })?.structuredContent, undefined);
+        const cmpData = parseMcp(cmpCall);
         assert.equal(cmpData?.ok, true);
         assert.equal(cmpData?.saved, false);
         assert.equal((cmpData?.summary as { parity?: number })?.parity, 1);
@@ -816,7 +807,7 @@ test(
             force: true
           }
         });
-        const ingData = (ingCall.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        const ingData = parseMcp(ingCall);
         assert.equal(ingData?.ok, true);
         assert.equal(ingData?.domain, "mcp");
 
@@ -827,7 +818,7 @@ test(
             strict: true
           }
         });
-        const verBrokenData = (verBroken.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        const verBrokenData = parseMcp(verBroken);
         assert.equal((verBrokenData?.gate as { passed?: boolean })?.passed, false);
 
         const diagCall = await mcp.request("tools/call", {
@@ -836,7 +827,7 @@ test(
             briefOnly: true
           }
         });
-        const diagData = (diagCall.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        const diagData = parseMcp(diagCall);
         assert.equal(diagData?.ok, false);
         assert.ok(Number(diagData?.totalDiagnosed) > 0);
         assert.ok(typeof diagData?.repairBrief === "string" && diagData.repairBrief.length > 0);
@@ -848,7 +839,7 @@ test(
             strict: true
           }
         });
-        const verPassData = (verPass.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        const verPassData = parseMcp(verPass);
         assert.equal((verPassData?.gate as { passed?: boolean })?.passed, true);
         assert.equal((verPassData?.hard as { parity?: number })?.parity, 1);
       } finally {
@@ -858,6 +849,8 @@ test(
       // 2. vibecode_lock + check=true via stdio MCP in a fresh lockDir
       const mcpLock = startMcpStdio(lockDir, vaultDir);
       try {
+        const parseLock = (resp: { result?: unknown }): Record<string, unknown> =>
+          JSON.parse(((resp.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}") as Record<string, unknown>;
         await mcpLock.request("initialize", {
           protocolVersion: "2025-06-18",
           capabilities: {},
@@ -873,7 +866,7 @@ test(
             force: true
           }
         });
-        const lockData = (lockCall.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        const lockData = parseLock(lockCall);
         assert.equal(lockData?.ok, true);
 
         const checkCall = await mcpLock.request("tools/call", {
@@ -882,7 +875,7 @@ test(
             check: true
           }
         });
-        const checkData = (checkCall.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        const checkData = parseLock(checkCall);
         assert.equal(checkData?.valid, true);
         assert.equal(checkData?.contractTampered, false);
       } finally {
@@ -909,7 +902,15 @@ test(
     fs.mkdirSync(vaultDir, { recursive: true });
 
     try {
-      const selfMcpCmd = `${quote(process.execPath)} ${quote(CLI)} mcp`;
+      const targetFixtureDir = path.join(tmp, "target-fixture");
+      fs.mkdirSync(targetFixtureDir, { recursive: true });
+      const selfMcpWrapper = path.join(tmp, "self-mcp.mjs");
+      fs.writeFileSync(
+        selfMcpWrapper,
+        `import { spawnSync } from "node:child_process";\nconst r = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(CLI)}, "mcp"], { cwd: ${JSON.stringify(targetFixtureDir)}, stdio: "inherit" });\nprocess.exit(r.status ?? 0);\n`,
+        "utf8"
+      );
+      const selfMcpCmd = `${quote(process.execPath)} ${quote(selfMcpWrapper)}`;
 
       // 1. Ephemeral CLI compare --domain mcp --pretty -> exit 0, zero .vibecode/ residue
       const cmp = await runCli(
@@ -950,7 +951,9 @@ test(
             target: selfMcpCmd
           }
         });
-        const cmpData = (cmpCall.result as { structuredContent?: Record<string, unknown> })?.structuredContent;
+        const cmpData = JSON.parse(
+          ((cmpCall.result as { content?: Array<{ text: string }> })?.content?.[0]?.text) || "{}"
+        ) as Record<string, unknown>;
         assert.equal(cmpData?.ok, true);
         assert.equal(cmpData?.saved, false);
         assert.equal((cmpData?.summary as { parity?: number })?.parity, 1);

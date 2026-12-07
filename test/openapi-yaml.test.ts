@@ -419,7 +419,9 @@ test("E2E: OpenAPI 3.0 .yaml auto-detects as api, ingests $ref + allOf + params 
     const ingested = await ingest({ source: yamlFile, cwd: tmp, includeMutating: true });
     assert.equal(ingested.domain, "api");
     assert.equal(ingested.sources[0].kind, "openapi");
-    assert.equal(ingested.invariants.length, 2);
+    const visibleInvs = ingested.invariants.filter((i) => !i.holdout);
+    assert.equal(visibleInvs.length, 2);
+    assert.ok(ingested.invariants.some((i) => i.holdout && i.expected.status === 404), "synthesizes live 404 holdout");
 
     const getInv = ingested.invariants.find((i) => i.input.method === "GET");
     const postInv = ingested.invariants.find((i) => i.input.method === "POST");
@@ -445,14 +447,14 @@ test("E2E: OpenAPI 3.0 .yaml auto-detects as api, ingests $ref + allOf + params 
     // 4. Verify contract against passing target server
     const passReport = await verifyContract(contract, { target: goodServer.baseUrl, cwd: tmp });
     assert.equal(passReport.gate.passed, true, JSON.stringify(passReport.results));
-    assert.equal(passReport.hard.passed, 2, JSON.stringify(passReport.results));
+    assert.equal(passReport.hard.passed, ingested.invariants.length, JSON.stringify(passReport.results));
     assert.equal(passReport.hard.failed, 0);
 
     // 5. Verify contract against mutant server -> must fail JSON schema checks
     const failReport = await verifyContract(contract, { target: mutantServer.baseUrl, cwd: tmp });
     assert.equal(failReport.gate.passed, false, JSON.stringify(failReport.results));
     assert.equal(failReport.hard.failed, 2, JSON.stringify(failReport.results));
-    for (const r of failReport.results) {
+    for (const r of failReport.results.filter((x) => x.id === getInv.id || x.id === postInv.id)) {
       assert.equal(r.status, "fail");
       assert.ok(
         r.failures?.some((f) => /jsonSchema/i.test(f)),

@@ -127,7 +127,7 @@ export interface LockProjectResult {
   ok: boolean;
   manifest: LockManifest;
   contractPath: string;
-  lockPath: string;
+  lockPath?: string;
   specPath?: string;
   baselineReport?: ParityReport;
   warnings: string[];
@@ -547,20 +547,53 @@ function resolveSafeWorkspaceFile(
   return { posixRel, realPath };
 }
 
+function resolveSafeExternalSourceFile(
+  candidatePath: string,
+  maxBytes?: number
+): { label: string; realPath: string } | null {
+  if (typeof candidatePath !== "string" || STRICT_CONTROL_CHARS_RE.test(candidatePath)) return null;
+  const trimmed = candidatePath.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) return null;
+  if (trimmed.replace(/\\/g, "/").split("/").includes("..")) return null;
+  let realPath: string;
+  let stat: fs.Stats;
+  try {
+    realPath = fs.realpathSync(trimmed);
+    if (isInsideVaultDirectory(trimmed) || isInsideVaultDirectory(realPath)) return null;
+    stat = fs.statSync(realPath);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile() || (typeof maxBytes === "number" && stat.size > maxBytes)) return null;
+  const baseName = path.basename(realPath);
+  if (!baseName || isSecretOrExcludedRelativePath(baseName)) return null;
+  const pathHash = crypto.createHash("sha256").update(process.platform === "win32" ? realPath.toLowerCase() : realPath, "utf8").digest("hex").slice(0, 8);
+  return { label: `external/${pathHash}-${baseName}`, realPath };
+}
+
 export function computeWorkspaceFingerprint(
   cwd: string,
-  extraFiles: string[] = []
+  extraFiles: string[] = [],
+  options: { allowExternalFiles?: boolean; fallbackRef?: string } = {}
 ): { sha256: string; files: string[] } {
   const rootDir = path.resolve(cwd);
   const rootReal = resolveCanonicalDir(rootDir);
   const selected = new Map<string, string>();
 
-  const tryAdd = (candidate: string): void => {
+  const tryAdd = (candidate: string, allowExternal = false): void => {
     if (selected.size >= MAX_FINGERPRINT_FILES) return;
     const resolved = resolveSafeWorkspaceFile(rootDir, rootReal, candidate, MAX_FINGERPRINT_FILE_BYTES);
-    if (!resolved) return;
-    if (!selected.has(resolved.posixRel)) {
-      selected.set(resolved.posixRel, resolved.realPath);
+    if (resolved) {
+      if (!selected.has(resolved.posixRel)) {
+        selected.set(resolved.posixRel, resolved.realPath);
+      }
+      return;
+    }
+    if (allowExternal) {
+      const ext = resolveSafeExternalSourceFile(candidate, MAX_FINGERPRINT_FILE_BYTES);
+      if (ext && !selected.has(ext.label)) {
+        selected.set(ext.label, ext.realPath);
+      }
     }
   };
 
@@ -569,7 +602,7 @@ export function computeWorkspaceFingerprint(
   }
 
   for (const extra of extraFiles) {
-    if (typeof extra === "string") tryAdd(extra);
+    if (typeof extra === "string") tryAdd(extra, options.allowExternalFiles === true);
   }
 
   const pkg = readPackageJsonSafe(rootDir, rootReal);
@@ -596,6 +629,10 @@ export function computeWorkspaceFingerprint(
     hash.update(`${rel}\0${buf.length}\0`, "utf8");
     hash.update(buf);
     hash.update("\n", "utf8");
+  }
+
+  if (hashedFiles.length === 0 && typeof options.fallbackRef === "string" && options.fallbackRef.length > 0) {
+    hash.update(`source-ref\0${options.fallbackRef}\n`, "utf8");
   }
 
   return {
@@ -932,7 +969,12 @@ function hasSensitiveHeaders(headers: Record<string, string> | undefined): boole
 
 function hasDangerousShellMetachars(value: string): boolean {
   if (CONTROL_CHAR_RE.test(value)) return true;
-  if (/[`$;|<>'\\!()]/.test(value)) return true;
+  if (/[`$;|<>'!()]/.test(value)) return true;
+  // Allow Windows path backslashes (e.g. C:\dir\tool.exe) while blocking trailing/escape abuse.
+  if (value.includes("\\")) {
+    const isSafeWinPathValue = /^[A-Za-z0-9_./:\\@ +"-]+$/.test(value) && !value.includes("\\\\\\");
+    if (!isSafeWinPathValue) return true;
+  }
   if (/%[A-Za-z_][A-Za-z0-9_]*%/.test(value)) return true;
   if (value.includes("&")) {
     // Allow `&` strictly inside an HTTP(S) or WS(S) URL query string (`?k=v&k2=v2`) with no adjacent whitespace.
@@ -949,8 +991,8 @@ function hasDangerousShellMetachars(value: string): boolean {
   if (value.includes('"')) {
     const quoteCount = (value.match(/"/g) ?? []).length;
     if (quoteCount % 2 !== 0) return true;
-    // Allow quotes only for clean space-wrapping path tokens (e.g. `node "bin/my cli.mjs"`).
-    if (!/^[A-Za-z0-9_./:@ +-]+(?:"[A-Za-z0-9_./:@ +-]+"[A-Za-z0-9_./:@ +-]*)+$/.test(value)) {
+    // Allow quotes only for clean space-wrapping path tokens (e.g. `node "C:\bin\my cli.mjs"`).
+    if (!/^[A-Za-z0-9_./:\\@ +-]*(?:"[A-Za-z0-9_./:\\@ +-]+"[A-Za-z0-9_./:\\@ +-]*)+$/.test(value)) {
       return true;
     }
   }
@@ -1229,7 +1271,13 @@ async function lockProjectUnlocked(
     }
   }
 
-  const fingerprint = computeWorkspaceFingerprint(rootDir, extraFingerprintFiles);
+  const fingerprint = computeWorkspaceFingerprint(rootDir, extraFingerprintFiles, {
+    allowExternalFiles: true,
+    fallbackRef: redactedSource
+  });
+  if (fingerprint.files.length === 0) {
+    warnings.push("No local source files found to fingerprint; sourceFingerprint tracks the source reference.");
+  }
 
   let baselineVerified = false;
   let baselineGate: LockBaselineGate = "unverified";
@@ -1351,7 +1399,7 @@ async function lockProjectUnlocked(
     ok,
     manifest,
     contractPath,
-    lockPath,
+    ...(ok ? { lockPath } : {}),
     ...(specPath ? { specPath } : {}),
     ...(baselineReport ? { baselineReport } : {}),
     warnings,
@@ -1697,7 +1745,16 @@ export function checkLockStatus(cwd = process.cwd()): LockCheckResult {
     }
   }
 
-  const currentFingerprint = computeWorkspaceFingerprint(rootDir, manifest.fingerprintedFiles);
+  const extraCheckFiles = [
+    ...manifest.fingerprintedFiles.filter((f) => !f.startsWith("external/")),
+    ...collectCommandFileCandidates(manifest.source),
+    ...(manifest.target ? collectCommandFileCandidates(manifest.target) : [])
+  ];
+  const hasExternalEntries = manifest.fingerprintedFiles.some((f) => f.startsWith("external/"));
+  const currentFingerprint = computeWorkspaceFingerprint(rootDir, extraCheckFiles, {
+    allowExternalFiles: hasExternalEntries,
+    fallbackRef: manifest.source
+  });
   const sourceChanged =
     currentFingerprint.sha256.toLowerCase() !== manifest.sourceFingerprint.toLowerCase();
 

@@ -2,12 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { formatCommandSpecForDisplay, resolveCommandTokens } from "../core/config.js";
+import { normalizeText } from "../core/diff.js";
 import { splitCommand } from "../core/exec.js";
 import {
   DETERMINISTIC_CLI_ENV,
   diffFsSnapshots,
   resolveCommandForSandbox,
   runSandboxedCommand,
+  sha256Text,
   takeFsSnapshot
 } from "../core/fs-snapshot.js";
 import { VibecodeError, errorMessage } from "../core/errors.js";
@@ -40,25 +42,51 @@ interface CliProbeEntry {
   expected?: InvariantExpected;
   explicit?: boolean;
   subcommand?: boolean;
+  holdout?: boolean;
+  holdoutHint?: string;
 }
+
+const BRITTLE_STDERR_RE =
+  /^\s*Traceback \(most recent call last\):|\bnode:internal\/|^\s*at\s+.*:\d+:\d+|\bthread\s+'[^']+'\s+panicked\b|^\s*panic:\s|The system cannot find the file specified|No such file or directory|\(os error \d+\)|\bENOENT\b|[A-Za-z]:\\(?:Users|Windows|Program Files)[^\s]*|\/(?:Users|home|tmp|var\/folders)\/[^\s]+/i;
+
+function isBrittleRuntimeStderrLine(line: string): boolean {
+  return BRITTLE_STDERR_RE.test(line);
+}
+
+function computeCliReferenceHash(run: CommandExecResult): string | undefined {
+  const normStdout = normalizeText(run.stdout || "", ["crlf", "ansi"]);
+  const normStderr = normalizeText(run.stderr || "", ["crlf", "ansi"]);
+  if (normStdout.length === 0 && normStderr.length === 0) return undefined;
+  return sha256Text(JSON.stringify({ exitCode: run.exitCode, stdout: normStdout, stderr: normStderr }));
+}
+
+const NON_COMMAND_SECTION_RE =
+  /^\s*(examples?|options?|flags?|arguments?|positional arguments?|optional arguments?|usage|environment|env|notes?|author|copyright|see also|version|exit codes?)\s*:?\s*$/i;
 
 function parseHelpSubcommands(stdout: unknown): string[] {
   const lines = String(stdout || "").split(/\r?\n/);
   const cmds = new Set<string>();
   let inCommands = false;
   for (const line of lines) {
-    if (/^\s*(commands?|available commands?)\s*:?\s*$/i.test(line)) { inCommands = true; continue; }
-    if (inCommands && /^\S/.test(line)) break;
+    if (/^\s*(commands?|available commands?|subcommands?)\s*:?\s*$/i.test(line)) { inCommands = true; continue; }
+    if (inCommands && /^\S/.test(line)) { inCommands = false; continue; }
+    if (!inCommands) continue;
     const m = line.match(/^\s{1,12}([a-z][a-z0-9_-]*)(?:\s{2,}|\t|\s+[-–—]|\s+<).*$/i);
     if (m && !m[1].startsWith("-") && !["usage", "options", "commands", "flags", "examples"].includes(m[1].toLowerCase())) {
       cmds.add(m[1]);
     }
   }
-  // Fallback: generic "  cmd  description" lines
+  // Fallback: generic "  cmd  description" lines outside Options/Examples/Arguments sections
   if (cmds.size === 0) {
+    let skipSection = false;
     for (const line of lines) {
+      if (NON_COMMAND_SECTION_RE.test(line)) { skipSection = true; continue; }
+      if (/^\S/.test(line) && !/^\s*$/.test(line)) { skipSection = false; }
+      if (skipSection) continue;
       const m = line.match(/^\s{2,}([a-z][a-z0-9_-]*)\s{2,}[^\s]/i);
-      if (m) cmds.add(m[1]);
+      if (m && !["usage", "options", "commands", "flags", "examples", "arguments"].includes(m[1].toLowerCase())) {
+        cmds.add(m[1]);
+      }
     }
   }
   return [...cmds].slice(0, MAX_SUBCOMMANDS);
@@ -129,8 +157,11 @@ function buildExpected({
   explicit?: boolean;
 }): InvariantExpected {
   const expected: InvariantExpected = {
-    ...(run.exitCode !== null ? { exitCode: run.exitCode } : {})
+    ...(run.exitCode !== null ? { exitCode: run.exitCode } : {}),
+    normalize: ["crlf", "ansi"]
   };
+  const refHash = computeCliReferenceHash(run);
+  if (refHash) expected.referenceOutputHash = refHash;
   const stdout = run.stdout || "";
   const stderr = run.stderr || "";
   const trimmed = stdout.trim();
@@ -143,15 +174,17 @@ function buildExpected({
   if (parsed !== null) {
     expected.jsonSchema = synthesizeSchema(parsed);
     expected.goldenStdout = stdout;
-    expected.normalize = ["crlf", "ansi"];
   } else if (explicit) {
     if (stdout.length > 0) {
       expected.goldenStdout = stdout;
-      expected.normalize = ["crlf", "ansi"];
     }
     if (run.exitCode !== 0 && stderr.trim().length > 0) {
       const firstLine = stderr.trim().split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, 80);
-      if (firstLine) expected.stderrContains = [firstLine];
+      if (firstLine && !isBrittleRuntimeStderrLine(firstLine)) {
+        expected.stderrContains = [firstLine];
+      } else {
+        expected.stderrNonEmpty = true;
+      }
     }
   } else {
     // Pick stable landmark text tokens
@@ -231,16 +264,40 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
     addProbe([], { name: "no-args" });
   }
 
-  // Explicit probes
-  const explicit = options.probes || [];
-  const probeList = Array.isArray(explicit) ? explicit : [explicit];
-  for (const p of probeList) {
-    if (typeof p === "string") addProbe(splitCommand(p), { name: "custom", explicit: true });
-    else if (Array.isArray(p)) addProbe([...p], { name: "custom", explicit: true });
-    else if (p && typeof p === "object" && "args" in p && Array.isArray(p.args)) {
-      addProbe(p.args, { name: p.name || "custom", stdin: p.stdin, env: p.env, expected: p.expected, explicit: true });
+  // Explicit probes (supports holdout: true / holdoutHint on objects, plus --holdout-probes)
+  const addExplicitList = (raw: unknown, forceHoldout: boolean): void => {
+    if (!raw) return;
+    const list = Array.isArray(raw) ? raw : [raw];
+    for (const p of list) {
+      if (typeof p === "string") {
+        addProbe(splitCommand(p), { name: "custom", explicit: true, ...(forceHoldout ? { holdout: true } : {}) });
+      } else if (Array.isArray(p)) {
+        addProbe([...p], { name: "custom", explicit: true, ...(forceHoldout ? { holdout: true } : {}) });
+      } else if (p && typeof p === "object" && "args" in p && Array.isArray((p as { args: unknown }).args)) {
+        const obj = p as {
+          args: string[];
+          name?: string;
+          stdin?: string;
+          env?: Record<string, string | undefined>;
+          expected?: InvariantExpected;
+          holdout?: boolean;
+          holdoutHint?: string;
+        };
+        const isHoldout = forceHoldout || obj.holdout === true;
+        addProbe(obj.args, {
+          name: obj.name || "custom",
+          stdin: obj.stdin,
+          env: obj.env,
+          expected: obj.expected,
+          explicit: true,
+          ...(isHoldout ? { holdout: true } : {}),
+          ...(typeof obj.holdoutHint === "string" && obj.holdoutHint.trim() ? { holdoutHint: obj.holdoutHint.trim() } : {})
+        });
+      }
     }
-  }
+  };
+  addExplicitList(options.probes, false);
+  addExplicitList(options.holdoutProbes, true);
 
   const runProbe = async (
     probeArgs: string[],
@@ -301,9 +358,13 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       return;
     }
     const firstErrLine = firstNonEmptyLine(run.stderr, 64);
+    const refHash = computeCliReferenceHash(run);
+    const keepSafeErr = firstErrLine && !isBrittleRuntimeStderrLine(firstErrLine) && !tags.includes("subcommand");
     const expected: InvariantExpected = {
       exitCode: run.exitCode,
-      ...(firstErrLine ? { stderrContains: [firstErrLine] } : {}),
+      normalize: ["crlf", "ansi"],
+      ...(refHash ? { referenceOutputHash: refHash } : {}),
+      ...(keepSafeErr ? { stderrContains: [firstErrLine] } : firstErrLine ? { stderrNonEmpty: true } : {}),
       ...(fsDiffEnabled && fsEffects !== undefined ? { fsEffects } : {})
     };
     const id = allocateId(baseId, usedIds);
@@ -380,9 +441,10 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
       if (fsDiffEnabled && fsEffects !== undefined && expected.fsEffects === undefined) {
         expected.fsEffects = fsEffects;
       }
-      let id = `inv-cli-${slug(probe.args)}`;
+      const isHoldoutProbe = probe.holdout === true;
+      let id = isHoldoutProbe ? "inv-cli-holdout-probe" : `inv-cli-${slug(probe.args)}`;
       if (usedIds.has(id)) {
-        const named = probe.name ? `inv-cli-${slug([slug(probe.args), probe.name])}` : "";
+        const named = !isHoldoutProbe && probe.name ? `inv-cli-${slug([slug(probe.args), probe.name])}` : "";
         if (named && !usedIds.has(named)) id = named;
         else {
           let n = 2;
@@ -396,9 +458,10 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         domain: "cli",
         type: "command",
         severity: "hard",
-        description: `CLI probe: ${probe.args.join(" ") || "(no args)"}${probe.name && probe.explicit ? ` (${probe.name})` : ""}`,
-        tags: ["cli", "auto-probe", ...(probe.explicit ? ["explicit"] : [])],
+        description: `${isHoldoutProbe ? "Holdout " : ""}CLI probe: ${probe.args.join(" ") || "(no args)"}${probe.name && probe.explicit ? ` (${probe.name})` : ""}`,
+        tags: ["cli", ...(isHoldoutProbe ? ["holdout"] : ["auto-probe"]), ...(probe.explicit ? ["explicit"] : [])],
         sourceId: "src-1",
+        ...(isHoldoutProbe ? { holdout: true, holdoutHint: probe.holdoutHint || "CLI holdout probe failed" } : {}),
         input: {
           args: probe.args,
           stdin: probe.stdin !== undefined ? probe.stdin : null,
@@ -484,8 +547,10 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
         }
       }
 
-      // 3. Unknown subcommand holdout probe
-      if (holdoutCount < MAX_HOLDOUT_PROBES) {
+      // 3. Unknown subcommand holdout probe (skip when CLI defines no subcommands and expects a positional [FILE])
+      const takesPositionalFileOnly =
+        subcommands.length === 0 && /(?:\[FILE[^\]]*\]|<FILE[^>]*>|\bFILE\.\.\.)/i.test(rootHelpText);
+      if (holdoutCount < MAX_HOLDOUT_PROBES && !takesPositionalFileOnly) {
         await emitHoldoutProbe({
           args: ["__vibecode_unknown_cmd__"],
           stdin: "",

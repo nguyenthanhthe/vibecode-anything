@@ -806,7 +806,7 @@ test("SPA runtime checks: goto timeout fallback, interactiveLandmarks, pageerror
     assert.deepEqual(routeInv.expected.interactiveLandmarks, [
       { role: "button", tag: "button", name: "Create Task" },
       { role: "link", tag: "a", name: "Settings" },
-      { role: "dialog", tag: "div", name: "Confirm Modal" }
+      { role: "dialog", tag: "div", name: "Confirm Modal", altNames: ["Confirm"] }
     ]);
 
     // 1. Passing route with timeout recovery + interactiveLandmarks + candidateOutputHash

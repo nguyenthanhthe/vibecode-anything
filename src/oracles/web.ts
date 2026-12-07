@@ -84,18 +84,30 @@ function checkInteractiveLandmarks(
 ): string[] {
   const failures: string[] = [];
   const list = actual || [];
+  const collectNames = (lm: WebInteractiveLandmark): string[] => {
+    const out: string[] = [];
+    if (lm.name && String(lm.name).trim()) out.push(String(lm.name).trim().toLowerCase());
+    if (Array.isArray(lm.altNames)) {
+      for (const a of lm.altNames) {
+        if (typeof a === "string" && a.trim()) out.push(a.trim().toLowerCase());
+      }
+    }
+    return out;
+  };
   for (const exp of expected || []) {
     if (!exp || (!exp.role && !exp.tag)) continue;
     const expRole = exp.role ? String(exp.role).toLowerCase() : "";
     const expTag = exp.tag ? String(exp.tag).toLowerCase() : "";
-    const expName = exp.name ? String(exp.name).trim().toLowerCase() : "";
+    const expNames = collectNames(exp);
     const matched = list.some((act) => {
       const actRole = String(act.role || "").toLowerCase();
       const actTag = String(act.tag || "").toLowerCase();
-      const actName = String(act.name || "").trim().toLowerCase();
       if (expRole && actRole !== expRole) return false;
       if (expTag && actTag !== expTag) return false;
-      if (expName && !actName.includes(expName)) return false;
+      if (expNames.length > 0) {
+        const actNames = collectNames(act);
+        if (!expNames.some((en) => actNames.some((an) => an.includes(en)))) return false;
+      }
       return true;
     });
     if (!matched) {
@@ -473,7 +485,10 @@ async function verifyRouteWithPlaywright(
   const viewport = input.viewport || { width: 1280, height: 720 };
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const storageState = ctx.storageState || input.storageState;
-  const browser = await launchBrowser(pw, { headless: true, featureName: "web_route verification" });
+  const usesShared = Boolean(_deps.getSharedBrowser);
+  const browser = usesShared
+    ? await _deps.getSharedBrowser!(pw, "web_route verification")
+    : await launchBrowser(pw, { headless: true, featureName: "web_route verification" });
   try {
     const pageHandle = await openBrowserPage(browser, { viewport, headers: mergedHeaders, storageState });
     const { page } = pageHandle;
@@ -594,12 +609,39 @@ async function verifyRouteWithPlaywright(
       await pageHandle.close();
     }
   } finally {
-    try { await browser.close(); } catch { /* ignore */ }
+    if (!usesShared) {
+      try { await browser.close(); } catch { /* ignore */ }
+    }
   }
+}
+
+function isStatusOnlyRouteInvariant(invariant: Invariant): boolean {
+  const exp = invariant.expected || {};
+  if (exp.status === undefined) return false;
+  if (exp.titleContains) return false;
+  if (Array.isArray(exp.landmarks) && exp.landmarks.length > 0) return false;
+  if (Array.isArray(exp.interactiveLandmarks) && exp.interactiveLandmarks.length > 0) return false;
+  if (Array.isArray(exp.boundingBoxes) && exp.boundingBoxes.length > 0) return false;
+  if (Array.isArray(exp.responsiveViewports) && exp.responsiveViewports.length > 0) return false;
+  if (Array.isArray(exp.networkCalls) && exp.networkCalls.length > 0) return false;
+  if (exp.wcagLevel || exp.noConsoleErrors === true || exp.noPageErrors === true) return false;
+  return true;
 }
 
 async function verifyRoute(invariant: Invariant, ctx: OracleContext, deps: VerifyDeps): Promise<OracleInvariantOutcome> {
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web verification.");
+  // Status-only probes (e.g. inv-web-holdout-404) skip launching a headless browser.
+  const explicitMockPw = Object.prototype.hasOwnProperty.call(deps, "playwright") && deps.playwright !== undefined;
+  const is404Status = invariant.expected?.status === 404;
+  if (
+    isStatusOnlyRouteInvariant(invariant) &&
+    (is404Status || !explicitMockPw) &&
+    !ctx.storageState &&
+    !invariant.input?.storageState &&
+    !ctx.wcagLevel
+  ) {
+    return verifyRouteWithFetch(invariant, ctx, deps);
+  }
   const pw = await getPlaywright(deps, ctx.cwd);
   if (pw) {
     try {
@@ -629,11 +671,12 @@ interface NetworkCallRecord {
 }
 
 async function attachTelemetry(page: PlaywrightPageLike): Promise<{
-  collect(): { network: NetworkCallRecord[]; consoleErrors: string[]; pageErrors: string[] };
+  collect(): { network: NetworkCallRecord[]; consoleErrors: string[]; pageErrors: string[]; dialogs: string[] };
 }> {
   const network: NetworkCallRecord[] = [];
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
+  const dialogs: string[] = [];
   if (typeof page.on === "function") {
     page.on("response", (res) => {
       try {
@@ -657,13 +700,19 @@ async function attachTelemetry(page: PlaywrightPageLike): Promise<{
     });
     page.on("console", (msg) => { if (msg.type?.() === "error") consoleErrors.push(msg.text?.() ?? String(msg)); });
     page.on("pageerror", (err) => pageErrors.push(err?.message || String(err)));
+    (page.on as (event: string, listener: (dlg: unknown) => void) => void)("dialog", (dlg: unknown) => {
+      const d = dlg as { message?: () => string; accept?: () => Promise<void> };
+      dialogs.push(typeof d?.message === "function" ? String(d.message()) : String(dlg ?? ""));
+      if (typeof d?.accept === "function") void d.accept().catch(() => {});
+    });
   }
   return {
     collect() {
       return {
         network: network.length > 0 ? network : (Array.isArray(page.__networkCalls) ? page.__networkCalls : network),
         consoleErrors: consoleErrors.length > 0 ? consoleErrors : (Array.isArray(page.__consoleErrors) ? page.__consoleErrors : consoleErrors),
-        pageErrors: pageErrors.length > 0 ? pageErrors : (Array.isArray(page.__pageErrors) ? page.__pageErrors : pageErrors)
+        pageErrors: pageErrors.length > 0 ? pageErrors : (Array.isArray(page.__pageErrors) ? page.__pageErrors : pageErrors),
+        dialogs
       };
     }
   };
@@ -695,7 +744,10 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const storageState = ctx.storageState || input.storageState;
 
-  const browser = await launchBrowser(pw, { headless: true, featureName: "web_flow verification" });
+  const usesShared = Boolean(deps.getSharedBrowser);
+  const browser = usesShared
+    ? await deps.getSharedBrowser!(pw, "web_flow verification")
+    : await launchBrowser(pw, { headless: true, featureName: "web_flow verification" });
   try {
     const pageHandle = await openBrowserPage(browser, { viewport, headers: mergedHeaders, storageState });
     const { page } = pageHandle;
@@ -728,6 +780,18 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
               buildUrl(ctx.target, step.url || step.path || "/"),
               step.waitUntil || "networkidle",
               step.timeoutMs || input.timeoutMs || 15000
+            );
+          } else if (step.action === "setValue") {
+            const valStr = String(step.value ?? "");
+            await (page.evaluate as unknown as <R, A>(fn: (arg: A) => R, arg: A) => Promise<R>)(
+              ({ sel, val }: { sel: string; val: string }) => {
+                const el = document.querySelector(sel) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+                if (!el) throw new Error(`Element not found: ${sel}`);
+                el.value = val;
+                el.dispatchEvent(new Event("input", { bubbles: true }));
+                el.dispatchEvent(new Event("change", { bubbles: true }));
+              },
+              { sel: selector, val: valStr }
             );
           } else if (step.action === "select") {
             await actionPage.selectOption(selector, String(step.value ?? ""), { timeout: stepTimeoutMs });
@@ -778,12 +842,67 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
         domCounts[assertion.selector] = count;
         if (typeof assertion.count === "number" && count !== assertion.count) {
           failures.push(`domAssertion ${assertion.selector}: expected count ${assertion.count}, found ${count}`);
-        } else if (count < (assertion.minCount || 1)) {
-          failures.push(`domAssertion ${assertion.selector}: found ${count} < ${assertion.minCount || 1}`);
+        } else if (count < (assertion.minCount ?? 1)) {
+          failures.push(`domAssertion ${assertion.selector}: found ${count} < ${assertion.minCount ?? 1}`);
+        }
+        if (count > 0 && assertion.value !== undefined) {
+          const actualVal = await page
+            .$eval(assertion.selector, (el) => String((el as HTMLInputElement).value ?? ""))
+            .catch(() => "");
+          if (actualVal !== String(assertion.value)) {
+            failures.push(`domAssertion ${assertion.selector}.value: expected ${JSON.stringify(assertion.value)}, got ${JSON.stringify(actualVal)}`);
+          }
+        }
+        if (count > 0 && assertion.textContains !== undefined) {
+          const actualText = await page
+            .$eval(assertion.selector, (el) => String(el.textContent ?? ""))
+            .catch(() => "");
+          if (!actualText.includes(String(assertion.textContains))) {
+            failures.push(`domAssertion ${assertion.selector}.text missing ${JSON.stringify(assertion.textContains)}`);
+          }
+        }
+        if (count > 0 && assertion.attr && typeof assertion.attr.name === "string") {
+          const actualAttr = await (page.$eval as unknown as <R, A>(sel: string, fn: (el: Element, arg: A) => R, arg: A) => Promise<R>)(
+            assertion.selector,
+            (el, attrName: string) => el.getAttribute(attrName),
+            assertion.attr.name
+          ).catch(() => null);
+          if (actualAttr !== assertion.attr.equals) {
+            failures.push(
+              `domAssertion ${assertion.selector}[${assertion.attr.name}]: expected ${JSON.stringify(assertion.attr.equals)}, got ${JSON.stringify(actualAttr)}`
+            );
+          }
+        }
+      }
+
+      for (const st of expected.storageAssertions || []) {
+        const area = st.storage === "session" ? "sessionStorage" : "localStorage";
+        const val = await (page.evaluate as unknown as <R, A>(fn: (arg: A) => R, arg: A) => Promise<R>)(
+          ({ a, k }: { a: string; k: string }) => {
+            const store = a === "sessionStorage" ? window.sessionStorage : window.localStorage;
+            return store.getItem(k);
+          },
+          { a: area, k: st.key }
+        ).catch(() => null);
+        if (st.exists === true && val === null) {
+          failures.push(`storageAssertion ${area}[${JSON.stringify(st.key)}] missing`);
+        } else if (st.exists === false && val !== null) {
+          failures.push(`storageAssertion ${area}[${JSON.stringify(st.key)}] unexpectedly present`);
+        }
+        if (st.equals !== undefined && val !== st.equals) {
+          failures.push(`storageAssertion ${area}[${JSON.stringify(st.key)}]: expected ${JSON.stringify(st.equals)}, got ${JSON.stringify(val)}`);
+        }
+        if (st.contains !== undefined && (val === null || !val.includes(st.contains))) {
+          failures.push(`storageAssertion ${area}[${JSON.stringify(st.key)}] missing substring ${JSON.stringify(st.contains)}`);
         }
       }
 
       const telemetryNow = telemetry.collect();
+      for (const expectedDlg of expected.dialogs || []) {
+        if (!telemetryNow.dialogs.some((d) => d.includes(expectedDlg))) {
+          failures.push(`dialog missing ${JSON.stringify(expectedDlg)}`);
+        }
+      }
       const networkCalls = telemetryNow.network || [];
       for (const expectedCall of expected.networkCalls || []) {
         const method = String(expectedCall.method || "GET").toUpperCase();
@@ -845,7 +964,9 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
       await pageHandle.close();
     }
   } finally {
-    try { await browser.close(); } catch { /* ignore */ }
+    if (!usesShared) {
+      try { await browser.close(); } catch { /* ignore */ }
+    }
   }
 }
 
@@ -873,7 +994,10 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
   }
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
   const storageState = ctx.storageState || input.storageState;
-  const browser = await launchBrowser(pw, { headless: true, featureName: "web_network verification" });
+  const usesShared = Boolean(deps.getSharedBrowser);
+  const browser = usesShared
+    ? await deps.getSharedBrowser!(pw, "web_network verification")
+    : await launchBrowser(pw, { headless: true, featureName: "web_network verification" });
   try {
     const pageHandle = await openBrowserPage(browser, {
       viewport: input.viewport || { width: 1280, height: 720 },
@@ -914,7 +1038,9 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
       await pageHandle.close();
     }
   } finally {
-    try { await browser.close(); } catch { /* ignore */ }
+    if (!usesShared) {
+      try { await browser.close(); } catch { /* ignore */ }
+    }
   }
 }
 

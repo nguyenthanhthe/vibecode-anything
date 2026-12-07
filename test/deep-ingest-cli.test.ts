@@ -261,9 +261,8 @@ test("WS-2A: CLI holdout fuzzer emits bounded negative probes, dedupes flags, sk
     assert.equal(unknownCmdInv.holdoutHint, "Unknown subcommand rejection");
     assert.deepEqual(unknownCmdInv.tags, ["cli", "holdout", "negative", "subcommand"]);
     assert.equal(unknownCmdInv.expected.exitCode, 2);
-    assert.deepEqual(unknownCmdInv.expected.stderrContains, [
-      "SECRET_ERR_UNKNOWN_CMD: unknown subcommand __vibecode_unknown_cmd__".slice(0, 64)
-    ]);
+    assert.equal(unknownCmdInv.expected.stderrNonEmpty, true);
+    assert.equal(unknownCmdInv.expected.stderrContains, undefined);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

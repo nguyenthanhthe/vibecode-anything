@@ -3,26 +3,46 @@ import { redactSensitiveText } from "./security.js";
 import type { AntiCheatReport, ContractV02, GateStatus, Invariant, InvariantResult, NextAction, ParityReport } from "./types.js";
 
 /**
- * Redact failing/errored holdout invariant details unless revealHoldouts is enabled.
+ * Redact holdout invariant details (both passing and failing) unless revealHoldouts is enabled.
+ * Never leaks external vault inputs, URLs, query params, headers, statuses, or payload metrics.
  */
 export function redactHoldoutResult(
   invariant: Invariant,
   outcome: InvariantResult,
-  revealHoldouts = false
+  revealHoldouts = false,
+  opaqueId?: string
 ): InvariantResult {
-  if (invariant.holdout === true && (outcome.status === "fail" || outcome.status === "error") && !revealHoldouts) {
-    const safeHint = typeof invariant.holdoutHint === "string" ? redactSensitiveText(invariant.holdoutHint).trim() : "";
+  if (invariant.holdout === true && !revealHoldouts) {
+    const safeId = opaqueId || redactSensitiveText(outcome.id);
+    if (outcome.status === "fail" || outcome.status === "error") {
+      const safeHint = typeof invariant.holdoutHint === "string" ? redactSensitiveText(invariant.holdoutHint).trim() : "";
+      return {
+        id: safeId,
+        type: outcome.type,
+        severity: outcome.severity,
+        status: outcome.status,
+        score: 0,
+        failures: [safeHint || "Holdout invariant failed (expected details redacted)"],
+        metrics: {
+          ...(outcome.type === "command" && outcome.metrics?.exitCode !== undefined
+            ? { exitCode: outcome.metrics.exitCode }
+            : {}),
+          redacted: true
+        },
+        ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {})
+      };
+    }
     return {
-      id: redactSensitiveText(outcome.id),
+      id: safeId,
       type: outcome.type,
       severity: outcome.severity,
       status: outcome.status,
-      score: 0,
-      failures: [safeHint || "Holdout invariant failed (expected details redacted)"],
-      metrics: {
-        ...(outcome.metrics?.exitCode !== undefined ? { exitCode: outcome.metrics.exitCode } : {}),
-        redacted: true
-      },
+      score: outcome.status === "pass" ? 1 : outcome.score,
+      failures: [],
+      metrics: { redacted: true },
+      ...(outcome.status === "skipped" && outcome.diagnostic?.code === "ADAPTER_MISSING"
+        ? { diagnostic: { code: "ADAPTER_MISSING" as const, message: "Required adapter missing (holdout details redacted)" } }
+        : {}),
       ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {})
     };
   }
@@ -95,6 +115,10 @@ export function scoreReport(
       status = "fail";
       reasons.push(`Hard behavioral parity ${(hardParity * 100).toFixed(1)}% < required ${(hardReq * 100).toFixed(1)}%`);
     }
+    if (hardSkipped > 0 && status !== "fail") {
+      status = "incomplete";
+      reasons.push(`${hardSkipped} hard invariant(s) skipped (required adapter or driver unavailable).`);
+    }
     const softBelowMean = softEvaluated > 0 && softMeanScore < softReq - 1e-12;
     const softHasFail = softFailed > 0;
     if (softBelowMean || softHasFail) {
@@ -106,7 +130,7 @@ export function scoreReport(
           reasons.push(`${softFailed} soft invariant(s) failed tolerance (--strict/fail mode)`);
         }
       } else {
-        if (status !== "fail") status = "pass_with_warnings";
+        if (status === "pass") status = "pass_with_warnings";
       }
     }
     if (status === "pass" && softWarned > 0 && softGateMode !== "fail") {
@@ -130,11 +154,12 @@ export function scoreReport(
 
   let nextAction: NextAction = "none";
   if (
-    options.antiCheat?.status === "suspected" ||
     hardFailed > 0 ||
     (hardEvaluated > 0 && hardParity < hardReq - 1e-12)
   ) {
     nextAction = "fix_hard_invariants_first";
+  } else if (options.antiCheat?.status === "suspected") {
+    nextAction = "investigate_anti_cheat";
   } else if (status === "incomplete") nextAction = "add_or_enable_invariants_or_adapters";
   else if (status === "pass_with_warnings") nextAction = "review_soft_warnings";
   else nextAction = "none";

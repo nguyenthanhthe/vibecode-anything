@@ -4,7 +4,7 @@ import path from "node:path";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { safeFetchBounded } from "../core/http-client.js";
 import { validateJsonSchema, queryJsonPath } from "../core/schema.js";
-import { diffJsonSubset } from "../core/diff.js";
+import { diffJsonSubset, normalizeText } from "../core/diff.js";
 import {
   collectHeaderSecrets,
   collectJsonSecrets,
@@ -125,13 +125,19 @@ async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: Verify
     failures.push(`latency ${durationMs}ms > maxLatencyMs ${expected.maxLatencyMs}ms`);
   }
 
-  if (expected.bodyExact !== undefined && obs.text !== String(expected.bodyExact)) {
-    failures.push("bodyExact mismatch");
+  const normModes = Array.isArray(expected.normalize) ? expected.normalize : [];
+  const normObsText = normModes.length > 0 ? normalizeText(obs.text, normModes) : obs.text;
+  if (expected.bodyExact !== undefined) {
+    const wantText = normModes.length > 0 ? normalizeText(String(expected.bodyExact), normModes) : String(expected.bodyExact);
+    if (normObsText !== wantText) {
+      failures.push("bodyExact mismatch");
+    }
   }
   if (expected.bodyContains !== undefined) {
     const needles = Array.isArray(expected.bodyContains) ? expected.bodyContains : [expected.bodyContains];
     for (const n of needles) {
-      if (!obs.text.includes(String(n))) failures.push(`body missing ${JSON.stringify(n)}`);
+      const wantNeedle = normModes.length > 0 ? normalizeText(String(n), normModes) : String(n);
+      if (!normObsText.includes(wantNeedle)) failures.push(`body missing ${JSON.stringify(n)}`);
     }
   }
 
@@ -182,8 +188,19 @@ async function verifyHttp(invariant: Invariant, ctx: OracleContext, deps: Verify
     if (Object.prototype.hasOwnProperty.call(assertion, "equals")) {
       ok = JSON.stringify(q.value) === JSON.stringify(assertion.equals);
     } else if (Object.prototype.hasOwnProperty.call(assertion, "matches")) {
+      const pattern = assertion.matches ?? "";
+      if (pattern.length > 512) {
+        failures.push(`jsonPath ${assertion.path}: regex pattern exceeds max length (512)`);
+        jsonPathDiffs.push({ path: assertion.path, expected: pattern, actual: q.value, error: "pattern too long" });
+        continue;
+      }
+      if (/(\([^)]*[+*][^)]*\))[+*]/.test(pattern)) {
+        failures.push(`jsonPath ${assertion.path}: unsafe nested quantifier regex rejected`);
+        jsonPathDiffs.push({ path: assertion.path, expected: pattern, actual: q.value, error: "nested quantifier" });
+        continue;
+      }
       try {
-        ok = new RegExp(assertion.matches ?? "").test(String(q.value));
+        ok = new RegExp(pattern).test(String(q.value));
       } catch (err: unknown) {
         const msg = errorMessage(err);
         failures.push(`jsonPath ${assertion.path}: invalid regex ${assertion.matches}: ${msg}`);

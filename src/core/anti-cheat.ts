@@ -190,7 +190,6 @@ function buildReferenceSignature(inv: Invariant): string | null {
     if (stepSigs.length > 0) sig.steps = stepSigs;
   } else if (inv.type === "http_stream") {
     if (Array.isArray(exp.orderedEvents) && exp.orderedEvents.length > 0) sig.orderedEvents = exp.orderedEvents;
-    if (Array.isArray(exp.unorderedEvents) && exp.unorderedEvents.length > 0) sig.unorderedEvents = exp.unorderedEvents;
     if (isPlainObjectSafe(exp.terminalEvent)) sig.terminalEvent = exp.terminalEvent;
     if (typeof exp.bodyExact === "string") sig.bodyExact = exp.bodyExact;
     const bodyContains = normalizeBodyContains(exp.bodyContains);
@@ -225,6 +224,9 @@ function buildReferenceSignature(inv: Invariant): string | null {
     if (typeof exp.maxBytes === "number") sig.maxBytes = exp.maxBytes;
     if (exp.status !== undefined) sig.status = exp.status;
   } else if (inv.type === "web_route") {
+    if (exp.status !== undefined) {
+      sig.status = exp.status;
+    }
     if (typeof exp.titleContains === "string" && exp.titleContains.length > 0) {
       sig.titleContains = exp.titleContains;
     }
@@ -282,6 +284,9 @@ function hasStrictHttpExpectations(exp: InvariantExpected): boolean {
 }
 
 function webRouteSubsumes(broader: InvariantExpected, narrower: InvariantExpected): boolean {
+  if (broader.status !== undefined && narrower.status !== undefined) {
+    if (stableStringify(broader.status) !== stableStringify(narrower.status)) return false;
+  }
   const nTitle = typeof narrower.titleContains === "string" ? narrower.titleContains : "";
   const bTitle = typeof broader.titleContains === "string" ? broader.titleContains : "";
   if (nTitle.length > 0 && (!bTitle || !bTitle.includes(nTitle))) {
@@ -411,12 +416,34 @@ export function evaluateAntiCheat(
           const a = group[i];
           const b = group[j];
           if (probeInputKey(a.invariant) === probeInputKey(b.invariant)) continue;
-          if (a.sig === b.sig) continue;
+          const refHashA = typeof a.invariant.expected?.referenceOutputHash === "string" ? a.invariant.expected.referenceOutputHash : "";
+          const refHashB = typeof b.invariant.expected?.referenceOutputHash === "string" ? b.invariant.expected.referenceOutputHash : "";
           const anyFailed =
             a.result.status === "fail" ||
             a.result.status === "error" ||
             b.result.status === "fail" ||
             b.result.status === "error";
+          // Genuine upstream aliases (e.g. --version and -V) share identical referenceOutputHash.
+          if (refHashA && refHashB && refHashA === refHashB) {
+            if (!anyFailed) continue;
+          }
+          // When both upstream probes recorded distinct referenceOutputHashes yet the candidate produced the same hash, flag immediately.
+          if (refHashA && refHashB && refHashA !== refHashB) {
+            suspiciousIds.add(a.invariant.id);
+            suspiciousIds.add(b.invariant.id);
+            continue;
+          }
+          if (a.sig === b.sig) continue;
+          // Legacy contracts without referenceOutputHash: if both passed exact goldenStdout/stdoutExact with same value, not a stub.
+          if (
+            !anyFailed &&
+            a.invariant.type === "command" &&
+            typeof a.invariant.expected?.goldenStdout === "string" &&
+            typeof b.invariant.expected?.goldenStdout === "string" &&
+            a.invariant.expected.goldenStdout.replace(/\r\n/g, "\n") === b.invariant.expected.goldenStdout.replace(/\r\n/g, "\n")
+          ) {
+            continue;
+          }
           if (anyFailed || !isSubsetCompatible(a.invariant, b.invariant)) {
             suspiciousIds.add(a.invariant.id);
             suspiciousIds.add(b.invariant.id);
@@ -451,7 +478,7 @@ export function evaluateAntiCheat(
     }
   }
 
-  if (visibleTotal >= 3 && visiblePassed === visibleTotal && holdoutTotal >= 2 && holdoutPassed === 0) {
+  if (visibleTotal >= 3 && visiblePassed === visibleTotal && holdoutTotal >= 1 && holdoutPassed === 0) {
     reasons.push(
       "HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"
     );

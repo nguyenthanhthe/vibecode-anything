@@ -3,9 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { formatCommandSpecForDisplay } from "./config.js";
 import { VibecodeError, errorMessage } from "./errors.js";
-import { writeHtmlReport } from "./html-report.js";
 import { validateHttpUrlNoSsrf } from "./net-security.js";
-import { readRunHistory } from "./run.js";
 import { normalizeConcurrency } from "./scheduler.js";
 import { makeDefaultContract } from "./schema.js";
 import {
@@ -74,7 +72,9 @@ export const VALID_COMPARE_NORMALIZE_MODES: ReadonlySet<NormalizeMode> = new Set
   "ansi",
   "timestamps",
   "paths",
-  "trim"
+  "trim",
+  "ids",
+  "uuids"
 ]);
 
 export interface CompareOptions {
@@ -134,7 +134,6 @@ export interface CompareResult {
   saved: boolean;
   contractPath?: string;
   specPath?: string;
-  reportHtmlPath?: string;
   normalize: NormalizeMode[];
   durationMs: number;
   summary: CompareSummary;
@@ -386,13 +385,36 @@ export function applyNormalizeModesToInvariants(
   }
 
   const hasTimestamps = modes.includes("timestamps");
+  const hasIds = modes.includes("ids");
+  const hasUuids = modes.includes("uuids");
+  const UUID_VAL_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const DYNAMIC_ID_KEY_RE = /^(?:id|_id|uuid|guid|requestId|request_id|traceId|trace_id|correlationId|createdAt|created_at|updatedAt|updated_at|timestamp|ts)$/i;
+  const pruneVolatileValue = (val: unknown, depth: number): unknown => {
+    if (depth > 16 || val === null || val === undefined) return val;
+    if (Array.isArray(val)) return val.map((item) => pruneVolatileValue(item, depth + 1));
+    if (!isPlainObjectSafe(val)) return val;
+    const base = hasTimestamps ? pruneTimestampsInObject(val, depth) : val;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(base)) {
+      if (isForbiddenObjectKey(k)) continue;
+      if (hasIds && DYNAMIC_ID_KEY_RE.test(k)) continue;
+      if ((hasUuids || hasIds) && typeof v === "string" && UUID_VAL_RE.test(v)) continue;
+      defineOwnProp(out, k, pruneVolatileValue(v, depth + 1));
+    }
+    return out;
+  };
   const pruneJsonSubsetWithSchema = (obj: Record<string, unknown>): void => {
+    if (!hasTimestamps && !hasIds && !hasUuids) return;
+    if (Array.isArray(obj.jsonSubset)) {
+      obj.jsonSubset = pruneVolatileValue(obj.jsonSubset, 0);
+      return;
+    }
     if (!isPlainObjectSafe(obj.jsonSubset)) return;
     if (obj.jsonSchema === undefined || obj.jsonSchema === null) {
       const required = Object.keys(obj.jsonSubset).filter((k) => !isForbiddenObjectKey(k));
       obj.jsonSchema = { type: "object", required };
     }
-    const pruned = pruneTimestampsInObject(obj.jsonSubset, 0);
+    const pruned = pruneVolatileValue(obj.jsonSubset, 0) as Record<string, unknown>;
     if (Object.keys(pruned).length === 0) {
       delete obj.jsonSubset;
     } else {
@@ -412,8 +434,11 @@ export function applyNormalizeModesToInvariants(
       inv.expected = expected;
     }
 
-    if (inv.type === "http" && hasTimestamps && isPlainObjectSafe(expected.jsonSubset)) {
-      pruneJsonSubsetWithSchema(expected as unknown as Record<string, unknown>);
+    if (inv.type === "http") {
+      expected.normalize = mergeNormalizeModeList(expected.normalize, modes);
+      if (isPlainObjectSafe(expected.jsonSubset) || Array.isArray(expected.jsonSubset)) {
+        pruneJsonSubsetWithSchema(expected as unknown as Record<string, unknown>);
+      }
       inv.expected = expected;
     }
 
@@ -427,7 +452,7 @@ export function applyNormalizeModesToInvariants(
         expected.normalize = mergeNormalizeModeList(expected.normalize, modes);
         inv.expected = expected;
       }
-      if (hasTimestamps && isPlainObjectSafe(expected.jsonSubset)) {
+      if ((hasTimestamps || hasIds || hasUuids) && (isPlainObjectSafe(expected.jsonSubset) || Array.isArray(expected.jsonSubset))) {
         pruneJsonSubsetWithSchema(expected as unknown as Record<string, unknown>);
         inv.expected = expected;
       }
@@ -438,7 +463,7 @@ export function applyNormalizeModesToInvariants(
       const hasTerminal = isPlainObjectSafe(expected.terminalEvent);
       if (hasOrdered || hasTerminal) {
         expected.normalize = mergeNormalizeModeList(expected.normalize, modes);
-        if (hasTimestamps) {
+        if (hasTimestamps || hasIds || hasUuids) {
           if (hasOrdered) {
             for (const ev of expected.orderedEvents!) {
               if (isPlainObjectSafe(ev)) {
@@ -1210,7 +1235,6 @@ export async function compareLiveTargets(
 
       let contractPath: string | undefined;
       let specPath: string | undefined;
-      let reportHtmlPath: string | undefined;
 
       if (save) {
         const persistedContract = scrubContractForPersistence(
@@ -1235,14 +1259,6 @@ export async function compareLiveTargets(
           results: scrubbedResults
         };
         writeLastReport(reportForSave, realCwd);
-        if (options.noReport !== true) {
-          reportHtmlPath = writeHtmlReport(realCwd, {
-            contract: persistedContract,
-            report: reportForSave,
-            history: readRunHistory(realCwd),
-            workspaceDir: realCwd
-          });
-        }
       }
 
       const holdoutsCount = holdoutIds.size;
@@ -1264,9 +1280,6 @@ export async function compareLiveTargets(
         saved: save,
         ...(contractPath ? { contractPath: scrubText(contractPath, vars, extraSecrets) } : {}),
         ...(specPath ? { specPath: scrubText(specPath, vars, extraSecrets) } : {}),
-        ...(reportHtmlPath
-          ? { reportHtmlPath: scrubText(reportHtmlPath, vars, extraSecrets) }
-          : {}),
         normalize: [...normalizeModes],
         durationMs: Math.max(0, Date.now() - startedAt),
         summary: {
@@ -1616,9 +1629,6 @@ export function formatPrettyCompare(
     }
     if (result.specPath) {
       lines.push(`Spec:            ${sanitizeCompareLine(result.specPath)}`);
-    }
-    if (result.reportHtmlPath) {
-      lines.push(`HTML Report:     ${sanitizeCompareLine(result.reportHtmlPath)}`);
     }
   }
 

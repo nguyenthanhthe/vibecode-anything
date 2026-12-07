@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {
   spawn,
   spawnSync,
@@ -48,6 +49,19 @@ export function splitCommand(cmdString: unknown): string[] {
     }
   }
   if (hasToken) args.push(cur);
+  // On Windows, recover unquoted drive-letter executable paths containing spaces (e.g. C:\Program Files\nodejs\node.exe script.mjs).
+  if (process.platform === "win32" && args.length >= 2 && /^[A-Za-z]:\\/.test(args[0]) && !fs.existsSync(args[0])) {
+    for (let end = args.length; end >= 2; end--) {
+      const candidate = args.slice(0, end).join(" ");
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return [candidate, ...args.slice(end)];
+        }
+      } catch {
+        // ignore invalid path chars
+      }
+    }
+  }
   return args;
 }
 

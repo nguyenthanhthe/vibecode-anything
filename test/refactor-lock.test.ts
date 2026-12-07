@@ -161,7 +161,7 @@ test("CLI refactor safety workflow: lock -> mutate catches regression -> clean r
 
     // Verify artifacts exist and vault holdouts live strictly outside the workspace
     assert.equal(fs.existsSync(locked.contractPath), true);
-    assert.equal(fs.existsSync(locked.lockPath), true);
+    assert.equal(Boolean(locked.lockPath) && fs.existsSync(locked.lockPath!), true);
     assert.equal(Boolean(locked.specPath && fs.existsSync(locked.specPath)), true);
     const vaultFile = resolveHoldoutVaultPath(cwd);
     assert.equal(fs.existsSync(vaultFile), true);
@@ -405,7 +405,7 @@ test("Secret redaction strips credentials, query tokens, auth headers, and vault
     assert.equal(locked.manifest.baselineVerified, true);
     assert.equal(locked.manifest.baselineGate, "pass");
 
-    const lockJsonRaw = fs.readFileSync(locked.lockPath, "utf8");
+    const lockJsonRaw = fs.readFileSync(locked.lockPath!, "utf8");
     const prettyLock = formatPrettyLock(locked);
     const prettyCheck = formatPrettyLockCheck(checkLockStatus(cwd));
     const combinedVisible = [
@@ -450,7 +450,7 @@ test("Overwrite guard refuses re-locking without force=true and allows overwrite
     );
 
     // Also refuses when only .vibecode/contract.json exists
-    fs.rmSync(first.lockPath, { force: true });
+    fs.rmSync(first.lockPath!, { force: true });
     await assert.rejects(
       () => lockProject({ cwd, name: "third-lock" }),
       (err: unknown) => err instanceof VibecodeError && err.code === "CONFIG_INVALID"
@@ -460,7 +460,7 @@ test("Overwrite guard refuses re-locking without force=true and allows overwrite
     const forced = await lockProject({ cwd, name: "forced-lock", force: true });
     assert.equal(forced.ok, true);
     assert.equal(forced.manifest.name, "forced-lock");
-    assert.equal(fs.existsSync(forced.lockPath), true);
+    assert.equal(Boolean(forced.lockPath) && fs.existsSync(forced.lockPath!), true);
   });
 });
 
@@ -487,7 +487,7 @@ test("Failed baseline verification returns ok=false and does not write .vibecode
     assert.equal(res.manifest.baselineVerified, false);
     assert.equal(res.manifest.baselineGate, "fail");
     assert.equal(res.baselineReport?.gate.status, "fail");
-    assert.equal(fs.existsSync(res.lockPath), false);
+    assert.equal(Boolean(res.lockPath) && fs.existsSync(res.lockPath!), false);
     assert.ok(res.warnings.some((w) => /failed/i.test(w)));
 
     const prettyFailed = formatPrettyLock(res);
@@ -611,7 +611,7 @@ test("Offline spec-only lock, discoverHint, autoInferLockTarget, and workspace f
     assert.equal(specLock.manifest.baselineHardParity, null);
     assert.equal(specLock.manifest.baselineSoftParity, null);
     assert.equal(specLock.specPath, undefined);
-    assert.equal(fs.existsSync(specLock.lockPath), true);
+    assert.equal(Boolean(specLock.lockPath) && fs.existsSync(specLock.lockPath!), true);
     assert.ok(specLock.warnings.some((w) => /offline spec/i.test(w)));
 
     // 6. Explicit noVerify skips baseline self-verification

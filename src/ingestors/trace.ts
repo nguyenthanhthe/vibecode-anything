@@ -662,8 +662,6 @@ export async function ingestFromHar(options: IngestOptions = {}, _deps: IngestDe
           const parsedJson: unknown = JSON.parse(trimmedResp);
           if (isObject(parsedJson) || Array.isArray(parsedJson)) {
             jsonSchema = synthesizeJsonSchema(parsedJson);
-          }
-          if (isObject(parsedJson)) {
             jsonSubset = parsedJson;
           }
         } catch {

@@ -73,7 +73,7 @@ export interface HttpStreamInput {
 export interface HttpStreamExpected {
   status?: number | number[]; headers?: Record<string, string>;
   minEvents?: number; maxEvents?: number; maxDurationMs?: number;
-  forbidMalformedEvents?: boolean; terminalEvent?: StreamEventExpectation;
+  forbidMalformedEvents?: boolean; ignoreEmptyKeepalives?: boolean; terminalEvent?: StreamEventExpectation;
   orderedEvents?: StreamEventExpectation[];
   normalize?: NormalizeMode[];
 }
@@ -312,7 +312,11 @@ function checkPayload(
   if (pathDiffs.length) diffs.jsonPaths = pathDiffs;
 }
 
-function createSseRawParser(maxEvents = Number.POSITIVE_INFINITY): { feed(chunk: string): boolean; finish(): SseEvent[] } {
+function createSseRawParser(
+  maxEvents = Number.POSITIVE_INFINITY,
+  options: { ignoreEmptyKeepalives?: boolean } = {}
+): { feed(chunk: string): boolean; finish(): SseEvent[] } {
+  const ignoreEmptyKeepalives = options.ignoreEmptyKeepalives === true;
   const events: SseEvent[] = [];
   let bom = false, pendingCr = false, lineBuf = "", hasData = false, hasEvent = false;
   let eventName: string | undefined, eventId: string | undefined, eventRetry: number | undefined;
@@ -321,15 +325,17 @@ function createSseRawParser(maxEvents = Number.POSITIVE_INFINITY): { feed(chunk:
   const flush = (truncated: boolean): void => {
     if (hasData || (truncated && hasEvent)) {
       const data = dataLines.join("\n");
-      const parsed = tryJson(data);
-      events.push({
-        event: eventName || "message",
-        data,
-        ...(eventId !== undefined ? { id: eventId } : {}),
-        ...(eventRetry !== undefined ? { retry: eventRetry } : {}),
-        ...(parsed.ok ? { json: parsed.value } : {}),
-        ...(truncated ? { truncated: true } : {})
-      });
+      if (!(ignoreEmptyKeepalives && !truncated && !hasEvent && data === "")) {
+        const parsed = tryJson(data);
+        events.push({
+          event: eventName || "message",
+          data,
+          ...(eventId !== undefined ? { id: eventId } : {}),
+          ...(eventRetry !== undefined ? { retry: eventRetry } : {}),
+          ...(parsed.ok ? { json: parsed.value } : {}),
+          ...(truncated ? { truncated: true } : {})
+        });
+      }
     }
     eventName = eventId = eventRetry = undefined;
     dataLines = [];
@@ -427,9 +433,14 @@ function createNdjsonRawParser(
   };
 }
 
-function createUnifiedStreamParser(format: "sse" | "ndjson", cap: number, maxErrors: number): StreamParser {
+function createUnifiedStreamParser(
+  format: "sse" | "ndjson",
+  cap: number,
+  maxErrors: number,
+  ignoreEmptyKeepalives = false
+): StreamParser {
   if (format === "sse") {
-    const sse = createSseRawParser(cap);
+    const sse = createSseRawParser(cap, { ignoreEmptyKeepalives });
     return {
       feed: (c) => sse.feed(c),
       finish: () => {
@@ -655,11 +666,12 @@ async function verifyHttpStreamImpl(
       resHeaders[lk] = v;
       if (isSensKey(lk) || redactSensitiveText(v) !== v) collectSecretValue(secrets, v, STREAM_SECRET_OPTS);
     }
+    const ignoreKeepalives = expected.ignoreEmptyKeepalives === true;
     const ct = resHeaders["content-type"] || "";
     if (input.format === "sse" || input.format === "ndjson") format = input.format;
     else if (ct.toLowerCase().includes("text/event-stream")) format = "sse";
     else if (/ndjson|jsonl|json-seq/i.test(ct)) format = "ndjson";
-    if (format) parser = createUnifiedStreamParser(format, capEvents, maxErrors);
+    if (format) parser = createUnifiedStreamParser(format, capEvents, maxErrors, ignoreKeepalives);
 
     if (res.body) {
       reader = res.body.getReader();
@@ -686,7 +698,7 @@ async function verifyHttpStreamImpl(
           }
           if (!/[\r\n]/.test(sniffBuf) && sniffBuf.length < 32) continue;
           format = resolveFormat(input.format, ct, sniffBuf);
-          parser = createUnifiedStreamParser(format, capEvents, maxErrors);
+          parser = createUnifiedStreamParser(format, capEvents, maxErrors, ignoreKeepalives);
           const hit = parser.feed(sniffBuf);
           sniffBuf = "";
           if (hit) { hitEventCap = stoppedEarly = true; await abortEarly(); break; }
@@ -701,7 +713,7 @@ async function verifyHttpStreamImpl(
         if (!parser) {
           sniffBuf += tail;
           format = resolveFormat(input.format, ct, sniffBuf);
-          parser = createUnifiedStreamParser(format, capEvents, maxErrors);
+          parser = createUnifiedStreamParser(format, capEvents, maxErrors, ignoreKeepalives);
           if (sniffBuf) parser.feed(sniffBuf);
         } else if (tail) {
           parser.feed(tail);
