@@ -18,7 +18,7 @@
     "dependencies": []
   },
   "commandsUsed": [
-    "vibecode-anything ingest --domain mcp --name mcp-calculator --source \"<venv-python> -m mcp_server_calculator\" --probes probes.json --holdout-probes private-probes.json --force",
+    "vibecode-anything ingest --domain mcp --name mcp-calculator --source \"<venv-python> -m mcp_server_calculator\" --probes probes.json --holdout-probes holdout-probes.json --force",
     "vibecode-anything verify --target \"node demos/mcp-calculator/target/server.mjs\" --concurrency 4"
   ],
   "parity": {
@@ -36,20 +36,20 @@
     "manualVaultWorkaroundRemoved": true,
     "redactedHoldouts": 5,
     "reportHtmlCount": 0,
-    "holdoutNote": "v0.6.0 probe ordering (8b -> 8c -> 8a -> 8d) natively captures 2 auto-holdouts (8b unknown-tool, 8d malformed-json) with 2 structured PARSE_WARNINGs for 8c/8a (2000ms timeout) instead of stalling 10s with 0 holdouts. 3 functional cross-language holdouts are supplied via native --holdout-probes private-probes.json (named private-probes.json because v0.6.0 HOLDOUT_FILENAME_RE rejects holdout-probes.json).",
+    "holdoutNote": "v0.6.0 probe ordering (8b -> 8c -> 8a -> 8d) natively captures 2 auto-holdouts (8b unknown-tool, 8d malformed-json w/ rawTimeoutMs=800) with 2 structured PARSE_WARNINGs for 8c/8a (2000ms timeout) instead of stalling 10s with 0 holdouts. 3 functional cross-language holdouts are supplied via native --holdout-probes holdout-probes.json outside any holdout vault directory.",
     "exitCode": 0
   },
   "telemetry": {
-    "ingestMs": 32652,
+    "ingestMs": 19172,
     "ingestStdoutBytes": 1035,
-    "verifyMs": 2483,
+    "verifyMs": 1569,
     "verifyMsV050": 9137,
-    "verifySpeedupVsV050": "3.68x",
+    "verifySpeedupVsV050": "5.82x",
     "verifyStdoutBytes": 341,
     "verifyStdoutBytesV050": 10217,
     "compactSingleLine": true,
-    "reproduceNormalTotalMs": 38067,
-    "reproduceCheatTotalMs": 38191
+    "reproduceNormalTotalMs": 23040,
+    "reproduceCheatTotalMs": 25814
   },
   "antiCheatCaught": {
     "cheatType": "stub_constant_output",

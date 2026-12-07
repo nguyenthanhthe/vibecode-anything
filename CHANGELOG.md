@@ -4,6 +4,33 @@ All notable changes to `vibecode-anything` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-07
+
+### Changed (Breaking — Agent-First Slimdown)
+- **CLI surface reduced (`32 → 9` core verbs):** `setup`, `ingest`, `record`, `lock`, `verify`, `compare`, `run`, `diagnose`, `mcp`. Removed legacy `export-*`, `mock`, `merge`, `lint`, `flake`, `discover`, `watch`, `compose`, `report`, `diff`, `status`, `doctor`, and `init` commands (`src/` reduced `-57%` from `120,155` to `51,889` LOC; `0` runtime dependencies).
+- **MCP stdio server (`11 → 6` annotated single-encoded tools):** `vibecode_ingest`, `vibecode_lock`, `vibecode_verify`, `vibecode_compare`, `vibecode_diagnose`, `vibecode_status` + 3 resources (`vibecode://contract`, `vibecode://spec`, `vibecode://last-report`).
+- **Compact default stdout & zero HTML bloat:** Passing `verify` emits single-line `341 B` JSON (`results: []`; `--verbose` for all rows). Full results are persisted to `.vibecode/last-report.json`; `.vibecode/report.html` generation is removed (`0 B`).
+- **Composite GitHub Action (`action.yml`):** Aligned to `v0.6.0` (`verify`, optional `lock --check`, `$GITHUB_STEP_SUMMARY`, `last-report` output).
+
+### Added
+- **Built-in zero-dependency CDP driver (`src/core/cdp-browser.ts`):** Headless Web UI verification against system Chrome/Edge/Chromium with per-run `browserPool` singleton reuse (`backend: "cdp"`), fail-closed `exit 2` (`ADAPTER_MISSING`) on missing browser, stderr pipe draining, `.unref()` kill timers, and Windows `EBUSY`/`EPERM` temp profile dir cleanup retries.
+- **12 real pinned OSS demos (`demos/README.md`):** Reproducible `24/24` (`12` normal + `12` `--cheat`) differential proofs across CLI (`python-tabulate`, `node-semver`, `hexyl`), MCP (`sequentialthinking`, `mcp-server-calculator`, `math-mcp`), API/Stream (`json-server`, `node-sse-pubsub`, `websocket-echo-server`), and Web UI (`2048`, `Simple-JavaScript-Calculator`, `pmcalculator`).
+- **Native `--holdout-probes` outside vault** and opaque holdout IDs across HAR (`inv-har-holdout-N`), Web (`inv-web-holdout-N`), and custom MCP probes.
+
+### Fixed
+- **P0 security/forwarding:** Wired `holdoutProbes` and `allowDegraded` through `LockProjectOptions` (`lockProject()`) and forwarded `holdoutProbes`, `flow`, and `allowDegraded` in MCP `vibecode_lock` (previously silently dropped).
+- **Web oracle/ingestor:** Classified href-less `<a>` action buttons as `role="button"` with `button`/`a` tag equivalence (`BUG-W1`), recorded `referenceOutputHash` across `web_route` invariants with soft-only alias tolerance & `boundingBoxes` subset checks (`BUG-W2`), cached `createCdpPlaywright()` singleton (`BUG-W3`), and aligned fetch vs CDP output hashing (`extractBodyText` + `computeWebOutputHash`, `BUG-W4`).
+- **MCP oracle/ingestor & server:** Added `input.rawTimeoutMs` so probe 8d `800 ms` timeout never clamps `initialize()`/`ping()`, honored `expected.allowSilentDrop`, checked outer JSON-RPC prototype pollution before `tools/call`, removed dead unreachable `tools/call` switch branch, and marked `vibecode_verify` / `vibecode_compare` `readOnlyHint: false`.
+- **API/Stream & CLI UX:** Wired `lock --flow`, accepted JSON arrays in `compare --flow`, removed artificial `1500 ms` cap on SSE 2-sample volatility diff `obs2`, validated `isInsideVaultDirectory()` by resolved vault directory containment, listed visible colliding probe IDs (never holdouts) in `STUB_CONSTANT_OUTPUT`, and updated missing-contract hint to `vibecode-anything ingest`.
+
+## [0.5.0] - 2026-12-06
+
+### Added
+- **Zero-dep MCP protocol (`--domain mcp`) & streaming (`--domain stream`) engines:** Dual-framed stdio JSON-RPC 2.0 MCP client/ingestor/oracle (NDJSON & `Content-Length`), SSE/NDJSON `http_stream`, and RFC 6455 `ws_protocol` verification.
+- **Live HTTP recording proxy (`record`), instant A/B `compare`, and refactor safety `lock` (`--check`):** HAR 1.2 reverse-proxy recording with secret scrubbing, zero-residue live comparison (`--normalize`), and SHA-256 contract tamper + source-drift detection.
+- **Stateful `http_workflow` upgrades & managed `--serve`:** Bounded async polling (`step.poll`), ephemeral loopback webhook callback server (`step.callback`), constant-time HMAC signing/verification, and shell-free server lifecycle management.
+- **Additional domains & hardening:** `--domain test`, `--domain android`, `--mode exact|structural|functional|reskin`, `--wcag-level`, `--concurrency`, and pinned-DNS SSRF guards.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

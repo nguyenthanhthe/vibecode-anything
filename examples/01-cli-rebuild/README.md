@@ -26,12 +26,12 @@ vibecode-anything ingest --domain cli --source "node /path/to/examples/01-cli-re
 # 2. Verify the broken rebuild (exits 1: summary & format golden stdout mismatch)
 vibecode-anything verify --target "node /path/to/examples/01-cli-rebuild/broken-cli.ts"
 
-# 3. Inspect the exact line diff for the failing summary probe
-vibecode-anything diff --invariant inv-cli-summary-tax-0-1
+# 3. Diagnose the failing summary probe
+vibecode-anything diagnose --invariant inv-cli-summary-tax-0-1
 
 # 4. Verify the fixed rebuild (exits 0, hard parity 1.0)
 vibecode-anything verify --target "node /path/to/examples/01-cli-rebuild/fixed-cli.ts"
 
-# 5. Inspect contract metadata and last parity summary
-vibecode-anything status
+# 5. Print a concise repair/status brief from .vibecode/last-report.json
+vibecode-anything diagnose --brief
 ```

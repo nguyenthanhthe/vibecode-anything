@@ -27,12 +27,12 @@ vibecode-anything ingest --domain cli --source "node /path/to/examples/03-gron-c
 # 2. Verify the broken rebuild (exits 1: fails visible probes AND redacted holdouts)
 vibecode-anything verify --target "node /path/to/examples/03-gron-cli-rebuild/broken-gron.ts"
 
-# 3. Inspect a visible failure diff
-vibecode-anything diff --invariant inv-cli-noargs-escaped-keys
+# 3. Diagnose a visible failure invariant
+vibecode-anything diagnose --invariant inv-cli-noargs-escaped-keys
 
 # 4. Strict-verify the fixed rebuild (exits 0, hard parity 1.0 across visible + holdout invariants)
 vibecode-anything verify --target "node /path/to/examples/03-gron-cli-rebuild/fixed-gron.ts" --strict
 
-# 5. Inspect contract metadata, holdout count, and last report
-vibecode-anything status
+# 5. Print a concise brief from .vibecode/last-report.json (or call MCP vibecode_status)
+vibecode-anything diagnose --brief
 ```
