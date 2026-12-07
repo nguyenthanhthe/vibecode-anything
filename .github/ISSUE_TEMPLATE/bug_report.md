@@ -12,11 +12,11 @@ A concise description of what went wrong and what you expected to happen.
 ## Environment
 - **OS:** (e.g., Windows 11 PowerShell 5.1, Ubuntu 24.04, macOS 15)
 - **Node.js version:** (`node -v`)
-- **`vibecode-anything` version:** (`vibecode-anything --help`)
-- **Domain:** (`cli` / `web` / `api` / `repo` / `image` / `video` / `mcp` / `run`)
+- **`vibecode-anything` version:** (`vibecode-anything --version`)
+- **Domain:** (`cli` / `test` / `mcp` / `api` / `stream` / `web` / `repo` / `image` / `video`)
 
 <details>
-<summary>Output of <code>vibecode-anything doctor</code></summary>
+<summary>Output of <code>vibecode-anything diagnose --brief</code> (if applicable)</summary>
 
 ```json
 Paste output here (remove any private paths if needed)
@@ -26,7 +26,7 @@ Paste output here (remove any private paths if needed)
 
 ## Steps to Reproduce
 1. Run `vibecode-anything ingest ...`
-2. Run `vibecode-anything verify ...` (or `run` / `watch` / `mcp`)
+2. Run `vibecode-anything verify ...` (or `compare` / `lock` / `run` / `diagnose` / `mcp`)
 3. Observe error or unexpected parity result
 
 ## Actual vs. Expected Behavior
