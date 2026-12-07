@@ -1,6 +1,7 @@
 {
   "slug": "mcp-calculator",
   "domain": "mcp",
+  "vibecodeVersion": "0.6.0",
   "upstream": {
     "repo": "githejie/mcp-server-calculator",
     "url": "https://github.com/githejie/mcp-server-calculator",
@@ -17,21 +18,47 @@
     "dependencies": []
   },
   "commandsUsed": [
-    "vibecode-anything ingest --domain mcp --name mcp-calculator --source \"<venv-python> -m mcp_server_calculator\" --probes probes.json --force",
-    "vibecode-anything verify --target \"node demos/mcp-calculator/target/server.mjs\" --concurrency 4 --no-report"
+    "vibecode-anything ingest --domain mcp --name mcp-calculator --source \"<venv-python> -m mcp_server_calculator\" --probes probes.json --holdout-probes private-probes.json --force",
+    "vibecode-anything verify --target \"node demos/mcp-calculator/target/server.mjs\" --concurrency 4"
   ],
   "parity": {
-    "passed": 21,
-    "total": 21,
+    "passed": 22,
+    "total": 22,
     "visible": 17,
-    "holdouts": 4,
-    "autoHoldoutsFromIngest": 0,
-    "holdoutNote": "Unmodified ingest emits 0 holdouts on Python mcp==1.4.1 due to probe 8a timeout/session exit (see demos/telemetry-mcp.md #2); reproduce.mjs records 4 live upstream-verified holdouts into ~/.vibecode-vault/.",
+    "holdouts": 5,
+    "autoHoldoutsFromIngest": 2,
+    "customHoldoutProbes": 3,
+    "opaqueCustomHoldoutIds": [
+      "inv-mcp-holdout-probe",
+      "inv-mcp-holdout-probe-2",
+      "inv-mcp-holdout-probe-3"
+    ],
+    "manualVaultWorkaroundRemoved": true,
+    "redactedHoldouts": 5,
+    "reportHtmlCount": 0,
+    "holdoutNote": "v0.6.0 probe ordering (8b -> 8c -> 8a -> 8d) natively captures 2 auto-holdouts (8b unknown-tool, 8d malformed-json) with 2 structured PARSE_WARNINGs for 8c/8a (2000ms timeout) instead of stalling 10s with 0 holdouts. 3 functional cross-language holdouts are supplied via native --holdout-probes private-probes.json (named private-probes.json because v0.6.0 HOLDOUT_FILENAME_RE rejects holdout-probes.json).",
     "exitCode": 0
+  },
+  "telemetry": {
+    "ingestMs": 32652,
+    "ingestStdoutBytes": 1035,
+    "verifyMs": 2483,
+    "verifyMsV050": 9137,
+    "verifySpeedupVsV050": "3.68x",
+    "verifyStdoutBytes": 341,
+    "verifyStdoutBytesV050": 10217,
+    "compactSingleLine": true,
+    "reproduceNormalTotalMs": 38067,
+    "reproduceCheatTotalMs": 38191
   },
   "antiCheatCaught": {
     "cheatType": "stub_constant_output",
+    "passed": 7,
+    "total": 22,
     "exitCode": 1,
+    "scriptExitCode": 0,
+    "verifyMs": 6731,
+    "stdoutBytes": 10920,
     "signal": "STUB_CONSTANT_OUTPUT: 15 distinct mcp_protocol probes returned identical candidate output"
   },
   "reproCommand": "node demos/mcp-calculator/reproduce.mjs"

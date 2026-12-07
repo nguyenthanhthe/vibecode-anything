@@ -4,7 +4,7 @@
  * parity script for `githejie/mcp-server-calculator` v0.2.1.
  *
  * Modes:
- *   node demos/mcp-calculator/reproduce.mjs          # 100% parity (20/20: 17 visible + 3 vault holdouts)
+ *   node demos/mcp-calculator/reproduce.mjs          # 100% cross-language parity w/ native --holdout-probes (v0.6.0)
  *   node demos/mcp-calculator/reproduce.mjs --cheat  # anti-cheat STUB_CONSTANT_OUTPUT proof
  */
 
@@ -13,12 +13,11 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const DEMO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(DEMO_DIR, "..", "..");
 const CLI_PATH = path.join(REPO_ROOT, "dist", "cli.js");
-const MCP_CLIENT_PATH = path.join(REPO_ROOT, "dist", "core", "mcp-client.js");
 const TARGET_PATH = path.join(DEMO_DIR, "target", "server.mjs");
 
 const UPSTREAM_URL = "https://github.com/githejie/mcp-server-calculator.git";
@@ -39,6 +38,27 @@ const PROBES = [
   { name: "unknown-ident", method: "tools/call", params: { name: "calculate", arguments: { expression: "foo + 1" } } },
   { name: "syntax-error", method: "tools/call", params: { name: "calculate", arguments: { expression: "2 +" } } },
   { name: "missing-arg", method: "tools/call", params: { name: "calculate", arguments: {} } },
+];
+
+const HOLDOUT_PROBES = [
+  {
+    name: "mod-neg",
+    method: "tools/call",
+    params: { name: "calculate", arguments: { expression: "10 % -3" } },
+    holdoutHint: "MCP calculator failed negative-divisor modulo parity",
+  },
+  {
+    name: "log-ceil",
+    method: "tools/call",
+    params: { name: "calculate", arguments: { expression: "log10(1000) + ceil(2.1)" } },
+    holdoutHint: "MCP calculator failed float/int formatting parity",
+  },
+  {
+    name: "hypot-negpow",
+    method: "tools/call",
+    params: { name: "calculate", arguments: { expression: "hypot(3, 4) + 2**-3" } },
+    holdoutHint: "MCP calculator failed hypot / negative exponent parity",
+  },
 ];
 
 function execChecked(cmd, cmdArgs, opts = {}) {
@@ -67,68 +87,14 @@ function vaultDirFor(workDir) {
   return path.join(path.resolve(base), key);
 }
 
-/**
- * Record 3 live upstream-verified holdouts into `~/.vibecode-vault/<key>/holdouts.json`.
- * Necessary because `vibecode-anything ingest` drops all holdouts (`holdouts: 0`) against
- * Python `mcp==1.4.1` when probe 8a (`__vibecode_unknown_method_probe__`) crashes the
- * shared stdio session before probe 8b (`unknown_tool`) executes.
- */
-async function recordLiveVaultHoldouts(venvPython, vaultFile) {
-  const { connectMcpClient } = await import(pathToFileURL(MCP_CLIENT_PATH).href);
-  const client = await connectMcpClient({ command: [venvPython, "-m", "mcp_server_calculator"], timeoutMs: 8000 });
-  try {
-    await client.initialize();
-    const cases = [
-      { id: "inv-mcp-holdout-mod-neg", expr: "10 % -3", hint: "MCP calculator failed negative-divisor modulo parity" },
-      { id: "inv-mcp-holdout-log-ceil", expr: "log10(1000) + ceil(2.1)", hint: "MCP calculator failed float/int formatting parity" },
-      { id: "inv-mcp-holdout-hypot-negpow", expr: "hypot(3, 4) + 2**-3", hint: "MCP calculator failed hypot / negative exponent parity" },
-    ];
-    const invariants = [];
-    for (const c of cases) {
-      const res = await client.callTool("calculate", { expression: c.expr });
-      const text = res.result?.content?.[0]?.text;
-      if (typeof text !== "string" || res.result?.isError === true) {
-        throw new Error(`Upstream failed holdout "${c.expr}": ${JSON.stringify(res)}`);
-      }
-      invariants.push({
-        id: c.id,
-        domain: "mcp",
-        type: "mcp_protocol",
-        severity: "hard",
-        description: `Holdout MCP calculator probe (${c.id})`,
-        tags: ["mcp", "holdout", "functional"],
-        sourceId: "src-1",
-        holdout: true,
-        holdoutHint: c.hint,
-        input: { op: "rpc", method: "tools/call", params: { name: "calculate", arguments: { expression: c.expr } } },
-        expected: { expectToolIsError: false, textExact: text, jsonSubset: res.result, requireCleanStdout: true },
-        tolerance: {},
-      });
-    }
-    const unk = await client.callTool("__vibecode_unknown_tool__", {});
-    const ping = await client.ping();
-    if (unk.result?.isError === true && ping.ok) {
-      invariants.push({
-        id: "inv-mcp-holdout-unknown-tool",
-        domain: "mcp",
-        type: "mcp_protocol",
-        severity: "hard",
-        description: "Holdout MCP probe: unknown tool error handling and server survival",
-        tags: ["mcp", "holdout", "negative"],
-        sourceId: "src-1",
-        holdout: true,
-        holdoutHint: "MCP server failed unknown tool handling",
-        input: { op: "rpc", method: "tools/call", params: { name: "__vibecode_unknown_tool__", arguments: {} } },
-        expected: { allowToolOrRpcError: true, mustSurviveAfter: true, requireCleanStdout: true },
-        tolerance: {},
-      });
-    }
-    fs.mkdirSync(path.dirname(vaultFile), { recursive: true });
-    fs.writeFileSync(vaultFile, JSON.stringify({ schemaVersion: "0.2.0", invariants }, null, 2) + "\n", "utf8");
-    return invariants.length;
-  } finally {
-    await client.close();
+function countReportHtml(dir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name === "report.html") count += 1;
   }
+  return count;
 }
 
 function writeStubCheatServer(filePath) {
@@ -180,7 +146,7 @@ async function main() {
   const tStart = Date.now();
 
   try {
-    console.log(`[1/5] Cloning ${UPSTREAM_URL} @ ${COMMIT_SHA}...`);
+    console.log(`[1/4] Cloning ${UPSTREAM_URL} @ ${COMMIT_SHA}...`);
     execChecked("git", ["clone", "--depth", "1", UPSTREAM_URL, upstreamDir]);
     execChecked("git", ["-C", upstreamDir, "checkout", COMMIT_SHA]);
     const actualSha = execChecked("git", ["-C", upstreamDir, "rev-parse", "HEAD"]).stdout.trim();
@@ -188,7 +154,7 @@ async function main() {
       throw new Error(`Expected commit ${COMMIT_SHA}, got ${actualSha}`);
     }
 
-    console.log("[2/5] Preparing upstream Python venv in temp...");
+    console.log("[2/4] Preparing upstream Python venv in temp...");
     const venvPython =
       process.platform === "win32"
         ? path.join(upstreamDir, ".venv", "Scripts", "python.exe")
@@ -204,71 +170,114 @@ async function main() {
     const srcCmd = `"${venvPython}" -m mcp_server_calculator`;
     const tgtCmd = `node "${TARGET_PATH}"`;
     const probesPath = path.join(workDir, "probes.json");
+    // NOTE (v0.6.0 bug): naming this file `holdout-probes.json` is rejected by
+    // src/cli.ts:335 -> src/core/security.ts:172,751,851 (HOLDOUT_FILENAME_RE matches /^holdouts?-*.json$/i).
+    const holdoutProbesPath = path.join(workDir, "private-probes.json");
     fs.writeFileSync(probesPath, JSON.stringify(PROBES, null, 2), "utf8");
+    fs.writeFileSync(holdoutProbesPath, JSON.stringify(HOLDOUT_PROBES, null, 2), "utf8");
 
-    console.log("[3/5] Ingesting upstream Python FastMCP server via vibecode-anything...");
+    console.log("[3/4] Ingesting upstream Python FastMCP server with native --holdout-probes (no manual vault workaround)...");
     const tIng = Date.now();
     const ing = execChecked(
       process.execPath,
-      [CLI_PATH, "ingest", "--domain", "mcp", "--name", "mcp-calculator", "--source", srcCmd, "--probes", probesPath, "--force"],
+      [
+        CLI_PATH,
+        "ingest",
+        "--domain",
+        "mcp",
+        "--name",
+        "mcp-calculator",
+        "--source",
+        srcCmd,
+        "--probes",
+        probesPath,
+        "--holdout-probes",
+        holdoutProbesPath,
+        "--force",
+      ],
       { cwd: workDir }
     );
     const ingMs = Date.now() - tIng;
     const ingJson = JSON.parse(ing.stdout);
-    console.log(
-      `  ingest exit=0 (${ingMs}ms, ${Buffer.byteLength(ing.stdout)}B): invariants=${ingJson.invariants}, autoHoldouts=${ingJson.holdouts} (0 due to mcp==1.4.1 probe-8a bug)`
-    );
-
-    console.log("[4/5] Recording 4 live upstream-verified holdouts into external ~/.vibecode-vault/...");
     const vaultFile = path.join(vaultDir, "holdouts.json");
-    const holdoutCount = await recordLiveVaultHoldouts(venvPython, vaultFile);
-    console.log(`  vault holdouts written: ${holdoutCount} -> ${vaultFile}`);
+    const vaultJson = fs.existsSync(vaultFile) ? JSON.parse(fs.readFileSync(vaultFile, "utf8")) : { invariants: [] };
+    const vaultIds = vaultJson.invariants.map((i) => i.id);
+    const autoHoldouts = ingJson.holdouts - HOLDOUT_PROBES.length;
+    const opaqueCustomIds = vaultIds.filter((id) => /^inv-mcp-holdout-probe(-\d+)?$/.test(id));
+    console.log(
+      `  ingest exit=0 (${ingMs}ms, ${Buffer.byteLength(ing.stdout)}B): invariants=${ingJson.invariants}, visible=${ingJson.visibleInvariants}, holdouts=${ingJson.holdouts} (auto=${autoHoldouts}, custom=${HOLDOUT_PROBES.length}), vaultExists=${fs.existsSync(vaultFile)}, warnings=${ingJson.warnings?.length ?? 0}`
+    );
+    console.log(`  vaultIds=${JSON.stringify(vaultIds)}`);
+    if (autoHoldouts < 1 || opaqueCustomIds.length !== HOLDOUT_PROBES.length) {
+      throw new Error(
+        `Expected >=1 auto-holdout on Python mcp==1.4.1 and ${HOLDOUT_PROBES.length} opaque custom holdout IDs, got auto=${autoHoldouts}, vaultIds=${JSON.stringify(vaultIds)}`
+      );
+    }
 
     if (cheatMode) {
-      console.log("[5/5] Running anti-cheat proof (stubbed calculate returning constant '14')...");
+      console.log("[4/4] Running anti-cheat proof (stubbed calculate returning constant '14')...");
       const cheatPath = path.join(tmpRoot, "cheat-stub.mjs");
       writeStubCheatServer(cheatPath);
       const tVer = Date.now();
       const ver = spawnSync(
         process.execPath,
-        [CLI_PATH, "verify", "--target", `node "${cheatPath}"`, "--concurrency", "4", "--no-report"],
+        [CLI_PATH, "verify", "--target", `node "${cheatPath}"`, "--concurrency", "4"],
         { cwd: workDir, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
       );
       const verMs = Date.now() - tVer;
       const rep = JSON.parse(ver.stdout);
+      const htmlCount = countReportHtml(workDir);
       console.log(
-        `  cheat verify exit=${ver.status} (${verMs}ms, ${Buffer.byteLength(ver.stdout)}B): passed=${rep.passed}/${rep.total} gate=${rep.gate.status} antiCheat=${rep.antiCheat.status}`
+        `  cheat verify exit=${ver.status} (${verMs}ms, ${Buffer.byteLength(ver.stdout)}B): passed=${rep.passed}/${rep.total} gate=${rep.gate.status} antiCheat=${rep.antiCheat.status} results=${rep.results.length} reportHtml=${htmlCount}`
       );
       console.log("  antiCheat.reasons:", JSON.stringify(rep.antiCheat.reasons));
+      const leakedName = /mod-neg|log-ceil|hypot-negpow/.test(ver.stdout);
       const caught =
         ver.status === 1 &&
         rep.antiCheat?.status === "suspected" &&
-        rep.antiCheat.reasons.some((r) => r.includes("STUB_CONSTANT_OUTPUT"));
+        rep.antiCheat.reasons.some((r) => r.includes("STUB_CONSTANT_OUTPUT")) &&
+        !leakedName &&
+        htmlCount === 0;
       if (!caught) {
-        throw new Error("Expected STUB_CONSTANT_OUTPUT anti-cheat catch!");
+        console.error(ver.stdout);
+        throw new Error(`Expected STUB_CONSTANT_OUTPUT anti-cheat catch (leakedName=${leakedName}, reportHtml=${htmlCount})!`);
       }
-      console.log(`PASS: Anti-cheat successfully caught constant-output stub in ${Date.now() - tStart}ms total.`);
+      console.log(`PASS: Anti-cheat successfully caught constant-output stub (opaqueHoldouts=true, reportHtml=0) in ${Date.now() - tStart}ms total.`);
       return;
     }
 
-    console.log("[5/5] Verifying cross-language zero-dep Node rewrite against Python upstream contract + vault holdouts...");
+    console.log("[4/4] Verifying cross-language zero-dep Node rewrite against Python upstream contract + vault holdouts...");
     const tVer = Date.now();
     const ver = spawnSync(
       process.execPath,
-      [CLI_PATH, "verify", "--target", tgtCmd, "--concurrency", "4", "--no-report"],
+      [CLI_PATH, "verify", "--target", tgtCmd, "--concurrency", "4"],
       { cwd: workDir, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
     );
     const verMs = Date.now() - tVer;
     const rep = JSON.parse(ver.stdout);
+    const htmlCount = countReportHtml(workDir);
+    const lastReport = JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8"));
+    const holdoutResults = lastReport.results.filter((r) => r.metrics?.redacted === true);
+    const isSingleLine = !ver.stdout.trim().includes("\n");
     console.log(
-      `  verify exit=${ver.status} (${verMs}ms, ${Buffer.byteLength(ver.stdout)}B): passed=${rep.passed}/${rep.total} parity=${rep.parity} gate=${rep.gate.status} antiCheat=${rep.antiCheat.status}`
+      `  verify exit=${ver.status} (${verMs}ms, ${Buffer.byteLength(ver.stdout)}B, singleLine=${isSingleLine}): passed=${rep.passed}/${rep.total} parity=${rep.parity} gate=${rep.gate.status} antiCheat=${rep.antiCheat.status} compactResults=${rep.results.length} redactedHoldouts=${holdoutResults.length} reportHtml=${htmlCount}`
     );
-    if (ver.status !== 0 || rep.passed !== rep.total || rep.antiCheat?.status !== "clean") {
+    if (
+      ver.status !== 0 ||
+      rep.passed !== rep.total ||
+      rep.antiCheat?.status !== "clean" ||
+      rep.results.length !== 0 ||
+      !isSingleLine ||
+      holdoutResults.length !== ingJson.holdouts ||
+      htmlCount !== 0
+    ) {
       console.error(ver.stdout);
-      throw new Error(`Parity verification failed: exit=${ver.status}, passed=${rep.passed}/${rep.total}`);
+      throw new Error(
+        `Parity verification failed: exit=${ver.status}, passed=${rep.passed}/${rep.total}, compactResults=${rep.results.length}, redactedHoldouts=${holdoutResults.length}/${ingJson.holdouts}, reportHtml=${htmlCount}`
+      );
     }
     console.log(
-      `PASS: 100% cross-language differential parity (${rep.passed}/${rep.total}: ${ingJson.invariants} visible + ${holdoutCount} vault holdouts) in ${Date.now() - tStart}ms total.`
+      `PASS: 100% cross-language differential parity (${rep.passed}/${rep.total}: ${ingJson.visibleInvariants} visible + ${ingJson.holdouts} vault holdouts, reportHtml=0) in ${Date.now() - tStart}ms total.`
     );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

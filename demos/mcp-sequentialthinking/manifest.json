@@ -1,6 +1,7 @@
 {
   "slug": "mcp-sequentialthinking",
   "domain": "mcp",
+  "vibecodeVersion": "0.6.0",
   "upstream": {
     "repo": "modelcontextprotocol/servers",
     "url": "https://github.com/modelcontextprotocol/servers",
@@ -15,25 +16,47 @@
   "target": {
     "language": "JavaScript (Node ESM)",
     "entry": "demos/mcp-sequentialthinking/target/server.mjs",
-    "loc": 445,
+    "loc": 446,
     "dependencies": []
   },
   "commandsUsed": [
-    "vibecode-anything ingest --domain mcp --name mcp-sequentialthinking --source \"<upstream>\" --probes probes.json --env DISABLE_THOUGHT_LOGGING=true --env MAX_THOUGHT_HISTORY=1 --force",
-    "vibecode-anything verify --target \"node demos/mcp-sequentialthinking/target/server.mjs\" --concurrency 4 --no-report",
-    "vibecode-anything verify --target \"node demos/mcp-sequentialthinking/target/server.mjs\" --concurrency 4 --no-report --pretty",
-    "vibecode-anything compare --domain mcp --ref \"<upstream>\" --target \"node demos/mcp-sequentialthinking/target/server.mjs\" --probes probes.json --env DISABLE_THOUGHT_LOGGING=true --env MAX_THOUGHT_HISTORY=1 --concurrency 4 --no-report"
+    "vibecode-anything ingest --domain mcp --name mcp-sequentialthinking --source \"<upstream>\" --probes probes.json --env DISABLE_THOUGHT_LOGGING=true --force",
+    "vibecode-anything verify --target \"<upstream>\" --concurrency 4",
+    "vibecode-anything verify --target \"node demos/mcp-sequentialthinking/target/server.mjs\" --concurrency 4"
   ],
   "parity": {
-    "passed": 13,
-    "total": 13,
+    "passed": 14,
+    "total": 14,
     "visible": 10,
-    "holdouts": 3,
+    "holdouts": 4,
+    "upstreamSelfParity": "14/14",
+    "statefulWorkaroundRemoved": true,
+    "redactedHoldouts": 4,
+    "reportHtmlCount": 0,
     "exitCode": 0
+  },
+  "telemetry": {
+    "ingestMs": 10338,
+    "ingestStdoutBytes": 400,
+    "selfVerifyMs": 6653,
+    "selfVerifyStdoutBytes": 341,
+    "verifyMs": 4055,
+    "verifyMsV050": 4724,
+    "verifySpeedupVsV050": "1.16x",
+    "verifyStdoutBytes": 341,
+    "verifyStdoutBytesV050": 6615,
+    "compactSingleLine": true,
+    "reproduceNormalTotalMs": 33495,
+    "reproduceCheatTotalMs": 23644
   },
   "antiCheatCaught": {
     "cheatType": "holdout_overfit_hardcoded_visible",
+    "passed": 10,
+    "total": 14,
     "exitCode": 1,
+    "scriptExitCode": 0,
+    "verifyMs": 2244,
+    "stdoutBytes": 1549,
     "signal": "HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%)"
   },
   "reproCommand": "node demos/mcp-sequentialthinking/reproduce.mjs"

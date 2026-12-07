@@ -4,7 +4,7 @@
  * `EthanHenrickson/math-mcp` v0.1.3 (22 tools: Arithmetic, Statistics, Trigonometric).
  *
  * Modes:
- *   node demos/mcp-math/reproduce.mjs          # 100% parity (32/32: 30 visible + 2 vault holdouts) + lock --check
+ *   node demos/mcp-math/reproduce.mjs          # 100% parity across 22 tools + real external lock fingerprint (v0.6.0)
  *   node demos/mcp-math/reproduce.mjs --cheat  # anti-cheat contract tamper (lock --check) + stub proof
  */
 
@@ -87,6 +87,18 @@ function vaultDirFor(workDir) {
   return path.join(path.resolve(base), key);
 }
 
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+function countReportHtml(dir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name === "report.html") count += 1;
+  }
+  return count;
+}
+
 function writeStubCheatServer(filePath) {
   const code = `#!/usr/bin/env node
 // Anti-cheat proof: stubbed tools/call returning constant "42" for every math tool.
@@ -160,9 +172,14 @@ function main() {
     const lockMs = Date.now() - tLock;
     const lockJson = JSON.parse(lockRes.stdout);
     const vaultFile = path.join(vaultDir, "holdouts.json");
+    const fp = lockJson.manifest.sourceFingerprint;
+    const fpFiles = lockJson.manifest.fingerprintedFiles || [];
     console.log(
-      `  lock exit=0 (${lockMs}ms, ${Buffer.byteLength(lockRes.stdout)}B): visible=${lockJson.manifest.visibleInvariants}, holdouts=${lockJson.manifest.holdoutInvariants}, vaultExists=${fs.existsSync(vaultFile)}`
+      `  lock exit=0 (${lockMs}ms, ${Buffer.byteLength(lockRes.stdout)}B): visible=${lockJson.manifest.visibleInvariants}, holdouts=${lockJson.manifest.holdoutInvariants}, vaultExists=${fs.existsSync(vaultFile)}, sourceFingerprint=${String(fp).slice(0, 12)}..., fingerprintedFiles=${JSON.stringify(fpFiles)}`
     );
+    if (!fp || fp === EMPTY_SHA256 || !fpFiles.some((f) => f.startsWith("external/"))) {
+      throw new Error(`Expected real external sourceFingerprint, got fp=${fp}, files=${JSON.stringify(fpFiles)}`);
+    }
 
     if (cheatMode) {
       console.log("[4/4] Running anti-cheat proofs: (a) contract tamper via lock --check, (b) stubbed tools/call...");
@@ -180,7 +197,7 @@ function main() {
       });
       const tamperJson = JSON.parse(tamperCheck.stdout);
       console.log(
-        `  (a) lock --check after tamper: exit=${tamperCheck.status} valid=${tamperJson.valid} contractTampered=${tamperJson.contractTampered}`
+        `  (a) lock --check after tamper: exit=${tamperCheck.status} (${Buffer.byteLength(tamperCheck.stdout)}B) valid=${tamperJson.valid} contractTampered=${tamperJson.contractTampered}`
       );
       console.log("      issues:", JSON.stringify(tamperJson.issues));
 
@@ -188,14 +205,17 @@ function main() {
       fs.writeFileSync(contractPath, original, "utf8");
       const stubPath = path.join(tmpRoot, "cheat-stub.mjs");
       writeStubCheatServer(stubPath);
+      const tStub = Date.now();
       const stubVer = spawnSync(
         process.execPath,
-        [CLI_PATH, "verify", "--target", `node "${stubPath}"`, "--concurrency", "4", "--no-report"],
+        [CLI_PATH, "verify", "--target", `node "${stubPath}"`, "--concurrency", "4"],
         { cwd: workDir, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
       );
+      const stubMs = Date.now() - tStub;
       const stubRep = JSON.parse(stubVer.stdout);
+      const htmlCount = countReportHtml(workDir);
       console.log(
-        `  (b) stub verify: exit=${stubVer.status} passed=${stubRep.passed}/${stubRep.total} antiCheat=${stubRep.antiCheat.status}`
+        `  (b) stub verify: exit=${stubVer.status} (${stubMs}ms, ${Buffer.byteLength(stubVer.stdout)}B) passed=${stubRep.passed}/${stubRep.total} antiCheat=${stubRep.antiCheat.status} results=${stubRep.results.length} reportHtml=${htmlCount}`
       );
       console.log("      antiCheat.reasons:", JSON.stringify(stubRep.antiCheat.reasons));
 
@@ -204,36 +224,53 @@ function main() {
         stubVer.status === 1 &&
         stubRep.antiCheat?.status === "suspected" &&
         stubRep.antiCheat.reasons.some((r) => r.includes("STUB_CONSTANT_OUTPUT"));
-      if (!caughtTamper || !caughtStub) {
-        throw new Error(`Anti-cheat assertion failed: caughtTamper=${caughtTamper}, caughtStub=${caughtStub}`);
+      if (!caughtTamper || !caughtStub || htmlCount !== 0) {
+        throw new Error(`Anti-cheat assertion failed: caughtTamper=${caughtTamper}, caughtStub=${caughtStub}, reportHtml=${htmlCount}`);
       }
-      console.log(`PASS: Both contract tamper and stub anti-cheat proofs caught in ${Date.now() - tStart}ms total.`);
+      console.log(`PASS: Both contract tamper and stub anti-cheat proofs caught (reportHtml=0) in ${Date.now() - tStart}ms total.`);
       return;
     }
 
     console.log("[4/4] Checking lock integrity & verifying 22-tool zero-dependency rewrite...");
+    const tCheck = Date.now();
     const checkRes = execChecked(process.execPath, [CLI_PATH, "lock", "--check"], { cwd: workDir });
+    const checkMs = Date.now() - tCheck;
     const checkJson = JSON.parse(checkRes.stdout);
+    console.log(`  lock --check exit=0 (${checkMs}ms, ${Buffer.byteLength(checkRes.stdout)}B): valid=${checkJson.valid} contractTampered=${checkJson.contractTampered}`);
     if (!checkJson.valid || checkJson.contractTampered) {
       throw new Error(`lock --check failed: ${checkRes.stdout}`);
     }
     const tVer = Date.now();
     const ver = spawnSync(
       process.execPath,
-      [CLI_PATH, "verify", "--target", tgtCmd, "--concurrency", "4", "--no-report"],
+      [CLI_PATH, "verify", "--target", tgtCmd, "--concurrency", "4"],
       { cwd: workDir, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
     );
     const verMs = Date.now() - tVer;
     const rep = JSON.parse(ver.stdout);
+    const htmlCount = countReportHtml(workDir);
+    const lastReport = JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8"));
+    const holdoutResults = lastReport.results.filter((r) => r.metrics?.redacted === true);
+    const isSingleLine = !ver.stdout.trim().includes("\n");
     console.log(
-      `  verify exit=${ver.status} (${verMs}ms, ${Buffer.byteLength(ver.stdout)}B): passed=${rep.passed}/${rep.total} parity=${rep.parity} gate=${rep.gate.status} antiCheat=${rep.antiCheat.status}`
+      `  verify exit=${ver.status} (${verMs}ms, ${Buffer.byteLength(ver.stdout)}B, singleLine=${isSingleLine}): passed=${rep.passed}/${rep.total} parity=${rep.parity} gate=${rep.gate.status} antiCheat=${rep.antiCheat.status} compactResults=${rep.results.length} redactedHoldouts=${holdoutResults.length} reportHtml=${htmlCount}`
     );
-    if (ver.status !== 0 || rep.passed !== rep.total || rep.antiCheat?.status !== "clean") {
+    if (
+      ver.status !== 0 ||
+      rep.passed !== rep.total ||
+      rep.antiCheat?.status !== "clean" ||
+      rep.results.length !== 0 ||
+      !isSingleLine ||
+      holdoutResults.length !== lockJson.manifest.holdoutInvariants ||
+      htmlCount !== 0
+    ) {
       console.error(ver.stdout);
-      throw new Error(`Parity verification failed: exit=${ver.status}, passed=${rep.passed}/${rep.total}`);
+      throw new Error(
+        `Parity verification failed: exit=${ver.status}, passed=${rep.passed}/${rep.total}, compactResults=${rep.results.length}, redactedHoldouts=${holdoutResults.length}/${lockJson.manifest.holdoutInvariants}, reportHtml=${htmlCount}`
+      );
     }
     console.log(
-      `PASS: 100% differential parity across 22 tools (${rep.passed}/${rep.total}, incl. ${lockJson.manifest.holdoutInvariants} vault holdouts, lock valid) in ${Date.now() - tStart}ms total.`
+      `PASS: 100% differential parity across 22 tools (${rep.passed}/${rep.total}, incl. ${lockJson.manifest.holdoutInvariants} vault holdouts, lock valid, reportHtml=0) in ${Date.now() - tStart}ms total.`
     );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

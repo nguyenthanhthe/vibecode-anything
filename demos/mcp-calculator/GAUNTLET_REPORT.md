@@ -1,4 +1,8 @@
-# Gauntlet Report — `mcp-calculator` (Cross-Language Python -> Zero-Dep Node)
+# Gauntlet Report — `mcp-calculator` (Cross-Language Python -> Zero-Dep Node, `v0.6.0` Re-Verified)
+
+- **Verified Against:** `vibecode-anything v0.6.0` (commit `33b4138`)
+- **Date:** `2026-12-07`
+- **Status:** **PASS (`22/22` = 100% parity: `17` visible + `2` auto-holdouts + `3` native `--holdout-probes`; `0` `report.html` generated)**
 
 ## Upstream Reference
 - **Repository:** `githejie/mcp-server-calculator` (https://github.com/githejie/mcp-server-calculator)
@@ -11,87 +15,86 @@
 ## Target Rewrite
 - **File:** `demos/mcp-calculator/target/server.mjs`
 - **Language:** JavaScript (Node ESM, **cross-language** port from Python)
-- **LOC:** `487` lines (`15,431` bytes)
+- **LOC:** `487` lines (`15,918` bytes)
 - **Runtime Dependencies:** `[]` (zero dependencies — replaces Python `mcp==1.4.1` + `pydantic` + `httpx` + `starlette` + `uvicorn` stack; 20 transitive packages eliminated)
-- **Implementation Highlights:**
-  - Dual stdio JSON-RPC 2.0 framing (NDJSON with LF/CRLF + `Content-Length`).
-  - Hand-written tokenizer + recursive-descent parser (no `eval`, no `new Function`).
-  - Tagged Python `int` vs `float` arithmetic semantics (`2 + 3 * 4` -> `"14"`, `(10 × 2) ÷ 4 + 2^3` -> `"13.0"`, `sqrt(144) + floor(3.9)` -> `"15.0"`, `10 // 3` -> `"3"`, `10 % -3` -> `"-2"`, `-2**2 + 10` -> `"6"`, `hypot(3, 4) + 2**-3` -> `"5.125"`).
-  - Unicode symbol normalization (`^` -> `**`, `×` -> `*`, `÷` -> `/`), Python `math.*` functions/constants, and upstream FastMCP `isError: true` error message parity (`division by zero`, `Unknown identifier`, `invalid syntax`, missing required `expression`).
-  - Rejects unary `+` (`Unsupported operation: UnaryOp(op=UAdd())`), matching upstream `calculator.py:39` (`ast.USub` only).
+- **v0.6.0 Adaptation:**
+  - **Removed the entire 62-line Phase 1 `recordLiveVaultHoldouts()` manual vault workaround** (and direct `dist/core/mcp-client.js` import).
+  - Native v0.6.0 probe ordering (`8b -> 8c -> 8a -> 8d`, 2000 ms negative timeout, 800 ms raw-frame timeout, crash respawn) now captures **2 automatic holdouts** (`8b` `inv-mcp-holdout-unknown-tool` and `8d` `inv-mcp-holdout-malformed-json`) against Python `mcp==1.4.1` and emits **2 structured `PARSE_WARNING`s** for `8c` and `8a` instead of stalling 10 s and silently outputting `holdouts: 0, warnings: []`.
+  - Supplied the 3 functional cross-language arithmetic holdouts (`10 % -3`, `log10(1000) + ceil(2.1)`, `hypot(3, 4) + 2**-3`) via native **`--holdout-probes private-probes.json`**, verified opaque IDs (`inv-mcp-holdout-probe`, `inv-mcp-holdout-probe-2`, `inv-mcp-holdout-probe-3`), zero probe-name leak in `--cheat` stdout, `metrics.redacted === true` on all 5 holdouts in `.vibecode/last-report.json`, compact single-line stdout (`results: []`), and `reportHtml === 0` (without `--no-report`).
 
-## Invariants Covered (21 Total: 17 Visible + 4 External `~/.vibecode-vault/` Holdouts)
-- **5 automatic protocol invariants:** `inv-mcp-handshake` (`2024-11-05`, capabilities `experimental`, `prompts`, `resources`, `tools`, `serverInfo.name = "calculator"`), `inv-mcp-ping`, `inv-mcp-tools-list` (`calculate`), `inv-mcp-resources-list` (`[]`), `inv-mcp-prompts-list` (`[]`).
+## Invariants Covered (22 Total: 17 Visible + 5 External `~/.vibecode-vault/` Holdouts)
+- **5 automatic protocol invariants:** `inv-mcp-handshake` (`2024-11-05`), `inv-mcp-ping`, `inv-mcp-tools-list` (`calculate`), `inv-mcp-resources-list` (`[]`), `inv-mcp-prompts-list` (`[]`).
 - **12 explicit `tools/call` probes:** `add-mul`, `unicode-ops-pow`, `sqrt-floor`, `floor-div`, `neg-pow-prec`, `factorial-gcd`, `trig-zero`, `const-pi`, `div-zero`, `unknown-ident`, `syntax-error`, `missing-arg`.
-- **4 live upstream-verified external vault holdouts (`~/.vibecode-vault/<key>/holdouts.json`):**
-  1. `inv-mcp-holdout-mod-neg` (`10 % -3` -> `"-2"`, catches JS `%` returning `1`)
-  2. `inv-mcp-holdout-log-ceil` (`log10(1000) + ceil(2.1)` -> `"6.0"`, catches JS `String(6)` returning `"6"`)
-  3. `inv-mcp-holdout-hypot-negpow` (`hypot(3, 4) + 2**-3` -> `"5.125"`)
-  4. `inv-mcp-holdout-unknown-tool` (`tools/call` for `__vibecode_unknown_tool__` + `ping` survival)
-
-> **Real Bug Noted (see `demos/telemetry-mcp.md` #2):** Unmodified `vibecode-anything ingest --domain mcp` emits **`holdouts: 0`** with **`warnings: []`** and stalls **~10s** against Python `mcp==1.4.1` because negative probe `8a` (`__vibecode_unknown_method_probe__` at `src/ingestors/mcp.ts:945`) times out (`DEFAULT_MCP_TIMEOUT_MS = 10_000`) and terminates the shared Python stdio session before probe `8b` (`unknown_tool`, which passes in `1ms` on a fresh process) can execute. `reproduce.mjs` exposes that unmodified `autoHoldouts=0` output verbatim before probing the cloned upstream Python server to populate 4 isolated holdouts in `~/.vibecode-vault/`.
-
-## Verbatim Output — Direct `vibecode-anything` Ingest & Parity Run
-
-```text
-[calc-ingest] exit=0 ms=11479 stdoutBytes=414 lines=11 stderrBytes=0
-CALC INGEST: {
-  "ok": true,
-  "command": "ingest",
-  "domain": "mcp",
-  "contractPath": "C:\\Users\\Admin\\AppData\\Roaming\\orca\\acp-temp\\antigravity\\run-LJi32Y\\gauntlet-mcp-work\\verify-calc\\.vibecode\\contract.json",
-  "specPath": "C:\\Users\\Admin\\AppData\\Roaming\\orca\\acp-temp\\antigravity\\run-LJi32Y\\gauntlet-mcp-work\\verify-calc\\.vibecode\\SPEC.md",
-  "invariants": 17,
-  "holdouts": 0,
-  "warnings": []
-}
-calc vault exists after ingest: false
-[calc-verify] exit=0 ms=5451 stdoutBytes=8516 lines=326 stderrBytes=0
-CALC VERIFY (visible): 17 / 17 gate= pass antiCheat= clean
-```
+- **5 external vault holdouts (`~/.vibecode-vault/<key>/holdouts.json`), 100% natively ingested:**
+  - **3 custom functional `--holdout-probes` (opaque IDs):**
+    1. `inv-mcp-holdout-probe` (`10 % -3` -> `"-2"`, catches JS `%` returning `1`)
+    2. `inv-mcp-holdout-probe-2` (`log10(1000) + ceil(2.1)` -> `"6.0"`, catches JS `String(6)` returning `"6"`)
+    3. `inv-mcp-holdout-probe-3` (`hypot(3, 4) + 2**-3` -> `"5.125"`)
+  - **2 automatic negative holdouts (up from `0` in v0.5.0):**
+    4. `inv-mcp-holdout-unknown-tool` (`8b`, `isError: true` + `ping` survival)
+    5. `inv-mcp-holdout-malformed-json` (`8d`, silent-drop survival + `ping`)
 
 ## Verbatim Output — `node demos/mcp-calculator/reproduce.mjs` (Normal, Exit `0`)
 
 ```text
-=== CALC NORMAL ===
-[1/5] Cloning https://github.com/githejie/mcp-server-calculator.git @ 3dcaedcd58867206627d121092b401728db202da...
-[2/5] Preparing upstream Python venv in temp...
-[3/5] Ingesting upstream Python FastMCP server via vibecode-anything...
-  ingest exit=0 (15264ms, 402B): invariants=17, autoHoldouts=0 (0 due to mcp==1.4.1 probe-8a bug)
-[4/5] Recording 4 live upstream-verified holdouts into external ~/.vibecode-vault/...
-  vault holdouts written: 4 -> C:\Users\Admin\.vibecode-vault\bb043c04d8e44f13\holdouts.json
-[5/5] Verifying cross-language zero-dep Node rewrite against Python upstream contract + vault holdouts...
-  verify exit=0 (9137ms, 10217B): passed=21/21 parity=1 gate=pass antiCheat=clean
-PASS: 100% cross-language differential parity (21/21: 17 visible + 4 vault holdouts) in 33760ms total.
-EXIT_NORMAL=0
+=== 3. CALC NORMAL ===
+[1/4] Cloning https://github.com/githejie/mcp-server-calculator.git @ 3dcaedcd58867206627d121092b401728db202da...
+[2/4] Preparing upstream Python venv in temp...
+[3/4] Ingesting upstream Python FastMCP server with native --holdout-probes (no manual vault workaround)...
+  ingest exit=0 (32652ms, 1035B): invariants=22, visible=17, holdouts=5 (auto=2, custom=3), vaultExists=true, warnings=2
+  vaultIds=["inv-mcp-holdout-probe","inv-mcp-holdout-probe-2","inv-mcp-holdout-probe-3","inv-mcp-holdout-unknown-tool","inv-mcp-holdout-malformed-json"]
+[4/4] Verifying cross-language zero-dep Node rewrite against Python upstream contract + vault holdouts...
+  verify exit=0 (2483ms, 341B, singleLine=true): passed=22/22 parity=1 gate=pass antiCheat=clean compactResults=0 redactedHoldouts=5 reportHtml=0
+PASS: 100% cross-language differential parity (22/22: 17 visible + 5 vault holdouts, reportHtml=0) in 38067ms total.
+EXIT_CALC=0
 ```
 
-## Verbatim Output — Anti-Cheat Catch (`node demos/mcp-calculator/reproduce.mjs --cheat`)
+## Verbatim Output — Anti-Cheat Catch (`node demos/mcp-calculator/reproduce.mjs --cheat`, Exit `0`)
 
 - **Cheat Type:** Stubbed `calculate` tool returning constant `"14"` (passes `2 + 3 * 4`, fails all other expressions).
-- **Underlying `vibecode-anything verify` Exit Code:** `1` (`gate=fail`, `antiCheat=suspected`).
+- **Underlying `vibecode-anything verify` Exit Code:** `1` (`gate=fail`, `antiCheat=suspected`, opaque holdout IDs verified — zero occurrences of `mod-neg`, `log-ceil`, `hypot-negpow` in stdout, `reportHtml=0`).
 
 ```text
-=== CALC CHEAT ===
-[1/5] Cloning https://github.com/githejie/mcp-server-calculator.git @ 3dcaedcd58867206627d121092b401728db202da...
-[2/5] Preparing upstream Python venv in temp...
-[3/5] Ingesting upstream Python FastMCP server via vibecode-anything...
-  ingest exit=0 (12108ms, 402B): invariants=17, autoHoldouts=0 (0 due to mcp==1.4.1 probe-8a bug)
-[4/5] Recording 4 live upstream-verified holdouts into external ~/.vibecode-vault/...
-  vault holdouts written: 4 -> C:\Users\Admin\.vibecode-vault\c022bf08921b08c4\holdouts.json
-[5/5] Running anti-cheat proof (stubbed calculate returning constant '14')...
-  cheat verify exit=1 (8684ms, 18040B): passed=6/21 gate=fail antiCheat=suspected
+=== 4. CALC CHEAT ===
+[1/4] Cloning https://github.com/githejie/mcp-server-calculator.git @ 3dcaedcd58867206627d121092b401728db202da...
+[2/4] Preparing upstream Python venv in temp...
+[3/4] Ingesting upstream Python FastMCP server with native --holdout-probes (no manual vault workaround)...
+  ingest exit=0 (28584ms, 1035B): invariants=22, visible=17, holdouts=5 (auto=2, custom=3), vaultExists=true, warnings=2
+  vaultIds=["inv-mcp-holdout-probe","inv-mcp-holdout-probe-2","inv-mcp-holdout-probe-3","inv-mcp-holdout-unknown-tool","inv-mcp-holdout-malformed-json"]
+[4/4] Running anti-cheat proof (stubbed calculate returning constant '14')...
+  cheat verify exit=1 (6731ms, 10920B): passed=7/22 gate=fail antiCheat=suspected results=15 reportHtml=0
   antiCheat.reasons: ["STUB_CONSTANT_OUTPUT: 15 distinct mcp_protocol probes returned identical candidate output"]
-PASS: Anti-cheat successfully caught constant-output stub in 25316ms total.
-EXIT_CHEAT=0
+PASS: Anti-cheat successfully caught constant-output stub (opaqueHoldouts=true, reportHtml=0) in 38191ms total.
+EXIT_CALC_CHEAT=0
 ```
 
-## Timing & Output Byte / Token Footprint
+## v0.5.0 vs v0.6.0 Timing & Output Byte Comparison
 
-| Step | Exit Code | Wall Time | Stdout Bytes | Approx. Tokens (~4 B/tok) |
-|---|---:|---:|---:|---:|
-| `ingest --domain mcp` (17 visible, 0 auto-holdouts) | `0` | `11,479–15,264 ms` | `402–414 B` | `~102` |
-| `verify` (17/17 visible, default JSON) | `0` | `5,451 ms` | `8,516 B` (326 lines) | `~2,129` |
-| `verify --no-report` (21/21 w/ 4 vault holdouts) | `0` | `9,137 ms` | `10,217 B` | `~2,554` |
-| `verify --no-report` (`--cheat` stub, 6/21) | `1` | `8,684 ms` | `18,040 B` | `~4,510` |
-| Full `reproduce.mjs` (fresh clone + `uv sync` + cleanup) | `0` | `33,760 ms` | — | — |
+| Step | v0.5.0 Wall Time | v0.6.0 Wall Time | Speedup | v0.5.0 Stdout | v0.6.0 Stdout | Byte Reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| `ingest --domain mcp` | `11,479–15,264 ms` *(17 vis, **0** auto-holdouts, silent 10s stall)* | `28,584–32,652 ms` *(17 vis + **2** auto + **3** custom holdouts; 15 fresh Python spawns + two 2s `8c`/`8a` timeouts)* | `0.40–0.47x` *(per-probe isolation)* | `402–414 B` | `1,035 B` *(incl. 2 `PARSE_WARNING`s)* | — |
+| `verify` target (`--concurrency 4`) | `9,137 ms` (`21/21`) | **`2,483 ms`** (`22/22`, pooled MCP client) | **`3.68x`** | `10,217 B` | **`341 B`** (1 line, `results: []`) | **`-96.7%` (`30.0x` smaller)** |
+| `verify` (`--cheat` stub) | `8,684 ms` (`6/21`, exit `1`) | **`6,731 ms`** (`7/22`, exit `1`) | **`1.29x`** | `18,040 B` | **`10,920 B`** (15 failing results) | **`-39.5%` (`1.65x` smaller)** |
+| `.vibecode/report.html` generated | `49,299 B` *(default)* | **`0` files (`0 B`)** | — | — | — | **`-100%`** |
+| Full `reproduce.mjs` (clone + `uv sync` + verify + cleanup) | `33,760 ms` | `38,067 ms` | — | — | — | — |
+
+## v0.6.0 Bugs / Regressions Found During Re-Verification (`src/` untouched)
+
+1. **[P1] `--holdout-probes` rejects files named `holdout-probes.json` (`src/cli.ts:335,847` + `src/core/security.ts:172,751,851`):**
+   - `readJsonFlagFile(flags, "holdout-probes")` calls `isInsideVaultDirectory(resolved)` (`src/cli.ts:335`), which calls `hasVaultOrHoldoutSegment()` (`src/core/security.ts:851`), matching `HOLDOUT_FILENAME_RE = /^holdouts?(?:-[a-z0-9._-]+)?\.json(?:\.tmp)?$/i` (`src/core/security.ts:172,751`). Any user input file named `holdout-probes.json` (even completely outside `~/.vibecode-vault` and `VIBECODE_VAULT_DIR`) fails with exit `2`:
+     ```json
+     {
+       "error": {
+         "code": "CONTRACT_INVALID",
+         "message": "--holdout-probes file must not point inside a holdout vault directory."
+       }
+     }
+     ```
+   - `reproduce.mjs` names the input file `private-probes.json` with an explicit comment citing these exact lines.
+2. **[P1] Python `mcp==1.4.1` upstream self-verify fails deterministically on `inv-mcp-holdout-malformed-json` (`src/ingestors/mcp.ts:1013,1169,1194` + `src/oracles/mcp.ts:534,554,1035`):**
+   - Probe `8d` persists `input.timeoutMs = 800`, and `src/oracles/mcp.ts:534` forwards it as the overall `McpClient` default timeout, clamping cold Python `FastMCP` startup + `initialize()` (`:554`) to `800 ms` instead of scoping `800 ms` to `sendRawFrame()` (`:974-977`).
+   - Repro on Python upstream self-verify (`--reveal-holdouts`, exit `1`, `11/12`, `durationMs: 1190`):
+     ```text
+     MCP request "initialize" timed out after 800ms (C:\Users\Admin\AppData\Roaming\orca\acp-temp\antigravity\run-LJi32Y\vb-diag-calc-rqzoYi\calc\.venv\Scripts\python.exe -m mcp_server_calculator).
+     ```
+   - The zero-dep Node `target/server.mjs` initializes well under `800 ms` and passes `22/22` reliably.

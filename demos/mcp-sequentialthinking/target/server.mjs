@@ -82,6 +82,7 @@ const TOOL_DESCRIPTOR = {
       "branches",
       "thoughtHistoryLength",
     ],
+    additionalProperties: false,
   },
   annotations: {
     readOnlyHint: false,
