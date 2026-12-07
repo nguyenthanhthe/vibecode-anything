@@ -1,0 +1,51 @@
+{
+  "slug": "web-pmcalculator",
+  "domain": "web",
+  "upstream": {
+    "repo": "spot13/pmcalculator",
+    "url": "https://github.com/spot13/pmcalculator",
+    "commitSha": "0621f37a7665a691339b45ff802c9ba712c7e9da",
+    "license": "MIT",
+    "stars": 226,
+    "language": "HTML"
+  },
+  "target": {
+    "language": "html-css-js",
+    "loc": 266,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything doctor",
+    "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
+    "vibecode-anything verify --target <targetUrl> --no-report",
+    "vibecode-anything verify --target <targetUrl> --mode functional --no-report",
+    "vibecode-anything verify --target <targetUrl> --strict --no-report",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-pmcalculator --no-report",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --no-report",
+    "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
+    "vibecode-anything lock --check"
+  ],
+  "parity": {
+    "passed": 3,
+    "total": 3,
+    "exitCode": 0,
+    "backend": "fetch-fallback (ADAPTER_DEGRADED: no playwright npm package out-of-the-box; --flow silently dropped)",
+    "playwrightBridged": {
+      "passed": 4,
+      "total": 6,
+      "exitCode": 1,
+      "note": "Hard inv-web-route (1.0), soft inv-web-route-layout (0.796), hard inv-web-flow-pmcalculator (1.0), and hard inv-web-holdout-404 (1.0) PASS; hard inv-web-route-network false-fails demanding upstream /styles.css, /script.js, and Bootstrap/jQuery/FontAwesome/rangeslider CDN paths; soft visual SSIM is 0.763."
+    },
+    "liveChromeDifferential": {
+      "passed": 9,
+      "total": 9,
+      "note": "Head-to-head Chrome differential suite verifying exact title (incl. upstream typo), initial defaults (2.7 GB / 2765 MB / 86 / 21 / 21 / 64), initial php.ini textarea, and 5 slider sweeps including holdout edge cases (0% and 100% RAM buffer)."
+    }
+  },
+  "antiCheatCaught": {
+    "cheatType": "constant-html-stub + contract-tamper (oob) and dead-js-handlers (playwright-bridged web_flow)",
+    "exitCode": 1,
+    "signal": "OOB: title missing \"PHP-FPM Process Caluculator\" (got \"Stub\"), missing landmark <header>, holdout /index.html + 404 fail, and lock --check contractTampered=true; Playwright web_flow: visibleText missing \"copied to clipboard successfully.\" (NOTE: dead-JS FALSE-PASSES with exit 0 out-of-the-box due to dropped --flow)."
+  },
+  "reproCommand": "node demos/web-pmcalculator/reproduce.mjs"
+}

@@ -1,0 +1,55 @@
+{
+  "slug": "web-2048",
+  "domain": "web",
+  "upstream": {
+    "repo": "gabrielecirulli/2048",
+    "url": "https://github.com/gabrielecirulli/2048",
+    "commitSha": "478b6ec346e3787f589e4af751378d06ded4cbbc",
+    "license": "MIT",
+    "stars": 13516,
+    "language": "JavaScript"
+  },
+  "target": {
+    "language": "html-css-js",
+    "loc": 611,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything doctor",
+    "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
+    "vibecode-anything verify --target <targetUrl> --no-report",
+    "vibecode-anything verify --target <targetUrl> --mode functional --no-report",
+    "vibecode-anything verify --target <targetUrl> --strict --no-report",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-2048 --no-report",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --no-report",
+    "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
+    "vibecode-anything lock --check",
+    "vibecode-anything flake --target <upstreamUrl> --runs 3 --invariant inv-web-visual-route",
+    "vibecode-anything lint --strength",
+    "vibecode-anything diagnose --brief",
+    "vibecode-anything status"
+  ],
+  "parity": {
+    "passed": 3,
+    "total": 3,
+    "exitCode": 0,
+    "backend": "fetch-fallback (ADAPTER_DEGRADED: no playwright npm package out-of-the-box; --flow silently dropped)",
+    "playwrightBridged": {
+      "passed": 5,
+      "total": 6,
+      "exitCode": 1,
+      "note": "inv-web-route (1.0), inv-web-route-layout (0.917), inv-web-visual-route (0.909), inv-web-flow-2048 (1.0), and inv-web-holdout-404 (1.0) all PASS; only inv-web-route-network false-fails on upstream legacy filenames (/style/main.css, /js/bind_polyfill.js, etc.)."
+    },
+    "liveChromeDifferential": {
+      "passed": 8,
+      "total": 8,
+      "note": "Seeded Math.random() head-to-head Chrome differential suite: exact cell-for-cell tile, score, bestScore, WASD/Vim, reload persistence, restart, 2048 win overlay, and Keep going parity."
+    }
+  },
+  "antiCheatCaught": {
+    "cheatType": "constant-html-stub + contract-tamper (oob) and dead-js-handlers (playwright-bridged web_flow)",
+    "exitCode": 1,
+    "signal": "OOB: title missing \"2048\" (got \"Stub\"), missing landmark <h1>, holdout /index.html + 404 fail, and lock --check contractTampered=true; Playwright web_flow: domAssertion .tile expected count 2, found 0 (NOTE: dead-JS FALSE-PASSES with exit 0 out-of-the-box due to dropped --flow)."
+  },
+  "reproCommand": "node demos/web-2048/reproduce.mjs"
+}

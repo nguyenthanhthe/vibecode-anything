@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Simple JavaScript Calculator</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main role="application" aria-label="Calculator application" class="app-shell">
+    <header class="app-header">
+      <button id="theme-toggle" type="button" aria-pressed="false" aria-label="Toggle dark mode" class="icon-btn theme-btn">
+        <svg class="icon-sun" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="currentColor"/><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 1v3m0 16v3M4.22 4.22l2.12 2.12m11.32 11.32 2.12 2.12M1 12h3m16 0h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+      </button>
+
+      <h1 class="app-title">CALCULATOR</h1>
+
+      <button id="history-btn" type="button" aria-label="Open calculation history" class="icon-btn history-btn">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2"/></svg>
+      </button>
+    </header>
+
+    <section class="calc-card">
+      <div class="display-wrap">
+        <input id="answer" type="text" readonly aria-live="polite" placeholder="0">
+      </div>
+
+      <div class="btn-grid">
+        <button type="button" value="(" aria-label="Left parenthesis" class="calc-btn">(</button>
+        <button type="button" value=")" aria-label="Right parenthesis" class="calc-btn">)</button>
+        <button type="button" value="C" aria-label="Clear all" class="calc-btn btn-danger">C</button>
+        <button type="button" value="%" aria-label="Percentage" class="calc-btn">%</button>
+
+        <button type="button" value="7" class="calc-btn">7</button>
+        <button type="button" value="8" class="calc-btn">8</button>
+        <button type="button" value="9" class="calc-btn">9</button>
+        <button type="button" value="*" aria-label="Multiply" class="calc-btn btn-op">×</button>
+
+        <button type="button" value="4" class="calc-btn">4</button>
+        <button type="button" value="5" class="calc-btn">5</button>
+        <button type="button" value="6" class="calc-btn">6</button>
+        <button type="button" value="-" aria-label="Subtract" class="calc-btn btn-op">−</button>
+
+        <button type="button" value="1" class="calc-btn">1</button>
+        <button type="button" value="2" class="calc-btn">2</button>
+        <button type="button" value="3" class="calc-btn">3</button>
+        <button type="button" value="+" aria-label="Add" class="calc-btn btn-op">+</button>
+
+        <button type="button" value="0" class="calc-btn span-2">0</button>
+        <button type="button" value="." aria-label="Decimal" class="calc-btn">.</button>
+        <button type="button" value="/" aria-label="Divide" class="calc-btn btn-op">÷</button>
+
+        <button type="button" value="sqrt" aria-label="Square root (S)" class="calc-btn btn-fn">√</button>
+        <button type="button" value="^" aria-label="Power exponent (^)" class="calc-btn btn-fn">x^y</button>
+        <button type="button" value="⌫" aria-label="Backspace" class="calc-btn btn-warn span-2"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M21 5H9l-6 7 6 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1zm-4 4-6 6m0-6 6 6"/></svg></button>
+
+        <button type="button" value="=" aria-label="Equals" class="calc-btn btn-eq span-4">=</button>
+      </div>
+
+      <div class="card-footer">
+        <p class="credit">
+          Made with <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" style="vertical-align:-2px;color:#ef4444"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg> by <a href="https://harsh98trivedi.github.io" target="_blank" rel="noopener noreferrer">Harsh Trivedi</a>
+        </p>
+
+        <details class="shortcuts">
+          <summary>Keyboard Shortcuts</summary>
+          <div class="shortcut-grid">
+            <div class="shortcut-item"><kbd>Enter</kbd><span>=</span></div>
+            <div class="shortcut-item"><kbd>Backspace</kbd><span>Delete</span></div>
+            <div class="shortcut-item"><kbd>S</kbd><span>&radic;</span></div>
+            <div class="shortcut-item"><kbd>^</kbd><span>Power</span></div>
+            <div class="shortcut-item"><kbd>D</kbd><span>Dark Mode</span></div>
+            <div class="shortcut-item"><kbd>H</kbd><span>History</span></div>
+            <div class="shortcut-item"><kbd>C</kbd><span>Clear</span></div>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <aside id="history-panel" class="history-panel translate-y-full sm:translate-x-full" aria-hidden="true" aria-label="Calculation history panel">
+    <div class="history-head">
+      <h2>History</h2>
+      <div class="history-actions">
+        <button id="clear-history" type="button" aria-label="Clear history" class="panel-btn panel-btn-clear">Clear</button>
+        <button id="close-history" type="button" aria-label="Close history panel" class="panel-btn panel-btn-close">Close</button>
+      </div>
+    </div>
+    <div id="history-list" class="history-list"></div>
+  </aside>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+  "slug": "web-calculator",
+  "domain": "web",
+  "upstream": {
+    "repo": "harsh98trivedi/Simple-JavaScript-Calculator",
+    "url": "https://github.com/harsh98trivedi/Simple-JavaScript-Calculator",
+    "commitSha": "25c0b121bf34c9f26681647f0da943d0ae8321c9",
+    "license": "MIT",
+    "stars": 190,
+    "language": "HTML"
+  },
+  "target": {
+    "language": "html-css-js",
+    "loc": 586,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "vibecode-anything doctor",
+    "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
+    "vibecode-anything verify --target <targetUrl> --no-report",
+    "vibecode-anything verify --target <targetUrl> --mode functional --no-report",
+    "vibecode-anything verify --target <targetUrl> --strict --no-report",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-calculator --no-report",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --no-report",
+    "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
+    "vibecode-anything lock --check"
+  ],
+  "parity": {
+    "passed": 3,
+    "total": 3,
+    "exitCode": 0,
+    "backend": "fetch-fallback (ADAPTER_DEGRADED: no playwright npm package out-of-the-box; --flow silently dropped)",
+    "playwrightBridged": {
+      "passed": 3,
+      "total": 6,
+      "exitCode": 1,
+      "note": "Hard inv-web-route (1.0), inv-web-flow-calculator (1.0), and inv-web-holdout-404 (1.0) all PASS; hard inv-web-route-network false-fails demanding upstream CSS/JS + FontAwesome/Tailwind CDN + Google Analytics (GET /gtag/js, POST /g/collect 204); soft layout (0.590) and visual SSIM (0.605) reflect zero-Tailwind CSS rewrite."
+    },
+    "liveChromeDifferential": {
+      "passed": 16,
+      "total": 16,
+      "note": "Head-to-head Chrome differential suite covering 23 buttons, BODMAS, sqrt, right-assoc ^, rounding, div-by-zero, '%' and '-2^2' upstream quirks, backspace, keyboard shortcuts, dark mode persistence, and history drawer."
+    }
+  },
+  "antiCheatCaught": {
+    "cheatType": "constant-html-stub + contract-tamper (oob) and dead-js-handlers (playwright-bridged web_flow)",
+    "exitCode": 1,
+    "signal": "OOB: title missing \"Simple JavaScript Calculator\" (got \"Stub\"), missing landmark <header>, holdout /index.html + 404 fail, and lock --check contractTampered=true; Playwright web_flow: visibleText missing \"(7+3)*4\" and \"40\" (NOTE: dead-JS FALSE-PASSES with exit 0 out-of-the-box due to dropped --flow)."
+  },
+  "reproCommand": "node demos/web-calculator/reproduce.mjs"
+}
