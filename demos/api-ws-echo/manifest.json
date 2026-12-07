@@ -1,6 +1,8 @@
 {
   "slug": "api-ws-echo",
   "domain": "stream",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
   "upstream": {
     "repo": "websockets/websocket-echo-server",
     "url": "https://github.com/websockets/websocket-echo-server",
@@ -17,7 +19,6 @@
   "commandsUsed": [
     "ingest",
     "verify",
-    "flake",
     "lock",
     "compare",
     "mcp"
@@ -25,12 +26,52 @@
   "parity": {
     "passed": 6,
     "total": 6,
-    "exitCode": 0
+    "exitCode": 0,
+    "breakdown": {
+      "wsVault": "4/4 (3 --flow array invariants + 1 redacted holdout)",
+      "http426Compare": "2/2",
+      "verifyStabilityX3": "3/3 deterministic passes (4/4 each)",
+      "mcpCompare": "2/2 (1 visible + 1 holdout, single-encoded)"
+    }
+  },
+  "reportHtmlCount": 0,
+  "timingsMs": {
+    "parityTotal": 5669,
+    "paritySetup": 2542,
+    "phaseAIngest": 164,
+    "phaseAVerify": 171,
+    "phaseAVerifyX3": 477,
+    "phaseBLock": 203,
+    "phaseBLockCheck": 122,
+    "phaseCCompare": 212,
+    "phaseDMcpCompare": 778,
+    "cheatTotal": 5169,
+    "cheatSetup": 3083,
+    "cheatIngest": 181,
+    "cheatOverfitVerify": 170,
+    "cheatTamperLockCheck": 128
+  },
+  "outputBytes": {
+    "parityTotal": 1664,
+    "wsVault": 1299,
+    "phaseAVerify": 336,
+    "phaseALastReport": 2353,
+    "phaseAVerifyX3": 1008,
+    "phaseBLock": 1542,
+    "phaseBLockCheck": 1038,
+    "phaseCCompare": 435,
+    "phaseDMcpWire": 434,
+    "phaseDMcpText": 307,
+    "cheatTotal": 2539,
+    "cheatOverfitVerify": 844,
+    "cheatTamperLockCheck": 1159
   },
   "antiCheatCaught": {
     "cheatType": "hardcoded-visible-lookup-table+contract-tamper",
+    "reproExitCode": 0,
     "exitCode": 1,
-    "signal": "Hard behavioral parity 75.0% < required 100.0% (3/3 visible WS probes passed, redacted vault holdout inv-ws-holdout-neg failed); contractTampered: true (lock --check)"
+    "stubParity": "3/4",
+    "signal": "Hard behavioral parity 75.0% < required 100.0% + HOLDOUT_OVERFIT_SUSPECTED: all visible hard invariants passed (100%) while all holdout hard invariants failed (0%) (exit 1); contractTampered: true via lock --check (exit 1)"
   },
   "reproCommand": "node demos/api-ws-echo/reproduce.mjs"
 }

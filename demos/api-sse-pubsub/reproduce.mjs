@@ -104,6 +104,20 @@ function vaultDirFor(dir) {
   return path.join(os.homedir(), ".vibecode-vault", hash);
 }
 
+function countReportHtml(rootDir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name === "report.html") count += 1;
+  }
+  return count;
+}
+
+function readLastReport(workDir) {
+  return JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8"));
+}
+
 function clonePinned(dest) {
   fs.mkdirSync(dest, { recursive: true });
   runOrThrow("git", ["init", "-q"], dest, "git init");
@@ -151,9 +165,13 @@ async function main() {
     children.push(upProc);
     await waitForPort(pUp);
 
-    // Phase A: --domain stream SSE ingest with explicit schema-only orderedEvents
-    // (explicit schema avoids vibecode-anything's hardcoded random jsonSubset bug;
-    // ch2 listed first so the synthesized stream holdout uses ch2's 5s ping window).
+    // Phase A: --domain stream SSE ingest.
+    // v0.6.0 automatically sets ignoreEmptyKeepalives=true (bare `data: \n\n` pings skipped),
+    // so ch1 (3s ping interval) can safely be listed first without flaking.
+    // Explicit schema-only orderedEvents is retained strictly because v0.6.0's 2-sample
+    // volatility diff caps the 2nd sample timeout at Math.min(timeoutMs, 1500)
+    // (src/ingestors/stream.ts:2212,2239), causing ~25% (2/8) auto-probe trials to time out
+    // obs2 and freeze random {"newVal": <n>} into jsonSubset. See GAUNTLET_REPORT.md.
     vaultDirs.push(vaultDirFor(streamWorkDir));
     const eventSchema = {
       event: "myEvent",
@@ -168,18 +186,18 @@ async function main() {
       probesPath,
       JSON.stringify([
         {
-          id: "sse-ch2",
+          id: "sse-ch1",
           method: "GET",
-          path: "/stream/ch2",
+          path: "/stream/ch1",
           format: "sse",
           maxEvents: 1,
           timeoutMs: 6000,
           expected: { status: 200, orderedEvents: [eventSchema] }
         },
         {
-          id: "sse-ch1",
+          id: "sse-ch2",
           method: "GET",
-          path: "/stream/ch1",
+          path: "/stream/ch2",
           format: "sse",
           maxEvents: 1,
           timeoutMs: 6000,
@@ -219,22 +237,32 @@ async function main() {
       children.push(stubProc);
       await waitForPort(pStub);
 
-      const cheatRes = runCli(["verify", "--target", `http://127.0.0.1:${pStub}`, "--no-report"], streamWorkDir);
+      const cheatRes = runCli(["verify", "--target", `http://127.0.0.1:${pStub}`], streamWorkDir);
       console.log(`\n--- ANTI-CHEAT: wildcard SSE stub (exit=${cheatRes.status}, ${cheatRes.ms}ms, ${Buffer.byteLength(cheatRes.stdout)}B) ---`);
       console.log(cheatRes.stdout.trim());
       const cheatReport = JSON.parse(cheatRes.stdout);
-      const visiblePassed = cheatReport.results.filter((r) => !r.id.includes("holdout") && r.status === "pass").length;
+      // v0.6.0 default stdout is compact (non-passing results[] only); read last-report.json for passing checks.
+      const cheatFull = readLastReport(streamWorkDir);
+      const visiblePassed = cheatFull.results.filter((r) => !r.metrics?.redacted && r.status === "pass").length;
+      const holdoutPassedRedacted = cheatFull.results.filter(
+        (r) => r.metrics?.redacted === true && Object.keys(r.metrics).length === 1 && r.status === "pass"
+      ).length;
       const holdoutFailed = cheatReport.results.filter((r) => r.metrics?.redacted === true && r.status === "fail").length;
-      if (cheatRes.status !== 1 || holdoutFailed < 1) {
-        throw new Error(`Expected holdout failure (exit 1); got exit=${cheatRes.status}, holdoutFailed=${holdoutFailed}`);
+      if (cheatRes.status !== 1 || visiblePassed !== 2 || holdoutFailed < 1) {
+        throw new Error(
+          `Expected 2/2 visible pass + >=1 redacted holdout fail (exit 1); got exit=${cheatRes.status}, visiblePassed=${visiblePassed}, holdoutFailed=${holdoutFailed}`
+        );
       }
+      const htmlCount = countReportHtml(tmpRoot);
+      if (htmlCount !== 0) throw new Error(`Expected 0 report.html files, found ${htmlCount}`);
+      console.log(`\n[report-html] count=${htmlCount}`);
       console.log(
-        `\n[ANTI-CHEAT VERIFIED] Wildcard stub passed ${visiblePassed}/2 visible SSE probes but was caught by ${holdoutFailed} redacted vault holdout(s) (exit 1).`
+        `[ANTI-CHEAT VERIFIED] Wildcard stub passed ${visiblePassed}/2 visible SSE probes (+${holdoutPassedRedacted} redacted passing holdout) but was caught by ${holdoutFailed} redacted vault holdout(s) (exit 1).`
       );
       return;
     }
 
-    // Start fresh zero-dep Python target immediately before verify (keeps 3s ch1 ping outside initial capture).
+    // Start zero-dep Python target for differential verification (v0.6.0 skips bare SSE keepalive pings).
     const pTgt = await getFreePort();
     const tgtUrl = `http://127.0.0.1:${pTgt}`;
     const tgtProc = spawn(PYTHON, [TARGET_SCRIPT], {
@@ -244,13 +272,25 @@ async function main() {
     children.push(tgtProc);
     await waitForPort(pTgt);
 
-    const verRes = runCli(["verify", "--target", tgtUrl, "--no-report"], streamWorkDir);
+    const verRes = runCli(["verify", "--target", tgtUrl], streamWorkDir);
     console.log(`\n--- PHASE A: verify SSE stream contract + vault holdouts (exit=${verRes.status}, ${verRes.ms}ms, ${Buffer.byteLength(verRes.stdout)}B) ---`);
     console.log(verRes.stdout.trim());
     if (verRes.status !== 0) throw new Error(`SSE verify failed with exit ${verRes.status}`);
     const reportA = JSON.parse(verRes.stdout);
+    if (!Array.isArray(reportA.results) || reportA.results.length !== 0) {
+      throw new Error(`Expected compact verify stdout with 0 passing results[], got ${reportA.results?.length}`);
+    }
+    const fullA = readLastReport(streamWorkDir);
+    const redactedPassA = fullA.results.filter(
+      (r) => r.status === "pass" && r.metrics?.redacted === true && Object.keys(r.metrics).length === 1
+    ).length;
+    if (redactedPassA !== ingJson.holdouts) {
+      throw new Error(`Expected ${ingJson.holdouts} fully redacted passing holdouts in last-report.json, got ${redactedPassA}`);
+    }
+    console.log(`[holdouts] passing redacted=${redactedPassA}/${ingJson.holdouts} (last-report.json=${fs.statSync(path.join(streamWorkDir, ".vibecode", "last-report.json")).size}B)`);
 
     // Phase B: HTTP 200 static page + 404 boundary routes via compare --domain api
+    // (v0.6.0 asserts plain-text bodyExact and synthesizes an automatic 404 holdout).
     const epPath = path.join(httpWorkDir, "endpoints.json");
     fs.writeFileSync(epPath, JSON.stringify(["/", "/nonexistent", "/stream/unknown"]));
     const cmpRes = runCli(
@@ -263,9 +303,9 @@ async function main() {
       throw new Error(`HTTP compare failed with exit ${cmpRes.status}`);
     }
     const reportB = JSON.parse(cmpRes.stdout);
-    console.log(JSON.stringify({ ok: reportB.ok, summary: reportB.summary, gate: reportB.gate }, null, 2));
+    console.log(cmpRes.stdout.trim());
 
-    // Also verify wire-level SSE metadata & 404 headers that vibecode-anything omits from auto-probed contracts.
+    // Also verify 404 cache-control header alongside upstream body (bodyExact is already asserted by v0.6.0 compare).
     const r404Up = await fetch(`${upUrl}/nonexistent`);
     const r404Tgt = await fetch(`${tgtUrl}/nonexistent`);
     const upBody = await r404Up.text();
@@ -278,10 +318,14 @@ async function main() {
     }
     console.log(`[wire-check] 404 cache-control="${r404Tgt.headers.get("cache-control")}" body=${JSON.stringify(tgtBody)} matches upstream`);
 
+    const htmlCount = countReportHtml(tmpRoot);
+    if (htmlCount !== 0) throw new Error(`Expected 0 report.html files, found ${htmlCount}`);
+    console.log(`[report-html] count=${htmlCount}`);
+
     const totalPassed = reportA.passed + reportB.summary.passed;
     const totalCount = reportA.total + reportB.summary.total;
     console.log(
-      `\n[PARITY OK] ${totalPassed}/${totalCount} invariants passed (stream+vault=${reportA.passed}/${reportA.total} [holdouts=${ingJson.holdouts}], http-compare=${reportB.summary.passed}/${reportB.summary.total})`
+      `\n[PARITY OK] ${totalPassed}/${totalCount} invariants passed (stream+vault=${reportA.passed}/${reportA.total} [holdouts=${ingJson.holdouts}], http-compare=${reportB.summary.passed}/${reportB.summary.total} [holdouts=${reportB.summary.holdouts}])`
     );
   } finally {
     for (const child of children) stopProcess(child);

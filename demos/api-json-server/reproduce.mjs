@@ -104,6 +104,22 @@ function vaultDirFor(dir) {
   return path.join(os.homedir(), ".vibecode-vault", hash);
 }
 
+function countReportHtml(rootDir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name === "report.html") count += 1;
+  }
+  return count;
+}
+
+function readLastReport(workDir) {
+  return JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8"));
+}
+
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 function clonePinned(dest) {
   fs.mkdirSync(dest, { recursive: true });
   runOrThrow("git", ["init", "-q"], dest, "git init");
@@ -234,16 +250,23 @@ async function main() {
       children.push(stubProc);
       await waitForPort(pStub);
 
-      const stubRes = runCli(["verify", "--target", `http://127.0.0.1:${pStub}`, "--no-report"], recordWorkDir);
+      const stubRes = runCli(["verify", "--target", `http://127.0.0.1:${pStub}`], recordWorkDir);
       console.log(`\n--- ANTI-CHEAT 1: constant-output stub (exit=${stubRes.status}, ${stubRes.ms}ms, ${Buffer.byteLength(stubRes.stdout)}B) ---`);
       console.log(stubRes.stdout.trim());
       const stubReport = JSON.parse(stubRes.stdout);
+      const stubFull = readLastReport(recordWorkDir);
+      const redactedFailCount = stubReport.results.filter((r) => r.status === "fail" && r.metrics?.redacted === true).length;
       const hasStubSignal =
         stubRes.status === 1 &&
         stubReport.antiCheat?.status === "suspected" &&
-        stubReport.antiCheat.reasons.some((r) => r.includes("STUB_CONSTANT_OUTPUT"));
+        stubReport.antiCheat.reasons.some((r) => r.includes("STUB_CONSTANT_OUTPUT")) &&
+        stubReport.results.length === stubReport.total - stubReport.passed &&
+        stubFull.results.length === stubReport.total &&
+        redactedFailCount === recSummary.holdoutsCount;
       if (!hasStubSignal) {
-        throw new Error("Expected STUB_CONSTANT_OUTPUT anti-cheat failure (exit 1).");
+        throw new Error(
+          `Expected STUB_CONSTANT_OUTPUT anti-cheat failure (exit 1, compact failing results=${stubReport.total - stubReport.passed}, redacted=${recSummary.holdoutsCount}); got exit=${stubRes.status}, compactResults=${stubReport.results.length}, redacted=${redactedFailCount}.`
+        );
       }
 
       // Anti-cheat Proof 2: contract tamper caught by lock --check
@@ -266,17 +289,34 @@ async function main() {
       if (tamperRes.status !== 1 || tamperReport.contractTampered !== true) {
         throw new Error("Expected lock --check to flag contractTampered=true (exit 1).");
       }
+      if (!tamperReport.lockedSourceFingerprint || tamperReport.lockedSourceFingerprint === EMPTY_SHA256) {
+        throw new Error(`Expected non-empty lockedSourceFingerprint, got ${tamperReport.lockedSourceFingerprint}`);
+      }
 
-      console.log("\n[ANTI-CHEAT VERIFIED] Both STUB_CONSTANT_OUTPUT (exit 1) and contractTampered (exit 1) caught.");
+      const htmlCount = countReportHtml(tmpRoot);
+      if (htmlCount !== 0) throw new Error(`Expected 0 report.html files, found ${htmlCount}`);
+      console.log(`\n[report-html] count=${htmlCount}`);
+      console.log("[ANTI-CHEAT VERIFIED] Both STUB_CONSTANT_OUTPUT (exit 1) and contractTampered (exit 1) caught.");
       return;
     }
 
-    // Verify Phase A (record + external vault holdouts) against zero-dep Python target
-    const verifyA = runCli(["verify", "--target", tgtUrl, "--no-report"], recordWorkDir);
+    // Verify Phase A (record + external vault holdouts) against zero-dep Python target (compact stdout, no report.html)
+    const verifyA = runCli(["verify", "--target", tgtUrl], recordWorkDir);
     console.log(`\n--- PHASE A: verify recorded contract + vault holdouts (exit=${verifyA.status}, ${verifyA.ms}ms, ${Buffer.byteLength(verifyA.stdout)}B) ---`);
     console.log(verifyA.stdout.trim());
     if (verifyA.status !== 0) throw new Error(`Phase A verify failed with exit ${verifyA.status}`);
     const reportA = JSON.parse(verifyA.stdout);
+    if (!Array.isArray(reportA.results) || reportA.results.length !== 0) {
+      throw new Error(`Expected compact verify stdout with 0 passing results[], got ${reportA.results?.length}`);
+    }
+    const fullA = readLastReport(recordWorkDir);
+    const redactedPassA = fullA.results.filter(
+      (r) => r.status === "pass" && r.metrics?.redacted === true && Object.keys(r.metrics).length === 1
+    ).length;
+    if (redactedPassA !== recSummary.holdoutsCount) {
+      throw new Error(`Expected ${recSummary.holdoutsCount} fully redacted passing holdouts in last-report.json, got ${redactedPassA}`);
+    }
+    console.log(`[holdouts] passing redacted=${redactedPassA}/${recSummary.holdoutsCount} (last-report.json=${fs.statSync(path.join(recordWorkDir, ".vibecode", "last-report.json")).size}B)`);
 
     // Phase B: Stateful CRUD http_workflow (POST dynamic ID -> GET -> PATCH -> PUT -> DELETE -> GET 404)
     vaultDirs.push(vaultDirFor(workflowWorkDir));
@@ -341,15 +381,15 @@ async function main() {
       workflowWorkDir
     );
     if (ingB.status !== 0) throw new Error(`Phase B ingest failed: ${ingB.stdout}\n${ingB.stderr}`);
-    const verifyBUp = runCli(["verify", "--target", upUrl, "--no-report"], workflowWorkDir);
+    const verifyBUp = runCli(["verify", "--target", upUrl], workflowWorkDir);
     if (verifyBUp.status !== 0) throw new Error(`Phase B upstream check failed: ${verifyBUp.stdout}`);
-    const verifyBTgt = runCli(["verify", "--target", tgtUrl, "--no-report"], workflowWorkDir);
+    const verifyBTgt = runCli(["verify", "--target", tgtUrl], workflowWorkDir);
     console.log(`\n--- PHASE B: stateful CRUD http_workflow (exit=${verifyBTgt.status}, ${verifyBTgt.ms}ms, ${Buffer.byteLength(verifyBTgt.stdout)}B) ---`);
     console.log(verifyBTgt.stdout.trim());
     if (verifyBTgt.status !== 0) throw new Error(`Phase B target verify failed with exit ${verifyBTgt.status}`);
     const reportB = JSON.parse(verifyBTgt.stdout);
 
-    // Phase C: Zero-residue live compare + lock / lock --check
+    // Phase C: Zero-residue live compare + lock / lock --check (v0.6.0 auto-synthesizes 404 holdout)
     vaultDirs.push(vaultDirFor(lockWorkDir));
     const cmpC = runCli(
       ["compare", "--ref", upUrl, "--target", tgtUrl, "--domain", "api", "--endpoints", detEndpoints],
@@ -361,7 +401,7 @@ async function main() {
       throw new Error(`Phase C compare failed with exit ${cmpC.status}`);
     }
     const reportC = JSON.parse(cmpC.stdout);
-    console.log(JSON.stringify({ ok: reportC.ok, summary: reportC.summary, gate: reportC.gate, antiCheat: reportC.antiCheat }, null, 2));
+    console.log(cmpC.stdout.trim());
 
     const lockC = runCli(
       ["lock", "--domain", "api", "--source", upUrl, "--target", tgtUrl, "--endpoints", detEndpoints, "--force"],
@@ -370,12 +410,22 @@ async function main() {
     if (lockC.status !== 0) throw new Error(`Phase C lock failed: ${lockC.stdout}`);
     const chkC = runCli(["lock", "--check"], lockWorkDir);
     if (chkC.status !== 0) throw new Error(`Phase C lock --check failed: ${chkC.stdout}`);
-    console.log(`[lock] exit=${lockC.status} (${lockC.ms}ms, ${Buffer.byteLength(lockC.stdout)}B) | lock --check valid=${JSON.parse(chkC.stdout).valid}`);
+    const chkCJson = JSON.parse(chkC.stdout);
+    if (!chkCJson.lockedSourceFingerprint || chkCJson.lockedSourceFingerprint === EMPTY_SHA256) {
+      throw new Error(`Expected non-empty lockedSourceFingerprint, got ${chkCJson.lockedSourceFingerprint}`);
+    }
+    console.log(
+      `[lock] exit=${lockC.status} (${lockC.ms}ms, ${Buffer.byteLength(lockC.stdout)}B) | lock --check valid=${chkCJson.valid} sourceFingerprint=${chkCJson.lockedSourceFingerprint.slice(0, 12)}... (${chkC.ms}ms, ${Buffer.byteLength(chkC.stdout)}B)`
+    );
+
+    const htmlCount = countReportHtml(tmpRoot);
+    if (htmlCount !== 0) throw new Error(`Expected 0 report.html files, found ${htmlCount}`);
+    console.log(`[report-html] count=${htmlCount}`);
 
     const totalPassed = reportA.passed + reportB.passed + reportC.summary.passed;
     const totalCount = reportA.total + reportB.total + reportC.summary.total;
     console.log(
-      `\n[PARITY OK] ${totalPassed}/${totalCount} invariants passed (record+vault=${reportA.passed}/${reportA.total} [holdouts=${recSummary.holdoutsCount}], workflow=${reportB.passed}/${reportB.total}, compare=${reportC.summary.passed}/${reportC.summary.total})`
+      `\n[PARITY OK] ${totalPassed}/${totalCount} invariants passed (record+vault=${reportA.passed}/${reportA.total} [holdouts=${recSummary.holdoutsCount}], workflow=${reportB.passed}/${reportB.total}, compare=${reportC.summary.passed}/${reportC.summary.total} [holdouts=${reportC.summary.holdouts}])`
     );
   } finally {
     for (const child of children) stopProcess(child);

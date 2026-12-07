@@ -1,6 +1,8 @@
 {
   "slug": "api-json-server",
   "domain": "api",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
   "upstream": {
     "repo": "typicode/json-server",
     "url": "https://github.com/typicode/json-server",
@@ -19,20 +21,52 @@
     "ingest",
     "verify",
     "compare",
-    "lock",
-    "discover",
-    "flake",
-    "diagnose"
+    "lock"
   ],
   "parity": {
-    "passed": 16,
-    "total": 16,
-    "exitCode": 0
+    "passed": 17,
+    "total": 17,
+    "exitCode": 0,
+    "breakdown": {
+      "recordVault": "10/10 (2 holdouts, redacted)",
+      "workflow": "1/1",
+      "compare": "6/6 (1 auto-synthesized 404 holdout)"
+    }
+  },
+  "reportHtmlCount": 0,
+  "timingsMs": {
+    "parityTotal": 17785,
+    "paritySetup": 13711,
+    "phaseAVerify": 261,
+    "phaseBVerify": 368,
+    "phaseCCompare": 304,
+    "phaseCLock": 434,
+    "phaseCLockCheck": 185,
+    "cheatTotal": 12277,
+    "cheatSetup": 6315,
+    "cheatStubVerify": 2565,
+    "cheatTamperLockCheck": 165
+  },
+  "outputBytes": {
+    "parityTotal": 1835,
+    "recordStdout": 3125,
+    "recordVault": 3053,
+    "phaseAVerify": 341,
+    "phaseALastReport": 4780,
+    "phaseBVerify": 336,
+    "phaseCCompare": 436,
+    "phaseCLock": 1567,
+    "phaseCLockCheck": 1043,
+    "cheatTotal": 8842,
+    "cheatStubVerify": 7194,
+    "cheatTamperLockCheck": 1164
   },
   "antiCheatCaught": {
     "cheatType": "constant-output-stub+contract-tamper",
+    "reproExitCode": 0,
     "exitCode": 1,
-    "signal": "STUB_CONSTANT_OUTPUT: 10 distinct http probes returned identical candidate output; contractTampered: true (lock --check)"
+    "stubParity": "1/10",
+    "signal": "STUB_CONSTANT_OUTPUT: 10 distinct http probes returned identical candidate output (exit 1); contractTampered: true via lock --check (exit 1)"
   },
   "reproCommand": "node demos/api-json-server/reproduce.mjs"
 }

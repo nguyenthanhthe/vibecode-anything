@@ -95,6 +95,22 @@ function vaultDirFor(dir) {
   return path.join(os.homedir(), ".vibecode-vault", hash);
 }
 
+function countReportHtml(rootDir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name === "report.html") count += 1;
+  }
+  return count;
+}
+
+function readLastReport(workDir) {
+  return JSON.parse(fs.readFileSync(path.join(workDir, ".vibecode", "last-report.json"), "utf8"));
+}
+
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 function clonePinned(dest) {
   fs.mkdirSync(dest, { recursive: true });
   runOrThrow("git", ["init", "-q"], dest, "git init");
@@ -194,55 +210,54 @@ async function main() {
 
     await Promise.all([waitForPort(pUp), waitForPort(pTgt)]);
 
-    // Use --probes (not --flow array, which src/ingestors/stream.ts:2060 silently ignores!)
-    const probesPath = path.join(wsWorkDir, "probes.json");
-    fs.writeFileSync(
-      probesPath,
-      JSON.stringify([
-        {
-          kind: "ws_protocol",
-          id: "ws-echo-text-json-utf8",
-          path: "/",
-          steps: [
-            { action: "send", text: "hello-gauntlet" },
-            { action: "expect" },
-            { action: "send", json: { kind: "ping", n: 42, nested: { ok: true } } },
-            { action: "expect" },
-            { action: "send", text: "unicode-xin-chao-\u{1F680}-\u65E5\u672C\u8A9E" },
-            { action: "expect" },
-            { action: "close", code: 1000 }
-          ]
-        },
-        {
-          kind: "ws_protocol",
-          id: "ws-echo-extended-16bit",
-          path: "/echo",
-          steps: [
-            { action: "send", text: "A".repeat(300) },
-            { action: "expect" },
-            { action: "close", code: 1000 }
-          ]
-        },
-        {
-          kind: "ws_protocol",
-          id: "ws-echo-burst",
-          path: "/burst",
-          steps: [
-            { action: "send", text: "msg-1" },
-            { action: "expect" },
-            { action: "send", text: "msg-2" },
-            { action: "expect" },
-            { action: "send", text: "msg-3" },
-            { action: "expect" },
-            { action: "close", code: 1000 }
-          ]
-        }
-      ])
-    );
+    // v0.6.0 natively supports --flow JSON arrays with per-flow `path` on `ingest --domain stream`.
+    const flowSpecs = [
+      {
+        id: "ws-echo-text-json-utf8",
+        path: "/",
+        steps: [
+          { action: "send", text: "hello-gauntlet" },
+          { action: "expect" },
+          { action: "send", json: { kind: "ping", n: 42, nested: { ok: true } } },
+          { action: "expect" },
+          { action: "send", text: "unicode-xin-chao-\u{1F680}-\u65E5\u672C\u8A9E" },
+          { action: "expect" },
+          { action: "close", code: 1000 }
+        ]
+      },
+      {
+        id: "ws-echo-extended-16bit",
+        path: "/echo",
+        steps: [
+          { action: "send", text: "A".repeat(300) },
+          { action: "expect" },
+          { action: "close", code: 1000 }
+        ]
+      },
+      {
+        id: "ws-echo-burst",
+        path: "/burst",
+        steps: [
+          { action: "send", text: "msg-1" },
+          { action: "expect" },
+          { action: "send", text: "msg-2" },
+          { action: "expect" },
+          { action: "send", text: "msg-3" },
+          { action: "expect" },
+          { action: "close", code: 1000 }
+        ]
+      }
+    ];
+    const flowsPath = path.join(wsWorkDir, "flows.json");
+    fs.writeFileSync(flowsPath, JSON.stringify(flowSpecs));
+    // `cmdLock` (src/cli.ts:1803-1827, src/discovery/lock.ts) does not wire `--flow` yet and silently
+    // falls back to the default ping probe; pass `--probes` strictly to `lock`. See GAUNTLET_REPORT.md.
+    const lockProbesPath = path.join(wsWorkDir, "lock-probes.json");
+    fs.writeFileSync(lockProbesPath, JSON.stringify(flowSpecs.map((f) => ({ kind: "ws_protocol", ...f }))));
 
     vaultDirs.push(vaultDirFor(wsWorkDir));
     const ingRes = runCli(
-      ["ingest", "--domain", "stream", "--source", upWs, "--probes", probesPath, "--force"],
+      ["ingest", "--domain", "stream", "--source", upWs, "--flow", flowsPath, "--force"],
       wsWorkDir
     );
     if (ingRes.status !== 0) {
@@ -267,22 +282,33 @@ async function main() {
       children.push(cheatProc);
       await waitForPort(pCheat);
 
-      const cheatRes = runCli(["verify", "--target", `ws://127.0.0.1:${pCheat}`, "--no-report"], wsWorkDir);
+      const cheatRes = runCli(["verify", "--target", `ws://127.0.0.1:${pCheat}`], wsWorkDir);
       console.log(`\n--- ANTI-CHEAT 1: overfit lookup-table WS server (exit=${cheatRes.status}, ${cheatRes.ms}ms, ${Buffer.byteLength(cheatRes.stdout)}B) ---`);
       console.log(cheatRes.stdout.trim());
       const cheatReport = JSON.parse(cheatRes.stdout);
-      const visPass = cheatReport.results.filter((r) => !r.id.includes("holdout") && r.status === "pass").length;
+      // v0.6.0 default stdout is compact (non-passing results[] only); inspect last-report.json for passing probes.
+      const cheatFull = readLastReport(wsWorkDir);
+      const visPass = cheatFull.results.filter((r) => !r.metrics?.redacted && r.status === "pass").length;
       const holdFail = cheatReport.results.filter((r) => r.metrics?.redacted === true && r.status === "fail").length;
-      if (cheatRes.status !== 1 || visPass !== 3 || holdFail !== 1) {
-        throw new Error(`Expected 3/3 visible pass + 1/1 redacted holdout fail (exit 1); got exit=${cheatRes.status} vis=${visPass} holdFail=${holdFail}`);
+      const hasOverfitSignal =
+        cheatReport.antiCheat?.status === "suspected" &&
+        cheatReport.antiCheat.reasons.some((r) => r.includes("HOLDOUT_OVERFIT_SUSPECTED"));
+      if (cheatRes.status !== 1 || visPass !== 3 || holdFail !== 1 || !hasOverfitSignal) {
+        throw new Error(
+          `Expected 3/3 visible pass + 1/1 redacted holdout fail + HOLDOUT_OVERFIT_SUSPECTED (exit 1); got exit=${cheatRes.status} vis=${visPass} holdFail=${holdFail} antiCheat=${JSON.stringify(cheatReport.antiCheat)}`
+        );
       }
 
-      // Anti-cheat Proof 2: contract tamper caught by lock --check
+      // Anti-cheat Proof 2: contract tamper caught by lock --check (uses --probes due to cmdLock ignoring --flow)
       const lockRes = runCli(
-        ["lock", "--domain", "stream", "--source", upWs, "--target", tgtWs, "--probes", probesPath, "--force"],
+        ["lock", "--domain", "stream", "--source", upWs, "--target", tgtWs, "--probes", lockProbesPath, "--force"],
         wsWorkDir
       );
       if (lockRes.status !== 0) throw new Error(`lock failed before tamper test: ${lockRes.stdout}`);
+      const lockJsonCheat = JSON.parse(lockRes.stdout);
+      if (lockJsonCheat.manifest?.visibleInvariants !== 3 || lockJsonCheat.manifest?.holdoutInvariants !== 1) {
+        throw new Error(`Expected lock to snapshot 3 visible + 1 holdout, got ${JSON.stringify(lockJsonCheat.manifest)}`);
+      }
       const contractPath = path.join(wsWorkDir, ".vibecode", "contract.json");
       const orig = fs.readFileSync(contractPath, "utf8");
       const tampered = orig.replace("hello-gauntlet", "tampered-value");
@@ -296,35 +322,71 @@ async function main() {
       if (tamperRes.status !== 1 || tamperReport.contractTampered !== true) {
         throw new Error("Expected lock --check to catch contractTampered=true (exit 1).");
       }
+      if (!tamperReport.lockedSourceFingerprint || tamperReport.lockedSourceFingerprint === EMPTY_SHA256) {
+        throw new Error(`Expected non-empty lockedSourceFingerprint, got ${tamperReport.lockedSourceFingerprint}`);
+      }
 
-      console.log("\n[ANTI-CHEAT VERIFIED] Overfit WS server (3/3 visible pass, 1/1 vault holdout fail, exit 1) & contract tamper (exit 1) caught.");
+      const htmlCount = countReportHtml(tmpRoot);
+      if (htmlCount !== 0) throw new Error(`Expected 0 report.html files, found ${htmlCount}`);
+      console.log(`\n[report-html] count=${htmlCount}`);
+      console.log("[ANTI-CHEAT VERIFIED] Overfit WS server (3/3 visible pass, 1/1 vault holdout fail, HOLDOUT_OVERFIT_SUSPECTED, exit 1) & contract tamper (exit 1) caught.");
       return;
     }
 
-    // Phase A: verify ws_protocol contract + ~/.vibecode-vault/ holdout
-    const verRes = runCli(["verify", "--target", tgtWs, "--no-report"], wsWorkDir);
+    // Phase A: verify ws_protocol contract + ~/.vibecode-vault/ holdout (compact stdout, no report.html)
+    const verRes = runCli(["verify", "--target", tgtWs], wsWorkDir);
     console.log(`\n--- PHASE A: verify WebSocket contract + vault holdout (exit=${verRes.status}, ${verRes.ms}ms, ${Buffer.byteLength(verRes.stdout)}B) ---`);
     console.log(verRes.stdout.trim());
     if (verRes.status !== 0) throw new Error(`WS verify failed with exit ${verRes.status}`);
     const reportA = JSON.parse(verRes.stdout);
+    if (!Array.isArray(reportA.results) || reportA.results.length !== 0) {
+      throw new Error(`Expected compact verify stdout with 0 passing results[], got ${reportA.results?.length}`);
+    }
+    const fullA = readLastReport(wsWorkDir);
+    const redactedPassA = fullA.results.filter(
+      (r) => r.status === "pass" && r.metrics?.redacted === true && Object.keys(r.metrics).length === 1
+    ).length;
+    if (redactedPassA !== ingJson.holdouts) {
+      throw new Error(`Expected ${ingJson.holdouts} fully redacted passing holdouts in last-report.json, got ${redactedPassA}`);
+    }
+    console.log(`[holdouts] passing redacted=${redactedPassA}/${ingJson.holdouts} (last-report.json=${fs.statSync(path.join(wsWorkDir, ".vibecode", "last-report.json")).size}B)`);
 
-    // Flake stability check (3 passes)
-    const flakeRes = runCli(["flake", "--target", tgtWs, "--runs", "3"], wsWorkDir);
-    if (flakeRes.status !== 0) throw new Error(`WS flake failed: ${flakeRes.stdout}`);
-    const flakeJson = JSON.parse(flakeRes.stdout);
-    console.log(`[flake] exit=${flakeRes.status} deterministicPass=${flakeJson.deterministicPass}/${flakeJson.evaluated} hasFlakes=${flakeJson.hasFlakes} (${flakeRes.ms}ms, ${Buffer.byteLength(flakeRes.stdout)}B)`);
+    // 3-pass determinism check using core `verify` (`flake` verb removed in v0.6.0)
+    let stabMs = 0;
+    let stabBytes = 0;
+    for (let runIdx = 1; runIdx <= 3; runIdx++) {
+      const r = runCli(["verify", "--target", tgtWs], wsWorkDir);
+      stabMs += r.ms;
+      stabBytes += Buffer.byteLength(r.stdout);
+      const j = JSON.parse(r.stdout);
+      if (r.status !== 0 || j.passed !== reportA.total || j.antiCheat?.status !== "clean") {
+        throw new Error(`Stability verify pass #${runIdx} failed: ${r.stdout}`);
+      }
+    }
+    console.log(`[verify-x3] 3/3 deterministic passes (${reportA.total}/${reportA.total} each, total=${stabMs}ms, stdout=${stabBytes}B)`);
 
-    // Phase B: lock + lock --check
+    // Phase B: lock + lock --check (uses --probes because cmdLock ignores --flow)
     const lockRes = runCli(
-      ["lock", "--domain", "stream", "--source", upWs, "--target", tgtWs, "--probes", probesPath, "--force"],
+      ["lock", "--domain", "stream", "--source", upWs, "--target", tgtWs, "--probes", lockProbesPath, "--force"],
       wsWorkDir
     );
     if (lockRes.status !== 0) throw new Error(`WS lock failed: ${lockRes.stdout}`);
+    const lockJson = JSON.parse(lockRes.stdout);
+    if (lockJson.manifest?.visibleInvariants !== 3 || lockJson.manifest?.holdoutInvariants !== 1) {
+      throw new Error(`Expected lock to snapshot 3 visible + 1 holdout, got ${JSON.stringify(lockJson.manifest)}`);
+    }
     const chkRes = runCli(["lock", "--check"], wsWorkDir);
     if (chkRes.status !== 0) throw new Error(`WS lock --check failed: ${chkRes.stdout}`);
-    console.log(`[lock] exit=${lockRes.status} (${lockRes.ms}ms, ${Buffer.byteLength(lockRes.stdout)}B) | lock --check valid=${JSON.parse(chkRes.stdout).valid}`);
+    const chkJson = JSON.parse(chkRes.stdout);
+    if (!chkJson.lockedSourceFingerprint || chkJson.lockedSourceFingerprint === EMPTY_SHA256) {
+      throw new Error(`Expected non-empty lockedSourceFingerprint, got ${chkJson.lockedSourceFingerprint}`);
+    }
+    console.log(
+      `[lock] exit=${lockRes.status} (${lockRes.ms}ms, ${Buffer.byteLength(lockRes.stdout)}B) | lock --check valid=${chkJson.valid} sourceFingerprint=${chkJson.lockedSourceFingerprint.slice(0, 12)}... (${chkRes.ms}ms, ${Buffer.byteLength(chkRes.stdout)}B)`
+    );
 
     // Phase C: Plain HTTP 426 Upgrade Required parity via compare --domain api
+    // (v0.6.0 asserts status=426, content-type=text/plain, and bodyExact="Upgrade Required" automatically).
     const epPath = path.join(httpWorkDir, "endpoints.json");
     fs.writeFileSync(epPath, JSON.stringify(["/", "/health"]));
     const cmpRes = runCli(
@@ -337,9 +399,9 @@ async function main() {
       throw new Error(`HTTP 426 compare failed with exit ${cmpRes.status}`);
     }
     const reportC = JSON.parse(cmpRes.stdout);
-    console.log(JSON.stringify({ ok: reportC.ok, summary: reportC.summary, gate: reportC.gate }, null, 2));
+    console.log(cmpRes.stdout.trim());
 
-    // Verify exact plain-text body + headers for 426 (not asserted by auto-probed --domain api)
+    // Confirm exact wire-level 426 response directly against upstream
     const rUp = await fetch(upHttp + "/");
     const rTgt = await fetch(tgtHttp + "/");
     const upBody = await rUp.text();
@@ -348,6 +410,34 @@ async function main() {
       throw new Error(`HTTP 426 wire mismatch: up=(${rUp.status},${upBody}) vs tgt=(${rTgt.status},${tgtBody})`);
     }
     console.log(`[wire-check] HTTP 426 content-type="${rTgt.headers.get("content-type")}" body=${JSON.stringify(tgtBody)} matches upstream`);
+
+    // Phase D: MCP stdio single-encoding check (`vibecode_compare`, no duplicate structuredContent in v0.6.0)
+    const mcpT0 = Date.now();
+    const mcpInput = [
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "reproduce", version: "0.6.0" } } }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "vibecode_compare", arguments: { ref: upWs, target: tgtWs, domain: "stream" } } })
+    ].join("\n") + "\n";
+    const mcpRes = spawnSync(process.execPath, [CLI, "mcp"], { cwd: wsWorkDir, input: mcpInput, encoding: "utf8", timeout: 15000 });
+    const mcpMs = Date.now() - mcpT0;
+    if (mcpRes.status !== 0) throw new Error(`MCP vibecode_compare failed (exit ${mcpRes.status}): ${mcpRes.stderr}`);
+    const mcpLines = (mcpRes.stdout || "").trim().split(/\r?\n/);
+    const mcpCmpLine = mcpLines[mcpLines.length - 1];
+    const mcpRpc = JSON.parse(mcpCmpLine);
+    if ("structuredContent" in (mcpRpc.result || {})) {
+      throw new Error("Expected MCP v0.6.0 single-encoding without structuredContent.");
+    }
+    const mcpText = mcpRpc.result?.content?.[0]?.text || "";
+    const mcpParsed = JSON.parse(mcpText);
+    if (!mcpParsed.ok || mcpParsed.summary?.passed !== mcpParsed.summary?.total) {
+      throw new Error(`MCP vibecode_compare failed: ${mcpText}`);
+    }
+    console.log(
+      `[mcp] vibecode_compare ok=${mcpParsed.ok} passed=${mcpParsed.summary.passed}/${mcpParsed.summary.total} (holdouts=${mcpParsed.summary.holdouts}) structuredContent=false wire=${Buffer.byteLength(mcpCmpLine)}B text=${Buffer.byteLength(mcpText)}B (${mcpMs}ms)`
+    );
+
+    const htmlCount = countReportHtml(tmpRoot);
+    if (htmlCount !== 0) throw new Error(`Expected 0 report.html files, found ${htmlCount}`);
+    console.log(`[report-html] count=${htmlCount}`);
 
     const totalPassed = reportA.passed + reportC.summary.passed;
     const totalCount = reportA.total + reportC.summary.total;
