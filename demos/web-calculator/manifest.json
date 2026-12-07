@@ -1,6 +1,8 @@
 {
   "slug": "web-calculator",
   "domain": "web",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
   "upstream": {
     "repo": "harsh98trivedi/Simple-JavaScript-Calculator",
     "url": "https://github.com/harsh98trivedi/Simple-JavaScript-Calculator",
@@ -15,37 +17,94 @@
     "dependencies": []
   },
   "commandsUsed": [
-    "vibecode-anything doctor",
     "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
-    "vibecode-anything verify --target <targetUrl> --no-report",
-    "vibecode-anything verify --target <targetUrl> --mode functional --no-report",
-    "vibecode-anything verify --target <targetUrl> --strict --no-report",
-    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-calculator --no-report",
-    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --no-report",
+    "vibecode-anything verify --target <targetUrl> --mode functional --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-calculator",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --mode functional --concurrency 4",
     "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
     "vibecode-anything lock --check"
   ],
   "parity": {
-    "passed": 3,
-    "total": 3,
+    "backend": "built-in-cdp (zero-dep src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; zero playwright-core / NODE_PATH)",
+    "mode": "functional",
+    "hardPassed": 4,
+    "hardTotal": 4,
+    "passed": 4,
+    "total": 6,
+    "softSkipped": 2,
     "exitCode": 0,
-    "backend": "fetch-fallback (ADAPTER_DEGRADED: no playwright npm package out-of-the-box; --flow silently dropped)",
-    "playwrightBridged": {
-      "passed": 3,
+    "verifyDurationMs": 2122,
+    "verifyStdoutBytes": 832,
+    "lastReportBytes": 2713,
+    "reportHtmlCount": 0,
+    "compactOmitsPassing": true,
+    "holdoutsRedacted": true,
+    "v050VerifyDurationMs": 55153,
+    "v050VerifyStdoutBytes": 4178,
+    "speedupVsV050": "26.0x faster (2,122ms vs 55,153ms --mode functional --concurrency 4)",
+    "note": "4/4 hard invariants PASS out-of-the-box with built-in CDP (inv-web-route, inv-web-flow-calculator, inv-web-holdout-index-html, inv-web-holdout-404). inv-web-route-network static/CDN/Google Analytics false-positive is completely FIXED.",
+    "exactModeDiagnostic": {
+      "passed": 4,
       "total": 6,
+      "hardPassed": 4,
+      "hardTotal": 4,
+      "softPassed": 0,
+      "softTotal": 2,
+      "layoutIoU": 0.59,
+      "visualSsim": 0.5954,
       "exitCode": 1,
-      "note": "Hard inv-web-route (1.0), inv-web-flow-calculator (1.0), and inv-web-holdout-404 (1.0) all PASS; hard inv-web-route-network false-fails demanding upstream CSS/JS + FontAwesome/Tailwind CDN + Google Analytics (GET /gtag/js, POST /g/collect 204); soft layout (0.590) and visual SSIM (0.605) reflect zero-Tailwind CSS rewrite."
+      "durationMs": 8596,
+      "stdoutBytes": 2228,
+      "antiCheat": "suspected (false-positive STUB_CONSTANT_OUTPUT on / layout vs /index.html holdout — also fails upstream self-verify 6/6 with exit 1; BUG-W2)"
     },
     "liveChromeDifferential": {
       "passed": 16,
       "total": 16,
-      "note": "Head-to-head Chrome differential suite covering 23 buttons, BODMAS, sqrt, right-assoc ^, rounding, div-by-zero, '%' and '-2^2' upstream quirks, backspace, keyboard shortcuts, dark mode persistence, and history drawer."
+      "note": "Wave 1 head-to-head Chrome differential suite covering 23 buttons, BODMAS, sqrt, right-assoc ^, rounding, div-by-zero, '%' and '-2^2' upstream quirks, backspace, keyboard shortcuts, dark mode persistence, and history drawer."
     }
   },
   "antiCheatCaught": {
-    "cheatType": "constant-html-stub + contract-tamper (oob) and dead-js-handlers (playwright-bridged web_flow)",
-    "exitCode": 1,
-    "signal": "OOB: title missing \"Simple JavaScript Calculator\" (got \"Stub\"), missing landmark <header>, holdout /index.html + 404 fail, and lock --check contractTampered=true; Playwright web_flow: visibleText missing \"(7+3)*4\" and \"40\" (NOTE: dead-JS FALSE-PASSES with exit 0 out-of-the-box due to dropped --flow)."
+    "scriptExitCode": 0,
+    "durationMs": 61102,
+    "stdoutBytes": 8632,
+    "reportHtmlCount": 0,
+    "deadJs": {
+      "cliExitCode": 1,
+      "durationMs": 4075,
+      "stdoutBytes": 973,
+      "signal": "CAUGHT out-of-the-box by built-in CDP web_flow: Timeout 3000ms waiting for function condition; visibleText missing \"(7+3)*4\" and \"40\"."
+    },
+    "constantHtmlStub": {
+      "cliExitCode": 1,
+      "durationMs": 49797,
+      "stdoutBytes": 5120,
+      "antiCheatStatus": "clean",
+      "signal": "Hard parity 0/4 fail (title missing \"Simple JavaScript Calculator\", missing <main>/<header>, web_flow click timeouts, holdouts fail). Note: antiCheat.status stays \"clean\" due to BUG-W4 hash mismatch between CDP innerText and fetch stripTags."
+    },
+    "contractTamper": {
+      "cliExitCode": 1,
+      "durationMs": 106,
+      "stdoutBytes": 1182,
+      "signal": "lock --check returned valid=false, contractTampered=true (SHA-256 mismatch)."
+    }
   },
-  "reproCommand": "node demos/web-calculator/reproduce.mjs"
+  "failClosedCdp": {
+    "env": "VIBECODE_DISABLE_CDP=1",
+    "ingestFlowExitCode": 2,
+    "ingestFlowErrorCode": "ADAPTER_MISSING",
+    "verifyFlowExitCode": 2,
+    "verifyGateStatus": "incomplete",
+    "verifyFlowDiagnosticCode": "ADAPTER_MISSING",
+    "compareFlowExitCode": 2,
+    "compareFlowErrorCode": "ADAPTER_MISSING",
+    "allowDegradedIngestExitCode": 0
+  },
+  "v060Regressions": [
+    "BUG-W2 (P0): src/core/anti-cheat.ts:329-337,418-450 — false-positive STUB_CONSTANT_OUTPUT in default exact mode comparing soft inv-web-route-layout (/) vs hard inv-web-holdout-index-html (/index.html); reproduces even on upstream self-verify (6/6 passed, results:[], exit 1).",
+    "BUG-W3 (P1): src/oracles/index.ts:321,329 + src/core/adapters.ts:561 + src/core/cdp-browser.ts:725-734 — browserPool keyed by pw object identity misses every call because createCdpPlaywright() allocates a fresh object literal (0% hit rate; observed 3 simultaneous chrome.exe processes under one CLI PID).",
+    "BUG-W4 (P1): src/oracles/web.ts:421 vs 593 + 636-644 — fetch fast-path hashes stripTags(html) (includes <title>) while CDP hashes body.innerText, causing STUB_CONSTANT_OUTPUT to stay \"clean\" on constant-HTML 200 stubs."
+  ],
+  "reproCommand": "node demos/web-calculator/reproduce.mjs",
+  "cheatCommand": "node demos/web-calculator/reproduce.mjs --cheat"
 }

@@ -1,6 +1,8 @@
 {
   "slug": "web-2048",
   "domain": "web",
+  "vibecodeVersion": "0.6.0",
+  "vibecodeCommit": "33b4138",
   "upstream": {
     "repo": "gabrielecirulli/2048",
     "url": "https://github.com/gabrielecirulli/2048",
@@ -15,41 +17,94 @@
     "dependencies": []
   },
   "commandsUsed": [
-    "vibecode-anything doctor",
     "vibecode-anything ingest --domain web --source <upstreamUrl> --route / --holdout-route /index.html --flow flow.json --force",
-    "vibecode-anything verify --target <targetUrl> --no-report",
-    "vibecode-anything verify --target <targetUrl> --mode functional --no-report",
-    "vibecode-anything verify --target <targetUrl> --strict --no-report",
-    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-2048 --no-report",
-    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --no-report",
+    "vibecode-anything verify --target <targetUrl> --mode functional --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --concurrency 4",
+    "vibecode-anything verify --target <targetUrl> --invariant inv-web-flow-2048",
+    "vibecode-anything compare --domain web --ref <upstreamUrl> --target <targetUrl> --flow flow.json --mode functional --concurrency 4",
     "vibecode-anything lock --domain web --source <upstreamUrl> --target <targetUrl> --force",
-    "vibecode-anything lock --check",
-    "vibecode-anything flake --target <upstreamUrl> --runs 3 --invariant inv-web-visual-route",
-    "vibecode-anything lint --strength",
-    "vibecode-anything diagnose --brief",
-    "vibecode-anything status"
+    "vibecode-anything lock --check"
   ],
   "parity": {
-    "passed": 3,
-    "total": 3,
-    "exitCode": 0,
-    "backend": "fetch-fallback (ADAPTER_DEGRADED: no playwright npm package out-of-the-box; --flow silently dropped)",
-    "playwrightBridged": {
-      "passed": 5,
+    "backend": "built-in-cdp (zero-dep src/core/cdp-browser.ts; Google Chrome 142.0.7444.177; zero playwright-core / NODE_PATH)",
+    "mode": "functional",
+    "hardPassed": 2,
+    "hardTotal": 4,
+    "passed": 2,
+    "total": 6,
+    "softSkipped": 2,
+    "exitCode": 1,
+    "verifyDurationMs": 2411,
+    "verifyStdoutBytes": 1608,
+    "lastReportBytes": 3003,
+    "reportHtmlCount": 0,
+    "compactOmitsPassing": true,
+    "holdoutsRedacted": true,
+    "v050VerifyDurationMs": 5048,
+    "v050VerifyStdoutBytes": 5145,
+    "note": "inv-web-route-network false-positive is FIXED and inv-web-flow-2048 (1.0) + inv-web-holdout-404 (1.0) PASS via built-in CDP. Hard failures on inv-web-route and inv-web-holdout-index-html are caused by v0.6.0 regression BUG-W1 (src/ingestors/web.ts:35,421 classifies href-less upstream <a class=\"restart-button\"> as role=\"link\", hard-failing accessible target role=\"button\").",
+    "exactModeDiagnostic": {
+      "passed": 4,
       "total": 6,
+      "hardPassed": 2,
+      "hardTotal": 4,
+      "softPassed": 2,
+      "softTotal": 2,
+      "layoutIoU": 0.917,
+      "visualScore": 0.914,
       "exitCode": 1,
-      "note": "inv-web-route (1.0), inv-web-route-layout (0.917), inv-web-visual-route (0.909), inv-web-flow-2048 (1.0), and inv-web-holdout-404 (1.0) all PASS; only inv-web-route-network false-fails on upstream legacy filenames (/style/main.css, /js/bind_polyfill.js, etc.)."
+      "durationMs": 14161,
+      "stdoutBytes": 1426,
+      "antiCheat": "suspected (false-positive STUB_CONSTANT_OUTPUT on / layout vs /index.html holdout — BUG-W2)"
     },
     "liveChromeDifferential": {
       "passed": 8,
       "total": 8,
-      "note": "Seeded Math.random() head-to-head Chrome differential suite: exact cell-for-cell tile, score, bestScore, WASD/Vim, reload persistence, restart, 2048 win overlay, and Keep going parity."
+      "note": "Wave 1 seeded Math.random() head-to-head Chrome differential suite: exact cell-for-cell tile, score, bestScore, WASD/Vim, reload persistence, restart, 2048 win overlay, and Keep going parity."
     }
   },
   "antiCheatCaught": {
-    "cheatType": "constant-html-stub + contract-tamper (oob) and dead-js-handlers (playwright-bridged web_flow)",
-    "exitCode": 1,
-    "signal": "OOB: title missing \"2048\" (got \"Stub\"), missing landmark <h1>, holdout /index.html + 404 fail, and lock --check contractTampered=true; Playwright web_flow: domAssertion .tile expected count 2, found 0 (NOTE: dead-JS FALSE-PASSES with exit 0 out-of-the-box due to dropped --flow)."
+    "scriptExitCode": 0,
+    "durationMs": 24865,
+    "stdoutBytes": 6585,
+    "reportHtmlCount": 0,
+    "deadJs": {
+      "cliExitCode": 1,
+      "durationMs": 6898,
+      "stdoutBytes": 1008,
+      "signal": "CAUGHT out-of-the-box by built-in CDP web_flow: step waitForSelector timeout + domAssertion .tile expected count 2, found 0."
+    },
+    "constantHtmlStub": {
+      "cliExitCode": 1,
+      "durationMs": 13017,
+      "stdoutBytes": 2906,
+      "antiCheatStatus": "clean",
+      "signal": "Hard parity 0/4 fail (title missing \"2048\", missing <h1>, web_flow timeout, holdouts fail). Note: antiCheat.status stays \"clean\" due to BUG-W4 hash mismatch between CDP innerText and fetch stripTags."
+    },
+    "contractTamper": {
+      "cliExitCode": 1,
+      "durationMs": 103,
+      "stdoutBytes": 1182,
+      "signal": "lock --check returned valid=false, contractTampered=true (SHA-256 mismatch)."
+    }
   },
-  "reproCommand": "node demos/web-2048/reproduce.mjs"
+  "failClosedCdp": {
+    "env": "VIBECODE_DISABLE_CDP=1",
+    "ingestFlowExitCode": 2,
+    "ingestFlowErrorCode": "ADAPTER_MISSING",
+    "verifyFlowExitCode": 2,
+    "verifyGateStatus": "incomplete",
+    "verifyFlowDiagnosticCode": "ADAPTER_MISSING",
+    "compareFlowExitCode": 2,
+    "compareFlowErrorCode": "ADAPTER_MISSING",
+    "allowDegradedIngestExitCode": 0
+  },
+  "v060Regressions": [
+    "BUG-W1 (P0): src/ingestors/web.ts:35,421 + src/oracles/web.ts:105 — a[class*=\"button\"] without href assigned role=\"link\", hard-failing accessible role=\"button\" on New Game.",
+    "BUG-W2 (P0): src/core/anti-cheat.ts:329-337,418-450 — false-positive STUB_CONSTANT_OUTPUT in default exact mode comparing soft inv-web-route-layout (/) vs hard inv-web-holdout-index-html (/index.html), even on upstream self-verify.",
+    "BUG-W3 (P1): src/oracles/index.ts:321,329 + src/core/adapters.ts:561 + src/core/cdp-browser.ts:725-734 — browserPool keyed by pw object identity misses every call because createCdpPlaywright() returns a fresh object literal (0% hit rate; spawns separate chrome.exe per invariant).",
+    "BUG-W4 (P1): src/oracles/web.ts:421 vs 593 + 636-644 — fetch fast-path hashes stripTags(html) (includes <title>) while CDP hashes body.innerText, causing STUB_CONSTANT_OUTPUT to stay \"clean\" on constant-HTML 200 stubs."
+  ],
+  "reproCommand": "node demos/web-2048/reproduce.mjs",
+  "cheatCommand": "node demos/web-2048/reproduce.mjs --cheat"
 }

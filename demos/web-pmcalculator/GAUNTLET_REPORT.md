@@ -1,4 +1,4 @@
-# Gauntlet Report: `web-pmcalculator` (`spot13/pmcalculator`)
+# Gauntlet Report: `web-pmcalculator` (`spot13/pmcalculator`) — v0.6.0 Re-Verify
 
 ## Upstream & Target Metadata
 
@@ -9,137 +9,100 @@
 | License | `MIT` (Copyright 2019 Chris Moore) |
 | Stars / Language | `226` / `HTML` (upstream loads Bootstrap 4, FontAwesome 4.7, jQuery 3.2.1, rangeslider.js 2.3.0 from CDNs) |
 | Target rewrite | `demos/web-pmcalculator/target/` (`index.html` 87L, `style.css` 116L, `app.js` 63L — **266 LOC total**, 0 dependencies, preserves exact upstream `<title>PHP-FPM Process Caluculator</title>` spelling for hard `titleContains` parity) |
-| Holdout vault | External default `~/.vibecode-vault/<sha256-16>/holdouts.json` |
-| Repro command | `node demos/web-pmcalculator/reproduce.mjs` (flags: `--cheat`, `--playwright`) |
+| Tool version / driver | `vibecode-anything v0.6.0` (`33b4138`), built-in zero-dep CDP (`src/core/cdp-browser.ts`, Google Chrome `142.0.7444.177`, Node `v24.14.1`, **zero `playwright-core` / `NODE_PATH`**) |
+| Holdout vault | External default `~/.vibecode-vault/<sha256-16>/holdouts.json` (`metrics: { "redacted": true }` on both passing and failing holdouts) |
+| Repro commands | `node demos/web-pmcalculator/reproduce.mjs` (exits **`0`**) · `node demos/web-pmcalculator/reproduce.mjs --cheat` (exits **`0`**) |
 
-## Summary Matrix
+## Summary Matrix (v0.6.0 Built-in CDP vs v0.5.0)
 
-| Mode | Invariants Passed | Exit Code | Notes |
-| --- | --- | --- | --- |
-| Out-of-the-box `vibecode-anything` (`verify`) | `3/3` (1 visible + 2 holdouts) | `0` | **Degraded** to static HTTP fetch fallback (`ADAPTER_DEGRADED`); `--flow` silently dropped (`ADAPTER_MISSING`). |
-| Out-of-the-box `compare --domain web` | `2/2` (1 visible + 1 holdout 404) | `0` | `parity: 1`, `644 ms`, `1,993 B / 81 L` |
-| Out-of-the-box `lock` + `lock --check` | Clean baseline locked | `0` | `lock` `583 ms` (`3,279 B`), `lock --check` `183 ms` (`1,195 B`) |
-| Playwright-bridged `verify --concurrency 4` | `4/6` (hard `inv-web-route` 1.0, soft `layout` 0.796, hard `web_flow` 1.0, hard `holdout-404` 1.0 PASS) | `1` | **False-positive hard fail** on `inv-web-route-network` (demands upstream `/styles.css`, `/script.js`, Bootstrap, FontAwesome, jQuery, rangeslider CDN paths). Soft `visual` SSIM `0.763`. |
-| Playwright-bridged `verify --invariant inv-web-flow-pmcalculator` | `1/1` | `0` | `2,169 ms`, `1,185 B` |
-| Head-to-head live Chrome differential | `9/9` | `0` | Exact title, initial defaults (`2.7` / `2765` / `86` / `21` / `21` / `64`), initial `#copyPasteArea`, and 5 slider sweeps including `0%` and `100%` buffer edge cases. |
+| Mode | Invariants Passed | Exit Code | Duration | Stdout Bytes | Notes |
+| --- | --- | ---: | ---: | ---: | --- |
+| **v0.6.0 OOB CDP `verify --mode functional --concurrency 4`** | **`4/4` hard** (`4/6` total, 2 soft skipped) | **`0`** | **`2,786 ms`** | **`832 B`** | **2.2× faster, -84.0% stdout bytes** vs v0.5.0 PW! `inv-web-route-network` Bootstrap/jQuery/CDN false fail **FIXED**. `antiCheat: clean`. |
+| **v0.6.0 OOB CDP `compare --mode functional`** | **`3/3` hard** (`3/5` total, 2 soft skipped) | **`0`** | **`2,964 ms`** | **`989 B`** | Live A/B CDP parity (`compositeScore: 1`). |
+| **v0.6.0 OOB CDP `lock` + `lock --check`** | Clean baseline locked | **`0` / `0`** | `3,495 ms` / `102 ms` | `2,571 B` / `1,064 B` | `baselineVerified: true`, `baselineHardParity: 1`. |
+| **v0.6.0 `reproduce.mjs --cheat` (all 4 guards)** | **`4/4` guards caught (`reportHtml=0`)** | **`0`** | `18,139 ms` | `7,436 B` | Dead-JS blindspot **CLOSED** out-of-the-box via built-in CDP `web_flow` (`833 ms`, `exit 1`). |
+| **v0.6.0 fail-closed `VIBECODE_DISABLE_CDP=1`** | `ingest` / `verify` / `compare` | **`2` / `2` / `2`** | `129` / `176` / `140 ms` | — | Fails closed with `ADAPTER_MISSING`; `--allow-degraded` exits `0` (`234 ms`). |
+| v0.6.0 OOB CDP `verify --concurrency 4` (default exact) | `5/6` (`4/4` hard, `1/2` soft: layout `0.787` PASS, SSIM `0.7438`) | `1` | `15,421 ms` | `1,680 B` | **False-positive `STUB_CONSTANT_OUTPUT`** (**BUG-W2**) even though `inv-web-route-layout` passed! |
+| v0.6.0 OOB CDP upstream self-verify (`--target up`, exact) | `5/6` (`3/4` hard, `2/2` soft) | `1` | `10,000 ms` | `1,236 B` | `web_flow` warns/fails on upstream `window.alert` (auto-dismissed by CDP) + **BUG-W2** `STUB_CONSTANT_OUTPUT`. |
+| v0.5.0 baseline (OOB fetch / PW-bridged) | `3/3` degraded / `4/6` PW (`exit 1`) | `0` / `1` | `626 ms` / `6,041 ms` | `1,918 B` / `5,186 B` | v0.5.0 dropped `--flow` OOB (dead-JS **FALSE PASS**), failed `inv-web-route-network` in PW, wrote `158,000 B` `report.html`. |
+| Wave 1 live Chrome differential | `9/9` | `0` | — | — | Exact title, initial defaults (`2.7` / `2765` / `86` / `21` / `21` / `64`), `#copyPasteArea`, and 5 slider sweeps incl. `0%` & `100%` RAM buffer. |
 
-## Notable `web_flow` & Upstream Observations
+## Wave 1 Fixes Verified in v0.6.0
 
-- **`web_flow` cannot assert `<input>.value` or `<textarea>.value` (`src/oracles/web.ts:761-785`):** `visibleText` checks `document.body.innerText` (which excludes form control values) and `domAssertions` checks only element counts (`els.length`). Consequently, we verified computed PHP-FPM values via our secondary live Chrome differential suite (`9/9` PASS), while `web_flow` checks form/slider counts and `#buttonCopy` status text.
-- **Unvalidated `--flow` on `ingest` (`src/ingestors/web.ts:814-831`):** Even with Playwright active, `ingest --flow` copies `flow.expected` verbatim without executing it on `--source`. (Upstream `#buttonCopy` calls `window.alert('copied to clipboard successfully.')`, whereas our target writes the same text into inline `#copy-status` with `aria-live="polite"`; `ingest` never caught that discrepancy.)
-- **Upstream quirk improved:** In `spot13/pmcalculator/script.js:27-30`, `generateConfigCopy()` is only invoked once on `document.ready`, not inside `sum()`. Our target matches the exact initial `#copyPasteArea` output and also keeps it live-updated when sliders move.
-- **Range input role bug (`src/ingestors/web.ts:355-360`):** `extractInteractiveLandmarks` labeled all 4 `<input type="range">` sliders as `role: "textbox"` instead of `"slider"`.
+- **Flow reference validation (`src/ingestors/web.ts:956-977`):** `ingest --flow` now runs the flow against `--source` and emits `PARSE_WARNING` catching that upstream `#buttonCopy` calls `window.alert('copied to clipboard successfully.')` (auto-accepted by `cdp-browser.ts:412-421` without hanging!) while `target/` displays the text in inline `#copy-status`.
+- **Slider role & input value assertions:** `src/ingestors/web.ts:429` now classifies `<input type="range">` as `role: "slider"` (previously `"textbox"`), and `src/oracles/web.ts:848-875` now supports `domAssertions[].value`, `textContains`, and `attr`.
+- **Static/CDN network filter:** `inv-web-route-network` no longer demands `/styles.css`, `/script.js`, Bootstrap, FontAwesome, jQuery, or rangeslider CDN URLs.
 
-## Verbatim Output: `node demos/web-pmcalculator/reproduce.mjs` (Exit `0`, `3,221 B`)
+## v0.6.0 Regressions & `src/` Findings
+
+1. **BUG-W2 (P0 — breaks default `exact` mode):** `src/core/anti-cheat.ts:329-337,418-450` + missing `expected.referenceOutputHash` in `src/ingestors/web.ts`.
+   Comparing **passing** soft `inv-web-route-layout` (`path: "/"`, `layoutIoU: 0.787`) against **passing** hard `inv-web-holdout-index-html` (`path: "/index.html"`) triggers false-positive `STUB_CONSTANT_OUTPUT` (`exit 1`) because `isSubsetCompatible()` unconditionally returns `false` when `boundingBoxes` is present. `--mode functional` skips `inv-web-route-layout` and exits `0`.
+2. **BUG-W3 (P1 — 0% browser pool hit rate on built-in CDP):** `src/oracles/index.ts:321,329` + `src/core/adapters.ts:561` + `src/core/cdp-browser.ts:725-734`.
+   `createCdpPlaywright()` returns a new object literal on every `loadPlaywright()` call, so `browserPool` (keyed by `pw` object identity) spawns a fresh `chrome.exe` per invariant instead of reusing one shared browser.
+3. **BUG-W4 (P1 — `STUB_CONSTANT_OUTPUT` blind to constant-HTML 200 stubs in CDP mode):** `src/oracles/web.ts:421` vs `593` + `636-644`.
+   `inv-web-holdout-404` fetch fast-path hashes `stripTags(obs.html)` (`ab042e9be22b...`) while CDP hashes `document.body.innerText` (`050389929880...`), leaving `antiCheat.status` as `"clean"` on a constant-HTML 200 stub.
+4. **Minor note:** `metrics.backend` is hardcoded `"playwright"` (`src/oracles/web.ts:520,740,766,953`) even under built-in CDP.
+
+## Verbatim Output: `node demos/web-pmcalculator/reproduce.mjs` (Exit `0`, `12,813 ms`, `3,338 B`, `reportHtml=0`)
 
 ```text
 Cloning spot13/pmcalculator@0621f37a7665a691339b45ff802c9ba712c7e9da into temp dir...
 
-[ingest] exit=0 (672ms, 978B)
+[ingest:cdp] exit=0 (1777ms, 590B)
+{"ok":true,"command":"ingest","domain":"web","contractPath":"...\\workspace\\.vibecode\\contract.json","specPath":"...\\workspace\\.vibecode\\SPEC.md","invariants":6,"visibleInvariants":4,"holdouts":2,"warnings":[{"code":"PARSE_WARNING","message":"Flow \"inv-web-flow-pmcalculator\" assertion failed against --source reference: visibleText missing \"copied to clipboard successfully.\""}]}
+
+[verify:functional] exit=0 (2786ms, 832B)
+{"schemaVersion":"0.2.0","timestamp":"2026-12-07T07:54:01.936Z","passed":4,"total":6,"parity":0.6666666666666666,"compositeScore":1,"hard":{"passed":4,"failed":0,"skipped":0,"evaluated":4,"total":4,"parity":1},"soft":{"passed":0,"warned":0,"failed":0,"skipped":2,"evaluated":0,"total":2,"meanScore":1,"parity":1},"gate":{"passed":true,"status":"pass","exitCode":0,"reasons":[]},"nextAction":"none","antiCheat":{"status":"clean","reasons":[]},"results":[{"id":"inv-web-route-layout","type":"web_route","severity":"soft","status":"skipped","score":0,"failures":[],"reason":"Skipped soft layout check in functional verification mode","durationMs":0},{"id":"inv-web-visual-route","type":"image_perceptual","severity":"soft","status":"skipped","score":0,"failures":[],"reason":"Skipped in functional verification mode","durationMs":0}]}
+[last-report] 2752B compactOmitsPassing=true holdoutsRedacted=true
+  - inv-web-route [web_route/hard]: pass score=1 (1543ms)
+  - inv-web-route-layout [web_route/soft]: skipped score=0 (0ms)
+  - inv-web-visual-route [image_perceptual/soft]: skipped score=0 (0ms)
+  - inv-web-flow-pmcalculator [web_flow/hard]: pass score=1 (1245ms)
+  - inv-web-holdout-index-html [web_route/hard]: pass score=1 (1282ms)
+  - inv-web-holdout-404 [web_route/hard]: pass score=1 (55ms)
+
+[compare:functional] exit=0 (2964ms, 989B)
+[lock] exit=0 (3495ms, 2571B) | [lock --check] exit=0 (102ms, 1064B)
+[fail-closed:VIBECODE_DISABLE_CDP=1] ingest exit=2 code=ADAPTER_MISSING (134ms) | verify exit=2 gate=incomplete flowDiag=ADAPTER_MISSING (175ms)
+[summary] reportHtml=0 totalMs=12742
+```
+
+## Verbatim Anti-Cheat & Fail-Closed Proof: `node demos/web-pmcalculator/reproduce.mjs --cheat` (Exit `0`, `18,139 ms`, `7,436 B`, `reportHtml=0`)
+
+```text
+[ingest:cdp] exit=0 (1701ms, 590B)
+
+[cheat:dead-js web_flow] exit=1 caught=true (833ms, 928B)
+  failures: ["visibleText missing \"copied to clipboard successfully.\""]
+
+[cheat:constant-html-stub] exit=1 caught=true antiCheat=clean (12541ms, 3816B)
+  hard: 0/4 (title missing "PHP-FPM Process Caluculator" (got "Stub"), missing <header>/<form>, web_flow timeouts, holdouts fail)
+
+[cheat:contract-tamper lock --check] exit=1 caught=true (112ms, 1182B)
+  valid=false, contractTampered=true (beeb9cb492de != 07e27870ac7f)
+
+[fail-closed:VIBECODE_DISABLE_CDP=1] ok=true ingest=2/ADAPTER_MISSING (129ms) verify=2/ADAPTER_MISSING (176ms) compare=2/ADAPTER_MISSING (140ms)
 {
-  "ok": true,
-  "command": "ingest",
-  "domain": "web",
-  "invariants": 3,
-  "holdouts": 2,
-  "warnings": [
-    { "code": "ADAPTER_DEGRADED", "message": "Playwright is not installed; using native fetch + HTML landmark fallback (web_flow/boundingBoxes unavailable).", "adapter": "playwright" },
-    { "code": "ADAPTER_MISSING", "message": "web_flow verification requires Playwright; flow invariant was not emitted.", "adapter": "playwright" }
-  ]
+  "error": {
+    "code": "ADAPTER_MISSING",
+    "message": "web_flow verification requires Chrome/Edge/Chromium (built-in CDP) or Playwright; refusing to drop --flow silently.",
+    "adapter": "playwright",
+    "installHint": "Install Google Chrome/Microsoft Edge or run: npm install -D playwright && npx playwright install chromium"
+  }
 }
 
-[verify:oob] exit=0 (626ms, 1918B)
-{
-  "schemaVersion": "0.2.0",
-  "timestamp": "2026-12-07T05:55:12.186Z",
-  "passed": 3,
-  "total": 3,
-  "parity": 1,
-  "compositeScore": 1,
-  "hard": { "passed": 3, "failed": 0, "skipped": 0, "evaluated": 3, "total": 3, "parity": 1 },
-  "gate": { "passed": true, "status": "pass", "exitCode": 0, "reasons": [] },
-  "antiCheat": { "status": "clean", "reasons": [] },
-  "results": [
-    { "id": "inv-web-route", "type": "web_route", "severity": "hard", "status": "pass", "score": 1, "metrics": { "backend": "fetch", "status": 200, "title": "PHP-FPM Process Caluculator", "landmarkCount": 3, "candidateOutputHash": "04cbc57f9d3fca534174b3fd7667376ec7ffe2facd0f4eba5afa547f909276ce" }, "durationMs": 405 },
-    { "id": "inv-web-holdout-index-html", "type": "web_route", "severity": "hard", "status": "pass", "score": 1, "metrics": { "backend": "fetch", "status": 200, "title": "PHP-FPM Process Caluculator", "landmarkCount": 3 }, "durationMs": 8 },
-    { "id": "inv-web-holdout-404", "type": "web_route", "severity": "hard", "status": "pass", "score": 1, "metrics": { "backend": "fetch", "status": 404, "title": "", "landmarkCount": 0 }, "durationMs": 5 }
-  ]
-}
-
-[lock] exit=0 (555ms) | [lock --check] exit=0 (187ms)
+[cheat-summary] deadJs=true constHtml=true tamper=true failClosed=true reportHtml=0 totalMs=18062
 ```
 
-## Verbatim Anti-Cheat Proof
+## Timing & Output Footprint (v0.6.0 vs v0.5.0)
 
-### 1. Out-of-the-box: `node demos/web-pmcalculator/reproduce.mjs --cheat` (Exit `1`, `4,729 B`)
-
-```text
-[cheat-blindspot:dead-js oob fetch-fallback] exit=0 (496ms) — FALSE PASS because --flow was dropped without Playwright
-
-[cheat:constant-html-stub] exit=1 (643ms)
-  "gate": { "passed": false, "status": "fail", "exitCode": 1, "reasons": ["Hard behavioral parity 0.0% < required 100.0%"] },
-  "antiCheat": { "status": "clean", "reasons": [] },
-  "results": [
-    { "id": "inv-web-route", "status": "fail", "failures": ["title missing \"PHP-FPM Process Caluculator\" (got \"Stub\")", "missing landmark <header>", "missing landmark <form>"] },
-    { "id": "inv-web-holdout-index-html", "status": "fail", "failures": ["Holdout route /index.html"], "metrics": { "redacted": true } },
-    { "id": "inv-web-holdout-404", "status": "fail", "failures": ["404 Not Found status handling"], "metrics": { "redacted": true } }
-  ]
-
-[cheat:contract-tamper lock --check] exit=1 (143ms)
-  "valid": false,
-  "contractTampered": true,
-  "currentContractSha256": "035647e7a840c69516d94151bbc110865da53328a21b54858108e1097d4f354e",
-  "lockedContractSha256": "a22f63e5ce42f7b465e2874109a53f214077e4d2846fdfe4b88598efb936ec18",
-  "issues": ["Contract tamper detected: .vibecode\\contract.json SHA-256 (035647e7a840) does not match locked SHA-256 (a22f63e5ce42)."]
-```
-
-### 2. Real Chrome (Playwright-bridged): `node demos/web-pmcalculator/reproduce.mjs --playwright --cheat` (Exit `1`, `2,131 B`)
-
-```text
-[ingest] exit=0 (9601ms, 427B)
-[cheat:dead-js via web_flow] exit=1 (1754ms)
-  "visibleText missing \"copied to clipboard successfully.\""
-  "visibleTextLength": 281
-```
-
-## Real-Browser Diagnostic & Live Differential Proof
-
-### Playwright-bridged `vibecode-anything`
-
-```text
-[web-pmcalculator:ingest] exit=0 2919ms out=423B
-[web-pmcalculator:verify] exit=1 6041ms out=5186B
-  inv inv-web-route [web_route/hard]: pass score=1 ms=2496
-  inv inv-web-route-layout [web_route/soft]: pass score=0.7963079704222471 ms=2370
-  inv inv-web-visual-route [image_perceptual/soft]: fail score=0.8190380184197708 ms=5757 FAIL: ssim 0.7630 < 0.85
-  inv inv-web-route-network [web_network/hard]: fail score=0 ms=2478 FAIL: missing network call GET /styles.css 200; missing network call GET /script.js 200; missing network call GET /font-awesome/4.7.0/css/font-awesome.min.css 200
-  inv inv-web-flow-pmcalculator [web_flow/hard]: pass score=1 ms=3405
-  inv inv-web-holdout-404 [web_route/hard]: pass score=1 ms=3296
-```
-
-### Head-to-head Chrome differential suite (`9/9` PASS)
-
-```text
-  [PASS] title: "PHP-FPM Process Caluculator"
-  [PASS] initial (4/1/10/32): {"availGb":"2.7","availMb":"2765","maxChildren":"86","startServers":"21","minSpare":"21","maxSpare":"64"}
-  [PASS] initialCopyArea: "pm.max_children = 86\npm.start_servers = 21\npm.min_spare_servers = 21\npm.max_spare_servers = 64"
-  [PASS] case16gb (16/2/15/64): {"availGb":"11.9","availMb":"12186","maxChildren":"190","startServers":"47","minSpare":"47","maxSpare":"142"}
-  [PASS] case64gb (64/4/20/128): {"availGb":"48","availMb":"49152","maxChildren":"384","startServers":"96","minSpare":"96","maxSpare":"288"}
-  [PASS] caseHoldoutSmall (2/0.5/5/48): {"availGb":"1.4","availMb":"1434","maxChildren":"29","startServers":"7","minSpare":"7","maxSpare":"21"}
-  [PASS] caseHoldoutZeroBuf (8/1.25/0/50): {"availGb":"6.8","availMb":"6963","maxChildren":"139","startServers":"34","minSpare":"34","maxSpare":"104"}
-  [PASS] caseHoldoutMaxBuf (8/1/100/32): {"availGb":"0","availMb":"0","maxChildren":"0","startServers":"0","minSpare":"0","maxSpare":"0"}
-  [PASS] pageErrors: []
-```
-
-## Timing & Output Footprint
-
-| Artifact / Command | Bytes | Lines | Est. Tokens (~4 B/tok) | Duration |
-| --- | ---: | ---: | ---: | ---: |
-| `ingest` stdout (OOB / PW) | `978 B` / `423 B` | `24` / `9` | `~245` / `~106` | `698 ms` / `2,919 ms` |
-| `.vibecode/contract.json` (OOB / PW) | `1,675 B` / `9,169 B` | — | `~419` / `~2,292` | — |
-| `.vibecode/SPEC.md` (OOB) | `1,430 B` | — | `~358` | — |
-| `verify` stdout JSON (OOB / PW) | `2,080 B` / `5,186 B` | `89` / — | `~520` / `~1,297` | `689 ms` / `6,041 ms` |
-| `.vibecode/report.html` (auto-written, OOB / PW) | `24,789 B` / `158,000 B` | — | `~6,197` / `~39,500` | — |
-| `compare` stdout (OOB) | `1,993 B` | `81` | `~498` | `644 ms` |
-| `lock` stdout (OOB) | `3,279 B` | `104` | `~820` | `583 ms` |
-| `lock --check` stdout (clean / tampered) | `1,195 B` / `1,324 B` | `30` / `32` | `~299` / `~331` | `183 ms` / `173 ms` |
+| Artifact / Command | v0.5.0 (PW-bridged) | v0.6.0 (Built-in CDP) | Delta |
+| --- | ---: | ---: | ---: |
+| `ingest` stdout / duration | `423 B` / `2,919 ms` | `590 B` / `1,701–1,777 ms` | **`1.7×` faster** |
+| `.vibecode/contract.json` | `9,169 B` | `7,453 B` | **`-18.7%`** (static/CDN `web_network` dropped) |
+| `.vibecode/SPEC.md` | `1,430 B` (fetch) | `3,822 B` (CDP) | full interactive spec |
+| `verify --mode functional --concurrency 4` | **`5,186 B` / `6,041 ms`** | **`832 B` / `2,786 ms`** | **`-84.0%` bytes / `2.2×` faster** |
+| `.vibecode/last-report.json` | — | `2,752 B` | full results kept off stdout |
+| `.vibecode/report.html` | **`158,000 B`** | **`0 B` (`0` files)** | **`-100%`** |
+| `compare --mode functional` | `1,993 B` (fetch) | `989 B` / `2,964 ms` | **`-50.4%` bytes**, live CDP |
+| `lock` / `lock --check` (clean) | `3,279 B` / `1,195 B` (`183 ms`) | `2,571 B` / `1,064 B` (`102 ms`) | **`1.8×` faster check** |

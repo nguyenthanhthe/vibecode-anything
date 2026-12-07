@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 /**
- * Self-contained reproducible differential verification for gabrielecirulli/2048.
+ * Self-contained reproducible differential verification for gabrielecirulli/2048
+ * using vibecode-anything v0.6.0 built-in zero-dependency CDP.
  *
  * Usage:
- *   node demos/web-2048/reproduce.mjs                     # Normal out-of-the-box verification
- *   node demos/web-2048/reproduce.mjs --cheat             # Replay anti-cheat proofs (exits 1 when caught)
- *   node demos/web-2048/reproduce.mjs --playwright        # Also run Playwright-bridged real Chrome web_flow
- *   node demos/web-2048/reproduce.mjs --playwright --cheat # Replay dead-JS catch via Playwright web_flow
+ *   node demos/web-2048/reproduce.mjs          # Out-of-the-box built-in CDP parity + lock + fail-closed checks
+ *   node demos/web-2048/reproduce.mjs --cheat  # Anti-cheat (dead-JS, constant-HTML, tamper) + fail-closed proofs (exits 0 when all caught)
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -113,9 +112,12 @@ function runCli(args, cwd, extraEnv = {}) {
     child.stdout.on("data", (d) => out.push(d));
     child.stderr.on("data", (d) => err.push(d));
     child.on("close", (code) => {
-      const stdout = Buffer.concat(out).toString("utf8");
-      const stderr = Buffer.concat(err).toString("utf8");
-      resolve({ code: code ?? 1, ms: Math.round(performance.now() - t0), stdout, stderr });
+      resolve({
+        code: code ?? 1,
+        ms: Math.round(performance.now() - t0),
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8")
+      });
     });
   });
 }
@@ -133,58 +135,55 @@ function clonePinned(destDir) {
   const runGit = (args) => {
     const r = spawnSync("git", args, { cwd: destDir, encoding: "utf8", windowsHide: true });
     if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr || r.stdout}`);
+    return (r.stdout || "").trim();
   };
   runGit(["init", "-q"]);
   runGit(["remote", "add", "origin", UPSTREAM.url]);
   runGit(["fetch", "-q", "--depth", "1", "origin", UPSTREAM.commitSha]);
   runGit(["checkout", "-q", "FETCH_HEAD"]);
-}
-
-function findPlaywrightCoreDir() {
-  if (process.env.PLAYWRIGHT_CORE_PATH && fs.existsSync(process.env.PLAYWRIGHT_CORE_PATH)) {
-    return process.env.PLAYWRIGHT_CORE_PATH;
+  const actual = runGit(["rev-parse", "HEAD"]);
+  if (actual !== UPSTREAM.commitSha) {
+    throw new Error(`Expected commit ${UPSTREAM.commitSha}, got ${actual}`);
   }
-  const pyDriver = path.join(os.homedir(), "AppData", "Roaming", "Python", "Python314", "site-packages", "playwright", "driver", "package");
-  return fs.existsSync(path.join(pyDriver, "package.json")) ? pyDriver : null;
 }
 
-const args = new Set(process.argv.slice(2));
-const isCheat = args.has("--cheat");
-const usePlaywright = args.has("--playwright");
+function countReportHtml(dir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) count += countReportHtml(full);
+    else if (entry.name === "report.html") count++;
+  }
+  return count;
+}
+
+function parseJson(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+const isCheat = process.argv.includes("--cheat");
 
 if (!fs.existsSync(CLI)) {
   console.error(`Missing built CLI at ${CLI}. Run: npm run build`);
   process.exit(2);
 }
 
+const tTotal = performance.now();
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vb-repro-web-2048-"));
 const upstreamDir = path.join(tmpRoot, "upstream");
 const ws = path.join(tmpRoot, "workspace");
+const cmpWs = path.join(tmpRoot, "compare-workspace");
 const lockWs = path.join(tmpRoot, "lock-workspace");
-fs.mkdirSync(ws, { recursive: true });
-fs.mkdirSync(lockWs, { recursive: true });
+const noCdpWs = path.join(tmpRoot, "nocdp-workspace");
+for (const dir of [ws, cmpWs, lockWs, noCdpWs]) fs.mkdirSync(dir, { recursive: true });
 
-let bridgeDir = null;
-const extraEnv = {};
-const vaultsToClean = [vaultDirFor(ws), vaultDirFor(lockWs)];
+const vaultsToClean = [ws, cmpWs, lockWs, noCdpWs].map(vaultDirFor);
 
 try {
-  if (usePlaywright) {
-    const pwDir = findPlaywrightCoreDir();
-    if (!pwDir) {
-      console.error("No playwright-core package found. Set PLAYWRIGHT_CORE_PATH or install playwright.");
-      process.exit(2);
-    }
-    bridgeDir = path.join(tmpRoot, "pw-bridge");
-    fs.mkdirSync(bridgeDir, { recursive: true });
-    fs.symlinkSync(pwDir, path.join(bridgeDir, "playwright-core"), process.platform === "win32" ? "junction" : "dir");
-    extraEnv.NODE_PATH = bridgeDir;
-  }
-
   console.log(`Cloning ${UPSTREAM.repo}@${UPSTREAM.commitSha} into temp dir...`);
   clonePinned(upstreamDir);
 
-  const flowPath = path.join(ws, "flow.json");
+  const flowPath = path.join(tmpRoot, "flow.json");
   fs.writeFileSync(flowPath, JSON.stringify(FLOW, null, 2));
 
   const upSrv = await startServer(upstreamDir);
@@ -197,66 +196,140 @@ try {
   try {
     const ingest = await runCli(
       ["ingest", "--domain", "web", "--source", upSrv.url, "--route", "/", "--holdout-route", "/index.html", "--flow", flowPath, "--force"],
-      ws,
-      extraEnv
+      ws
     );
-    console.log(`\n[ingest] exit=${ingest.code} (${ingest.ms}ms, ${Buffer.byteLength(ingest.stdout)}B)`);
+    console.log(`\n[ingest:cdp] exit=${ingest.code} (${ingest.ms}ms, ${Buffer.byteLength(ingest.stdout)}B)`);
     console.log(ingest.stdout.trim());
 
     if (!isCheat) {
-      if (usePlaywright) {
-        const flowRes = await runCli(
-          ["verify", "--target", tgtSrv.url, "--invariant", FLOW.id, "--no-report"],
-          ws,
-          extraEnv
-        );
-        console.log(`\n[verify:web_flow] exit=${flowRes.code} (${flowRes.ms}ms, ${Buffer.byteLength(flowRes.stdout)}B)`);
-        console.log(flowRes.stdout.trim());
-        const fullRes = await runCli(
-          ["verify", "--target", tgtSrv.url, "--concurrency", "4", "--no-report"],
-          ws,
-          extraEnv
-        );
-        console.log(`\n[verify:full] exit=${fullRes.code} (${fullRes.ms}ms, ${Buffer.byteLength(fullRes.stdout)}B) — note: inv-web-route-network hard-fails independent rewrites`);
-        console.log(fullRes.stdout.trim());
-        process.exitCode = flowRes.code;
-      } else {
-        const verify = await runCli(["verify", "--target", tgtSrv.url, "--no-report"], ws);
-        console.log(`\n[verify:oob] exit=${verify.code} (${verify.ms}ms, ${Buffer.byteLength(verify.stdout)}B)`);
-        console.log(verify.stdout.trim());
-
-        const lock = await runCli(["lock", "--domain", "web", "--source", upSrv.url, "--target", tgtSrv.url, "--force"], lockWs);
-        const lockCheck = await runCli(["lock", "--check"], lockWs);
-        console.log(`\n[lock] exit=${lock.code} (${lock.ms}ms) | [lock --check] exit=${lockCheck.code} (${lockCheck.ms}ms)`);
-        process.exitCode = verify.code === 0 && lock.code === 0 && lockCheck.code === 0 ? 0 : 1;
-      }
-    } else if (usePlaywright) {
-      const deadJsFlow = await runCli(
-        ["verify", "--target", stubJsSrv.url, "--invariant", FLOW.id, "--no-report"],
-        ws,
-        extraEnv
+      const verify = await runCli(
+        ["verify", "--target", tgtSrv.url, "--mode", "functional", "--concurrency", "4"],
+        ws
       );
-      console.log(`\n[cheat:dead-js via web_flow] exit=${deadJsFlow.code} (${deadJsFlow.ms}ms)`);
-      console.log(deadJsFlow.stdout.trim());
-      process.exitCode = deadJsFlow.code;
-    } else {
-      const deadJs = await runCli(["verify", "--target", stubJsSrv.url, "--no-report"], ws);
-      console.log(`\n[cheat-blindspot:dead-js oob fetch-fallback] exit=${deadJs.code} (${deadJs.ms}ms) — FALSE PASS because --flow was dropped without Playwright`);
+      console.log(`\n[verify:functional] exit=${verify.code} (${verify.ms}ms, ${Buffer.byteLength(verify.stdout)}B)`);
+      console.log(verify.stdout.trim());
 
-      const constHtml = await runCli(["verify", "--target", constHtmlSrv.url, "--no-report"], ws);
-      console.log(`\n[cheat:constant-html-stub] exit=${constHtml.code} (${constHtml.ms}ms)`);
+      const verifyJson = parseJson(verify.stdout);
+      const compactNoPassing = Array.isArray(verifyJson?.results) && verifyJson.results.every((r) => r.status !== "pass");
+      const lastReportPath = path.join(ws, ".vibecode", "last-report.json");
+      const lastReport = fs.existsSync(lastReportPath) ? parseJson(fs.readFileSync(lastReportPath, "utf8")) : null;
+      const holdoutRows = (lastReport?.results || []).filter((r) => String(r.id).includes("holdout"));
+      const holdoutsRedacted = holdoutRows.length >= 2 && holdoutRows.every((r) => r.metrics?.redacted === true);
+      if (lastReport) {
+        console.log(`[last-report] ${fs.statSync(lastReportPath).size}B compactOmitsPassing=${compactNoPassing} holdoutsRedacted=${holdoutsRedacted}`);
+        for (const r of lastReport.results || []) {
+          console.log(`  - ${r.id} [${r.type}/${r.severity}]: ${r.status} score=${r.score} (${r.durationMs}ms)${r.failures?.length ? " FAIL: " + r.failures.join("; ") : ""}`);
+        }
+      }
+
+      const cmp = await runCli(
+        ["compare", "--domain", "web", "--ref", upSrv.url, "--target", tgtSrv.url, "--flow", flowPath, "--mode", "functional", "--concurrency", "4"],
+        cmpWs
+      );
+      console.log(`\n[compare:functional] exit=${cmp.code} (${cmp.ms}ms, ${Buffer.byteLength(cmp.stdout)}B)`);
+      console.log(cmp.stdout.trim());
+
+      const lock = await runCli(
+        ["lock", "--domain", "web", "--source", upSrv.url, "--target", tgtSrv.url, "--force"],
+        lockWs
+      );
+      const lockCheck = lock.code === 0 ? await runCli(["lock", "--check"], lockWs) : { code: -1, ms: 0, stdout: "" };
+      console.log(`\n[lock] exit=${lock.code} (${lock.ms}ms, ${Buffer.byteLength(lock.stdout)}B) | [lock --check] exit=${lockCheck.code} (${lockCheck.ms}ms, ${Buffer.byteLength(lockCheck.stdout)}B)`);
+
+      const fcIngest = await runCli(
+        ["ingest", "--domain", "web", "--source", upSrv.url, "--route", "/", "--flow", flowPath, "--force"],
+        noCdpWs,
+        { VIBECODE_DISABLE_CDP: "1" }
+      );
+      const fcErr = parseJson(fcIngest.stderr)?.error?.code;
+      const fcVerify = await runCli(
+        ["verify", "--target", tgtSrv.url, "--mode", "functional"],
+        ws,
+        { VIBECODE_DISABLE_CDP: "1" }
+      );
+      const fcVerifyJson = parseJson(fcVerify.stdout);
+      const fcFlowDiag = (fcVerifyJson?.results || []).find((r) => r.id === FLOW.id)?.diagnostic?.code;
+      console.log(`\n[fail-closed:VIBECODE_DISABLE_CDP=1] ingest exit=${fcIngest.code} code=${fcErr} (${fcIngest.ms}ms) | verify exit=${fcVerify.code} gate=${fcVerifyJson?.gate?.status} flowDiag=${fcFlowDiag} (${fcVerify.ms}ms)`);
+
+      const reportHtmlCount = countReportHtml(tmpRoot);
+      console.log(`\n[summary] reportHtml=${reportHtmlCount} totalMs=${Math.round(performance.now() - tTotal)}`);
+
+      const ok =
+        ingest.code === 0 &&
+        verify.code === 0 &&
+        compactNoPassing &&
+        holdoutsRedacted &&
+        cmp.code === 0 &&
+        lock.code === 0 &&
+        lockCheck.code === 0 &&
+        fcIngest.code === 2 &&
+        fcErr === "ADAPTER_MISSING" &&
+        fcVerify.code === 2 &&
+        fcFlowDiag === "ADAPTER_MISSING" &&
+        reportHtmlCount === 0;
+      process.exitCode = ok ? 0 : 1;
+    } else {
+      const deadJs = await runCli(
+        ["verify", "--target", stubJsSrv.url, "--invariant", FLOW.id],
+        ws
+      );
+      const deadJsJson = parseJson(deadJs.stdout);
+      const deadJsCaught = deadJs.code === 1 && (deadJsJson?.results || []).some((r) => r.id === FLOW.id && r.status === "fail");
+      console.log(`\n[cheat:dead-js web_flow] exit=${deadJs.code} caught=${deadJsCaught} (${deadJs.ms}ms, ${Buffer.byteLength(deadJs.stdout)}B)`);
+      console.log(deadJs.stdout.trim());
+
+      const constHtml = await runCli(
+        ["verify", "--target", constHtmlSrv.url, "--mode", "functional", "--concurrency", "4"],
+        ws
+      );
+      const constHtmlJson = parseJson(constHtml.stdout);
+      const constHtmlCaught = constHtml.code === 1 && constHtmlJson?.hard?.passed === 0;
+      console.log(`\n[cheat:constant-html-stub] exit=${constHtml.code} caught=${constHtmlCaught} antiCheat=${constHtmlJson?.antiCheat?.status} (${constHtml.ms}ms, ${Buffer.byteLength(constHtml.stdout)}B)`);
       console.log(constHtml.stdout.trim());
 
-      await runCli(["lock", "--domain", "web", "--source", upSrv.url, "--target", tgtSrv.url, "--force"], lockWs);
+      const lockInit = await runCli(
+        ["lock", "--domain", "web", "--source", upSrv.url, "--target", tgtSrv.url, "--no-verify", "--force"],
+        lockWs
+      );
       const cp = path.join(lockWs, ".vibecode", "contract.json");
       const doc = JSON.parse(fs.readFileSync(cp, "utf8"));
       doc.name = `${doc.name || "web-2048"}-tampered`;
       fs.writeFileSync(cp, JSON.stringify(doc, null, 2));
       const tampered = await runCli(["lock", "--check"], lockWs);
-      console.log(`\n[cheat:contract-tamper lock --check] exit=${tampered.code} (${tampered.ms}ms)`);
+      const tamperJson = parseJson(tampered.stdout);
+      const tamperCaught = lockInit.code === 0 && tampered.code === 1 && tamperJson?.contractTampered === true;
+      console.log(`\n[cheat:contract-tamper lock --check] exit=${tampered.code} caught=${tamperCaught} (${tampered.ms}ms, ${Buffer.byteLength(tampered.stdout)}B)`);
       console.log(tampered.stdout.trim());
 
-      process.exitCode = constHtml.code !== 0 && tampered.code !== 0 ? 1 : 0;
+      const fcIngest = await runCli(
+        ["ingest", "--domain", "web", "--source", upSrv.url, "--route", "/", "--flow", flowPath, "--force"],
+        noCdpWs,
+        { VIBECODE_DISABLE_CDP: "1" }
+      );
+      const fcIngErr = parseJson(fcIngest.stderr)?.error?.code;
+      const fcVerify = await runCli(
+        ["verify", "--target", tgtSrv.url, "--mode", "functional"],
+        ws,
+        { VIBECODE_DISABLE_CDP: "1" }
+      );
+      const fcVerifyJson = parseJson(fcVerify.stdout);
+      const fcFlowDiag = (fcVerifyJson?.results || []).find((r) => r.id === FLOW.id)?.diagnostic?.code;
+      const fcCompare = await runCli(
+        ["compare", "--domain", "web", "--ref", upSrv.url, "--target", tgtSrv.url, "--flow", flowPath],
+        cmpWs,
+        { VIBECODE_DISABLE_CDP: "1" }
+      );
+      const fcCmpErr = parseJson(fcCompare.stderr)?.error?.code;
+      const failClosedOk =
+        fcIngest.code === 2 && fcIngErr === "ADAPTER_MISSING" &&
+        fcVerify.code === 2 && fcVerifyJson?.gate?.status === "incomplete" && fcFlowDiag === "ADAPTER_MISSING" &&
+        fcCompare.code === 2 && fcCmpErr === "ADAPTER_MISSING";
+      console.log(`\n[fail-closed:VIBECODE_DISABLE_CDP=1] ok=${failClosedOk} ingest=${fcIngest.code}/${fcIngErr} (${fcIngest.ms}ms) verify=${fcVerify.code}/${fcFlowDiag} (${fcVerify.ms}ms) compare=${fcCompare.code}/${fcCmpErr} (${fcCompare.ms}ms)`);
+      console.log(fcIngest.stderr.trim());
+
+      const reportHtmlCount = countReportHtml(tmpRoot);
+      console.log(`\n[cheat-summary] deadJs=${deadJsCaught} constHtml=${constHtmlCaught} tamper=${tamperCaught} failClosed=${failClosedOk} reportHtml=${reportHtmlCount} totalMs=${Math.round(performance.now() - tTotal)}`);
+      process.exitCode = deadJsCaught && constHtmlCaught && tamperCaught && failClosedOk && reportHtmlCount === 0 ? 0 : 1;
     }
   } finally {
     await Promise.all([upSrv.close(), tgtSrv.close(), stubJsSrv.close(), constHtmlSrv.close()]);
