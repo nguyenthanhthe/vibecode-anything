@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { safeFetchBounded, slugifyId } from "../core/http-client.js";
 import { validateHttpUrlNoSsrf } from "../core/net-security.js";
@@ -146,6 +147,21 @@ function stripTags(html: unknown): string {
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<[^>]+>/g, " ");
   return decodeHtmlEntities(stripped).replace(/\s+/g, " ").trim();
+}
+
+function extractBodyText(html: unknown): string {
+  const src = String(html ?? "");
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(src);
+  const content = bodyMatch
+    ? bodyMatch[1]
+    : src.replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, " ").replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, " ");
+  return stripTags(content);
+}
+
+function computeWebOutputHash(title: string, bodyText: string): string | undefined {
+  const normalized = `${title}\n${bodyText}`.replace(/\s+/g, " ").trim();
+  if (!normalized) return undefined;
+  return crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
 }
 
 function extractTitle(html: string): string {
@@ -418,7 +434,7 @@ export async function extractInteractiveLandmarks(page: PlaywrightPageLike): Pro
         let role = allowedRoles.has(roleAttr) ? roleAttr : "";
         if (!role) {
           if (tag === "button") role = "button";
-          else if (tag === "a") role = "link";
+          else if (tag === "a") role = el.getAttribute("href") !== null ? "link" : "button";
           else if (tag === "select") role = "combobox";
           else if (tag === "textarea") role = "textbox";
           else if (tag === "input") {
@@ -636,6 +652,17 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
             continue;
           }
           const title = await page.title();
+          let bodyText = "";
+          if (typeof page.evaluate === "function") {
+            try {
+              bodyText = await page.evaluate(() =>
+                typeof document !== "undefined" && document.body
+                  ? (document.body.innerText || document.body.textContent || "")
+                  : ""
+              );
+            } catch { /* ignore */ }
+          }
+          const referenceOutputHash = computeWebOutputHash(title || "", bodyText || "");
           const landmarks = await page.$$eval(LANDMARK_TAGS.map((t) => t).join(","), (nodes) =>
             nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
           ).catch(() => [] as Array<{ tag: string; text: string }>);
@@ -692,7 +719,8 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
                 required: true,
                 ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
               })),
-              ...(interactiveLandmarks.length > 0 ? { interactiveLandmarks } : {})
+              ...(interactiveLandmarks.length > 0 ? { interactiveLandmarks } : {}),
+              ...(referenceOutputHash ? { referenceOutputHash } : {})
             },
             tolerance: {}
           };
@@ -708,7 +736,11 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
               tags: ["web", "layout", "soft"],
               sourceId: "src-1",
               input: { path: route.path, viewport, waitUntil: route.waitUntil, ...persistedAuthInput },
-              expected: { status: response?.status() ?? 200, boundingBoxes },
+              expected: {
+                status: response?.status() ?? 200,
+                boundingBoxes,
+                ...(referenceOutputHash ? { referenceOutputHash } : {})
+              },
               tolerance: { minLayoutIoU: 0.75 }
             });
           }
@@ -791,6 +823,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
         }
         const slug = allocateSlug(route.path, usedRouteSlugs);
         const titleVal = route.titleContains || (obs.title ? obs.title : undefined);
+        const fetchRefHash = computeWebOutputHash(obs.title || "", extractBodyText(obs.html || ""));
         invariants.push({
           id: dedupeId(route.id || `inv-web-${slug}`, usedIds),
           domain: "web",
@@ -803,7 +836,8 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           expected: {
             status: obs.status,
             ...(titleVal ? { titleContains: titleVal } : {}),
-            landmarks: obs.landmarks
+            landmarks: obs.landmarks,
+            ...(fetchRefHash ? { referenceOutputHash: fetchRefHash } : {})
           },
           tolerance: {}
         });
@@ -813,6 +847,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
     // Explicit holdoutRoutes (emit only web_route holdout invariants, never layout/network/visual)
     const rawHoldouts = Array.isArray(options.holdoutRoutes) ? options.holdoutRoutes : [];
     const seenHoldouts = new Set<string>();
+    let holdoutSeq = 0;
     for (const rawHoldout of rawHoldouts) {
       if (typeof rawHoldout !== "string") continue;
       const trimmed = rawHoldout.trim();
@@ -822,8 +857,9 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
       seenHoldouts.add(routePath);
 
       const url = buildUrl(source, routePath);
-      const holdoutId = dedupeId(`inv-web-holdout-${slugifyId(routePath, "route")}`, usedIds);
-      const holdoutHint = `Holdout route ${routePath}`;
+      holdoutSeq += 1;
+      const holdoutId = dedupeId(`inv-web-holdout-${holdoutSeq}`, usedIds);
+      const holdoutHint = `Holdout web route probe #${holdoutSeq}`;
 
       if (browser) {
         const viewport = { width: 1280, height: 720 };
@@ -842,6 +878,17 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
             continue;
           }
           const title = await page.title();
+          let holdoutBodyText = "";
+          if (typeof page.evaluate === "function") {
+            try {
+              holdoutBodyText = await page.evaluate(() =>
+                typeof document !== "undefined" && document.body
+                  ? (document.body.innerText || document.body.textContent || "")
+                  : ""
+              );
+            } catch { /* ignore */ }
+          }
+          const holdoutRefHash = computeWebOutputHash(title || "", holdoutBodyText || "");
           const landmarks = await page.$$eval(LANDMARK_TAGS.join(","), (nodes) =>
             nodes.map((n) => ({ tag: n.tagName.toLowerCase(), text: (n.textContent || "").trim().slice(0, 80) }))
           ).catch(() => [] as Array<{ tag: string; text: string }>);
@@ -866,7 +913,8 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
                 required: true,
                 ...(lm.tag === "h1" || lm.tag === "h2" ? { textContains: lm.text } : {})
               })),
-              ...(interactiveLandmarks.length > 0 ? { interactiveLandmarks } : {})
+              ...(interactiveLandmarks.length > 0 ? { interactiveLandmarks } : {}),
+              ...(holdoutRefHash ? { referenceOutputHash: holdoutRefHash } : {})
             },
             tolerance: {}
           });
@@ -883,6 +931,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           warnings.push({ code: "EXEC_ERROR", message: `Fetch failed for ${url}: ${errorMessage(err)}` });
           continue;
         }
+        const holdoutFetchRefHash = computeWebOutputHash(obs.title || "", extractBodyText(obs.html || ""));
         invariants.push({
           id: holdoutId,
           domain: "web",
@@ -897,7 +946,8 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           expected: {
             status: obs.status,
             ...(obs.title ? { titleContains: obs.title } : {}),
-            landmarks: obs.landmarks
+            landmarks: obs.landmarks,
+            ...(holdoutFetchRefHash ? { referenceOutputHash: holdoutFetchRefHash } : {})
           },
           tolerance: {}
         });
@@ -992,6 +1042,7 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
         ? await (deps.fetchRoute || fetchRoute)(probeUrl, undefined, probeTimeout, liveHeaders)
         : await (deps.fetchRoute || fetchRoute)(probeUrl, undefined, probeTimeout);
       if (probeObs.status === 404) {
+        const probe404RefHash = computeWebOutputHash(probeObs.title || "", extractBodyText(probeObs.html || ""));
         invariants.push({
           id: dedupeId("inv-web-holdout-404", usedIds),
           domain: "web",
@@ -1003,7 +1054,10 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
           tags: ["web", "route", "hard", "holdout", "404"],
           sourceId: "src-1",
           input: { path: NOT_FOUND_PROBE_PATH, waitUntil: "networkidle", ...persistedAuthInput },
-          expected: { status: 404 },
+          expected: {
+            status: 404,
+            ...(probe404RefHash ? { referenceOutputHash: probe404RefHash } : {})
+          },
           tolerance: {}
         });
       }
@@ -1027,4 +1081,4 @@ export async function ingest(options: WebIngestOptions = {}, deps: IngestDeps = 
   };
 }
 
-export { stripTags, extractTitle, extractLandmarks, extractAllLandmarks, normalizeNetworkEntry };
+export { stripTags, extractBodyText, computeWebOutputHash, extractTitle, extractLandmarks, extractAllLandmarks, normalizeNetworkEntry };

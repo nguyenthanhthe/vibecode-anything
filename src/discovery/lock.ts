@@ -45,6 +45,7 @@ import type {
   ContractSlice,
   Domain,
   GateStatus,
+  HttpWorkflowInput,
   IngestDeps,
   IngestDomain,
   IngestOptions,
@@ -53,6 +54,7 @@ import type {
   ParityReport,
   ProbeSpec,
   VerifyDeps,
+  WebFlowOption,
   WebRouteOption
 } from "../core/types.js";
 
@@ -104,6 +106,7 @@ export interface LockProjectOptions {
   device?: string;
   probes?: Array<string | string[] | ProbeSpec> | string | ProbeSpec;
   routes?: Array<string | WebRouteOption>;
+  flow?: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | null;
   endpoints?: Array<string | ApiEndpointOption> | null;
   baseUrl?: string;
   headers?: Record<string, string>;
@@ -1173,6 +1176,7 @@ async function lockProjectUnlocked(
     ...(options.noDefaultProbes === true ? { noDefaultProbes: true } : {}),
     ...(options.device ? { device: options.device } : {}),
     ...(options.routes !== undefined ? { routes: options.routes } : {}),
+    ...(options.flow !== undefined ? { flow: options.flow } : {}),
     ...(options.endpoints !== undefined ? { endpoints: options.endpoints } : {}),
     ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
     ...(options.headers !== undefined ? { headers: options.headers } : {}),

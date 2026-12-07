@@ -776,6 +776,27 @@ async function runWithOptionalServe<T>(
   );
 }
 
+function readFlowFlagFile(
+  flags: FlagsMap,
+  options: { errorCode: "CONTRACT_INVALID" | "CONFIG_INVALID"; missingErrorCode?: "CONTRACT_INVALID" | "NOT_FOUND" }
+): WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | undefined {
+  if (flags.flow === undefined) return undefined;
+  const parsedFlow = readJsonFlagFile(flags, "flow", options);
+  if (Array.isArray(parsedFlow)) {
+    if (parsedFlow.length === 0 || !parsedFlow.every((item) => isPlainObjectSafe(item))) {
+      throw new VibecodeError(options.errorCode, "--flow file JSON array must contain at least one workflow object");
+    }
+    return parsedFlow as unknown as Array<WebFlowOption | HttpWorkflowInput>;
+  }
+  if (isPlainObjectSafe(parsedFlow)) {
+    return parsedFlow as unknown as WebFlowOption | HttpWorkflowInput;
+  }
+  throw new VibecodeError(
+    options.errorCode,
+    "--flow file must contain a JSON object or non-empty array of workflow objects"
+  );
+}
+
 async function cmdIngest(flags: FlagsMap): Promise<void> {
   const cfg = await loadCliConfig(flags);
   const { formatCommandSpecForDisplay } = await import("./core/config.js");
@@ -797,20 +818,7 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
       ? flags.domain.trim()
       : cfg?.domain;
 
-  let flow: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | null = null;
-  if (flags.flow !== undefined) {
-    const parsedFlow = readJsonFlagFile(flags, "flow", { errorCode: "CONTRACT_INVALID" });
-    if (Array.isArray(parsedFlow)) {
-      if (parsedFlow.length === 0 || !parsedFlow.every((item) => isPlainObjectSafe(item))) {
-        throw new VibecodeError("CONTRACT_INVALID", "--flow file JSON array must contain at least one workflow object");
-      }
-      flow = parsedFlow as unknown as Array<WebFlowOption | HttpWorkflowInput>;
-    } else if (isPlainObjectSafe(parsedFlow)) {
-      flow = parsedFlow as unknown as WebFlowOption | HttpWorkflowInput;
-    } else {
-      throw new VibecodeError("CONTRACT_INVALID", "--flow file must contain a JSON object or non-empty array of workflow objects");
-    }
-  }
+  const flow = readFlowFlagFile(flags, { errorCode: "CONTRACT_INVALID" }) ?? null;
   const hasApiFlowSteps =
     Array.isArray(flow) || (isPlainObjectSafe(flow) && Array.isArray((flow as { steps?: unknown }).steps));
   const canOmitSourceForFlow =
@@ -1590,14 +1598,7 @@ async function cmdCompare(flags: FlagsMap): Promise<void> {
 
   const crawlDepth = parseIntFlag(flags, "crawl-depth", 1, 3, "CONFIG_INVALID");
 
-  let flow: WebFlowOption | null | undefined;
-  if (flags.flow !== undefined) {
-    const parsed = readJsonFlagFile(flags, "flow", { errorCode: "CONFIG_INVALID", missingErrorCode: "NOT_FOUND" });
-    if (!isPlainObjectSafe(parsed)) {
-      throw new VibecodeError("CONFIG_INVALID", "--flow file must contain a JSON object");
-    }
-    flow = parsed as unknown as WebFlowOption;
-  }
+  const flow = readFlowFlagFile(flags, { errorCode: "CONFIG_INVALID", missingErrorCode: "NOT_FOUND" });
 
   let endpoints: Array<string | ApiEndpointOption> | null | undefined;
   if (flags.endpoints !== undefined) {
@@ -1755,6 +1756,7 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
   }
 
   const routes: Array<string | WebRouteOption> = flagList(flags, "route").filter((r): r is string => typeof r === "string");
+  const flow = readFlowFlagFile(flags, { errorCode: "CONTRACT_INVALID" });
 
   let endpoints: Array<string | ApiEndpointOption> | null | undefined;
   if (flags.endpoints !== undefined) {
@@ -1816,6 +1818,7 @@ async function cmdLock(flags: FlagsMap): Promise<void> {
     ...(probes.length > 0 ? { probes } : {}),
     ...(holdoutProbes.length > 0 ? { holdoutProbes } : {}),
     ...(routes.length > 0 ? { routes } : {}),
+    ...(flow !== undefined ? { flow } : {}),
     ...(endpoints !== undefined ? { endpoints } : {}),
     ...(baseUrl ? { baseUrl } : {}),
     ...(headers !== undefined ? { headers } : {}),

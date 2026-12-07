@@ -9,7 +9,7 @@ import type { ContractFixtures, FixtureRunSummary } from "./fixtures.js";
 import type { TargetMap } from "./target-map.js";
 import type { VerifyMode, WcagLevel } from "./visual-semantic.js";
 
-export type { ContractFixtures, FixtureRunSummary, VerifyMode, WcagLevel };
+export type { ContractFixtures, FixtureRunSummary, HttpWorkflowInput, VerifyMode, WcagLevel };
 
 export type Domain = "cli" | "web" | "image" | "video" | "api" | "repo" | "test" | "android" | "mcp" | "stream";
 
@@ -271,7 +271,7 @@ export interface AdapterProbeEntry {
   installHint: string;
   version?: string;
   path?: string;
-  source?: "playwright" | "playwright-core";
+  source?: "playwright" | "playwright-core" | "cdp";
   packagePath?: string;
   browserPath?: string;
   browserName?: string;
@@ -564,6 +564,7 @@ export interface McpProtocolInput {
   method?: string;
   params?: unknown;
   rawFrame?: string;
+  rawTimeoutMs?: number;
   framing?: McpFramingMode;
   protocolVersion?: string;
   clientInfo?: { name: string; version: string };
@@ -596,6 +597,7 @@ export interface McpProtocolExpected {
   normalize?: NormalizeMode[];
   maxLatencyMs?: number;
   mustSurviveAfter?: boolean;
+  allowSilentDrop?: boolean;
 }
 
 export interface InvariantInput {
@@ -643,6 +645,7 @@ export interface InvariantInput {
   op?: McpProtocolOp;
   params?: unknown;
   rawFrame?: string;
+  rawTimeoutMs?: number;
   framing?: McpFramingMode;
   protocolVersion?: string;
   clientInfo?: { name: string; version: string };

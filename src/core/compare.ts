@@ -50,6 +50,7 @@ import type {
   ContractV02,
   Diagnostic,
   Domain,
+  HttpWorkflowInput,
   IngestDeps,
   IngestDomain,
   Invariant,
@@ -92,7 +93,7 @@ export interface CompareOptions {
   routes?: Array<string | WebRouteOption>;
   crawlDepth?: number;
   holdoutRoutes?: string[];
-  flow?: WebFlowOption | null;
+  flow?: WebFlowOption | HttpWorkflowInput | Array<WebFlowOption | HttpWorkflowInput> | null;
   endpoints?: Array<string | ApiEndpointOption> | null;
   baseUrl?: string;
   env?: Record<string, string>;

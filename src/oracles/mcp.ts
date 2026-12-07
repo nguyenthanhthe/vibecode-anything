@@ -526,12 +526,19 @@ export async function verifyInvariant(
   let opDurationMs = 0;
   let candidateOutputForHash: unknown = undefined;
 
+  // For op="raw", legacy contracts placed a short raw-frame timeout (e.g. 800ms) in input.timeoutMs.
+  // Never clamp initialize() or post-raw ping() below the normal startup timeout; apply rawTimeoutMs only to sendRawFrame().
+  const clientTimeoutMs =
+    op === "raw" && input.rawTimeoutMs === undefined && input.timeoutMs !== undefined && input.timeoutMs < 2000
+      ? undefined
+      : input.timeoutMs;
+
   const createFreshClient = async (): Promise<McpClient> =>
     await clientFactory({
       command: commandTokens,
       ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
       ...(input.env !== undefined ? { env: input.env } : {}),
-      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(clientTimeoutMs !== undefined ? { timeoutMs: clientTimeoutMs } : {}),
       ...(input.framing !== undefined ? { framing: input.framing } : {}),
       ...(input.protocolVersion !== undefined ? { protocolVersion: input.protocolVersion } : {}),
       ...(input.clientInfo !== undefined ? { clientInfo: input.clientInfo } : {})
@@ -971,9 +978,10 @@ export async function verifyInvariant(
       if (typeof input.rawFrame !== "string") {
         throw new VibecodeError("CONFIG_INVALID", "mcp_protocol raw op requires string input.rawFrame.");
       }
+      const rawFrameTimeoutMs = input.rawTimeoutMs ?? input.timeoutMs;
       const rawRes = await client.sendRawFrame(
         input.rawFrame,
-        input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : undefined
+        rawFrameTimeoutMs !== undefined ? { timeoutMs: rawFrameTimeoutMs } : undefined
       );
       opDurationMs = rawRes.durationMs;
       candidateOutputForHash = rawRes.error
@@ -982,14 +990,20 @@ export async function verifyInvariant(
           ? { result: rawRes.result }
           : { closedEarly: rawRes.closedEarly, timedOut: rawRes.timedOut };
 
+      const isSilentDrop = rawRes.timedOut && !rawRes.closedEarly && !rawRes.error && rawRes.result === undefined;
       if (rawRes.closedEarly) {
         failures.push("MCP server closed stdout/exited early after raw frame");
       }
+      if (expected.allowSilentDrop === false && isSilentDrop) {
+        failures.push("raw frame timed out without response (silent drop disallowed)");
+        diff.timeout = { expected: "response", timedOut: true };
+      }
       if (expected.expectRpcError === true) {
-        if (!rawRes.error) {
+        if (!rawRes.error && !(expected.allowSilentDrop === true && isSilentDrop)) {
           failures.push("expected JSON-RPC error response to raw frame");
           diff.error = { expected: "rpcError", timedOut: rawRes.timedOut, closedEarly: rawRes.closedEarly };
         } else if (
+          rawRes.error &&
           expected.rpcErrorCode !== undefined &&
           !checkRpcCodeMatch(rawRes.error.code, expected.rpcErrorCode)
         ) {

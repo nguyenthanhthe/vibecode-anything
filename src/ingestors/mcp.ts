@@ -1166,7 +1166,8 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
               op: "raw",
               rawFrame: "{not-valid-json\n",
               ...(persistedEnv ? { env: persistedEnv } : {}),
-              timeoutMs: rawNegTimeoutMs
+              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              rawTimeoutMs: rawNegTimeoutMs
             },
             expected: {
               expectRpcError: true,
@@ -1191,7 +1192,8 @@ export async function ingest(options: IngestOptions = {}, deps: IngestDeps = {})
               op: "raw",
               rawFrame: "{not-valid-json\n",
               ...(persistedEnv ? { env: persistedEnv } : {}),
-              timeoutMs: rawNegTimeoutMs
+              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              rawTimeoutMs: rawNegTimeoutMs
             },
             expected: {
               allowSilentDrop: true,

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createCdpPlaywright } from "./cdp-browser.js";
+import { createCdpPlaywright, isCdpPlaywright } from "./cdp-browser.js";
 import { VibecodeError, errorMessage } from "./errors.js";
 import { buildWindowsCmdSpawn, isWindowsCmdShim } from "./exec.js";
 import type {
@@ -42,7 +42,7 @@ export interface LaunchBrowserOptions extends PlaywrightLaunchOptions {
   findSystemBrowser?: typeof findSystemBrowser;
 }
 
-type PlaywrightSource = "playwright" | "playwright-core";
+type PlaywrightSource = "playwright" | "playwright-core" | "cdp";
 
 interface PlaywrightMeta {
   source: PlaywrightSource;
@@ -558,7 +558,18 @@ export async function loadPlaywright(deps: AdapterProbeDeps | IngestDeps | Verif
   }
   const discoverBrowser = probeDeps.findSystemBrowser ?? findSystemBrowser;
   const browser = discoverBrowser({ env });
-  return browser ? createCdpPlaywright(browser.path) : null;
+  if (!browser) return null;
+  const cdpPw = createCdpPlaywright(browser.path);
+  playwrightMeta.set(cdpPw, { source: "cdp" });
+  return cdpPw;
+}
+
+export function getPlaywrightBackend(pw: unknown): "cdp" | "playwright" {
+  if (isCdpPlaywright(pw)) return "cdp";
+  if (pw && typeof pw === "object" && playwrightMeta.get(pw as object)?.source === "cdp") {
+    return "cdp";
+  }
+  return "playwright";
 }
 
 export async function launchBrowser(

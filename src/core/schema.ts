@@ -728,6 +728,12 @@ export function validateContract(contract: unknown): ValidationResult {
           ) {
             errors.push({ path: `${p}.input.timeoutMs`, message: "mcp_protocol timeoutMs must be a positive finite number" });
           }
+          if (
+            inv.input.rawTimeoutMs !== undefined &&
+            (typeof inv.input.rawTimeoutMs !== "number" || !Number.isFinite(inv.input.rawTimeoutMs) || inv.input.rawTimeoutMs <= 0)
+          ) {
+            errors.push({ path: `${p}.input.rawTimeoutMs`, message: "mcp_protocol rawTimeoutMs must be a positive finite number" });
+          }
         }
       }
       if (!isObject(inv.expected)) {

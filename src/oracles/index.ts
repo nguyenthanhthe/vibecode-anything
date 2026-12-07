@@ -251,6 +251,16 @@ async function executeInvariantUnscrubbed(
   }
 }
 
+const LEAKY_HAR_HOLDOUT_ID_RE = /^inv-har-(?!holdout(?:-\d+)?$)/i;
+const LEAKY_WEB_HOLDOUT_ID_RE = /^inv-web-holdout-(?!\d+(?:-\d+)?$|404(?:-\d+)?$)/i;
+
+function resolveOpaqueHoldoutId(invariant: Invariant, revealHoldouts: boolean, nextSeq: () => number): string | undefined {
+  if (invariant.holdout !== true || revealHoldouts) return undefined;
+  if (LEAKY_HAR_HOLDOUT_ID_RE.test(invariant.id)) return `inv-har-holdout-${nextSeq()}`;
+  if (LEAKY_WEB_HOLDOUT_ID_RE.test(invariant.id)) return `inv-web-holdout-${nextSeq()}`;
+  return undefined;
+}
+
 export async function verifyInvariant(
   invariant: Invariant,
   ctx: OracleContext,
@@ -258,7 +268,9 @@ export async function verifyInvariant(
 ): Promise<InvariantResult> {
   const normCtx = normalizeRuntimeContext(ctx);
   const rawOutcome = await executeInvariantRaw(invariant, normCtx, deps);
-  return scrubRuntimeResult(redactHoldoutResult(invariant, rawOutcome, Boolean(normCtx.revealHoldouts)), normCtx);
+  const reveal = Boolean(normCtx.revealHoldouts);
+  const opaqueId = resolveOpaqueHoldoutId(invariant, reveal, () => 1);
+  return scrubRuntimeResult(redactHoldoutResult(invariant, rawOutcome, reveal, opaqueId), normCtx);
 }
 
 export async function verifyContract(
@@ -395,8 +407,10 @@ export async function verifyContract(
     }
 
     const results: InvariantResult[] = [];
+    const antiCheatResults: InvariantResult[] = [];
     const candidateHashes = new Map<string, string>();
     let cacheDirty = false;
+    let holdoutSeq = 0;
     for (let i = 0; i < evaluatedInvariants.length; i++) {
       const inv = evaluatedInvariants[i];
       const { rawOutcome, fromCache } = executionRecords[i];
@@ -412,12 +426,16 @@ export async function verifyContract(
       if (typeof rawHash === "string" && rawHash.length > 0) {
         candidateHashes.set(inv.id, rawHash);
       }
-      results.push(scrubRuntimeResult(redactHoldoutResult(inv, rawOutcome, Boolean(ctx.revealHoldouts)), ctx));
+      const reveal = Boolean(ctx.revealHoldouts);
+      const opaqueId = resolveOpaqueHoldoutId(inv, reveal, () => ++holdoutSeq);
+      const redacted = scrubRuntimeResult(redactHoldoutResult(inv, rawOutcome, reveal, opaqueId), ctx);
+      results.push(redacted);
+      antiCheatResults.push(opaqueId ? { ...redacted, id: inv.id } : redacted);
     }
     if (replayCache && cacheDirty && ctx.cwd) {
       saveReplayCache(ctx.cwd, replayCache);
     }
-    const antiCheat = evaluateAntiCheat(evaluatedInvariants, results, candidateHashes);
+    const antiCheat = evaluateAntiCheat(evaluatedInvariants, antiCheatResults, candidateHashes);
     return scoreReport({ ...contract, invariants: mergedInvariants }, results, {
       strict: Boolean(ctx.strict),
       antiCheat

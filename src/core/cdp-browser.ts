@@ -722,8 +722,19 @@ async function spawnCdpBrowser(executablePath: string, opts: PlaywrightLaunchOpt
   };
 }
 
+const cdpPlaywrightCache = new Map<string, PlaywrightLike>();
+const cdpPlaywrightInstances = new WeakSet<object>();
+
+export function isCdpPlaywright(candidate: unknown): boolean {
+  return Boolean(candidate && typeof candidate === "object" && cdpPlaywrightInstances.has(candidate as object));
+}
+
 export function createCdpPlaywright(defaultExecutablePath: string): PlaywrightLike {
-  return {
+  const resolved = path.resolve(defaultExecutablePath);
+  const cacheKey = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const cached = cdpPlaywrightCache.get(cacheKey);
+  if (cached) return cached;
+  const instance: PlaywrightLike = {
     chromium: {
       async launch(options?: PlaywrightLaunchOptions): Promise<PlaywrightBrowserLike> {
         const exe = options?.executablePath || defaultExecutablePath;
@@ -731,4 +742,7 @@ export function createCdpPlaywright(defaultExecutablePath: string): PlaywrightLi
       }
     }
   };
+  cdpPlaywrightInstances.add(instance);
+  cdpPlaywrightCache.set(cacheKey, instance);
+  return instance;
 }

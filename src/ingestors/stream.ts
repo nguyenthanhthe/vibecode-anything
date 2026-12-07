@@ -2209,7 +2209,7 @@ export async function ingest(options: IngestOptions = {}, _deps: IngestDeps = {}
               liveHeaders,
               liveBody,
               probe.format ?? "auto",
-              Math.min(timeoutMs, 1500),
+              timeoutMs,
               maxBytes,
               Math.max(1, orderedCount),
               secrets,

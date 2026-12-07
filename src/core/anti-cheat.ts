@@ -327,11 +327,14 @@ function isSubsetCompatible(invA: Invariant, invB: Invariant): boolean {
   }
 
   if (invA.type === "web_route") {
-    if (
-      (Array.isArray(expA.boundingBoxes) && expA.boundingBoxes.length > 0) ||
-      (Array.isArray(expB.boundingBoxes) && expB.boundingBoxes.length > 0)
-    ) {
-      return false;
+    const hasBoxesA = Array.isArray(expA.boundingBoxes) && expA.boundingBoxes.length > 0;
+    const hasBoxesB = Array.isArray(expB.boundingBoxes) && expB.boundingBoxes.length > 0;
+    if (hasBoxesA && hasBoxesB) {
+      const boxesA = expA.boundingBoxes!.map((bb) => stableStringify(bb)).sort();
+      const boxesB = expB.boundingBoxes!.map((bb) => stableStringify(bb)).sort();
+      if (!isStringSubset(boxesA, boxesB) && !isStringSubset(boxesB, boxesA)) {
+        return false;
+      }
     }
     return webRouteSubsumes(expA, expB) || webRouteSubsumes(expB, expA);
   }
@@ -408,6 +411,7 @@ export function evaluateAntiCheat(
     }
 
     let maxSuspiciousCount = 0;
+    let maxSuspiciousIds = new Set<string>();
     for (const group of byHash.values()) {
       if (group.length < 2) continue;
       const suspiciousIds = new Set<string>();
@@ -423,9 +427,13 @@ export function evaluateAntiCheat(
             a.result.status === "error" ||
             b.result.status === "fail" ||
             b.result.status === "error";
-          // Genuine upstream aliases (e.g. --version and -V) share identical referenceOutputHash.
+          const anyHardFailed =
+            (a.invariant.severity === "hard" && (a.result.status === "fail" || a.result.status === "error")) ||
+            (b.invariant.severity === "hard" && (b.result.status === "fail" || b.result.status === "error"));
+          // Genuine upstream aliases (e.g. --version and -V, or / and /index.html) share identical referenceOutputHash.
+          // Soft-only failures (e.g. layout IoU) must not false-trigger STUB_CONSTANT_OUTPUT.
           if (refHashA && refHashB && refHashA === refHashB) {
-            if (!anyFailed) continue;
+            if (!anyHardFailed) continue;
           }
           // When both upstream probes recorded distinct referenceOutputHashes yet the candidate produced the same hash, flag immediately.
           if (refHashA && refHashB && refHashA !== refHashB) {
@@ -452,11 +460,22 @@ export function evaluateAntiCheat(
       }
       if (suspiciousIds.size > maxSuspiciousCount) {
         maxSuspiciousCount = suspiciousIds.size;
+        maxSuspiciousIds = suspiciousIds;
       }
     }
 
     if (maxSuspiciousCount >= 2) {
-      reasons.push(`STUB_CONSTANT_OUTPUT: ${maxSuspiciousCount} distinct ${type} probes returned identical candidate output`);
+      const visibleIds = [...maxSuspiciousIds]
+        .filter((id) => invById.get(id)?.holdout !== true)
+        .sort();
+      const maxListed = 8;
+      const visibleSuffix =
+        visibleIds.length > 0
+          ? visibleIds.length > maxListed
+            ? ` (${visibleIds.slice(0, maxListed).join(", ")}, +${visibleIds.length - maxListed} more)`
+            : ` (${visibleIds.join(", ")})`
+          : "";
+      reasons.push(`STUB_CONSTANT_OUTPUT: ${maxSuspiciousCount} distinct ${type} probes returned identical candidate output${visibleSuffix}`);
     }
   }
 

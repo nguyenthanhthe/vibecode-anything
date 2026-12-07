@@ -1,7 +1,6 @@
-import crypto from "node:crypto";
 import { VibecodeError, errorMessage } from "../core/errors.js";
 import { safeFetchBounded } from "../core/http-client.js";
-import { loadPlaywright, launchBrowser } from "../core/adapters.js";
+import { getPlaywrightBackend, loadPlaywright, launchBrowser } from "../core/adapters.js";
 import { isRecordSafe, redactSensitiveText, resolveSafeTargetUrl } from "../core/security.js";
 import { compareRegionsIoU } from "../core/visual.js";
 import {
@@ -15,7 +14,8 @@ import {
 import {
   extractTitle,
   extractAllLandmarks,
-  stripTags,
+  extractBodyText,
+  computeWebOutputHash,
   openBrowserPage,
   gotoWithSpaFallback,
   extractInteractiveLandmarks
@@ -36,7 +36,7 @@ import type {
   WebLandmark
 } from "../core/types.js";
 
-const PLAYWRIGHT_INSTALL_HINT = "npm install -D playwright && npx playwright install chromium";
+const PLAYWRIGHT_INSTALL_HINT = "Install Google Chrome/Microsoft Edge or run: npm install -D playwright && npx playwright install chromium";
 
 type PlaywrightActionPage = Omit<PlaywrightPageLike, "fill" | "click" | "press" | "selectOption"> & {
   fill(selector: string, value: string, options?: { timeout?: number }): Promise<void>;
@@ -72,10 +72,13 @@ function expectsStatusGe500(expectedStatus: number | number[] | undefined): bool
   return false;
 }
 
-function computeCandidateOutputHash(title: string, bodyText: string): string | undefined {
-  const normalized = `${title}\n${bodyText}`.replace(/\s+/g, " ").trim();
-  if (!normalized) return undefined;
-  return crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
+function isCompatibleInteractiveTag(expRole: string, expTag: string, actRole: string, actTag: string): boolean {
+  if (!expTag || actTag === expTag) return true;
+  if (expRole === "button" && actRole === "button") {
+    const buttonTags = new Set(["button", "a"]);
+    return buttonTags.has(expTag) && buttonTags.has(actTag);
+  }
+  return false;
 }
 
 function checkInteractiveLandmarks(
@@ -103,7 +106,7 @@ function checkInteractiveLandmarks(
       const actRole = String(act.role || "").toLowerCase();
       const actTag = String(act.tag || "").toLowerCase();
       if (expRole && actRole !== expRole) return false;
-      if (expTag && actTag !== expTag) return false;
+      if (!isCompatibleInteractiveTag(expRole, expTag, actRole, actTag)) return false;
       if (expNames.length > 0) {
         const actNames = collectNames(act);
         if (!expNames.some((en) => actNames.some((an) => an.includes(en)))) return false;
@@ -418,7 +421,7 @@ async function verifyRouteWithFetch(invariant: Invariant, ctx: OracleContext, de
     failures.push(`title missing ${JSON.stringify(expected.titleContains)} (got ${JSON.stringify(obs.title)})`);
   }
   failures.push(...checkLandmarks(expected.landmarks, obs.landmarks));
-  const candidateOutputHash = computeCandidateOutputHash(obs.title || "", stripTags(obs.html || ""));
+  const candidateOutputHash = computeWebOutputHash(obs.title || "", extractBodyText(obs.html || ""));
   const metrics: Record<string, unknown> = {
     backend: "fetch",
     status: obs.status,
@@ -471,6 +474,7 @@ async function verifyRouteWithPlaywright(
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web verification.");
   const input = invariant.input || {};
   const expected = invariant.expected || {};
+  const backend = getPlaywrightBackend(pw);
   let url: string;
   try {
     url = buildUrl(ctx.target, input.path || "/");
@@ -479,7 +483,7 @@ async function verifyRouteWithPlaywright(
       status: "fail",
       score: 0,
       failures: [redactSensitiveText(`invalid URL: ${errorMessage(err)}`)],
-      metrics: { backend: "playwright" }
+      metrics: { backend }
     };
   }
   const viewport = input.viewport || { width: 1280, height: 720 };
@@ -498,7 +502,7 @@ async function verifyRouteWithPlaywright(
       try {
         response = await gotoWithSpaFallback(page, url, input.waitUntil || "networkidle", input.timeoutMs || 15000);
       } catch (err: unknown) {
-        return { status: "fail", score: 0, failures: [redactSensitiveText(`navigation failed: ${errorMessage(err)}`)], metrics: { backend: "playwright" } };
+        return { status: "fail", score: 0, failures: [redactSensitiveText(`navigation failed: ${errorMessage(err)}`)], metrics: { backend } };
       }
       const failures: string[] = [];
       const status = response?.status?.() ?? 200;
@@ -517,7 +521,7 @@ async function verifyRouteWithPlaywright(
       ).catch(() => [] as Array<{ tag: string; text: string }>);
       failures.push(...checkLandmarks(expected.landmarks, found));
 
-      const metrics: Record<string, unknown> = { backend: "playwright", status, title, landmarkCount: found.length };
+      const metrics: Record<string, unknown> = { backend, status, title, landmarkCount: found.length };
       const diff: Record<string, unknown> = {};
       if (Array.isArray(expected.interactiveLandmarks) && expected.interactiveLandmarks.length > 0) {
         const foundInteractive = await extractInteractiveLandmarks(page);
@@ -590,7 +594,7 @@ async function verifyRouteWithPlaywright(
           typeof document !== "undefined" && document.body ? (document.body.innerText || document.body.textContent || "") : ""
         );
       } catch { /* ignore */ }
-      const candidateOutputHash = computeCandidateOutputHash(title || "", bodyText || "");
+      const candidateOutputHash = computeWebOutputHash(title || "", bodyText || "");
       if (candidateOutputHash) {
         metrics.candidateOutputHash = candidateOutputHash;
       }
@@ -655,7 +659,7 @@ async function verifyRoute(invariant: Invariant, ctx: OracleContext, deps: Verif
     }
   }
   if (Array.isArray(invariant.expected?.boundingBoxes) && invariant.expected.boundingBoxes.length > 0) {
-    throw new VibecodeError("ADAPTER_MISSING", "web_route boundingBoxes verification requires Playwright", {
+    throw new VibecodeError("ADAPTER_MISSING", "web_route boundingBoxes verification requires Chrome/Edge/Chromium (built-in CDP) or Playwright", {
       adapter: "playwright",
       installHint: PLAYWRIGHT_INSTALL_HINT
     });
@@ -722,11 +726,12 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web flow verification.");
   const pw = await getPlaywright(deps, ctx.cwd);
   if (!pw) {
-    throw new VibecodeError("ADAPTER_MISSING", "web_flow verification requires Playwright", {
+    throw new VibecodeError("ADAPTER_MISSING", "web_flow verification requires Chrome/Edge/Chromium (built-in CDP) or Playwright", {
       adapter: "playwright",
       installHint: PLAYWRIGHT_INSTALL_HINT
     });
   }
+  const backend = getPlaywrightBackend(pw);
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   let startUrl: string;
@@ -737,7 +742,7 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
       status: "fail",
       score: 0,
       failures: [redactSensitiveText(`invalid startPath URL: ${errorMessage(err)}`)],
-      metrics: { backend: "playwright" }
+      metrics: { backend }
     };
   }
   const viewport = input.viewport || { width: 1280, height: 720 };
@@ -763,7 +768,7 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
           status: "fail",
           score: 0,
           failures: [redactSensitiveText(`navigation failed: ${errorMessage(err)}`)],
-          metrics: { backend: "playwright" }
+          metrics: { backend }
         };
       }
 
@@ -950,7 +955,7 @@ async function verifyFlow(invariant: Invariant, ctx: OracleContext, deps: Verify
       }
 
       const metrics = {
-        backend: "playwright",
+        backend,
         finalUrl,
         visibleTextLength: bodyText.length,
         domCounts,
@@ -974,11 +979,12 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
   if (!ctx.target) throw new VibecodeError("TARGET_MISSING", "Missing --target <url> for web network verification.");
   const pw = await getPlaywright(deps, ctx.cwd);
   if (!pw) {
-    throw new VibecodeError("ADAPTER_MISSING", "web_network verification requires Playwright", {
+    throw new VibecodeError("ADAPTER_MISSING", "web_network verification requires Chrome/Edge/Chromium (built-in CDP) or Playwright", {
       adapter: "playwright",
       installHint: PLAYWRIGHT_INSTALL_HINT
     });
   }
+  const backend = getPlaywrightBackend(pw);
   const input = invariant.input || {};
   const expected = invariant.expected || {};
   let url: string;
@@ -989,7 +995,7 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
       status: "fail",
       score: 0,
       failures: [redactSensitiveText(`invalid URL: ${errorMessage(err)}`)],
-      metrics: { backend: "playwright" }
+      metrics: { backend }
     };
   }
   const mergedHeaders = mergeHeaders(isObject(input.headers) ? input.headers : undefined, ctx.headers);
@@ -1014,7 +1020,7 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
           status: "fail",
           score: 0,
           failures: [redactSensitiveText(`navigation failed: ${errorMessage(err)}`)],
-          metrics: { backend: "playwright" }
+          metrics: { backend }
         };
       }
       const collected = telemetry.collect().network;
@@ -1032,7 +1038,7 @@ async function verifyNetwork(invariant: Invariant, ctx: OracleContext, deps: Ver
         status: failures.length ? "fail" : "pass",
         score: failures.length ? 0 : 1,
         failures,
-        metrics: { backend: "playwright", networkCalls: collected.length }
+        metrics: { backend, networkCalls: collected.length }
       };
     } finally {
       await pageHandle.close();
