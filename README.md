@@ -138,15 +138,6 @@ STUB_CONSTANT_OUTPUT: 3 distinct web_route probes returned identical candidate o
 | `diagnose` | Triage failing invariants from `.vibecode/last-report.json` (`--brief` repair plan) |
 | `mcp` | Launch newline-delimited JSON-RPC 2.0 stdio server (`6` annotated tools, `3` resources) |
 
-## Verification Modes (`--mode`)
-
-| Mode | Hard Checks | Soft Layout / Visual | Typical Use |
-| :--- | :--- | :--- | :--- |
-| `exact` *(default)* | Strict schema, text, landmarks, exit codes | Evaluated (`warn` or `--strict` fail) | Drop-in clones & upstream self-verify |
-| `structural` | Keys, types, landmark & catalog shape | Evaluated | Cross-language rewrites with minor formatting diffs |
-| `functional` | Routes, flows, holdouts, tools, exit codes | Skipped | Behavioral ports & headless Web UI gates |
-| `reskin` | Routes, flows, holdouts, WCAG contrast | Palette relaxed | Intentional visual redesigns |
-
 ## Domains & Docs
 
 - **Core domains:** `cli` (`--fs-diff`), `test`, `mcp` (stdio NDJSON & `Content-Length`, strict schema/outputSchema + survival probes), `api` (OpenAPI, HAR 1.2, stateful `http_workflow` with async poll/callback/HMAC), `stream` (SSE, NDJSON, RFC 6455 WebSocket), `web` (built-in CDP + `--mode exact|structural|functional|reskin` + WCAG), `repo`, plus image/video perceptual diffing.
