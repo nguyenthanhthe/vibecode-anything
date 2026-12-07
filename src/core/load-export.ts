@@ -1,8 +1,16 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
 import { serializeYaml } from "./openapi-export.js";
+import {
+  ANSI,
+  FORBIDDEN_OBJECT_KEYS,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths as sharedRedactVaultPaths,
+  styleAnsi
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type { ContractV02, Invariant, JsonPathAssertion, JsonSchema } from "./types.js";
 
@@ -27,6 +35,7 @@ export interface ExportLoadResult {
   scenarioCount: number;
   skippedInvariants: Array<{ id: string; reason: string }>;
   warnings: string[];
+  outPath?: string;
 }
 
 interface SanitizedRequestBody {
@@ -127,7 +136,7 @@ const SUPPORTED_HTTP_METHODS = new Set<string>([
   "OPTIONS"
 ]);
 const BODY_HTTP_METHODS = new Set<string>(["POST", "PUT", "PATCH", "DELETE"]);
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
+const FORBIDDEN_KEYS = FORBIDDEN_OBJECT_KEYS;
 const TRANSPORT_SKIP_HEADERS = new Set<string>([
   "content-length",
   "transfer-encoding",
@@ -151,7 +160,6 @@ const SECRET_FIELD_NAME_RE =
 const AUTH_SCHEME_VALUE_RE =
   /(?:^|\s)(?:bearer|basic|token|apikey)\s+\S+|(?:^|\s)digest\s+(?:[a-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")|[a-z0-9._~+/:-]{6,})/i;
 
-const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
@@ -167,23 +175,8 @@ const INLINE_SENSITIVE_HEADER_RE =
 const INLINE_KV_SECRET_RE =
   /\b([A-Za-z0-9_.-]*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?id|password|passwd|passphrase|secret|token|jwt|credentials?|authorization|cookie|csrf[_-]?token|xsrf[_-]?token)[A-Za-z0-9_.-]*)(["']?)\s*([:=])\s*(?:"([^"]*)"|'([^']*)'|([^\s,;&"'`<>]+))/gi;
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function stripControlAndTrim(raw: string): string {
   return String(raw).replace(CONTROL_CHAR_STRIP_RE, "").trim();
@@ -192,7 +185,7 @@ function stripControlAndTrim(raw: string): string {
 function isSensitiveHeaderName(name: string): boolean {
   const normalized = stripControlAndTrim(name);
   if (!normalized) return false;
-  return isSensitiveHeader(normalized) || SENSITIVE_HEADER_NAME_RE.test(normalized);
+  return isSensitiveHeader(normalized) || sharedIsSensitiveHeaderName(normalized) || SENSITIVE_HEADER_NAME_RE.test(normalized);
 }
 
 function isSensitiveQueryName(name: string): boolean {
@@ -200,6 +193,7 @@ function isSensitiveQueryName(name: string): boolean {
   if (!normalized) return false;
   return (
     isSensitiveQueryParam(normalized) ||
+    isSensitiveQueryParamName(normalized) ||
     SENSITIVE_QUERY_NAME_RE.test(normalized) ||
     isSensitiveHeaderName(normalized)
   );
@@ -220,7 +214,7 @@ function hasAuthSchemeValue(value: string): boolean {
 }
 
 function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT]");
+  return sharedRedactVaultPaths(text, "[REDACTED_VAULT]");
 }
 
 function scrubInlineKvSecrets(text: string): string {
@@ -2017,50 +2011,23 @@ export function writeLoadSuite(
   outPath: string,
   options: ExportLoadOptions = {}
 ): ExportLoadResult {
-  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0")) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeLoadSuite requires a valid non-empty outPath without NUL bytes."
-    );
-  }
-
-  const resolvedOut = path.resolve(outPath.trim());
-  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `Cannot write load suite: "${resolvedOut}" is a directory.`,
-      { fallbackHint: "Pass a file path rather than a directory." }
-    );
-  }
-  const result = exportLoadSuite(contract, options);
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportLoadResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeLoadSuite",
+    outPath,
+    () => {
+      result = exportLoadSuite(contract, options);
+      return result.content;
+    },
+    { label: "load suite" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
-  return result;
+  return {
+    ...result,
+    outPath: resolvedOut
+  };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 /**
  * Format a concise, sanitized terminal summary for a load-suite export result.
@@ -2077,8 +2044,12 @@ export function formatPrettyLoadExport(
   const fmtLabel = style(`${result.format} (${result.fileExtension})`, ANSI.bold, useColor);
   lines.push(`${banner} ${fmtLabel}`);
 
-  if (typeof outPath === "string" && outPath.trim().length > 0) {
-    lines.push(`Output:          ${sanitizeSingleLine(outPath)}`);
+  const effectiveOut =
+    (typeof outPath === "string" && outPath.trim()) ||
+    (typeof result.outPath === "string" && result.outPath.trim()) ||
+    "";
+  if (effectiveOut) {
+    lines.push(`Output:          ${sanitizeSingleLine(effectiveOut)}`);
   }
 
   const totalBytes = Buffer.byteLength(result.content || "", "utf8");

@@ -53,8 +53,13 @@ import type {
   WebFlowOption
 } from "../core/types.js";
 import {
+  MAX_WS_FRAGMENTS,
+  WS_GUID,
+  WS_OP,
   decodeWsFrames,
+  decodeWsTextUtf8,
   encodeWsClientFrame,
+  normalizeWireCloseCode,
   verifyHttpStream,
   verifyWsProtocol,
   type DecodeWsFramesResult,
@@ -69,17 +74,14 @@ export const DEFAULT_STREAM_MAX_BYTES = 1024 * 1024;
 export const DEFAULT_WS_MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 
 const MAX_HANDSHAKE_BYTES = 64 * 1024;
-const MAX_WS_FRAGMENTS = 4096;
 const MAX_WS_QUEUE_LEN = 1024;
 const MAX_PROBE_DEPTH = 24;
 const MAX_SCHEMA_DEPTH = 16;
 const MAX_SCHEMA_KEYS = 200;
 const MAX_PROBES = 25;
-const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
 const VALID_STREAM_FORMATS: ReadonlySet<string> = new Set(["sse", "ndjson", "auto"]);
 const VALID_WS_STEP_ACTIONS: ReadonlySet<string> = new Set(["send", "expect", "close"]);
-const WS_OP = { CONT: 0x0, TEXT: 0x1, BIN: 0x2, CLOSE: 0x8, PING: 0x9, PONG: 0xa } as const;
 const STREAM_SECRET_OPTS = {} as const;
 const PRESERVE_HASH_KEYS: ReadonlySet<string> = new Set(["candidateOutputHash"]);
 
@@ -1392,7 +1394,18 @@ function connectWsProbeClient(
             return;
           }
           if (f.fin) {
-            deliver({ opcode: f.opcode, text: f.payload.toString("utf8"), bytes: f.payload.length });
+            let text: string;
+            if (f.opcode === WS_OP.TEXT) {
+              try {
+                text = decodeWsTextUtf8(f.payload);
+              } catch {
+                fail(new Error("WebSocket protocol error: invalid UTF-8 in TEXT frame"));
+                return;
+              }
+            } else {
+              text = f.payload.toString("utf8");
+            }
+            deliver({ opcode: f.opcode, text, bytes: f.payload.length });
           } else {
             fragOp = f.opcode;
             fragChunks = f.payload.length ? [f.payload] : [];
@@ -1422,7 +1435,18 @@ function connectWsProbeClient(
             fragChunks = [];
             fragBytes = 0;
             fragCount = 0;
-            deliver({ opcode: op, text: full.toString("utf8"), bytes: full.length });
+            let text: string;
+            if (op === WS_OP.TEXT) {
+              try {
+                text = decodeWsTextUtf8(full);
+              } catch {
+                fail(new Error("WebSocket protocol error: invalid UTF-8 in TEXT frame"));
+                return;
+              }
+            } else {
+              text = full.toString("utf8");
+            }
+            deliver({ opcode: op, text, bytes: full.length });
           }
         } else {
           fail(new Error(`WebSocket protocol error: reserved opcode 0x${f.opcode.toString(16)}`));
@@ -1458,7 +1482,7 @@ function connectWsProbeClient(
         if (!closeSent && socket.writable && !socket.destroyed) {
           closeSent = true;
           const p = Buffer.alloc(2);
-          p.writeUInt16BE(code & 0xffff, 0);
+          p.writeUInt16BE(normalizeWireCloseCode(code), 0);
           socket.write(encodeWsClientFrame(WS_OP.CLOSE, p));
         }
         return new Promise((resC) => {

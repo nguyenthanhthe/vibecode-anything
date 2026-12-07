@@ -4,9 +4,10 @@ import { formatCommandSpecForDisplay, validateArgvSpec } from "./config.js";
 import { VibecodeError, errorMessage, errorCode } from "./errors.js";
 import { analyzeImpact, type ImpactAnalysisReport } from "./impact.js";
 import { scoreReport } from "./parity.js";
-import { sanitizeSingleLine } from "./security.js";
+import { ANSI, sanitizeSingleLine, styleAnsi } from "./security.js";
 import { readContract, writeContract, writeLastReport, resolveWorkspace } from "./store.js";
 import { redactRuntimeVars, type TargetMap } from "./target-map.js";
+import { normalizeWcagLevel } from "./visual-semantic.js";
 import { verifyContract as defaultVerifyContract } from "../oracles/index.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { resolveSliceInvariants, updateSliceProgress, summarizeSlices } from "./slices.js";
@@ -19,7 +20,8 @@ import type {
   ParityReport,
   SliceSummary,
   VerifyDeps,
-  VerifyMode
+  VerifyMode,
+  WcagLevel
 } from "./types.js";
 
 const DEFAULT_IGNORE = [".git", ".vibecode", "node_modules"];
@@ -49,6 +51,7 @@ export interface WatchOptions {
   targets?: TargetMap;
   vars?: Record<string, string>;
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   concurrency?: number;
   pluginRegistry?: PluginRegistry;
   smart?: boolean;
@@ -131,6 +134,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
     : targetArgv
       ? formatCommandSpecForDisplay(targetArgv)
       : "";
+  const wcagLevel = options.wcagLevel !== undefined ? normalizeWcagLevel(options.wcagLevel) : undefined;
 
   const rootDir = resolveWorkspace(options.cwd ?? process.cwd()).rootDir;
   const read = deps.readContract ?? readContract;
@@ -332,6 +336,7 @@ export async function startWatch(options: WatchOptions, deps: WatchDeps = {}): P
         contract,
         strict: options.strict === true,
         ...(options.mode ? { mode: options.mode } : {}),
+        ...(wcagLevel !== undefined ? { wcagLevel } : {}),
         ...(options.concurrency !== undefined ? { concurrency: options.concurrency } : {}),
         ...(options.pluginRegistry ? { pluginRegistry: options.pluginRegistry } : {}),
         ...(effectiveInvariantIds.length > 0 ? { invariantIds: effectiveInvariantIds } : {}),
@@ -540,19 +545,7 @@ export interface FormatPrettyWatchOptions {
   vars?: Record<string, string>;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;

@@ -1,6 +1,12 @@
 import { VibecodeError } from "./errors.js";
 import { validateContractFixtures } from "./fixtures.js";
-import { HTTP_HEADER_NAME_RE, STRICT_CONTROL_CHARS_RE, VALID_DOMAINS, isForbiddenObjectKey } from "./security.js";
+import {
+  FORBIDDEN_JSON_PATH_RE,
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  VALID_DOMAINS,
+  isForbiddenObjectKey
+} from "./security.js";
 import type {
   ContractFixtures,
   ContractSlice,
@@ -63,7 +69,6 @@ const VALID_HMAC_ALGORITHMS: ReadonlySet<string> = new Set(["sha256", "sha1", "s
 const VALID_HMAC_ENCODINGS: ReadonlySet<string> = new Set(["hex", "base64"]);
 const VALID_HMAC_FORMATS: ReadonlySet<string> = new Set(["raw", "github", "stripe"]);
 const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
-const FORBIDDEN_JSON_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
 const PERF_BUDGET_NONNEG_KEYS = [
   "maxP50Ms",
   "maxP95Ms",
@@ -1345,6 +1350,9 @@ export function queryJsonPath(obj: unknown, expr: string): JsonPathQueryResult {
   if (typeof expr !== "string" || !expr.startsWith("$") || expr.length > 2048) {
     return { found: false, value: undefined };
   }
+  if (FORBIDDEN_JSON_PATH_RE.test(expr)) {
+    return { found: false, value: undefined, blocked: true };
+  }
   let cur: unknown = obj;
   // Tokenize: .key, ["key"], [0]
   const tokens: Array<string | number> = [];
@@ -1365,12 +1373,16 @@ export function queryJsonPath(obj: unknown, expr: string): JsonPathQueryResult {
     i = re.lastIndex;
   }
   for (const t of tokens) {
+    if (typeof t === "string" && isForbiddenObjectKey(t)) {
+      return { found: false, value: undefined, blocked: true };
+    }
+  }
+  for (const t of tokens) {
     if (cur === null || cur === undefined) return { found: false, value: undefined };
     if (typeof t === "number") {
       if (!Array.isArray(cur) || t < 0 || t >= cur.length) return { found: false, value: undefined };
       cur = cur[t];
     } else {
-      if (isForbiddenObjectKey(t)) return { found: false, value: undefined };
       if (typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, t)) {
         return { found: false, value: undefined };
       }

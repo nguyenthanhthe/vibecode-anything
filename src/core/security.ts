@@ -2192,24 +2192,64 @@ export function summarizeVisibleIssue(item: unknown): string {
   return normalizeReportSingleLine(redact(raw));
 }
 
+export const VAULT_PATH_RE =
+  /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
+
+export function redactVaultPaths(text: string, replacement = "[REDACTED_VAULT_PATH]"): string {
+  return String(text ?? "").replace(VAULT_PATH_RE, replacement);
+}
+
+export const FORBIDDEN_JSON_PATH_RE =
+  /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
+
+const REDOS_NESTED_QUANTIFIER_RE =
+  /\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,\d*\})(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+)/;
+
+/** Bounded, ReDoS-guarded regex compilation returning `null` for oversized, nested-quantifier, or invalid patterns. */
+export function safeCompileRegex(pattern: string, maxLen = 512): RegExp | null {
+  if (typeof pattern !== "string" || pattern.length > maxLen) return null;
+  if (REDOS_NESTED_QUANTIFIER_RE.test(pattern)) return null;
+  try {
+    return new RegExp(pattern);
+  } catch {
+    return null;
+  }
+}
+
 const MAX_INTERPOLATE_DEPTH = 32;
 const RUNTIME_VARS_TEMPLATE_RE = /\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_.-]{0,63})\s*\}\}/g;
+
+export interface InterpolateRuntimeVarsOptions {
+  maxDepth?: number;
+  encode?: boolean;
+}
 
 /** Cycle-safe, depth-bounded `{{vars.KEY}}` interpolation that skips forbidden prototype keys. */
 export function interpolateRuntimeVars(
   value: unknown,
   vars: Record<string, string>,
-  maxDepth = MAX_INTERPOLATE_DEPTH
+  maxDepthOrOpts: number | InterpolateRuntimeVarsOptions = MAX_INTERPOLATE_DEPTH
 ): unknown {
+  const opts =
+    typeof maxDepthOrOpts === "number"
+      ? { maxDepth: maxDepthOrOpts, encode: false }
+      : isRecordSafe(maxDepthOrOpts)
+        ? maxDepthOrOpts
+        : {};
   const limit =
-    typeof maxDepth === "number" && Number.isFinite(maxDepth) && maxDepth >= 0
-      ? Math.floor(maxDepth)
+    typeof opts.maxDepth === "number" && Number.isFinite(opts.maxDepth) && opts.maxDepth >= 0
+      ? Math.floor(opts.maxDepth)
       : MAX_INTERPOLATE_DEPTH;
+  const encode = Boolean(opts.encode);
   const seen = new WeakSet<object>();
   const visit = (cur: unknown, depth: number): unknown => {
     if (typeof cur === "string") {
       return cur.replace(RUNTIME_VARS_TEMPLATE_RE, (match, name: string) =>
-        Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name) ? vars[name] : match
+        Object.prototype.hasOwnProperty.call(vars, name) && !isForbiddenObjectKey(name)
+          ? encode
+            ? encodeURIComponent(vars[name])
+            : vars[name]
+          : match
       );
     }
     if (cur === null || typeof cur !== "object" || depth >= limit || seen.has(cur)) {

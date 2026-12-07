@@ -1,9 +1,17 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
 import { exportPlaywrightTests } from "./playwright-exporter.js";
-import { isInsideVaultDirectory, redactSensitiveTextWithOptions } from "./security.js";
+import {
+  HTTP_HEADER_NAME_RE,
+  STRICT_CONTROL_CHARS_RE,
+  isForbiddenObjectKey,
+  isInsideVaultDirectory,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactSensitiveTextWithOptions,
+  redactVaultPaths
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader } from "../ingestors/trace.js";
 import type {
   ContractV02,
@@ -60,6 +68,7 @@ const SUGGESTED_FILENAMES: Record<TestExportFormat, string> = {
 };
 
 const EXPORTABLE_TYPES = new Set<string>(["command", "http", "http_stream", "http_workflow", "web_route", "repo_exports"]);
+const HTTP_METHOD_RE = /^[A-Z!#$%&'*+\-.^_`|~0-9]+$/;
 
 const SENSITIVE_QUERY_PARAM_RE =
   /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
@@ -260,45 +269,19 @@ type PreparedSpec =
   | PreparedWebRouteSpec
   | PreparedRepoExportsSpec;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
 
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
-  return SENSITIVE_QUERY_PARAM_RE.test(String(name).trim());
+  return isSensitiveQueryParamName(name);
 }
 
 function isVaultPathLike(raw: string): boolean {
   return /\.vibecode-vault/i.test(raw) || isInsideVaultDirectory(raw);
-}
-
-function redactVaultPaths(text: string): string {
-  let out = text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
-  const rawVault = process.env.VIBECODE_VAULT_DIR;
-  if (typeof rawVault === "string" && rawVault.trim()) {
-    const trimmed = rawVault.trim();
-    const variants = new Set<string>([trimmed, path.resolve(trimmed)]);
-    for (const v of [...variants]) {
-      if (v.includes("\\")) {
-        variants.add(v.replace(/\\/g, "/"));
-        variants.add(v.replace(/\\/g, "\\\\"));
-      }
-      if (v.includes("/")) {
-        variants.add(v.replace(/\//g, "\\"));
-      }
-    }
-    const sorted = [...variants].filter((s) => s.length >= 2).sort((a, b) => b.length - a.length);
-    for (const candidate of sorted) {
-      const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      out = out.replace(new RegExp(escaped, process.platform === "win32" ? "gi" : "g"), "[REDACTED_VAULT_PATH]");
-    }
-  }
-  return out;
 }
 
 function sanitizeUrlString(rawUrl: string): string {
@@ -697,9 +680,32 @@ function sanitizeWorkflowDeepValue(value: unknown, depth = 0): unknown {
 }
 
 function prepareWorkflowHmacSpec(raw: unknown): PreparedWorkflowHmacSpec | undefined {
-  if (!isRecord(raw) || typeof raw.header !== "string" || !raw.header.trim()) return undefined;
+  if (!isRecord(raw) || typeof raw.header !== "string") return undefined;
   const header = raw.header.trim();
-  if (header === "__proto__" || header === "constructor" || header === "prototype") return undefined;
+  if (!header || STRICT_CONTROL_CHARS_RE.test(raw.header) || !HTTP_HEADER_NAME_RE.test(header) || isForbiddenObjectKey(header)) {
+    return undefined;
+  }
+  if (raw.prefix !== undefined && (typeof raw.prefix !== "string" || STRICT_CONTROL_CHARS_RE.test(raw.prefix))) {
+    return undefined;
+  }
+  let secretVar: string | undefined;
+  if (raw.secretVar !== undefined) {
+    if (typeof raw.secretVar !== "string" || STRICT_CONTROL_CHARS_RE.test(raw.secretVar)) return undefined;
+    const trimmedVar = raw.secretVar.trim();
+    if (trimmedVar) {
+      if (isForbiddenObjectKey(trimmedVar)) return undefined;
+      secretVar = trimmedVar;
+    }
+  }
+  let timestampHeader: string | undefined;
+  if (raw.timestampHeader !== undefined) {
+    if (typeof raw.timestampHeader !== "string" || STRICT_CONTROL_CHARS_RE.test(raw.timestampHeader)) return undefined;
+    const trimmedTs = raw.timestampHeader.trim();
+    if (trimmedTs) {
+      if (!HTTP_HEADER_NAME_RE.test(trimmedTs) || isForbiddenObjectKey(trimmedTs)) return undefined;
+      timestampHeader = trimmedTs;
+    }
+  }
   const algRaw = typeof raw.algorithm === "string" ? raw.algorithm : "sha256";
   const algorithm: "sha256" | "sha1" | "sha512" =
     algRaw === "sha1" || algRaw === "sha512" ? algRaw : "sha256";
@@ -708,26 +714,10 @@ function prepareWorkflowHmacSpec(raw: unknown): PreparedWorkflowHmacSpec | undef
   const fmtRaw = typeof raw.format === "string" ? raw.format : "raw";
   const format: "raw" | "github" | "stripe" =
     fmtRaw === "github" || fmtRaw === "stripe" ? fmtRaw : "raw";
-  const secretVar =
-    typeof raw.secretVar === "string" &&
-    raw.secretVar.trim() &&
-    raw.secretVar !== "__proto__" &&
-    raw.secretVar !== "constructor" &&
-    raw.secretVar !== "prototype"
-      ? raw.secretVar.trim()
-      : undefined;
   const rawSecret = typeof raw.secret === "string" ? raw.secret.trim() : undefined;
   const secretTemplate =
     !secretVar && rawSecret && isWorkflowTemplateSafe(rawSecret) ? rawSecret : undefined;
   const missingSecretRef = !secretVar && !secretTemplate;
-  const timestampHeader =
-    typeof raw.timestampHeader === "string" &&
-    raw.timestampHeader.trim() &&
-    raw.timestampHeader !== "__proto__" &&
-    raw.timestampHeader !== "constructor" &&
-    raw.timestampHeader !== "prototype"
-      ? raw.timestampHeader.trim()
-      : undefined;
 
   return {
     header,
@@ -832,7 +822,11 @@ function prepareWorkflowStep(rawStep: unknown): PreparedWorkflowStepSpec | null 
   let callbackSpec: PreparedWorkflowStepSpec["callback"];
   if (hasCallback) {
     const cb = rawStep.callback as HttpWorkflowCallbackSpec;
+    if (cb.method !== undefined && (typeof cb.method !== "string" || STRICT_CONTROL_CHARS_RE.test(cb.method))) {
+      return null;
+    }
     const cbMethod = typeof cb.method === "string" && cb.method.trim() ? cb.method.trim().toUpperCase() : "POST";
+    if (!HTTP_METHOD_RE.test(cbMethod)) return null;
     const rawCbPath = typeof cb.path === "string" ? cb.path : typeof rawStep.path === "string" ? rawStep.path : "/";
     const cbHmac = prepareWorkflowHmacSpec(cb.hmac);
     callbackSpec = {
@@ -845,11 +839,15 @@ function prepareWorkflowStep(rawStep: unknown): PreparedWorkflowStepSpec | null 
 
   const hmacSign = prepareWorkflowHmacSpec(rawStep.hmacSign);
   const hasBody = rawStep.body !== undefined && rawStep.body !== null;
+  if (rawStep.method !== undefined && (typeof rawStep.method !== "string" || STRICT_CONTROL_CHARS_RE.test(rawStep.method))) {
+    return null;
+  }
   const rawMethod = typeof rawStep.method === "string" && rawStep.method.trim()
     ? rawStep.method.trim().toUpperCase()
     : hasCallback
       ? callbackSpec!.method
       : "GET";
+  if (!HTTP_METHOD_RE.test(rawMethod)) return null;
 
   const rawPath = typeof rawStep.path === "string" ? rawStep.path : undefined;
   const safePath = rawPath !== undefined
@@ -1675,10 +1673,14 @@ function emitJsSharedHelpers(
       lines.push("      if (eq <= 0) continue;");
       lines.push("      const k = part.slice(0, eq).trim();");
       lines.push("      const v = part.slice(eq + 1).trim();");
-      lines.push('      if (k === "t" && /^-?\\d+$/.test(v)) ts = Number(v);');
-      lines.push('      else if (k === "v1" && v) v1s.push(v);');
+      lines.push('      if (k === "t") {');
+      lines.push('        if (ts !== null || !/^-?\\d+$/.test(v)) throw new Error("HMAC_VERIFICATION_FAILED: malformed stripe signature header");');
+      lines.push("        const n = Number(v);");
+      lines.push('        if (!Number.isSafeInteger(n)) throw new Error("HMAC_VERIFICATION_FAILED: malformed stripe signature header");');
+      lines.push("        ts = n;");
+      lines.push('      } else if (k === "v1" && v) v1s.push(v);');
       lines.push("    }");
-      lines.push('    if (ts === null || v1s.length === 0) throw new Error("HMAC_VERIFICATION_FAILED: malformed stripe signature");');
+      lines.push('    if (ts === null || v1s.length === 0) throw new Error("HMAC_VERIFICATION_FAILED: malformed stripe signature header");');
       lines.push('    const tol = typeof hmac.toleranceSec === "number" ? Math.max(0, Math.floor(hmac.toleranceSec)) : 300;');
       lines.push('    if (Math.abs(Math.floor(Date.now() / 1000) - ts) > tol) throw new Error("HMAC_VERIFICATION_FAILED: stripe timestamp outside tolerance");');
       lines.push('    const expected = crypto.createHmac(alg, secret).update(Buffer.concat([Buffer.from(ts + ".", "utf8"), rawBody])).digest(enc);');
@@ -1728,10 +1730,16 @@ function emitJsSharedHelpers(
     lines.push("  }");
     lines.push("  if (Array.isArray(expected.jsonPaths)) {");
     lines.push(t ? "    for (const jp of expected.jsonPaths as Array<{ path: string; equals?: unknown; matches?: string }>) {" : "    for (const jp of expected.jsonPaths) {");
+    lines.push('      if (typeof jp.path !== "string" || /(?:^|[.[\\]"\'\\s])(?:__proto__|constructor|prototype)(?:$|[.[\\]"\'\\s])/.test(jp.path)) throw new Error("step " + stepId + " unsafe jsonPath: " + String(jp.path));');
     lines.push("      const q = queryJsonPath(obs.json, jp.path);");
     lines.push('      if (!q.found) throw new Error("step " + stepId + " jsonPath not found: " + jp.path);');
     lines.push('      if (Object.prototype.hasOwnProperty.call(jp, "equals") && JSON.stringify(q.value) !== JSON.stringify(jp.equals)) throw new Error("step " + stepId + " jsonPath equals mismatch: " + jp.path);');
-    lines.push('      if (typeof jp.matches === "string" && !new RegExp(jp.matches).test(String(q.value))) throw new Error("step " + stepId + " jsonPath regex mismatch: " + jp.path);');
+    lines.push('      if (typeof jp.matches === "string") {');
+    lines.push('        if (jp.matches.length > 512) throw new Error("step " + stepId + " jsonPath regex too long: " + jp.path);');
+    lines.push(t ? "        let re: RegExp;" : "        let re;");
+    lines.push('        try { re = new RegExp(jp.matches); } catch { throw new Error("step " + stepId + " invalid jsonPath regex: " + jp.path); }');
+    lines.push('        if (!re.test(String(q.value))) throw new Error("step " + stepId + " jsonPath regex mismatch: " + jp.path);');
+    lines.push("      }");
     lines.push("    }");
     lines.push("  }");
     lines.push("}");
@@ -1765,8 +1773,10 @@ function emitJsSharedHelpers(
       lines.push(t ? "  const server = http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {" : "  const server = http.createServer((req, res) => {");
       lines.push('    req.on("error", () => { if (!res.headersSent) res.writeHead(400, { "Content-Type": "application/json" }); res.end(); });');
       lines.push('    const method = String(req.method || "GET").trim().toUpperCase();');
+      lines.push('    const rawReqUrl = req.url || "/";');
+      lines.push('    if (rawReqUrl.startsWith("//")) { res.writeHead(400, { "Content-Type": "application/json", "Connection": "close" }); res.end(\'{"error":"bad_request"}\'); return; }');
       lines.push('    let pathname = "/";');
-      lines.push('    try { pathname = new URL(req.url || "/", "http://127.0.0.1").pathname; } catch { res.writeHead(404); res.end(); return; }');
+      lines.push('    try { pathname = new URL(rawReqUrl, "http://127.0.0.1").pathname; } catch { res.writeHead(404, { "Content-Type": "application/json" }); res.end(\'{"error":"not_found"}\'); return; }');
       lines.push("    const route = routes.find((r) => r.fullPath === pathname && r.expectedMethod === method);");
       lines.push('    if (!route) { res.writeHead(404, { "Content-Type": "application/json" }); res.end(\'{"error":"not_found"}\'); return; }');
       lines.push(t ? "    const chunks: Buffer[] = [];" : "    const chunks = [];");
@@ -1781,7 +1791,7 @@ function emitJsSharedHelpers(
       lines.push("    });");
       lines.push('    req.on("end", () => {');
       lines.push("      if (tooLarge) return;");
-      lines.push('      if (route.waiters.length === 0 && route.queue.length >= 64) { res.writeHead(429); res.end(\'{"error":"too_many_requests"}\'); return; }');
+      lines.push('      if (route.waiters.length === 0 && route.queue.length >= 64) { res.writeHead(429, { "Content-Type": "application/json", "Connection": "close" }); res.end(\'{"error":"too_many_requests"}\'); return; }');
       lines.push("      const rawBody = Buffer.concat(chunks);");
       lines.push('      const text = rawBody.toString("utf8");');
       lines.push(t ? "      let json: unknown = null;" : "      let json = null;");
@@ -1806,7 +1816,7 @@ function emitJsSharedHelpers(
         : '  await new Promise((resolve, reject) => { const onErr = (err) => { server.off("listening", onListen); reject(err); }; const onListen = () => { server.off("error", onErr); resolve(); }; server.once("error", onErr); server.once("listening", onListen); server.listen(0, "127.0.0.1"); });');
       lines.push('  server.on("error", () => {});');
       lines.push("  const addr = server.address();");
-      lines.push('  if (!addr || typeof addr === "string") throw new Error("Failed to bind callback server");');
+      lines.push('  if (!addr || typeof addr === "string") { try { server.close(); } catch { /* ignore */ } throw new Error("Failed to bind callback server"); }');
       lines.push('  const baseUrl = "http://127.0.0.1:" + addr.port + "/_cb/" + nonce;');
       lines.push("  let idx = 0;");
       lines.push("  for (const step of steps) {");
@@ -1980,10 +1990,15 @@ function emitJsSharedHelpers(
     lines.push("          }");
     lines.push("          if (ok && Array.isArray(poll.untilJsonPath)) {");
     lines.push(t ? "            for (const jp of poll.untilJsonPath as Array<{ path: string; equals?: unknown; matches?: string }>) {" : "            for (const jp of poll.untilJsonPath) {");
+    lines.push('              if (typeof jp.path !== "string" || /(?:^|[.[\\]"\'\\s])(?:__proto__|constructor|prototype)(?:$|[.[\\]"\'\\s])/.test(jp.path)) { ok = false; lastErr = "unsafe jsonPath " + String(jp.path); break; }');
     lines.push("              const q = queryJsonPath(obs.json, jp.path);");
     lines.push('              if (!q.found) { ok = false; lastErr = "missing " + jp.path; break; }');
     lines.push('              if (Object.prototype.hasOwnProperty.call(jp, "equals") && JSON.stringify(q.value) !== JSON.stringify(jp.equals)) { ok = false; lastErr = jp.path + " != " + JSON.stringify(jp.equals); break; }');
-    lines.push('              if (typeof jp.matches === "string" && !new RegExp(jp.matches).test(String(q.value))) { ok = false; lastErr = jp.path + " !~ /" + jp.matches + "/"; break; }');
+    lines.push('              if (typeof jp.matches === "string") {');
+    lines.push(t ? "                let re: RegExp | null = null;" : "                let re = null;");
+    lines.push('                if (jp.matches.length <= 512) { try { re = new RegExp(jp.matches); } catch { re = null; } }');
+    lines.push('                if (!re || !re.test(String(q.value))) { ok = false; lastErr = jp.path + " !~ /" + jp.matches + "/"; break; }');
+    lines.push("              }");
     lines.push("            }");
     lines.push("          }");
     lines.push("        }");
@@ -3503,34 +3518,19 @@ export function writeExportedTests(
   contract: ContractV02,
   options: WriteExportedTestsOptions
 ): WriteExportedTestsResult {
-  if (!isRecord(options) || typeof options.outPath !== "string" || !options.outPath.trim() || options.outPath.includes("\0")) {
+  if (!isRecord(options)) {
     throw new VibecodeError("CONTRACT_INVALID", "writeExportedTests requires a valid non-empty outPath.");
   }
-
-  const result = exportContractTests(contract, options);
-  const resolvedOut = path.resolve(options.outPath.trim());
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportTestsResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeExportedTests",
+    options.outPath,
+    () => {
+      result = exportContractTests(contract, options);
+      return result.code;
+    },
+    { label: "exported tests" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.code, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut

@@ -6,13 +6,25 @@
  */
 
 import { VibecodeError } from "./errors.js";
-import { isForbiddenObjectKey, stripTerminalEscapes } from "./security.js";
+import { ANSI, isForbiddenObjectKey, stripTerminalEscapes, styleAnsi } from "./security.js";
 import { extractLayoutRegions } from "./visual.js";
 import type { BBox, Invariant, LayoutRegion, PaletteEntry, RgbaImage } from "./types.js";
 
 export type VerifyMode = "exact" | "structural" | "functional" | "reskin";
 export const VALID_VERIFY_MODES: ReadonlySet<string> = new Set(["exact", "structural", "functional", "reskin"]);
 export type WcagLevel = "AA" | "AAA";
+export const VALID_WCAG_LEVELS: ReadonlySet<string> = new Set(["AA", "AAA"]);
+
+export function normalizeWcagLevel(value: unknown): WcagLevel {
+  if (typeof value === "string") {
+    const upper = value.trim().toUpperCase();
+    if (upper === "AA" || upper === "AAA") return upper;
+  }
+  throw new VibecodeError(
+    "CONFIG_INVALID",
+    `Invalid WCAG level: ${JSON.stringify(safeDescribe(value))} (expected "aa" or "aaa")`
+  );
+}
 
 export interface RgbColor { r: number; g: number; b: number; }
 
@@ -66,10 +78,6 @@ const MAX_CLONE_DEPTH = 32;
 const PERCEPTUAL_TOLERANCE_KEYS = [
   "minSSIM", "maxPixelDiffRatio", "colorDelta", "minPaletteSimilarity", "maxHammingDistance", "minKeyframeSSIM"
 ] as const;
-const ANSI = {
-  reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m",
-  red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m"
-} as const;
 
 function cleanTerminal(value: unknown): string {
   return typeof value === "string" ? stripTerminalEscapes(value).replace(/[\r\n]+/g, " ").trim() : "";
@@ -652,19 +660,15 @@ export function applyVerifyModeToInvariant(invariant: Invariant, mode: VerifyMod
   return decide(true, false, false);
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
-
 export function formatPrettyWcagAudit(report: WcagContrastAuditReport, options?: { color?: boolean }): string {
   const color = Boolean(options?.color);
-  const badge = report?.passed ? style("PASS", `${ANSI.bold}${ANSI.green}`, color) : style("FAIL", `${ANSI.bold}${ANSI.red}`, color);
+  const badge = report?.passed ? styleAnsi("PASS", `${ANSI.bold}${ANSI.green}`, color) : styleAnsi("FAIL", `${ANSI.bold}${ANSI.red}`, color);
   const levelLabel = cleanTerminal(report?.level) || "AA";
   const checked = safeInt(report?.checkedRegions);
   const tokens = report?.designTokens;
   const violations = Array.isArray(report?.violations) ? report.violations : [];
   const lines = [
-    `${style(`WCAG 2.1 ${levelLabel} Contrast Audit`, ANSI.bold, color)}: ${badge} (min ${safeFixed(report?.minRequiredRatio, 1)}:1, worst ${safeFixed(report?.worstContrastRatio, 2)}:1, checked ${checked} ${checked === 1 ? "region" : "regions"})`
+    `${styleAnsi(`WCAG 2.1 ${levelLabel} Contrast Audit`, ANSI.bold, color)}: ${badge} (min ${safeFixed(report?.minRequiredRatio, 1)}:1, worst ${safeFixed(report?.worstContrastRatio, 2)}:1, checked ${checked} ${checked === 1 ? "region" : "regions"})`
   ];
   const bgHex = cleanTerminal(tokens?.background) || "#000000";
   const surfaceHex = cleanTerminal(tokens?.surface) || bgHex;
@@ -675,12 +679,12 @@ export function formatPrettyWcagAudit(report: WcagContrastAuditReport, options?:
   if (accentHex) tokenParts.push(`accent=${accentHex}${tokens?.accentContrast !== null && tokens?.accentContrast !== undefined ? ` (${safeFixed(tokens.accentContrast, 2)}:1)` : ""}`);
   const mutedHex = cleanTerminal(tokens?.muted);
   if (mutedHex) tokenParts.push(`muted=${mutedHex}`);
-  lines.push(`  ${style(`Design Tokens [${themeLabel}]`, ANSI.cyan, color)}: ${tokenParts.join("  ")}`);
+  lines.push(`  ${styleAnsi(`Design Tokens [${themeLabel}]`, ANSI.cyan, color)}: ${tokenParts.join("  ")}`);
 
   if (violations.length === 0) {
-    lines.push(`  ${style("No contrast violations detected.", ANSI.dim, color)}`);
+    lines.push(`  ${styleAnsi("No contrast violations detected.", ANSI.dim, color)}`);
   } else {
-    lines.push(`  ${style(`Violations (${violations.length})`, ANSI.yellow, color)}:`);
+    lines.push(`  ${styleAnsi(`Violations (${violations.length})`, ANSI.yellow, color)}:`);
     for (const v of violations) {
       const regionId = cleanTerminal(v?.regionId) || "region";
       const fg = cleanTerminal(v?.foregroundHex) || "#000000";
@@ -688,7 +692,7 @@ export function formatPrettyWcagAudit(report: WcagContrastAuditReport, options?:
       const vLevel = cleanTerminal(v?.level) || levelLabel;
       const bx = safeInt(v?.bbox?.x), by = safeInt(v?.bbox?.y), bw = safeInt(v?.bbox?.w), bh = safeInt(v?.bbox?.h);
       lines.push(
-        `  - [${regionId}] ${fg} on ${bg} -> ${style(`${safeFixed(v?.contrastRatio, 2)}:1`, ANSI.red, color)} < ${safeFixed(v?.requiredRatio, 1)}:1 (${vLevel} ${v?.isLargeText ? "large" : "normal"}) @ (${bx},${by} ${bw}x${bh})`
+        `  - [${regionId}] ${fg} on ${bg} -> ${styleAnsi(`${safeFixed(v?.contrastRatio, 2)}:1`, ANSI.red, color)} < ${safeFixed(v?.requiredRatio, 1)}:1 (${vLevel} ${v?.isLargeText ? "large" : "normal"}) @ (${bx},${by} ${bw}x${bh})`
       );
     }
   }

@@ -25,7 +25,7 @@ import {
   estimateTypographyBands,
   writeDiffPng
 } from "../core/visual.js";
-import { auditWcagContrast, type WcagContrastAuditReport } from "../core/visual-semantic.js";
+import { auditWcagContrast, normalizeWcagLevel, type WcagContrastAuditReport } from "../core/visual-semantic.js";
 import { loadPlaywright, launchBrowser } from "../core/adapters.js";
 import type {
   DecodedImage,
@@ -291,7 +291,9 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
   const tolerance = invariant.tolerance || {};
   const mode: VerifyMode = ctx.mode ?? "exact";
   const skipPalette = mode === "reskin" || mode === "structural";
-  const runWcag = mode === "reskin" || expected.wcagLevel !== undefined;
+  const effectiveWcagLevel =
+    ctx.wcagLevel !== undefined ? normalizeWcagLevel(ctx.wcagLevel) : expected.wcagLevel;
+  const runWcag = mode === "reskin" || effectiveWcagLevel !== undefined;
 
   const expectedPalette = Array.isArray(expected.palette) ? expected.palette : [];
   const expectedRegions = Array.isArray(expected.regions) ? expected.regions : [];
@@ -386,7 +388,7 @@ async function verifyLayout(invariant: Invariant, ctx: OracleContext, deps: Veri
   }
 
   const wcag = runWcag
-    ? applyWcagAudit(candImg, expected.wcagLevel ?? "AA", failures, metrics, diff)
+    ? applyWcagAudit(candImg, effectiveWcagLevel ?? "AA", failures, metrics, diff)
     : null;
   const wcagScore = wcagAuditScore(wcag);
   const hasDiff = Object.keys(diff).length > 0;
@@ -415,6 +417,8 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
   const expected = invariant.expected || {};
   const tolerance = invariant.tolerance || {};
   const mode: VerifyMode = ctx.mode ?? "exact";
+  const effectiveWcagLevel =
+    ctx.wcagLevel !== undefined ? normalizeWcagLevel(ctx.wcagLevel) : expected.wcagLevel;
 
   if (mode === "reskin") {
     const candImg = await decodeCached(candPath, ctx, deps);
@@ -431,7 +435,7 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
       failures.push(...dimFailures);
       metrics.dimensionMismatch = true;
     }
-    const wcag = applyWcagAudit(candImg, expected.wcagLevel ?? "AA", failures, metrics, diff);
+    const wcag = applyWcagAudit(candImg, effectiveWcagLevel ?? "AA", failures, metrics, diff);
     const hasDiff = Object.keys(diff).length > 0;
     const score =
       failures.length === 0
@@ -479,8 +483,8 @@ async function verifyPerceptual(invariant: Invariant, ctx: OracleContext, deps: 
   };
 
   const diff: Record<string, unknown> = {};
-  const wcag = expected.wcagLevel !== undefined
-    ? applyWcagAudit(candImg, expected.wcagLevel, failures, metrics, diff)
+  const wcag = effectiveWcagLevel !== undefined
+    ? applyWcagAudit(candImg, effectiveWcagLevel, failures, metrics, diff)
     : null;
 
   let diffArtifact: string | null = null;

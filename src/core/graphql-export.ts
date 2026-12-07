@@ -1,7 +1,14 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
+import {
+  ANSI,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths,
+  styleAnsi
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type { ContractV02, Invariant, JsonSchema } from "./types.js";
 
@@ -34,7 +41,6 @@ const MAX_ENUM_VALUES = 100;
 const MAX_PRETTY_ITEMS = 20;
 const MAX_PRETTY_WARNINGS = 10;
 
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 const BUILTIN_SCALARS = new Set<string>(["String", "Int", "Float", "Boolean", "ID"]);
 const BUILTIN_SCALAR_ORDER = ["String", "Int", "Float", "Boolean", "ID"] as const;
 
@@ -76,18 +82,11 @@ const SUPPORTED_HTTP_METHODS = new Set<string>([
 ]);
 const MUTATING_HTTP_METHODS = new Set<string>(["POST", "PUT", "PATCH", "DELETE"]);
 
-const EXTRA_SENSITIVE_HEADER_RE =
-  /(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|api[-_]?key|apikey|token|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session[-_]?id|jwt|(?:^|[-_])auth(?:$|[-_]))/i;
-
-const EXTRA_SENSITIVE_QUERY_RE =
-  /(?:token|api[-_]?key|apikey|secret|password|passwd|passphrase|jwt|session[-_]?id|private[-_]?key|authorization|cookie|csrf|xsrf|bearer|credential|(?:^|[-_])(?:auth|sig|signature)(?:$|[-_]))/i;
-
 // Careful not to false-positive on normal domain words like `author` or `authors`.
 const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf|auth(?:orization|entication|[_-]?(?:token|header|key|secret|code|pass))|(?:^|[_-])auth(?:$|[_-]))/i;
 
 const AUTH_SCHEME_VALUE_RE = /^(?:\s*(?:bearer|basic|token|digest|apikey)\s+\S+)|\bbearer\s+\S+/i;
-const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
@@ -104,16 +103,6 @@ const INLINE_SENSITIVE_ENV_RE =
   /\b([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;`"']+)/g;
 
 const GRAPHQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
 
 type NamedTypeKind = "OBJECT" | "INPUT_OBJECT" | "ENUM" | "SCALAR";
 
@@ -183,28 +172,23 @@ interface ParsedOperationDoc {
   selections: SelectionAst[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
-
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
   const trimmed = String(name).trim();
   return (
     isSensitiveQueryParam(trimmed) ||
-    EXTRA_SENSITIVE_QUERY_RE.test(trimmed) ||
+    isSensitiveQueryParamName(trimmed) ||
     isSensitiveHeaderName(trimmed)
   );
 }
@@ -221,10 +205,6 @@ function isSecretFieldName(name: string): boolean {
 
 function hasAuthSchemeValue(value: string): boolean {
   return AUTH_SCHEME_VALUE_RE.test(value);
-}
-
-function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
 function sanitizeUrlInText(rawUrl: string): string {
@@ -2894,53 +2874,23 @@ export function writeGraphqlSchema(
   outPath: string,
   options: ExportGraphqlOptions = {}
 ): ExportGraphqlResult {
-  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0")) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeGraphqlSchema requires a valid non-empty outPath without NUL bytes."
-    );
-  }
-
-  const resolvedOut = path.resolve(outPath.trim());
-  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `Cannot write GraphQL schema: "${resolvedOut}" is a directory.`,
-      { fallbackHint: "Pass a file path (for example `.vibecode/schema.graphql`), not a directory." }
-    );
-  }
-  const result = exportGraphqlSchema(contract, options);
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportGraphqlResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeGraphqlSchema",
+    outPath,
+    () => {
+      result = exportGraphqlSchema(contract, options);
+      return result.content;
+    },
+    { label: "GraphQL schema" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function formatNameList(items: readonly string[], useColor: boolean, colorCode: string): string {
   if (items.length === 0) return style("none", ANSI.dim, useColor);

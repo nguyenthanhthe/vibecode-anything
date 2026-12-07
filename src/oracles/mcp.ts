@@ -47,7 +47,6 @@ export type { McpProtocolInput, McpProtocolExpected };
 
 const MAX_RUNTIME_DEPTH = 32;
 const MAX_SCHEMA_CMP_DEPTH = 16;
-const FORBIDDEN_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
 const PRESERVE_HASH_KEYS: ReadonlySet<string> = new Set(["candidateOutputHash"]);
 const HTTP_OR_WS_URL_RE = /^(?:https?|wss?):\/\//i;
 
@@ -808,12 +807,12 @@ export async function verifyInvariant(
         if (Array.isArray(expected.jsonPaths) && expected.jsonPaths.length > 0) {
           const pathDiffs: Array<Record<string, unknown>> = [];
           for (const assertion of expected.jsonPaths) {
-            if (FORBIDDEN_PATH_RE.test(assertion.path)) {
+            const q = queryJsonPath(rpcRes.result, assertion.path);
+            if (q.blocked) {
               failures.push(`jsonPath ${assertion.path}: forbidden prototype key path`);
               pathDiffs.push({ path: assertion.path, blocked: true });
               continue;
             }
-            const q = queryJsonPath(rpcRes.result, assertion.path);
             if (!q.found) {
               failures.push(`jsonPath ${assertion.path}: not found`);
               pathDiffs.push({ path: assertion.path, expected: assertion.equals, actual: undefined });

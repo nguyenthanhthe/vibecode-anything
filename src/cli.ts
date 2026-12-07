@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { VibecodeError, errorCode, toDiagnostic } from "./core/errors.js";
 import {
@@ -51,6 +50,7 @@ import type {
   ProbeSpec,
   VerifyDeps,
   VerifyMode,
+  WcagLevel,
   WebFlowOption,
   WebRouteOption
 } from "./core/types.js";
@@ -118,6 +118,7 @@ const VALUE_FLAGS = new Set([
   "on-conflict",
   "runs",
   "mode",
+  "wcag-level",
   "concurrency",
   "plugin",
   "target-map",
@@ -352,43 +353,29 @@ function assertNoIntermediateSymlinks(
   flagName: string,
   errCode: "CONTRACT_INVALID" | "CONFIG_INVALID" = "CONTRACT_INVALID"
 ): void {
-  const checkSegmentsFromBase = (base: string): void => {
-    const rel = path.relative(base, resolved);
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
-    const segs = rel.split(path.sep).filter(Boolean);
-    let cursor = base;
-    for (let i = 0; i < segs.length - 1; i++) {
-      cursor = path.join(cursor, segs[i]);
-      let segStat: fs.Stats;
-      try {
-        segStat = fs.lstatSync(cursor);
-      } catch {
-        break;
-      }
-      if (segStat.isSymbolicLink()) {
-        throw new VibecodeError(
-          errCode,
-          `--${flagName} must not traverse a symbolic link or junction: ${cursor}`
-        );
-      }
-      if (!segStat.isDirectory()) {
-        throw new VibecodeError(errCode, `--${flagName} parent path must be a directory: ${cursor}`);
-      }
-    }
-  };
-  checkSegmentsFromBase(process.cwd());
-  checkSegmentsFromBase(os.tmpdir());
   const parentDir = path.dirname(resolved);
-  if (parentDir !== resolved && parentDir !== path.parse(parentDir).root) {
+  const root = path.parse(resolved).root;
+  if (parentDir === resolved || parentDir === root) return;
+  const rel = path.relative(root, parentDir);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
+  let cursor = root;
+  for (const seg of rel.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, seg);
+    let segStat: fs.Stats;
     try {
-      if (fs.lstatSync(parentDir).isSymbolicLink()) {
-        throw new VibecodeError(
-          errCode,
-          `--${flagName} must not traverse a symbolic link or junction: ${parentDir}`
-        );
-      }
+      segStat = fs.lstatSync(cursor);
     } catch (err: unknown) {
-      if (err instanceof VibecodeError) throw err;
+      if (errorCode(err) === "ENOENT") break;
+      throw new VibecodeError(errCode, `--${flagName} parent path could not be inspected: ${cursor}`);
+    }
+    if (segStat.isSymbolicLink()) {
+      throw new VibecodeError(
+        errCode,
+        `--${flagName} must not traverse a symbolic link or junction: ${cursor}`
+      );
+    }
+    if (!segStat.isDirectory()) {
+      throw new VibecodeError(errCode, `--${flagName} parent path must be a directory: ${cursor}`);
     }
   }
 }
@@ -552,6 +539,22 @@ async function parseVerifyModeFlag(flags: FlagsMap): Promise<VerifyMode | undefi
   return raw.trim() as VerifyMode;
 }
 
+async function parseWcagLevelFlag(flags: FlagsMap): Promise<WcagLevel | undefined> {
+  const raw = flags["wcag-level"];
+  if (raw === undefined) return undefined;
+  if (Array.isArray(raw)) {
+    throw new VibecodeError("CONFIG_INVALID", "--wcag-level cannot be specified more than once.");
+  }
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new VibecodeError(
+      "CONFIG_INVALID",
+      `Invalid --wcag-level value: ${typeof raw === "boolean" ? "(missing value)" : String(raw || "(empty)")} (expected "aa" or "aaa")`
+    );
+  }
+  const { normalizeWcagLevel } = await import("./core/visual-semantic.js");
+  return normalizeWcagLevel(raw);
+}
+
 async function parseConcurrencyFlag(flags: FlagsMap): Promise<number | undefined> {
   const raw = flags.concurrency;
   if (raw === undefined) return undefined;
@@ -671,7 +674,7 @@ function quoteArg(value: string): string {
 function buildVerifyRepro(
   rt: RuntimeTargetFlags,
   result: InvariantResult,
-  opts: { strict: boolean; mode?: VerifyMode; pluginPaths: string[] }
+  opts: { strict: boolean; mode?: VerifyMode; wcagLevel?: WcagLevel; pluginPaths: string[] }
 ): string {
   const parts = ["vibecode-anything verify"];
   if (rt.target) parts.push(`--target ${quoteArg(rt.target)}`);
@@ -682,6 +685,7 @@ function buildVerifyRepro(
   parts.push(`--invariant ${result.id}`);
   if (opts.strict) parts.push("--strict");
   if (opts.mode && opts.mode !== "exact") parts.push(`--mode ${opts.mode}`);
+  if (opts.wcagLevel) parts.push(`--wcag-level ${opts.wcagLevel.toLowerCase()}`);
   const head = parts.join(" ");
   // Var placeholders are appended after scrubbing so the literal `<REDACTED>` marker survives.
   const varFlags = rt.varNames.map((name) => ` --var ${name}=<REDACTED>`).join("");
@@ -1088,6 +1092,7 @@ async function cmdIngest(flags: FlagsMap): Promise<void> {
 
 async function cmdVerify(flags: FlagsMap): Promise<void> {
   let mode: VerifyMode | undefined;
+  let wcagLevel: WcagLevel | undefined;
   let concurrency: number | undefined;
   let pluginPaths: string[] = [];
   let rt: RuntimeTargetFlags;
@@ -1097,6 +1102,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   try {
     cfg = await loadCliConfig(flags);
     mode = await parseVerifyModeFlag(flags);
+    wcagLevel = await parseWcagLevelFlag(flags);
     concurrency = await parseConcurrencyFlag(flags);
     pluginPaths = parsePluginFlags(flags);
     ({ rt, targetArgv } = await resolveCliRuntimeTargets(flags, cfg));
@@ -1242,6 +1248,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
     cacheDir,
     strict: flags.strict === true || cfg?.strict === true,
     ...(mode ? { mode } : {}),
+    ...(wcagLevel ? { wcagLevel } : {}),
     ...(concurrency !== undefined ? { concurrency } : {}),
     ...(pluginRegistry ? { pluginRegistry } : {}),
     revealHoldouts: flags["reveal-holdouts"] === true,
@@ -1277,7 +1284,7 @@ async function cmdVerify(flags: FlagsMap): Promise<void> {
   for (let i = 0; i < resultsList.length; i++) {
     const r = resultsList[i];
     if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-      const repro = buildVerifyRepro(rt, r, { strict: strictRepro, ...(mode ? { mode } : {}), pluginPaths });
+      const repro = buildVerifyRepro(rt, r, { strict: strictRepro, ...(mode ? { mode } : {}), ...(wcagLevel ? { wcagLevel } : {}), pluginPaths });
       r.repro = repro;
       safeReproByIndex.set(i, repro);
     }
@@ -1576,6 +1583,7 @@ async function cmdReport(flags: FlagsMap): Promise<void> {
 async function cmdRun(flags: FlagsMap): Promise<void> {
   let cfg: VibecodeConfig | null = null;
   let mode: VerifyMode | undefined;
+  let wcagLevel: WcagLevel | undefined;
   let concurrency: number | undefined;
   let pluginRegistry: PluginRegistry | undefined;
   let rt: RuntimeTargetFlags;
@@ -1584,6 +1592,7 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
   try {
     cfg = await loadCliConfig(flags);
     mode = await parseVerifyModeFlag(flags);
+    wcagLevel = await parseWcagLevelFlag(flags);
     concurrency = await parseConcurrencyFlag(flags);
     ({ pluginRegistry } = await loadCliPluginRegistry(flags));
     ({ rt, targetArgv } = await resolveCliRuntimeTargets(flags, cfg));
@@ -1653,6 +1662,7 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
       ...(rt.targets ? { targets: rt.targets } : {}),
       ...(rt.vars ? { vars: rt.vars } : {}),
       ...(mode ? { mode } : {}),
+      ...(wcagLevel ? { wcagLevel } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(pluginRegistry ? { pluginRegistry } : {}),
       ...(flags["no-fixtures"] === true ? { skipFixtures: true } : {}),
@@ -1731,6 +1741,7 @@ async function cmdRun(flags: FlagsMap): Promise<void> {
 async function cmdWatch(flags: FlagsMap): Promise<void> {
   let cfg: VibecodeConfig | null = null;
   let mode: VerifyMode | undefined;
+  let wcagLevel: WcagLevel | undefined;
   let concurrency: number | undefined;
   let pluginRegistry: PluginRegistry | undefined;
   let rt: RuntimeTargetFlags;
@@ -1738,6 +1749,7 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
   try {
     cfg = await loadCliConfig(flags);
     mode = await parseVerifyModeFlag(flags);
+    wcagLevel = await parseWcagLevelFlag(flags);
     concurrency = await parseConcurrencyFlag(flags);
     ({ pluginRegistry } = await loadCliPluginRegistry(flags));
     ({ rt, targetArgv } = await resolveCliRuntimeTargets(flags, cfg));
@@ -1779,6 +1791,7 @@ async function cmdWatch(flags: FlagsMap): Promise<void> {
       ...(rt.targets ? { targets: rt.targets } : {}),
       ...(rt.vars ? { vars: rt.vars } : {}),
       ...(mode ? { mode } : {}),
+      ...(wcagLevel ? { wcagLevel } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(pluginRegistry ? { pluginRegistry } : {}),
       ...(flags.smart === true ? { smart: true } : {}),
@@ -2227,6 +2240,7 @@ const SINGLE_COMPARE_VALUE_FLAGS = [
   "name",
   "config",
   "mode",
+  "wcag-level",
   "concurrency",
   "crawl-depth",
   "base-url",
@@ -2287,6 +2301,7 @@ async function cmdCompare(flags: FlagsMap): Promise<void> {
   const fsDiff = flags["fs-diff"] === true || cfg?.fsDiff === true;
   const noDefaultProbes = flags["no-default-probes"] === true || cfg?.noDefaultProbes === true;
   const mode = await parseVerifyModeFlag(flags);
+  const wcagLevel = await parseWcagLevelFlag(flags);
   const concurrency = await parseConcurrencyFlag(flags);
 
   const rawNormalizeList = flagList(flags, "normalize");
@@ -2408,6 +2423,7 @@ async function cmdCompare(flags: FlagsMap): Promise<void> {
           ...(rt.vars ? { vars: rt.vars } : {}),
           ...(normalizeModes.length > 0 ? { normalize: normalizeModes } : {}),
           ...(mode ? { mode } : {}),
+          ...(wcagLevel ? { wcagLevel } : {}),
           ...(concurrency !== undefined ? { concurrency } : {}),
           ...(pluginRegistry ? { pluginRegistry } : {}),
           strict: flags.strict === true || cfg?.strict === true,
@@ -3383,15 +3399,13 @@ async function cmdMerge(flags: FlagsMap): Promise<void> {
   const dryRun = flags["dry-run"] === true;
   if (!dryRun) {
     if (flags.out !== undefined) {
-      if (typeof flags.out !== "string" || !flags.out.trim()) {
-        throw new VibecodeError("CONTRACT_INVALID", "--out requires a non-empty file path");
-      }
-      const outResolved = path.resolve(process.cwd(), flags.out.trim());
-      fs.mkdirSync(path.dirname(outResolved), { recursive: true });
-      const tmpOut = `${outResolved}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpOut, JSON.stringify(merged.contract, null, 2) + "\n", "utf8");
-      fs.renameSync(tmpOut, outResolved);
-      contractPath = outResolved;
+      const { writeExportOutputFile } = await import("./core/store.js");
+      contractPath = writeExportOutputFile(
+        "merge",
+        flags.out,
+        JSON.stringify(merged.contract, null, 2) + "\n",
+        { label: "merged contract" }
+      );
     } else {
       contractPath = writeContract(merged.contract, process.cwd(), { force: true });
       if (flags["no-spec"] !== true) {
@@ -3567,18 +3581,19 @@ Commands:
        [--env <KEY=VAL>] [--fs-diff] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Snapshot golden baseline into contract + lock.json (or check tamper/drift)
   init --domain <cli|web|api> --source <ref>   Create .vibecode/contract.json (v0.1 compatible)
-  ingest --domain <cli|test|android|web|image|video|api|repo|mcp|stream|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> --source <ref> [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
+  ingest --domain <cli|test|android|web|image|video|api|repo|mcp|stream|rea|cli-anything|postman|curl|graphql|http-file|insomnia|bruno|asyncapi|proto|openrpc> [--source <ref>] [--config <path>] [--no-spec] [--no-default-probes] [--device <serial>] [--crawl-depth <1-3>] [--holdout-route <path>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Probe a reference and write .vibecode/contract.json + SPEC.md
+                                               (--source is optional when --from-tests, --flow, --from-har, or --from-commands is passed)
                                                Options: --crop <w:h:x:y>, --env <KEY=VAL>, --fs-diff,
-                                               --header <Key: Value>, --storage-state <file>,
+                                               --header <Key: Value>, --storage-state <file>, --pretty (formatted summary for --from-tests; JSON default otherwise),
                                                --from-commands <file>, --from-har <file>, --from-tests <path>
-  verify --target "<command-or-url>" [--config <path>] [--device <serial>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
+  verify --target "<command-or-url>" [--config <path>] [--device <serial>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--wcag-level <aa|aaa>] [--concurrency <1-8>] [--plugin <file.mjs>] [--strict] [--invariant <id>] [--slice <id>]
          [--affected] [--fs-diff] [--reveal-holdouts] [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Run the differential oracle, parity gate & report.html
                                                --affected verifies only git-changed impacted invariants (fail-closed full fallback);
                                                --target-map routes domains (web=http://localhost:3000, cli=./bin/app; repeatable,
                                                --target optional when given); --var / VIBECODE_VAR_* inject redacted {{vars.*}} secrets
-  run --target "<command-or-url>" [--config <path>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
+  run --target "<command-or-url>" [--config <path>] [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--wcag-level <aa|aaa>] [--concurrency <1-8>] [--plugin <file.mjs>] [--source <ref>] [--domain <d>] [--agent <auto|claude|codex|agy|opencode|mock:script>]
       [--max-iterations <n>] [--max-minutes <m>] [--slice <id>] [--strict] [--dry-run] [--force]
       [--no-report] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Closed-loop fresh-context agent build & verification
@@ -3608,12 +3623,13 @@ Commands:
                                                Generate GitHub Actions, GitLab CI, or Makefile parity verification pipelines
   export-server [--format <node-http|express-ts|python-http>] [--out <file>] [--name <title>] [--port <n>] [--strict] [--pretty]
                                                Generate runnable Node HTTP, Express TypeScript, or Python HTTP server scaffolds
+                                               (Note: export-client/har/graphql/mcp/schema/load/docs/ci/server emit JSON by default or human-readable summaries with --pretty; export-tests/openapi/http always emit JSON)
   mock [--port <n>] [--strict-query] [--dry-run] [--pretty]     Serve a deterministic HTTP/stream/WS mock server from .vibecode/contract.json
   record --upstream <url> [--config <path>] [--port <n>] [--out <file.har>] [--max-requests <n>] [--max-minutes <m>] [--route <prefix>] [--redact-header <name>] [--var <KEY=VAL>] [--name <id>] [--no-spec] [--dry-run] [--pretty] [--strict] [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>]
                                                Record live HTTP/API traffic to HAR 1.2 & auto-ingest contract + SPEC.md
   merge --with <contract.json> [--out <file>] [--prefix <p>] [--on-conflict <prefix|overwrite|skip>] [--dry-run] [--no-spec] [--pretty]
                                                Compose multi-domain contracts and inspect structural contract drift
-  watch --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>] [--slice <id>] [--watch-path <dir>]
+  watch --target "<command-or-url>" [--target-map <domain=target>] [--var <KEY=VAL>] [--mode <exact|structural|functional|reskin>] [--wcag-level <aa|aaa>] [--concurrency <1-8>] [--plugin <file.mjs>] [--slice <id>] [--watch-path <dir>]
         [--debounce <ms>] [--smart] [--strict] [--no-fixtures] [--allow-fixture-commands] [--cache] [--pretty] [--header <Key: Value>] [--storage-state <file>]
                                                Re-run verification automatically on file changes (--smart runs only impacted invariants)
   status [--trends] [--pretty]                 Show contract metadata, adapters, slices, last report & verification trends
@@ -3623,7 +3639,7 @@ Commands:
           [--probe <args>] [--probes <file.json>] [--no-default-probes] [--device <serial>] [--route <path>] [--crawl-depth <1-3>]
           [--holdout-route <path>] [--flow <file.json>] [--endpoints <file.json>] [--base-url <url>] [--env <KEY=VAL>] [--fs-diff]
           [--header <Key: Value>] [--storage-state <file>] [--var <KEY=VAL>] [--normalize <crlf,ansi,timestamps,paths,trim>]
-          [--mode <exact|structural|functional|reskin>] [--concurrency <1-8>] [--plugin <file.mjs>]
+          [--mode <exact|structural|functional|reskin>] [--wcag-level <aa|aaa>] [--concurrency <1-8>] [--plugin <file.mjs>]
           [--serve <cmd>] [--wait-on <url>] [--serve-timeout <ms>] [--strict] [--save] [--force] [--no-spec] [--no-report] [--reveal-holdouts] [--pretty]
                                                Instant zero-residue A/B live comparison (persist contract + holdouts only with --save)
   diagnose [--brief] [--strict] [--pretty]     Root-cause failure triage, spatial heatmap & minimal repair brief

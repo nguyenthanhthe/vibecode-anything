@@ -6,7 +6,7 @@ import { readHoldouts } from "../core/store.js";
 import { VibecodeError, errorMessage, toDiagnostic } from "../core/errors.js";
 import { redactDeepValue, redactSensitiveText } from "../core/security.js";
 import { normalizeConcurrency, runBoundedParallel } from "../core/scheduler.js";
-import { VALID_VERIFY_MODES, applyVerifyModeToInvariant } from "../core/visual-semantic.js";
+import { VALID_VERIFY_MODES, applyVerifyModeToInvariant, normalizeWcagLevel } from "../core/visual-semantic.js";
 import {
   redactRuntimeVars,
   resolveTargetForInvariant,
@@ -265,14 +265,20 @@ export async function verifyContract(
   rawCtx: OracleContext,
   deps: VerifyDeps = {}
 ): Promise<ParityReport> {
-  const ctx = normalizeRuntimeContext(rawCtx);
-  const mode: VerifyMode = ctx.mode ?? "exact";
+  const baseCtx = normalizeRuntimeContext(rawCtx);
+  const mode: VerifyMode = baseCtx.mode ?? "exact";
   if (!VALID_VERIFY_MODES.has(mode)) {
     throw new VibecodeError(
       "CONFIG_INVALID",
       `Invalid verify mode: ${String(mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
     );
   }
+  const normalizedWcagLevel =
+    baseCtx.wcagLevel !== undefined ? normalizeWcagLevel(baseCtx.wcagLevel) : undefined;
+  const ctx: OracleContext =
+    normalizedWcagLevel !== undefined && normalizedWcagLevel !== baseCtx.wcagLevel
+      ? { ...baseCtx, wcagLevel: normalizedWcagLevel }
+      : baseCtx;
   const concurrency = normalizeConcurrency(ctx.concurrency);
   const mergedInvariants: Invariant[] = [...(contract.invariants || [])];
   if (ctx.cwd && !ctx.skipWorkspaceHoldouts) {

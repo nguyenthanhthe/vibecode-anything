@@ -36,7 +36,7 @@ import {
   validateTargetMapObject,
   type TargetMap
 } from "./target-map.js";
-import { VALID_VERIFY_MODES } from "./visual-semantic.js";
+import { VALID_VERIFY_MODES, normalizeWcagLevel } from "./visual-semantic.js";
 import type {
   ContractSlice,
   ContractV02,
@@ -49,6 +49,7 @@ import type {
   ProbeSpec,
   VerifyDeps,
   VerifyMode,
+  WcagLevel,
   WorkspacePaths
 } from "./types.js";
 
@@ -73,6 +74,7 @@ export interface RunLoopOptions {
   targets?: TargetMap;
   vars?: Record<string, string>;
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   concurrency?: number;
   skipFixtures?: boolean;
   allowFixtureCommands?: boolean;
@@ -351,7 +353,8 @@ function attachVisibleReproCommands(
   strict: boolean,
   holdoutIds: ReadonlySet<string>,
   vars?: Record<string, string>,
-  mode?: VerifyMode
+  mode?: VerifyMode,
+  wcagLevel?: WcagLevel
 ): void {
   const safeTarget = target.trim() ? scrubRunText(target, vars) : "";
   const safeTargetMapFlag =
@@ -365,13 +368,14 @@ function attachVisibleReproCommands(
     : safeTargetMapFlag;
   const strictSuffix = strict ? " --strict" : "";
   const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
+  const wcagSuffix = wcagLevel ? ` --wcag-level ${wcagLevel.toLowerCase()}` : "";
   for (const r of report.results || []) {
     if (r.metrics?.redacted === true || holdoutIds.has(r.id)) {
       if ("repro" in r) delete r.repro;
       continue;
     }
     if ((r.status === "fail" || r.status === "error") && targetFlag) {
-      r.repro = `vibecode-anything verify ${targetFlag} --invariant ${r.id}${strictSuffix}${modeSuffix}`;
+      r.repro = `vibecode-anything verify ${targetFlag} --invariant ${r.id}${strictSuffix}${modeSuffix}${wcagSuffix}`;
     }
   }
 }
@@ -502,6 +506,7 @@ function validateOptions(options: RunLoopOptions): {
   targets?: TargetMap;
   vars?: Record<string, string>;
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   concurrency?: number;
   maxIterations: number;
   maxMinutes: number;
@@ -530,6 +535,7 @@ function validateOptions(options: RunLoopOptions): {
       `Invalid verify mode: ${String(options.mode)} (expected one of ${[...VALID_VERIFY_MODES].join(", ")})`
     );
   }
+  const wcagLevel = options.wcagLevel !== undefined ? normalizeWcagLevel(options.wcagLevel) : undefined;
   const concurrency = options.concurrency !== undefined ? normalizeConcurrency(options.concurrency) : undefined;
 
   const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
@@ -583,6 +589,7 @@ function validateOptions(options: RunLoopOptions): {
     ...(hasTargets ? { targets } : {}),
     ...(vars ? { vars } : {}),
     ...(options.mode !== undefined ? { mode: options.mode } : {}),
+    ...(wcagLevel !== undefined ? { wcagLevel } : {}),
     ...(concurrency !== undefined ? { concurrency } : {}),
     maxIterations,
     maxMinutes,
@@ -602,6 +609,7 @@ export async function runClosedLoop(
     targets,
     vars,
     mode,
+    wcagLevel,
     concurrency,
     maxIterations,
     maxMinutes,
@@ -710,6 +718,7 @@ export async function runClosedLoop(
       ...(targets ? { targets } : {}),
       ...(vars ? { vars } : {}),
       ...(mode !== undefined ? { mode } : {}),
+      ...(wcagLevel !== undefined ? { wcagLevel } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(options.skipFixtures ? { skipFixtures: true } : {}),
       ...(options.allowFixtureCommands ? { allowFixtureCommands: true } : {}),
@@ -727,7 +736,7 @@ export async function runClosedLoop(
       runtimeCache: {}
     };
     const report = await verifyContract(contract, ctx, deps.verifyDeps ?? {});
-    attachVisibleReproCommands(report, target, targets, strict, holdoutIds, vars, mode);
+    attachVisibleReproCommands(report, target, targets, strict, holdoutIds, vars, mode, wcagLevel);
     return { report, durationMs: Date.now() - started };
   };
 

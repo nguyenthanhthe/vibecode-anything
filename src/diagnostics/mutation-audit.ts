@@ -8,13 +8,15 @@
  */
 
 import {
+  ANSI,
   isForbiddenObjectKey,
   isRecordSafe,
   redactSensitiveText,
   safeIsArray,
   safeOwnProp,
   safeString,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  styleAnsi
 } from "../core/security.js";
 import { inferDomainForInvariant } from "../core/target-map.js";
 import type { ContractV02, Domain } from "../core/types.js";
@@ -96,6 +98,8 @@ const KNOWN_INVARIANT_TYPES: ReadonlySet<string> = new Set([
   "image_perceptual",
   "video_timeline",
   "repo_exports",
+  "android_app",
+  "android_visual",
   "mcp_protocol",
   "plugin_svg_a11y",
   "plugin_state_file"
@@ -617,8 +621,13 @@ function auditInvariant(raw: unknown, index: number): InvariantStrengthScore {
     else if (t === "web_route") auditWebRoute(expected, codes);
     else if (t === "web_flow") auditWebFlow(expected, input, codes);
     else if (t === "web_ui_states") auditUiStates(expected, input, codes);
-    else if (t === "image_layout" || t === "image_perceptual") auditVisual(expected, tolerance, codes);
-    else if (t === "video_timeline") auditVideo(expected, tolerance, codes);
+    else if (t === "image_layout" || t === "image_perceptual" || t === "android_visual") {
+      auditVisual(expected, tolerance, codes);
+    } else if (t === "android_app") {
+      if (!hasAny(expected, ["packageInstalled", "activityLaunched", "processAlive", "noFatalCrash", "uiTexts", "uiResourceIds"])) {
+        codes.add("NO_ASSERTIONS");
+      }
+    } else if (t === "video_timeline") auditVideo(expected, tolerance, codes);
     else if (t === "repo_exports") {
       if (!hasAny(expected, ["exports", "files", "filesPresent"])) codes.add("REPO_EMPTY_EXPORTS");
     } else if (t === "mcp_protocol") auditMcpProtocol(expected, input, codes);
@@ -815,11 +824,9 @@ export function auditContractStrength(contract: ContractV02, options: MutationAu
   }
 }
 
-const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m" };
-
 export function formatPrettyMutationAudit(report: MutationAuditReport, options: { color?: boolean } = {}): string {
   const color = own(options, "color") === true;
-  const paint = (code: string, text: string): string => (color ? `${code}${text}${ANSI.reset}` : text);
+  const paint = (code: string, text: string): string => styleAnsi(text, code, color);
   const clean = (v: unknown, max = 240): string => sanitizeSingleLine(safeString(v), max);
   const gradeColor = (g: string): string => (g === "A" || g === "B" ? ANSI.green : g === "C" ? ANSI.yellow : ANSI.red);
 

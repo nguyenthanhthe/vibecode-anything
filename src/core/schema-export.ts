@@ -1,7 +1,15 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
+import {
+  ANSI,
+  FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths,
+  styleAnsi
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type { ContractV02, Invariant, JsonSchema } from "./types.js";
 
@@ -33,8 +41,6 @@ const MAX_TUPLE_ITEMS = 32;
 const MAX_PATTERN_LENGTH = 512;
 const MAX_ARRAY_INFER_SAMPLES = 16;
 
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
-
 const SENSITIVE_HEADER_RE =
   /(?:authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|session[_-]?token|csrf|xsrf|secret|token|passwd|password|passphrase|credential|bearer)/i;
 
@@ -46,7 +52,6 @@ const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf|auth(?:orization|entication|[_-]?(?:token|header|key|secret|code|pass))|(?:^|[_-])auth(?:$|[_-]))/i;
 
 const AUTH_SCHEME_VALUE_RE = /(?:^|[\s"'=+])(?:bearer|basic|token|digest|apikey)(?:\s+|\+)[^\s&]+/i;
-const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
@@ -90,15 +95,6 @@ const TS_RESERVED_AND_GLOBALS = new Set<string>([
   "Document", "Node", "Finite", "NaN", "isFinite", "isNaN", "z", "Schema"
 ]);
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 type SchemaEntryKind =
   | "http-query"
   | "http-request"
@@ -128,22 +124,17 @@ interface GuardHelperUsage {
 // Core Guards & Secret/Breakout Sanitization
 // ============================================================================
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
-
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
   if (!trimmed) return false;
-  return isSensitiveHeader(trimmed) || SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed) || SENSITIVE_HEADER_RE.test(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
@@ -151,6 +142,7 @@ function isSensitiveQueryName(name: string): boolean {
   if (!trimmed) return false;
   return (
     isSensitiveQueryParam(trimmed) ||
+    isSensitiveQueryParamName(trimmed) ||
     SENSITIVE_QUERY_RE.test(trimmed) ||
     isSensitiveHeaderName(trimmed)
   );
@@ -168,10 +160,6 @@ function isSecretFieldName(name: string): boolean {
 
 function isAuthSchemeValue(value: string): boolean {
   return AUTH_SCHEME_VALUE_RE.test(value);
-}
-
-function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
 function scrubInlineSecretsOnly(raw: string): string {
@@ -265,14 +253,13 @@ function sanitizeRegexPattern(raw: unknown, warnings?: string[]): string | undef
     return undefined;
   }
   const hasSecret =
-    VAULT_PATH_RE.test(raw) ||
+    redactVaultPaths(raw) !== raw ||
     URL_BASIC_AUTH_RE.test(raw) ||
     INLINE_BEARER_TOKEN_RE.test(raw) ||
     INLINE_BASIC_TOKEN_RE.test(raw) ||
     INLINE_SCHEME_TOKEN_RE.test(raw) ||
     INLINE_DIGEST_TOKEN_RE.test(raw) ||
     INLINE_SENSITIVE_ASSIGNMENT_RE.test(raw);
-  VAULT_PATH_RE.lastIndex = 0;
   URL_BASIC_AUTH_RE.lastIndex = 0;
   INLINE_BEARER_TOKEN_RE.lastIndex = 0;
   INLINE_BASIC_TOKEN_RE.lastIndex = 0;
@@ -2397,53 +2384,23 @@ export function writeContractSchemas(
   outPath: string,
   options: ExportSchemaOptions = {}
 ): ExportSchemaResult {
-  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0")) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeContractSchemas requires a valid non-empty outPath without NUL bytes."
-    );
-  }
-
-  const resolvedOut = path.resolve(outPath.trim());
-  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeContractSchemas outPath must point to a file, not a directory."
-    );
-  }
-
-  const result = exportContractSchemas(contract, options);
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportSchemaResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeContractSchemas",
+    outPath,
+    () => {
+      result = exportContractSchemas(contract, options);
+      return result.content;
+    },
+    { label: "schemas" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 /**
  * Format a clean, sanitized terminal summary for a schema export result.

@@ -1,7 +1,12 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
+import {
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type { ContractV02, Invariant } from "./types.js";
 
@@ -46,21 +51,13 @@ const SUPPORTED_HTTP_METHODS = new Set<string>([
   "OPTIONS"
 ]);
 const MUTATING_HTTP_METHODS = new Set<string>(["POST", "PUT", "PATCH", "DELETE"]);
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 
 const HEADER_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-
-const EXTRA_SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-]csrf[_-]token|x[_-]xsrf[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
-
-const EXTRA_SENSITIVE_QUERY_RE =
-  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|secret|client[_-]?secret|password|passwd|passphrase|auth|jwt|session[_-]?id|sig|signature|private[_-]?key|authorization|cookie|credential|credentials)$/i;
 
 const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credentials?|bearer)/i;
 
 const AUTH_SCHEME_VALUE_RE = /^\s*(?:bearer|basic|token|digest|apikey)\s+\S+/i;
-const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`<>]*\.vibecode-vault[^\s"'`<>]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
@@ -118,24 +115,19 @@ interface NormalizedHttpRequest {
   expectedContentType?: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
   const trimmed = String(name).trim();
   return (
     isSensitiveQueryParam(trimmed) ||
-    EXTRA_SENSITIVE_QUERY_RE.test(trimmed) ||
+    isSensitiveQueryParamName(trimmed) ||
     isSensitiveHeaderName(trimmed)
   );
 }
@@ -151,10 +143,6 @@ function isSecretFieldName(name: string): boolean {
 
 function isAuthSchemeValue(value: string): boolean {
   return AUTH_SCHEME_VALUE_RE.test(value);
-}
-
-function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
 function sanitizeUrlInText(rawUrl: string): string {
@@ -844,42 +832,19 @@ export function writeHttpCollection(
   contract: ContractV02,
   options: WriteHttpExportOptions
 ): WriteHttpExportResult {
-  if (
-    !isRecord(options) ||
-    typeof options.outPath !== "string" ||
-    !options.outPath.trim() ||
-    options.outPath.includes("\0")
-  ) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeHttpCollection requires a valid non-empty outPath."
-    );
+  if (!isRecord(options)) {
+    throw new VibecodeError("CONTRACT_INVALID", "writeHttpCollection requires a valid non-empty outPath.");
   }
-
-  const result = exportHttpCollection(contract, options);
-  const resolvedOut = path.resolve(options.outPath.trim());
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportHttpResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeHttpCollection",
+    options.outPath,
+    () => {
+      result = exportHttpCollection(contract, options);
+      return result.content;
+    },
+    { label: "HTTP collection" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut

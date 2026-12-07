@@ -3,6 +3,7 @@
  * pretty terminal formatter, and PR/CI Markdown renderer.
  */
 
+import { ANSI, styleAnsi } from "./security.js";
 import type { GateStatus, InvariantResult, ParityReport } from "./types.js";
 
 export interface RegressionInvariantChange {
@@ -46,16 +47,6 @@ export interface FormatPrettyRegressionOptions {
   color?: boolean;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 const REDACTED_HOLDOUT_TOKEN = "[REDACTED_HOLDOUT]";
 const MAX_LISTED_CHANGES = 15;
 const MAX_FAILURES_PER_CHANGE = 5;
@@ -81,9 +72,7 @@ const BEARER_TOKEN_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{2,})/gi;
 const STANDALONE_API_KEY_RE =
   /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g;
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function roundNumber(value: number): number {
   if (!Number.isFinite(value)) return 0;

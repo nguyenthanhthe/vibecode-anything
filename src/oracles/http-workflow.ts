@@ -6,6 +6,7 @@ import { safeFetchBounded } from "../core/http-client.js";
 import { queryJsonPath, validateJsonSchema } from "../core/schema.js";
 import { diffJsonSubset } from "../core/diff.js";
 import {
+  FORBIDDEN_JSON_PATH_RE,
   HTTP_HEADER_NAME_RE,
   STRICT_CONTROL_CHARS_RE,
   collectJsonSecrets,
@@ -20,6 +21,7 @@ import {
   redactSecretSpans,
   redactSensitiveText,
   resolveSafeTargetUrl,
+  safeCompileRegex,
   safeOwnProp,
   stripTerminalEscapes
 } from "../core/security.js";
@@ -146,7 +148,6 @@ const COOKIE_DOMAIN_RE = /^[a-z0-9.-]+$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const TEMPLATE_SINGLE_RE = /^\{\{([^{}]+)\}\}$/;
 const TEMPLATE_GLOBAL_RE = /\{\{([^{}]+)\}\}/g;
-const FORBIDDEN_PATH_RE = /(?:^|[.[\]"'\s])(?:__proto__|constructor|prototype)(?:$|[.[\]"'\s])/;
 const WORKFLOW_SECRET_OPTS = {} as const;
 const VALID_HMAC_ALGORITHMS = new Set(["sha256", "sha1", "sha512"]);
 const VALID_HMAC_ENCODINGS = new Set(["hex", "base64"]);
@@ -335,11 +336,6 @@ function parseTokens(expr: string): Array<string | number> | null {
   return tokens;
 }
 
-function safeQueryJsonPath(obj: unknown, expr: string): { found: boolean; value: unknown; blocked?: boolean } {
-  if (FORBIDDEN_PATH_RE.test(expr)) return { found: false, value: undefined, blocked: true };
-  return queryJsonPath(obj, expr);
-}
-
 function walkPath(root: unknown, tokens: readonly (string | number)[]): { found: boolean; value: unknown } {
   let cur: unknown = root;
   for (const tok of tokens) {
@@ -357,7 +353,7 @@ function walkPath(root: unknown, tokens: readonly (string | number)[]): { found:
 
 function resolveExpression(rawExpr: string, scope: WorkflowScope): { found: boolean; value: unknown } {
   const expr = rawExpr.trim();
-  if (!expr || FORBIDDEN_PATH_RE.test(expr)) return { found: false, value: undefined };
+  if (!expr || FORBIDDEN_JSON_PATH_RE.test(expr)) return { found: false, value: undefined };
 
   if (expr.startsWith("vars.")) {
     const vp = expr.slice(5);
@@ -1052,6 +1048,7 @@ function verifyCallbackHmac(
 
   if (cfg.format === "stripe") {
     let parsedTs: number | null = null;
+    let seenTs = false;
     const v1Tokens: string[] = [];
     for (const part of actualRaw.split(",")) {
       const trimmed = part.trim();
@@ -1061,6 +1058,10 @@ function verifyCallbackHmac(
       const k = trimmed.slice(0, eq).trim();
       const v = trimmed.slice(eq + 1).trim();
       if (k === "t") {
+        if (seenTs) {
+          return { ok: false, message: "HMAC_VERIFICATION_FAILED: malformed stripe signature header" };
+        }
+        seenTs = true;
         if (/^-?\d+$/.test(v)) {
           const n = Number(v);
           if (Number.isSafeInteger(n)) parsedTs = n;
@@ -1137,18 +1138,18 @@ function prevalidatePollSpec(poll: HttpWorkflowPollSpec): {
     if (!isObject(a) || typeof a.path !== "string" || !a.path.trim()) {
       return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}].path must be a non-empty string` };
     }
-    if (FORBIDDEN_PATH_RE.test(a.path)) {
+    if (queryJsonPath(null, a.path).blocked) {
       return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}] blocked prototype key in ${a.path}` };
     }
     if (hasOwn(a, "matches")) {
       if (typeof a.matches !== "string") {
         return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}].matches must be a string regex` };
       }
-      try {
-        compiledRegexes.set(i, new RegExp(a.matches));
-      } catch (err: unknown) {
-        return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}] invalid regex ${a.matches}: ${errorMessage(err)}` };
+      const compiled = safeCompileRegex(a.matches, 512);
+      if (!compiled) {
+        return { ok: false, message: `CONFIG_INVALID: poll.untilJsonPath[${i}] invalid or unsafe regex ${a.matches}` };
       }
+      compiledRegexes.set(i, compiled);
     }
   }
   return { ok: true, compiledRegexes };
@@ -1198,12 +1199,12 @@ function matchesPollCondition(
     const assertions = poll.untilJsonPath!;
     for (let i = 0; i < assertions.length; i++) {
       const a = assertions[i];
-      if (obs.json === null) {
-        return { matched: false, reason: `untilJsonPath ${a.path}: response is not valid JSON` };
-      }
-      const q = safeQueryJsonPath(obs.json, a.path);
+      const q = queryJsonPath(obs.json, a.path);
       if (q.blocked) {
         return { matched: false, reason: `untilJsonPath ${a.path}: blocked prototype key` };
+      }
+      if (obs.json === null) {
+        return { matched: false, reason: `untilJsonPath ${a.path}: response is not valid JSON` };
       }
       if (!q.found) {
         return { matched: false, reason: `untilJsonPath ${a.path}: not found` };
@@ -1249,7 +1250,7 @@ function applyExtractions(
   if (!isObject(step.extract)) return extracted;
   for (const [rawVarName, rawExpr] of Object.entries(step.extract)) {
     const varName = rawVarName.trim();
-    if (!varName || isForbiddenObjectKey(varName) || FORBIDDEN_PATH_RE.test(rawVarName)) {
+    if (!varName || isForbiddenObjectKey(varName) || FORBIDDEN_JSON_PATH_RE.test(rawVarName)) {
       failures.push(`extract "${rawVarName}": forbidden variable name`);
       continue;
     }
@@ -1261,10 +1262,9 @@ function applyExtractions(
       const hKey = expr.slice(7).trim().toLowerCase();
       if (hKey && !isForbiddenObjectKey(hKey) && hasOwn(obs.headers, hKey)) { found = true; val = obs.headers[hKey]; }
     } else if (expr.startsWith("$")) {
-      if (FORBIDDEN_PATH_RE.test(expr)) { failures.push(`extract "${varName}": blocked prototype key in "${expr}"`); continue; }
+      const q = queryJsonPath(obs.json, expr);
+      if (q.blocked) { failures.push(`extract "${varName}": blocked prototype key in "${expr}"`); continue; }
       if (obs.json !== null && obs.json !== undefined) {
-        const q = safeQueryJsonPath(obs.json, expr);
-        if (q.blocked) { failures.push(`extract "${varName}": blocked prototype key in "${expr}"`); continue; }
         found = q.found;
         val = q.value;
       }
@@ -1331,10 +1331,9 @@ function evaluateExpectations(
   }
   const jpDiffs: Array<Record<string, unknown>> = [];
   for (const a of expected.jsonPaths || []) {
-    if (FORBIDDEN_PATH_RE.test(a.path)) { failures.push(`jsonPath ${a.path}: blocked prototype key`); jpDiffs.push({ path: a.path, error: "blocked prototype key" }); continue; }
-    if (obs.json === null) { failures.push(`jsonPath ${a.path}: response is not valid JSON`); jpDiffs.push({ path: a.path, expected: a.equals, actual: undefined }); continue; }
-    const q = safeQueryJsonPath(obs.json, a.path);
+    const q = queryJsonPath(obs.json, a.path);
     if (q.blocked) { failures.push(`jsonPath ${a.path}: blocked prototype key`); jpDiffs.push({ path: a.path, error: "blocked prototype key" }); continue; }
+    if (obs.json === null) { failures.push(`jsonPath ${a.path}: response is not valid JSON`); jpDiffs.push({ path: a.path, expected: a.equals, actual: undefined }); continue; }
     if (!q.found) { failures.push(`jsonPath ${a.path}: not found`); jpDiffs.push({ path: a.path, expected: a.equals, actual: undefined }); continue; }
     let ok = true;
     if (hasOwn(a, "equals")) ok = JSON.stringify(q.value) === JSON.stringify(a.equals);
@@ -1344,12 +1343,14 @@ function evaluateExpectations(
         jpDiffs.push({ path: a.path, expected: a.matches, actual: q.value, error: "invalid regex pattern" });
         continue;
       }
-      try { ok = new RegExp(a.matches).test(String(q.value)); } catch (err: unknown) {
-        const msg = errorMessage(err);
+      const re = safeCompileRegex(a.matches, 512);
+      if (!re) {
+        const msg = "invalid or unsafe regex";
         failures.push(`jsonPath ${a.path}: invalid regex ${a.matches}: ${msg}`);
         jpDiffs.push({ path: a.path, expected: a.matches, actual: q.value, error: msg });
         continue;
       }
+      ok = re.test(String(q.value));
     }
     if (!ok) {
       const expVal = hasOwn(a, "equals") ? a.equals : a.matches;
@@ -1521,7 +1522,7 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
           resolvedHmac = hmacRes.config;
         }
         if (unresolved.length > 0) {
-          const msgs = unresolved.map((u) => redactText(FORBIDDEN_PATH_RE.test(u) ? `blocked prototype key in template expression "${u}"` : `unresolved template expression "${u}"`, secrets));
+          const msgs = unresolved.map((u) => redactText(FORBIDDEN_JSON_PATH_RE.test(u) ? `blocked prototype key in template expression "${u}"` : `unresolved template expression "${u}"`, secrets));
           return {
             summary: { id: safeId, method: cbMethod, url: cbDisplayUrl, durationMs: Date.now() - t0, elapsedMs: Date.now() - t0, passed: false, phase, failures: msgs }
           };
@@ -1691,7 +1692,7 @@ export async function verifyHttpWorkflow(invariant: Invariant, ctx: OracleContex
       collectUrlSecrets(secrets, url, WORKFLOW_SECRET_OPTS);
       const safeUrl = redactText(url, secrets);
       if (unresolved.length > 0) {
-        const msgs = unresolved.map((u) => redactText(FORBIDDEN_PATH_RE.test(u) ? `blocked prototype key in template expression "${u}"` : `unresolved template expression "${u}"`, secrets));
+        const msgs = unresolved.map((u) => redactText(FORBIDDEN_JSON_PATH_RE.test(u) ? `blocked prototype key in template expression "${u}"` : `unresolved template expression "${u}"`, secrets));
         return { ok: false, deterministic: true, safeUrl, failures: msgs };
       }
 

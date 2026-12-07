@@ -171,6 +171,7 @@ export interface JsonPathAssertion {
 export interface JsonPathQueryResult {
   found: boolean;
   value: unknown;
+  blocked?: boolean;
 }
 
 export interface RgbaImage {
@@ -1236,6 +1237,7 @@ export interface VerifyOptions {
   device?: string;
   strict?: boolean;
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   concurrency?: number;
   pluginRegistry?: PluginRegistry;
   invariantIds?: string[];
@@ -1262,6 +1264,7 @@ export interface OracleContext {
   cacheDir?: string;
   strict?: boolean;
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   concurrency?: number;
   pluginRegistry?: PluginRegistry;
   invariantIds?: string[];

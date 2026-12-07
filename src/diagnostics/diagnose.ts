@@ -6,13 +6,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  ANSI,
   hasCrossPlatformPathEscape,
   isInsideVaultDirectory,
   isPathWithinDir,
   isRecordSafe,
   redactSensitiveText,
   safeOwnProp,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  styleAnsi
 } from "../core/security.js";
 import {
   computeBBoxShiftVectors,
@@ -93,16 +95,6 @@ export interface FormatPrettyDiagnosisOptions {
   color?: boolean;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 const DEFAULT_MAX_EVIDENCE = 4;
 const MAX_EVIDENCE_ITEMS_CAP = 50;
 const DEFAULT_MAX_BRIEF_CHARS = 2400;
@@ -124,10 +116,7 @@ const CLI_FLAG_TOKEN_RE = /(?:^|[\s"'`(])(--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z])
 
 const isRecord = isRecordSafe;
 const ownProp = safeOwnProp;
-
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function makeCls(
   category: FailureCategory,

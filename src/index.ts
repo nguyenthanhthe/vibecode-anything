@@ -835,12 +835,14 @@ export {
 // Semantic visual verification, WCAG 2.1 contrast & design tokens
 export {
   VALID_VERIFY_MODES,
+  VALID_WCAG_LEVELS,
   applyVerifyModeToInvariant,
   auditWcagContrast,
   computeContrastRatio,
   computeRelativeLuminance,
   extractDesignTokens,
   formatPrettyWcagAudit,
+  normalizeWcagLevel,
   parseHexColor,
   rgbToHex
 } from "./core/visual-semantic.js";

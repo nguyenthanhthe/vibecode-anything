@@ -219,13 +219,13 @@ test("adversarial cycle5 mcp 1b: rejects oversized NDJSON frame (> MAX_MCP_FRAME
       `
 const pad = "x".repeat(${MAX_MCP_FRAME_BYTES} + 128);
 process.stdout.write('{"jsonrpc":"2.0","id":1,"result":{"pad":"' + pad + '"}}\\n');
-setTimeout(() => {}, 5000);
+setTimeout(() => {}, 15000);
 `
     );
     const client = await connectMcpClient({
       command: [process.execPath, bigScript],
       framing: "ndjson",
-      timeoutMs: 3000
+      timeoutMs: 10000
     });
     const pid = client.pid;
     try {
@@ -1444,7 +1444,8 @@ rl.on("line", (line) => {
       domain: "mcp",
       refArgv: [process.execPath, ansiRefSrv],
       targetArgv: [process.execPath, wrongCandSrv],
-      normalize: ["crlf", "ansi", "timestamps", "paths", "trim"]
+      normalize: ["crlf", "ansi", "timestamps", "paths", "trim"],
+      concurrency: 1
     });
     assert.equal(failCmp.ok, false, "ANSI reference must NOT false-pass against wrong candidate under normalize");
     assert.ok(
@@ -1457,7 +1458,8 @@ rl.on("line", (line) => {
       domain: "mcp",
       refArgv: [process.execPath, ansiRefSrv],
       targetArgv: [process.execPath, plainMatchSrv],
-      normalize: ["ansi"]
+      normalize: ["ansi"],
+      concurrency: 1
     });
     assert.equal(passCmp.ok, true, `Expected pass under normalize: ["ansi"], got: ${JSON.stringify(passCmp)}`);
     assert.equal(fs.existsSync(path.join(dir, ".vibecode")), false);

@@ -821,6 +821,37 @@ test(
     assert.deepEqual(listFilesSorted(exDir), beforeFiles);
   }
 );
+
+test(
+  "examples/tech-cycle9-dogfood/run.ts executes wcag-level, outPath, diff --with, stream, http_workflow, mcp, and self-dogfood cleanly",
+  { timeout: 120000 },
+  () => {
+    const exDir = path.join(ROOT, "examples", "tech-cycle9-dogfood");
+    const beforeFiles = listFilesSorted(exDir);
+    const rootHadVibecode = fs.existsSync(path.join(ROOT, ".vibecode"));
+
+    const res = spawnSync(process.execPath, [path.join(exDir, "run.ts")], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 120000
+    });
+    assert.equal(
+      res.status,
+      0,
+      `tech-cycle9-dogfood failed:\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
+    );
+    assert.match(res.stdout, /1\. wcag-level aa vs aaa \(compare \+ verify --cache\) -> ok \(aa=exit 0, aaa=exit 1, cacheIsolated=true\)/);
+    assert.match(res.stdout, /2\. export-load \+ export-har outPath \(CLI \+ SDK\) -> ok \(outPath populated\)/);
+    assert.match(res.stdout, /3\. diff --with \(non-breaking=exit 0, breaking=exit 1\) \+ lint --strength -> ok/);
+    assert.match(res.stdout, /4\. --domain stream \(SSE \+ ws:\/\/\) -> ok \(sse=exit 0, ws=exit 0\)/);
+    assert.match(res.stdout, /5\. http_workflow \(poll \+ callback \+ hmacSign\) \+ stdio MCP -> ok \(gate\.passed=true\)/);
+    assert.match(res.stdout, /6\. self-dogfood vibecode-anything \(cli \+ api \+ --help\) -> ok \(parity=1, zero \.vibecode\/ residue\)/);
+
+    assert.equal(fs.existsSync(path.join(exDir, ".vibecode")), false);
+    assert.equal(fs.existsSync(path.join(ROOT, ".vibecode")), rootHadVibecode);
+    assert.deepEqual(listFilesSorted(exDir), beforeFiles);
+  }
+);
 /* ---------------------------------------------------------------- *
  * 2. Docs-vs-CLI automated parity & drift checks
  * ---------------------------------------------------------------- */
@@ -857,7 +888,8 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
     path.join(ROOT, "examples", "tech-mcp-differential", "README.md"),
     path.join(ROOT, "examples", "tech-cycle6-dogfood", "README.md"),
     path.join(ROOT, "examples", "tech-stream-differential", "README.md"),
-    path.join(ROOT, "examples", "tech-async-webhook-poll", "README.md")
+    path.join(ROOT, "examples", "tech-async-webhook-poll", "README.md"),
+    path.join(ROOT, "examples", "tech-cycle9-dogfood", "README.md")
   ];
 
   for (const file of docPaths) {
@@ -904,6 +936,7 @@ test("README.md, SKILL.md, and examples READMEs stay 100% aligned with dist/cli.
   assert.match(readme, /node examples\/tech-v05-test-android\/run\.ts/);
   assert.match(readme, /node examples\/tech-stream-differential\/run\.ts/);
   assert.match(readme, /node examples\/tech-async-webhook-poll\/run\.ts/);
+  assert.match(readme, /node examples\/tech-cycle9-dogfood\/run\.ts/);
 
   // Verify SKILL.md stays concise (< 80 lines), accurate to all v0.3 flags, MCP tools/resources, and setup
   const skill = fs.readFileSync(path.join(ROOT, "skills", "vibecode-anything", "SKILL.md"), "utf8");

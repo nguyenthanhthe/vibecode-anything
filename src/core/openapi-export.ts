@@ -1,7 +1,12 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
+import {
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader } from "../ingestors/trace.js";
 import type { ContractV02, Invariant, JsonSchema } from "./types.js";
 
@@ -66,18 +71,10 @@ const TRANSPORT_NOISE_HEADERS = new Set<string>([
   "content-length",
   "connection"
 ]);
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
-
-const EXTRA_SENSITIVE_HEADER_RE =
-  /^(?:api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]session[_-]token|x[_-]secret|x[_-](?:csrf|xsrf)[_-]token|csrf[_-]token|xsrf[_-]token|authorization|proxy[_-]authorization|cookie|set[_-]cookie)$/i;
-
-const SENSITIVE_QUERY_PARAM_RE =
-  /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|auth[_-]?token|token|api[_-]?key|apikey|x[_-]api[_-]key|x[_-]auth[_-]token|secret|client[_-]?secret|password|passwd|auth|jwt|session[_-]?id|sig|signature|private[_-]?key)$/i;
 
 const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credential|credentials|bearer)$/i;
 
-const VAULT_PATH_RE = /(?:[A-Za-z]:)?[^\s"'`<>]*\.vibecode-vault[^\s"'`<>]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'`<>]+)@/g;
 const BEARER_OR_BASIC_VALUE_RE = /^\s*(?:bearer|basic)\s+\S+/i;
@@ -145,21 +142,16 @@ interface OpenApiOperation {
   responses: Record<string, OpenApiResponse>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || EXTRA_SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
-  return SENSITIVE_QUERY_PARAM_RE.test(String(name).trim());
+  return isSensitiveQueryParamName(name);
 }
 
 function isSecretFieldName(name: string): boolean {
@@ -173,10 +165,6 @@ function isSecretFieldName(name: string): boolean {
 
 function isAuthHeaderValue(value: string): boolean {
   return BEARER_OR_BASIC_VALUE_RE.test(value);
-}
-
-function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
 function sanitizeUrlInText(rawUrl: string): string {
@@ -1232,42 +1220,19 @@ export function writeOpenApiSpec(
   contract: ContractV02,
   options: WriteOpenApiOptions
 ): WriteOpenApiResult {
-  if (
-    !isRecord(options) ||
-    typeof options.outPath !== "string" ||
-    !options.outPath.trim() ||
-    options.outPath.includes("\0")
-  ) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeOpenApiSpec requires a valid non-empty outPath."
-    );
+  if (!isRecord(options)) {
+    throw new VibecodeError("CONTRACT_INVALID", "writeOpenApiSpec requires a valid non-empty outPath.");
   }
-
-  const result = exportOpenApiSpec(contract, options);
-  const resolvedOut = path.resolve(options.outPath.trim());
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportOpenApiResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeOpenApiSpec",
+    options.outPath,
+    () => {
+      result = exportOpenApiSpec(contract, options);
+      return result.content;
+    },
+    { label: "OpenAPI spec" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut

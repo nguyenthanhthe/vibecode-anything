@@ -114,6 +114,7 @@ const ctx: OracleContext = {
   target: baseUrl,
   cwd: workspaceDir,
   contract: loaded,
+  wcagLevel: "AA",
   strict: true,
   useCache: true
 };
@@ -515,8 +516,8 @@ writeClientCode(contract, "./generated/client.py", { format: "python", baseUrl: 
 console.log(formatPrettyClientExport(tsClient));
 
 const har = exportHarArchive(contract, { baseUrl: "http://127.0.0.1:8080" });
-writeHarArchive(contract, "./artifacts/replay.har", { baseUrl: "http://127.0.0.1:8080", pretty: true });
-console.log({ harEntries: har.exportedCount });
+const harWritten = writeHarArchive(contract, "./artifacts/replay.har", { baseUrl: "http://127.0.0.1:8080", pretty: true });
+console.log({ harEntries: har.exportedCount, outPath: harWritten.outPath });
 ```
 
 ---
@@ -567,8 +568,8 @@ const schemas = exportContractSchemas(contract, { format: "typescript", strict: 
 writeContractSchemas(contract, "./generated/contract-schemas.ts", { format: "typescript", strict: true });
 
 const bench = exportLoadSuite(contract, { format: "node-bench", baseUrl: "http://127.0.0.1:8080", strict: true });
-writeLoadSuite(contract, "./generated/load-bench.mjs", { format: "node-bench", strict: true });
-console.log({ schemas: schemas.schemaCount, loadScenarios: bench.scenarioCount });
+const benchWritten = writeLoadSuite(contract, "./generated/load-bench.mjs", { format: "node-bench", strict: true });
+console.log({ schemas: schemas.schemaCount, loadScenarios: bench.scenarioCount, outPath: benchWritten.outPath });
 ```
 
 ---
@@ -900,6 +901,7 @@ const compareOpts: CompareOptions = {
   cwd: process.cwd(),
   normalize,
   mode: "exact",
+  wcagLevel: "AA",
   strict: true,
   save: false
 };
@@ -1072,8 +1074,9 @@ const ingestOpts: IngestOptions = { domain: "api", flow: [workflow], baseUrl: "h
 const ingested = await ingest(ingestOpts);
 
 // `target` is optional in VerifyOptions & OracleContext when `targets` or callback-only steps cover domains; `fsDiff` enables CLI FS diffing and bypasses replay cache.
-const verifyOpts: VerifyOptions = { fsDiff: true, strict: true };
-const ctx: OracleContext = { targets: { api: "http://127.0.0.1:4000" }, vars: { WEBHOOK_SECRET: "demo-secret" }, fsDiff: verifyOpts.fsDiff };
+// `wcagLevel` ("AA" | "AAA") is also supported on VerifyOptions, OracleContext, RunLoopOptions, WatchOptions, and CompareOptions.
+const verifyOpts: VerifyOptions = { fsDiff: true, strict: true, wcagLevel: "AA" };
+const ctx: OracleContext = { targets: { api: "http://127.0.0.1:4000" }, vars: { WEBHOOK_SECRET: "demo-secret" }, fsDiff: verifyOpts.fsDiff, wcagLevel: verifyOpts.wcagLevel };
 console.log({ invariants: ingested.invariants.length, verifyHttpWorkflow: typeof verifyHttpWorkflow, hasTarget: Boolean(ctx.target) });
 ```
 
@@ -1104,7 +1107,7 @@ console.log(res.structuredContent);
 
 `vibecode_compare` performs an instant, zero-residue (`save: false` by default) live A/B comparison between `ref` and `target` / `targets` across all domains (including `cli`, `web`, `api`, `mcp`, and `stream`), mirroring `compareLiveTargets`:
 - **Required:** `ref` (`string`) plus `target` (`string`) and/or `targets` (`Record<Domain, string>`).
-- **Optional:** `domain`, `name`, `probes`, `noDefaultProbes`, `routes`, `crawlDepth` (`1..3`), `holdoutRoutes`, `endpoints`, `baseUrl`, `normalize` (`("crlf" | "ansi" | "timestamps" | "paths" | "trim")[]`), `mode` (`"exact" | "structural" | "functional" | "reskin"`), `concurrency` (`1..8`), `strict`, `save`, `force`, `noSpec`, `noReport`, `headers`, `storageState`, `vars`, `device`, `fsDiff`.
+- **Optional:** `domain`, `name`, `probes`, `noDefaultProbes`, `routes`, `crawlDepth` (`1..3`), `holdoutRoutes`, `endpoints`, `baseUrl`, `normalize` (`("crlf" | "ansi" | "timestamps" | "paths" | "trim")[]`), `mode` (`"exact" | "structural" | "functional" | "reskin"`), `wcagLevel` (`"AA" | "AAA"`, case-insensitive), `concurrency` (`1..8`), `strict`, `save`, `force`, `noSpec`, `noReport`, `headers`, `storageState`, `vars`, `device`, `fsDiff`.
 
 ### `structuredContent` Field Schemas for All 11 MCP Tools
 
@@ -1113,7 +1116,7 @@ console.log(res.structuredContent);
 | `vibecode_discover` | `tool` (`"vibecode_discover"`), `rootDir`, `frameworks`, `manifests`, `specs`, `routes`, `streamHints?`, `entrypoints`, `slices`, `commands`, `stats`, `warnings` (`string[]`) |
 | `vibecode_lock` | Check mode (`check: true`): `ok`, `tool` (`"vibecode_lock"`), `mode` (`"check"`), `exists`, `valid`, `contractTampered`, `sourceChanged`, `currentContractSha256?`, `lockedContractSha256?`, `currentSourceFingerprint?`, `lockedSourceFingerprint?`, `manifest?`, `issues` (`string[]`). Lock mode (supports `cli`, `web`, `api`, `mcp`, `stream`, `test`, `android`, `repo`): `ok`, `tool` (`"vibecode_lock"`), `mode` (`"lock"`), `manifest`, `contractPath`, `lockPath`, `specPath?`, `baselineReport?`, `warnings` (`string[]`), `nextSteps` (`string[]`) |
 | `vibecode_ingest` | `ok` (`true`), `command` (`"ingest"`), `domain` (`cli \| web \| api \| stream \| mcp \| test \| android \| repo \| ...`), `contractPath`, `specPath?`, `invariants` (`number`), `holdouts` (`number`), `warnings` (`Array<string \| Diagnostic>`) — `flow` accepts an object or non-empty workflow array (with `source` optional for API workflows) |
-| `vibecode_verify` | `schemaVersion`, `timestamp`, `passed`, `total`, `parity`, `compositeScore`, `hard` (`{ passed, failed, skipped, evaluated, total, parity }`), `soft` (`{ passed, warned, failed, skipped, evaluated, total, meanScore, parity }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `fixtureSummary?`, `results` (`Array<{ id, type, severity, status, score, failures?, reason?, repro?, durationMs }>`), `cacheBypassedReason?`, `note?`, `impact?`, `slices?`, `reportHtmlPath?` — accepts optional `fsDiff` (`boolean`) |
+| `vibecode_verify` | `schemaVersion`, `timestamp`, `passed`, `total`, `parity`, `compositeScore`, `hard` (`{ passed, failed, skipped, evaluated, total, parity }`), `soft` (`{ passed, warned, failed, skipped, evaluated, total, meanScore, parity }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `fixtureSummary?`, `results` (`Array<{ id, type, severity, status, score, failures?, reason?, repro?, durationMs }>`), `cacheBypassedReason?`, `note?`, `impact?`, `slices?`, `reportHtmlPath?` — accepts optional `fsDiff` (`boolean`) and `wcagLevel` (`"AA" \| "AAA"`, case-insensitive) |
 | `vibecode_compare` | `ok`, `command` (`"compare"`), `domain`, `ref`, `target`, `saved`, `contractPath?`, `specPath?`, `reportHtmlPath?`, `normalize` (`NormalizeMode[]`), `durationMs`, `summary` (`{ total, visible, holdouts, passed, failed, warned, skipped, parity, compositeScore }`), `gate` (`GateStatus`), `nextAction`, `antiCheat?`, `warnings` (`Diagnostic[]`), `results` (`InvariantResult[]`) |
 | `vibecode_status` | `ok` (`true`), `command` (`"status"`), `contract` (`{ exists: false, error? }` or `{ exists: true, schemaVersion, name, domains, sources, invariants, holdouts, hard, soft, thresholds, slices? }`), `adapters`, `lastReport` (`null` or `{ timestamp, gate, hard, soft, compositeScore, parity, nextAction }`), `trends?` |
 | `vibecode_diff` | Single invariant (`invariantId`): sanitized `InvariantResult` (`id`, `type`, `severity`, `status`, `score`, `failures?`, `reason?`, `diff?`, `repro?`, `metrics?`, `durationMs`). Baseline diff (`baselinePath`): `ok`, `tool` (`"vibecode_diff"`), `mode` (`"baseline"`), `strict`, `baselineTimestamp`, `currentTimestamp`, `baselineParity`, `currentParity`, `parityDelta`, `baselineGate`, `currentGate`, `regressed`, `regressions`, `fixes`, `unchangedFailures`, `added`, `removed`, `markdownSummary` |
@@ -1126,7 +1129,7 @@ console.log(res.structuredContent);
 
 ## Complete Exports Reference (`src/index.ts`)
 
-All symbols below are exported from the public `"vibecode-anything"` entry point (`src/index.ts`). Internal core modules (such as `src/core/net-security.ts` and `src/core/http-client.ts`) are internal engine primitives and are not exported from `"vibecode-anything"`.
+All symbols below are exported from the public `"vibecode-anything"` entry point (`src/index.ts`). Internal core modules (such as `src/core/net-security.ts` and `src/core/http-client.ts`) are internal engine primitives and are not exported from `"vibecode-anything"`. Notable Cycle 9 field additions: `ExportLoadResult.outPath?: string`, `ExportHarResult.outPath?: string`, `JsonPathQueryResult.blocked?: boolean` (set when prototype-pollution paths are rejected), and `wcagLevel?: WcagLevel` on `VerifyOptions`, `OracleContext`, `RunLoopOptions`, `WatchOptions`, and `CompareOptions`.
 
 | Category | Exported Functions & Constants | Key Exported Types |
 | --- | --- | --- |
@@ -1141,7 +1144,7 @@ All symbols below are exported from the public `"vibecode-anything"` entry point
 | **Workspace & Store** | `CONTRACT_DIR`, `CONTRACT_FILE`, `SPEC_FILE`, `HOLDOUTS_FILE`, `LAST_REPORT_FILE`, `REPORT_HTML_FILE`, `HISTORY_FILE`, `ARTIFACTS_DIR`, `CACHE_DIR`, `resolveWorkspace`, `resolveHoldoutVaultPath`, `ensureDir`, `artifactPath`, `saveArtifact`, `readContract`, `readContractWithHoldouts`, `readRawContract`, `readHoldouts`, `writeContract`, `readLastReport`, `writeLastReport` | `WorkspacePaths`, `ContractV02`, `Invariant` |
 | **Schema, Lint & Compose** | `SCHEMA_VERSION`, `VALID_DOMAINS`, `VALID_SEVERITIES`, `VALID_SLICE_STATUSES`, `VALID_TYPES`, `VALID_INVARIANT_TYPES`, `VALID_UI_STATE_CHECK_KINDS`, `makeDefaultContract`, `normalizeContract`, `validateContract`, `assertValidContract`, `queryJsonPath`, `validateJsonSchema`, `lintContract`, `formatPrettyLint`, `mergeContracts`, `diffContracts`, `formatPrettyContractDiff`, `renderContractDiffMarkdown` | `ValidationResult`, `ValidationError`, `JsonSchema`, `JsonPathAssertion`, `JsonPathQueryResult`, `ContractLintIssue`, `ContractLintOptions`, `ContractLintReport`, `FormatPrettyLintOptions`, `LintSeverity`, `MergeContractsOptions`, `MergeContractsResult`, `ContractInvariantModification`, `ContractDiffResult`, `FormatPrettyContractDiffOptions` |
 | **Incremental Slices & Scheduler** | `deriveDefaultSlices`, `getContractSlices`, `addOrUpdateSlice`, `resolveSliceInvariants`, `summarizeSlices`, `updateSliceProgress`, `DEFAULT_VERIFY_CONCURRENCY`, `MAX_VERIFY_CONCURRENCY`, `normalizeConcurrency`, `runBoundedParallel` | `ContractSlice`, `SliceStatus`, `SliceSummary`, `BoundedParallelOptions` |
-| **Semantic Visual & Responsive** | `VALID_VERIFY_MODES`, `applyVerifyModeToInvariant`, `auditWcagContrast`, `computeContrastRatio`, `computeRelativeLuminance`, `extractDesignTokens`, `formatPrettyWcagAudit`, `parseHexColor`, `rgbToHex`, `DEFAULT_RESPONSIVE_VIEWPORTS`, `auditResponsiveViewport`, `auditResponsiveViewports`, `detectClippedOrTinyTargets`, `detectElementOverlaps`, `detectHorizontalOverflow`, `extractResponsiveSnapshotFromHtml`, `formatPrettyResponsive` | `DesignTokenReport`, `RgbColor`, `SemanticModeDecision`, `VerifyMode`, `WcagContrastAuditReport`, `WcagContrastViolation`, `WcagLevel`, `ResponsiveAuditOptions`, `ResponsiveAuditReport`, `ResponsiveElementBox`, `ResponsiveIssue`, `ResponsiveIssueKind`, `ResponsiveViewportName`, `ResponsiveViewportSnapshot`, `ResponsiveViewportSpec`, `ViewportAuditResult` |
+| **Semantic Visual & Responsive** | `VALID_VERIFY_MODES`, `VALID_WCAG_LEVELS`, `applyVerifyModeToInvariant`, `auditWcagContrast`, `computeContrastRatio`, `computeRelativeLuminance`, `extractDesignTokens`, `formatPrettyWcagAudit`, `normalizeWcagLevel`, `parseHexColor`, `rgbToHex`, `DEFAULT_RESPONSIVE_VIEWPORTS`, `auditResponsiveViewport`, `auditResponsiveViewports`, `detectClippedOrTinyTargets`, `detectElementOverlaps`, `detectHorizontalOverflow`, `extractResponsiveSnapshotFromHtml`, `formatPrettyResponsive` | `DesignTokenReport`, `RgbColor`, `SemanticModeDecision`, `VerifyMode`, `WcagContrastAuditReport`, `WcagContrastViolation`, `WcagLevel`, `ResponsiveAuditOptions`, `ResponsiveAuditReport`, `ResponsiveElementBox`, `ResponsiveIssue`, `ResponsiveIssueKind`, `ResponsiveViewportName`, `ResponsiveViewportSnapshot`, `ResponsiveViewportSpec`, `ViewportAuditResult` |
 | **Plugin SDK** | `DEFAULT_PLUGIN_TIMEOUT_MS`, `MAX_PLUGIN_TIMEOUT_MS`, `MIN_PLUGIN_TIMEOUT_MS`, `PluginRegistry`, `RESERVED_CORE_DOMAINS`, `RESERVED_CORE_INVARIANT_TYPES`, `loadLocalPlugins`, `runWithPluginTimeout`, `createDefaultPluginRegistry`, `ndjsonSummaryReporterPlugin`, `stateFileDiffOraclePlugin`, `svgA11yOraclePlugin` | `IngestorPlugin`, `LoadLocalPluginsOptions`, `LoadLocalPluginsResult`, `OraclePlugin`, `PluginKind`, `PluginSummary`, `RegisterPluginOptions`, `ReporterPlugin`, `VibecodePlugin` |
 | **Watch, Impact, Discovery, Lock, Doctor, Setup & MCP** | `startWatch`, `formatWatchEvent`, `formatPrettyWatchEvent`, `MAX_IMPACT_GRAPH_FILES`, `MAX_IMPACT_FILE_BYTES`, `MAX_IMPACT_FILES_INPUT`, `getGitChangedFiles`, `extractLocalImportSpecifiers`, `isImportGraphTruncated`, `buildLocalImportGraph`, `collectTransitiveImporters`, `analyzeImpact`, `formatPrettyImpact`, `MAX_ROUTE_FILE_BYTES`, `extractFileSystemRoutes`, `extractRoutesFromSource`, `extractStreamHintsFromSource`, `safeReadTextFile`, `DEFAULT_MAX_DEPTH`, `DEFAULT_MAX_FILES`, `IGNORED_DISCOVERY_DIRS`, `MAX_ALLOWED_DEPTH`, `MAX_ALLOWED_FILE_BYTES`, `MAX_ALLOWED_FILES`, `discoverProject`, `formatPrettyDiscovery`, `LOCK_FILE`, `autoInferLockTarget`, `checkLockStatus`, `computeCanonicalContractSha256`, `computeFileSha256`, `computeWorkspaceFingerprint`, `formatPrettyLock`, `formatPrettyLockCheck`, `lockProject`, `readLockManifest`, `redactLockValue`, `resolveLockPath`, `runDoctor`, `formatPrettyDoctor`, `extractSkillVersion`, `isSkillVersionStale`, `SUPPORTED_CLIENTS`, `runSetup`, `createMcpServer`, `PACKAGE_VERSION` | `WatchOptions`, `WatchDeps`, `WatchHandle`, `WatchRunEvent`, `WatchRunReason`, `WatchFsWatcher`, `FormatPrettyWatchOptions`, `ImpactFallbackReason`, `InvariantImpactMatch`, `ImpactAnalysisOptions`, `ImpactAnalysisReport`, `GitChangedFilesOptions`, `DiscoveredRoute`, `DiscoveredStreamHint`, `RouteKind`, `StreamHintKind`, `DiscoverProjectOptions`, `DiscoveredEntrypoint`, `DiscoveredFramework`, `DiscoveredManifest`, `DiscoveredSliceSuggestion`, `DiscoveredSpec`, `DiscoveryCommandSuggestion`, `DiscoveryScanStats`, `EntrypointKind`, `FormatPrettyDiscoveryOptions`, `FrameworkCategory`, `FrameworkEcosystem`, `ManifestKind`, `ProjectDiscoveryReport`, `SpecKind`, `FormatPrettyLockOptions`, `LockBaselineGate`, `LockCheckResult`, `LockDeps`, `LockDiscoverHint`, `LockManifest`, `LockProjectOptions`, `LockProjectResult`, `DoctorOptions`, `DoctorDeps`, `DoctorReport`, `DoctorCheck`, `DoctorCheckStatus`, `DoctorAgentEntry`, `DoctorAgentsSummary`, `FormatPrettyDoctorOptions`, `BinaryProbeResult`, `SetupOptions`, `SetupReport`, `McpServerOptions`, `McpServerDeps`, `McpServerInstance` |
 | **Diagnostics, Strength Audit & Trends** | `computeSpatialQuadrantHeatmap`, `computeSpatialHeatmapFromFiles`, `computeBBoxShiftVectors`, `classifyFailure`, `buildRepairBrief`, `diagnoseReport`, `formatPrettyDiagnosis`, `detectNondeterminismKinds`, `synthesizeNormalizeRules`, `analyzeFlakes`, `formatPrettyFlake`, `DEFAULT_MAX_HARDENING_BRIEF_CHARS`, `DEFAULT_MIN_STRENGTH_SCORE`, `scoreToGrade`, `auditContractStrength`, `formatPrettyMutationAudit`, `TRENDS_FILE`, `MAX_TREND_ENTRIES`, `MAX_TRENDS_FILE_BYTES`, `DEFAULT_TREND_WINDOW`, `DEFAULT_MAX_TREND_BRIEF_CHARS`, `renderSparkline`, `buildTrendEntry`, `readTrendEntries`, `appendTrendEntry`, `analyzeTrends`, `formatPrettyTrends` | `SpatialCell`, `SpatialHeatmapOptions`, `SpatialHeatmapResult`, `SpatialQuadrantId`, `BBoxShiftVector`, `DiagnoseReportOptions`, `DiagnosisConfidence`, `DiagnosisItem`, `DiagnosisReport`, `FailureCategory`, `FailureClassification`, `FormatPrettyDiagnosisOptions`, `AnalyzeFlakesOptions`, `FlakeAnalysisReport`, `FlakeClassification`, `FormatPrettyFlakeOptions`, `InvariantFlakeReport`, `NondeterminismKind`, `SuggestedNormalizeRule`, `StrengthGrade`, `MutationRiskSeverity`, `MutationRisk`, `InvariantStrengthScore`, `MutationAuditOptions`, `MutationAuditReport`, `TrendInvariantSample`, `TrendEntry`, `HotspotEntry`, `LatencyDriftSummary`, `TrendDirection`, `TrendReport`, `RecordTrendOptions`, `AnalyzeTrendsOptions`, `FormatPrettyTrendsOptions` |

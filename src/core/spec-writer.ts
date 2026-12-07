@@ -1,6 +1,5 @@
-import fs from "node:fs";
 import path from "node:path";
-import { ensureDir, resolveWorkspace } from "./store.js";
+import { resolveWorkspace, writeTextFileAtomically } from "./store.js";
 import {
   defineOwnProp,
   isForbiddenObjectKey,
@@ -115,6 +114,8 @@ function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean
 
 const MAX_PLUGIN_SPEC_DEPTH = 16;
 const UI_VARS_TEMPLATE_RE = /^\{\{\s*vars\.[A-Za-z0-9_.-]+\s*\}\}$/;
+const WORKFLOW_TEMPLATE_PART_RE = /\{\{\s*(?:vars|steps|callback)\.[^{}\r\n]{1,128}\}\}/g;
+const WORKFLOW_TEMPLATE_ONLY_RE = /^\{\{\s*(?:vars|steps|callback)\.[^{}\r\n]{1,128}\}\}$/;
 const SPLIT_SECRET_CLI_FLAGS = new Set([
   "--token",
   "--api-key",
@@ -280,19 +281,153 @@ function redactWebFlowStepsForSpec(steps: unknown[]): unknown[] {
   });
 }
 
+function redactWorkflowText(raw: string): string {
+  let out = "";
+  let last = 0;
+  WORKFLOW_TEMPLATE_PART_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = WORKFLOW_TEMPLATE_PART_RE.exec(raw)) !== null) {
+    if (match.index > last) {
+      out += redactSensitiveText(raw.slice(last, match.index));
+    }
+    out += match[0];
+    last = match.index + match[0].length;
+  }
+  if (last === 0) return redactSensitiveText(raw);
+  if (last < raw.length) out += redactSensitiveText(raw.slice(last));
+  return out;
+}
+
+function maskWorkflowSecretValue(value: unknown): unknown {
+  if (typeof value !== "string") return "[REDACTED]";
+  const trimmed = value.trim();
+  if (WORKFLOW_TEMPLATE_ONLY_RE.test(trimmed)) return trimmed;
+  WORKFLOW_TEMPLATE_PART_RE.lastIndex = 0;
+  if (WORKFLOW_TEMPLATE_PART_RE.test(value)) {
+    let out = "";
+    let last = 0;
+    WORKFLOW_TEMPLATE_PART_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = WORKFLOW_TEMPLATE_PART_RE.exec(value)) !== null) {
+      if (match.index > last) {
+        const chunk = value.slice(last, match.index);
+        out += /^[ \t]*(?:Bearer|Basic|Token|ApiKey)?[ \t]*$/i.test(chunk) ? chunk : "[REDACTED]";
+      }
+      out += match[0];
+      last = match.index + match[0].length;
+    }
+    if (last < value.length) {
+      const tail = value.slice(last);
+      out += /^[ \t]*$/.test(tail) ? tail : "[REDACTED]";
+    }
+    return out;
+  }
+  return "[REDACTED]";
+}
+
+function redactWorkflowValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") return redactWorkflowText(value);
+  if (typeof value === "number") return Number.isFinite(value) ? value : "[NonFiniteNumber]";
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_PLUGIN_SPEC_DEPTH) return "[Truncated]";
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactWorkflowValue(item, depth + 1, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc || !("value" in desc) || desc.value === undefined) continue;
+      const safeKey = redactWorkflowText(key);
+      if (isForbiddenObjectKey(safeKey)) continue;
+      if (isSensitiveKeyName(key) || isSensitiveHeaderName(key)) {
+        defineOwnProp(out, safeKey, maskWorkflowSecretValue(desc.value));
+      } else {
+        defineOwnProp(out, safeKey, redactWorkflowValue(desc.value, depth + 1, seen));
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function redactWorkflowJsonPaths(rawPaths: unknown): unknown {
+  if (!Array.isArray(rawPaths)) return redactWorkflowValue(rawPaths);
+  return rawPaths.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return redactWorkflowValue(entry);
+    }
+    const rawRec = entry as Record<string, unknown>;
+    const pathStr = typeof rawRec.path === "string" ? rawRec.path : "";
+    const sensitive = pathStr ? isSensitiveJsonPath(pathStr) : false;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(rawRec)) {
+      if (isForbiddenObjectKey(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(rawRec, key);
+      if (!desc || !("value" in desc) || desc.value === undefined) continue;
+      if (key === "path") {
+        defineOwnProp(out, "path", typeof desc.value === "string" ? redactWorkflowText(desc.value) : redactWorkflowValue(desc.value));
+      } else if ((key === "equals" || key === "matches") && sensitive) {
+        defineOwnProp(out, key, maskWorkflowSecretValue(desc.value));
+      } else {
+        defineOwnProp(out, key, redactWorkflowValue(desc.value));
+      }
+    }
+    return out;
+  });
+}
+
 function redactWorkflowHmacForSpec(rawHmac: unknown): unknown {
   if (!rawHmac || typeof rawHmac !== "object" || Array.isArray(rawHmac)) {
-    return redactPluginSpecValue(rawHmac);
+    return redactWorkflowValue(rawHmac);
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rawHmac as Record<string, unknown>)) {
     if (isForbiddenObjectKey(k) || v === undefined) continue;
     if (k === "secret") {
-      defineOwnProp(out, "secret", maskUiStateValue(v));
+      defineOwnProp(out, "secret", maskWorkflowSecretValue(v));
     } else if (k === "secretVar" && typeof v === "string") {
       defineOwnProp(out, "secretVar", v);
     } else {
-      defineOwnProp(out, k, redactPluginSpecValue(v));
+      defineOwnProp(out, k, redactWorkflowValue(v));
+    }
+  }
+  return out;
+}
+
+function redactWorkflowPollForSpec(rawPoll: unknown): unknown {
+  if (!rawPoll || typeof rawPoll !== "object" || Array.isArray(rawPoll)) {
+    return redactWorkflowValue(rawPoll);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawPoll as Record<string, unknown>)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "untilJsonPath") {
+      defineOwnProp(out, k, redactWorkflowJsonPaths(v));
+    } else {
+      defineOwnProp(out, k, redactWorkflowValue(v));
+    }
+  }
+  return out;
+}
+
+function redactWorkflowExpectedForSpec(rawExpected: unknown): unknown {
+  if (!rawExpected || typeof rawExpected !== "object" || Array.isArray(rawExpected)) {
+    return redactWorkflowValue(rawExpected);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawExpected as Record<string, unknown>)) {
+    if (isForbiddenObjectKey(k) || v === undefined) continue;
+    if (k === "headers" && v && typeof v === "object" && !Array.isArray(v)) {
+      defineOwnProp(out, "headers", redactSpecHeaders(v as Record<string, string>));
+    } else if (k === "jsonPaths") {
+      defineOwnProp(out, "jsonPaths", redactWorkflowJsonPaths(v));
+    } else {
+      defineOwnProp(out, k, redactWorkflowValue(v));
     }
   }
   return out;
@@ -300,43 +435,46 @@ function redactWorkflowHmacForSpec(rawHmac: unknown): unknown {
 
 function redactWorkflowStepsForSpec(steps: unknown[]): unknown[] {
   return steps.map((step) => {
-    if (!step || typeof step !== "object" || Array.isArray(step)) return step;
-    const rec = { ...(step as Record<string, unknown>) };
-    if (typeof rec.path === "string") {
-      rec.path = redactSensitiveText(rec.path);
-    }
-    if (typeof rec.url === "string") {
-      rec.url = redactSensitiveText(rec.url);
-    }
-    if (rec.query && typeof rec.query === "object" && !Array.isArray(rec.query)) {
-      rec.query = redactSpecQuery(rec.query as Record<string, unknown>);
-    }
-    if (rec.headers && typeof rec.headers === "object" && !Array.isArray(rec.headers)) {
-      rec.headers = redactSpecHeaders(rec.headers as Record<string, string>);
-    }
-    if (rec.body !== undefined) {
-      rec.body = typeof rec.body === "string" ? redactSensitiveText(rec.body) : redactPluginSpecValue(rec.body);
-    }
-    if (rec.poll !== undefined) {
-      rec.poll = redactPluginSpecValue(rec.poll);
-    }
-    if (rec.hmacSign !== undefined) {
-      rec.hmacSign = redactWorkflowHmacForSpec(rec.hmacSign);
-    }
-    if (rec.callback && typeof rec.callback === "object" && !Array.isArray(rec.callback)) {
-      const cb = { ...(rec.callback as Record<string, unknown>) };
-      if (typeof cb.path === "string") cb.path = redactSensitiveText(cb.path);
-      if (cb.hmac !== undefined) cb.hmac = redactWorkflowHmacForSpec(cb.hmac);
-      rec.callback = cb;
-    }
-    if (rec.expected && typeof rec.expected === "object" && !Array.isArray(rec.expected)) {
-      const exp = { ...(rec.expected as Record<string, unknown>) };
-      if (exp.headers && typeof exp.headers === "object" && !Array.isArray(exp.headers)) {
-        exp.headers = redactSpecHeaders(exp.headers as Record<string, string>);
+    if (!step || typeof step !== "object" || Array.isArray(step)) return redactWorkflowValue(step);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(step as Record<string, unknown>)) {
+      if (isForbiddenObjectKey(k) || v === undefined) continue;
+      if (k === "path" && typeof v === "string") {
+        defineOwnProp(out, "path", redactWorkflowText(v));
+      } else if (k === "url" && typeof v === "string") {
+        defineOwnProp(out, "url", redactWorkflowText(v));
+      } else if (k === "query" && v && typeof v === "object" && !Array.isArray(v)) {
+        defineOwnProp(out, "query", redactSpecQuery(v as Record<string, unknown>));
+      } else if (k === "headers" && v && typeof v === "object" && !Array.isArray(v)) {
+        defineOwnProp(out, "headers", redactSpecHeaders(v as Record<string, string>));
+      } else if (k === "body") {
+        defineOwnProp(out, "body", redactWorkflowValue(v));
+      } else if (k === "poll") {
+        defineOwnProp(out, "poll", redactWorkflowPollForSpec(v));
+      } else if (k === "hmacSign") {
+        defineOwnProp(out, "hmacSign", redactWorkflowHmacForSpec(v));
+      } else if (k === "callback" && v && typeof v === "object" && !Array.isArray(v)) {
+        const cbOut: Record<string, unknown> = {};
+        for (const [ck, cv] of Object.entries(v as Record<string, unknown>)) {
+          if (isForbiddenObjectKey(ck) || cv === undefined) continue;
+          if (ck === "path" && typeof cv === "string") {
+            defineOwnProp(cbOut, "path", redactWorkflowText(cv));
+          } else if (ck === "hmac") {
+            defineOwnProp(cbOut, "hmac", redactWorkflowHmacForSpec(cv));
+          } else if (ck === "expected") {
+            defineOwnProp(cbOut, "expected", redactWorkflowExpectedForSpec(cv));
+          } else {
+            defineOwnProp(cbOut, ck, redactWorkflowValue(cv));
+          }
+        }
+        defineOwnProp(out, "callback", cbOut);
+      } else if (k === "expected") {
+        defineOwnProp(out, "expected", redactWorkflowExpectedForSpec(v));
+      } else {
+        defineOwnProp(out, k, redactWorkflowValue(v));
       }
-      rec.expected = exp;
     }
-    return rec;
+    return out;
   });
 }
 
@@ -720,7 +858,7 @@ function renderWorkflowStepCapabilities(lines: string[], steps: unknown[]): void
         ? step.path
         : "/";
     lines.push(
-      `  - ${inlineCode(redactSensitiveText(stepId))} (${inlineCode(`${method} ${redactSensitiveText(stepPath)}`)}): ${badges.join(" ")}`
+      `  - ${inlineCode(redactSensitiveText(stepId))} (${inlineCode(`${method} ${redactWorkflowText(stepPath)}`)}): ${badges.join(" ")}`
     );
   }
 }
@@ -1503,15 +1641,6 @@ export function writeSpecFile(workspaceDir: string, options: WriteSpecOptions): 
   const outPath = options.outPath
     ? path.resolve(workspaceDir, options.outPath)
     : resolveWorkspace(workspaceDir).specPath;
-  ensureDir(path.dirname(outPath));
   const md = buildSpecMarkdown(options.contract, options.holdoutCount);
-  const tmp = `${outPath}.tmp`;
-  try {
-    fs.writeFileSync(tmp, md, "utf8");
-    fs.renameSync(tmp, outPath);
-  } catch (err: unknown) {
-    fs.rmSync(tmp, { force: true });
-    throw err;
-  }
-  return outPath;
+  return writeTextFileAtomically(outPath, md);
 }

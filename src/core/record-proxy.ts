@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -6,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import zlib from "node:zlib";
 import { VibecodeError, errorMessage } from "./errors.js";
+import { writeTextFileAtomically } from "./store.js";
 import {
   createPinnedDnsLookup,
   isBlockedMetadataOrLinkLocalIp,
@@ -1102,6 +1102,10 @@ function createRecordingProxyCore(
         cleanupProxyReq();
         activeStreamFlushers.delete(flushOnShutdown);
         if (!settled) {
+          if (res.headersSent || responseBodySize > 0) {
+            flushExchange({ forceTruncated: true, notify: true });
+            return;
+          }
           settled = true;
           const safeMsg =
             sanitizeSingleLine(scrubText(errorMessage(err), cfg.vars), 240) || "Upstream response stream error";
@@ -1157,6 +1161,12 @@ function createRecordingProxyCore(
       upstreamRes.on("end", () => {
         cleanupProxyReq();
         flushExchange({ notify: true });
+      });
+
+      upstreamRes.on("close", () => {
+        if (settled) return;
+        cleanupProxyReq();
+        flushExchange({ forceTruncated: true, notify: true });
       });
     });
 
@@ -1474,48 +1484,14 @@ export function buildHarFromRecorded(
   };
 }
 
-function writeHarAtomically(outPath: string, rawOut: string | undefined, cwd: string, content: string): void {
+function writeHarAtomically(_outPath: string, rawOut: string | undefined, cwd: string, content: string): void {
   const verifiedOutPath = resolveSafeRecordOutPath(rawOut, cwd);
-  const parentDir = path.dirname(verifiedOutPath);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const noFollowFlag =
-    typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(verifiedOutPath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
-  );
-
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(
-      tmpPath,
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollowFlag,
-      0o644
-    );
-    fs.writeFileSync(fd, content, "utf8");
-    fs.closeSync(fd);
-    fd = null;
-    // Re-verify outPath immediately prior to rename to block TOCTOU symlink swaps.
-    resolveSafeRecordOutPath(rawOut, cwd);
-    fs.renameSync(tmpPath, verifiedOutPath);
-  } catch (err: unknown) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
+  writeTextFileAtomically(verifiedOutPath, content, {
+    mode: 0o644,
+    beforeRename: () => {
+      resolveSafeRecordOutPath(rawOut, cwd);
     }
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
+  });
 }
 
 function countUniqueRoutes(exchanges: readonly RecordedExchange[]): number {

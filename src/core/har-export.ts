@@ -1,9 +1,16 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
 import http from "node:http";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
 import { compileMockRoutes } from "./mock-server.js";
+import {
+  ANSI,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths,
+  styleAnsi
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type { ContractV02, Invariant, JsonPathAssertion, JsonSchema } from "./types.js";
 
@@ -21,6 +28,7 @@ export interface ExportHarResult {
   exportedCount: number;
   skippedCount: number;
   warnings: string[];
+  outPath?: string;
 }
 
 interface HarNameValue {
@@ -117,23 +125,15 @@ const MAX_BODY_DEPTH = 32;
 const MAX_PRETTY_ENTRIES = 20;
 const MAX_PRETTY_WARNINGS = 10;
 
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 const TRANSPORT_SKIP_HEADERS = new Set<string>(["content-length", "transfer-encoding", "connection"]);
 const BODY_FORBIDDEN_METHODS = new Set<string>(["GET", "HEAD"]);
 const HEADER_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HTTP_METHOD_TOKEN_RE = /^[A-Z][A-Z0-9!#$%&'*+\-.^_`|~]*$/;
 
-const SENSITIVE_HEADER_NAME_RE =
-  /(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|api[-_]?key|apikey|token|secret|bearer|csrf|xsrf|password|passwd|passphrase|credential|private[-_]?key|session[-_]?id|jwt|(?:^|[-_])auth(?:$|[-_]))/i;
-
-const EXTRA_SENSITIVE_QUERY_RE =
-  /(?:token|api[-_]?key|apikey|secret|password|passwd|passphrase|jwt|session[-_]?id|private[-_]?key|authorization|cookie|csrf|xsrf|bearer|credential|(?:^|[-_])(?:auth|sig|signature)(?:$|[-_]))/i;
-
 const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf)/i;
 
 const AUTH_SCHEME_VALUE_RE = /^(?:\s*(?:bearer|basic|token|digest|apikey)\s+\S+)|\bbearer\s+\S+/i;
-const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
@@ -143,39 +143,24 @@ const INLINE_SCHEME_TOKEN_RE =
 const INLINE_DIGEST_TOKEN_RE =
   /\b(Digest)\s+(?:[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*")(?:\s*,\s*[A-Za-z0-9_-]+=(?:[^\s,"'`<>]+|"[^"]*"))*|[A-Za-z0-9._~+/:-]{6,}={0,2})/gi;
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 interface SanitizeDiagnostics {
   hadCircular: boolean;
   hadDepthLimit: boolean;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || SENSITIVE_HEADER_NAME_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
   const trimmed = String(name).trim();
   return (
     isSensitiveQueryParam(trimmed) ||
-    EXTRA_SENSITIVE_QUERY_RE.test(trimmed) ||
+    isSensitiveQueryParamName(trimmed) ||
     isSensitiveHeaderName(trimmed)
   );
 }
@@ -191,10 +176,6 @@ function isSecretFieldName(name: string): boolean {
 
 function hasAuthSchemeValue(value: string): boolean {
   return AUTH_SCHEME_VALUE_RE.test(value);
-}
-
-function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
 function sanitizeUrlInText(rawUrl: string): string {
@@ -1110,43 +1091,23 @@ export function writeHarArchive(
   outPath: string,
   options: ExportHarOptions = {}
 ): ExportHarResult {
-  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0")) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeHarArchive requires a valid non-empty outPath without NUL bytes."
-    );
-  }
-
-  const result = exportHarArchive(contract, options);
-  const resolvedOut = path.resolve(outPath.trim());
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportHarResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeHarArchive",
+    outPath,
+    () => {
+      result = exportHarArchive(contract, options);
+      return result.content;
+    },
+    { label: "HAR archive" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
-
-  return result;
+  return {
+    ...result,
+    outPath: resolvedOut
+  };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function methodColor(method: string): string {
   switch (method.toUpperCase()) {
@@ -1185,8 +1146,12 @@ export function formatPrettyHarExport(
   const specLabel = style("W3C HAR 1.2", ANSI.bold, useColor);
   lines.push(`${banner} ${specLabel}`);
 
-  if (typeof outPath === "string" && outPath.trim().length > 0) {
-    lines.push(`Output:          ${sanitizeSingleLine(outPath)}`);
+  const effectiveOut =
+    (typeof outPath === "string" && outPath.trim()) ||
+    (typeof result.outPath === "string" && result.outPath.trim()) ||
+    "";
+  if (effectiveOut) {
+    lines.push(`Output:          ${sanitizeSingleLine(effectiveOut)}`);
   }
 
   const totalBytes = Buffer.byteLength(result.content || "", "utf8");

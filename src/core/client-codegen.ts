@@ -1,7 +1,15 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
+import {
+  ANSI,
+  FORBIDDEN_OBJECT_KEYS as FORBIDDEN_KEYS,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths,
+  styleAnsi
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type { ContractV02, Invariant, JsonSchema } from "./types.js";
 
@@ -46,7 +54,6 @@ const SUPPORTED_HTTP_METHODS = new Set<string>([
   "OPTIONS"
 ]);
 const BODY_HTTP_METHODS = new Set<string>(["POST", "PUT", "PATCH", "DELETE"]);
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 const HEADER_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 const SENSITIVE_HEADER_RE =
@@ -59,7 +66,6 @@ const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|authorization|cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf)/i;
 
 const AUTH_SCHEME_VALUE_RE = /^\s*(?:bearer|basic|token|digest|apikey)\s+\S+/i;
-const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const INLINE_BEARER_TOKEN_RE = /\b(Bearer)\s+[^\s"'`<>]+/gi;
@@ -107,15 +113,6 @@ const GO_RESERVED_WORDS = new Set<string>([
   "Error", "String"
 ]);
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
-
 type ResponseKind = "json" | "text" | "void";
 
 interface NormalizedEndpoint {
@@ -137,27 +134,23 @@ interface NormalizedEndpoint {
   pascalBaseName: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
-
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
-  return isSensitiveHeader(trimmed) || SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed) || SENSITIVE_HEADER_RE.test(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
   const trimmed = String(name).trim();
   return (
     isSensitiveQueryParam(trimmed) ||
+    isSensitiveQueryParamName(trimmed) ||
     SENSITIVE_QUERY_RE.test(trimmed) ||
     isSensitiveHeaderName(trimmed)
   );
@@ -174,10 +167,6 @@ function isSecretFieldName(name: string): boolean {
 
 function isAuthSchemeValue(value: string): boolean {
   return AUTH_SCHEME_VALUE_RE.test(value);
-}
-
-function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT_PATH]");
 }
 
 function sanitizeUrlInText(rawUrl: string): string {
@@ -2724,54 +2713,23 @@ export function writeClientCode(
   outPath: string,
   options: ExportClientOptions = {}
 ): ExportClientResult {
-  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0")) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeClientCode requires a valid non-empty outPath without NUL bytes."
-    );
-  }
-
-  const trimmedPath = outPath.trim();
-  const resolvedOut = path.resolve(trimmedPath);
-  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeClientCode outPath must point to a file, not a directory."
-    );
-  }
-
-  const result = exportClientCode(contract, options);
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportClientResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeClientCode",
+    outPath,
+    () => {
+      result = exportClientCode(contract, options);
+      return result.content;
+    },
+    { label: "client code" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 /**
  * Render a pure ASCII/ANSI terminal summary for a client SDK export with zero raw secrets or vault paths.

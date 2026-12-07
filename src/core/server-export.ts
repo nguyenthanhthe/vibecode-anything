@@ -1,8 +1,17 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { VibecodeError } from "./errors.js";
 import { queryJsonPath, validateJsonSchema } from "./schema.js";
+import {
+  ANSI,
+  escapeHtml as sharedEscapeHtml,
+  escapeHtmlText as sharedEscapeHtmlText,
+  isForbiddenObjectKey,
+  isRecordSafe,
+  isSensitiveHeaderName as sharedIsSensitiveHeaderName,
+  isSensitiveQueryParamName,
+  redactVaultPaths as sharedRedactVaultPaths,
+  styleAnsi
+} from "./security.js";
+import { writeExportOutputFile } from "./store.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import type {
   ContractV02,
@@ -46,7 +55,6 @@ const SUPPORTED_HTTP_METHODS = new Set<string>([
   "OPTIONS"
 ]);
 const BODY_HTTP_METHODS = new Set<string>(["POST", "PUT", "PATCH", "DELETE"]);
-const FORBIDDEN_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 const TRANSPORT_SKIP_HEADERS = new Set<string>([
   "content-length",
   "transfer-encoding",
@@ -109,7 +117,6 @@ const SECRET_FIELD_NAME_RE =
   /(?:password|passwd|passphrase|secret|token|apikey|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|session[_-]?id|jwt|credentials?|bearer|csrf|xsrf|hmac|signature|auth(?:orization|entication|[_-]?(?:token|header|key|secret|code|pass))|(?:^|[_-])auth(?:$|[_-]))/i;
 
 const AUTH_SCHEME_VALUE_RE = /\b(?:bearer|basic|token|digest|apikey|hmac)\s+\S+/i;
-const VAULT_PATH_RE = /(?:~|[A-Za-z]:)?[^\s"'`<>()[\]{}]*\.vibecode-vault[^\s"'`<>()[\]{}]*/gi;
 const URL_IN_TEXT_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/g;
 const URL_BASIC_AUTH_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'`<>]+)@/g;
 const PROTO_REL_BASIC_AUTH_RE = /(^|[\s"'`(])(\/\/)([^/\s"'`<>]+:[^/\s"'`<>]+)@/g;
@@ -128,15 +135,6 @@ const INLINE_JSON_SECRET_KV_RE =
   /(["'])([A-Za-z_][A-Za-z0-9_.-]*)\1\s*:\s*(?:(")(?:\\.|[^"\\\r\n])*"|(')(?:\\.|[^'\\\r\n])*')/g;
 const INLINE_SENSITIVE_ENV_RE =
   /\b([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;`"']+)/g;
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
 
 interface PathSegmentSpec {
   raw: string;
@@ -195,22 +193,17 @@ interface SynthState {
 // Core Guards & Day-1 Secret / Injection / Prototype-Pollution Sanitization
 // ============================================================================
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
+const isPlainObject = isRecordSafe;
+const isForbiddenKey = isForbiddenObjectKey;
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function isForbiddenKey(key: string): boolean {
-  return FORBIDDEN_KEYS.has(key);
-}
-
 function isSensitiveHeaderName(name: string): boolean {
   const trimmed = String(name).trim();
   if (!trimmed) return false;
-  return isSensitiveHeader(trimmed) || SENSITIVE_HEADER_RE.test(trimmed);
+  return isSensitiveHeader(trimmed) || sharedIsSensitiveHeaderName(trimmed) || SENSITIVE_HEADER_RE.test(trimmed);
 }
 
 function isSensitiveQueryName(name: string): boolean {
@@ -218,6 +211,7 @@ function isSensitiveQueryName(name: string): boolean {
   if (!trimmed) return false;
   return (
     isSensitiveQueryParam(trimmed) ||
+    isSensitiveQueryParamName(trimmed) ||
     SENSITIVE_QUERY_RE.test(trimmed) ||
     isSensitiveHeaderName(trimmed)
   );
@@ -251,7 +245,7 @@ function stripControlChars(raw: string): string {
 }
 
 function redactVaultPaths(text: string): string {
-  return text.replace(VAULT_PATH_RE, "[REDACTED_VAULT]");
+  return sharedRedactVaultPaths(text, "[REDACTED_VAULT]");
 }
 
 function scrubInlineSecrets(text: string): string {
@@ -453,17 +447,11 @@ function sanitizeJsonValue(
 }
 
 function escapeHtmlText(raw: string): string {
-  return stripControlChars(raw)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+  return sharedEscapeHtmlText(stripControlChars(raw));
 }
 
 function escapeHtmlAttr(raw: string): string {
-  return escapeHtmlText(raw)
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
-    .replace(/`/g, "&#96;");
+  return sharedEscapeHtml(stripControlChars(raw)).replace(/`/g, "&#96;");
 }
 
 function safeJsJson(value: unknown, space?: number): string {
@@ -3451,55 +3439,23 @@ export function writeServerScaffold(
   outPath: string,
   options: ExportServerOptions = {}
 ): ExportServerResult {
-  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0")) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      "writeServerScaffold requires a valid non-empty outPath without NUL bytes.",
-      { fallbackHint: "Pass a file path such as ./server.mjs, ./server.ts, or ./server.py." }
-    );
-  }
-
-  const resolvedOut = path.resolve(outPath.trim());
-  if (fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).isDirectory()) {
-    throw new VibecodeError(
-      "CONTRACT_INVALID",
-      `Cannot write server scaffold: "${sanitizeSingleLine(resolvedOut, 240)}" is a directory.`,
-      { fallbackHint: "Pass a file path (for example `./server.mjs`), not a directory." }
-    );
-  }
-
-  const result = exportServerScaffold(contract, options);
-  const parentDir = path.dirname(resolvedOut);
-  fs.mkdirSync(parentDir, { recursive: true });
-
-  const tmpPath = path.join(
-    parentDir,
-    `.${path.basename(resolvedOut)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  let result!: ExportServerResult;
+  const resolvedOut = writeExportOutputFile(
+    "writeServerScaffold",
+    outPath,
+    () => {
+      result = exportServerScaffold(contract, options);
+      return result.content;
+    },
+    { label: "server scaffold" }
   );
-
-  try {
-    fs.writeFileSync(tmpPath, result.content, "utf8");
-    fs.renameSync(tmpPath, resolvedOut);
-  } catch (err: unknown) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-
   return {
     ...result,
     outPath: resolvedOut
   };
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 /**
  * Format a concise, sanitized terminal summary for a server scaffold export result.

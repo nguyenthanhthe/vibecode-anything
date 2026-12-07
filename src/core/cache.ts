@@ -2,14 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { splitCommand } from "./exec.js";
-import { ensureDir, resolveWorkspace } from "./store.js";
+import { resolveWorkspace, writeTextFileAtomically } from "./store.js";
 import type { Invariant, InvariantResult, OracleContext } from "./types.js";
 
 export const REPLAY_CACHE_SCHEMA_VERSION = "1";
 export const REPLAY_CACHE_FILENAME = "replay.json";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", ".vibecode", ".vibecode-vault"]);
-const LIVE_URL_RE = /^https?:\/\//i;
+const LIVE_URL_RE = /^(?:https?|wss?):\/\//i;
 
 export interface ReplayCacheEntry {
   key: string;
@@ -205,7 +205,7 @@ function fingerprintStorageState(storageState: string | undefined, cwd: string):
 export function computeTargetFingerprint(
   target: string | undefined,
   cwd = process.cwd(),
-  ctx?: Pick<OracleContext, "headers" | "storageState" | "strict">
+  ctx?: Pick<OracleContext, "headers" | "storageState" | "strict" | "wcagLevel">
 ): string | null {
   const trimmed = String(target ?? "").trim();
   if (!trimmed || LIVE_URL_RE.test(trimmed)) {
@@ -260,7 +260,8 @@ export function computeTargetFingerprint(
     files,
     headers: ctx?.headers ?? null,
     storageState: fingerprintStorageState(ctx?.storageState, resolvedCwd),
-    strict: Boolean(ctx?.strict)
+    strict: Boolean(ctx?.strict),
+    ...(ctx?.wcagLevel !== undefined ? { wcagLevel: ctx.wcagLevel } : {})
   });
 }
 
@@ -365,7 +366,6 @@ export function saveReplayCache(
   maxEntries = 500
 ): string {
   const { cacheDir } = resolveWorkspace(workspaceDir);
-  ensureDir(cacheDir);
   const filePath = path.join(cacheDir, REPLAY_CACHE_FILENAME);
 
   const cap = Math.max(0, Math.floor(maxEntries));
@@ -391,10 +391,7 @@ export function saveReplayCache(
     entries: store.entries
   };
 
-  const tmpPath = `${filePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
-  fs.renameSync(tmpPath, filePath);
-  return filePath;
+  return writeTextFileAtomically(filePath, JSON.stringify(payload, null, 2) + "\n");
 }
 
 /**
@@ -416,7 +413,8 @@ export function lookupCachedResult(
     {
       headers: ctx.headers,
       storageState: ctx.storageState,
-      strict: ctx.strict
+      strict: ctx.strict,
+      wcagLevel: ctx.wcagLevel
     }
   );
   if (targetFingerprint === null) {
@@ -464,7 +462,8 @@ export function storeCachedResult(
     {
       headers: ctx.headers,
       storageState: ctx.storageState,
-      strict: ctx.strict
+      strict: ctx.strict,
+      wcagLevel: ctx.wcagLevel
     }
   );
   if (targetFingerprint === null) {

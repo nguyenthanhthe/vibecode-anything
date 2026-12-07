@@ -7,7 +7,8 @@ import { normalizeContract, assertValidContract } from "./schema.js";
 import {
   STRICT_CONTROL_CHARS_RE,
   isInsideVaultDirectory,
-  resolvePathViaExistingAncestor
+  resolvePathViaExistingAncestor,
+  sanitizeSingleLine
 } from "./security.js";
 import type { ContractV02, Invariant, ParityReport, WorkspacePaths } from "./types.js";
 
@@ -88,7 +89,11 @@ function assertNotSymlinkTarget(resolvedPath: string): void {
 export function writeTextFileAtomically(
   filePath: string,
   content: string,
-  options: { mode?: number; allowVaultTarget?: boolean } = {}
+  options: {
+    mode?: number;
+    allowVaultTarget?: boolean;
+    beforeRename?: (resolvedPath: string, tmpPath: string) => void;
+  } = {}
 ): string {
   if (typeof filePath !== "string" || !filePath.trim() || STRICT_CONTROL_CHARS_RE.test(filePath)) {
     throw new VibecodeError("CONTRACT_INVALID", "Output file path is invalid.");
@@ -124,6 +129,7 @@ export function writeTextFileAtomically(
     }
     fs.closeSync(fd);
     fd = null;
+    options.beforeRename?.(resolved, tmpPath);
     fs.renameSync(tmpPath, resolved);
     return resolved;
   } catch (err: unknown) {
@@ -141,6 +147,58 @@ export function writeTextFileAtomically(
     }
     throw err;
   }
+}
+
+export interface WriteExportOutputOptions {
+  mode?: number;
+  allowVaultTarget?: boolean;
+  beforeRename?: (resolvedPath: string, tmpPath: string) => void;
+  label?: string;
+}
+
+/** Validates export output path (rejecting empty/NUL/directory/symlink/vault targets) and atomically writes rendered content. */
+export function writeExportOutputFile(
+  fnName: string,
+  outPath: unknown,
+  render: string | (() => string),
+  options: WriteExportOutputOptions = {}
+): string {
+  if (typeof outPath !== "string" || !outPath.trim() || outPath.includes("\0") || STRICT_CONTROL_CHARS_RE.test(outPath)) {
+    throw new VibecodeError(
+      "CONTRACT_INVALID",
+      `${fnName} requires a valid non-empty outPath without NUL bytes.`
+    );
+  }
+  const resolvedOut = path.resolve(outPath.trim());
+  let lstat: fs.Stats | null = null;
+  try {
+    lstat = fs.lstatSync(resolvedOut);
+  } catch (err: unknown) {
+    if (errorCode(err) !== "ENOENT") {
+      throw new VibecodeError("CONTRACT_INVALID", `Failed to inspect output path: ${errorMessage(err)}`);
+    }
+  }
+  if (lstat) {
+    if (lstat.isSymbolicLink()) {
+      throw new VibecodeError("CONTRACT_INVALID", "Refusing to write to symlinked or non-regular file target.");
+    }
+    if (lstat.isDirectory()) {
+      throw new VibecodeError(
+        "CONTRACT_INVALID",
+        `Cannot write ${options.label ?? "output"}: "${sanitizeSingleLine(resolvedOut, 240)}" is a directory.`,
+        { fallbackHint: "Pass a file path rather than a directory." }
+      );
+    }
+    if (!lstat.isFile()) {
+      throw new VibecodeError("CONTRACT_INVALID", "Refusing to write to symlinked or non-regular file target.");
+    }
+  }
+  const content = typeof render === "function" ? render() : render;
+  return writeTextFileAtomically(resolvedOut, content, {
+    ...(options.mode !== undefined ? { mode: options.mode } : {}),
+    ...(options.allowVaultTarget !== undefined ? { allowVaultTarget: options.allowVaultTarget } : {}),
+    ...(options.beforeRename ? { beforeRename: options.beforeRename } : {})
+  });
 }
 
 export function readContract(cwd = process.cwd()): ContractV02 {

@@ -9,6 +9,7 @@ import { readRunHistory } from "./run.js";
 import { normalizeConcurrency } from "./scheduler.js";
 import { makeDefaultContract } from "./schema.js";
 import {
+  ANSI,
   HTTP_HEADER_NAME_RE,
   HEADER_VALUE_UNSAFE_RE,
   STRICT_CONTROL_CHARS_RE,
@@ -30,7 +31,8 @@ import {
   redactSecretSpans,
   redactSensitiveText,
   resolvePathViaExistingAncestor,
-  stripTerminalEscapes
+  stripTerminalEscapes,
+  styleAnsi
 } from "./security.js";
 import { writeSpecFile } from "./spec-writer.js";
 import { resolveWorkspace, writeContract, writeLastReport } from "./store.js";
@@ -40,7 +42,7 @@ import {
   validateTargetMapObject,
   type TargetMap
 } from "./target-map.js";
-import { VALID_VERIFY_MODES } from "./visual-semantic.js";
+import { VALID_VERIFY_MODES, normalizeWcagLevel } from "./visual-semantic.js";
 import { detectDomain, ingest } from "../ingestors/index.js";
 import { redactRuntimeVarsDeep, verifyContract } from "../oracles/index.js";
 import type { PluginRegistry } from "../plugins/registry.js";
@@ -62,6 +64,7 @@ import type {
   ProbeSpec,
   VerifyDeps,
   VerifyMode,
+  WcagLevel,
   WebFlowOption,
   WebRouteOption
 } from "./types.js";
@@ -99,6 +102,7 @@ export interface CompareOptions {
   vars?: Record<string, string>;
   normalize?: NormalizeMode[];
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   concurrency?: number;
   pluginRegistry?: PluginRegistry;
   strict?: boolean;
@@ -186,16 +190,6 @@ const API_SUB_DOMAINS: ReadonlySet<string> = new Set([
 const DISALLOWED_URL_SCHEME_RE =
   /^(?:file|javascript|data|vbscript|blob|about|mailto|ftp|ftps|gopher):/i;
 const EXPLICIT_HTTP_OR_WS_RE = /^(?:https?|wss?):/i;
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
 
 function safeDeepClone<T>(value: T, depth = 0): T {
   if (depth > MAX_CLONE_DEPTH || value === null || typeof value !== "object") {
@@ -747,6 +741,7 @@ function buildCompareRepro(params: {
   normalize: readonly NormalizeMode[];
   strict: boolean;
   mode?: VerifyMode;
+  wcagLevel?: WcagLevel;
   vars?: Record<string, string>;
   extraSecrets?: ReadonlySet<string>;
   invariantId: string;
@@ -775,6 +770,7 @@ function buildCompareRepro(params: {
   }
   if (params.strict) parts.push("--strict");
   if (params.mode && params.mode !== "exact") parts.push(`--mode ${params.mode}`);
+  if (params.wcagLevel) parts.push(`--wcag-level ${params.wcagLevel.toLowerCase()}`);
 
   const scrubbedHead = scrubText(parts.join(" "), params.vars, params.extraSecrets);
   const varNames = params.vars ? Object.keys(params.vars) : [];
@@ -893,6 +889,7 @@ export async function compareLiveTargets(
       }
       mode = options.mode;
     }
+    const wcagLevel = options.wcagLevel !== undefined ? normalizeWcagLevel(options.wcagLevel) : undefined;
 
     const concurrency = normalizeConcurrency(options.concurrency);
 
@@ -1156,6 +1153,7 @@ export async function compareLiveTargets(
         cacheDir,
         strict: Boolean(options.strict),
         ...(mode ? { mode } : {}),
+        ...(wcagLevel !== undefined ? { wcagLevel } : {}),
         concurrency,
         ...(options.pluginRegistry ? { pluginRegistry: options.pluginRegistry } : {}),
         revealHoldouts: Boolean(options.revealHoldouts),
@@ -1201,6 +1199,7 @@ export async function compareLiveTargets(
             normalize: normalizeModes,
             strict: Boolean(options.strict),
             mode,
+            ...(wcagLevel !== undefined ? { wcagLevel } : {}),
             vars,
             extraSecrets,
             invariantId: cleaned.id
@@ -1302,9 +1301,7 @@ export async function compareLiveTargets(
   }
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function sanitizeCompareLine(value: unknown): string {
   return redactSensitiveText(stripTerminalEscapes(String(value ?? "")))

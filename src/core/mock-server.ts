@@ -17,7 +17,13 @@ import {
 } from "./security.js";
 import { isSensitiveHeader, isSensitiveQueryParam } from "../ingestors/trace.js";
 import {
+  MAX_WS_FRAGMENTS,
+  WS_GUID,
+  WS_OP,
   decodeWsFrames,
+  decodeWsTextUtf8,
+  encodeWsFrame,
+  normalizeWireCloseCode,
   type DecodeWsFramesResult,
   type StreamEventExpectation,
   type WsProtocolStep
@@ -94,25 +100,7 @@ const MAX_PRETTY_ROUTES = 20;
 const MAX_PRETTY_SKIPPED = 12;
 const MAX_STREAM_SYNTH_EVENTS = 256;
 const MAX_WS_MOCK_BYTES = 2 * 1024 * 1024;
-const MAX_WS_FRAGMENTS = 4096;
-const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const WS_OP = { CONT: 0x0, TEXT: 0x1, BIN: 0x2, CLOSE: 0x8, PING: 0x9, PONG: 0xa } as const;
-const WIRE_FORBIDDEN_WS_CLOSE_CODES: ReadonlySet<number> = new Set([1004, 1005, 1006, 1015]);
 const serverWsCleanups = new WeakMap<http.Server, () => void>();
-
-function normalizeWireCloseCode(code: unknown): number {
-  if (
-    typeof code !== "number" ||
-    !Number.isInteger(code) ||
-    code < 1000 ||
-    code > 4999 ||
-    WIRE_FORBIDDEN_WS_CLOSE_CODES.has(code) ||
-    (code >= 1016 && code <= 2999)
-  ) {
-    return 1000;
-  }
-  return code;
-}
 
 const HEADER_AUTH_VALUE_RE = /\b(?:bearer|basic|token|digest|apikey)\s+\S+/i;
 const SAFE_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -1694,24 +1682,7 @@ export function encodeWsServerFrame(
   payload: Buffer | string = Buffer.alloc(0),
   fin = true
 ): Buffer {
-  const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
-  const b0 = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
-  const len = data.length;
-  let hdr: Buffer;
-  if (len < 126) {
-    hdr = Buffer.from([b0, len]);
-  } else if (len <= 0xffff) {
-    hdr = Buffer.alloc(4);
-    hdr[0] = b0;
-    hdr[1] = 126;
-    hdr.writeUInt16BE(len, 2);
-  } else {
-    hdr = Buffer.alloc(10);
-    hdr[0] = b0;
-    hdr[1] = 127;
-    hdr.writeBigUInt64BE(BigInt(len), 2);
-  }
-  return Buffer.concat([hdr, data]);
+  return encodeWsFrame(fin, opcode, payload);
 }
 
 export function compileMockRoutes(contract: ContractV02): CompiledMockRoutes {
@@ -2131,7 +2102,18 @@ function handleMockWsConnection(
           return;
         }
         if (f.fin) {
-          deliverMsg({ opcode: f.opcode, text: f.payload.toString("utf8") });
+          let text: string;
+          if (f.opcode === WS_OP.TEXT) {
+            try {
+              text = decodeWsTextUtf8(f.payload);
+            } catch {
+              failProtocol(1007, "WebSocket protocol error: invalid UTF-8 in TEXT frame");
+              return;
+            }
+          } else {
+            text = f.payload.toString("utf8");
+          }
+          deliverMsg({ opcode: f.opcode, text });
         } else {
           fragOp = f.opcode;
           fragChunks = f.payload.length > 0 ? [f.payload] : [];
@@ -2161,7 +2143,18 @@ function handleMockWsConnection(
           fragChunks = [];
           fragBytes = 0;
           fragCount = 0;
-          deliverMsg({ opcode: op, text: full.toString("utf8") });
+          let text: string;
+          if (op === WS_OP.TEXT) {
+            try {
+              text = decodeWsTextUtf8(full);
+            } catch {
+              failProtocol(1007, "WebSocket protocol error: invalid UTF-8 in TEXT frame");
+              return;
+            }
+          } else {
+            text = full.toString("utf8");
+          }
+          deliverMsg({ opcode: op, text });
         }
       } else {
         failProtocol(1002, `Unsupported WebSocket opcode 0x${f.opcode.toString(16)}`);

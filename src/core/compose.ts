@@ -14,6 +14,7 @@ import type {
   FixtureSeedFile
 } from "./fixtures.js";
 import { VALID_DOMAINS, validateContract } from "./schema.js";
+import { ANSI, styleAnsi } from "./security.js";
 import type {
   ContractSlice,
   ContractSource,
@@ -65,16 +66,6 @@ export interface ContractDiffResult {
 export interface FormatPrettyContractDiffOptions {
   color?: boolean;
 }
-
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  red: "\x1b[31m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m"
-} as const;
 
 const MAX_LISTED_ITEMS = 25;
 
@@ -291,9 +282,7 @@ function formatCodeSpan(input: string): string {
   return needsSpace ? `${fence} ${clean} ${fence}` : `${fence}${clean}${fence}`;
 }
 
-function style(text: string, codes: string, useColor: boolean): string {
-  return useColor ? `${codes}${text}${ANSI.reset}` : text;
-}
+const style = styleAnsi;
 
 function slugifySegment(raw: string): string {
   return raw

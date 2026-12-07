@@ -54,7 +54,7 @@ import {
 } from "../core/security.js";
 import { normalizeConcurrency } from "../core/scheduler.js";
 import { compareLiveTargets, parseNormalizeModes } from "../core/compare.js";
-import { VALID_VERIFY_MODES } from "../core/visual-semantic.js";
+import { VALID_VERIFY_MODES, normalizeWcagLevel } from "../core/visual-semantic.js";
 import { makeDefaultContract, SCHEMA_VERSION, VALID_DOMAINS } from "../core/schema.js";
 import { PACKAGE_VERSION } from "../core/version.js";
 import type { HttpWorkflowInput } from "../oracles/http-workflow.js";
@@ -73,6 +73,7 @@ import type {
   ParityReport,
   ProbeSpec,
   VerifyMode,
+  WcagLevel,
   WebFlowOption,
   WebRouteOption
 } from "../core/types.js";
@@ -322,6 +323,11 @@ const TOOLS = [
           enum: ["exact", "structural", "functional", "reskin"],
           description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
         },
+        wcagLevel: {
+          type: "string",
+          enum: ["AA", "AAA", "aa", "aaa"],
+          description: "WCAG 2.1 contrast audit level (aa or aaa); runs contrast audit even in exact mode."
+        },
         concurrency: {
           type: "integer",
           minimum: 1,
@@ -560,6 +566,11 @@ const TOOLS = [
           enum: ["exact", "structural", "functional", "reskin"],
           description: "Semantic verification mode: exact (default), structural, functional, or reskin (enforces WCAG 2.1 contrast)."
         },
+        wcagLevel: {
+          type: "string",
+          enum: ["AA", "AAA", "aa", "aaa"],
+          description: "WCAG 2.1 contrast audit level (aa or aaa); runs contrast audit even in exact mode."
+        },
         concurrency: {
           type: "integer",
           minimum: 1,
@@ -620,6 +631,7 @@ const ALLOWED_COMPARE_KEYS: ReadonlySet<string> = new Set([
   "baseUrl",
   "normalize",
   "mode",
+  "wcagLevel",
   "concurrency",
   "strict",
   "save",
@@ -638,6 +650,7 @@ const ALLOWED_VERIFY_KEYS: ReadonlySet<string> = new Set([
   "targets",
   "vars",
   "mode",
+  "wcagLevel",
   "concurrency",
   "strict",
   "affected",
@@ -2199,6 +2212,84 @@ function validateMcpProbes(rootDir: string, rawProbes: unknown): void {
   }
 }
 
+function validateMcpRoutesAndEndpoints(
+  rootDir: string,
+  routes: unknown,
+  endpoints: unknown,
+  flow?: unknown,
+  holdoutRoutes?: unknown
+): void {
+  const checkUrlCandidate = (raw: unknown, fieldPath: string): void => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    assertNotDisallowedUrlScheme(trimmed, fieldPath);
+    if (/^(?:https?|wss?):\/\//i.test(trimmed)) {
+      try {
+        validateMcpHttpUrl(trimmed, fieldPath, { allowWs: true, errorCode: "CONTRACT_INVALID" });
+      } catch (err: unknown) {
+        throw new VibecodeError("CONTRACT_INVALID", `${fieldPath}: ${redactMcpText(errorMessage(err))}`);
+      }
+    }
+  };
+  if (routes !== undefined) {
+    validateMcpProbeNestedStrings(rootDir, routes, "routes");
+    if (Array.isArray(routes)) {
+      for (let i = 0; i < routes.length; i++) {
+        const item = routes[i];
+        if (typeof item === "string") checkUrlCandidate(item, `routes[${i}]`);
+        else if (isPlainObjectSafe(item)) {
+          checkUrlCandidate(item.path, `routes[${i}].path`);
+          checkUrlCandidate(item.url, `routes[${i}].url`);
+        }
+      }
+    }
+  }
+  if (endpoints !== undefined && endpoints !== null) {
+    validateMcpProbeNestedStrings(rootDir, endpoints, "endpoints");
+    if (Array.isArray(endpoints)) {
+      for (let i = 0; i < endpoints.length; i++) {
+        const item = endpoints[i];
+        if (typeof item === "string") checkUrlCandidate(item, `endpoints[${i}]`);
+        else if (isPlainObjectSafe(item)) {
+          checkUrlCandidate(item.path, `endpoints[${i}].path`);
+          checkUrlCandidate(item.url, `endpoints[${i}].url`);
+        }
+      }
+    }
+  }
+  if (Array.isArray(holdoutRoutes)) {
+    for (let i = 0; i < holdoutRoutes.length; i++) {
+      if (typeof holdoutRoutes[i] !== "string") continue;
+      assertNoVaultAccessInText(rootDir, holdoutRoutes[i], `holdoutRoutes[${i}]`);
+      checkUrlCandidate(holdoutRoutes[i], `holdoutRoutes[${i}]`);
+    }
+  }
+  if (flow !== undefined) {
+    validateMcpProbeNestedStrings(rootDir, flow, "flow");
+    const checkFlowSteps = (steps: unknown, prefix: string): void => {
+      if (!Array.isArray(steps)) return;
+      for (let s = 0; s < steps.length; s++) {
+        const step = steps[s];
+        if (!isPlainObjectSafe(step)) continue;
+        checkUrlCandidate(step.url, `${prefix}[${s}].url`);
+        checkUrlCandidate(step.path, `${prefix}[${s}].path`);
+        if (isPlainObjectSafe(step.callback)) {
+          checkUrlCandidate(step.callback.path, `${prefix}[${s}].callback.path`);
+        }
+      }
+    };
+    const workflows = Array.isArray(flow) ? flow : [flow];
+    for (let w = 0; w < workflows.length; w++) {
+      const wf = workflows[w];
+      if (!isPlainObjectSafe(wf)) continue;
+      checkUrlCandidate(wf.startPath, `flow[${w}].startPath`);
+      checkFlowSteps(wf.steps, `flow[${w}].steps`);
+      checkFlowSteps(wf.finallySteps, `flow[${w}].finallySteps`);
+    }
+  }
+}
+
 function validateMcpCommandsFileContent(rootDir: string, commandsFilePath: string): void {
   const read = readBoundedFileUtf8(commandsFilePath, 2 * 1024 * 1024, { noFollow: false, rejectBinary: false });
   if (!read.ok) return;
@@ -3052,10 +3143,11 @@ export function createMcpServer({
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest arguments must be an object.");
     }
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!ALLOWED_INGEST_KEYS.has(key)) {
+      if (isForbiddenObjectKey(key) || !ALLOWED_INGEST_KEYS.has(key)) {
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_ingest argument: ${redactMcpText(key)}`);
       }
     }
+    assertNoForbiddenObjectKeysDeep(args, "vibecode_ingest", { errorCode: "CONTRACT_INVALID" });
     if (args.source !== undefined && typeof args.source !== "string") {
       throw new VibecodeError("CONTRACT_INVALID", "vibecode_ingest source must be a string.");
     }
@@ -3214,14 +3306,11 @@ export function createMcpServer({
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
-    for (let i = 0; i < holdoutRoutes.length; i++) {
-      assertNoVaultAccessInText(rootDir, holdoutRoutes[i], `holdoutRoutes[${i}]`);
-      assertNotDisallowedUrlScheme(holdoutRoutes[i], `holdoutRoutes[${i}]`);
-    }
 
     if (fromCommands) {
       validateMcpCommandsFileContent(rootDir, fromCommands);
     }
+    validateMcpRoutesAndEndpoints(rootDir, args.routes, args.endpoints, flow, holdoutRoutes);
     validateMcpProbes(rootDir, args.probes);
     if (!Boolean(args.force) && fs.existsSync(resolveWorkspace(rootDir).contractPath)) {
       throw new VibecodeError("CONTRACT_INVALID", `Contract already exists at ${CONTRACT_FILE}. Use --force to overwrite.`);
@@ -3308,7 +3397,7 @@ export function createMcpServer({
       );
     }
     for (const key of Object.getOwnPropertyNames(args)) {
-      if (!ALLOWED_VERIFY_KEYS.has(key)) {
+      if (isForbiddenObjectKey(key) || !ALLOWED_VERIFY_KEYS.has(key)) {
         throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_verify argument: ${redactMcpText(key)}`);
       }
     }
@@ -3376,6 +3465,7 @@ export function createMcpServer({
       }
       mode = args.mode.trim() as VerifyMode;
     }
+    const wcagLevel = args.wcagLevel !== undefined ? normalizeWcagLevel(args.wcagLevel) : undefined;
     let concurrency: number | undefined;
     if (args.concurrency !== undefined) {
       if (args.concurrency === null) {
@@ -3494,6 +3584,7 @@ export function createMcpServer({
         cacheDir,
         strict,
         ...(mode ? { mode } : {}),
+        ...(wcagLevel ? { wcagLevel } : {}),
         ...(concurrency !== undefined ? { concurrency } : {}),
         revealHoldouts: false,
         ...(useCache ? { useCache: true } : {}),
@@ -3517,9 +3608,10 @@ export function createMcpServer({
     const varFlags = Object.keys(vars ?? {}).map((name) => ` --var ${name}=<REDACTED>`).join("");
     const strictSuffix = strict ? " --strict" : "";
     const modeSuffix = mode && mode !== "exact" ? ` --mode ${mode}` : "";
+    const wcagSuffix = wcagLevel ? ` --wcag-level ${wcagLevel.toLowerCase()}` : "";
     for (const r of report.results || []) {
       if ((r.status === "fail" || r.status === "error") && !holdoutIds.has(r.id) && r.metrics?.redacted !== true) {
-        const repro = `${reproPrefix} --invariant ${r.id}${strictSuffix}${modeSuffix}`;
+        const repro = `${reproPrefix} --invariant ${r.id}${strictSuffix}${modeSuffix}${wcagSuffix}`;
         r.repro = (vars ? redactRuntimeVars(repro, vars) : redactMcpText(repro)) + varFlags;
       }
     }
@@ -3622,6 +3714,7 @@ export function createMcpServer({
         throw new VibecodeError("CONFIG_INVALID", `Unexpected vibecode_compare argument: ${redactMcpText(key)}`);
       }
     }
+    assertNoForbiddenObjectKeysDeep(args, "vibecode_compare", { errorCode: "CONTRACT_INVALID" });
 
     const rawVars = args.vars !== undefined ? validateRuntimeVarsObject(args.vars) : undefined;
     const vars = rawVars && Object.keys(rawVars).length > 0 ? rawVars : undefined;
@@ -3714,14 +3807,11 @@ export function createMcpServer({
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
-    for (let i = 0; i < holdoutRoutes.length; i++) {
-      assertNoVaultAccessInText(rootDir, holdoutRoutes[i], `holdoutRoutes[${i}]`);
-      assertNotDisallowedUrlScheme(holdoutRoutes[i], `holdoutRoutes[${i}]`);
-    }
 
     if (args.endpoints !== undefined && args.endpoints !== null && !Array.isArray(args.endpoints)) {
       throw new VibecodeError("CONTRACT_INVALID", "endpoints must be an array.");
     }
+    validateMcpRoutesAndEndpoints(rootDir, args.routes, args.endpoints, undefined, holdoutRoutes);
 
     let crawlDepth: number | undefined;
     if (args.crawlDepth !== undefined) {
@@ -3791,6 +3881,8 @@ export function createMcpServer({
       mode = args.mode.trim() as VerifyMode;
     }
 
+    const wcagLevel = args.wcagLevel !== undefined ? normalizeWcagLevel(args.wcagLevel) : undefined;
+
     let concurrency: number | undefined;
     if (args.concurrency !== undefined) {
       if (args.concurrency === null) {
@@ -3859,6 +3951,7 @@ export function createMcpServer({
         ...(vars ? { vars } : {}),
         ...(normalize && normalize.length > 0 ? { normalize } : {}),
         ...(mode ? { mode } : {}),
+        ...(wcagLevel ? { wcagLevel } : {}),
         ...(concurrency !== undefined ? { concurrency } : {}),
         pluginRegistry: undefined,
         strict,
@@ -4017,6 +4110,7 @@ export function createMcpServer({
         throw new VibecodeError("CONTRACT_INVALID", `Unexpected vibecode_lock argument: ${redactMcpText(key)}`);
       }
     }
+    assertNoForbiddenObjectKeysDeep(args, "vibecode_lock", { errorCode: "CONTRACT_INVALID" });
     const check = parseMcpBoolean(args.check, "check") === true;
     if (check) {
       const status = checkLockStatus(rootDir);
@@ -4104,6 +4198,7 @@ export function createMcpServer({
     const holdoutRoutes = Array.isArray(args.holdoutRoutes)
       ? args.holdoutRoutes.filter((r): r is string => typeof r === "string")
       : [];
+    validateMcpRoutesAndEndpoints(rootDir, args.routes, args.endpoints, undefined, holdoutRoutes);
 
     let discoverHint: LockDiscoverHint | undefined;
     if (!source) {
