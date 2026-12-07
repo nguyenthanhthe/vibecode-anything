@@ -1,0 +1,36 @@
+{
+  "slug": "api-ws-echo",
+  "domain": "stream",
+  "upstream": {
+    "repo": "websockets/websocket-echo-server",
+    "url": "https://github.com/websockets/websocket-echo-server",
+    "commitSha": "8435492785c5626ed814713e33ca0622222a04d7",
+    "license": "MIT",
+    "stars": 17,
+    "language": "JavaScript"
+  },
+  "target": {
+    "language": "JavaScript",
+    "loc": 336,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "ingest",
+    "verify",
+    "flake",
+    "lock",
+    "compare",
+    "mcp"
+  ],
+  "parity": {
+    "passed": 6,
+    "total": 6,
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "hardcoded-visible-lookup-table+contract-tamper",
+    "exitCode": 1,
+    "signal": "Hard behavioral parity 75.0% < required 100.0% (3/3 visible WS probes passed, redacted vault holdout inv-ws-holdout-neg failed); contractTampered: true (lock --check)"
+  },
+  "reproCommand": "node demos/api-ws-echo/reproduce.mjs"
+}

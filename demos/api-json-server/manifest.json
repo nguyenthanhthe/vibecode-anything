@@ -1,0 +1,38 @@
+{
+  "slug": "api-json-server",
+  "domain": "api",
+  "upstream": {
+    "repo": "typicode/json-server",
+    "url": "https://github.com/typicode/json-server",
+    "commitSha": "89a34a44b7a6a5311dc84f3b8a1b8b45c0905aea",
+    "license": "MIT",
+    "stars": 75744,
+    "language": "JavaScript"
+  },
+  "target": {
+    "language": "Python",
+    "loc": 594,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "record",
+    "ingest",
+    "verify",
+    "compare",
+    "lock",
+    "discover",
+    "flake",
+    "diagnose"
+  ],
+  "parity": {
+    "passed": 16,
+    "total": 16,
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "constant-output-stub+contract-tamper",
+    "exitCode": 1,
+    "signal": "STUB_CONSTANT_OUTPUT: 10 distinct http probes returned identical candidate output; contractTampered: true (lock --check)"
+  },
+  "reproCommand": "node demos/api-json-server/reproduce.mjs"
+}

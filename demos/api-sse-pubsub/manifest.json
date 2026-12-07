@@ -1,0 +1,34 @@
+{
+  "slug": "api-sse-pubsub",
+  "domain": "stream",
+  "upstream": {
+    "repo": "triblondon/node-sse-pubsub",
+    "url": "https://github.com/triblondon/node-sse-pubsub",
+    "commitSha": "249b2c71989eabd692c6f73edb082a557bea2e85",
+    "license": "MIT",
+    "stars": 72,
+    "language": "JavaScript"
+  },
+  "target": {
+    "language": "Python",
+    "loc": 260,
+    "dependencies": []
+  },
+  "commandsUsed": [
+    "ingest",
+    "verify",
+    "compare",
+    "flake"
+  ],
+  "parity": {
+    "passed": 7,
+    "total": 7,
+    "exitCode": 0
+  },
+  "antiCheatCaught": {
+    "cheatType": "wildcard-overfit-sse-stub",
+    "exitCode": 1,
+    "signal": "Hard behavioral parity 75.0% < required 100.0% (redacted vault holdout inv-stream-holdout-neg failed while 2/2 visible SSE probes passed)"
+  },
+  "reproCommand": "node demos/api-sse-pubsub/reproduce.mjs"
+}
