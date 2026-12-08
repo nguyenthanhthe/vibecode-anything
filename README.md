@@ -13,6 +13,7 @@
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![Runtime Deps](https://img.shields.io/badge/dependencies-0%20runtime-111111?style=flat-square)](package.json)
 [![OSS Demos](https://img.shields.io/badge/OSS%20demos-24%2F24%20pass-16a34a?style=flat-square)](demos/README.md)
+[![vibecode-anything v0.6.0 on AI Agents Listing](https://aiagentslisting.com/vibecode-anything-v0-6-0/badge.svg?claim=8147c332b837ae976d4dc85a51c3fa4b)](https://aiagentslisting.com/mcp/vibecode-anything-v0-6-0)
 
 </div>
 
